@@ -17,6 +17,62 @@ fn vector(x: i64, y: i64, z: i64) -> RVector3 {
 
 #[test]
 fn fitted_sections_keep_the_cap_and_original_faces() {
+    let recipe =
+        catallax_recipe::Recipe::parse(include_str!("../../../parts/P5-flanged-housing.json"))
+            .unwrap();
+    let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
+    let plane = SectionPlane {
+        origin: RPoint3::new(0.into(), 15.into(), 0.into()),
+        normal: vector(0, 1, 0),
+    };
+    let (result, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+        section_solid(&built.model, built.result, &plane, &mut Decider::default())
+    });
+    let cut = result.unwrap().value;
+    assert!(!work.exhausted);
+    assert!(cut.model.check(cut.body).is_empty());
+    assert_eq!(
+        cut.model.faces_of_body(cut.body).len(),
+        cut.face_sources.len()
+    );
+    assert_eq!(
+        cut.model.edges_of_body(cut.body).len(),
+        cut.edge_sources.len()
+    );
+    let mut radii = BTreeSet::new();
+    for (&edge, sources) in &cut.edge_sources {
+        if let [SectionSource::Cap(face)] = sources.as_slice() {
+            assert_eq!(cut.face_sources[face], [SectionSource::Cap(*face)]);
+            let catallax_shapes::Curve::Circle(circle) =
+                cut.model.geom().curve(cut.model.edge(edge).curve)
+            else {
+                panic!("the neck section must be circular");
+            };
+            assert_eq!(circle.center.y.as_rational(), Some(15.into()));
+            radii.insert(circle.radius_sq.as_rational().unwrap());
+        } else {
+            assert_eq!(sources, &[SectionSource::Original(edge)]);
+        }
+    }
+    assert_eq!(radii, BTreeSet::from([64.into(), 144.into()]));
+    let (view, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+        hidden_line_view(&cut.model, cut.body, &plane.normal, &mut Decider::default())
+    });
+    let view = view.unwrap().value;
+    assert!(!work.exhausted);
+    for (&edge, sources) in &cut.edge_sources {
+        if matches!(sources.as_slice(), [SectionSource::Cap(_)]) {
+            assert!(
+                view.strokes
+                    .iter()
+                    .any(|s| s.source == StrokeSource::Edge(edge))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_section_between_loft_rail_nodes_names_the_missing_proof() {
     let corpus: serde_json::Value =
         serde_json::from_str(include_str!("../../../tools/predictor/corpus.json")).unwrap();
     let loft = corpus
@@ -30,76 +86,16 @@ fn fitted_sections_keep_the_cap_and_original_faces() {
         })
         .unwrap()["inline"]
         .to_string();
-    let mut failures = Vec::new();
-    for (name, source, height, normal) in [
-        (
-            "housing neck",
-            include_str!("../../../parts/P5-flanged-housing.json"),
-            [0, 15, 0],
-            vector(0, 1, 0),
-        ),
-        ("rounded loft", loft.as_str(), [0, 0, 1], vector(0, 0, 1)),
-    ] {
-        let recipe = catallax_recipe::Recipe::parse(source).unwrap();
-        let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
-        let [x, y, z] = height;
-        let plane = SectionPlane {
-            origin: RPoint3::new(x.into(), y.into(), z.into()),
-            normal,
-        };
-        let (result, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
-            section_solid(&built.model, built.result, &plane, &mut Decider::default())
-        });
-        let cut = match result {
-            Ok(answer) => answer.value,
-            Err(error) => {
-                for face in built.model.faces_of_body(built.result) {
-                    if let Surface::BSpline(catallax_shapes::SplineSupport::SplineFillet(fillet)) =
-                        built.model.geom().surface(built.model.face(face).surface)
-                    {
-                        let normal = &plane.normal;
-                        let origin = &plane.origin;
-                        let offset = &(&(&normal.x * &origin.x) + &(&normal.y * &origin.y))
-                            + &(&normal.z * &origin.z);
-                        eprintln!(
-                            "native plane cut: {:?}",
-                            fillet.plane_cut(
-                                [normal.x.clone(), normal.y.clone(), normal.z.clone()],
-                                offset,
-                                &mut Decider::default()
-                            )
-                        );
-                    }
-                }
-                failures.push(format!("{name}: {error:?}, {work:?}"));
-                continue;
-            }
-        };
-        assert!(!work.exhausted);
-        assert!(cut.model.check(cut.body).is_empty());
-        assert!(
-            cut.face_sources
-                .values()
-                .flatten()
-                .any(|s| matches!(s, SectionSource::Original(_)))
-        );
-        assert!(
-            cut.face_sources
-                .values()
-                .flatten()
-                .any(|s| matches!(s, SectionSource::Cap(_)))
-        );
-        assert_eq!(
-            cut.model.faces_of_body(cut.body).len(),
-            cut.face_sources.len()
-        );
-        assert_eq!(
-            cut.model.edges_of_body(cut.body).len(),
-            cut.edge_sources.len()
-        );
-        eprintln!("{name}: {work:?}");
-    }
-    assert!(failures.is_empty(), "{failures:?}");
+    let recipe = catallax_recipe::Recipe::parse(&loft).unwrap();
+    let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
+    let plane = SectionPlane {
+        origin: RPoint3::new(0.into(), 0.into(), 1.into()),
+        normal: vector(0, 0, 1),
+    };
+    let error =
+        section_solid(&built.model, built.result, &plane, &mut Decider::default()).unwrap_err();
+    assert_eq!(error.refusal.code, "fillet.spline-cut");
+    assert!(error.refusal.detail.contains("fit nodes"));
 }
 
 fn at(x: i64, y: i64, z: i64) -> Pose {

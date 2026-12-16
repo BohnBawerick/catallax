@@ -47,4 +47,6 @@ Top returned 29 strokes, 27 uncertain (96,781,147 used, 3,218,831 refunded). Rig
 
 ## Plane cuts
 
-The housing neck at y = 15 and `loft-ruled-fillet-r1_10` at z = 1 both refused `measure.unsupported-surface` before subtraction: a fitted face lacks a complete prism domain for extrema. The section cutter needs only an enclosure. `fitted_sections_keep_the_cap_and_original_faces` checks the cut's face and edge provenance.
+The housing neck at y = 15 and `loft-ruled-fillet-r1_10` at z = 1 both refused `measure.unsupported-surface` before subtraction. The section cutter needs only an enclosure, not the trimmed extrema. At the neck the plane separates the rims of two concentric cylinders and misses every other face. The kernel keeps the fitted faces, trims the walls and adds an annular cap (radii 8 and 12, 7,562,373 work). `fitted_sections_keep_the_cap_and_original_faces` checks the cap and its drawing.
+
+The rounded loft still has no solid cut at z = 1. After sizing the cutter, subtraction refuses `intersect.unsupported-pair`. The native fillet solver gives the narrower reason `fillet.spline-cut`: the plane does not meet both rails at fit nodes. The existing trim, mesh and curve readers use rational node parameters. Refitting with new rail borders would move retained geometry, so the query does not do that.

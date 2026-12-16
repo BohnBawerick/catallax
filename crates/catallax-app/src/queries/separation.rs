@@ -22,7 +22,9 @@ use std::collections::BTreeSet;
 
 use catallax_measure::{Accuracy, BoundingBox};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
-use catallax_shapes::{Curve, Isometry, Point3, Pose, RVector3, Rotation, Surface, Vector3};
+use catallax_shapes::{
+    Curve, Isometry, Point3, Pose, RVector3, Rotation, SplineSupport, Surface, Vector3,
+};
 use catallax_topology::{BodyId, FaceId, Loop, Model, transformed_body};
 
 /// Frames tried besides the model axes, in the order the solids' planar
@@ -72,6 +74,23 @@ fn proven_box(model: &Model, body: BodyId, dec: &mut Decider) -> Option<Bounding
         return Some(b);
     }
     face_union(model, body, dec)
+}
+
+/// Only finite carriers bound the whole face. In particular an extruded
+/// face may extend beyond its spline's native parameter rectangle.
+pub(crate) fn finite(surface: &Surface) -> bool {
+    match surface {
+        Surface::BSpline(s) => matches!(
+            s,
+            SplineSupport::RollingEnvelope(_)
+                | SplineSupport::RollingSaddle(_)
+                | SplineSupport::RollingSphere(_)
+                | SplineSupport::SplineFillet(_)
+                | SplineSupport::RationalPatch(_)
+                | SplineSupport::RationalAtlas(_)
+        ),
+        _ => true,
+    }
 }
 
 /// An enclosing box, not a measurement of the six extrema. A spline trim

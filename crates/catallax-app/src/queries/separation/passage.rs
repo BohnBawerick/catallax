@@ -71,6 +71,9 @@ impl Passage {
             }
         }
         if let Surface::BSpline(s) = surface {
+            if !finite(surface) {
+                return None;
+            }
             // The complete ring's box fills its bore. Local positive-weight
             // hulls retain the opening without sampling the fitted skin.
             let net = s.carrier();
@@ -190,6 +193,9 @@ pub(in crate::queries) fn passage(
     second: BodyId,
     dec: &mut Decider,
 ) -> Option<Rational> {
+    if model.tolerant_entity(first).is_some() || model.tolerant_entity(second).is_some() {
+        return None;
+    }
     for (insert, host) in [(first, second), (second, first)] {
         if let Some(mut disk) = pin(model, insert) {
             for face in model.faces_of_body(host) {

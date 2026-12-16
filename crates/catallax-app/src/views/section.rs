@@ -46,6 +46,11 @@ pub(crate) fn cut_solid(
             ) =>
         {
             // The cutter only needs to contain the solid, not touch its extrema.
+            if model.faces_of_body(body).into_iter().any(|id| {
+                !crate::queries::separation::finite(model.geom().surface(model.face(id).surface))
+            }) {
+                return Err(error);
+            }
             if let Some(cut) = neck::cut(model, body, plane, dec) {
                 dec.check_deadline()?;
                 return Ok(Answer::with_marks(cut, model.body(body).marks.clone()));
@@ -101,8 +106,24 @@ pub(crate) fn cut_solid(
         &corner,
         &[a.plus(&a), b.plus(&b), n.scaled(&reach)],
     )?;
-    let (cut, history) =
-        subtract_with_history(&mut scratch, body, tool, dec).map_err(|e| e.refusal)?;
+    let (cut, history) = match subtract_with_history(&mut scratch, body, tool, dec) {
+        Ok(answer) => answer,
+        Err(error) if error.refusal.code == "intersect.unsupported-pair" => {
+            // Give the caller the actual restriction on the fitted carrier,
+            // rather than the Boolean's generic unsupported-pair message.
+            for id in model.faces_of_body(body) {
+                if let Surface::BSpline(catallax_shapes::SplineSupport::SplineFillet(fillet)) =
+                    model.geom().surface(model.face(id).surface)
+                {
+                    let n = &plane.normal;
+                    let offset = &(&(&n.x * &o.x) + &(&n.y * &o.y)) + &(&n.z * &o.z);
+                    fillet.plane_cut([n.x.clone(), n.y.clone(), n.z.clone()], offset, dec)?;
+                }
+            }
+            return Err(error.refusal);
+        }
+        Err(error) => return Err(error.refusal),
+    };
     let tool_faces = scratch.faces_of_body(tool);
     let tool_edges = scratch.edges_of_body(tool);
     let mut edge_sources: BTreeMap<_, Vec<_>> = history

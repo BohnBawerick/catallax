@@ -363,6 +363,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "controls",
         Kind::Guarded,
     ),
+    // Immutable input faces only. Patch nets use hardware intervals; plane
+    // boxes wrap isolated endpoint arithmetic in uncounted_memo.
+    (
+        "catallax-boolean/src/graph.rs",
+        "FaceFilters",
+        Kind::Uncharged,
+    ),
     ("catallax-step/src/fit.rs", "WEIGHTS", Kind::Uncharged),
 ];
 

@@ -731,7 +731,9 @@ impl FaceFilters {
         self.0[&face].get_or_init(|| {
             let surface = model.geom().surface(model.face(face).surface);
             if matches!(surface, catallax_shapes::Surface::Plane(_)) {
-                Filter::Plane(plane_box(model, face))
+                // Reading a line endpoint at an isolated meet constructs a
+                // coordinate ball. Which thread fills the box must not count.
+                Filter::Plane(catallax_numbers::uncounted_memo(|| plane_box(model, face)))
             } else {
                 crate::carrier_bounds::Net::of(surface).map_or(Filter::Unknown, Filter::Patch)
             }

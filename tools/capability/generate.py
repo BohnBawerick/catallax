@@ -798,9 +798,15 @@ FAST_SSI = [('c1_plane_cyl_ellipse', 'I1/ssi/transversal'), ('c1_torus_plane_nes
             ('c7_tiny_loop_sphere_1e-6', 'I4/ssi/near-degenerate/analytic'), ('c2n_parabcyl_plane', 'I4/ssi/tangent-curve/spline-analytic')]
 
 
+# Deep-only jobs get a deadline the 100M work allowance reaches first on a GitHub-hosted runner,
+# so a limit verdict does not depend on the host's speed.
+DEEP_BUDGET = {'max_work': 100_000_000, 'deadline_s': 120}
+
+
 def ssi_job(case_id, cell, pinned=None):
     provenance = SSI_PROVENANCE if not pinned else dict(SSI_PROVENANCE, modifications='none; fetched at the pinned commit')
     return job(f'SSI-{case_id}', cell.split('/')[0], cell, ssi_family(case_id, pinned), [Variant(p) for p in SSI_POSES],
+               budget=DEEP_BUDGET if pinned else None,
                kind='ssi', truth_method='corpus-truth', derivation='closed-form truth curves shipped with the corpus',
                provenance=provenance,
                checks=[{'name': n, 'units': 'mm', 'stage': 'build'} for n in ('ssi-coverage', 'ssi-spurious', 'ssi-topology', 'ssi-accuracy')])
@@ -969,7 +975,7 @@ def all_fast():
 def deep_jobs():
     """Every fast job, the slow Boolean, the spline imports, and every other pair of the fetched SSI corpus."""
     jobs = all_fast()
-    jobs += [job(name, 'S2', cell, fn, derivation=note) for name, cell, fn, note in DEEP_BOOLEANS]
+    jobs += [job(name, 'S2', cell, fn, derivation=note, budget=DEEP_BUDGET) for name, cell, fn, note in DEEP_BOOLEANS]
     for name in DEEP_IMPORTS:
         jobs.append(import_job(name, IMPORT_CELLS[name]))
     index = json.loads((HERE / SSI_INDEX).read_text())

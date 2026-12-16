@@ -1,0 +1,295 @@
+//! Cut two oppositely winding rims into one closed UV wire. The cut is
+//! internal to the face: neither rim nor its shared anchor moves.
+use super::*;
+use crate::tolerant::{TolerantBody, TolerantFace, native::NativeSurface};
+
+type Uv = [f64; 2];
+type Point = [f64; 3];
+
+pub(super) struct Band {
+    rims: [(usize, bool); 2],
+    vertices: [usize; 2],
+    sides: [[Uv; 2]; 2],
+    offsets: [f64; 2],
+    controls: Vec<Point>,
+}
+
+impl Band {
+    pub(super) fn offset(&self, boundary: usize) -> f64 {
+        self.offsets[boundary]
+    }
+}
+
+fn interpolate<const N: usize>(a: [f64; N], b: [f64; N], t: f64) -> [f64; N] {
+    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+}
+
+// The two anchors can have different longitudes. A straight chord would
+// then leave the surface. Interpolate the surface image of the UV segment
+// by cubic spans and measure both sheets at independent stations.
+fn fit_cut(
+    surface: &NativeSurface,
+    sides: [[Uv; 2]; 2],
+    tolerance: f64,
+    check: &mut SampledCheck,
+    dec: &mut Decider,
+) -> Result<Option<Vec<Point>>, Error> {
+    let mut sample = |side: usize, t: f64| {
+        let [a, b] = sides[side];
+        let location = surface.location(interpolate(a, b, t))?;
+        let point = surface.sample(location, dec)?;
+        check.samples += 1;
+        Ok::<_, Error>(point)
+    };
+    let first = sample(0, 0.)?.point_mm;
+    let mut controls = Vec::new();
+    for depth in 0..=8 {
+        let spans = 1 << depth;
+        controls.clear();
+        controls.push(first);
+        let mut maximum = 0_f64;
+        for span in 0..spans {
+            let parameter = |t: f64| (f64::from(span) + t) / f64::from(spans);
+            let a = *controls.last().expect("span start");
+            let b = sample(0, parameter(1. / 3.))?.point_mm;
+            let c = sample(0, parameter(2. / 3.))?.point_mm;
+            let d = sample(0, parameter(1.))?.point_mm;
+            let interior = |a: Point, b: Point, c: Point, d: Point| {
+                std::array::from_fn(|i| (18. * b[i] - 9. * c[i] - 5. * a[i] + 2. * d[i]) / 6.)
+            };
+            let p = interior(a, b, c, d);
+            let q = interior(d, c, b, a);
+            controls.extend([p, q, d]);
+            for t in [0., 1. / 6., 0.5, 5. / 6., 1.] {
+                let mid = interpolate(p, q, t);
+                let value = interpolate(
+                    interpolate(interpolate(a, p, t), mid, t),
+                    interpolate(mid, interpolate(q, d, t), t),
+                    t,
+                );
+                for side in 0..2 {
+                    let actual = sample(side, parameter(t))?;
+                    maximum =
+                        maximum.max(distance(&actual.point_mm, &value) + actual.uncertainty_mm);
+                }
+            }
+            if maximum > tolerance {
+                break;
+            }
+        }
+        if maximum <= tolerance {
+            check.maximum_residual_mm = maximum;
+            check.converged = check.samples;
+            return Ok(Some(controls));
+        }
+    }
+    Ok(None)
+}
+
+impl Writer<'_> {
+    pub(in super::super) fn plan_band(
+        &mut self,
+        builder: &Builder<'_>,
+        body: &TolerantBody,
+        face: &TolerantFace,
+        trims: &BTreeMap<&str, Vec<&NativeTrim>>,
+        dec: &mut Decider,
+    ) -> Result<(), Error> {
+        if face.loops.len() != 2 || face.loops.iter().any(|b| b.edges.len() != 1) {
+            return Ok(());
+        }
+        let Some(id) = builder.source_surface(&face.name, dec)? else {
+            return Ok(());
+        };
+        let Some(surface) = self.import.native_surface(id) else {
+            return Ok(());
+        };
+        let Some(period) = surface.periods()[0] else {
+            return Ok(());
+        };
+        use crate::geometry_source::Surface as Carrier;
+        if !matches!(
+            builder.parsed.geometry(id, dec)?,
+            Geometry::Surface(
+                Carrier::Cylinder(..)
+                    | Carrier::Cone(..)
+                    | Carrier::Sphere(..)
+                    | Carrier::Torus(..)
+            )
+        ) {
+            return Ok(());
+        }
+        let mut rims = [(0, false); 2];
+        let mut vertices = [0; 2];
+        let mut ends = [[[0.; 2]; 2]; 2];
+        let mut offsets = [0.; 2];
+        let mut low = 0.;
+        let mut tolerance = 1e-8_f64;
+        for (i, boundary) in face.loops.iter().enumerate() {
+            let usage = &boundary.edges[0];
+            let edge = &body.edges[usage.edge];
+            let Some(curve) = builder.source_curve(&edge.name, dec)? else {
+                return Ok(());
+            };
+            if edge.vertices[0] != edge.vertices[1]
+                || parameter_kind(builder, curve, dec)? != Some(1)
+            {
+                return Ok(());
+            }
+            let Some(trim) = trims
+                .get(edge.name.as_str())
+                .and_then(|uses| uses.iter().find(|t| t.face == face.name && t.boundary == i))
+            else {
+                return Ok(());
+            };
+            if trim.projected.is_some()
+                || trim.reparametrised.is_some()
+                || trim.source_pcurve.is_some()
+            {
+                return Ok(());
+            }
+            let samples = &trim.samples;
+            let mut pair = [
+                samples[0].surface.parameters,
+                self.whole_turn_end(edge, curve, id, trim, dec)?
+                    .unwrap_or(samples.last().expect("rim").surface.parameters),
+            ];
+            if !boundary.orientation {
+                pair.reverse();
+            }
+            let span = pair[1][0] - pair[0][0];
+            if (span.abs() / period - 1.).abs() > 1e-8
+                || samples.iter().any(|s| {
+                    (s.surface.parameters[1] - pair[0][1]).abs() > 1e-8 * pair[0][1].abs().max(1.)
+                })
+            {
+                return Ok(());
+            }
+            let minimum = pair[0][0].min(pair[1][0]);
+            offsets[i] = ((low - minimum) / period).round() * period;
+            low = minimum + offsets[i];
+            for point in &mut pair {
+                point[0] += offsets[i];
+            }
+            ends[i] = pair;
+            vertices[i] = edge.vertices[0];
+            rims[i] = (usage.edge, usage.forward == boundary.orientation);
+            tolerance = tolerance.min(edge.tolerance_mm().to_f64_nearest());
+        }
+        let [[a, b], [c, d]] = ends;
+        if vertices[0] == vertices[1]
+            || (b[0] > a[0]) == (d[0] > c[0])
+            || ((b[0] - a[0]) * (c[1] - b[1]) > 0.) != face.same_sense
+        {
+            return Ok(());
+        }
+        let sides = [[b, c], [a, d]];
+        let mut check = SampledCheck {
+            body: body.name.clone(),
+            scope: face.name.clone(),
+            check: "export.periodic-seam-sampled-correspondence",
+            samples: 0,
+            maximum_residual_mm: 0.,
+            converged: 0,
+        };
+        let controls = match fit_cut(surface, sides, tolerance, &mut check, dec) {
+            Ok(Some(controls)) => controls,
+            Err(error) if crate::tolerant::native::control(&error) => return Err(error),
+            _ => return Ok(()),
+        };
+        self.checks.push(check);
+        self.bands.insert(
+            face.name.clone(),
+            Band {
+                rims,
+                vertices,
+                sides,
+                offsets,
+                controls,
+            },
+        );
+        Ok(())
+    }
+
+    pub(in super::super) fn band_bound(
+        &mut self,
+        builder: &mut Builder<'_>,
+        face: &TolerantFace,
+        surface: u64,
+        vertices: &[Option<u64>],
+        edges: &[Option<u64>],
+    ) -> Result<Option<u64>, Error> {
+        let Some(band) = self.bands.remove(&face.name) else {
+            return Ok(None);
+        };
+        let scale = self.import.source.mm_per_unit.to_f64_nearest();
+        let spans = (band.controls.len() - 1) / 3;
+        let mut points = Vec::with_capacity(band.controls.len());
+        for point in band.controls {
+            let coords = point
+                .into_iter()
+                .map(|x| number(x / scale))
+                .collect::<Result<_, _>>()?;
+            points.push(builder.add("CARTESIAN_POINT", vec![text(""), Param::List(coords)])?);
+        }
+        let knots = (0..=spans)
+            .map(|i| number(i as f64 / spans as f64))
+            .collect::<Result<_, _>>()?;
+        let mult = (0..=spans)
+            .map(|i| Param::Number(if i == 0 || i == spans { "4" } else { "3" }.into()))
+            .collect();
+        let basis = builder.add(
+            "B_SPLINE_CURVE_WITH_KNOTS",
+            vec![
+                text(""),
+                Param::Number("3".into()),
+                references(points),
+                Param::Enum("UNSPECIFIED".into()),
+                boolean(false),
+                boolean(false),
+                Param::List(mult),
+                Param::List(knots),
+                Param::Enum("UNSPECIFIED".into()),
+            ],
+        )?;
+        let mut traces = Vec::with_capacity(2);
+        for [a, b] in band.sides {
+            traces.push(self.spline(builder, surface, [(a, 0.), (b, 1.)].into_iter())?);
+        }
+        let seam = builder.add(
+            "SEAM_CURVE",
+            vec![
+                text(""),
+                reference_to(basis),
+                references(traces),
+                Param::Enum("CURVE_3D".into()),
+            ],
+        )?;
+        let [start, end] = band
+            .vertices
+            .map(|i| vertices[i].expect("active rim vertex"));
+        let edge = builder.add(
+            "EDGE_CURVE",
+            vec![
+                text(""),
+                reference_to(start),
+                reference_to(end),
+                reference_to(seam),
+                boolean(true),
+            ],
+        )?;
+        let mut uses = Vec::with_capacity(4);
+        for (i, (rim, forward)) in band.rims.into_iter().enumerate() {
+            uses.push(builder.oriented(edges[rim].expect("active rim"), forward)?);
+            uses.push(builder.oriented(edge, i == 0)?);
+        }
+        if face.same_sense {
+            uses.rotate_left(2);
+        }
+        let wire = builder.add("EDGE_LOOP", vec![text(""), references(uses)])?;
+        Ok(Some(builder.add(
+            "FACE_OUTER_BOUND",
+            vec![text(""), reference_to(wire), boolean(true)],
+        )?))
+    }
+}

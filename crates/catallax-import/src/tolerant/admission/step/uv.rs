@@ -4,6 +4,8 @@ use super::super::{NativeTrim, SampledCheck, TolerantImport};
 use super::*;
 use crate::geometry_source::{Curve, Geometry};
 
+mod band;
+
 fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     (0..3).fold(0.0, |distance, axis| {
         libm::hypot(distance, a[axis] - b[axis])
@@ -83,6 +85,7 @@ pub(super) struct Writer<'a> {
     context: Option<u64>,
     checks: Vec<SampledCheck>,
     bases: BTreeMap<u64, u64>,
+    bands: BTreeMap<String, band::Band>,
 }
 
 impl<'a> Writer<'a> {
@@ -92,6 +95,7 @@ impl<'a> Writer<'a> {
             context: None,
             checks: Vec::new(),
             bases: BTreeMap::new(),
+            bands: BTreeMap::new(),
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -517,6 +521,10 @@ impl<'a> Writer<'a> {
         let width = last.curve.parameters[0] - first.curve.parameters[0];
         let scale = self.parameter_scale(builder, original, trim, dec)?;
         let reverse = width < 0.0;
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
         let count = trim.samples.len();
         let points = (0..count)
             .map(|index| {
@@ -526,7 +534,7 @@ impl<'a> Writer<'a> {
                     Some(end) if index + 1 == count => end,
                     _ => sample.surface.parameters,
                 };
-                (uv, sample.curve.parameters[0] * scale)
+                ([uv[0] + offset, uv[1]], sample.curve.parameters[0] * scale)
             })
             .collect();
         let period = self.written_period(builder, original, scale, dec)?;
@@ -686,7 +694,14 @@ impl<'a> Writer<'a> {
                 return Ok(None);
             }
         }
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
         let mut endpoints = vec![(first.surface.parameters, t0 * scale), (end_uv, t1 * scale)];
+        for (uv, _) in &mut endpoints {
+            uv[0] += offset;
+        }
         if t1 < t0 {
             endpoints.reverse();
         }
@@ -755,7 +770,11 @@ impl<'a> Writer<'a> {
         if associated.is_empty() {
             return Ok(basis);
         }
-        let seam = all_pcurves && surfaces.len() == 2 && surfaces[0] == surfaces[1];
+        let seam = all_pcurves
+            && trims.len() == 2
+            && trims[0].face == trims[1].face
+            && surfaces.len() == 2
+            && surfaces[0] == surfaces[1];
         builder.add(
             if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
             vec![

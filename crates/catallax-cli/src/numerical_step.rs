@@ -105,18 +105,8 @@ pub(crate) fn build_recipe<T>(
     };
     let response = match &original {
         BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
-            route(recipe, step, refusal, export_tolerance.is_none()).and_then(|route| {
-                follow(
-                    route,
-                    step,
-                    refusal,
-                    recipe,
-                    files,
-                    out,
-                    export_tolerance,
-                    dec,
-                )
-            })
+            route(recipe, step, refusal, export_tolerance.is_none())
+                .and_then(|route| follow(route, step, recipe, files, out, export_tolerance, dec))
         }
         _ => None,
     };
@@ -130,6 +120,7 @@ pub(crate) fn build_recipe<T>(
 /// for want of it. Any other answer of the preflight stands.
 pub(crate) fn after_loft_preflight(
     recipe: &Recipe,
+    files: &ImportFiles<'_>,
     preflight: &Value,
     out: &Path,
     dec: &mut Decider,
@@ -144,26 +135,14 @@ pub(crate) fn after_loft_preflight(
     let step = StepId::new(refusal["step"].as_str()?).ok()?;
     let refusal = Refusal::new(code, refusal["detail"].as_str().unwrap_or_default());
     let opened = route(recipe, &step, &refusal, true)?;
-    follow(
-        opened,
-        &step,
-        &refusal,
-        recipe,
-        &ImportFiles::new(),
-        out,
-        None,
-        dec,
-    )
+    follow(opened, &step, recipe, files, out, None, dec)
 }
 
 /// The response of the evaluator `route` chose after the exact evaluation
-/// stopped at `stopped` with `refusal`, or `None` where the exact verdict
-/// stands.
-#[allow(clippy::too_many_arguments)]
+/// stopped at `stopped`, or `None` where the exact verdict stands.
 fn follow(
     route: Route,
     stopped: &StepId,
-    refusal: &Refusal,
     recipe: &Recipe,
     files: &ImportFiles<'_>,
     out: &Path,
@@ -182,13 +161,9 @@ fn follow(
         })
     };
     match route {
-        // The sweep evaluator reads no embedded source. The request is
-        // still a numerical one, so its refusal moves to this manifest.
-        Route::Sweep if crate::import_recipe::uses_files(recipe) => {
-            Some(Ok(geometry_refusal(stopped, refusal)))
-        }
         Route::Sweep => Some(publish_sweep(
             recipe,
+            files,
             export_tolerance,
             out,
             dec,
@@ -788,6 +763,7 @@ fn stand_in_refusal() -> Refusal {
 /// default where the request states none.
 fn publish_sweep(
     recipe: &Recipe,
+    files: &ImportFiles<'_>,
     tolerance: Option<&Rational>,
     out: &Path,
     dec: &mut Decider,
@@ -796,15 +772,21 @@ fn publish_sweep(
     let tolerance = tolerance
         .cloned()
         .unwrap_or_else(|| NumericalOptions::default().tolerance_mm);
-    let prepared = prepare_sweep(recipe, &tolerance, dec);
+    let prepared = prepare_sweep(recipe, files, &tolerance, dec);
     publish_swept(prepared, recipe, &tolerance, out, dec, publication)
 }
 
 type Swept = Result<catallax_features::general_sweep::RecipeCandidate, BuildError>;
 
-fn prepare_sweep(recipe: &Recipe, tolerance: &Rational, dec: &mut Decider) -> Swept {
-    catallax_features::general_sweep::prepare_recipe(
+fn prepare_sweep(
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Swept {
+    catallax_features::general_sweep::prepare_recipe_with_files(
         recipe,
+        files,
         NumericalOptions {
             tolerance_mm: tolerance.clone(),
             vertex_tolerance_mm: None,
@@ -886,7 +868,7 @@ fn publish_explicit_recipe(
     // The wrapper has always sent a sweep recipe with no attachment to
     // sweep admission by its text, before any exact evaluation.
     if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
-        let prepared = prepare_sweep(recipe, tolerance, dec);
+        let prepared = prepare_sweep(recipe, files, tolerance, dec);
         // So no exact refusal has chosen a route here. Preparation may
         // stop at a bend or twist that the exact evaluation would have
         // reached too. Then the retained evaluator is asked, as it is in
@@ -899,7 +881,6 @@ fn publish_explicit_recipe(
             && let Some(response) = follow(
                 Route::Retained,
                 step,
-                refusal,
                 recipe,
                 files,
                 out,

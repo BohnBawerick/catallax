@@ -12,6 +12,7 @@ pub(super) struct Band {
     vertices: [usize; 2],
     sides: [[Uv; 2]; 2],
     offsets: [f64; 2],
+    pub(super) bounded_u: Option<[[f64; 2]; 2]>,
     controls: Vec<Point>,
 }
 
@@ -63,6 +64,18 @@ fn fit_cut(
                 }
             }
             if maximum > tolerance {
+                if span == 0 && depth == 0 {
+                    // Subdivision cannot bring distinct endpoints together.
+                    for t in [0., 1.] {
+                        let a = sample(0, t)?;
+                        let b = sample(1, t)?;
+                        if distance(&a.point_mm, &b.point_mm) + a.uncertainty_mm + b.uncertainty_mm
+                            > tolerance
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
                 break;
             }
         }
@@ -98,28 +111,44 @@ impl Writer<'_> {
         let Some(surface) = self.import.native_surface(id) else {
             return Ok(());
         };
-        let Some(period) = surface.periods()[0] else {
-            return Ok(());
-        };
         use crate::geometry_source::Surface as Carrier;
         let geometry = builder.parsed.geometry(id, dec)?;
-        if !matches!(
-            geometry,
-            Geometry::Surface(
-                Carrier::Cylinder(..)
+        let mut bounded_u = None;
+        let (mut low, period) = match (&geometry, surface.periods()[0]) {
+            (
+                Geometry::Surface(
+                    Carrier::Cylinder(..)
                     | Carrier::Cone(..)
                     | Carrier::Sphere(..)
-                    | Carrier::Torus(..)
-            )
-        ) {
-            return Ok(());
-        }
+                    | Carrier::Torus(..),
+                ),
+                Some(period),
+            ) => (0., period),
+            (Geometry::Surface(Carrier::Extrusion(..)), None) => {
+                // A closed B-spline profile need not extend periodically.
+                // Use the two actual chart limits; fit_cut checks that the
+                // two generators agree before either rim is changed.
+                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                for index in 0..surface.chart_count() {
+                    let [Some(a), Some(b)] = &surface.domain(index)[0] else {
+                        return Ok(());
+                    };
+                    lo = lo.min(a.to_f64_nearest());
+                    hi = hi.max(b.to_f64_nearest());
+                }
+                if !lo.is_finite() || !hi.is_finite() || hi <= lo {
+                    return Ok(());
+                }
+                bounded_u = Some([[lo, hi]; 2]);
+                (lo, hi - lo)
+            }
+            _ => return Ok(()),
+        };
         let mut rims = [None; 2];
         let mut vertices = [0; 2];
         let mut ends = [[[0.; 2]; 2]; 2];
         let mut offsets = [0.; 2];
-        let mut low = 0.;
-        let mut tolerance = 1e-8_f64;
+        let mut tolerance = 5e-8_f64;
         for (i, boundary) in face.loops.iter().enumerate() {
             if let Some(index) = boundary.vertex {
                 if !matches!(geometry, Geometry::Surface(Carrier::Sphere(..))) {
@@ -158,7 +187,8 @@ impl Writer<'_> {
                 return Ok(());
             };
             if edge.vertices[0] != edge.vertices[1]
-                || parameter_kind(builder, curve, dec)? != Some(1)
+                || parameter_kind(builder, curve, dec)?
+                    != Some(if bounded_u.is_some() { 2 } else { 1 })
             {
                 return Ok(());
             }
@@ -180,6 +210,26 @@ impl Writer<'_> {
                 self.whole_turn_end(edge, curve, id, trim, dec)?
                     .unwrap_or(samples.last().expect("rim").surface.parameters),
             ];
+            if let Some(limits) = &mut bounded_u {
+                if trim.reconstructed || samples.len() < 4 {
+                    return Ok(());
+                }
+                let inner = &samples[1..samples.len() - 1];
+                let width = inner.last().expect("interior").surface.parameters[0]
+                    - inner[0].surface.parameters[0];
+                if width.abs() < period * 0.5
+                    || inner.windows(2).any(|s| {
+                        (s[1].surface.parameters[0] - s[0].surface.parameters[0]) * width <= 0.
+                    })
+                {
+                    return Ok(());
+                }
+                if width < 0. {
+                    limits[i].reverse();
+                }
+                pair[0][0] = limits[i][0];
+                pair[1][0] = limits[i][1];
+            }
             if !boundary.orientation {
                 pair.reverse();
             }
@@ -208,6 +258,12 @@ impl Writer<'_> {
                     uv[0] += low;
                 }
             }
+        }
+        // The seam basis runs up the chart regardless of source bound order.
+        if ends[0][0][1] > ends[1][0][1] {
+            ends.swap(0, 1);
+            rims.swap(0, 1);
+            vertices.swap(0, 1);
         }
         let [[a, b], [c, d]] = ends;
         if vertices[0] == vertices[1]
@@ -238,6 +294,7 @@ impl Writer<'_> {
                 vertices,
                 sides,
                 offsets,
+                bounded_u,
                 controls,
             },
         );

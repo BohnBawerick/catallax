@@ -663,7 +663,11 @@ impl<'a> Writer<'a> {
         };
         let first = trim.samples.first().expect("admitted native trim");
         let last = trim.samples.last().expect("admitted native trim");
-        let end_uv = end.unwrap_or(last.surface.parameters);
+        let mut start_uv = first.surface.parameters;
+        let mut end_uv = end.unwrap_or(last.surface.parameters);
+        if let Some(limits) = self.bands.get(&trim.face).and_then(|band| band.bounded_u) {
+            [start_uv[0], end_uv[0]] = limits[trim.boundary];
+        }
         let t0 = first.curve.parameters[0];
         let t1 = last.curve.parameters[0];
         let width = t1 - t0;
@@ -684,10 +688,7 @@ impl<'a> Writer<'a> {
         for (index, sample) in trim.samples.iter().enumerate() {
             dec.charge_work(1)?;
             let fraction = (sample.curve.parameters[0] - t0) / width;
-            let uv = std::array::from_fn(|axis| {
-                first.surface.parameters[axis]
-                    + fraction * (end_uv[axis] - first.surface.parameters[axis])
-            });
+            let uv = interpolate(start_uv, end_uv, fraction);
             let Ok(location) = surface.location(uv) else {
                 return Ok(None);
             };
@@ -718,7 +719,7 @@ impl<'a> Writer<'a> {
             .bands
             .get(&trim.face)
             .map_or(0., |band| band.offset(trim.boundary));
-        let mut endpoints = vec![(first.surface.parameters, t0 * scale), (end_uv, t1 * scale)];
+        let mut endpoints = vec![(start_uv, t0 * scale), (end_uv, t1 * scale)];
         for (uv, _) in &mut endpoints {
             uv[0] += offset;
         }

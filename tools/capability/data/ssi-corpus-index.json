@@ -1,0 +1,482 @@
+{
+ "cases": {
+  "c1_cone_plane_ellipse": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "0a848c6865e2f628341357aa2dbebee20c6a33c67c2d17b394b04e9781d0a3ff"
+  },
+  "c1_cone_plane_hyperbola": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "6fdbf0672ce3fde08bc5fe803353bc7c81ce0352e8cab0432ecf2032da67967e"
+  },
+  "c1_cyl_cyl_two_loops": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "ca174d15f96833085b87432712f60428fa74f8c54d35c6234db8075983840548"
+  },
+  "c1_plane_cyl_ellipse": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "fbc14e928de0528441c84567fb5561242836a0c2399581e5322365d13f919141"
+  },
+  "c1_plane_halfcyl_arc": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "7a91e6cad37b9b213b6614a3930d4866fccce449e2ee4db66a4a5ab52a92b926"
+  },
+  "c1_plane_sphere_circle": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "8d85ec186f76013a4415f981a112b6fc3d5a6d02c2a139141d483259bd64df3d"
+  },
+  "c1_sphere_cyl_two_loops": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "20552f45924e15ee2d0390d7a91597f5a2ce253d0610bc6b3d20da7865419952"
+  },
+  "c1_torus_plane_nested": {
+   "cell": "I1/ssi/transversal",
+   "sha256": "e743ac00b4846a1c9904a35ee4376ea32544a36f42f64b7bd055abe3e096a32b"
+  },
+  "c1n_cylN_plane_ellipse": {
+   "cell": "I2/ssi/transversal",
+   "sha256": "b97ddfa8b35a6307a6fb02a8e09b2d419a22c00fd2f621f2d33c183408c022a2"
+  },
+  "c1n_parab_parab_circle": {
+   "cell": "I3/ssi/transversal",
+   "sha256": "94e980382837ec4f19206f2870c324290874255cc95d6ac414bdb0eebb0bb13a"
+  },
+  "c1n_parab_plane_circle": {
+   "cell": "I2/ssi/transversal",
+   "sha256": "2df3116a70ec05ebce21a704e9508a4cfbd974963bfa2a5c4b938e7344ccc6c1"
+  },
+  "c1n_saddle_plane_hyperbola": {
+   "cell": "I2/ssi/transversal",
+   "sha256": "e8e634339f96445ec8b0b6f5235c904353cb1e8becd1845d71794ab16d4e4cc8"
+  },
+  "c1n_sphereN_cylN_two_loops": {
+   "cell": "I3/ssi/transversal",
+   "sha256": "65279ba08c6a7da027f9790a8c390fc6d51663bbe222b7ce7458a3cb3e82561e"
+  },
+  "c1n_torusN_planeN_nested": {
+   "cell": "I3/ssi/transversal",
+   "sha256": "00057673ab916da3c5587abec06bf69579a8299c3bc868da1872fdaf27d4c953"
+  },
+  "c2_cones_tangent_ruling": {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "sha256": "6df1f8a78427db37437e7adabf80830a67e2ffffcf8c8aa804d7a62d5f0aeec9"
+  },
+  "c2_cyl_cyl_external": {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "sha256": "b45fac56492845b3ab63cb996f9606dea7ea56c48f7b3c2d4efc8ebde59bf0df"
+  },
+  "c2_cyl_on_plane": {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "sha256": "a055dbb8883fd546bc8b3acaf831c43f0a5fdd58a06394262fb44c5dbd92fd28"
+  },
+  "c2_sphere_in_cyl": {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "sha256": "9f1e3da5327a1738feaf922735c171e5a910e5cf17923561dab670ef5267c22c"
+  },
+  "c2_sphere_in_torus": {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "sha256": "ab5267f74f740c23b66d59511423186cfa268920aa825e01192c6e6d4e8dadac"
+  },
+  "c2n_cylN_on_planeN": {
+   "cell": "I4/ssi/tangent-curve/spline-spline",
+   "sha256": "9803f033546fb20c055d825e767df684dd4ab9ed33c0c582c35e40b35b8fd2cb"
+  },
+  "c2n_parabcyl_plane": {
+   "cell": "I4/ssi/tangent-curve/spline-analytic",
+   "sha256": "2ca69a8790e4f958d79a6b43f387df9be401b7fde7392c1385fd6279169edbe6"
+  },
+  "c2n_quartic_circle": {
+   "cell": "I4/ssi/tangent-curve/spline-analytic",
+   "sha256": "bce71395ed8defaed62dcd6c01c1fd16cac2304e9c2a36e66cdc07ac7d3dd7db"
+  },
+  "c2n_quartic_contact_parabola": {
+   "cell": "I4/ssi/tangent-curve/spline-spline",
+   "sha256": "960894fbee6895d10ac65dc81121f28c3c89871f87703581f90f4390a2d5398a"
+  },
+  "c2n_sphereN_in_cyl": {
+   "cell": "I4/ssi/tangent-curve/spline-analytic",
+   "sha256": "4d29f5e72a382bed2a1f99314084d0ca2587e2a1b18527d47508a0080ef7b0cb"
+  },
+  "c3_sphere_on_plane": {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "sha256": "da7a23bd6107d84169acdf021f3feab2e11d199765b1120bff5a0dd288e5678e"
+  },
+  "c3_sphere_torus_outer": {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "sha256": "362ce59b15f244fa3358c05af4966f3b2141398ad5f59c81ceabe55d50f19147"
+  },
+  "c3_spheres_external": {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "sha256": "3e094c7fa161709382b79d96f387ca77b067a5b2e3679a6b0f6f8d70570116c5"
+  },
+  "c3_spheres_internal": {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "sha256": "594449120e3dc2de672d7c1a645e2202703f70b892b8245a174ec6373f8e0da1"
+  },
+  "c3n_four_points": {
+   "cell": "I4/ssi/isolated-point/spline-analytic",
+   "sha256": "2c1b7ce7701a342ba015f67cb846b7e063ef1193cea2c6beed0f73d3cd6f9592"
+  },
+  "c3n_parab_apex": {
+   "cell": "I4/ssi/isolated-point/spline-analytic",
+   "sha256": "047f92a0b5865481d5d6c92b74aa9ad15f694a451c69c5978247858f7ca85fd8"
+  },
+  "c3n_parab_parab_apex": {
+   "cell": "I4/ssi/isolated-point/spline-spline",
+   "sha256": "238b6a006ec8bc36db5166e5b579d8bddf1513a8780aa9d63d92fcbea71d8eea"
+  },
+  "c4_cone_apex_plane": {
+   "cell": "I1/ssi/singular",
+   "sha256": "dc0a557f61c991cb6ac0bf71dfc2f15bc7b69587934bfb6199a0c99ddcea03c0"
+  },
+  "c4_steinmetz": {
+   "cell": "I1/ssi/singular",
+   "sha256": "93bb1f24e868ede8b9b452808a2995bfef3688f49e83e6d8935b23b059cd76fe"
+  },
+  "c4_viviani_figure8": {
+   "cell": "I1/ssi/singular",
+   "sha256": "df452a592b99c80dd1eb451eb9d7ba1861d66c5ffdabbc2553bf7fa963a2de62"
+  },
+  "c4n_cusp": {
+   "cell": "I2/ssi/singular",
+   "sha256": "019d9a8d7cb369bc8749fd66b5d0b0415b0afb08fff04ea10767d367f2b46b01"
+  },
+  "c4n_saddle_tangent_plane": {
+   "cell": "I2/ssi/singular",
+   "sha256": "29858bb299e61e495342d6a7013609366bdfc7f5e2a254d4c2f4039d04b6e94f"
+  },
+  "c4n_viviani_nurbs": {
+   "cell": "I3/ssi/singular",
+   "sha256": "4de6a49f9f1116418e14b901a6fd1ae9db5c94ef0ea4cf8be79509816a9eeec2"
+  },
+  "c5_corner_to_corner": {
+   "cell": "I1/ssi/boundary",
+   "sha256": "5be1551cd4ec215267214127021c9f059ebc40434d866eecbf5e422d3531a37d"
+  },
+  "c5_curve_on_edge": {
+   "cell": "I1/ssi/boundary",
+   "sha256": "85e84dc9c19202b01383a2c04657bcbd3027d5d10c27355b63822eb663ffb276"
+  },
+  "c5_cyl_end_circle": {
+   "cell": "I1/ssi/boundary",
+   "sha256": "cf93e74f4c217267411ce53d12b412dd57335ffe5a04e494e11f962df9eda1ee"
+  },
+  "c5_cyl_quilt_seam": {
+   "cell": "I1/ssi/boundary",
+   "sha256": "deafe084b1582b850c31a578db2ad10342d868a7d7244fcddfd713d0edbed8de"
+  },
+  "c5_hemisphere_equator": {
+   "cell": "I1/ssi/boundary",
+   "sha256": "59a5493ebc0d125c5583b78e62aef00f08da72495ae0f09ef7c601c761964022"
+  },
+  "c5_shared_border_L": {
+   "cell": "I1/ssi/boundary",
+   "sha256": "b15073e3d0aa4a4fafd997df76ed25f7e270a9bf60ff5edd787f368b4cb923b5"
+  },
+  "c5n_curve_on_edge": {
+   "cell": "I2/ssi/boundary",
+   "sha256": "04e1d3361694e74f0da182834a96ad0951d77f2d12710932dc3533c1c04cba7a"
+  },
+  "c5n_cylN_quilt_seam": {
+   "cell": "I3/ssi/boundary",
+   "sha256": "b69abea5848f4c37c2ec16ff39802ce5cd0bac20e622c18e683003ed35c0260f"
+  },
+  "c6_cyl_overlap": {
+   "cell": "I1/ssi/coincident",
+   "sha256": "37283510c23cf9819fcb852f4053546d58542bc20d9cbc703d54a252618837ba"
+  },
+  "c6_planes_identical": {
+   "cell": "I1/ssi/coincident",
+   "sha256": "7403d7ca02cdca77b0e6a45893d488ed1e002faf00050152966908900a68fe34"
+  },
+  "c6_planes_overlap": {
+   "cell": "I1/ssi/coincident",
+   "sha256": "13c312151de12a2192f9ef88c15f3d7b315497d0ec11d80674575081a6b61449"
+  },
+  "c6_spheres_overlap": {
+   "cell": "I1/ssi/coincident",
+   "sha256": "026edf0b8c2ea9608af161b71e4abab9b5a9f8b895235a8b8267babd5b867506"
+  },
+  "c6n_cyl_vs_nurbscyl": {
+   "cell": "I2/ssi/coincident",
+   "sha256": "44986ee1eee697cf457ba6d783fd432afdf698731f7964cce43e26fbc72f2137"
+  },
+  "c6n_plane_vs_nurbsplane": {
+   "cell": "I2/ssi/coincident",
+   "sha256": "8df95939e30827ba83a4a206b85dffd1d38950208f1fc9d80e5b530f59f31dc5"
+  },
+  "c6n_sphere_vs_nurbssphere": {
+   "cell": "I2/ssi/coincident",
+   "sha256": "4c4cc5075ddef84a48e530e3c1d94e48f93f108c8aab150af7a37d540e76c0e3"
+  },
+  "c7_angle_planes_1e-3": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "7ba552c9f802fd0c82bc0cdd4ea10029979ec090347cc406765550fa6e6d76ae"
+  },
+  "c7_angle_planes_1e-4": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "f9a08cb113c02659b0c9702a241c389b98cdd02d7de370621058343cb41a1023"
+  },
+  "c7_angle_planes_1e-5": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "42c2aaf2a7aeb44c22a754b22794dfc1defdbda5e6d45ce211ce99784df9ec6a"
+  },
+  "c7_angle_planes_1e-6": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "9a06efedd1a7dae3a385129efb06f5405115ddc07d94050f347fada3017c8740"
+  },
+  "c7_angle_planes_1e-7": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "5f5f0332939b1f0e6e892e5a07835405739a0c425f7fdbe323ead2528360f3c5"
+  },
+  "c7_angle_planes_1e-8": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "7cee1eb7402d944ffd259fa62c6a104bffa60fe973d7a6a108066583d331bd8e"
+  },
+  "c7_offset_planes_1e-3": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "b9d7ea9c4af8515c1f681433b5013bfe33811c66a4073d1d02d4ad568a7c3d1d"
+  },
+  "c7_offset_planes_1e-5": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "8985ba062faac1dff06436cafc8571f8382216b3ab400875c248161c03adaa6b"
+  },
+  "c7_offset_planes_1e-7": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "b0f76170f1a2cc2bc7d79eee32d4185109f6bd1ce9d9643f48efcc234258ab09"
+  },
+  "c7_offset_spheres_1e-3": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "e7ca3a9e290d6d0a22aaa82d5b2e88875d955360c4e8156f4b50a4f4e934e956"
+  },
+  "c7_offset_spheres_1e-5": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "904f53ffd579f3462e2d68996d4a3930a76bba9a54e885b31a391e91610f0bcd"
+  },
+  "c7_offset_spheres_1e-7": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "1f3518aeca81b3ab5639f57ff9826a9ef1910519c9dbc8f3c88456aab33fa9be"
+  },
+  "c7_sunk_cyl_1e-3": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "94680ba98370c83b0b17f5c89444b7ee9e1fc76bd7f0be4191f8896a4b859f3a"
+  },
+  "c7_sunk_cyl_1e-4": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "a6c10e1d3c3b296ba8054459029633869e117eba8ac5f6e10392d5323e143a4f"
+  },
+  "c7_sunk_cyl_1e-5": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "1939b2db500d12f81d578b21e2f936b10f4a3b60c6ea44aa51d893e6e1fb5e31"
+  },
+  "c7_sunk_cyl_1e-6": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "750b5d9e9418ce40442b42ae67346f62ebe746e79ba6c4acec6c307ad4280c3e"
+  },
+  "c7_tiny_loop_parab_1e-4": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "b34b0fbbbc5154c697b93d64dfd75bd4b77b8834b2f9aebd64f4ad310d6d6dd4"
+  },
+  "c7_tiny_loop_parab_1e-5": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "a96b5106574d01a5a21d9f01265cb6291920a2804acc984b580f0830e01babc2"
+  },
+  "c7_tiny_loop_parab_1e-6": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "9c58109515f79d9c70fca1f6897dd5e4e156ea0f7cb3969652cde044129296fa"
+  },
+  "c7_tiny_loop_parab_1e-7": {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "sha256": "82b38d312068beb3fbf39870016dda0a6144d7979835f0654a5f9b51ca1e63fc"
+  },
+  "c7_tiny_loop_sphere_1e-4": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "6cc7e2c8cacd3808855569befe1dbdb92c88898f70ced6dab283573f637566c1"
+  },
+  "c7_tiny_loop_sphere_1e-5": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "a9359e5a362d9c693992f8a2801111756328e9188b4defb5a19aa56f0f1bcd77"
+  },
+  "c7_tiny_loop_sphere_1e-6": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "89d6b785552a8adb1b3bcd3f75964d1cd1af9bced687cdb853c094645a542357"
+  },
+  "c7_tiny_loop_sphere_1e-7": {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "sha256": "29018a8e14e0d1813f3a87235510c55ee32c4f1f19934ebe3d8be28dace183d5"
+  },
+  "c8_cone_plane_seam": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "f1aa7f4ad9479328937e818417db9e0db42adde263223cf6ae2af6eb47587dcc"
+  },
+  "c8_cyl_plane_seam_line": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "8f612204d6142d16abd6b03c31d283d591d391bee960ae98c62e71c7177d8206"
+  },
+  "c8_sphere_cyl_through_poles": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "f34d12d4bfa74007d615cc9acafb4f7ab0817df1c5c34dfd91267472ed6db5e3"
+  },
+  "c8_sphere_plane_poles": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "0da5bfe354438c2be26f36a87974cab4691321e0ae2bc7591b4779d6d18fbc9b"
+  },
+  "c8_sphere_plane_poles_seam": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "e9407842b69d3b2a3bf3fc2be9fb43e18304714b5ddb49a123e0430a9791c524"
+  },
+  "c8_sphere_polar_cap": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "5a3feda754fc5e5ca55d1059153e345f86c3dbb9371d5ae0a53ef5f8d36af16a"
+  },
+  "c8_torus_axis_plane_seam": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "09cfce823467d2b794ce9c93c2bd55800280765215a717ba3bf0014e35e2842a"
+  },
+  "c8_torus_equator_seam": {
+   "cell": "I1/ssi/seam-pole",
+   "sha256": "5dcf05f5f4e0a68b1149c1c65c99f1d14d112265086465b167942f82998c8d0e"
+  },
+  "c8n_cylN_seam_line": {
+   "cell": "I2/ssi/seam-pole",
+   "sha256": "e2d1f4c82ea7ed0ca2f87cc4d4dcb47c805eb047654940940ba3a22ab5470390"
+  },
+  "c8n_sphereN_polar_cap": {
+   "cell": "I2/ssi/seam-pole",
+   "sha256": "32455f05e201d16023bcf7c07c2ce3cfd86e813815ca194da153aa7a2a3ea33f"
+  },
+  "c8n_sphereN_poles": {
+   "cell": "I2/ssi/seam-pole",
+   "sha256": "bd65b3f7679bccb16fd87a4877da987e577801a304f038b6494524b168f16904"
+  },
+  "c8n_torusN_equator_seam": {
+   "cell": "I2/ssi/seam-pole",
+   "sha256": "a5572025a251891cd73591be28b72d0d7c9b6951ab258fbfeba882ca2a82004d"
+  },
+  "c9n_deg6_circle": {
+   "cell": "I2/ssi/high-degree",
+   "sha256": "0ce25945d9ae0285491db408c26ab1156a01c9380ab111fb44afeee7022155eb"
+  },
+  "c9n_elevated_paraboloids": {
+   "cell": "I3/ssi/high-degree",
+   "sha256": "37e2b8f218907575222785f2dd9581e44669af9d2479a14f9441ce82e0976004"
+  },
+  "c9n_many_spans_plane_sphere": {
+   "cell": "I2/ssi/high-degree",
+   "sha256": "5df4d703dd7433898e4dd29e8c2dda35fb49df04a70c71d84740ed06a91105cc"
+  },
+  "c9n_rational_deg5_cyl_arc": {
+   "cell": "I2/ssi/high-degree",
+   "sha256": "ee1a3849f8c16dcd8f80941f64e8066c72f7f9e9d0c5232654be2b2193100ac4"
+  },
+  "c9n_rational_deg5_sphere_arc": {
+   "cell": "I2/ssi/high-degree",
+   "sha256": "4e17684f0e7770b4169ceeca6152276e26a6a61a9c19d4eb9eb97e78b9fcd6de"
+  },
+  "c9n_refined_torus_sphere": {
+   "cell": "I2/ssi/high-degree",
+   "sha256": "88f1aba4714531ffac99618e8ff5b0daa78d2d06bf5c003c1406c41d73a88ea8"
+  },
+  "y23_appendix_ex2": {
+   "cell": "I3/ssi/published",
+   "sha256": "33d5bd8f8255a8bbf16a48cd63a8f36396dabdc1f1ac31cdf5e4eade007b8163"
+  },
+  "y23_fig1a_two_loops_cross": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "c406c7f2cefc9e77f198621ac3cb98823b942c97451969c0567b2bc8d7471953"
+  },
+  "y23_fig1b_two_arcs_and_point": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "9b0ef53a116b4dd0577bd97304ed7ad8367240053d84a61f3c9319b4e57d086a"
+  },
+  "y23_fig1c_boundary_triangle": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "3538b9c78bc0c0e6b7c68ef02dc90dfbf563bd35202a986fcb1805487d52c327"
+  },
+  "y23_fig1d_two_quads": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "9a658cfac099fa6581be293c568b2d7aa5b56769a9541457a39431f6a0c6c3a2"
+  },
+  "y23_fig1e_loops_touching": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "3662ea48e00c2422da88830e268d7c891b2dea42a18a03875c83cee5e7179c80"
+  },
+  "y23_fig1f_high_order_contact": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "a73df91187c7acc101cd438b9f964eb82584bbd516aa958292784934eb58110b"
+  },
+  "y23_fig1g_three_points": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "e13864c8a12278985e2048d9b2954c9f0e384ce60b4b9dd558fb22442ce4ab36"
+  },
+  "y23_t2_ex1_tangent_line": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "ae4876cc998a078b7142e9107a58792f91a1ed30d0f702231aee5d2ef1ded4bf"
+  },
+  "y23_t2_ex2_tangential_curve": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "b0b8a8ab07d29401afd7d4564a70587632dbff1c61230c84d3014899fd544aad"
+  },
+  "y23_t2_ex3_loop_two_curves": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "aebc8f69a50ca4cdfd002fc014502506ca9c542bc657fe0cc12c1f69a2f70e28"
+  },
+  "y23_t2_ex4_tangential_curve_saddle": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "c21075e17de8601968e2aa4f5ecc296bf7e87eb5599860f46ab65f6268b63308"
+  },
+  "y23_t2_ex5_two_loops": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "b9fda66e9e991536fb61c55821d52cd2410221a901585109ab3d9efeb325ccc9"
+  },
+  "y23_t2_ex6_loop_and_point": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "ef724b5a66e059109e28b6dda9e62a8d9e56a93d7de6ef3cc3fe92ec9360d3b1"
+  },
+  "y23_t3_ex1_torus_ellipsoid": {
+   "cell": "I2/ssi/published",
+   "sha256": "c377e482bb32974743aa264b025b31dd4fde4effefda0dca1f4821d10239f280"
+  },
+  "y23_t3_ex2_torus_ellipsoid": {
+   "cell": "I2/ssi/published",
+   "sha256": "57d897b03d29085628fba77c9017f802609ce741cd1fab45552d182f8d9c4aeb"
+  },
+  "y23_t3_ex3_torus_ellipsoid": {
+   "cell": "I2/ssi/published",
+   "sha256": "16a5363aab185c2a85413c9147f23c0d777ec0ed48cae2cd359bacaf8cb1c069"
+  },
+  "y23_t3_ex4_torus_ellipsoid": {
+   "cell": "I2/ssi/published",
+   "sha256": "e5ba0c9444c03a0fa101c5e9be1556dc538bef661158cfbcea592d326727ef49"
+  },
+  "y23_t3_ex5_torus_ellipsoid": {
+   "cell": "I2/ssi/published",
+   "sha256": "8eacf147a568f22149e0c3712da7ddc11db4ce6b4e922b8099a1e68393ea646e"
+  },
+  "y23_t6_ex1_tangent_line": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "f4e96dc4f700e61a39338228b364ff74cef968f4bea48d6b2f57f9648b024c74"
+  },
+  "y23_t6_ex2_tangential_arc": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "f0ef54e385bb73daf175fc5db1e56ffd683c227d50beabc28c94e23317cf5da6"
+  },
+  "y23_t6_ex3_two_crossing_curves": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "e703aa66c52a65b91686f9c5e724077b1e082c7b1ff9009ccdba7e9230904af3"
+  },
+  "y23_t6_ex4_tangential_point": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012"
+  },
+  "y23_t6_ex5_four_boundary_curves": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "01f32a23119fc989dc43dc9f3bcea69f178f98f7be50cdd77b327d1275eba585"
+  },
+  "y23_t6_ex6_four_boundary_curves": {
+   "cell": "I3/ssi/reconstruction",
+   "sha256": "198004114f6c3fbd3104e3d7486ad24fb6db3d4b1b12c784a43cf8dfde89c557"
+  }
+ },
+ "commit": "b04c8a6093a8b3505d865d1dd874ec3879ccb1f9",
+ "url": "https://github.com/jyviko/ssi-corpus"
+}

@@ -131,6 +131,31 @@ Existing receipts are ingested read-only and labelled historical: the P1 census 
 - Edit chains: Catallax passes 20 of 26 (11 of 13 P0 to P5 chains, 0 of 3 phase 2 targets and 9 of 10 census parts).
 - SSI corpus as given: 63 of 119 answered, 63 of 95 evaluable pairs and 24 of 119 blocked by input handling, with no wrong answers.
 
+## Tiers
+
+| Tier | Jobs | When it runs | Where | Budget |
+| --- | --- | --- | --- | --- |
+| Fast | 64 positive jobs in 172 variants, 8 defect controls, 3 equivalence controls | Every pull request and every push to main | GitHub-hosted, one job | About 4 minutes after the build |
+| Nightly deep | The fast jobs plus slow, spline and full-corpus jobs | On a schedule and by manual dispatch | GitHub-hosted, sharded | About 30 minutes |
+| P1 census | 3,000 private STEP files | Only on request | A private host | About 12 hours |
+
+[generate.py](../tools/capability/generate.py) writes both manifests from closed-form truths and the vendored corpora, and a test fails when the committed manifests differ from what it writes. [run.py](../tools/capability/run.py) drives `catallax-verify stream` and the SSI runner, grades every variant with the oracle, writes one record per variant and keeps the kernel's answers, so `--regrade` can grade them again with another oracle version without running the kernel.
+
+The fast tier covers S1, S2, F1, F4, F5, E1, E4, E5, X2, I1, I2 and I4, each in base, turned and scaled poses (four poses for SSI pairs), plus four edit chains through build, edit, regenerate, display, export and reopen. Its controls run on the outputs of the same run, so they add no kernel time. On a 4-core machine the kernel work takes about 100 worker-seconds and the whole run about one minute.
+
+The nightly tier adds the slow Steinmetz intersection, the spline STEP imports and the other 107 pairs of the SSI corpus, fetched at the pinned commit whose case hashes [data/ssi-corpus-index.json](../tools/capability/data/ssi-corpus-index.json) records. It runs in four shards on GitHub-hosted runners after one build job, then merges the records into one scorecard and pairs it with the previous night's. Deep-only jobs get a 120-second deadline, which the 100M work allowance reaches first on a GitHub-hosted runner, so whether a job ends as a limit or a timeout does not depend on the host's speed. A run on GitHub-hosted runners took about 10 minutes: 7 for the build and under 3 for each shard. The slowest job that reached its work limit took 59 seconds.
+
+Two SSI cases state a nominal answer that their written input does not have. For `c2n_quartic_contact_parabola` the oracle proves it: both written sheets are graphs over the same affine grid, and after dyadic splits every Bernstein coefficient of their exact rational gap is positive, the smallest being 2263/409600000000000000000. Only an empty answer passes that job. For `y23_t6_ex4_tangential_point` the written patches are about 5.9e-17 apart, which no sampled check here can settle, so the manifest marks the case disputed and its checks stay indeterminate. Runner input refusals, such as closed spline directions whose written end rows differ, are also unjudged, never passed.
+
+The fast tier is a shadow check. It does not block a merge, and the paired comparison with the latest main run is shown in the job summary. It qualifies to become a required check after ten consecutive main runs in which every control behaves, every job keeps its verdict and the run stays within its budget. A maintainer makes it required; the suite does not.
+
+```sh
+cargo build --locked --release -p catallax-cli --bin catallax-verify -p catallax-intersect --example ssi_case
+python3 -B tools/capability/run.py tools/capability/manifests/fast.json --binary target/release/catallax-verify \
+  --ssi-runner target/release/examples/ssi_case --out "$OUT/run" --workers 4 --controls
+python3 -B tools/capability/capability.py reduce tools/capability/manifests/fast.json "$OUT/run/records.jsonl" --out "$OUT/card"
+```
+
 ## The P1 census profile
 
 The full P1 census is a replayable, versioned profile, [tools/capability/census/p1.json](../tools/capability/census/p1.json). No release rule, schedule or pull request starts it. It runs when someone asks for it, with the command below on a private host that holds the sources, and takes about twelve hours.

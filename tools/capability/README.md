@@ -9,8 +9,10 @@ Measures Catallax by specified jobs completed correctly. The rules are in [docs/
 | `historical.py` | Reads the published P1 census, edit-chain and SSI receipts as historical series. |
 | `capability.py` | Command line. |
 | `oracle/` | The independent checks: Part 21 parser, STEP B-rep integrator and classifier, closed-form truths and the SSI judge. |
+| `generate.py`, `manifests/` | Writes the fast and deep manifests from closed-form truths and the vendored corpora. |
+| `run.py`, `controls.py` | Runs a manifest against `catallax-verify` and the SSI runner, grades it with the oracle, and runs the defect and equivalence controls. |
 | `data/` | Vendored step-conformance parts (CC0) and thinned SSI corpus cases (MIT). |
-| `census/p1.json`, `census/p1.py` | The P1 STEP census as a versioned profile, run only on request. |
+| `census/p1.json`, `census/p1.py`, `census/exchange.py` | The P1 STEP census as a versioned profile, run only on request, with its file-exchange check. |
 
 ## Commands
 
@@ -20,7 +22,13 @@ python3 -B tools/capability/capability.py reduce MANIFEST RECORDS.jsonl --out "$
 python3 -B tools/capability/capability.py diff BEFORE/scorecard.json AFTER/scorecard.json --out "$OUT/diff"
 python3 -B tools/capability/capability.py freeze MANIFEST
 python3 -B -m unittest discover -s tools/capability -v
+python3 -B tools/capability/generate.py
+python3 -B tools/capability/run.py tools/capability/manifests/fast.json --binary target/release/catallax-verify --ssi-runner target/release/examples/ssi_case --out "$OUT/run" --workers 4 --controls
+python3 -B tools/capability/run.py tools/capability/manifests/deep.json --binary target/release/catallax-verify --ssi-runner target/release/examples/ssi_case --ssi-corpus SSI_CORPUS_CHECKOUT --out "$OUT/deep" --workers 4 [--shard K/N]
+python3 -B tools/capability/run.py MANIFEST --out "$OUT/run" --regrade
 ```
+
+`run.py` exits 1 when a control fails: a defect its checks did not catch or an equivalent form they rejected.
 
 `reduce` exits 1 when a job has no record or a job is wrong or crashed, and 2 when the manifest or a record breaks the contract (a duplicate, an unknown job, a stale digest or changed units). `diff` exits 1 when the comparison blocks promotion. `--partial` scores one shard of a split run without failing on the jobs other shards hold.
 

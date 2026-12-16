@@ -72,3 +72,22 @@ The [checkpoint count](../../archive/checkpoints/checkpoint-4.md#step-census) is
 | Checkpoint only | 13 | 24 | 00001046, 00002374, 00002438, 00002868, 00002873, 00002877, 00002879, 00003341, 00003701, 00003941, 00005930, 00007084, 00008543 |
 
 The other 17 files in the earlier set did not have that first blocker at the checkpoint. The two sets together cover 44 files.
+
+### Follow-up measurements
+
+The [P1 protocol](../step-census-phase-6/README.md) and [v0.7.0 recount](../../evidence/v0.7.0-comparison.md) define the inputs and pass rule. The release observer at `062cd5f9ea1a834a7b5997435eb05ac6ef0ca166` ran on all 3,000 matching SHA-256 inputs with one kernel thread, four observers, 6,144 MiB per process, a 600-second deadline per file and `u64::MAX` work for opening and export. The independent raw reader used OCP 8.0.1.1. No opening outcome changed against [the release rows](../../evidence/v0.7.0-p1.csv). **843 checked exports, up from 841, zero lost.** Both gains (`00003045`, `00008611`) already pass on main `a0a73e19dd72a37880cce64558f6b20f1af9295e`. Neither is a new whole-file pass from these repairs. The 43 timeouts and 15 memory limits are not passes. The SHA-256 of the sorted checked IDs (eight digits and LF per row) is `047ff15e9e1513e0473746ec4506ccf85f1cc8eef8e9b3b91bc374659d88a624`.
+
+Paired against that main on 899 distinct files (the [822 controls and 35 P8 inputs](../../evidence/p22-batch3-delivery-census.csv) plus the two shell sets, counting overlaps once):
+
+| Allowance per operation | Control passes, main → candidate | Control open + export work, main → candidate | P8 passes | D5 checked sheets added |
+| --- | --- | --- | --- | --- |
+| 20M | 779 → 779 | 2,772,907,914 → 2,772,907,447 | 0 → 0 | 17 in 10 files |
+| Uncapped | 822 → 822 | 2,926,809,560,557 → 2,926,809,560,090 | 0 → 0 | 17 in 10 files |
+
+The control body evidence did not change. Uncapped D5 kept 11 numerical and 9 sampled solids. Certified bodies rose from 2 to 19 and retained surfaces fell from 847 to 830. `00001058` and `00001762` gained valid subset exports. The remaining source-only sheets stay available by name, not as checked geometry.
+
+Of 2,943 files with both release and candidate work counters, 16 rose over 10%. Replaying all 16 on main left **one** combined increase over 10%: `00000402` (+14.85%, 200 newly checked sheets, outside the 27). Export alone also rose over 10% on `00001058`, `00001762`, `00002893` and `00005293` as sheets became exportable. None of the 822 controls cost more.
+
+Eleven of 12 ellipse-bearing P8 inputs supplied both work counters (`00009206` did not). Combined work was unchanged at 20M (209,087,134) and rose from 288,896,227,613 to 288,896,708,250 uncapped, at most 0.19% on any file. These are whole-batch figures. The aligned two-rim regression isolates the single read: 2,203,304 → 2,203,055 opening units, unchanged 31,594 export units and one valid numerical solid at both allowances.
+
+The crossing tube changed from sampled and raw-invalid to numerical and raw-valid (3,757,113 opening units, 314,014 export). The document checker expects only solids, so the flange fixture was checked separately with `raw_solid` and `raw_surface` on the same exported bytes. Both roots passed `BRepCheck_Analyzer`: one six-face solid and a one-face sheet with no solid. The mixed file gets no all-solids credit.

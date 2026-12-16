@@ -151,6 +151,19 @@ With the address-space limit raised to 12,000,000 KiB, head built nine bodies in
 
 All 2,065 head observations in this rerun matched `615068df7` apart from elapsed time and peak memory, including recorded charges and export digests. The full 413-file uncapped survey was not repeated; its historical results above are for `39b437804` and `a230d7bea`.
 
+## Rechecking the historical stops (16 Dec 2026)
+
+On `5963ea3bd` both 898-body files already open under `prlimit --as=4608000000`
+(4,500,000 KiB), one thread per observer and `--work-limit=18446744073709551615`.
+`00000623` wrote `opened.json` at 771,828,310 units, `00004332` at
+771,826,621. Both observers also exited successfully. This is the opening
+gate, not a claim that all 898 bodies are checked solids. Releasing chart
+filters between attempts was unnecessary.
+
+For `00002175` the [matched span experiment](p6-span-polynomial-construction.md)
+already records 240.69 s for the uncapped opening against half the P1 deadline
+(300 s), with identical ordered coefficients. This is not a new timing run.
+
 ## Review follow-up
 
 **Off-surface rule (16 Dec 2026).** Keep the least sampled residual, including

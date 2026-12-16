@@ -227,7 +227,14 @@ pub(crate) fn edge_box(
             let centre = enclose_point(&c.center, dec)?;
             hull.add(around(&centre, axis_index(&c.normal), &pad, &r));
         }
-        Curve::Intersection(branch) => {
+        Curve::Intersection(branch)
+            if branch.surfaces.iter().any(|&id| {
+                matches!(
+                    model.geom().surface(id),
+                    Surface::BSpline(SplineSupport::SplineFillet(_))
+                )
+            }) =>
+        {
             // A cap cut is bounded by the finite carrier it cuts. The
             // intersection's supporting plane alone has no finite box.
             let mut b = branch

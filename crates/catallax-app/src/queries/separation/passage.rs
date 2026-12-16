@@ -4,22 +4,22 @@
 use super::*;
 use catallax_shapes::RPoint3;
 
-struct Passage {
+struct Passage<'a> {
     axis: usize,
     centre: [Rational; 3],
-    section: Section,
+    section: Section<'a>,
 }
 
-enum Section {
+enum Section<'a> {
     Disk(Rational),
-    Rectangle(BoundingBox),
+    Rectangle(&'a BoundingBox),
 }
 
 fn coords(p: &Point3) -> Option<[Rational; 3]> {
     Some([p.x.as_rational()?, p.y.as_rational()?, p.z.as_rational()?])
 }
 
-impl Passage {
+impl Passage<'_> {
     fn transverse(&self) -> [usize; 2] {
         [(self.axis + 1) % 3, (self.axis + 2) % 3]
     }
@@ -148,7 +148,7 @@ impl Passage {
     }
 }
 
-fn pin(model: &Model, body: BodyId) -> Option<Passage> {
+fn pin(model: &Model, body: BodyId) -> Option<Passage<'static>> {
     let faces = model.faces_of_body(body);
     let wall = faces
         .iter()
@@ -234,7 +234,7 @@ pub(in crate::queries) fn passage(
             centre: std::array::from_fn(|i| {
                 &(&bounds.min[i] + &bounds.max[i]) / &Rational::from(2)
             }),
-            section: Section::Rectangle(bounds),
+            section: Section::Rectangle(&bounds),
         };
         for axis in 0..3 {
             window.axis = axis;

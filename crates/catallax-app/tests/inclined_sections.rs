@@ -15,6 +15,74 @@ fn vector(x: i64, y: i64, z: i64) -> RVector3 {
     RVector3::new(x.into(), y.into(), z.into())
 }
 
+#[test]
+fn fitted_sections_keep_the_cap_and_original_faces() {
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tools/predictor/corpus.json")).unwrap();
+    let loft = corpus
+        .as_object()
+        .unwrap()
+        .values()
+        .find_map(|v| {
+            v.as_array()?
+                .iter()
+                .find(|item| item["id"] == "loft-ruled-fillet-r1_10")
+        })
+        .unwrap()["inline"]
+        .to_string();
+    let mut failures = Vec::new();
+    for (name, source, height, normal) in [
+        (
+            "housing neck",
+            include_str!("../../../parts/P5-flanged-housing.json"),
+            [0, 15, 0],
+            vector(0, 1, 0),
+        ),
+        ("rounded loft", loft.as_str(), [0, 0, 1], vector(0, 0, 1)),
+    ] {
+        let recipe = catallax_recipe::Recipe::parse(source).unwrap();
+        let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
+        let [x, y, z] = height;
+        let plane = SectionPlane {
+            origin: RPoint3::new(x.into(), y.into(), z.into()),
+            normal,
+        };
+        let (result, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+            section_solid(&built.model, built.result, &plane, &mut Decider::default())
+        });
+        let cut = match result {
+            Ok(answer) => answer.value,
+            Err(error) => {
+                failures.push(format!("{name}: {error:?}, {work:?}"));
+                continue;
+            }
+        };
+        assert!(!work.exhausted);
+        assert!(
+            cut.face_sources
+                .values()
+                .flatten()
+                .any(|s| matches!(s, SectionSource::Original(_)))
+        );
+        assert!(
+            cut.face_sources
+                .values()
+                .flatten()
+                .any(|s| matches!(s, SectionSource::Cap(_)))
+        );
+        assert_eq!(
+            cut.model.faces_of_body(cut.body).len(),
+            cut.face_sources.len()
+        );
+        assert_eq!(
+            cut.model.edges_of_body(cut.body).len(),
+            cut.edge_sources.len()
+        );
+        eprintln!("{name}: {work:?}");
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
 fn at(x: i64, y: i64, z: i64) -> Pose {
     Pose::from_rational(Rotation::identity(), vector(x, y, z))
 }

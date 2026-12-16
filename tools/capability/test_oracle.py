@@ -148,5 +148,37 @@ class SsiJudge(unittest.TestCase):
                 self.assertTrue('fail' in (verdicts['ssi-spurious'], verdicts['ssi-accuracy']), verdicts)
 
 
+class ExactGap(unittest.TestCase):
+    def test_quartic_contact_sheets_are_disjoint_as_written(self):
+        # The c2n_quartic_contact_parabola sheets: z1 - z2 = w^4 nominally touches along w = 0, but the written
+        # control nets differ by a positive amount everywhere.
+        def sheet(extra):
+            points = []
+            for i in range(3):
+                for j in range(5):
+                    points.append([i - 1.0, j / 2 - 1.0, extra[j]])
+            return {'type': 'nurbs', 'degree': [2, 4], 'nu': 3, 'nv': 5, 'points': points, 'weights': [1.0] * 15}
+        touching = {'surfaces': [sheet([1, -1, 1, -1, 1]), sheet([0, 0, 0, 0, 0])],
+                    'expected': {'branches': [], 'isolated_points': []}}
+        # (2v - 1)^4 has Bernstein coefficients 1, -1, 1, -1, 1 and a zero at v = 1/2, so no proof.
+        self.assertIsNone(ssi.proven_disjoint(touching))
+        lifted = copy.deepcopy(touching)
+        for p in lifted['surfaces'][0]['points']:
+            p[2] += 1e-3
+        self.assertIsNotNone(ssi.proven_disjoint(lifted))
+        out = {'curves': [], 'points': []}
+        lifted['expected']['branches'] = [{'points': [[0, 0, 0], [1, 0, 0]]}]
+        lifted['expected']['coincident_regions'] = []
+        lifted['truth'] = []
+        self.assertTrue(all(c['verdict'] == 'pass' for c in ssi.judge(lifted, out)))
+        out['curves'] = [{'type': 'CURVE', 'xyz': [[0, 0, 0], [1, 0, 0]]}]
+        self.assertTrue(all(c['verdict'] == 'fail' for c in ssi.judge(lifted, out)))
+
+    def test_disputed_cases_stay_undecided(self):
+        case = json.loads(next(CASES.glob('*.json')).read_text())
+        verdicts = {c['verdict'] for c in ssi.judge(case, {'curves': [], 'points': []}, dispute='written input differs')}
+        self.assertEqual(verdicts, {'indeterminate'})
+
+
 if __name__ == '__main__':
     unittest.main()

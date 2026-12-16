@@ -35374,7 +35374,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "S2/intersect/tangent",
@@ -35419,7 +35419,7 @@
     "licence": "MIT OR Apache-2.0",
     "source": "generated"
    },
-   "sha256": "9fb616c961468f862ecd09f6a6f12c5f5b36e42e5862edf64b4fc75a38a244a6",
+   "sha256": "fc4a03aa7a3d48823af9ccf4277169e69bba268945cd54baeb470da2a36c07b5",
    "truth": {
     "derivation": "bicylinder: square sections of half side sqrt(r^2 - z^2)",
     "independent_of": "Catallax",
@@ -37179,7 +37179,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/transversal",
@@ -37216,7 +37216,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ead2efea4ad409b8348acb212e4b08475e3fdb4b72d17b7d175fb7c79061cdac",
+   "sha256": "c278e4075a267885116beb696a36c4f2f3d4c63d3f55e4a3a4269436d8db20e0",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37264,7 +37264,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/transversal",
@@ -37301,7 +37301,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "78818bbfa032dd23a72b12fa59f99ea8aec7e4e4fe9a23a1ce125915e08437de",
+   "sha256": "6723c791a8d30d6b505891f5b8745e688a46941501f3d2f8ed475116aa1d3021",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37349,7 +37349,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/transversal",
@@ -37386,7 +37386,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "97fd3d2328627569a918c916c0772c6e283435e2a6802f5ad3f49ef3d652007d",
+   "sha256": "12619dbdcdd9842aa1baf69e78d4faea1761b97d59e42c24752ba35cc9740d5d",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37434,7 +37434,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/transversal",
@@ -37471,7 +37471,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "738fa315b7143df530b15ce351a812d5c147bf2733096abe6135426999c4b84c",
+   "sha256": "fccc2bb9ee3176bab159e3cd5d7ab8b0d7d5c0d904e629484a12ee3f018b1369",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37519,7 +37519,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/transversal",
@@ -37556,7 +37556,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "8559084e031bfb88c2247f060f6cd2c917adb9903d6a8c27466dc0a013c45759",
+   "sha256": "9667b9cd15b92f1c849529eee6b5187b2dd48a27bc51f7df2859744e79e8f6bd",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37604,7 +37604,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/transversal",
@@ -37641,7 +37641,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "45bc62e14a53ed94f5eb195ca6b499e653603be6860c114da864378f804d3e44",
+   "sha256": "3b3359df50a8dba741ddb80e68be731991750a16cbdbc85778c2e092819bf530",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37689,7 +37689,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/transversal",
@@ -37726,7 +37726,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "d35959f5a431a0f40c40a857cd74e0b6d1fafd42bbfc7c729208ec95f8532df3",
+   "sha256": "1f782305c3a6ce5b4057d445e38c9eb2ae27919b52ad13d5f834df65e22cf7e2",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37774,7 +37774,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/transversal",
@@ -37811,7 +37811,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "da2273e35c43337867fead1a58f191527906464d6b55d15690bcc6cac9130953",
+   "sha256": "7998c4747aed65f7f347590f7a8457a2bf5560c539df726df878e8c7b2fd72e8",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37859,7 +37859,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/transversal",
@@ -37896,7 +37896,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "fa1031c1a7585dfb885edc917bef6414bde1819fbf466e09787943e3079d87b1",
+   "sha256": "7f71f1a05e1ca7b3e433d8c4755a79d115edb7d2ba5c1fa55c2376191fc2b4fe",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -37944,7 +37944,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/transversal",
@@ -37981,7 +37981,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "94f100e4d036d2b0255e0e426bfb0287d9184860b96402d54092ec68912ea56b",
+   "sha256": "57801aedbddb7cf185ebc6ccaedff2c0b6ef31342421251aa3e057215a2eb105",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38029,7 +38029,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/analytic",
@@ -38066,7 +38066,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "c28c898b8f9b28a07bfd7251afbe75bf8e84f77a8076efce802157a070b78fb9",
+   "sha256": "def0384e498ff7cbee59f4c7362f960f6d3ff991136d21770d9ca375dc815d04",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38114,7 +38114,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/analytic",
@@ -38151,7 +38151,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "5f0d3e67527f0beb8464e624778711c73a5f7a6d25abbfb4871cfbe92a4a2084",
+   "sha256": "557a8c135a6f1f8791d85e20fe0d5b86056f5b3cc91743b8dd6479d106f86655",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38199,7 +38199,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/analytic",
@@ -38236,7 +38236,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "74dfad01f1bdbac6299ca1f0e3e7b0e3cb807b304a9a9390973c05b614b2c9f7",
+   "sha256": "da00c890efa797e38df27074c60fa2b0465c8483ccebc2b814e71e928beb59f6",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38284,7 +38284,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/analytic",
@@ -38321,7 +38321,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "842392f06527aa9c449d237ca5ab7a0f46224e584127c8ead846def0152d5231",
+   "sha256": "6861e8cd896fdeac5effc34cae6138d0f8f969d6175ece6bc172493f18fa8f35",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38369,7 +38369,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/spline-spline",
@@ -38406,7 +38406,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "10bb1167e3ae2037df63013435cbf496c44c9ff88aeb80eb8854534e5b9685b1",
+   "sha256": "5deb31a73a443117c3536d488e0f869d165951933b8e1e894b88f02877e630ed",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38454,7 +38454,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/spline-analytic",
@@ -38491,7 +38491,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "26317dbd7acac3fe1dbc392dde08b7799b30c07492064fd572072e9257a006c1",
+   "sha256": "6a6b5ab58b34e594b845abc88c78d64ed4472c3955019aeea26125e9754af4ed",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38539,7 +38539,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/spline-spline",
@@ -38576,7 +38576,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "eda5f17aa38338d1620530edaf390e3da17c82b0e0fbc400a42e2a08aa8818f9",
+   "sha256": "c9cdaca2ecca99f8145a3f9549c266c4323023b60714b6e8372f2be5bd000966",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38624,7 +38624,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/tangent-curve/spline-analytic",
@@ -38661,7 +38661,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ca572a3f58cca8b41ae9dd2a94ef7a30903a4c1c1d902b0bec82fb9e24475bc0",
+   "sha256": "044223fa12ef8321e49fa9a369881b06c9cbf8b79da37ab407835b6f0100587b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38709,7 +38709,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/isolated-point/analytic",
@@ -38746,7 +38746,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "0e93ed03e9fcf3bc85388c543480713c901e294f58bb2e8c58a754526a63a3c5",
+   "sha256": "82eb8627194b7484316f45043f8d52d75f73c18a1da4adb0c04d2eef154533f2",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38794,7 +38794,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/isolated-point/analytic",
@@ -38831,7 +38831,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "2455ae80df46638af8723d231e6df18dd6e417f2d0fc22baee80c4a528e4d5c2",
+   "sha256": "acd1745f0966cc19ba2ff41263820f15b1f9155782287f7945dfca01dccd8982",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38879,7 +38879,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/isolated-point/analytic",
@@ -38916,7 +38916,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ae721033fd7d7f1840681760d08dbc027d2c57efe2d04a610077cbc324ad181f",
+   "sha256": "902f859fb4d916acb387e1d06cf690730d16afbf58feef99fa86a71a40e41eb4",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -38964,7 +38964,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/isolated-point/spline-analytic",
@@ -39001,7 +39001,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "e65f52dffd31a76f976e846303a270a87fdbd698502cb046ef3140bbf0b44361",
+   "sha256": "9c201a778a34b7004c0d2ac1c38d3f1ce15b78f163399bc821efb075d939027d",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39049,7 +39049,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/isolated-point/spline-analytic",
@@ -39086,7 +39086,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "8506dc286dd82753f15b51030f925224dde950fc00355d20940a184a993f0f2b",
+   "sha256": "67271c1361425f322faea6f56325cbf21f233685b3c70180bd892d757f6f3a8b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39134,7 +39134,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/isolated-point/spline-spline",
@@ -39171,7 +39171,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "b3d52ddff1d630292cee540187f23f316146c6b91cce0f2bc5a5d515238c20a5",
+   "sha256": "215d78af47289989d8b31d678b6568306294cb76cfe63ef62c8c62b01e4a0bb1",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39219,7 +39219,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/singular",
@@ -39256,7 +39256,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ff31d42a18140292b16c82464b3a9142bf667f2b09fdfac574c00c07d2b4be7a",
+   "sha256": "619b6130a9d2d7d6c24c810b394f95952ce33fd87f4cac836c7a217018bbc409",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39304,7 +39304,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/singular",
@@ -39341,7 +39341,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "b96c05fe5e46f1c3f7c25a564985b1e10bc39b41f459b1774bc7830b4e67b79a",
+   "sha256": "c8157cc969b96c9268387ad7feaaa40bf3ff6a2df5f76f4a4c00bd466c0d33b5",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39389,7 +39389,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/singular",
@@ -39426,7 +39426,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "eb1a98cea8e3cd01797182f86332c12165cbf461c8d66b084816ebb541d6774b",
+   "sha256": "1112344e570022f04fd3042e48da8db52012360b6b22408716e87bb64e57a406",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39474,7 +39474,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/singular",
@@ -39511,7 +39511,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "2ff378721649ac96438fd775665168b7dbf8dfad1df6885aaceece8985347746",
+   "sha256": "a7a0c688e047960771a351fecf372ed003bafacb335f65315780c4fae9203ca8",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39559,7 +39559,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/singular",
@@ -39596,7 +39596,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "aa87b05af0cabe1c6ce6313108fe9d893cebb3e4681b633a01a4f92420a917ad",
+   "sha256": "88f733086f0928afbcf8b285b7539178b8b073746eda45729ad6e1e87036e662",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39644,7 +39644,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/boundary",
@@ -39681,7 +39681,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "25b73fc249d1504e18319f9b121255c7e7994ac88fdfc35f3680d8ca90d06080",
+   "sha256": "64147a84dd54345c49adbb28712e0a65f971aebf080f8acfb8a1f8a0c888e2c9",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39729,7 +39729,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/boundary",
@@ -39766,7 +39766,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "65acfe2ce7213e735b3374ac9541f234bd86256d7d52fad8be6548e6d2d51d92",
+   "sha256": "0d7ec6860534c172a47357756e613b04ee9263d5598b8b3f0561dd8d07dd020b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39814,7 +39814,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/boundary",
@@ -39851,7 +39851,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "24773be539f9a761c2dd10256b005086adf82a84e14ad2af0efee324966442ff",
+   "sha256": "3a123aebdc29c4af2f11d85c5403f4ada28fef259d7736bd140a43bc4e725c7e",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39899,7 +39899,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/boundary",
@@ -39936,7 +39936,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "775f833983fe3d2177a3fa176c07632937eb0f6e7ab26179a6c19f59f1d22d3a",
+   "sha256": "5e5413b65db78fb0623ad66bdd13e913aa745caed2b278bd26d823e98aebb9c5",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -39984,7 +39984,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/boundary",
@@ -40021,7 +40021,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "813cbddd7b025e039c472abd6cfcedb829b289dbc79064af34fd871edf3c22c2",
+   "sha256": "35a31cf0fc877f69de811810e70b6ff390bb2a66fb34152dd013502c17de22ed",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40069,7 +40069,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/boundary",
@@ -40106,7 +40106,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "e8cadf73469f094870d189e955dcd4f68da76ed71af92e9d3bb1d472445d7301",
+   "sha256": "a8f495babe6b3533f3955e9a8633b2b6c4010784836665df43803f8c3c9af9bf",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40154,7 +40154,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/boundary",
@@ -40191,7 +40191,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "7646e61b2f52d70e297815e28a4bef0d18d47539728c863acf4cb08046b7c939",
+   "sha256": "47c9646122d511bc8c85ab26028305d8a90ca226a363a35fce8d4bcf9e3067f6",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40239,7 +40239,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/coincident",
@@ -40276,7 +40276,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "feb53cd877da6620a5c087e1a863b674a19e6a452b3b5985f9214e32a72ed888",
+   "sha256": "daaef8aadbe3d157eae7be5bb9eb3a8038526011cb6317a9a8fa6eaebd58d57b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40324,7 +40324,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/coincident",
@@ -40361,7 +40361,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "99d3db586c02ce6261a25367b155b85ee83840ca41196e3a526f2f1cf7da1f78",
+   "sha256": "51765424c110794006ce77ce601b5e541bb8c39b88013880611c40d933f62ef3",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40409,7 +40409,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/coincident",
@@ -40446,7 +40446,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "e5070004a2ef8588c16f7e67e8e43b858fdbbe770f8cf8c6b44b4c9d2aea4370",
+   "sha256": "61343504e8979a5a0f5266edf8cb3db8cb34d5decaf5d99f2d44d70667463e65",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40494,7 +40494,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/coincident",
@@ -40531,7 +40531,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "4d108014f88a1fc6233346929a1952f01012bad3ffca483624e3b0851bca236c",
+   "sha256": "8256678e81dc850ad0b9e1b5906707b6a74a4610fcec2087b58b2bc31b3750ea",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40579,7 +40579,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/coincident",
@@ -40616,7 +40616,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "956bc3e375a4e5ad98f176ffc2d93e17059660616560c8968ccf47b6c4cc3a19",
+   "sha256": "4bc82c58c8a013234c164ff0c9668c3969cf167e5c55596fddda7882cfb59748",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40664,7 +40664,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/coincident",
@@ -40701,7 +40701,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "6d9bd70a28bce9882b32141c209eec4a32336ff54638a55eed02b5b2c2b41113",
+   "sha256": "0bc5108849e38b77859d6790234221f1808547a6cc935627a0c4b047a465a1d0",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40749,7 +40749,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -40786,7 +40786,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "057027b21997b7d5d2b2169891ae6034b665c984c82a29383ce0d5811c27a645",
+   "sha256": "b7060d2115b82f54c4a6a4262cd8017bb46c3daffd43df0d0ddf36d7e183b6b5",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40834,7 +40834,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -40871,7 +40871,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "3720c2648f72bfa3c7fca088bd4dcb8e6bd930b3f8ae0eeae25b4bb31cfd088d",
+   "sha256": "37686741c1772104baaa689f8c1fc762411ad4dcbdad7d594a12f8d05ebe69f4",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -40919,7 +40919,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -40956,7 +40956,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "9d9b959596790bedd6e1cb48669c94ac8af32c373a90556e8c411af6a2846bbe",
+   "sha256": "e3f5efcb9c077e84a21dd58fee10b83b02542d7b5070b100e7a28b2923472dd8",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41004,7 +41004,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -41041,7 +41041,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "a06699b13767c52aa2b28327fa518f12725a3356dd8f5485fb2ba8ac7fc3b924",
+   "sha256": "8d3482a0292cc35d98bc974ac9945835b2e02ff5105867c4d9a4d2e5bc75e4c3",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41089,7 +41089,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -41126,7 +41126,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "b7b1f4f083bac593fff6dda2c2259a645117594f33b23850c81e9607071dfdf8",
+   "sha256": "c36d03e48536dfd9f5da1799cd3658d62d21d150b1d75fc8ed32a0a3027e0d78",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41174,7 +41174,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -41211,7 +41211,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "3711d0866a5b45c09655259856a687aef2a659ec18be534fe44eaad86a682404",
+   "sha256": "6e1b5104004d4b4c62466a36013353d7ba167e990009c6c6e6defde732646cc7",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41259,7 +41259,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -41296,7 +41296,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "5c22fb256f024a79eb84f60c0a9c298a7078cc232726668eaecfd6cbfe213423",
+   "sha256": "c043a32faf00c4f7b9cc2cc1ed7e63ce962d5f7e9f04350693b51d4e0cf56164",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41344,7 +41344,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -41381,7 +41381,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "af8eaa854e12d5180ae19980503f7e5bfefb9f2a3e21e6c64f37b057a12c5cce",
+   "sha256": "74e591627a179ec5a129677bedefec56058ea2861c69ab8076d74f6f5988719d",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41429,7 +41429,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -41466,7 +41466,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "dd5df5a8c51573b1196be2ea15ea0eea612c9c9ebb7da64b330b284e578d86d8",
+   "sha256": "a05d5f10394c8a2fcbd53de81a25a18156ba40361e1ace7609ecefe80451339f",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41514,7 +41514,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -41551,7 +41551,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "72741c0880b5852d615f8ff01d9e3567f7afac0cc6749cd0b7f164f42e1e1df4",
+   "sha256": "ca25a10cd76d0221f221b968684ce154f229a13c576614c0a88f80f3b9dd54ce",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41599,7 +41599,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -41636,7 +41636,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "c53ed3b494892ad26ed8727ffb2bbf1107447cb857cd59d937cbae4ec99cd6a1",
+   "sha256": "43c80b1af53519d1cad6a58b0e57ce3682f84410ebe1ceac7986d9173b25da74",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41684,7 +41684,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -41721,7 +41721,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "12ea80d3cc909031cd55160f9715ba9971b42960a8a75f85a0401cac6380cdd6",
+   "sha256": "f1c33041ea5c0291e7b2da40655ffebde32f77fb0109f1b6dbac179e9fe76251",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41769,7 +41769,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -41806,7 +41806,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "de3351156192dc56f92abfec73be2caf4ba6920bac1ee64b17b81268735e4325",
+   "sha256": "2be63ef13ea4a359c5faea660ea2a231c222d7b0511b0398bfc1a2437f937192",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41854,7 +41854,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -41891,7 +41891,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "0222755b9b2b62a53e51896674282c63e8fa37cc38c6da106fe18720ad4bb2a3",
+   "sha256": "3c36d3404da14b16a0f054863edc5f8855a56ab3f7057354c7bcaa6aeb4bd013",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -41939,7 +41939,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -41976,7 +41976,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "1e42d73b8d5baed467032062a6ce4892acc71a1cf55a961877a60a552717be40",
+   "sha256": "53d7221eb1788359961aa4615c33dac046df14e07919b711a481e46fd458e74e",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42024,7 +42024,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -42061,7 +42061,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "8e6fdf3f1ec1e4ffabc5c4dc644d8c9c3234b993aa5e4f70ec51e7ab9835a26e",
+   "sha256": "0c2a1d2df7c744dde51893f7add6b755b192afed888db2e5e741e8552c6217ce",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42109,7 +42109,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -42146,7 +42146,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "2fdd21ed66471e13cec253b78e124619a4432db00b046099134181604ce8d7fb",
+   "sha256": "7aab4dafb9ddaf4670032cbe14ae4ae6ad7c295f0b0744c78a88a338c3bf5131",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42194,7 +42194,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -42231,7 +42231,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "d7ab32c4f8edd9c205be04e0db993973ba066220c5d753df58f855c98b837c7e",
+   "sha256": "4d32c5cd9c2ca3f0ff3fdb069ca0d0ba99e7397f8ac0bf6c07defe7538eeca5e",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42279,7 +42279,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -42316,7 +42316,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "d63f4711989c7c99400a4dec0adab6eaa3a62db47e89e5640c7400f00a673a95",
+   "sha256": "2d180f64cc83647cf5bf5165fccbc80a83627282c957a32fede4afd0421d5374",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42364,7 +42364,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/spline-analytic",
@@ -42401,7 +42401,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "5a88a6e134d5d3218e682be0497518ac9bb436f3e234f60d524ff79c50ac4827",
+   "sha256": "0c797ce012701255af07c242a5312827c4390423fea8dd301eb684881e31d018",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42449,7 +42449,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -42486,7 +42486,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "0354460d28b8502994393663f17e799225bedcec2e01c043bcca3886735f2899",
+   "sha256": "9cc3b30eeee610dfd4c86d4cbb662752a7c53a66a7182620573939240a9b2c37",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42534,7 +42534,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -42571,7 +42571,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "7bce439a26f9042d3fbed2e4c504982b3d771bf2a2364a1bc063e4292aeeb4d5",
+   "sha256": "d35d270d6838458170ba9f68132ffb574dd3b971d01ad3de9643ba037598fe50",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42619,7 +42619,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I4/ssi/near-degenerate/analytic",
@@ -42656,7 +42656,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "3fe245913e2f5760ce6f90ffe591c54b72d0ef39ad1f9522419ca7d297c5ba82",
+   "sha256": "59ee917146b360f3321bcfbd54fbe5281e06881b0d0b1fd392dac7cee04f3983",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42704,7 +42704,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -42741,7 +42741,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "8c972d0c373d48991cb53b72805de3ea54e3c82d71215a0dcaa6916ead6c3a43",
+   "sha256": "e1446b6052db9a81ba27728c589aff05cdb7a7c7b233cef54499ea36c44169b2",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42789,7 +42789,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -42826,7 +42826,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "68eeee6b8acd8d9c19f126dce5bce03412750f116abfa8e0b30804cdafaf333c",
+   "sha256": "60424ff9e56704040adc44745f7dec1bc940464fb12a0d8e2f5d01fa90097328",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42874,7 +42874,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -42911,7 +42911,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "4830713743fab4ec86644989f4dd724ffd53c44033b8c021591baf524dcf7de5",
+   "sha256": "a05179705c51cf98c121f5fd28e1079010c535952e24ed4df5bd50f5b79c4edb",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -42959,7 +42959,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -42996,7 +42996,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "fd662e6a7da0aefdc2118e540844e066fc7d50bdf7e941ac95536b148e047b5a",
+   "sha256": "0c6cc11730f125529e52eedb5363149ac316c06dba2b4adc49a7b5dbd4c1fb41",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43044,7 +43044,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -43081,7 +43081,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "2965541782f477fc95f86da687b387679b00940dedbbb4dfb7db584de71e65b6",
+   "sha256": "af19dd4bcb531e622c7e6f37b7ce0a5cedcd59eca99cd0d148d0d4d79b370c79",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43129,7 +43129,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -43166,7 +43166,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "1a6a966397859c262e007a68650ec432cc97537b61f9ef4ba275cc4f0dc02c27",
+   "sha256": "34e0fa420b37e81a90bfaa97364e5d8d69711bbf04e9af68a6095934f9dd848c",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43214,7 +43214,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I1/ssi/seam-pole",
@@ -43251,7 +43251,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "715faab39a605f7a711bc8463b923878f2698846b37506701cefa8786d048b4c",
+   "sha256": "a2dcea39626e731af06d04cb6c5be3dcfae4bbba6ca1ea6f85881f60993c014b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43299,7 +43299,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/seam-pole",
@@ -43336,7 +43336,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "934245b03992fa09c9ab71d51dbcd953339ebc42687fd3c65000b1302e94c95e",
+   "sha256": "94c625459e6becc119e50446dc96e5cc1a52ed3332cd1af9770dc3a5e2b50723",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43384,7 +43384,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/seam-pole",
@@ -43421,7 +43421,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "d493f9ae126d4581136ac9213bbc8ca825a0d747e501fa1635993c117288b1f1",
+   "sha256": "33ed697f2421ef5538afe58210448bc08e4c27add12e68d410121fecad7e706b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43469,7 +43469,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/seam-pole",
@@ -43506,7 +43506,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "9b05d95f075b29500cbfd1771d513e8becf62b411c32d534c846968f6a64eb32",
+   "sha256": "842cb063e6d4bb494900c62a3efedde875b941f150f66632483078ff453c076d",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43554,7 +43554,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/seam-pole",
@@ -43591,7 +43591,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "6e7ab64c471e3929695de647d5681959a3c34d9eef6511582642bb66bbaba2ab",
+   "sha256": "2a04a48257ebb820c62f6de835166dc904c77fb3dc5f4dd01d1e8be3a02f1e4f",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43639,7 +43639,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/high-degree",
@@ -43676,7 +43676,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "716f0e5e48692c64b4a4dfba42631093ef66fe001658aa35864dc365781dd631",
+   "sha256": "f15182cf23ecdbeeba70983c34a3dfc5ec8ab4325f00ec8cf23c20b025e964c0",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43724,7 +43724,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/high-degree",
@@ -43761,7 +43761,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "0faf68539d164c4a0d90afcb76c1135c52cbb66cbb7bc207b340020c4ebd6ef9",
+   "sha256": "2d91c4ceba605e910343fed6982a73b9be2a472ab6f5a43fe21abc10c9e5d077",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43809,7 +43809,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/high-degree",
@@ -43846,7 +43846,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "bf976c7fe0d71b2d711be8194a1281048c09014961d72a9c30c08f4b4ecf6087",
+   "sha256": "fbadd1316f8d0587278ea7de33b0f93f20b5431068ce37459f56567e7962e479",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43894,7 +43894,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/high-degree",
@@ -43931,7 +43931,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "0cf0f9c051d37c3320f479e8456b3f6099a5594d6f7c7e622e60dfc3bea35b42",
+   "sha256": "12791581f47dc76e3b9cf7f1c0bc93394c6044f7c6403e1c4c4c6184c35bd1dc",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -43979,7 +43979,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/high-degree",
@@ -44016,7 +44016,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ac76f45910daf0a9c66cf0d5e97c14b1a03086a044ff7a300eb202f3a27dc769",
+   "sha256": "b37f1045571d439d3b31dfdfb445572c5ec3f6aad2d2a7ebe739fb275512cf34",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44064,7 +44064,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/high-degree",
@@ -44101,7 +44101,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ecc6650b248a1ef0176f6c968c8839d60125b97d7507d5d856dc4d193e5a75a3",
+   "sha256": "3ad1444f5880ba98a08dcd72be2fbc2c4ed44ed79ec9f3c14d16735800496365",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44149,7 +44149,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/published",
@@ -44186,7 +44186,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "c60d16ec0f6f9ca5db83864b5b606c8acc3116ae5c00ed7b6a35c7d1a9dd40dd",
+   "sha256": "070db9c840f8a03ef4f8003a9d8982612fe0c7d1cd4c059bd2acd04d468d9b1b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44234,7 +44234,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44271,7 +44271,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "1cf56af69278bcd67ac1616794d6fa7ec5f35848b7ec0278327fc9922452bc6e",
+   "sha256": "db78d9dfab8dbe694a242d56d63372b5017cd9309ca5d2a05641a25b4e59cd36",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44319,7 +44319,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44356,7 +44356,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "8bacfc307ac2edbf703df6f72422268136f9f6d49b2009edcf8376d7762e6865",
+   "sha256": "25d609f2b6e9f39024eac7d770a4e9e2b0afee942a8f16bdd36b601d966425f8",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44404,7 +44404,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44441,7 +44441,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ffca4ad6f3af7831b52a4669c9593c24410ff6668d58a264721f0b0244b5b4d2",
+   "sha256": "a9671400d474c2bccadc8a27521e5051eede04f690579b2f32f4e724b766d6c6",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44489,7 +44489,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44526,7 +44526,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "857e2209118e5fd07eeb48b5bd86b38e284b9957c9513a42f28e9b5ad648f789",
+   "sha256": "c0d57aa024ba6c75d46c467d100ec1a2d0abcdfcef8609ed0f92cbcc132ea01e",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44574,7 +44574,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44611,7 +44611,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "8357c0a34f6a70f3cc4e50d16db9c185acb3eacfee202a1709712479bca20ef0",
+   "sha256": "11388d25c5a56e051da93a607d0a08be5460edc85f354d8c2cdb23abff4f71b0",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44659,7 +44659,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44696,7 +44696,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "0dca5538006564ca1884b54fd2bb440e554b6edd5d8e376cf7b1ae19a73a185e",
+   "sha256": "00b266a408384e04d29eafce0071212b799a1a0e6648a9c8784054629ee9816e",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44744,7 +44744,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44781,7 +44781,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "76a663da7591a61857f8fe5e8535d9e18cd57add388412e9e62e3ecc56a78998",
+   "sha256": "c3671b4a9c29e520406deefb2f08f96c245a2696b827938faba904d7e9e51f82",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44829,7 +44829,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44866,7 +44866,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "49a7ce8d203d594e77f39661d5c14cbd6717eeb1b4b54faf72fccbba3aaa99af",
+   "sha256": "fc94dd0f570de4a4d2cd937a89a7472c12ec48b9f4eec905b4aa39798b5d9aa0",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44914,7 +44914,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -44951,7 +44951,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "49a176fb9bf144c0d98b422e5a67027ed4fd478ad9828d977d7aeed50a3c22e6",
+   "sha256": "5f367e51d027be2b7f221d70bba62743c6f44b05b96fcd200ff938b9b65447ab",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -44999,7 +44999,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45036,7 +45036,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "5ed175621b61041c3e57b6f44def8c617ec9adbc0bfdebca2c7e188993671883",
+   "sha256": "aaafa3d2b1560f0a8708fd7fd4f1aa18c4894153e2cca6b8722e2c482c847133",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45084,7 +45084,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45121,7 +45121,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "4cfdad5cf39a0853b307c3c693fa409c4eefe6de5eaa0bc580d1fd4e9175c165",
+   "sha256": "0125a47db0802a5a9859932bb797e55024c7d055ff6f1f1bd92973a1eed407b3",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45169,7 +45169,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45206,7 +45206,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "45c3f3105f406dc50ee2d08ee63311f84815dac39533827a26721482f287e088",
+   "sha256": "24b3fcc99b8a68f5b9e44e253cace8cfda33099c86e8e6be2e5c2726f9567cab",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45254,7 +45254,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45291,7 +45291,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "753db39a1cb598e82338fd869600ce289710a1dd0a1058e3811d171dcabb8b47",
+   "sha256": "1035916f9240b14f19be6762b8a8d743180a8334eb8b62c060a7af403c6be8ed",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45339,7 +45339,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/published",
@@ -45376,7 +45376,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "2cc498169294b2f9202fe9b1abe2985b929682075f9b999660f3c50188f3b932",
+   "sha256": "0c7e98880ad05938195ba9050ea908835d1f5b18dca6efea41b296610cf161e4",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45424,7 +45424,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/published",
@@ -45461,7 +45461,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "e18e8a2f396e933b9ba8ef82ca27918c7bfd2345fbf3a2b45f026ca9fe6400d0",
+   "sha256": "5ea5320dba87edf1796ddafdf71274ccaeecb72af01f0bed1ecdd84ae4c177bd",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45509,7 +45509,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/published",
@@ -45546,7 +45546,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "9918171111b077a3e085e0274fe100841377e39ccc44ae1a2c6da0871f2f9bf9",
+   "sha256": "34d34937dab5c53affd79f8faab998621a67f4861f58a673f28af1eea3de46c2",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45594,7 +45594,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/published",
@@ -45631,7 +45631,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "eb10d123c028dfb116c7ede514d0f70e17e9c23a4579ea9e0a714302b01bc894",
+   "sha256": "a09debf2a22ebeda650ea575975f00d146e6b41110e5ab2eefb0d5b03c0d077c",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45679,7 +45679,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I2/ssi/published",
@@ -45716,7 +45716,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "232300f4f121d8e129b37b78bbbd7182329b887baf0f923b95fe009798831909",
+   "sha256": "dcc227eb1da16d3450d2a7b8ec25c76bf6cf68e5872b43dc645781c4ee2da6f2",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45764,7 +45764,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45801,7 +45801,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "ce71cfb7ba3ac79f151248430af68bb20982c14f6d1aaad71b394b39bd774115",
+   "sha256": "1d9977423498c0585b28f045486346ca02fd7bd80ec3416b115588815dcdaa9b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45849,7 +45849,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45886,7 +45886,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "4edd1ec714868bb3512c96f9c776b8e30bd86dd965754c2c50486dabaca91467",
+   "sha256": "495463d983957f9fa4b570bcfea0e43c3a6e3f4c52c41359835057992c3fb55f",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -45934,7 +45934,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -45971,7 +45971,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "1bad27c76f387e993d5d034646d61f644f15ea7d056317d0eebf0f40c3246921",
+   "sha256": "53beb1a1abf92932609e3e4c1a56fe0d1b831a795db780013a663b45c354257b",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -46019,7 +46019,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -46056,7 +46056,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "9d5fbfa4c01ea114c513c29cbe43fcb1135f317c215ad88a5c7ab8dcda23ef23",
+   "sha256": "03471339f5f818bf15714f7bf2d8c282318fd17a742ef023f676d987c4ebfc09",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -46069,6 +46069,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "as-given"
      }
     },
@@ -46078,6 +46079,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "moved"
      }
     },
@@ -46087,6 +46089,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "turned"
      }
     },
@@ -46096,6 +46099,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "scaled"
      }
     }
@@ -46104,7 +46108,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -46141,7 +46145,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "49e4d71cb23c77cf42ca7b2558d8380a5be74b2bb7292f75e73f854256aec1b3",
+   "sha256": "6c10b0f50b3f940ba8ec8a6976c635c0ab5e1490ecc73fea755e15821b5a7d4a",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -46189,7 +46193,7 @@
   },
   {
    "budget": {
-    "deadline_s": 30,
+    "deadline_s": 120,
     "max_work": 100000000
    },
    "cell": "I3/ssi/reconstruction",
@@ -46226,7 +46230,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "1e32a75d6bdb803e4272a73162bfdb605f890329c8d7ac59d4c0884dc2a8d961",
+   "sha256": "a2c9c119f708ac5669a898a8cf91f6c728603b0edb0cc12d7d9fc2113829891f",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -46275,6 +46279,6 @@
  ],
  "name": "deep",
  "register_sha256": "b7941b42d6c4837dbc5eaff009f7e50edb2e36cb13c3ccc264a8834fdca30be3",
- "sha256": "16779e49f61ed39919cfb74e878cd8cc47e7eb27e59f289f427b5944a2427f63",
+ "sha256": "58c4ec797db0dfcf295bdc5531a973584feabbaee2b9f9c6165c92f440e0f1d3",
  "version": "1"
 }

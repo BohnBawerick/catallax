@@ -1,7 +1,7 @@
 //! Imprint and split as recipe operations (RECIPE.md sections 4.23 and 4.24),
 //! through the build the application calls, `evaluate_incremental_outcome`:
 //! build, then edit the plane and side and build again from the checkpoint.
-use catallax_boolean::{Containment, classify_point};
+use catallax_boolean::{Containment, SUB_TOLERANCE_MERGE, classify_point};
 use catallax_features::{EvaluationCheckpoint, EvaluationOutcome, evaluate_incremental_outcome};
 use catallax_numbers::{Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::{Origin, Recipe, Role, StepId};
@@ -99,33 +99,49 @@ fn imprint_and_split_need_format_six() {
     assert!(error.to_string().contains("catallax-recipe/6"), "{error}");
 }
 
-fn counts(steps: Value) -> (usize, usize, usize) {
+fn check_slab(steps: Value, movement: Option<&Rational>) {
     let doc = json!({"format": "catallax-recipe/6", "name": "gap", "result": "r",
         "steps": steps});
     let checkpoint = build(&Recipe::parse(&doc.to_string()).unwrap(), None);
     let built = checkpoint.built();
     assert!(built.model.check(built.result).is_empty());
-    (
-        built.model.faces_of_body(built.result).len(),
-        built.model.edges_of_body(built.result).len(),
-        built.model.vertices_of_body(built.result).len(),
-    )
+    let body = built.model.body(built.result);
+    let mut marks = body.marks.iter();
+    if let Some(gap) = movement {
+        assert_eq!(body.kind, catallax_topology::BodyKind::Empty);
+        let mark = marks
+            .next()
+            .expect("the empty intersection records the merge");
+        assert_eq!(mark.code, SUB_TOLERANCE_MERGE);
+        assert_eq!(&mark.bound, gap);
+    } else {
+        assert_eq!(built.model.faces_of_body(built.result).len(), 6);
+    }
+    assert!(marks.next().is_none());
 }
 
-// The split keeps what the `boolean` step keeps for the same gap (RECIPE.md
-// section 4.24). Both keep the 1e-10 mm slab today: the gap merge skips a
-// tool whose faces are copies of a raw block's, as stock blocks and the split
-// half-space are, because the copied edges still name the raw faces.
 #[test]
-fn a_split_plane_a_sub_tolerance_gap_below_the_top_builds_like_the_boolean() {
+fn stacked_split_and_boolean_planes_merge_only_below_the_modelling_tolerance() {
     let block = json!({"id": "b", "op": "block", "size": ["20", "20", "10"], "pose": pose("0")});
-    let split = counts(json!([block,
-        {"id": "r", "op": "split", "target": "b",
-         "plane": pose("99999999999/10000000000"), "keep": "above"}]));
-    let intersect = counts(json!([block,
-        {"id": "t", "op": "block", "size": ["40", "40", "10"],
-         "pose": {"rotation": ["1", "0", "0", "0"],
-                  "translation": ["-10", "-10", "99999999999/10000000000"]}},
-        {"id": "r", "op": "boolean", "kind": "intersect", "target": "b", "tool": "t"}]));
-    assert_eq!(split, intersect);
+    for (z, movement) in [
+        ("99999999999/10000000000", Some("1e-10")),
+        ("85899345919/8589934592", Some("1/8589934592")),
+        ("9999999/1000000", None),
+    ] {
+        let movement = movement.map(|s| Rational::parse(s).unwrap());
+        check_slab(
+            json!([block,
+            {"id": "r", "op": "split", "target": "b",
+             "plane": pose(z), "keep": "above"}]),
+            movement.as_ref(),
+        );
+        check_slab(
+            json!([block,
+            {"id": "t", "op": "block", "size": ["40", "40", "10"],
+             "pose": {"rotation": ["1", "0", "0", "0"],
+                      "translation": ["-10", "-10", z]}},
+            {"id": "r", "op": "boolean", "kind": "intersect", "target": "b", "tool": "t"}]),
+            movement.as_ref(),
+        );
+    }
 }

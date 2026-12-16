@@ -311,7 +311,11 @@ pub(super) fn tolerant_relation(
     };
     let mut scratch = model.clone();
     let floor = separation(model, &mut scratch, first, second, true, dec)?;
-    let Some(floor) = floor.filter(|f| f > slack) else {
+    let floor = floor.filter(|f| f > slack).or_else(|| {
+        super::separation::passage(model, &mut scratch, first, second, dec).filter(|f| f > slack)
+    });
+    dec.check_deadline()?;
+    let Some(floor) = floor else {
         return refuse("the solids are not proven apart by more than that");
     };
     let Some(nearest) = nearest_samples(&mut scratch, first, second, dec)? else {

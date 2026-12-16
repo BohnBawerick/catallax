@@ -1078,6 +1078,18 @@ pub(super) fn relation(
         }
         why
     };
+    // A through passage proves disjoint interiors, not a contact witness.
+    // Let the ordinary gap solver distinguish a sliding fit from clearance.
+    if !overlapping
+        && !crossing
+        && let Some(floor) =
+            super::separation::passage(model, &mut search.scratch, first, second, dec)
+    {
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        return gap_relation(model, first, second, marks, Some(&floor), accuracy, dec);
+    }
+    dec.check_deadline()?;
     refused.detail = format!("{}; arrangement: {why}", refused.detail);
     Err(refused)
 }

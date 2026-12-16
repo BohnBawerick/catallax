@@ -314,12 +314,8 @@ impl Writer<'_> {
                 }
             }
         }
-        // The seam basis runs up the chart regardless of source bound order.
-        if ends[0][0][1] > ends[1][0][1] {
-            ends.swap(0, 1);
-            rims.swap(0, 1);
-            vertices.swap(0, 1);
-        }
+        // Preserve the source winding order. Sorting by V can reverse the
+        // seam basis and make the reader attach the opposite trace to a use.
         let [[a, b], [c, d]] = ends;
         if vertices[0] == vertices[1]
             || (b[0] > a[0]) == (d[0] > c[0])

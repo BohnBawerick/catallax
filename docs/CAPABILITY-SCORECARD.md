@@ -83,6 +83,25 @@ Rules for oracles:
 - When only a healed read matches, the result is recorded as recovered, not as raw fidelity.
 - A tessellation is never independent proof of exact geometry.
 
+## The independent oracle
+
+The checks live in [tools/capability/oracle](../tools/capability/oracle). They are Python standard library code that reads the kernel's output files and never calls Catallax. The oracle is a reader family of its own, separate from OpenCASCADE. `VERSION` in its package names it, every record carries it, and two scorecards graded by different oracles cannot be compared.
+
+| Check | What it decides |
+| --- | --- |
+| `kernel-properties`, `kernel-topology` | The kernel's reported volume, area, centroid and inertia enclosures against the closed-form truth, and its reported topology counts. |
+| `step-structure` | Units, solid and void counts, closed shells, the recorded uncertainty and, where required, pcurves on seam edges, read from the Part 21 graph by the oracle's own parser. |
+| `step-mass` | Volume, area, centroid and inertia integrated from the exported exact faces with Green's theorem, at two quadrature resolutions, against the truth within the frozen budget plus the file's curve tolerance. |
+| `step-closure` | The flux of the constant fields through every shell is zero and the three volume integrals agree. |
+| `step-orientation` | Points just inside and outside each face, along its outward normal, are in and out of the truth solid. |
+| `step-containment` | Fixed witness points well inside and well outside the truth are classified the same way by ray parity on the exported B-rep. |
+| `ssi-coverage`, `ssi-spurious`, `ssi-topology`, `ssi-accuracy` | Every corpus truth branch and point is covered, nothing lies off the truth, components and free ends match, and output points lie on both exact surfaces. |
+| `display-mesh`, `names`, `self-reread` | The display mesh volume and vertices within the proven deviation of the truth, edit names kept, and Catallax's own reread of its export. |
+
+The integrator evaluates planes, cylinders, cones, spheres, tori, linear extrusions of circles and ellipses, and lines, circles, ellipses, parabolas, hyperbolas and B-spline curves. Any other entity makes the check indeterminate, so the job is unjudged, never passed. The integral is a converged numerical evaluation of exact geometry, not an interval enclosure, so these records say `certified: false`.
+
+Closed-form truths come from [solids.py](../tools/capability/oracle/solids.py): regions of segments, arcs and ellipses swept as prisms, revolutions and sectors, with moments from Green's theorem, and set operations for membership. Truth never comes from Catallax output. The oracle's own tests check it against the step-conformance parts' published truths and against planted defects.
+
 ## Tolerance contract
 
 Lengths are in millimetres, angles in radians, mass properties at unit density, and transforms in a declared right-handed frame. Exact inputs are stored as integers, rationals or decimal strings.
@@ -111,6 +130,64 @@ Existing receipts are ingested read-only and labelled historical: the P1 census 
 - P1 at v0.7.0: 841 of 3,000 reach a checked export, 841 of 2,730 admitted files convert, and 841 of the 2,706 OpenCASCADE cohort count toward D1, 1,189 short of its 2,030 target.
 - Edit chains: Catallax passes 20 of 26 (11 of 13 P0 to P5 chains, 0 of 3 phase 2 targets and 9 of 10 census parts).
 - SSI corpus as given: 63 of 119 answered, 63 of 95 evaluable pairs and 24 of 119 blocked by input handling, with no wrong answers.
+
+## Tiers
+
+| Tier | Jobs | When it runs | Where | Budget |
+| --- | --- | --- | --- | --- |
+| Fast | 64 positive jobs in 172 variants, 8 defect controls, 3 equivalence controls | Every pull request and every push to main | GitHub-hosted, one job | About 4 minutes after the build |
+| Nightly deep | The fast jobs plus slow, spline and full-corpus jobs | On a schedule and by manual dispatch | GitHub-hosted, sharded | About 30 minutes |
+| P1 census | 3,000 private STEP files | Only on request | A private host | About 12 hours |
+
+[generate.py](../tools/capability/generate.py) writes both manifests from closed-form truths and the vendored corpora, and a test fails when the committed manifests differ from what it writes. [run.py](../tools/capability/run.py) drives `catallax-verify stream` and the SSI runner, grades every variant with the oracle, writes one record per variant and keeps the kernel's answers, so `--regrade` can grade them again with another oracle version without running the kernel.
+
+The fast tier covers S1, S2, F1, F4, F5, E1, E4, E5, X2, I1, I2 and I4, each in base, turned and scaled poses (four poses for SSI pairs), plus four edit chains through build, edit, regenerate, display, export and reopen. Its controls run on the outputs of the same run, so they add no kernel time. On a 4-core machine the kernel work takes about 100 worker-seconds and the whole run about one minute.
+
+The nightly tier adds the slow Steinmetz intersection, the spline STEP imports and the other 107 pairs of the SSI corpus, fetched at the pinned commit whose case hashes [data/ssi-corpus-index.json](../tools/capability/data/ssi-corpus-index.json) records. It runs in four shards on GitHub-hosted runners after one build job, then merges the records into one scorecard and pairs it with the previous night's. Deep-only jobs get a 120-second deadline, which the 100M work allowance reaches first on a GitHub-hosted runner, so whether a job ends as a limit or a timeout does not depend on the host's speed. A run on GitHub-hosted runners took about 10 minutes: 7 for the build and under 3 for each shard. The slowest job that reached its work limit took 59 seconds.
+
+Two SSI cases state a nominal answer that their written input does not have. For `c2n_quartic_contact_parabola` the oracle proves it: both written sheets are graphs over the same affine grid, and after dyadic splits every Bernstein coefficient of their exact rational gap is positive, the smallest being 2263/409600000000000000000. Only an empty answer passes that job. For `y23_t6_ex4_tangential_point` the written patches are about 5.9e-17 apart, which no sampled check here can settle, so the manifest marks the case disputed and its checks stay indeterminate. Runner input refusals, such as closed spline directions whose written end rows differ, are also unjudged, never passed.
+
+The fast tier is a shadow check. It does not block a merge, and the paired comparison with the latest main run is shown in the job summary. It qualifies to become a required check after ten consecutive main runs in which every control behaves, every job keeps its verdict and the run stays within its budget. A maintainer makes it required; the suite does not.
+
+```sh
+cargo build --locked --release -p catallax-cli --bin catallax-verify -p catallax-intersect --example ssi_case
+python3 -B tools/capability/run.py tools/capability/manifests/fast.json --binary target/release/catallax-verify \
+  --ssi-runner target/release/examples/ssi_case --out "$OUT/run" --workers 4 --controls
+python3 -B tools/capability/capability.py reduce tools/capability/manifests/fast.json "$OUT/run/records.jsonl" --out "$OUT/card"
+```
+
+## The P1 census profile
+
+The full P1 census is a replayable, versioned profile, [tools/capability/census/p1.json](../tools/capability/census/p1.json). No release rule, schedule or pull request starts it. It runs when someone asks for it, with the command below on a private host that holds the sources, and takes about twelve hours.
+
+The profile pins the source-hash manifest, archive and selection hashes, and the parameters the Phase 6 baseline and the v0.7.0 recount set by editing scratch copies: no practical work cap (`u64::MAX` for opening and for the aggregate export), a 600-second deadline per file covering opening, export and the independent check, one kernel thread, the 6,144 MiB memory guard, and a fresh OpenCASCADE reference probe per file with its own 600-second deadline. The observer takes the work limit as `--work-limit=N`; its default is unchanged. The frozen collector is never edited: `p1.py` applies the documented Phase 6 changes to an in-memory copy and stops when any of them no longer matches exactly once.
+
+```sh
+python3 -B tools/capability/census/p1.py select --members ARCHIVE_DIR --out SOURCES
+cargo +1.99.1 build --locked --release -p catallax-import --example opened_import
+python3 -B tools/capability/census/p1.py run --sources SOURCES --observer target/release/examples/opened_import --out ROWS --observers 4
+python3 -B tools/capability/census/p1.py merge --rows ROWS --out results.csv
+python3 -B tools/capability/census/p1.py compare docs/evidence/v0.7.0-p1.csv results.csv
+```
+
+`merge` writes two files. `results.csv` keeps the published columns, so the D1 series continues unchanged. `exchange.csv` holds the file-exchange verdict below for every file.
+
+`select` recovers the 3,000 sources and checks every hash. `run` writes one row per file atomically, so a stopped run resumes where it left off, and `--shard K/N` splits the run across hosts. `merge` refuses rows written under another profile version and anything but the exact 3,000 model IDs and source hashes. `compare` prints the same paired transition and population tables as the historical receipts. Publish only model IDs, hashes and counts.
+
+A change to any recorded parameter is a new profile version. Rows from two versions never merge, and a comparison across versions says so.
+
+### File-exchange rule
+
+The strict raw OpenCASCADE builder check also rejects most of OpenCASCADE's own re-exports of the files it reads as valid solids, while very few of those re-exports fail its default transfer. A check the reference kernel's own writer fails cannot be the pass predicate for exchange. A file passes the file-exchange rule ([exchange.py](../tools/capability/census/exchange.py)) when all of these hold:
+
+1. Catallax admits the complete source.
+2. The export is the source document with every occurrence and placement.
+3. The same default OpenCASCADE transfer, with no explicit fix, succeeds on the source, on Catallax's export and on OpenCASCADE's own re-export of the healed source. Each gives a valid whole, valid solids and no free non-solid topology.
+4. Catallax's export matches the source within a budget frozen from the source alone: the same numbers of solids and cavities, volume and area, two-sided boundary deviation and fixed inside/outside witnesses.
+
+A source the default transfer cannot read is not applicable. A failed OpenCASCADE re-export, a timeout or a fidelity measurement that did not finish is unjudged, never a pass. Explicit healing is reported for the source and the export with their tolerance growth, and never credited. The length budget is the largest of ten times the source's largest vertex or edge tolerance, 1e-6 of its bounding diagonal, and 1e-6 mm. Volume and area budgets follow from it and the source area, as `p1.json` records.
+
+The raw builder result stays beside the rule as a named portability stress test. It is the `catallax_checked_solid` column of `results.csv`, the published D1 series, which stays unchanged. Neither a healed read nor a raw failure on its own establishes geometric fidelity.
 
 ## Bar status of the 61 lines
 

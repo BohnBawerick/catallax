@@ -374,10 +374,19 @@ def stage_table(stages, results):
     return rows
 
 
+def oracles(card):
+    """The oracle versions named by the actors of a scorecard's records."""
+    actors = [json.loads(a) if isinstance(a, str) else a for a in card.get('environment', [])]
+    return {actor.get('oracle') for actor in actors} - {None}
+
+
 def compare(before, after):
-    """Pair two scorecards job by job."""
+    """Pair two scorecards job by job. Both must have been graded by the same oracle."""
     if before.get('format') != SCORECARD_FORMAT or after.get('format') != SCORECARD_FORMAT:
         raise ContractError('compare: both inputs must be scorecards')
+    if oracles(before) != oracles(after):
+        raise ContractError(f'compare: graded by different oracles {sorted(oracles(before))} and '
+                            f'{sorted(oracles(after))}; regrade both with one')
     old = {result['job']: result for result in before['jobs']}
     new = {result['job']: result for result in after['jobs']}
     rows, incomparable = [], []

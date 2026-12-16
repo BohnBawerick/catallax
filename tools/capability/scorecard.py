@@ -24,7 +24,9 @@ VERDICTS = ('wrong', 'crash', 'timeout', 'limit', 'refusal', 'unjudged', 'not-ru
 UNJUDGED = ('unjudged', 'not-run')
 BLOCKING = ('wrong', 'crash')
 KERNEL_OUTCOMES = ('answered', 'refused', 'limit', 'timeout', 'crash', 'not-run')
-CHECK_VERDICTS = ('pass', 'fail', 'indeterminate')
+# A check is refused when the kernel declined the stage it belongs to, for
+# example a reread of the kernel's own export.
+CHECK_VERDICTS = ('pass', 'fail', 'refused', 'indeterminate')
 INTENTS = ('positive', 'negative')
 BT = chr(96)
 
@@ -180,6 +182,8 @@ def variant_verdict(job, record):
         seen[name] = check
     if any(check['verdict'] == 'fail' for check in seen.values()):
         return 'wrong'
+    if any(check['verdict'] == 'refused' for check in seen.values()):
+        return 'refusal'
     # Missing evidence never passes: every declared check must have run.
     if set(seen) != set(declared) or any(check['verdict'] != 'pass' for check in seen.values()):
         return 'unjudged'

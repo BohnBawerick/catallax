@@ -26,14 +26,14 @@ Each job gets exactly one verdict:
 | --- | --- |
 | pass | The kernel answered every variant and every declared check passed. |
 | wrong | The kernel answered and at least one check failed. For a negative job, the kernel accepted input it should have refused. |
-| refusal | The kernel refused a feasible positive job, or refused a negative job with a code other than the one specified. |
+| refusal | The kernel refused a feasible positive job, or refused a negative job with a code other than the one specified. A later stage of a workflow or exchange job that refuses, such as Catallax's own reread of its export, also makes the job a refusal. |
 | limit | The work allowance or the memory guard stopped the job. |
 | timeout | The wall-clock deadline stopped the job. |
 | crash | A panic, an internal error, a nonzero exit, a signal or a missing response. |
 | unjudged | The kernel answered, but a declared check did not run, could not decide, or the harness failed. |
 | not run | No record exists for the job. |
 
-When variants disagree the verdict is the worst one, in the order of the table after pass: wrong, crash, timeout, limit, refusal, unjudged, not run. Missing evidence never passes. A record without one of the declared checks is unjudged, so an empty list of failures cannot count as a pass.
+A check records pass, fail, refused or indeterminate. Refused means the stage the check covers was refused by the kernel. When variants disagree the verdict is the worst one, in the order of the table after pass: wrong, crash, timeout, limit, refusal, unjudged, not run. Missing evidence never passes. A record without one of the declared checks is unjudged, so an empty list of failures cannot count as a pass.
 
 A refusal on a feasible input never earns a pass. A negative job passes only when the kernel refuses with the named code and writes no output. Accepting an infeasible input is a wrong answer.
 

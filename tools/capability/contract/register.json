@@ -206,10 +206,17 @@
     },
     {
      "view": "kernel",
-     "id": "I1/ssi/tangent",
+     "id": "I1/ssi/singular",
      "operation": "intersect-surfaces",
      "family": "analytic-analytic",
-     "difficulty": "tangent"
+     "difficulty": "singular"
+    },
+    {
+     "view": "kernel",
+     "id": "I1/ssi/boundary",
+     "operation": "intersect-surfaces",
+     "family": "analytic-analytic",
+     "difficulty": "boundary"
     },
     {
      "view": "kernel",
@@ -220,10 +227,10 @@
     },
     {
      "view": "kernel",
-     "id": "I1/ssi/empty",
+     "id": "I1/ssi/seam-pole",
      "operation": "intersect-surfaces",
      "family": "analytic-analytic",
-     "difficulty": "empty"
+     "difficulty": "seam-pole"
     }
    ]
   },
@@ -245,17 +252,45 @@
     },
     {
      "view": "kernel",
-     "id": "I2/ssi/tangent",
+     "id": "I2/ssi/singular",
      "operation": "intersect-surfaces",
      "family": "spline-analytic",
-     "difficulty": "tangent"
+     "difficulty": "singular"
     },
     {
      "view": "kernel",
-     "id": "I2/ssi/empty",
+     "id": "I2/ssi/boundary",
      "operation": "intersect-surfaces",
      "family": "spline-analytic",
-     "difficulty": "empty"
+     "difficulty": "boundary"
+    },
+    {
+     "view": "kernel",
+     "id": "I2/ssi/coincident",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "coincident"
+    },
+    {
+     "view": "kernel",
+     "id": "I2/ssi/seam-pole",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "seam-pole"
+    },
+    {
+     "view": "kernel",
+     "id": "I2/ssi/high-degree",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "high-degree"
+    },
+    {
+     "view": "kernel",
+     "id": "I2/ssi/published",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "published"
     }
    ]
   },
@@ -277,17 +312,38 @@
     },
     {
      "view": "kernel",
-     "id": "I3/ssi/tangent",
+     "id": "I3/ssi/singular",
      "operation": "intersect-surfaces",
      "family": "spline-spline",
-     "difficulty": "tangent"
+     "difficulty": "singular"
     },
     {
      "view": "kernel",
-     "id": "I3/ssi/coincident",
+     "id": "I3/ssi/boundary",
      "operation": "intersect-surfaces",
      "family": "spline-spline",
-     "difficulty": "coincident"
+     "difficulty": "boundary"
+    },
+    {
+     "view": "kernel",
+     "id": "I3/ssi/high-degree",
+     "operation": "intersect-surfaces",
+     "family": "spline-spline",
+     "difficulty": "high-degree"
+    },
+    {
+     "view": "kernel",
+     "id": "I3/ssi/published",
+     "operation": "intersect-surfaces",
+     "family": "spline-spline",
+     "difficulty": "published"
+    },
+    {
+     "view": "kernel",
+     "id": "I3/ssi/reconstruction",
+     "operation": "intersect-surfaces",
+     "family": "spline-spline",
+     "difficulty": "reconstruction"
     }
    ]
   },
@@ -299,7 +355,71 @@
    "role": "core",
    "bar": "B",
    "view": "kernel",
-   "cells": []
+   "cells": [
+    {
+     "view": "kernel",
+     "id": "I4/ssi/tangent-curve/analytic",
+     "operation": "intersect-surfaces",
+     "family": "analytic",
+     "difficulty": "tangent-curve"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/tangent-curve/spline-analytic",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "tangent-curve"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/tangent-curve/spline-spline",
+     "operation": "intersect-surfaces",
+     "family": "spline-spline",
+     "difficulty": "tangent-curve"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/isolated-point/analytic",
+     "operation": "intersect-surfaces",
+     "family": "analytic",
+     "difficulty": "isolated-point"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/isolated-point/spline-analytic",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "isolated-point"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/isolated-point/spline-spline",
+     "operation": "intersect-surfaces",
+     "family": "spline-spline",
+     "difficulty": "isolated-point"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/near-degenerate/analytic",
+     "operation": "intersect-surfaces",
+     "family": "analytic",
+     "difficulty": "near-degenerate"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/near-degenerate/spline-analytic",
+     "operation": "intersect-surfaces",
+     "family": "spline-analytic",
+     "difficulty": "near-degenerate"
+    },
+    {
+     "view": "kernel",
+     "id": "I4/ssi/near-degenerate/spline-spline",
+     "operation": "intersect-surfaces",
+     "family": "spline-spline",
+     "difficulty": "near-degenerate"
+    }
+   ]
   },
   {
    "id": "I5",
@@ -628,36 +748,15 @@
     },
     {
      "view": "kernel",
-     "id": "F1/two-sided/polygon",
-     "operation": "extrude-two-sided",
-     "family": "polygon",
-     "difficulty": "ordinary"
-    },
-    {
-     "view": "kernel",
-     "id": "F1/through-all/polygon",
-     "operation": "extrude-through-all",
-     "family": "polygon",
-     "difficulty": "ordinary"
+     "id": "F1/blind/polygon-holed",
+     "operation": "extrude-blind",
+     "family": "polygon-holed",
+     "difficulty": "compound"
     },
     {
      "view": "kernel",
      "id": "F1/blind/arc",
      "operation": "extrude-blind",
-     "family": "arc",
-     "difficulty": "compound"
-    },
-    {
-     "view": "kernel",
-     "id": "F1/two-sided/arc",
-     "operation": "extrude-two-sided",
-     "family": "arc",
-     "difficulty": "compound"
-    },
-    {
-     "view": "kernel",
-     "id": "F1/through-all/arc",
-     "operation": "extrude-through-all",
      "family": "arc",
      "difficulty": "compound"
     },
@@ -670,23 +769,37 @@
     },
     {
      "view": "kernel",
-     "id": "F1/two-sided/ellipse",
-     "operation": "extrude-two-sided",
-     "family": "ellipse",
-     "difficulty": "compound"
-    },
-    {
-     "view": "kernel",
-     "id": "F1/through-all/ellipse",
-     "operation": "extrude-through-all",
-     "family": "ellipse",
-     "difficulty": "compound"
-    },
-    {
-     "view": "kernel",
      "id": "F1/blind/spline",
      "operation": "extrude-blind",
      "family": "spline",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/two-sided/polygon",
+     "operation": "extrude-two-sided",
+     "family": "polygon",
+     "difficulty": "ordinary"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/two-sided/polygon-holed",
+     "operation": "extrude-two-sided",
+     "family": "polygon-holed",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/two-sided/arc",
+     "operation": "extrude-two-sided",
+     "family": "arc",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/two-sided/ellipse",
+     "operation": "extrude-two-sided",
+     "family": "ellipse",
      "difficulty": "compound"
     },
     {
@@ -698,10 +811,52 @@
     },
     {
      "view": "kernel",
+     "id": "F1/through-all/polygon",
+     "operation": "extrude-through-all",
+     "family": "polygon",
+     "difficulty": "ordinary"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/through-all/polygon-holed",
+     "operation": "extrude-through-all",
+     "family": "polygon-holed",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/through-all/arc",
+     "operation": "extrude-through-all",
+     "family": "arc",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F1/through-all/ellipse",
+     "operation": "extrude-through-all",
+     "family": "ellipse",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
      "id": "F1/through-all/spline",
      "operation": "extrude-through-all",
      "family": "spline",
      "difficulty": "compound"
+    },
+    {
+     "view": "workflow",
+     "id": "F1/workflow/through-edit",
+     "operation": "edit-chain",
+     "family": "through-edit",
+     "difficulty": "edited"
+    },
+    {
+     "view": "workflow",
+     "id": "F1/workflow/depth-edit",
+     "operation": "edit-chain",
+     "family": "depth-edit",
+     "difficulty": "edited"
     }
    ]
   },
@@ -737,29 +892,64 @@
     {
      "view": "kernel",
      "id": "F4/up-to-face/plane",
-     "operation": "extrude-to-face",
+     "operation": "up-to-face",
      "family": "plane",
      "difficulty": "compound"
     },
     {
      "view": "kernel",
      "id": "F4/up-to-face/cylinder",
-     "operation": "extrude-to-face",
+     "operation": "up-to-face",
      "family": "cylinder",
      "difficulty": "compound"
     },
     {
      "view": "kernel",
      "id": "F4/up-to-face/sphere",
-     "operation": "extrude-to-face",
+     "operation": "up-to-face",
      "family": "sphere",
      "difficulty": "compound"
     },
     {
      "view": "kernel",
+     "id": "F4/up-to-face/cone",
+     "operation": "up-to-face",
+     "family": "cone",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F4/up-to-face/torus",
+     "operation": "up-to-face",
+     "family": "torus",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
      "id": "F4/up-to-face/spline",
-     "operation": "extrude-to-face",
+     "operation": "up-to-face",
      "family": "spline",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F4/up-to-next/sphere",
+     "operation": "up-to-next",
+     "family": "sphere",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F4/up-to-next/cylinder",
+     "operation": "up-to-next",
+     "family": "cylinder",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F4/up-to-next/plane",
+     "operation": "up-to-next",
+     "family": "plane",
      "difficulty": "compound"
     }
    ]
@@ -777,14 +967,21 @@
      "view": "kernel",
      "id": "F5/taper/positive",
      "operation": "taper",
-     "family": "polygon-with-hole",
+     "family": "positive",
      "difficulty": "compound"
     },
     {
      "view": "kernel",
      "id": "F5/taper/negative",
      "operation": "taper",
-     "family": "polygon-with-hole",
+     "family": "negative",
+     "difficulty": "compound"
+    },
+    {
+     "view": "kernel",
+     "id": "F5/taper/holed",
+     "operation": "taper",
+     "family": "holed",
      "difficulty": "compound"
     }
    ]
@@ -886,6 +1083,13 @@
      "operation": "fillet",
      "family": "tangent-chain",
      "difficulty": "ordinary"
+    },
+    {
+     "view": "workflow",
+     "id": "E1/workflow/radius-edit",
+     "operation": "edit-chain",
+     "family": "radius-edit",
+     "difficulty": "edited"
     }
    ]
   },
@@ -942,10 +1146,10 @@
     },
     {
      "view": "kernel",
-     "id": "E4/chamfer/corner",
+     "id": "E4/chamfer/hole",
      "operation": "chamfer",
-     "family": "corner",
-     "difficulty": "ordinary"
+     "family": "hole",
+     "difficulty": "compound"
     }
    ]
   },
@@ -981,10 +1185,17 @@
     },
     {
      "view": "kernel",
-     "id": "E5/shell/inward-boss",
+     "id": "E5/shell/closed-void",
      "operation": "shell",
-     "family": "inward-boss",
-     "difficulty": "ordinary"
+     "family": "closed-void",
+     "difficulty": "compound"
+    },
+    {
+     "view": "workflow",
+     "id": "E5/workflow/thickness-edit",
+     "operation": "edit-chain",
+     "family": "thickness-edit",
+     "difficulty": "edited"
     }
    ]
   },
@@ -1041,23 +1252,30 @@
     {
      "view": "exchange",
      "id": "X1/export/primitive",
-     "operation": "export-step",
+     "operation": "export",
      "family": "primitive",
      "difficulty": "ordinary"
     },
     {
      "view": "exchange",
      "id": "X1/export/boolean",
-     "operation": "export-step",
+     "operation": "export",
      "family": "boolean",
      "difficulty": "ordinary"
     },
     {
      "view": "exchange",
-     "id": "X1/export/placed",
-     "operation": "export-step",
-     "family": "placed",
-     "difficulty": "ordinary"
+     "id": "X1/export/edited",
+     "operation": "export",
+     "family": "edited",
+     "difficulty": "compound"
+    },
+    {
+     "view": "exchange",
+     "id": "X1/export/assembly",
+     "operation": "export",
+     "family": "assembly",
+     "difficulty": "compound"
     }
    ],
    "role_note": "core exchange"
@@ -1073,24 +1291,59 @@
    "cells": [
     {
      "view": "exchange",
-     "id": "X2/import/analytic-part",
-     "operation": "import-step",
-     "family": "analytic-part",
+     "id": "X2/import/analytic",
+     "operation": "import",
+     "family": "analytic",
      "difficulty": "ordinary"
     },
     {
      "view": "exchange",
-     "id": "X2/import/placed-assembly",
-     "operation": "import-step",
-     "family": "placed-assembly",
-     "difficulty": "ordinary"
+     "id": "X2/import/units",
+     "operation": "import",
+     "family": "units",
+     "difficulty": "boundary"
     },
     {
      "view": "exchange",
-     "id": "X2/import/spline-part",
-     "operation": "import-step",
-     "family": "spline-part",
-     "difficulty": "ordinary"
+     "id": "X2/import/assembly",
+     "operation": "import",
+     "family": "assembly",
+     "difficulty": "boundary"
+    },
+    {
+     "view": "exchange",
+     "id": "X2/import/apex",
+     "operation": "import",
+     "family": "apex",
+     "difficulty": "boundary"
+    },
+    {
+     "view": "exchange",
+     "id": "X2/import/placement",
+     "operation": "import",
+     "family": "placement",
+     "difficulty": "boundary"
+    },
+    {
+     "view": "exchange",
+     "id": "X2/import/scale",
+     "operation": "import",
+     "family": "scale",
+     "difficulty": "boundary"
+    },
+    {
+     "view": "exchange",
+     "id": "X2/import/spline",
+     "operation": "import",
+     "family": "spline",
+     "difficulty": "boundary"
+    },
+    {
+     "view": "exchange",
+     "id": "X2/import/large",
+     "operation": "import",
+     "family": "large",
+     "difficulty": "boundary"
     }
    ],
    "role_note": "core exchange"

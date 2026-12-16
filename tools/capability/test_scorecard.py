@@ -120,6 +120,13 @@ class Reducer(unittest.TestCase):
         self.assertEqual(a['verdict'], 'wrong')
         self.assertEqual(a['variants'], {'base': 'pass', 'turned': 'wrong'})
 
+    def test_refused_stage_is_a_refusal(self):
+        rows = self.all_pass()
+        rows[2]['checks'][0]['verdict'] = 'refused'
+        card, _ = self.reduce(rows)
+        self.assertEqual(next(r for r in card['jobs'] if r['job'] == 'b')['verdict'], 'refusal')
+        self.assertEqual(card['blocking'], [])
+
     def test_missing_check_never_passes(self):
         rows = self.all_pass()
         rows[2]['checks'] = []

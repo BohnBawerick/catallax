@@ -744,7 +744,10 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
     } else if corners.len() == 4 && !spline.closed.contains(&Some(true)) {
         // No boundary line reaches a corner when both parameters moved.
         // A failed projection must not spend the fallback admission's budget.
-        let attempt = catallax_numbers::refund_on_refusal(|| {
+        let attempt = catallax_numbers::capped_attempt(|| {
+            // A high-degree resultant can dominate an entire import even
+            // when the source has no rectangular continuation.
+            catallax_numbers::cap_attempt(1_000_000);
             joint_extension(&surface, &face.name, &corners, dec)?
                 .ok_or_else(|| Refusal::new("import.no-joint-extension", "no matching rectangle"))
         });
@@ -781,6 +784,11 @@ fn projected_u(
     let [a, b] = end_span(surface, side);
     let patch = extract(surface, [[a, b], end_span(surface, PatchSide::VMin)], dec)?;
     let mut rows = lines(&patch, 1, dec)?;
+    // Measure both coordinates inward from this corner. In the allowed
+    // extension strip both local parameters are in [-1/20, 0].
+    if side.high() {
+        rows.reverse();
+    }
     for row in &mut rows {
         *row = power_coefficients(row, dec)?;
     }
@@ -793,13 +801,31 @@ fn projected_u(
     }
     let mut candidates = BTreeSet::new();
     let limit = Rational::one() / Rational::from(MAX_SHARE_DENOMINATOR);
-    for corner in corners {
+    let [du, dv] = patch.degrees();
+    let mut bounds = Vec::with_capacity(du + dv + 1);
+    bounds.push(Rational::one());
+    for i in 0..du + dv {
+        bounds.push(dec.exact_mul(&bounds[i], &limit)?);
+    }
+    'corner: for corner in corners {
         let mut equations = Vec::new();
         for (k, coordinate) in corner.iter().enumerate() {
             let mut terms = Vec::with_capacity(coefficients.len());
+            let mut variation = Rational::zero();
             for (powers, h) in &coefficients {
                 let weighted = dec.exact_mul(coordinate, &h[3])?;
-                terms.push((powers.clone(), dec.exact_sub(&h[k], &weighted)?));
+                let term = dec.exact_sub(&h[k], &weighted)?;
+                let degree = (powers[0] + powers[1]) as usize;
+                if degree != 0 {
+                    let bound = dec.exact_mul(&term.abs(), &bounds[degree])?;
+                    variation = dec.exact_add(&variation, &bound)?;
+                }
+                terms.push((powers.clone(), term));
+            }
+            // A single coordinate separated from zero excludes this corner
+            // before elimination, without dividing by the patch weight.
+            if terms[0].1.abs() > variation {
+                continue 'corner;
             }
             let equation = MPoly::from_terms(2, terms);
             if !equation.is_zero() {
@@ -833,13 +859,14 @@ fn projected_u(
             let Some(s) = root.value.as_rational() else {
                 continue;
             };
-            let past = if side.high() {
-                s - &Rational::one()
-            } else {
-                -s
-            };
+            let past = -s;
             if past.sign() != Sign::Negative && past <= limit {
-                candidates.insert(a + &(s * &(b - a)));
+                let offset = s * &(b - a);
+                candidates.insert(if side.high() {
+                    b - &offset
+                } else {
+                    a + &offset
+                });
             }
         }
     }

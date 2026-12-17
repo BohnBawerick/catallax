@@ -1,5 +1,5 @@
 use super::*;
-use catallax_numbers::{MPoly, UPoly};
+use catallax_numbers::{Ball, MPoly, UPoly};
 use catallax_shapes::{SplineSupport, spline_tools::BicubicGrid};
 use std::borrow::Cow;
 
@@ -1071,6 +1071,156 @@ fn global_fit(
         "surface-body.offset-not-certified",
         "could not prove the whole-face offset tolerance within 14 fits and 2048 cells per fit",
     ))
+}
+
+/// Refusal code when a normal offset is not proved free of folds.
+pub const OFFSET_MAY_FOLD: &str = "surface-body.offset-may-fold";
+
+/// A proof that every signed normal offset of a whole spline face, up to a
+/// stated distance, is regular, with an enclosure of the face's fold radius.
+/// It is local: two distant parts of the face can still offset onto each
+/// other, which solid admission checks separately.
+#[derive(Clone, Debug)]
+pub struct OffsetRegularity {
+    distance_mm: Rational,
+    fold_radius_upper_mm: Option<Rational>,
+}
+
+impl OffsetRegularity {
+    /// The signed distance up to which every offset is proved regular.
+    pub fn distance_mm(&self) -> &Rational {
+        &self.distance_mm
+    }
+
+    /// The fold radius on the offset side, the smallest radius of curvature
+    /// of the face towards that side, lies strictly above the first value,
+    /// `|distance|`, by the proof. It is at most the second value, the
+    /// radius at a knot-span centre, which is `None` when no sampled centre
+    /// curves towards that side.
+    pub fn fold_radius_mm(&self) -> (Rational, Option<&Rational>) {
+        let lower = if self.distance_mm.sign() == Sign::Negative {
+            -self.distance_mm.clone()
+        } else {
+            self.distance_mm.clone()
+        };
+        (lower, self.fold_radius_upper_mm.as_ref())
+    }
+}
+
+/// Proves that the signed normal offset of `source` by every distance between
+/// 0 and `distance_mm` is regular over every closed knot rectangle,
+/// including one-sided values at the knots. The offset follows the unit
+/// normal of the increasing u tangent crossed with the v tangent, as
+/// [`certified_offset`] does. A rectangle the proof cannot close refuses
+/// with [`OFFSET_MAY_FOLD`]: the offset may fold there, or the normal may
+/// vanish.
+pub fn certify_offset_regularity(
+    source: &RationalSplineSurface,
+    distance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<OffsetRegularity, Refusal> {
+    guarded(|| {
+        if distance_mm.is_zero() {
+            return Err(failure("offset distance must be nonzero"));
+        }
+        let surface = source.clone().into_clamped(dec)?.to_surface(dec)?;
+        let degrees = surface.degrees();
+        let count = surface.control_count();
+        let knots = surface.knots();
+        let positive = distance_mm.sign() == Sign::Positive;
+        let half = Rational::from_ratio(1, 2).unwrap();
+        let mut upper: Option<Rational> = None;
+        for i in degrees[0]..count[0] {
+            if !dec.exact_cmp(&knots[0][i], &knots[0][i + 1])?.is_lt() {
+                continue;
+            }
+            for j in degrees[1]..count[1] {
+                if !dec.exact_cmp(&knots[1][j], &knots[1][j + 1])?.is_lt() {
+                    continue;
+                }
+                if !surface.normal_offset_span_fold_free([i, j], distance_mm, dec)? {
+                    return Err(Refusal::new(
+                        OFFSET_MAY_FOLD,
+                        format!(
+                            "the offset by {distance_mm} mm is not proved free of folds on knot span ({i}, {j})"
+                        ),
+                    ));
+                }
+                let mut centre = Vec::with_capacity(2);
+                for (axis, index) in [(0, i), (1, j)] {
+                    let total = dec.exact_add(&knots[axis][index], &knots[axis][index + 1])?;
+                    centre.push(dec.exact_mul(&total, &half)?);
+                }
+                if let Some(radius) =
+                    side_radius(&surface, [&centre[0], &centre[1]], positive, dec)?
+                    && upper.as_ref().is_none_or(|least| radius < *least)
+                {
+                    upper = Some(radius);
+                }
+            }
+        }
+        Ok(OffsetRegularity {
+            distance_mm: distance_mm.clone(),
+            fold_radius_upper_mm: upper,
+        })
+    })
+}
+
+/// An upper bound on the radius of curvature towards the offset side at one
+/// point, from an enclosure of the principal curvatures there. `None` when
+/// the face does not curve towards that side there, or the enclosure is too
+/// wide to say.
+fn side_radius(
+    surface: &BSplineSurface,
+    at: [&Rational; 2],
+    positive: bool,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Refusal> {
+    let ball = |x: &Rational| Ball::from_rational(x, 128);
+    let jet = surface.jet(&ball(at[0]), &ball(at[1]), dec)?;
+    let dot =
+        |a: &[Ball; 3], b: &[Ball; 3]| &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2]);
+    let [su, sv] = &jet.first;
+    let n = [
+        &(&su[1] * &sv[2]) - &(&su[2] * &sv[1]),
+        &(&su[2] * &sv[0]) - &(&su[0] * &sv[2]),
+        &(&su[0] * &sv[1]) - &(&su[1] * &sv[0]),
+    ];
+    let Some(length) = dot(&n, &n).sqrt() else {
+        return Ok(None);
+    };
+    let mut form = Vec::with_capacity(3);
+    for second in &jet.second {
+        let Some(value) = dot(second, &n).checked_div(&length) else {
+            return Ok(None);
+        };
+        form.push(value);
+    }
+    let (e, f, g) = (dot(su, su), dot(su, sv), dot(sv, sv));
+    let two = ball(&Rational::from_i64(2));
+    let determinant = &(&e * &g) - &(&f * &f);
+    let mean = &(&(&e * &form[2]) + &(&g * &form[0])) - &(&two * &(&f * &form[1]));
+    let (Some(mean), Some(gauss)) = (
+        mean.checked_div(&(&two * &determinant)),
+        (&(&form[0] * &form[2]) - &(&form[1] * &form[1])).checked_div(&determinant),
+    ) else {
+        return Ok(None);
+    };
+    let Some(root) = (&(&mean * &mean) - &gauss).sqrt() else {
+        return Ok(None);
+    };
+    // The offset by s folds where 1 - s k vanishes: towards positive s at the
+    // largest curvature, towards negative s at the smallest.
+    let side = if positive {
+        &mean + &root
+    } else {
+        &root - &mean
+    };
+    let lowest = side.lo();
+    if lowest.sign() != Sign::Positive {
+        return Ok(None);
+    }
+    Ok(Some(dec.exact_div(&Rational::one(), &lowest)?))
 }
 
 #[cfg(test)]

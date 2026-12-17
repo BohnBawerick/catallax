@@ -41,7 +41,7 @@ Sewing uses the existing finite line-segment and identical finite circle/ellipse
 
 Pass a nonzero signed distance in millimetres and a mutable `Decider` to `SplineSurfaceBody::certified_offset`. A positive distance follows the unit normal oriented by the cross product of the increasing u and v tangents. The method uses the sheet's tolerance.
 
-`CertifiedSplineOffset::net()` returns the fitted unit-weight bicubic spline. `error_upper_mm()` returns a rational upper bound no greater than the sheet's tolerance. It covers the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. Regularity, fold exclusion and solid admission require separate proofs.
+`CertifiedSplineOffset::net()` returns the fitted unit-weight bicubic spline. `error_upper_mm()` returns a rational upper bound no greater than the sheet's tolerance. It covers the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. Regularity and fold exclusion come from the [fold test](#fold-test); solid admission needs its own proof.
 
 The general path interpolates signed normal-offset samples using the [prepared bicubic grid](NURBS-TOOLKIT.md#public-api). Its span proof uses exact Bernstein bounds for the squared-length residual, tangential displacement and offset side. It bounds the positive denominator from the unreduced source weights, elevating the Bernstein weights only along axes where they vary. For a higher-degree source with equal weights and a proved affine parameterization, the method builds the translated bicubic Bézier controls directly and bounds the error from the constant normal displacement.
 
@@ -52,6 +52,14 @@ The proof can subdivide a rectangle to tighten the bound without refitting the s
 The free `numerical::surface::certified_offset` takes the source spline and target tolerance directly. Its bound covers the net with its controls rounded to 15 significant digits. With an active work allowance and an eligible spline layout, it can refund a failed global fit and try bounded local refinement. `certified_global_offset` runs the global fit alone and reports adaptive eligibility. After an eligible refusal, call `certified_adaptive_offset` with the same inputs to run only local refinement. The sheet method continues to use the global fit and exact net controls.
 
 When the fitter finds an exact zero normal, it can return `surface-body.offset-zero-normal`. The global-only entry point clears adaptive eligibility for that refusal.
+
+#### Fold test
+
+A certified offset bounds positions only. `numerical::surface::certify_offset_regularity` proves that the offset by every distance between 0 and the given signed distance is regular, so it neither folds nor cusps. It takes the same spline and distance. The test checks every closed knot rectangle, including one-sided values at the knots. A rectangle it cannot prove refuses with `surface-body.offset-may-fold`; there the offset may fold, or the normal may vanish.
+
+With the first and second fundamental forms `I` and `II`, the offset is regular exactly when `I - d II` is positive definite: each principal factor `1 - d k` is then positive, and positive definite matrices form a convex cone, so every distance between 0 and `d` is covered. On a cell of a rational span `X / w`, with tangents `T_a = X_a w - X w_a` and normal `n = T_u x T_v`, the test multiplies the condition by `w^4 |n|`. It then proves `|n| [T_a . T_b] - d w^2 [(w X_ab - w_ab X) . n]` positive definite from exact Bernstein bounds on its diagonal entry and determinant. The length `|n|` lies between two rational bounds, and the matrix is affine in it, so the test proves the matrix at both bounds. A cell that does not close splits, up to 63 splits per knot span.
+
+`OffsetRegularity::fold_radius_mm` encloses the fold radius, the smallest radius of curvature towards the offset side. The proof places it strictly above `|d|`. Its upper end is the radius at the knot-span centre that curves most towards that side. The test is local: two distant parts of a face can still offset onto each other, and solid admission checks that.
 
 ## Algorithm choices
 

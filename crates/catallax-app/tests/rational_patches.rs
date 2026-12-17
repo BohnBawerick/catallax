@@ -114,9 +114,12 @@ fn contains_area(actual: &Enclosure, bump: bool) {
 #[test]
 fn tight_bilinear_area_keeps_truth_and_reports_the_unmet_width() {
     let fixture = solid(Roof::Bilinear);
+    // The roof's weight is free of the travel, so its area reads binary64
+    // interval panels and then balls, which stop near 4e-20. A request
+    // below that floor stays unmet.
     let requested = Accuracy {
         relative: r("0"),
-        absolute: r("1e-7"),
+        absolute: r("1e-22"),
     };
     let answer = catallax_measure::mass_properties(
         &fixture.model,

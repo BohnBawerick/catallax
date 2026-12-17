@@ -766,3 +766,147 @@ fn rendering_preserves_a_proved_circle_loft_and_its_full_allowance() {
         old_work.used, new_work.used
     );
 }
+
+/// One loop: the ellipse of semi-axes `a` and `ratio a` about the origin.
+fn ellipse(id: &str, a: &str, ratio: &str) -> Value {
+    json!([[{"kind":"ellipse","id":id,"centre":["0","0"],"axis":[a,"0"],"ratio":ratio}]])
+}
+
+/// The natural cubic through `values` at stations 0, 1, 2, ..., at `s`.
+fn natural(values: &[f64], s: f64) -> f64 {
+    if let [first, second] = values {
+        return first + (second - first) * s;
+    }
+    let [a, b, c] = values else {
+        panic!("two or three stations")
+    };
+    // The second derivative is zero at both ends and this at the middle.
+    let middle = 1.5 * (a - 2.0 * b + c);
+    let (left, right, t, m) = if s <= 1.0 {
+        (a, b, s, [0.0, middle])
+    } else {
+        (b, c, s - 1.0, [middle, 0.0])
+    };
+    (1.0 - t) * left
+        + t * right
+        + ((1.0 - t).powi(3) - (1.0 - t)) * m[0] / 6.0
+        + (t.powi(3) - t) * m[1] / 6.0
+}
+
+/// Volume, centroid height and centroidal inertia diagonal of a loft whose
+/// section at station `s` is the ellipse of semi-axes `a(s)` and `b(s)`
+/// at height `step s`, by Simpson's rule on the section integrals: area
+/// `pi a b`, `x^2` moment `pi a^3 b / 4` and `y^2` moment `pi a b^3 / 4`.
+fn elliptic_loft_mass(a: &[f64], b: &[f64], step: f64) -> (f64, f64, [f64; 3]) {
+    let stations = (a.len() - 1) as f64;
+    let n = 2000;
+    let h = stations / f64::from(n);
+    let mut sums = [0.0; 5];
+    for i in 0..=n {
+        let s = h * f64::from(i);
+        let weight = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        let (a, b, z) = (natural(a, s), natural(b, s), step * s);
+        let pi = std::f64::consts::PI;
+        let values = [
+            pi * a * b,
+            pi * a * b * z,
+            pi * a.powi(3) * b / 4.0,
+            pi * a * b.powi(3) / 4.0,
+            pi * a * b * z * z,
+        ];
+        for (sum, value) in sums.iter_mut().zip(values) {
+            *sum += weight * value * step;
+        }
+    }
+    let [volume, first, xx, yy, zz] = sums.map(|sum| sum * h / 3.0);
+    let height = first / volume;
+    let zz = zz - volume * height * height;
+    (volume, height, [yy + zz, xx + zz, xx + yy])
+}
+
+fn holds(actual: &Enclosure, expected: f64, what: &str) {
+    let slack = 1e-9 * expected.abs().max(1.0);
+    assert!(
+        actual.lo.to_f64_nearest() - slack <= expected
+            && expected <= actual.hi.to_f64_nearest() + slack,
+        "{what}: {actual:?} excludes {expected}"
+    );
+}
+
+/// SolidDraft measures a part at the default accuracy. Ruled and smooth lofts
+/// of ellipses ran past the 100M allowance on main, and the similar ellipses
+/// took about four and a half minutes without one. Their side faces' weights
+/// do not vary along the travel, so each moment integrates exactly along it.
+#[test]
+fn elliptic_lofts_measure_inside_the_default_allowance() {
+    let cases = [
+        (
+            "similar ellipses",
+            definition(
+                vec![ellipse("a", "4", "1/2"), ellipse("b", "2", "1/2")],
+                &["0", "10"],
+                "ruled",
+            ),
+            vec![4.0, 2.0],
+            vec![2.0, 1.0],
+            10.0,
+        ),
+        (
+            "ellipses of different ratios",
+            definition(
+                vec![ellipse("a", "4", "1/2"), ellipse("b", "3", "2/3")],
+                &["0", "10"],
+                "ruled",
+            ),
+            vec![4.0, 3.0],
+            vec![2.0, 2.0],
+            10.0,
+        ),
+        (
+            "three ellipses, smooth",
+            definition(
+                vec![
+                    ellipse("a", "4", "1/2"),
+                    ellipse("b", "6", "1/2"),
+                    ellipse("c", "3", "2/3"),
+                ],
+                &["0", "10", "20"],
+                "smooth",
+            ),
+            vec![4.0, 6.0, 3.0],
+            vec![2.0, 3.0, 2.0],
+            10.0,
+        ),
+    ];
+    for (name, mut value, a, b, step) in cases {
+        value["format"] = json!("catallax-recipe/6");
+        let app = build(&value);
+        let (mass, work) = catallax_numbers::with_operation_budget(100_000_000, || {
+            app.mass_properties(&Accuracy::default(), &mut Decider::default())
+        });
+        assert!(!work.exhausted, "{name}: {work:?}");
+        println!("{name}: mass work {}", work.used);
+        let mass = mass.unwrap().value;
+        let (volume, height, inertia) = elliptic_loft_mass(&a, &b, step);
+        holds(&mass.volume, volume, name);
+        let center = mass.centroid.unwrap();
+        holds(&center[0], 0.0, name);
+        holds(&center[1], 0.0, name);
+        holds(&center[2], height, name);
+        let tensor = mass.inertia.unwrap();
+        for (i, expected) in inertia.into_iter().enumerate() {
+            holds(&tensor[i][i], expected, name);
+            for j in 0..3 {
+                if j != i {
+                    holds(&tensor[i][j], 0.0, name);
+                }
+            }
+        }
+    }
+}

@@ -83,7 +83,7 @@ On main (`a82cb6f2`) 19 surface models opened as checked surface bodies. Most of
 - Healing reads a lone `FACE_BOUND` as the face's outer boundary. These files write every bound that way, and healing had reversed every planar outer loop as if it were a hole. Without this fix, 117 of the newly admitted sheets refused with `numerical.invalid-trim`.
 - A face on a cylinder, cone or elliptic cylinder whose loops would lie wholly at u ≤ 0 is built with each loop starting one turn up. OpenCASCADE's face check rejected 25 such numerical sheets whose edges and wires all passed. One turn up, each of them is valid.
 
-The measurement replays the [P1 protocol](../step-census-phase-6/README.md) on the 27 sources: unlimited work, a 600-second deadline, the 6,144 MiB memory guard, one kernel thread, and the raw OpenCASCADE 8.0.1.1 check of every exported body. Main and the head of this change ran on one build host, 12 observers at a time.
+The measurement replays the [P1 protocol](../step-census-phase-6/README.md) on the 27 sources: unlimited work, a 600-second deadline, the 6,144 MiB memory guard, one kernel thread, and the raw OpenCASCADE 8.0.1.1 check of every exported body. Main (`a82cb6f2`) and this change at `4f57bce6` ran on one build host, 12 observers at a time.
 
 | Surface models | Main | Head |
 | --- | ---: | ---: |

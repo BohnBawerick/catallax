@@ -1156,7 +1156,7 @@ mod tests {
                 .map(|chain| {
                     chain
                         .into_iter()
-                        .map(|(e, _)| e.edge.as_str())
+                        .map(|(e, _)| e.edge.clone())
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>()

@@ -411,9 +411,9 @@ fn definition(
         // Start the independent splines on that same sheet. Following uses
         // stay next to their predecessor, including when a loop crosses 0.
         // A loop that starts on the seam and runs backwards would lie wholly
-        // below u = 0, where a receiving kernel that classifies the face in
-        // the chart's natural turn [0, 2π) reads it as unbounded. Such a face
-        // is built again with each loop starting one turn up.
+        // below u = 0, outside the chart's natural turn [0, 2π), where
+        // OpenCASCADE's face check rejects the face. Such a face is built
+        // again with each loop starting one turn up.
         let lifted = std::cell::Cell::new(false);
         let start_u = |uv: &mut [Rational; 2],
                        previous: Option<&n::NumericalTrim>,

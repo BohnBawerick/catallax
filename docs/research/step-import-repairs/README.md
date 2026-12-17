@@ -75,15 +75,15 @@ The other 17 files in the earlier set did not have that first blocker at the che
 
 ### D5 surface models open as named surface bodies
 
-Decision D5's requirement for these 27 files, as the owner set it on 17 Dec 2026: each surface model opens as a B-rep surface body named by its source entity and exports as `SHELL_BASED_SURFACE_MODEL` that OpenCASCADE reads as valid. Any residue is listed by its named refusal. The 27 files hold 785 `SHELL_BASED_SURFACE_MODEL` bodies, 18 `MANIFOLD_SOLID_BREP` bodies and 66 faceless `GEOMETRIC_CURVE_SET` bodies. The solids and the curve sets are outside this requirement and open as they did.
+Decision D5's requirement for these 27 files, as the owner set it on 17 Dec 2026: each surface model opens as a B-rep surface body named by its source entity and exports as `SHELL_BASED_SURFACE_MODEL` that OpenCASCADE reads as valid. Any residue is listed by its named refusal. The 27 files hold 785 `SHELL_BASED_SURFACE_MODEL` bodies, 18 `MANIFOLD_SOLID_BREP` bodies and 66 faceless `GEOMETRIC_CURVE_SET` bodies. The solids and the curve sets are outside this requirement and open as they did. The [D5 replay](#d5-which-27-files) named 697 of the 785 surface models; the other 88 had a different first blocker at `v0.5.0` or already opened. This census measures all 785.
 
 On main (`a82cb6f2`) 19 surface models opened as checked surface bodies. Most of the rest failed the strict build's exact incidence proof on rounded decimals. They stayed retained source surfaces, with no B-rep and nothing to export, because native admission takes closed shells only. Three changes let them open:
 
 - The opener admits a healed surface model with a boundary numerically, as a surface body, after the exact source repairs and left-out faces have had their turn. See the [import contract](../../pieces/08-step-import-repair.md#surface-bodies) and the [interface note](../../interface-changes/2026-12-17-numerical-surface-models.md).
-- Healing reads a lone `FACE_BOUND` as the face's outer boundary. These files write every bound that way, and healing had reversed every planar outer loop as if it were a hole. That left 117 sheets with `numerical.invalid-trim`.
-- A face on a cylinder, cone or elliptic cylinder whose loops would lie wholly at u ≤ 0 is built with each loop starting one turn up. OpenCASCADE classified 25 such numerical sheets as unbounded faces. One period up, each of them is valid.
+- Healing reads a lone `FACE_BOUND` as the face's outer boundary. These files write every bound that way, and healing had reversed every planar outer loop as if it were a hole. Without this fix, 117 of the newly admitted sheets refused with `numerical.invalid-trim`.
+- A face on a cylinder, cone or elliptic cylinder whose loops would lie wholly at u ≤ 0 is built with each loop starting one turn up. OpenCASCADE's face check rejected 25 such numerical sheets whose edges and wires all passed. One turn up, each of them is valid.
 
-The measurement replays the [P1 protocol](../step-census-phase-6/README.md) on the 27 sources: unlimited work, a 600-second deadline, the 6,144 MiB memory guard, one kernel thread, and the raw OpenCASCADE 8.0.1.1 check of every exported body. Main and the head of this change ran side by side on one build host, 12 observers at a time.
+The measurement replays the [P1 protocol](../step-census-phase-6/README.md) on the 27 sources: unlimited work, a 600-second deadline, the 6,144 MiB memory guard, one kernel thread, and the raw OpenCASCADE 8.0.1.1 check of every exported body. Main and the head of this change ran on one build host, 12 observers at a time.
 
 | Surface models | Main | Head |
 | --- | ---: | ---: |

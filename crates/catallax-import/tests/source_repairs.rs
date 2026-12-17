@@ -212,7 +212,7 @@ fn a_sheet_with_a_vertex_off_its_plane_opens_as_a_numerical_surface_body() {
 
 /// A loop traced from the seam of a cylinder backwards lies below u = 0. The
 /// numerical sheet keeps its trims one turn up, in the chart's natural turn,
-/// where a receiving kernel classifies the face as bounded.
+/// where OpenCASCADE's face check accepts the written face.
 #[test]
 fn a_half_cylinder_traced_below_its_seam_keeps_its_trims_in_the_natural_turn() {
     let source = include_str!("fixtures/half-cylinder-sheet-below-its-seam.step");

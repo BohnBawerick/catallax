@@ -2,6 +2,21 @@
   "format": "catallax-merge-upgrades/1",
   "upgrades": [
     {
+      "index": 176,
+      "class": "budget-refusal-to-answer",
+      "request_sha256": "dda9f85ba1cdefe230e3b21189e10b2b886509e2fda9e19441e0a90db2269f2a",
+      "before_sha256": "d2bab91a86965260a79a34756b0022732bf4fd1dc1272d3b17ba982e4104baf2",
+      "before_manifest_sha256": "a4de105583919ba31dbeb1fc76977f261bf14ab28644e879af56a2a2228569bc",
+      "after_sha256": "377c7b6a64b7617930e2052439af65f5f27302b3f3f5d0cfe5952164554d7182",
+      "after_manifest_sha256": "e47144180083e66da1c31a42941b2304f4f1392f0f73e80eb63745d4860bbcb6",
+      "after_files": {
+        "answer.step": "e788d70fb3862849cf67a7a955086032b227f8967fc526b520babd5fca3e75fb",
+        "display.obj": null,
+        "print.stl": null,
+        "answer.igs": null
+      }
+    },
+    {
       "index": 194,
       "class": "budget-refusal-to-answer",
       "request_sha256": "92b3064689f725e14e17c7c4f6ce8e1a41ad5729f56f7a9496d1eb3cf0ecebee",

@@ -367,9 +367,17 @@ retry would spend that allowance and change the refusal.
   A rail of no length ahead of the bend, for a loft after it, is the same
   case. The exact evaluator would refuse the rail first, so the explicit
   form keeps preparation's refusal at the bend.
-- `numerical_routes_preserve_exact_refusals_and_app_sweeps` selects the ten-face
-  quarter helix beside an embedded STEP sheet. Plain, seamed and explicit
-  requests pass the same import bytes to sweep admission and write STEP.
+- `sweep_beside_an_embedded_source_builds_in_every_request_form` covers the
+  [P21 follow-up](../../ROADMAP.md) in the plain, seamed and explicit request
+  forms. It selects the ten-face quarter helix beside an embedded STEP sheet
+  it does not read. It also unions a two-turn screw thread onto a boss that
+  only an embedded STEP file defines, the boss Catallax itself exported. Each
+  form passes the same import bytes to sweep admission, reports
+  `numerical.admission` admitted and writes STEP. The same thread on the
+  authored boss is the witness: all three forms report the same result
+  counts for both. With no attachment the explicit wrapper sends the recipe
+  to sweep admission by its text and its manifest has no `admission`, as
+  before these routes.
 - A cut of a loft guided by a rail answers in all three forms with the
   loft's own corner in the file.
 - The refused tolerance check of a fitted rim and the refused export of a

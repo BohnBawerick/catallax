@@ -816,6 +816,7 @@ fn charge_face(face: &crate::Face, dec: &mut Decider) -> Result<(), ImportError>
 #[derive(Debug)]
 struct SourceChecks {
     pairs: Vec<NumericalSourcePairCheck>,
+    summary: Vec<NumericalSourcePairSummary>,
     optional_work_reserved: u64,
     optional_work_used: u64,
 }
@@ -886,16 +887,58 @@ fn source_pair(
     .map_err(Into::into)
 }
 
+/// How the pair loop settles one within-solid face pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairKind {
+    /// The face at this index has an incidence refusal.
+    Refused(usize),
+    /// Sound face boxes are strictly apart.
+    Apart,
+    /// Two polygons, checked exactly at once.
+    Polygonal,
+    /// A curved pair, left to the collective optional proof allowance.
+    Curved,
+}
+
+fn pair_kind<B>(
+    refused: &[bool],
+    bounds: &[Option<B>],
+    polygons: &[bool],
+    apart: impl Fn(&B, &B) -> bool,
+    i: usize,
+    j: usize,
+) -> PairKind {
+    if let Some(face) = [i, j].into_iter().find(|&k| refused[k]) {
+        PairKind::Refused(face)
+    } else if let (Some(a), Some(b)) = (&bounds[i], &bounds[j])
+        && apart(a, b)
+    {
+        PairKind::Apart
+    } else if polygons[i] && polygons[j] {
+        PairKind::Polygonal
+    } else {
+        PairKind::Curved
+    }
+}
+
 /// All cheap checks run on the shared request before optional proofs. One gap
 /// or expensive proof therefore cannot suppress decidable pairs in later solids.
+///
+/// Only pairs a check or a proof ran on are listed, in source order. The pair
+/// loop counts the rest per solid, and the proof pass walks the pairs again
+/// rather than keep the curved ones: both grew with the square of the face
+/// count. Each pair still charges its one unit in the first walk.
 fn intersection_checks(
     file: &crate::StepFile,
     optional_allowance: u64,
     dec: &mut Decider,
 ) -> Result<SourceChecks, ImportError> {
-    let mut checks = Vec::new();
-    let mut optional = Vec::new();
-    for solid in &file.solids {
+    // Each listed check with its place: solid, then pair.
+    let mut checks: Vec<((usize, usize, usize), NumericalSourcePairCheck)> = Vec::new();
+    let mut summary = Vec::new();
+    let mut prepared = Vec::with_capacity(file.solids.len());
+    let mut curved = 0u64;
+    for (s, solid) in file.solids.iter().enumerate() {
         let mut incidence = Vec::new();
         let mut bounds = Vec::new();
         for face in &solid.faces {
@@ -904,45 +947,63 @@ fn intersection_checks(
             bounds.push(crate::curved::face_bounds(face));
             dec.check_deadline()?;
         }
+        let refused: Vec<bool> = incidence.iter().map(Option::is_some).collect();
+        let polygons: Vec<bool> = solid.faces.iter().map(polygonal).collect();
+        let mut apart_pairs = 0;
+        let mut unattempted_pairs = 0;
+        let mut unresolved_faces: Vec<NumericalUnresolvedFace> = Vec::new();
+        let mut unresolved_slot: Vec<Option<usize>> = vec![None; solid.faces.len()];
         for (i, a) in solid.faces.iter().enumerate() {
             for (j, b) in solid.faces.iter().enumerate().skip(i + 1) {
                 dec.charge_work(1)?;
-                let faces = [a.name.clone(), b.name.clone()];
-                if let Some(refusal) = incidence[i].as_ref().or(incidence[j].as_ref()) {
-                    checks.push(unresolved_pair(&solid.name, faces, refusal.clone(), 0));
-                } else if let (Some(a), Some(b)) = (&bounds[i], &bounds[j])
-                    && crate::curved::apart(a, b)
-                {
-                    checks.push(NumericalSourcePairCheck::CheckedNoCrossing {
-                        solid: solid.name.clone(),
-                        faces,
-                        exact_attempt_work_used: 0,
-                    });
-                } else if polygonal(a) && polygonal(b) {
-                    let before = catallax_numbers::current_operation_work().used;
-                    source_pair(&solid.name, a, b, dec)?;
-                    dec.check_deadline()?;
-                    checks.push(NumericalSourcePairCheck::CheckedNoCrossing {
-                        solid: solid.name.clone(),
-                        faces,
-                        exact_attempt_work_used: catallax_numbers::current_operation_work().used
-                            - before,
-                    });
-                } else {
-                    optional.push((checks.len(), solid.name.as_str(), a, b));
-                    checks.push(optional_unresolved(
-                        &solid.name,
-                        faces,
-                        optional_allowance,
-                        0,
-                    ));
+                match pair_kind(&refused, &bounds, &polygons, crate::curved::apart, i, j) {
+                    PairKind::Refused(face) => {
+                        let slot = *unresolved_slot[face].get_or_insert_with(|| {
+                            unresolved_faces.push(NumericalUnresolvedFace {
+                                face: solid.faces[face].name.clone(),
+                                refusal: Box::new(incidence[face].clone().expect("refused face")),
+                                pairs: 0,
+                            });
+                            unresolved_faces.len() - 1
+                        });
+                        unresolved_faces[slot].pairs += 1;
+                    }
+                    PairKind::Apart => apart_pairs += 1,
+                    PairKind::Polygonal => {
+                        let before = catallax_numbers::current_operation_work().used;
+                        source_pair(&solid.name, a, b, dec)?;
+                        dec.check_deadline()?;
+                        checks.push((
+                            (s, i, j),
+                            NumericalSourcePairCheck::CheckedNoCrossing {
+                                solid: solid.name.clone(),
+                                faces: [a.name.clone(), b.name.clone()],
+                                exact_attempt_work_used: catallax_numbers::current_operation_work()
+                                    .used
+                                    - before,
+                            },
+                        ));
+                    }
+                    PairKind::Curved => unattempted_pairs += 1,
                 }
             }
         }
+        curved += unattempted_pairs;
+        summary.push(NumericalSourcePairSummary {
+            solid: solid.name.clone(),
+            apart_pairs,
+            unresolved_faces,
+            unattempted_pairs,
+        });
+        prepared.push((refused, bounds, polygons));
     }
-    if optional.is_empty() || optional_allowance == 0 {
+    let listed = |checks: Vec<(_, NumericalSourcePairCheck)>| {
+        checks.into_iter().map(|(_, check)| check).collect()
+    };
+    if curved == 0 || optional_allowance == 0 {
         return Ok(SourceChecks {
-            pairs: checks,
+            pairs: listed(checks),
+            summary,
             optional_work_reserved: 0,
             optional_work_used: 0,
         });
@@ -950,39 +1011,65 @@ fn intersection_checks(
     // A single collective prepayment bounds costly curved proofs. Cheap pairs
     // above pay only their actual shared work, regardless of their count.
     let allowance = catallax_numbers::OperationAllowance::reserve(optional_allowance)?;
+    let mut proved = Vec::new();
     let (result, work) = allowance.run(|| -> Result<(), ImportError> {
-        for (slot, solid, a, b) in optional {
-            if catallax_numbers::current_operation_work().exhausted {
-                break;
+        let mut left = curved;
+        'solids: for (s, solid) in file.solids.iter().enumerate() {
+            let (refused, bounds, polygons) = &prepared[s];
+            for (i, a) in solid.faces.iter().enumerate() {
+                for (j, b) in solid.faces.iter().enumerate().skip(i + 1) {
+                    if left == 0 {
+                        break 'solids;
+                    }
+                    if pair_kind(refused, bounds, polygons, crate::curved::apart, i, j)
+                        != PairKind::Curved
+                    {
+                        continue;
+                    }
+                    if catallax_numbers::current_operation_work().exhausted {
+                        break 'solids;
+                    }
+                    dec.check_deadline()?;
+                    left -= 1;
+                    summary[s].unattempted_pairs -= 1;
+                    let before = catallax_numbers::current_operation_work().used;
+                    let result = source_pair(&solid.name, a, b, dec);
+                    let after = catallax_numbers::current_operation_work();
+                    let used = after.used - before;
+                    let faces = [a.name.clone(), b.name.clone()];
+                    if after.exhausted {
+                        proved.push((
+                            (s, i, j),
+                            optional_unresolved(&solid.name, faces, optional_allowance, used),
+                        ));
+                        break 'solids;
+                    }
+                    proved.push((
+                        (s, i, j),
+                        match result {
+                            Ok(()) => NumericalSourcePairCheck::CheckedNoCrossing {
+                                solid: solid.name.clone(),
+                                faces,
+                                exact_attempt_work_used: used,
+                            },
+                            Err(ImportError::Source(
+                                refusal @ ImportRefusal::SelfIntersectionNotVerified { .. },
+                            )) => unresolved_pair(&solid.name, faces, refusal, used),
+                            Err(error) => return Err(error),
+                        },
+                    ));
+                }
             }
-            dec.check_deadline()?;
-            let before = catallax_numbers::current_operation_work().used;
-            let result = source_pair(solid, a, b, dec);
-            let after = catallax_numbers::current_operation_work();
-            let used = after.used - before;
-            let faces = [a.name.clone(), b.name.clone()];
-            if after.exhausted {
-                checks[slot] = optional_unresolved(solid, faces, optional_allowance, used);
-                break;
-            }
-            checks[slot] = match result {
-                Ok(()) => NumericalSourcePairCheck::CheckedNoCrossing {
-                    solid: solid.to_owned(),
-                    faces,
-                    exact_attempt_work_used: used,
-                },
-                Err(ImportError::Source(
-                    refusal @ ImportRefusal::SelfIntersectionNotVerified { .. },
-                )) => unresolved_pair(solid, faces, refusal, used),
-                Err(error) => return Err(error),
-            };
         }
         Ok(())
     });
     dec.check_deadline()?;
     result?;
+    checks.extend(proved);
+    checks.sort_by_key(|(place, _)| *place);
     Ok(SourceChecks {
-        pairs: checks,
+        pairs: listed(checks),
+        summary,
         optional_work_reserved: optional_allowance,
         optional_work_used: work.used,
     })
@@ -1002,6 +1089,14 @@ fn exhausted_optional_proof_is_unresolved_and_paid_without_exhausting_the_reques
     });
     assert!(!work.exhausted && paid >= 1 && paid == work.used);
     assert_eq!(checks.optional_work_reserved, 1);
+    // The first proof spends the one unit and is listed. The allowance never
+    // reaches the later curved pairs; they are counted, not listed.
+    let faces = file.solids[0].faces.len() as u64;
+    assert!(checks.summary[0].unattempted_pairs >= 1);
+    assert_eq!(
+        pair_count(&checks.pairs, &checks.summary),
+        faces * (faces - 1) / 2
+    );
     assert!(
         checks.pairs.iter().any(|check| matches!(check,
         NumericalSourcePairCheck::Unresolved { refusal, .. }
@@ -1082,7 +1177,7 @@ fn many_planar_pairs_do_not_prepay_optional_work() {
     });
     assert!(result.is_ok() && !work.exhausted, "{result:?}, {work:?}");
     let checks = result.unwrap();
-    assert_eq!(checks.pairs.len(), 406);
+    assert_eq!(pair_count(&checks.pairs, &checks.summary), 406);
     assert_eq!(checks.optional_work_reserved, 0);
 }
 
@@ -1467,6 +1562,7 @@ fn admit_definition_inner(
             .into(),
             topology_repairs,
             intersection_checks: intersection_checks.pairs,
+            pair_summary: intersection_checks.summary,
             optional_exact_work_reserved: intersection_checks.optional_work_reserved,
             optional_exact_work_used: intersection_checks.optional_work_used,
         }),

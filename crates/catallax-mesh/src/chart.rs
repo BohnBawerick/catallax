@@ -191,6 +191,7 @@ impl Chart {
         face: FaceId,
         support: &SplineSupport,
         options: &MeshOptions,
+        spans: crate::Spans,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         if matches!(
@@ -262,7 +263,9 @@ impl Chart {
                 Self::carrier(support),
                 periodic,
                 join_scale,
-                split_spans,
+                split_spans
+                    || (spans == crate::Spans::LocalPatches
+                        && matches!(support, SplineSupport::RationalPatch(_))),
                 normal_station,
                 match support {
                     SplineSupport::BezierExtrusion(_)

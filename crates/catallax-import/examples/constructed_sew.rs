@@ -121,7 +121,7 @@ fn main() {
             catallax_step::numerical::build(sewn.body(), &Default::default(), &mut dec).unwrap();
         exported.check_written(exported.bytes(), &mut dec).unwrap();
         std::fs::write(folder.join("sewn-solid.step"), exported.bytes()).unwrap();
-        serde_json::json!({"exports":[{"name":"sewn-solid","kind":"Solid","faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices,"bytes":exported.bytes().len()}],"seams":seam_count,"healing":sewn.healing().report(),"source_pair_checks":sewn.source_pair_checks(),"topology_repairs":sewn.topology_repairs()})
+        serde_json::json!({"exports":[{"name":"sewn-solid","kind":"Solid","faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices,"bytes":exported.bytes().len()}],"seams":seam_count,"healing":sewn.healing().report(),"source_pair_checks":sewn.source_pair_checks(),"source_pair_summary":sewn.source_pair_summary(),"topology_repairs":sewn.topology_repairs()})
     });
     let mut report = result;
     report["work_units"] = serde_json::json!(work.used);

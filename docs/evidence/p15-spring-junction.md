@@ -219,12 +219,51 @@ The thread's volume encloses 46.08 pi^2, the closed form for a round
 section of radius 0.6 turned 16 pi at radius 8. The threaded boss's volume
 encloses 10000 + 1282.304 pi + 23.04 pi^2.
 
+## Centroid of the threaded boss at the default accuracy
+
+At the default accuracy the centroid's x and y are close to zero, so the
+relative width of 1e-12 gives way to the absolute width of 1e-30. Their
+moments must then be enclosed to about 7.5e-27. Main refines every face to
+the same panel depth, and needs depth 5 at 128 bits for that. Measured on
+main at a 1G allowance, one thread, release build:
+
+| Round | Work | Moment width (x) |
+| --- | ---: | ---: |
+| volume and area | 12.9M | |
+| centroid, depths 0 to 3 at 64 bits | 21.8M | 2.2e-12 |
+| depth 4, 64 bits (rounding floor) | 24.0M | 2.8e-12 |
+| depth 4, 128 bits | 24.0M | 7.9e-22 |
+| depth 5, 128 bits | 48.0M | 1.9e-28 |
+
+That is 130.7M in all. A per-face trace of the depth 4 round at 128 bits
+shows where the width sits. The 18 boss cylinder faces take 42.7M of the
+48M depth 5 round, but each already contributes a moment width near 1e-32.
+The width is in the grouped screw walls and the two planar thread caps.
+
+[engine.rs](../../crates/catallax-measure/src/engine.rs) now records each
+curved face's last panel contribution. After a round that misses the
+target, a face whose contribution is within a quarter of its share of every
+component's target is marked narrow. The share is the target divided among
+the curved faces, so narrow faces together hold at most a quarter of it.
+The next round still runs as on main and refines every face. Only if that
+round spends the request's allowance do its charges go back, through
+`refund_on_refusal`, and the round runs again reusing the narrow faces.
+From then on every round reuses them. A request that fits its allowance
+keeps main's rounds, answer and work, because the bookkeeping charges
+nothing.
+
+At the 100M request allowance the threaded boss now returns its properties
+in 87,966,272 units, with 17,346,291 refunded from the depth 5 round that
+refined every face. The rerun of that round costs 5.3M. The centroid
+enclosure widths are 1.96e-32, 1.75e-32 and 2.47e-32. The enclosures
+contain the closed-form volume, `10000 + 1282.304 pi + 23.04 pi^2`, and the
+centroid height `(2 plate + 14 boss + 13 thread) / volume`.
+`threaded_boss_properties_at_default_accuracy_fit_100m` in
+[p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
+checks both and that the full round was tried first.
+
 ## What is still open
 
-- At accuracy 1e-12 the centroid of the threaded boss exhausts 100M. Its
-  volume and area fit. The boss wall is a cylinder face bounded by about
-  150 wall rows, every refinement integrates each row again, and the last
-  rounds run at 128 bits.
 - Display of the thread alone takes 143M work, as before. Display of the
   threaded boss takes 68M. Certified display of the whole part exhausts
   400M.
@@ -272,6 +311,40 @@ asks display and properties of the built part at the default accuracy, each
 as its own request. Until the follow-up lands, its P8 row will report those
 two as not finished, as it would the properties of the threaded boss and
 the display of the thread asked on their own.
+
+## Display of the thread and the threaded boss
+
+A screw-wall patch is one rational Bézier span. The display chart bounds its
+chord with one derivative bound over the whole span, so a triangle anywhere
+on the wall pays for the span's worst weight ratio and distance from the
+span's first control. On main the thread alone needs 518,184 triangles and
+142,818,126 units; the threaded boss 265,648 triangles and 68,415,471 units.
+
+Rolling bands already avoid this by bounding each span on 4 by 4 exact
+sub-patches (`split_spans` in
+[chart/spline.rs](../../crates/catallax-mesh/src/chart/spline.rs)).
+[lib.rs](../../crates/catallax-mesh/src/lib.rs) now first meshes as it always
+has. Only when that spends the request's allowance on a body with rational
+patch faces do its charges go back, and the mesh is built again with those
+spans bounded the same way. The chord stays proved on every triangle, with
+local bounds. A display that fits its allowance is main's mesh, byte for
+byte, with the same work.
+
+| Request at 100M, one thread | Main | This change |
+| --- | --- | --- |
+| display of the thread | refuses `numbers.operation-budget` | 49,200,676 units used, 99,999,998 refunded, 255,156 triangles |
+| display of the threaded boss | 68,415,471 units, 265,648 triangles | unchanged |
+
+With the local bounds on every patch the thread needs 255,156 triangles and
+the threaded boss 139,032, at 49.2M and 25.0M units.
+`thread_display_fits_100m` and `threaded_boss_display_fits_100m` in
+[p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
+check both requests at 100M and the proved chord of every face.
+
+Display of the whole part still exceeds 100M with local bounds. The plate's
+top face cuts the shallow spring tube along a closed curve about 140 mm long,
+sampled at 5,874 points for 60.4M units. The planar mesher then checks
+orientations on those exact section points and spends the rest.
 
 ## Tests
 

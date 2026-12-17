@@ -26,6 +26,11 @@ pub(super) fn plan(a: &Surface, b: &Surface, dec: &mut Decider) -> Result<Plan, 
         (Surface::Cylinder(y), Surface::Cone(c)) => cone_cylinder(c, y, s(-1), dec),
         (Surface::Cone(c), Surface::Sphere(sphere)) => sphere::cone_sphere(c, sphere, s(1), dec),
         (Surface::Sphere(sphere), Surface::Cone(c)) => sphere::cone_sphere(c, sphere, s(-1), dec),
+        // Countersinks of one angle side by side meet in a conic of their pencil.
+        (Surface::Cone(first), Surface::Cone(second)) => {
+            let rational = a.has_rational_definition() && b.has_rational_definition();
+            super::conics::parallel_cones(first, second, rational, dec)?.ok_or_else(refused_pair)
+        }
         _ => Err(refused_pair()),
     }
 }
@@ -452,6 +457,11 @@ pub(super) fn cone_cylinder(
     sigma: Real,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
+    // A cone parallel to the cylinder but off its axis, such as a countersink
+    // beside a boss wall, meets it in one analytic branch.
+    if let Some(plan) = super::conics::parallel_cone_cylinder(cone, cylinder, &sigma, dec)? {
+        return Ok(plan);
+    }
     let mut stage = "bounded native window";
     let result = (|| -> Result<Plan, Refusal> {
         let slope = rational(&cone.slope, dec)?;

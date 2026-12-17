@@ -111,6 +111,7 @@ pub mod sharp_thicken;
 /// Envelope stand-in bodies for field-only features (PRD section 7).
 pub mod stand_in;
 mod stock;
+mod surface_tools;
 mod sweep;
 mod tapered_extrude;
 
@@ -137,4 +138,5 @@ pub use placement::{
 pub use profile::Profile;
 pub use revolve::revolve;
 pub use stock::evaluate_canonical_stock;
+pub use surface_tools::spline_sheet;
 pub use tapered_extrude::extrude_tapered;

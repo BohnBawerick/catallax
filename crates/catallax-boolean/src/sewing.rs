@@ -83,7 +83,10 @@ type FaceUses = (
     BTreeMap<catallax_topology::EdgeId, Vec<usize>>,
 );
 type MergedFaces = (Vec<FaceData>, Vec<bool>, Vec<usize>, Groups, Groups);
-type SewHistory<'a> = (&'a ImprintSources, &'a mut SubtractionHistory);
+pub(crate) type SewHistory<'a> = (&'a ImprintSources, &'a mut SubtractionHistory);
+/// Paired edge uses, keyed by a use's selection index and edge, giving the
+/// selection index of the face whose use of that edge it pairs with.
+pub(crate) type FixedPairs = BTreeMap<(usize, EdgeId), usize>;
 
 fn read(model: &Model, selection: &Selection) -> FaceUses {
     let mut faces = Vec::new();
@@ -146,6 +149,7 @@ fn pair(
     faces: &[FaceData],
     uses: &[Use],
     by_edge: &BTreeMap<catallax_topology::EdgeId, Vec<usize>>,
+    fixed: Option<&FixedPairs>,
     dec: &mut Decider,
 ) -> Result<Vec<usize>, Refusal> {
     let mut twins = vec![usize::MAX; uses.len()];
@@ -159,6 +163,35 @@ fn pair(
             }
             twins[list[0]] = list[1];
             twins[list[1]] = list[0];
+            continue;
+        }
+        if let Some(fixed) = fixed
+            && list.len() > 2
+        {
+            // The caller paired these uses from the shells' orientation, so no
+            // radial order is needed.
+            for &index in list {
+                let other = fixed
+                    .get(&(uses[index].face, edge_id))
+                    .and_then(|&face| {
+                        list.iter()
+                            .copied()
+                            .find(|&j| j != index && uses[j].face == face)
+                    })
+                    .ok_or_else(|| {
+                        refusal(
+                            "boolean.merge-ambiguous",
+                            "an edge use of a split cell has no paired use",
+                        )
+                    })?;
+                if uses[other].sense == uses[index].sense {
+                    return Err(refusal(
+                        "boolean.merge-ambiguous",
+                        "paired edge uses of a split cell do not have opposite senses",
+                    ));
+                }
+                twins[index] = other;
+            }
             continue;
         }
         if list.len() < 2 || list.len() % 2 != 0 {
@@ -660,7 +693,7 @@ pub(crate) fn make_maximal(model: &mut Model, body: BodyId, dec: &mut Decider) -
         &selection,
         marks,
         ShellPartition::Preserve(body),
-        None,
+        Guide::default(),
         dec,
     )
 }
@@ -687,7 +720,7 @@ pub(crate) fn sew_glued(
         ShellPartition::Classify {
             outer_shells_proven: true,
         },
-        None,
+        Guide::default(),
         dec,
     )
 }
@@ -715,7 +748,7 @@ pub(crate) fn sew_pieces(
         &selection,
         marks,
         ShellPartition::Imprint(source, owners),
-        None,
+        Guide::default(),
         dec,
     )
 }
@@ -752,9 +785,50 @@ pub(crate) fn sew(
         ShellPartition::Classify {
             outer_shells_proven,
         },
-        history,
+        Guide {
+            history,
+            fixed: None,
+        },
         dec,
     )
+}
+
+/// Sews the cells of a split by a sheet into one body, one lump per cell.
+/// Where more than two uses share an edge, each use pairs with the use
+/// `fixed` names for it, so no radial order is needed. Shells are oriented
+/// and voids nested as for a boolean.
+pub(crate) fn sew_cells(
+    model: &mut Model,
+    nodes: &BTreeSet<PointId>,
+    selection: &Selection,
+    fixed: &FixedPairs,
+    marks: MarkLog,
+    history: SewHistory<'_>,
+    dec: &mut Decider,
+) -> Answered<BodyId> {
+    rebuild(
+        model,
+        nodes,
+        selection,
+        marks,
+        ShellPartition::Classify {
+            outer_shells_proven: false,
+        },
+        Guide {
+            history: Some(history),
+            fixed: Some(fixed),
+        },
+        dec,
+    )
+}
+
+/// What a rebuild writes and follows besides its faces: the history of the
+/// result's faces, and the partner fixed for each use of an edge where more
+/// than two uses meet.
+#[derive(Default)]
+struct Guide<'a> {
+    history: Option<SewHistory<'a>>,
+    fixed: Option<&'a FixedPairs>,
 }
 
 fn rebuild(
@@ -763,9 +837,10 @@ fn rebuild(
     selection: &Selection,
     marks: MarkLog,
     partition: ShellPartition<'_>,
-    mut history: Option<SewHistory<'_>>,
+    guide: Guide<'_>,
     dec: &mut Decider,
 ) -> Answered<BodyId> {
+    let Guide { mut history, fixed } = guide;
     if selection.faces.is_empty() {
         let body = model.add_body(Body {
             kind: BodyKind::Empty,
@@ -776,7 +851,7 @@ fn rebuild(
         return checked(model, body);
     }
     let (original, uses, by_edge) = read(model, selection);
-    let twins = pair(model, &original, &uses, &by_edge, dec)?;
+    let twins = pair(model, &original, &uses, &by_edge, fixed, dec)?;
     let keep_pieces = matches!(partition, ShellPartition::Imprint(..));
     let (mut faces, removed, next, mut components, mut merged) =
         merge_faces(model, &original, &uses, &twins, !keep_pieces, dec)?;

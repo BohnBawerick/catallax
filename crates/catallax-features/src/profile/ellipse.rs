@@ -68,7 +68,13 @@ pub(crate) fn normalize(loops: &[Loop]) -> Result<Option<(Frame, Vec<Loop>)>, Re
         return Ok(None);
     };
     let frame = Frame::new(axis, ratio)?;
-    let loops = loops
+    let loops = normalize_with(&frame, loops)?;
+    Ok(Some((frame, loops)))
+}
+
+/// The loops in `frame`'s coordinates, where its ellipses are circles.
+pub(crate) fn normalize_with(frame: &Frame, loops: &[Loop]) -> Result<Vec<Loop>, Refusal> {
+    loops
         .iter()
         .map(|lp| {
             let segments = lp
@@ -126,6 +132,5 @@ pub(crate) fn normalize(loops: &[Loop]) -> Result<Option<(Frame, Vec<Loop>)>, Re
                 .collect::<Result<_, Refusal>>()?;
             Ok(Loop(segments))
         })
-        .collect::<Result<_, Refusal>>()?;
-    Ok(Some((frame, loops)))
+        .collect()
 }

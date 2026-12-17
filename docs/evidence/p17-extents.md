@@ -19,6 +19,30 @@ change. The SolidDraft half is a later task.
 Neither path runs where the old path built, so no exact answer, refusal or
 charged work changes on a case that built before.
 
+A second change, for the rest of 6.9:
+
+- `extrude_to` also takes a selected spline face: a rational patch of a
+  loft, a revolved or swept spline, a fillet round on a spline carrier. The
+  roots along each sweep line come from the support's exact line
+  intersection instead of an equation. A Bézier extrusion wall outside the
+  chord chart path takes it too. Where this path refuses as well, the older
+  refusal stands, except a missed limit.
+- Subtracting a sector extrusion from the revolved wall no longer refuses
+  `boolean.imprint-ambiguous`. A cell probe at a cone's apex, whose normal
+  is zero, now probes with planes through the cone's axis.
+- The decider has a field method for values with one algebraic leaf of
+  degree three or more, such as the cosine of 5 degrees: exact arithmetic in
+  `Q(g)` and quadratic extensions over it, with zero decided by a gcd with
+  the defining polynomial (pieces/01-numbers-and-decisions.md). It runs only
+  after the existing exact methods decline, before the separation bound. The
+  window cut on the 5 degree tapered frustum, which spent the whole 100M on
+  main, now builds.
+
+None of these runs where the old path built or refused with another code:
+the spline path and the apex probe start only where the old path refused,
+and the field method only where the existing exact methods declined before
+the separation bound. The full workspace test suite passes unchanged.
+
 ## The 43 agreed tests with no note
 
 Status in Catallax after this change. Rational points stand in for the
@@ -36,11 +60,11 @@ The tests are in
 | `cut_to_the_far_side_of_a_curved_wall` | new: both windows build; the cut takes the wall | 1,092,459 and 616,674 |
 | `a_cut_to_a_tube_s_outside_behind_its_bore_ends_on_the_outside` | new: builds | 519,865 |
 | `a_cut_to_a_ball_s_outside_behind_its_bore_ends_on_the_outside` | new: builds | 799,300 |
-| `a_cut_to_a_frustum_s_outside_behind_its_bore_ends_on_the_outside` | new: builds on a stock frustum; a 5 degree tapered frustum runs out of work, see below | 866,081 |
+| `a_cut_to_a_frustum_s_outside_behind_its_bore_ends_on_the_outside` | new: builds on a stock frustum; on a 5 degree tapered frustum it still runs out of work, see below | 866,081 |
 | `a_cut_to_a_face_its_profile_never_meets_is_refused` | new: `features.limit-missed` | 11,026 |
 | `cut_to_a_curved_face_from_inside_the_material_takes_the_material_between` | new: builds | 747,328 |
 | `join_up_to_a_curved_face_adds_the_material_between` | builds on main, and the join builds | 1,524,149 with the join |
-| `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between` | a stock cone builds; 5 degree tapered frustums run out of work, see below | 732,805 |
+| `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between` | a stock cone builds; 5 degree tapered frustums still run out of work, see below | 732,805 |
 | `cut_to_a_curved_face_the_profile_partly_misses_is_refused` | new: `features.limit-missed` | 423 |
 | `extrude_to_a_round_along_a_curved_edge_ends_on_it_shelled_or_not` | new: the outer round builds; the shelled cavity round is not run | 669,570 |
 | `join_up_to_a_cylinder_from_a_face_it_cuts_adds_the_sliver_between` | its profile is projected edges, a SolidDraft sketch tool | not run |
@@ -50,18 +74,18 @@ The tests are in
 | `two_sided_extrude_to_a_curved_face_builds_side_two` | the recipe has no two-sided up-to | not run |
 | `two_sided_extrude_to_a_cone_the_profile_partly_misses_is_refused` | the recipe has no two-sided up-to | not run |
 | `two_sided_new_body_extrude_to_a_curved_face_is_one_body` | the recipe has no two-sided up-to | not run |
-| `extend_the_to_face_refuses_where_the_surface_never_meets_the_profile` | the recipe does not extend a face | not run |
+| `extend_the_to_face_refuses_where_the_surface_never_meets_the_profile` | the recipe does not extend a face; the profile partly over the cone's hole refuses with `features.limit-missed` | tested |
 | `extend_the_to_face_refuses_a_profile_wider_than_the_cylinder_across_it` | same profile as the partly-missing bar: `features.limit-missed` | 423 |
 | `a_cut_to_a_cylinder_on_both_sides_of_the_profile_ends_on_the_side_picked` | builds on main, the side set by `direction` | 307,820 and 310,568 |
-| `a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it` | pattern of a cut, not run | not run |
+| `a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it` | new: the tool patterned four times and subtracted once; each copy removes 3 times the sector area | 26,928,525 |
 | `extend_to_face_on_the_edge_of_a_wall_along_the_extrusion_takes_the_face_that_ends_the_cut` | new: builds with the cone selected | 806,037 |
-| `extend_to_face_on_a_rods_end_edge_ends_on_the_end_face` | a planar end face, not run | not run |
+| `extend_to_face_on_a_rods_end_edge_ends_on_the_end_face` | builds on the rod's planar end face | 3,126 |
 | `to_on_the_edge_of_a_wall_along_the_extrusion_ends_on_the_face_that_ends_the_cut` | new: builds with the cone selected | 806,037 |
-| `a_plain_to_on_an_edge_whose_face_the_profile_never_reaches_is_refused` | not run | not run |
-| Wedge cuts to the exit cone, 3 single cuts | new: build; each cut removes 3 times the wedge area | 287,359 to 634,308 |
-| Sector cuts to the exit cone, 2 single cuts | new: the extrusions build; the cuts refuse, see below | 186,524 and 280,571 |
-| Sector and wedge cuts patterned, 8 tests | pattern of a cut, not run | not run |
-| `a_pattern_builds_for_a_to_pick_anywhere_on_the_split_face` | pattern of a cut, not run | not run |
+| `a_plain_to_on_an_edge_whose_face_the_profile_never_reaches_is_refused` | `features.limit-missed` with the bore selected | tested |
+| Wedge cuts to the exit cone, 3 single cuts | new: build; each cut removes 3 times the wedge area, now tested | 9,205,918 to 14,021,320, the same on main; the 287,359 to 634,308 listed before were the extrusions alone |
+| Sector cuts to the exit cone, 2 single cuts | new: build; each cut removes 3 times the sector area | 5,239,183 and 6,398,696 |
+| Sector and wedge cuts patterned, 8 tests | new: each tool patterned four times and subtracted once builds, each copy removing 3 times its area; the 5 windows are tested single and patterned | 26,928,525 to 98,727,604 |
+| `a_pattern_builds_for_a_to_pick_anywhere_on_the_split_face` | new: picks at radii 6, 10 and 12.9 on the cone name the same face; each pattern builds | 26,928,525 each |
 
 Picks are not recipe data: each Catallax case names its face and, where the
 SolidCraft test relies on the pick side, its direction.
@@ -81,18 +105,32 @@ SolidCraft test relies on the pick side, its direction.
 
 ## Known limits
 
-- A 5 degree tapered frustum: a plain through cut of a 4 by 4 window on it
-  spends the whole 100,000,000 work allowance on main too. The draft angle's
-  exact tangent is of high degree. The same up-to cases on a stock cone with
-  rational radii build.
-- Both sector extrusions build exactly, but subtracting either from the
-  revolved wall refuses with `boolean.imprint-ambiguous`. That is a Boolean
-  case with coaxial cylinder walls on the cones, not an up-to case. The
-  three wedge cuts, with one arc each, build.
+- A 5 degree tapered frustum. The window cut through it now builds
+  (10,846,510 work; main spent the whole 100,000,000 on one sign). The up-to
+  cases on it still run out of work. Their arrangement compares the points
+  where the post's or slot's edges meet the cone. Those coordinates hold
+  about 40 products over `Q(cos 5°)` and three square roots, and the field
+  method's exact coefficients grow past any budget on them. A probe that
+  certified one root of the three surface equations in a box around both
+  points proved 20 such equalities, then ran out on the next decision, the
+  contact sign of a line and the cone. It was not kept. The two tests,
+  `a_slot_past_a_bore_ends_on_a_five_degree_frustum` and
+  `posts_join_up_to_five_degree_frustums_that_widen_or_narrow`, are
+  ignored with this reason. A modular zero test with a height bound is the
+  general way past it.
+- The patterned wedge cuts come within 1.3 % of the 100,000,000 allowance
+  (98,727,604 for the wedge short of the outer rim, four copies). The four
+  disjoint tools are subtracted as one body, as RECIPE section 4.13 asks.
 - A first hit that jumps across the selected face's trim inside the profile
   needs a curtain. This path refuses it with
   `features.unsupported-curved-limit`.
-- Spline faces keep the existing Bezier extrusion wall path. The agreed 6.9
-  list has no spline example.
+- Spline faces reach the general first-hit path, but its two examples here
+  refuse further on, and the older refusal stands. A round post down to a
+  Bézier extrusion wall needs a cylinder by Bézier extrusion intersection,
+  outside intersector coverage (`intersect.unsupported-pair`). A post to a
+  twisted ruled loft side needs a proved injective projection of the patch
+  for face winding (`boolean.spline-chart`). Both tests are ignored with
+  these reasons. The P2 list has no spline example; the Bézier extrusion
+  walls that the chord chart path builds are the spline cases that build.
 - Taper corner styles beyond sharp corners, such as rounded or chamfered
   corners, would need a new recipe option. No agreed case asks for one.

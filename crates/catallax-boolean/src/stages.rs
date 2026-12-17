@@ -222,7 +222,7 @@ fn excludes_finite_point(
 
 /// One piece's class against the other body, with the coincident face it
 /// lies on when either carries an origin.
-fn classify_piece(
+pub(crate) fn classify_piece(
     model: &mut Model,
     piece: FaceId,
     other: BodyId,

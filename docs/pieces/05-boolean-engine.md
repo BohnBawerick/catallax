@@ -259,6 +259,17 @@ several closed regions as separate lumps.
 
 `split_body(model, target, tool, dec)` returns the target's parts inside and outside a tool solid: the bodies `boolean` gives for the intersection and the difference, from one call each. `split_by_plane` splits by the half-space on the side of a plane its normal points to, built by `half_space` as a block around the target's bounded box.
 
+A surface body is a tool too. `imprint_body` sections each face of the sheet against every face of the target and keeps the cuts where the sheet meets the target's faces. `imprint_faces(model, target, faces, tool, dec)` keeps only the cuts on the chosen faces; the section still runs against every face, so a cut ends where it leaves a chosen face. Before the section, each free edge of the sheet, an edge one sheet face uses, is checked against the target exactly. An edge that ends a cut inside a chosen face refuses `boolean.imprint-open-end`, as does a wire curve with a free end on a face. One cut from rim to rim of a closed band refuses `boolean.imprint-slit`. A tool of another kind refuses `boolean.imprint-tool-kind`, and a chosen face outside the target `boolean.imprint-face`.
+
+`split_by_sheet(model, target, sheet, dec)` splits a solid by a surface body. It returns a `SheetSplit`: every piece as its own body, each with a `SheetSide`, plus marks and a stage report. A piece is `Front` when the sheet's normal points into it wherever the sheet bounds it, `Back` when it points away, `Both` or `Neither` otherwise. The steps:
+
+- A free sheet edge that meets the target's material refuses `boolean.split-sheet-open`: the sheet does not cut through.
+- The target and the sheet are sectioned and imprinted, and the sheet's pieces inside the target are kept.
+- The cells are found by union-find over the uses of each edge. Where two target faces meet a sheet edge, each takes the sheet face used against its own sense; the two uses of a sheet face belong to the cells on its two sides.
+- The cells are sewn with that fixed pairing, so sewing needs no radial order at those edges.
+
+A sheet piece whose two uses fall in one cell refuses `boolean.split-sheet-joins`. An edge the pairing cannot decide refuses `boolean.split-sheet-ambiguous`. A tool that is not a surface body refuses `boolean.split-tool`. A sheet that misses the target gives the target as one `Neither` piece.
+
 ## Points and bodies
 
 `classify_point(model, body, point, dec)` decides where a rational point lies:

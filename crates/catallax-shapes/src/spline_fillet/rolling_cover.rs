@@ -60,7 +60,7 @@ fn graph_clear(
     a: &[Jet; 3],
     b: &[Jet; 3],
     meter: &mut Meter,
-) -> Result<(), Refusal> {
+) -> Result<Rational, Refusal> {
     let speed = if direction == Sign::Positive {
         velocity.lo()
     } else {
@@ -83,10 +83,12 @@ fn graph_clear(
             turn = turn + magnitude(&derivative.0[1]).pow(2).unwrap();
         }
     }
-    if radius * radius * turn >= &speed * &speed {
+    let ratio_sq = radius * radius * turn / (&speed * &speed);
+    if ratio_sq >= Rational::one() {
         return Err(fail("the normal sections may overlap"));
     }
-    Ok(())
+    // 1 - sqrt(q) >= (1 - q)/2.
+    Ok((Rational::one() - ratio_sq).mul_pow2(-1))
 }
 
 fn arc(
@@ -99,7 +101,7 @@ fn arc(
     let rows = exact.rows(solution, &mut meter)?;
     let order = solution.tau.order();
     let [first, second] = rows.contacts;
-    if let Some((axis, direction)) = projection {
+    let separation = if let Some((axis, direction)) = projection {
         let clear = graph_clear(
             axis,
             direction,
@@ -110,8 +112,10 @@ fn arc(
             &mut meter,
         );
         meter.charge(dec)?;
-        clear?;
-    }
+        clear?
+    } else {
+        Rational::zero()
+    };
     let upper = |v: &[Jet; 3]| {
         v.iter()
             .fold(Rational::zero(), |s, x| s + magnitude(&x.0[1]))
@@ -135,6 +139,7 @@ fn arc(
         return Err(fail("area"));
     }
     let motion = Motion {
+        separation,
         centre: rows.centre.each_ref().map(|c| c.0[0].clone()),
         velocity: rows.centre.each_ref().map(|c| c.0[1].clone()),
     };
@@ -336,7 +341,14 @@ impl Trial<'_> {
                 &endpoints,
                 graph.motion,
                 &ends[0].motion,
-                orientation::Cone::bound(&net, &h, &origin, &graph.homogeneous, dec)?,
+                orientation::Cone::bound(
+                    &net,
+                    &h,
+                    &origin,
+                    &graph.homogeneous,
+                    &ends[0].homogeneous,
+                    dec,
+                )?,
             ),
         })
     }
@@ -565,6 +577,7 @@ impl NumericalSplineFillet {
                 stack.push(([low, mid], depth + 1));
             }
         }
+        orientation::separate(&cover.cells, projection.0, &da.abs(), &cover.upper, dec)?;
         global::check(&cover.cells, axis, supports, dec)?;
         Ok(cover)
     }

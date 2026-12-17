@@ -12,6 +12,7 @@ fn hull<const N: usize>(a: &[Ball; N], b: &[Ball; N]) -> [Ball; N] {
 
 #[derive(Debug)]
 pub(super) struct Motion {
+    pub(super) separation: Rational,
     pub(super) centre: Box3,
     pub(super) velocity: Box3,
 }
@@ -20,6 +21,7 @@ impl Motion {
     fn hull(&self, other: &Self) -> Self {
         Self {
             centre: hull(&self.centre, &other.centre),
+            separation: self.separation.clone().min(other.separation.clone()),
             velocity: hull(&self.velocity, &other.velocity),
         }
     }
@@ -37,7 +39,7 @@ pub(super) struct Cell {
     pub(super) range: [Rational; 2],
     pub(super) cone: orientation::Cone,
     ends: [End; 2],
-    motion: Motion,
+    pub(super) motion: Motion,
     x: Box3,
 }
 
@@ -250,7 +252,6 @@ pub(super) fn check(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     connected(cells, axis, supports[0].0, dec)?;
-    orientation::separate(cells, dec)?;
     for (side, (atlas, distance)) in supports.into_iter().enumerate() {
         support_cover(atlas, distance.sign(), dec)?;
         let mut patches = atlas

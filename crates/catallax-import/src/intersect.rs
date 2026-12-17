@@ -259,9 +259,9 @@ pub(crate) fn check_faces(
 /// every stage, so a face list checked again is not proved again.
 ///
 /// Only a whole solid's verdict reached without a spent allowance or a passed
-/// deadline is kept. The numerical admission checks face pairs two at a time,
-/// once per opening; keeping their faces would hold a copy of every curved
-/// pair and no later check asks for them. A verdict reused charges no work.
+/// deadline is kept. The numerical admission checks face pairs two at a time;
+/// keeping their faces would hold a copy of every curved pair, and few later
+/// checks ask for the same pair again. A verdict reused charges no work.
 pub(crate) fn check_faces_with_deadline(
     name: &str,
     faces: &[Face],

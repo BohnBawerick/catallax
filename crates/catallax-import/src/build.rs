@@ -876,10 +876,37 @@ impl Builder<'_> {
         // Without its seams a bound's chains need not be contiguous. A cylinder
         // bound that walks a seam, crosses a hole the seam passes through, walks
         // the seam back and goes round a rim keeps that hole's pieces on both
-        // sides of the rim. Each chain follows its own end points instead. Where
-        // several kept edges start at one point, the next one in bound order
-        // continues the chain, so a bound whose chains are contiguous gives the
-        // same chains in the same order as before.
+        // sides of the rim. When the whole bound, seams included, is one cycle in
+        // order, each chain follows its own end points. Where several kept edges
+        // start at one point, the next one in bound order continues the chain, so
+        // contiguous chains come out as before. A bound out of order is left to
+        // the contiguous rule, which refuses it for a recorded wire repair.
+        let in_order = edges
+            .iter()
+            .zip(edges.iter().cycle().skip(1))
+            .all(|(e, next)| end((e, e.forward)) == start((next, next.forward)));
+        if !in_order {
+            let mut chains: Vec<Vec<(&OrientedEdge, bool)>> = Vec::new();
+            let mut current: Vec<(&OrientedEdge, bool)> = Vec::new();
+            for e in kept {
+                if let Some(&last) = current.last()
+                    && end(last) != start(e)
+                {
+                    return Err(not_solid(format!(
+                        "boundary of face {face} is not a connected cycle at {}",
+                        e.0.edge
+                    )));
+                }
+                current.push(e);
+                if start(current[0]) == end(e) {
+                    chains.push(std::mem::take(&mut current));
+                }
+            }
+            if !current.is_empty() {
+                return Err(not_solid(format!("boundary of face {face} does not close")));
+            }
+            return Ok(chains);
+        }
         let mut starting: BTreeMap<&Vec3, Vec<usize>> = BTreeMap::new();
         for (i, &e) in kept.iter().enumerate() {
             starting.entry(start(e)).or_default().push(i);

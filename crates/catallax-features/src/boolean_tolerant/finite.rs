@@ -23,6 +23,10 @@ pub(crate) struct Provenance {
 }
 
 impl Provenance {
+    pub(crate) fn strip(&self, key: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
+        self.strips.get(key).map(|strip| &strip.fillet)
+    }
+
     pub(crate) fn spline(
         model: &Model,
         body: BodyId,

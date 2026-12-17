@@ -77,6 +77,11 @@ impl NumericalFilletEvaluation {
     pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
         &self.origins
     }
+    /// Stored rolling construction, including its numerical spine and rails.
+    /// The fit's sampled error is not a certificate for a section.
+    pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
+        self.provenance.as_ref()?.strip(face)
+    }
     /// What the refit proved, where this body is the result of a bend or a
     /// twist: for every face and edge, an upper bound on its distance from
     /// the exact warp of the source geometry.

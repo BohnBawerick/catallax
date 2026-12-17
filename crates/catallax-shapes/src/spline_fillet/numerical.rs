@@ -100,6 +100,22 @@ pub struct NumericalFilletSpine {
     samples: usize,
 }
 
+impl NumericalFilletSpine {
+    pub(super) fn coordinate_supports(&self) -> Option<(usize, [(&RationalAtlas, &Rational); 2])> {
+        let SpineGuide::Coordinate(axis) = self.problem.guide else {
+            return None;
+        };
+        if self.problem.law.is_some()
+            || self.problem.flip.is_some()
+            || self.problem.touching.is_some()
+        {
+            return None;
+        }
+        let [a, b] = &self.problem.supports;
+        Some((axis, [(a.atlas()?, &a.distance), (b.atlas()?, &b.distance)]))
+    }
+}
+
 #[derive(Debug)]
 enum SpineGuide {
     Coordinate(usize),

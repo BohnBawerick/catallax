@@ -6,7 +6,7 @@
 //!
 //! Set `CATALLAX_REVOLVED_SHELL_PROOF` to a directory to keep the STEP file
 //! for the OpenCASCADE check in
-//! `tools/step-regressions/test_revolved_vase_shell.py`.
+//! `tools/step-regressions/slow_revolved_vase_shell.py`.
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, Role};

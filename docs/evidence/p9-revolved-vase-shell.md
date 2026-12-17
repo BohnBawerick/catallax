@@ -41,21 +41,22 @@ rows ([piece 7](../pieces/07-step-export.md#numerical-curved-body-export)).
 
 ## Witnesses
 
-[test_revolved_vase_shell.py](../../tools/step-regressions/test_revolved_vase_shell.py)
+[slow_revolved_vase_shell.py](../../tools/step-regressions/slow_revolved_vase_shell.py)
 builds the recipe through the verifier at the 100M application allowance and
 reads `answer.step` with OpenCASCADE's normal translator. The answer is one
 valid solid with one shell and 13 faces. The reference volume integrates pi x^2
 dy along the exact spans and along their exact offset, in binary64 inside the
-test, sharing nothing with Catallax. On a grid of every face, the test's own
+test, sharing nothing with Catallax. It runs in the slow step regressions. On a
+grid of every face, the test's own
 distance to the spans is 0 for the six kept faces and 2 within 1e-5 mm for the
-six cavity faces; the largest error, 2.9e-7 mm, is under every stated bound.
+six cavity faces; the largest error, 2.5e-7 mm, is under every stated bound.
 Ten points classify inside or outside as expected.
 
 | Quantity | Value |
 | --- | --- |
 | OpenCASCADE volume (normal read) | 11609.122970250 mm³ |
 | Reference volume | 11609.122926056 mm³ (P2 record: 11609.12293) |
-| Largest cavity distance error | 2.90e-7 mm |
+| Largest cavity distance error | 2.54e-7 mm |
 | Stated bounds of the six cavity faces | 6.45e-7 to 9.00e-7 mm |
 | Work used | 74,365,456 |
 

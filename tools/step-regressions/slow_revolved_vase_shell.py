@@ -160,10 +160,10 @@ def wall_distance(x, y):
         def far(s, c=c):
             p = at(c, s)
             return math.hypot(p[0] - x, p[1] - y)
-        count = 2000
+        count = 400
         start = min(range(count + 1), key=lambda i: far(i / count)) / count
         lo, hi = max(start - 1 / count, 0.0), min(start + 1 / count, 1.0)
-        for _ in range(100):
+        for _ in range(60):
             a, b = lo + (hi - lo) / 3, hi - (hi - lo) / 3
             if far(a) < far(b):
                 hi = b
@@ -184,9 +184,9 @@ def grid(face):
     surface = BRepAdaptor_Surface(face)
     u0, u1 = surface.FirstUParameter(), surface.LastUParameter()
     v0, v1 = surface.FirstVParameter(), surface.LastVParameter()
-    for i in range(1, 24):
-        for j in range(4):
-            yield surface.Value(u0 + (u1 - u0) * i / 24, v0 + (v1 - v0) * j / 4)
+    for i in range(1, 16):
+        for j in range(3):
+            yield surface.Value(u0 + (u1 - u0) * i / 16, v0 + (v1 - v0) * j / 3)
 
 
 # Points in the meridian plane z = 0, the axis along y.

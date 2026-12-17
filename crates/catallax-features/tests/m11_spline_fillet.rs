@@ -757,33 +757,29 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
 #[test]
 fn the_rounded_slot_source_has_checked_native_edge_uses() {
     use catallax_features::EvaluationOutcome;
-    let (rounded, construction) = with_operation_budget(100_000_000, || {
-        let EvaluationOutcome::Numerical(rounded) = evaluate_incremental_outcome(
-            &smooth_recipe(),
-            None,
-            &ImportFiles::default(),
-            &mut Decider::default(),
-        )
-        .unwrap() else {
+    // Admission and the edit share the request's enclosure policy.
+    let (construction, work) = with_operation_budget(100_000_000, || {
+        let mut dec = Decider::default();
+        let EvaluationOutcome::Numerical(rounded) =
+            evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
+                .unwrap()
+        else {
             panic!("expected a numerical round")
         };
-        rounded
-    });
-    assert!(!construction.exhausted);
-    let body = rounded.body();
-    let (bounds, work) = with_operation_budget(100_000_000, || {
-        catallax_numbers::Ball::with_series_reciprocals(|| {
-            body.boolean_edge_bounds(&mut Decider::default())
-        })
+        let construction = catallax_numbers::current_operation_work().used;
+        let body = rounded.body();
+        let bounds =
+            catallax_numbers::Ball::with_series_reciprocals(|| body.boolean_edge_bounds(&mut dec))
+                .unwrap();
+        for edge in &body.definition().edges {
+            assert!(bounds.as_map()[edge.key.as_str()] <= body.tolerances().cap_mm);
+        }
+        construction
     });
     println!(
-        "source edge proof: {work:?}, construction {}",
-        construction.used
+        "source edge proof: {}, construction {construction}",
+        work.used - construction
     );
-    let bounds = bounds.unwrap();
-    for edge in &body.definition().edges {
-        assert!(bounds.as_map()[edge.key.as_str()] <= body.tolerances().cap_mm);
-    }
     assert!(!work.exhausted);
 }
 

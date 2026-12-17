@@ -548,8 +548,10 @@ impl Face {
                 "a trimmed patch loop does not run with its face's sense",
             )));
         }
-        if gauss && area.lo() <= Rational::zero() {
-            return Err(Stop::Split);
+        // Until the panels settle its sign, the area only asks for finer
+        // panels; the forms' enclosures hold either way.
+        if area.lo() <= Rational::zero() {
+            work.quadrature_dominates = true;
         }
         Ok(values)
     }

@@ -432,83 +432,72 @@ fn near(actual: &Enclosure, expected: &str) {
     );
 }
 
-/// A vertical cylinder of radius 1/4 about x = y = 1/2 pierces each roof.
-/// The hole's rim is a quartic section of the roof's own chart, so the roof
-/// keeps a trimmed patch face with an inner loop. On the two-span bump the
-/// rim crosses the knot line x = 1/3. Each pierced solid's volume is the
-/// solid's less the roof height integrated over the disk, and its centroid
-/// follows the same way: closed forms in pi, independent of any patch
-/// quadrature.
+/// The plane z = 9/8 cuts the dome z = 1 + 4 x(1-x) y(1-y) along a closed
+/// curve of genus one, kept as a section of the roof's own chart. Below the
+/// plane the roof keeps a hole; above it the roof is bounded by the section
+/// alone. On the split dome the section crosses the knot line x = 1/2.
+/// Volumes and heights of centroids are integrals over the cap region, here
+/// to 50 digits by mpmath tanh-sinh quadrature, with the inner integral in
+/// closed form; x = y = 1/2 by symmetry.
 #[test]
-fn pierced_roofs_keep_closed_form_volumes_and_centroids() {
-    let cases = [
-        (
-            Roof::Rational,
-            // 5/4 - 5 pi / 64
-            "1.0045630739382974032451059856812888371720961406738",
-            [
-                // (4096 - 243 pi) / (480 (16 - pi)) on both axes
-                "0.539950389298547985646979811815519992060779228049218027426725",
-                "0.539950389298547985646979811815519992060779228049218027426725",
-                // (475136 - 28947 pi) / (46080 (16 - pi))
-                "0.648415738449208686898708236418128584978784969398128447550174",
-            ],
-        ),
-        (
-            Roof::NonuniformBump,
-            // 7/6 - 79 pi / 1024
-            "0.92429770218073535237120882752693939337411160558206",
-            [
-                "0.5",
-                "0.5",
-                // (671744 - 46815 pi) / (320 (3584 - 237 pi))
-                "0.577435460843003248817229617884046581734382899613211676074346",
-            ],
-        ),
-    ];
-    for (kind, volume, centroid) in cases {
-        let mut fixture = solid(kind);
-        let pose = catallax_shapes::Pose::from_rational(
-            catallax_shapes::Rotation::identity(),
-            RVector3::new(r("1/2"), r("1/2"), r("-1")),
-        );
-        let hole =
-            catallax_topology::cylinder(&mut fixture.model, r("1/4"), r("4"), &pose).unwrap();
-        let mut dec = Decider::default();
-        let pierced = catallax_boolean::boolean(
-            &mut fixture.model,
-            fixture.body,
-            hole,
-            BoolOp::Subtract,
-            &mut dec,
-        )
-        .unwrap()
-        .body;
-        let trimmed = fixture
-            .model
-            .faces_of_body(pierced)
-            .into_iter()
-            .filter(|&face| {
-                matches!(
-                    fixture
-                        .model
-                        .geom()
-                        .surface(fixture.model.face(face).surface),
-                    catallax_shapes::Surface::BSpline(
-                        catallax_shapes::SplineSupport::RationalPatch(_)
-                    )
-                ) && RationalPatchFace::of_face(&fixture.model, face, &mut dec).is_err()
-            })
-            .count();
-        assert!(trimmed > 0, "{kind:?}: no trimmed roof face");
-        let answer =
-            catallax_measure::mass_properties(&fixture.model, pierced, &accuracy(), &mut dec)
-                .unwrap();
-        assert!(answer.marks.is_empty(), "{kind:?}: {:?}", answer.marks);
-        let mass = answer.value;
-        near(&mass.volume, volume);
-        for (actual, expected) in mass.centroid.unwrap().iter().zip(centroid) {
-            near(actual, expected);
+fn plane_cut_domes_keep_their_volumes_and_centroids() {
+    let below = (
+        "1.0853600739263698344661965229556213882469777941178",
+        "0.5435717426723740598078033720334504004434291755525",
+    );
+    let above = (
+        "0.025751037184741276644914588155489722864133316993358",
+        "1.1661251922940017262837469960292915002950590957013",
+    );
+    for kind in [Roof::Dome, Roof::SplitDome] {
+        for (op, (volume, height)) in [(BoolOp::Subtract, below), (BoolOp::Intersect, above)] {
+            let mut fixture = solid(kind);
+            let top = catallax_topology::block_in_frame(
+                &mut fixture.model,
+                &RPoint3::new(r("-1"), r("-1"), r("9/8")),
+                &[
+                    RVector3::new(r("3"), r("0"), r("0")),
+                    RVector3::new(r("0"), r("3"), r("0")),
+                    RVector3::new(r("0"), r("0"), r("2")),
+                ],
+            )
+            .unwrap();
+            let mut dec = Decider::default();
+            let cut =
+                catallax_boolean::boolean(&mut fixture.model, fixture.body, top, op, &mut dec)
+                    .unwrap()
+                    .body;
+            let trimmed = fixture
+                .model
+                .faces_of_body(cut)
+                .into_iter()
+                .filter(|&face| {
+                    matches!(
+                        fixture
+                            .model
+                            .geom()
+                            .surface(fixture.model.face(face).surface),
+                        catallax_shapes::Surface::BSpline(
+                            catallax_shapes::SplineSupport::RationalPatch(_)
+                        )
+                    ) && RationalPatchFace::of_face(&fixture.model, face, &mut dec).is_err()
+                })
+                .count();
+            assert_eq!(trimmed, 1, "{kind:?} {op:?}");
+            let answer =
+                catallax_measure::mass_properties(&fixture.model, cut, &accuracy(), &mut dec)
+                    .unwrap();
+            assert!(
+                answer.marks.is_empty(),
+                "{kind:?} {op:?}: {:?}",
+                answer.marks
+            );
+            let mass = answer.value;
+            near(&mass.volume, volume);
+            let center = mass.centroid.unwrap();
+            near(&center[0], "0.5");
+            near(&center[1], "0.5");
+            near(&center[2], height);
         }
     }
 }

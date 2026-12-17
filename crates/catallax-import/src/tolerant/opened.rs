@@ -395,6 +395,7 @@ pub fn open_step(
     options: ToleranceOptions,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
+    let _verdicts = crate::intersect::verdict_scope();
     let before = current_operation_work().used;
     let (parsed, source, angles) = admission::prepare(bytes, expected_sha256, options, dec)?;
     let read_work_used = current_operation_work().used.saturating_sub(before);
@@ -623,6 +624,7 @@ pub fn open_checked_step(
         })
         .0;
     }
+    let _verdicts = crate::intersect::verdict_scope();
     let before = current_operation_work().used;
     let (parsed, source) = super::read_with_document(bytes, expected_sha256, options, true, dec)?;
     let read_work_used = current_operation_work().used.saturating_sub(before);

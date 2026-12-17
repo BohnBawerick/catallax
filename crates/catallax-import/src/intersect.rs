@@ -252,11 +252,146 @@ pub(crate) fn check_faces(
     check_faces_with_deadline(name, faces, prepared, None).map_err(|failure| *failure.error)
 }
 
+/// Checks one solid's faces, or gives the verdict an identical earlier check
+/// of this opening reached. The default opening checks the same faces in up
+/// to three stages: the file admission, the strict retry of a healed body and
+/// the retry after native admission. Each pair's exact proof is the same in
+/// every stage, so a face list checked again is not proved again.
+///
+/// Only a verdict reached without a spent allowance or a passed deadline is
+/// kept: a whole solid's, or a two-face check that reached the exact engine.
+/// The numerical admission checks polygon pairs two faces at a time; those
+/// are cheap and many, so keeping them would cost more than repeating them.
+/// A verdict reused charges no work.
 pub(crate) fn check_faces_with_deadline(
     name: &str,
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
     deadline: Option<std::time::Instant>,
+) -> Result<(), BuildRefusal> {
+    let built = prepared.is_some();
+    if let Some(verdict) = verdicts::find(name, built, faces) {
+        return verdict;
+    }
+    let mut exact = false;
+    let verdict = check_pairs(name, faces, prepared, deadline, &mut exact);
+    if (exact || faces.len() > 2)
+        && !catallax_numbers::current_operation_work().exhausted
+        && deadline.is_none_or(|limit| std::time::Instant::now() < limit)
+    {
+        verdicts::keep(name, built, faces, &verdict);
+    }
+    verdict
+}
+
+pub(crate) use verdicts::scope as verdict_scope;
+
+/// Exact pair verdicts kept for the length of one opening.
+mod verdicts {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use crate::build::BuildRefusal;
+    use crate::{Face, ImportRefusal};
+
+    /// A kept verdict: the refusal and its face, or none for a solid that
+    /// passed.
+    type Verdict = Option<(ImportRefusal, Option<Box<str>>)>;
+    /// Solid name, whether the caller built the faces, and the face names.
+    type Key = (String, bool, Vec<String>);
+
+    struct Kept {
+        faces: Vec<Face>,
+        verdict: Verdict,
+    }
+
+    thread_local! {
+        static KEPT: RefCell<Option<HashMap<Key, Vec<Kept>>>> = const { RefCell::new(None) };
+    }
+
+    /// Keeps verdicts until the outermost scope ends.
+    pub(crate) struct Scope(bool);
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            if self.0 {
+                let _ = KEPT.try_with(|kept| kept.borrow_mut().take());
+            }
+        }
+    }
+
+    pub(crate) fn scope() -> Scope {
+        KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            let outermost = kept.is_none();
+            if outermost {
+                *kept = Some(HashMap::new());
+            }
+            Scope(outermost)
+        })
+    }
+
+    fn key(name: &str, built: bool, faces: &[Face]) -> Key {
+        (
+            name.to_owned(),
+            built,
+            faces.iter().map(|face| face.name.clone()).collect(),
+        )
+    }
+
+    pub(super) fn find(
+        name: &str,
+        built: bool,
+        faces: &[Face],
+    ) -> Option<Result<(), BuildRefusal>> {
+        KEPT.with(|kept| {
+            let kept = kept.borrow();
+            let entry = kept
+                .as_ref()?
+                .get(&key(name, built, faces))?
+                .iter()
+                .find(|entry| entry.faces == faces)?;
+            Some(match &entry.verdict {
+                None => Ok(()),
+                Some((error, face)) => Err(BuildRefusal {
+                    error: Box::new(error.clone()),
+                    face: face.clone(),
+                    sheet_boundary: None,
+                }),
+            })
+        })
+    }
+
+    pub(super) fn keep(
+        name: &str,
+        built: bool,
+        faces: &[Face],
+        verdict: &Result<(), BuildRefusal>,
+    ) {
+        let verdict = match verdict {
+            Ok(()) => None,
+            Err(refusal) if refusal.sheet_boundary.is_none() => {
+                Some(((*refusal.error).clone(), refusal.face.clone()))
+            }
+            Err(_) => return,
+        };
+        KEPT.with(|kept| {
+            if let Some(kept) = kept.borrow_mut().as_mut() {
+                kept.entry(key(name, built, faces)).or_default().push(Kept {
+                    faces: faces.to_vec(),
+                    verdict,
+                });
+            }
+        });
+    }
+}
+
+fn check_pairs(
+    name: &str,
+    faces: &[Face],
+    prepared: Option<crate::curved::Scratch>,
+    deadline: Option<std::time::Instant>,
+    exact: &mut bool,
 ) -> Result<(), BuildRefusal> {
     // A rim-defined cone beyond the automatic cap is refused with its numbers
     // before any pair is examined.
@@ -295,6 +430,7 @@ pub(crate) fn check_faces_with_deadline(
             {
                 continue;
             }
+            *exact = true;
             match crate::hull::apart(&faces[i], &faces[j], &mut dec) {
                 Ok(true) => continue,
                 Ok(false) => {}
@@ -372,4 +508,57 @@ pub(crate) fn check_faces_with_deadline(
 /// cannot be decided. Separate solids are not compared.
 pub fn check_self_intersection(file: &StepFile) -> Result<(), ImportRefusal> {
     file.solids.iter().try_for_each(check_solid)
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+    use crate::incidence_features::common as fixtures;
+    use catallax_numbers::{current_operation_work, with_operation_budget};
+
+    /// A capped cylinder: its wall meets each cap along a circle, so both
+    /// pairs go to the exact engine.
+    fn cylinder() -> Solid {
+        let mut source = fixtures::Soup::new();
+        source.cylinder(["0", "0", "0"], 2, "2", "1", fixtures::Caps::Both);
+        let mut file = crate::read_step(source.finish().as_bytes()).unwrap();
+        file.solids.remove(0)
+    }
+
+    #[test]
+    fn one_opening_proves_a_face_list_once() {
+        let solid = cylinder();
+        let check = || {
+            let before = current_operation_work().used;
+            let verdict = check_faces(&solid.name, &solid.faces, None);
+            (
+                format!("{verdict:?}"),
+                current_operation_work().used - before,
+            )
+        };
+        let ((alone, again), work) = with_operation_budget(20_000_000, || (check(), check()));
+        assert!(!work.exhausted);
+        assert!(alone.1 > 0);
+        // Outside an opening each check proves its pairs again.
+        assert_eq!(again, alone);
+        let ((first, reused), work) = with_operation_budget(20_000_000, || {
+            let _verdicts = verdict_scope();
+            (check(), check())
+        });
+        assert!(!work.exhausted);
+        assert_eq!(first, alone);
+        // The same faces in the same opening get the same verdict, unpaid.
+        assert_eq!(reused, (alone.0.clone(), 0));
+        // A changed face list is proved afresh.
+        let mut moved = solid.clone();
+        moved.faces.swap(0, 1);
+        let (fresh, _) = with_operation_budget(20_000_000, || {
+            let _verdicts = verdict_scope();
+            check();
+            let before = current_operation_work().used;
+            check_faces(&moved.name, &moved.faces, None).ok();
+            current_operation_work().used - before
+        });
+        assert!(fresh > 0);
+    }
 }

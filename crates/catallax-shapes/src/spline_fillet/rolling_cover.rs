@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 #[path = "rolling_clearance.rs"]
 mod global;
 use global::{Cell, Motion};
+#[path = "rolling_orientation.rs"]
+mod orientation;
 
 /// Whole-domain certificate for a fitted rolling strip. Every cell covers
 /// both rails and the complete circular sector between them.
@@ -255,10 +257,16 @@ impl Trial<'_> {
             [interval, self.stored.domain()[1]],
             dec,
         )?;
-        let net = net
-            .iter()
-            .map(|row| row.each_ref().map(|x| x.as_rational().unwrap()))
-            .collect::<Vec<_>>();
+        let mut poles = Vec::with_capacity(net.len());
+        for p in &net {
+            let [x, y, z, w] = p.each_ref().map(|value| {
+                value
+                    .as_rational()
+                    .ok_or_else(|| fail("non-rational rolling carrier pole"))
+            });
+            poles.push([x?, y?, z?, w?]);
+        }
+        let net = poles;
         dec.charge_work(1200)?;
         // Translate both homogeneous nets by the same pole before taking
         // norms. Otherwise weight error is multiplied by distance to world zero.
@@ -301,17 +309,14 @@ impl Trial<'_> {
                         ball(&(&row[c] - &(&origin[c] * &row[3])))
                     }
                 };
-                let start = coordinate(&ends[0], 0);
-                let end = coordinate(&ends[1], 0);
-                let left = &start + &(&handle * &coordinate(&ends[0], 1));
-                let right = &end - &(&handle * &coordinate(&ends[1], 1));
-                let residual = [start, left, right, end]
-                    .iter()
-                    .enumerate()
-                    .map(|(j, expected)| magnitude(&(expected - &pole(j))))
-                    .max()
-                    .unwrap();
-                let absolute = residual + &remainder * &magnitude(&coordinate(&graph, 4));
+                let absolute = cubic_error(
+                    ends.each_ref()
+                        .map(|end| [coordinate(end, 0), coordinate(end, 1)]),
+                    &handle,
+                    &remainder,
+                    &coordinate(&graph, 4),
+                    pole,
+                );
                 if c == 3 {
                     weight_error = absolute;
                 } else {
@@ -331,11 +336,52 @@ impl Trial<'_> {
                 &endpoints,
                 graph.motion,
                 &ends[0].motion,
+                orientation::Cone::bound(&net, &h, &origin, &graph.homogeneous, dec)?,
             ),
         })
     }
 }
 
+// On the unit interval |s²(s−1)²| <= 1/16. Jet coefficient four
+// already includes 1/4!, so the remainder scale is h^4/16.
+fn cubic_error(
+    ends: [[Ball; 2]; 2],
+    handle: &Ball,
+    remainder: &Rational,
+    fourth: &Ball,
+    pole: impl Fn(usize) -> Ball,
+) -> Rational {
+    let [[start, ds], [end, de]] = ends;
+    let left = &start + &(handle * &ds);
+    let right = &end - &(handle * &de);
+    let residual = [start, left, right, end]
+        .iter()
+        .enumerate()
+        .map(|(j, expected)| magnitude(&(expected - &pole(j))))
+        .max()
+        .unwrap();
+    residual + remainder * &magnitude(fourth)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_between_node_bulge_cannot_pass_by_matching_the_endpoints_and_midpoint() {
+        // 3 t(1-t)(1-2t) vanishes at all three stations and reaches 9/32
+        // at t=1/4. The definition is identically zero.
+        let zero = || ball(&Rational::zero());
+        let bound = cubic_error(
+            [[zero(), zero()], [zero(), zero()]],
+            &ball(&(Rational::one() / Rational::from_i64(3))),
+            &Rational::one().mul_pow2(-4),
+            &zero(),
+            |j| ball(&Rational::from_i64([0, 1, -1, 0][j])),
+        );
+        assert!(bound >= Rational::from_i64(9).mul_pow2(-5));
+    }
+}
 impl NumericalSplineFillet {
     /// Certify the full stored carrier at its construction target. Successful
     /// proofs belong to this immutable fit, not to a face name. An aborted

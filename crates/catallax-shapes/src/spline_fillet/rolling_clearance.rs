@@ -35,6 +35,7 @@ struct End {
 #[derive(Debug)]
 pub(super) struct Cell {
     pub(super) range: [Rational; 2],
+    pub(super) cone: orientation::Cone,
     ends: [End; 2],
     motion: Motion,
     x: Box3,
@@ -48,6 +49,7 @@ impl Cell {
         ends: &[Solution],
         mut motion: Motion,
         start: &Motion,
+        cone: orientation::Cone,
     ) -> Self {
         let dt = ball(&Rational::zero()).hull(&ball(&(interval[1] - interval[0])));
         motion.centre = std::array::from_fn(|i| &start.centre[i] + &(&dt * &motion.velocity[i]));
@@ -59,6 +61,7 @@ impl Cell {
         });
         Self {
             range: interval.map(Clone::clone),
+            cone,
             motion,
             ends,
             x,
@@ -70,6 +73,7 @@ impl Cell {
         let [_, right] = other.ends;
         Self {
             range: self.range,
+            cone: self.cone.hull(&other.cone),
             ends: [left, right],
             motion: self.motion.hull(&other.motion),
             x: hull(&self.x, &other.x),
@@ -246,6 +250,7 @@ pub(super) fn check(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     connected(cells, axis, supports[0].0, dec)?;
+    orientation::separate(cells, dec)?;
     for (side, (atlas, distance)) in supports.into_iter().enumerate() {
         support_cover(atlas, distance.sign(), dec)?;
         let mut patches = atlas

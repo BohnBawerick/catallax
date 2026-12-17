@@ -744,7 +744,9 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
 
 #[test]
 fn tight_refit_stays_within_its_own_cap_after_a_budget_refusal() {
-    let (refit, _, limit) = round_the_smooth_loft(&q("1/10"));
+    let ((refit, _, limit), work) =
+        with_operation_budget(100_000_000, || round_the_smooth_loft(&q("1/10")));
+    assert!(!work.exhausted);
     let refit = refit.unwrap();
     let (proof, work) =
         with_operation_budget(1, || refit.fillet().rolling_cover(&mut Decider::default()));

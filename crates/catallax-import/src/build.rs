@@ -830,6 +830,7 @@ impl Builder<'_> {
 
     /// Splits a bound into closed chains after removing seams, edges used once
     /// each way in the same bound. The orientation flag reverses the bound.
+    /// A chain follows its edges' end points, not their places in the bound.
     fn chains<'e>(
         face: &str,
         orientation: bool,
@@ -858,32 +859,56 @@ impl Builder<'_> {
                 k.1 = !k.1;
             }
         }
-        let ends = |e: &OrientedEdge, forward: bool| {
+        fn start<'e>((e, forward): (&'e OrientedEdge, bool)) -> &'e Vec3 {
             if forward {
-                (e.start.point.clone(), e.end.point.clone())
+                &e.start.point
             } else {
-                (e.end.point.clone(), e.start.point.clone())
-            }
-        };
-        let mut chains: Vec<Vec<(&OrientedEdge, bool)>> = Vec::new();
-        let mut current: Vec<(&OrientedEdge, bool)> = Vec::new();
-        for (e, forward) in kept {
-            if let Some((last, lf)) = current.last()
-                && ends(last, *lf).1 != ends(e, forward).0
-            {
-                return Err(not_solid(format!(
-                    "boundary of face {face} is not a connected cycle at {}",
-                    e.edge
-                )));
-            }
-            current.push((e, forward));
-            let (first, ff) = current[0];
-            if ends(first, ff).0 == ends(e, forward).1 {
-                chains.push(std::mem::take(&mut current));
+                &e.end.point
             }
         }
-        if !current.is_empty() {
-            return Err(not_solid(format!("boundary of face {face} does not close")));
+        fn end<'e>((e, forward): (&'e OrientedEdge, bool)) -> &'e Vec3 {
+            if forward {
+                &e.end.point
+            } else {
+                &e.start.point
+            }
+        }
+        // Without its seams a bound's chains need not be contiguous. A cylinder
+        // bound that walks a seam, crosses a hole the seam passes through, walks
+        // the seam back and goes round a rim keeps that hole's pieces on both
+        // sides of the rim. Each chain follows its own end points instead. Where
+        // several kept edges start at one point, the next one in bound order
+        // continues the chain, so a bound whose chains are contiguous gives the
+        // same chains in the same order as before.
+        let mut starting: BTreeMap<&Vec3, Vec<usize>> = BTreeMap::new();
+        for (i, &e) in kept.iter().enumerate() {
+            starting.entry(start(e)).or_default().push(i);
+        }
+        let mut used = vec![false; kept.len()];
+        let mut chains: Vec<Vec<(&OrientedEdge, bool)>> = Vec::new();
+        for first in 0..kept.len() {
+            if used[first] {
+                continue;
+            }
+            used[first] = true;
+            let mut chain = vec![kept[first]];
+            let mut at = first;
+            while end(kept[at]) != start(kept[first]) {
+                let next = starting.get(end(kept[at])).and_then(|candidates| {
+                    let free = || candidates.iter().copied().filter(|&j| !used[j]);
+                    free().find(|&j| j > at).or_else(|| free().next())
+                });
+                let Some(next) = next else {
+                    return Err(not_solid(format!(
+                        "boundary of face {face} is not a connected cycle at {}",
+                        kept[at].0.edge
+                    )));
+                };
+                used[next] = true;
+                chain.push(kept[next]);
+                at = next;
+            }
+            chains.push(chain);
         }
         Ok(chains)
     }
@@ -1080,6 +1105,81 @@ fn check_on_curve(e: &OrientedEdge) -> Result<(), ImportRefusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cylinder bound as Catallax's exporter writes it when a recess crosses
+    /// the seam: the seam's lower and upper pieces each walked both ways, the
+    /// recess split between the two passes and a rim between them.
+    #[test]
+    fn a_hole_the_seam_crosses_closes_into_its_own_chain() {
+        let point = |name: &str, c: [&str; 3]| crate::Vertex {
+            name: name.into(),
+            point: v(c),
+        };
+        let [bottom, low, high, top] = [
+            point("bottom", ["10", "0", "0"]),
+            point("low", ["10", "0", "10"]),
+            point("high", ["10", "0", "30"]),
+            point("top", ["10", "0", "40"]),
+        ];
+        let [ll, hl, lr, hr] = [
+            point("ll", ["6", "8", "10"]),
+            point("hl", ["6", "8", "30"]),
+            point("lr", ["6", "-8", "10"]),
+            point("hr", ["6", "-8", "30"]),
+        ];
+        let edge =
+            |name: &str, start: &crate::Vertex, end: &crate::Vertex, forward: bool| OrientedEdge {
+                edge: name.into(),
+                start: start.clone(),
+                end: end.clone(),
+                curve_same_sense: true,
+                curve: Curve::Line(start.point.clone(), sub(&end.point, &start.point)),
+                forward,
+            };
+        let bound = [
+            edge("top-rim", &top, &top, false),
+            edge("upper-seam", &high, &top, false),
+            edge("high-left", &hl, &high, false),
+            edge("left", &ll, &hl, false),
+            edge("low-left", &ll, &low, true),
+            edge("lower-seam", &bottom, &low, false),
+            edge("bottom-rim", &bottom, &bottom, true),
+            edge("lower-seam", &bottom, &low, true),
+            edge("low-right", &low, &lr, true),
+            edge("right", &hr, &lr, false),
+            edge("high-right", &high, &hr, false),
+            edge("upper-seam", &high, &top, true),
+        ];
+        let names = |chains: Vec<Vec<(&OrientedEdge, bool)>>| {
+            chains
+                .into_iter()
+                .map(|chain| {
+                    chain
+                        .into_iter()
+                        .map(|(e, _)| e.edge.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(chains("cylinder", true, &bound).unwrap()),
+            [
+                vec!["top-rim"],
+                vec![
+                    "high-left",
+                    "left",
+                    "low-left",
+                    "low-right",
+                    "right",
+                    "high-right"
+                ],
+                vec!["bottom-rim"],
+            ]
+        );
+        // A bound whose kept edges cannot close still refuses.
+        let open = [bound[2].clone(), bound[3].clone(), bound[4].clone()];
+        assert!(chains("cylinder", true, &open).is_err());
+    }
 
     #[test]
     fn finite_spline_incidence_does_not_certify_the_off_trim_span() {

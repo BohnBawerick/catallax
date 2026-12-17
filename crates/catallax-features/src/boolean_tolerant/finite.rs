@@ -6,12 +6,15 @@
 //! operand. A changed evaluation does not inherit this binding.
 use super::*;
 use crate::fillet::numerical::rolling::{RolledChain, RolledStrip};
+use catallax_numbers::Real;
 use catallax_numbers::Sign;
 use catallax_shapes::{
     AtlasCrossing, AtlasPairMeeting, AtlasSection, Curve, RationalAtlas, SectionSurface,
     SplineSupport,
 };
 use catallax_topology::{FaceId, numerical::NumericalFace};
+
+use super::CertifiedSections;
 
 mod clip;
 mod polygon;
@@ -113,7 +116,8 @@ fn authority<'a>(
 enum Section {
     Apart,
     Analytic(AtlasSection),
-    Pair(Box<AtlasPairMeeting>),
+    /// A spline tool meets the face; its pieces have no stepped reading yet.
+    Pair,
 }
 
 fn section(atlas: &RationalAtlas, tool: &Surface, dec: &mut Decider) -> Result<Section, Refusal> {
@@ -132,7 +136,7 @@ fn section(atlas: &RationalAtlas, tool: &Surface, dec: &mut Decider) -> Result<S
         if matches!(&found, AtlasPairMeeting::Cells(cells) if cells.branches().is_empty()) {
             return Ok(Section::Apart);
         }
-        return Ok(Section::Pair(Box::new(found)));
+        return Ok(Section::Pair);
     }
     Err(refuse(
         "boolean.tolerant-tool-section",
@@ -267,7 +271,10 @@ pub(crate) fn incidence(
 }
 
 // Keep the tool's original planes and finite edge endpoints in scope beside
-// the embedding. The implicit walker cannot consume a partial arrangement.
+// the embedding. Each fitted face the tool may reach needs a certified record:
+// its complete sections, with no closed piece left inside both faces, and the
+// tool edges that go through it. The Boolean steps the open pieces between
+// those ends on local carrier readings.
 pub(crate) fn prepare(
     body: &NumericalBody,
     source: &Provenance,
@@ -275,9 +282,13 @@ pub(crate) fn prepare(
     tool: BodyId,
     mut incidence: Option<Incidence>,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let mut pending = Vec::new();
-    let mut rolling = Vec::new();
+) -> Result<CertifiedSections, Refusal> {
+    let mut certified = CertifiedSections {
+        faces: BTreeSet::new(),
+        radius: f64::INFINITY,
+        crossings: Vec::new(),
+        arcs: Vec::new(),
+    };
     let mut tool_edges = None;
     let mut tool_faces = None;
     let mut tool_box = None;
@@ -309,6 +320,7 @@ pub(crate) fn prepare(
                 let proof = strip.fillet.rolling_cover_near(region, dec)?;
                 if proof.intervals().len() == 0 {
                     // Every station is proved apart from the tool's box.
+                    certified.faces.insert(face.key.clone());
                     continue;
                 }
                 if proof.error_mm() > &body.tolerances().cap_mm {
@@ -324,7 +336,6 @@ pub(crate) fn prepare(
                     strip,
                     proof: &proof,
                 };
-                let mut branches = 0;
                 for &id in tool_faces
                     .get_or_insert_with(|| model.faces_of_body(tool))
                     .iter()
@@ -335,26 +346,38 @@ pub(crate) fn prepare(
                             "a nonplanar tool requires a regular surface-pair cover",
                         ));
                     };
-                    branches += band.clip(model, id, plane, dec).map_err(|mut error| {
+                    let count = band.clip(model, id, plane, dec).map_err(|mut error| {
                         error.detail =
                             format!("{} against tool face {id:?}: {}", face.key, error.detail);
                         error
                     })?;
+                    certified
+                        .arcs
+                        .push((face.key.clone(), format!("{id:?}"), count));
                 }
-                rolling.push(format!(
-                    "{}: {} certified intervals on {:?}, radius {} mm, {branches} clipped plane components",
-                    face.key,
-                    proof.intervals().len(),
-                    strip.source.faces,
-                    strip.radius
-                ));
+                let Surface::BSpline(support) = &face.surface else {
+                    unreachable!("a rolling face is a spline")
+                };
+                let local =
+                    super::geometry::Local::of(support, strip.radius.to_f64_nearest(), dec)?;
+                let clip = clip::Clip::new(body, face);
+                for &edge in tool_edges
+                    .get_or_insert_with(|| model.edges_of_body(tool))
+                    .iter()
+                {
+                    for point in band_crossings(&local, &clip, model, edge, dec)? {
+                        certified
+                            .crossings
+                            .push((format!("{edge:?}"), face.key.clone(), point));
+                    }
+                }
+                certified.radius = certified.radius.min(strip.radius.to_f64_nearest());
+                certified.faces.insert(face.key.clone());
                 continue;
             }
             Authority::Retained(atlas) => atlas,
         };
         let clip = clip::Clip::new(body, face);
-        let mut entering = 0;
-        let mut leaving = 0;
         for &edge in tool_edges
             .get_or_insert_with(|| model.edges_of_body(tool))
             .iter()
@@ -373,49 +396,121 @@ pub(crate) fn prepare(
                     error
                 })?
             };
-            entering += hits.entering.len();
-            leaving += hits.leaving.len();
+            for hit in hits.entering.iter().chain(&hits.leaving) {
+                certified.crossings.push((
+                    format!("{edge:?}"),
+                    face.key.clone(),
+                    super::geometry::point64(&hit.point, dec)?,
+                ));
+            }
         }
-        let mut components = 0;
         for &id in tool_faces
             .get_or_insert_with(|| model.faces_of_body(tool))
             .iter()
         {
             dec.charge_work(1)?;
             let surface = model.geom().surface(model.face(id).surface);
-            components += match section(atlas, surface, dec)? {
-                Section::Apart => 0,
+            let found_section = section(atlas, surface, dec)?;
+            let closed = match found_section {
+                Section::Apart => false,
                 Section::Analytic(found) => {
-                    found.points().len() + found.curves().count() + found.branches().len()
+                    found.curves().any(|(curve, _)| {
+                        let [a, b] = [curve.control(0), curve.control(curve.control_count() - 1)];
+                        a.x.same_definition(&b.x)
+                            && a.y.same_definition(&b.y)
+                            && a.z.same_definition(&b.z)
+                    }) || found.branches().iter().any(|branch| branch.is_closed())
+                        || !found.points().is_empty()
                 }
-                Section::Pair(pair) => match *pair {
-                    AtlasPairMeeting::Cells(found) => found.branches().len(),
-                    AtlasPairMeeting::StraightBorder(_) => 1,
-                },
+                Section::Pair => true,
             };
+            if closed {
+                return Err(refuse(
+                    "boolean.tolerant-section-loop",
+                    format!(
+                        "face {} meets tool face {id:?} in a closed piece or a contact; it needs a seeded trace",
+                        face.key
+                    ),
+                ));
+            }
         }
-        pending.push(format!("{} (rational atlas with {} charts): {entering} entering, {leaving} leaving, {components} carrier components before clipping", face.key, atlas.charts().len()));
+        certified.faces.insert(face.key.clone());
     }
-    if !rolling.is_empty() {
+    if certified.radius == f64::INFINITY {
+        certified.radius = 1.0;
+    }
+    Ok(certified)
+}
+
+// Where a tool edge goes through a rolling face: binary64 sign changes of the
+// distance along the carrier's normal, near the carrier and inside the face.
+// These propose the ends of the open pieces. The band's certified clipped arc
+// counts check them: a missed or extra end leaves a count unmatched, and
+// admission proves every edge stepped from them.
+fn band_crossings(
+    local: &super::geometry::Local,
+    clip: &clip::Clip<'_>,
+    model: &Model,
+    id: EdgeId,
+    dec: &mut Decider,
+) -> Result<Vec<[f64; 3]>, Refusal> {
+    use super::geometry::{distance, dot, lerp, sub};
+    let edge = model.edge(id);
+    let (Curve::Line(_), Some(a), Some(b)) = (model.geom().curve(edge.curve), edge.start, edge.end)
+    else {
         return Err(refuse(
-            "boolean.tolerant-fitted-face",
-            format!(
-                "no clipped rolling section arrangement for {}; {}",
-                rolling.join(", "),
-                pending.join("; ")
-            ),
+            "boolean.tolerant-tool-section",
+            format!("tool edge {id:?} needs a finite curve/band proof"),
         ));
+    };
+    let [start, end] = [a, b]
+        .map(|v| super::geometry::point64(&model.geom().position(model.vertex(v).point), dec));
+    let (start, end) = (start?, end?);
+    const SAMPLES: usize = 512;
+    dec.charge_work(SAMPLES as u64)?;
+    let read = |t: f64| {
+        let p = lerp(start, end, t);
+        local
+            .foot(p)
+            .map(|(uv, q, normal)| (dot(sub(p, q), normal), distance(p, q), uv))
+    };
+    let near = 4.0 * local.radius();
+    let mut found: Vec<[f64; 3]> = Vec::new();
+    let mut previous = read(0.0);
+    for k in 1..=SAMPLES {
+        let t = k as f64 / SAMPLES as f64;
+        let next = read(t);
+        if let (Some((s0, d0, _)), Some((s1, d1, _))) = (previous, next)
+            && s0.signum() != s1.signum()
+            && d0 <= near
+            && d1 <= near
+        {
+            let (mut lo, mut hi) = ((k - 1) as f64 / SAMPLES as f64, t);
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                match read(mid) {
+                    Some((s, ..)) if s.signum() == s0.signum() => lo = mid,
+                    Some(_) => hi = mid,
+                    None => break,
+                }
+            }
+            let t = 0.5 * (lo + hi);
+            if let Some((_, gap, uv)) = read(t)
+                && gap <= 1e-9
+                && let [Some(u), Some(v)] = uv.map(Rational::from_f64_exact)
+            {
+                let point = [Real::from_rational(u), Real::from_rational(v)];
+                if clip.contains(&point, dec)? {
+                    let p = lerp(start, end, t);
+                    if found.iter().all(|q| distance(*q, p) > 1e-9) {
+                        found.push(p);
+                    }
+                }
+            }
+        }
+        previous = next;
     }
-    if !pending.is_empty() {
-        return Err(refuse(
-            "boolean.tolerant-section-arrangement",
-            format!(
-                "physical face clipping and containment remain unresolved for {}",
-                pending.join("; ")
-            ),
-        ));
-    }
-    Ok(())
+    Ok(found)
 }
 
 #[cfg(test)]

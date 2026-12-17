@@ -68,7 +68,7 @@ pub use rational_patch::{
     PatchPairBranch, PatchPairCurve, PatchPairIntersection, PatchPairSearch, PatchSectionBranch,
     RationalGridEmbedding, RationalPatch, RationalPatchGrid, RationalPatchSection,
     SectionBranchApproximation, SectionCandidate, SectionHits, SectionSearch, SectionSurface,
-    SectionTracePiece,
+    SectionTracePiece, SpanEquation,
 };
 pub use rolling_envelope::{
     BoundaryRow, ContactBandMoments, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,

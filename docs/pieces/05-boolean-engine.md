@@ -135,6 +135,15 @@ The path polynomial is unchanged. Its plane equation, finite-arc checks,
 permitted source contact and strict destination exclusion still apply; no
 carrier or canonical witness is removed.
 
+A section of finite patches has no equations. A chart path clears it when, for
+every span of its patches, the span's surface continued over its parameter
+plane gives a polynomial along the path with one strict sign on [0, 1]
+(`RationalPatch::span_equations_along`). A path that starts on the section
+itself starts on the spans whose closed rectangles hold the start's
+parameters; only those spans' polynomials take a zero constant term for the
+permitted source contact. A joined face of one chart winds through that
+chart's proved embedding projection, as a single patch does.
+
 Clearance requires every barrier to be excluded, so barrier order affects only
 cost. One witness search keeps its own barrier order. A barrier that blocks a
 candidate moves first, and the remaining barriers keep their order. Every

@@ -227,7 +227,43 @@ pub(crate) fn spline_points(
     Ok(Some(SectionHits::Points(points)))
 }
 
+/// One knot span of a patch along a curve: see
+/// [`RationalPatch::span_equations_along`].
+#[derive(Clone, Debug)]
+pub struct SpanEquation {
+    /// The span's closed parameter rectangle.
+    pub domain: [[Rational; 2]; 2],
+    /// Zero where the curve meets the span's surface continued over its
+    /// whole parameter plane.
+    pub equation: RealPoly,
+}
+
 impl RationalPatch {
+    /// For each knot span, its parameter rectangle and a polynomial in the
+    /// parameter of the homogeneous
+    /// curve `[x, y, z, w]` that is zero exactly where the curve meets the
+    /// span's surface continued over its whole parameter plane, at points
+    /// with a nonzero `w`. A point where such a curve meets the patch
+    /// zeroes at least one of them. `None` when a span has no affine
+    /// coordinate pair.
+    pub fn span_equations_along(
+        &self,
+        curve: &[RealPoly; 4],
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<SpanEquation>>, Refusal> {
+        let mut equations = Vec::new();
+        for span in &self.data.spans {
+            let Some(pullback) = Pullback::new(span, curve, dec)? else {
+                return Ok(None);
+            };
+            equations.push(SpanEquation {
+                domain: pullback.domain,
+                equation: pullback.equation,
+            });
+        }
+        Ok(Some(equations))
+    }
+
     /// Complete finite points through a proved affine projection. No contact
     /// label is inferred. Unsupported projections return `None`.
     pub fn spline_hits(

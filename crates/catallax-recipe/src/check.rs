@@ -231,6 +231,10 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
     Ok(())
 }
 
+fn zero_vector(vector: &crate::Vector3) -> bool {
+    vector.0.iter().all(|component| component.value().is_zero())
+}
+
 /// Every face reference, including references nested in field grading.
 fn face_refs(op: &Operation) -> &[FaceRef] {
     match op {
@@ -240,7 +244,8 @@ fn face_refs(op: &Operation) -> &[FaceRef] {
         Operation::Shell { open, .. } | Operation::ShellGraded { open, .. } => open,
         Operation::Thicken { faces, .. }
         | Operation::ThickenGraded { faces, .. }
-        | Operation::Draft { faces, .. } => faces,
+        | Operation::Draft { faces, .. }
+        | Operation::Imprint { faces, .. } => faces,
         Operation::Lattice { radius, .. } | Operation::Gyroid { level: radius, .. } => match radius
         {
             Grade::Distance { faces, .. } => faces,
@@ -297,7 +302,8 @@ fn patterns(op: &Operation) -> Vec<&OriginPattern> {
         }
         Operation::Shell { open: faces, .. }
         | Operation::Thicken { faces, .. }
-        | Operation::Draft { faces, .. } => faces.iter().flat_map(face).collect(),
+        | Operation::Draft { faces, .. }
+        | Operation::Imprint { faces, .. } => faces.iter().flat_map(face).collect(),
         Operation::ShellGraded {
             open: faces,
             thickness,
@@ -583,6 +589,58 @@ impl Ctx<'_> {
                     }
                     _ => Ok(()),
                 }
+            }
+            Operation::Imprint {
+                tool,
+                path,
+                direction,
+                faces,
+                ..
+            } => {
+                let invalid = |detail: &str| RecipeError::Parse {
+                    message: format!("step {}: {detail}", self.step),
+                };
+                if tool.is_some() == path.is_some() {
+                    return Err(invalid(
+                        "an imprint takes exactly one of a tool body and a path",
+                    ));
+                }
+                if direction.is_some() && path.is_none() {
+                    return Err(invalid(
+                        "an imprint's direction projects a path; a tool body takes none",
+                    ));
+                }
+                if !faces.is_empty() && direction.is_none() {
+                    return Err(invalid(
+                        "an imprint's faces take a projection, which needs a direction",
+                    ));
+                }
+                if direction.as_ref().is_some_and(zero_vector) {
+                    return Err(invalid("an imprint's direction must not be zero"));
+                }
+                Ok(())
+            }
+            Operation::Split {
+                plane,
+                path,
+                direction,
+                ..
+            } => {
+                let invalid = |detail: &str| RecipeError::Parse {
+                    message: format!("step {}: {detail}", self.step),
+                };
+                if plane.is_some() == path.is_some() {
+                    return Err(invalid("a split takes exactly one of a plane and a path"));
+                }
+                if path.is_some() != direction.is_some() {
+                    return Err(invalid(
+                        "a split by a path needs a direction, and only a path takes one",
+                    ));
+                }
+                if direction.as_ref().is_some_and(zero_vector) {
+                    return Err(invalid("a split's direction must not be zero"));
+                }
+                Ok(())
             }
             _ => Ok(()),
         }

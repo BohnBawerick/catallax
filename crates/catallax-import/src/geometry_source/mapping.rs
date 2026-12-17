@@ -136,12 +136,13 @@ impl ParsedStep {
         let Geometry::Curve(curve) = self.geometry(id, dec)? else {
             return Err(invalid("expected a spline curve"));
         };
-        let (degree, knots, ids, weights) = match curve {
+        let (degree, knots, ids, weights, written) = match curve {
             Curve::BSpline(s) => (
                 s.degree,
                 expanded_knots(&s.knots, s.degree, s.controls.len(), dec)?,
                 s.controls,
                 s.weights,
+                written_multiplicities(&s.knots).map(<[usize]>::to_vec),
             ),
             Curve::Polyline(ids) => {
                 let n = ids.len();
@@ -151,11 +152,21 @@ impl ParsedStep {
                 let knots = (0..n + 2)
                     .map(|i| Rational::from_integer((i.saturating_sub(1).min(n - 1) as u64).into()))
                     .collect();
-                (1, knots, ids, None)
+                (1, knots, ids, None, None)
             }
             _ => return Err(invalid("expected a spline curve or polyline")),
         };
-        let (knots, ids, weights) = read_loose_knots(degree, knots, ids, weights);
+        let (knots, ids, weights) = if weights
+            .as_ref()
+            .is_some_and(|weights| weights.len() != ids.len())
+        {
+            (knots, ids, weights)
+        } else {
+            let reading = read_loose_knots(degree, written.as_deref(), knots, ids.len());
+            let ids = reading.kept.iter().map(|&index| ids[index]).collect();
+            let weights = weights.map(|weights| kept(&weights, &reading.kept));
+            (reading.knots, ids, weights)
+        };
         let controls = ids
             .into_iter()
             .map(|id| self.cartesian_point(id, scales, dec))
@@ -180,28 +191,50 @@ impl ParsedStep {
         if s.controls.iter().any(|row| row.len() != count[1]) {
             return Err(invalid("ragged spline control grid"));
         }
-        let knots = [
-            expanded_knots(&s.knots[0], s.degree[0], count[0], dec)?,
-            expanded_knots(&s.knots[1], s.degree[1], count[1], dec)?,
-        ];
+        let readings = [0, 1].map(|axis| {
+            expanded_knots(&s.knots[axis], s.degree[axis], count[axis], dec).map(|knots| {
+                read_loose_knots(
+                    s.degree[axis],
+                    written_multiplicities(&s.knots[axis]),
+                    knots,
+                    count[axis],
+                )
+            })
+        });
+        let [u, v] = readings;
+        let [u, v] = [u?, v?];
+        if let Some(rows) = &s.weights
+            && (rows.len() != count[0] || rows.iter().any(|r| r.len() != count[1]))
+        {
+            return Err(invalid("spline weight grid differs from controls"));
+        }
+        let grid = |rows: &[Vec<EntityId>]| -> Vec<EntityId> {
+            u.kept
+                .iter()
+                .flat_map(|&i| v.kept.iter().map(move |&j| rows[i][j]))
+                .collect()
+        };
         let scales = std::array::from_fn(|_| length_mm.clone());
-        let controls = s
-            .controls
+        let controls = grid(&s.controls)
             .into_iter()
-            .flatten()
             .map(|id| self.cartesian_point(id, &scales, dec))
             .collect::<Result<Vec<_>, _>>()?;
-        let weights = match s.weights {
+        let weights = match &s.weights {
             None => vec![Rational::one(); controls.len()],
-            Some(rows) => {
-                if rows.len() != count[0] || rows.iter().any(|r| r.len() != count[1]) {
-                    return Err(invalid("spline weight grid differs from controls"));
-                }
-                rows.into_iter().flatten().collect()
-            }
+            Some(rows) => u
+                .kept
+                .iter()
+                .flat_map(|&i| kept(&rows[i], &v.kept))
+                .collect(),
         };
+        let count = [u.kept.len(), v.kept.len()];
         Ok(RationalSplineSurface::new(
-            s.degree, knots, count, controls, weights, dec,
+            s.degree,
+            [u.knots, v.knots],
+            count,
+            controls,
+            weights,
+            dec,
         )?)
     }
 
@@ -481,34 +514,50 @@ impl ParsedStep {
     }
 }
 
-/// The knots, control points and weights of a curve as its exporter meant
-/// them, where it wrote them loosely. Each reading applies only to knots the
-/// spline rules refuse, so a curve written correctly is read as written.
+/// What a loosely written knot vector reads as: its knots, and the indices of
+/// the written control points that keep a basis function. Each reading
+/// applies only to knots the spline rules refuse, so knots written correctly
+/// are read as written.
 ///
-/// - A knot below the one before it by at most 2^-40 of the knot domain's
-///   width is rounding noise and is read as equal to it. Some exporters write
-///   a first knot as `(1.47E-17, 0.)` with multiplicities `(4, 3)`.
-/// - One span whose knots are all equal has no domain. Exporters write that
-///   for an edge a few nanometres long. Its control points still make one
-///   Bezier piece, which is read on a unit domain.
-/// - A clamped end with more than `degree + 1` equal knots, as an end knot
-///   written twice, `(0., 0.)` with multiplicities `(4, 3)`, gives the extra
-///   control points basis functions that span no knot interval and vanish on
-///   the whole domain. Dropping each with one end knot leaves the same curve on
-///   the same domain.
+/// - A knot below the one before it is read as equal to it when the drop is
+///   rounding noise: at most 2^-40 of the knot domain's width, or at most 2^-20
+///   of the narrowest span between knots that do increase. Some exporters
+///   write a first knot as `(1.47E-17, 0.)` or `(8.49E-15, 0., 1.77E-06, ...)`
+///   with multiplicities `(4, 3, ...)`. Knots that never increase have no
+///   span, so every drop among them is noise. OpenCASCADE's STEP reader merges
+///   every knot that does not increase in the same way.
+/// - Knots that are all equal have no domain. Exporters write that for an edge
+///   a few nanometres long. When the control points make one Bezier piece, or
+///   the written multiplicities make a chain of Bezier pieces (`degree + 1` at
+///   the ends and `degree` between), each piece's shape does not depend on its
+///   knots, so the pieces are read on unit spans.
+/// - A run of more than `degree + 1` equal knots, as an end knot written
+///   twice, `(0., 0.)` with multiplicities `(4, 3)`, gives control points
+///   whose basis functions span no knot interval and vanish on the whole
+///   domain. The basis functions of the other control points see at most
+///   `degree + 1` knots of the run, so dropping the vanishing ones with the
+///   run's extra knots leaves the same spline on the same domain. This holds at
+///   an end and inside the domain alike.
 ///
-/// Any other curve whose knots are all equal is left as it was written.
+/// Any other knot vector is left as it was written, for the spline rules to
+/// refuse.
+struct KnotReading {
+    knots: Vec<Rational>,
+    kept: Vec<usize>,
+}
+
 fn read_loose_knots(
     degree: usize,
+    written: Option<&[usize]>,
     mut knots: Vec<Rational>,
-    mut controls: Vec<EntityId>,
-    mut weights: Option<Vec<Rational>>,
-) -> (Vec<Rational>, Vec<EntityId>, Option<Vec<Rational>>) {
-    if knots.is_empty()
-        || controls.len() + degree + 1 != knots.len()
-        || weights.as_ref().is_some_and(|w| w.len() != controls.len())
-    {
-        return (knots, controls, weights);
+    count: usize,
+) -> KnotReading {
+    let as_written = |knots| KnotReading {
+        knots,
+        kept: (0..count).collect(),
+    };
+    if knots.is_empty() || count + degree + 1 != knots.len() {
+        return as_written(knots);
     }
     let (low, high) = knots
         .iter()
@@ -516,45 +565,89 @@ fn read_loose_knots(
             (low.min(knot), high.max(knot))
         });
     let width = high - low;
-    if width.is_zero() {
-        if controls.len() == degree + 1 {
+    let narrowest = knots
+        .windows(2)
+        .filter(|pair| pair[1] > pair[0])
+        .map(|pair| &pair[1] - &pair[0])
+        .min();
+    for index in 1..knots.len() {
+        if knots[index] < knots[index - 1] {
+            let drop = &knots[index - 1] - &knots[index];
+            if drop.mul_pow2(40) <= width
+                || narrowest
+                    .as_ref()
+                    .is_none_or(|narrowest| drop.mul_pow2(20) <= *narrowest)
+            {
+                knots[index] = knots[index - 1].clone();
+            }
+        }
+    }
+    if knots.windows(2).any(|pair| pair[1] < pair[0]) {
+        return as_written(knots);
+    }
+    if knots.iter().all(|knot| *knot == knots[0]) {
+        let chain = |written: &[usize]| {
+            written.len() >= 2
+                && written[0] == degree + 1
+                && written[written.len() - 1] == degree + 1
+                && written[1..written.len() - 1].iter().all(|&m| m == degree)
+        };
+        let pieces = if count == degree + 1 {
+            Some(1)
+        } else {
+            written.filter(|w| chain(w)).map(|w| w.len() - 1)
+        };
+        if let Some(pieces) = pieces {
             let start = knots[0].clone();
-            let end = &start + &Rational::one();
-            knots = std::iter::repeat_n(start, degree + 1)
-                .chain(std::iter::repeat_n(end, degree + 1))
+            knots = (0..=pieces)
+                .flat_map(|piece| {
+                    let at = &start + &Rational::from_integer((piece as u64).into());
+                    let run = if piece == 0 || piece == pieces {
+                        degree + 1
+                    } else {
+                        degree
+                    };
+                    std::iter::repeat_n(at, run)
+                })
                 .collect();
         }
-        return (knots, controls, weights);
+        return as_written(knots);
     }
-    for index in 1..knots.len() {
-        if knots[index] < knots[index - 1]
-            && (&knots[index - 1] - &knots[index]).mul_pow2(40) <= width
-        {
-            knots[index] = knots[index - 1].clone();
+    let kept: Vec<usize> = (0..count)
+        .filter(|&index| knots[index] < knots[index + degree + 1])
+        .collect();
+    if kept.len() == count || kept.len() < degree + 1 {
+        return as_written(knots);
+    }
+    let mut read = Vec::with_capacity(kept.len() + degree + 1);
+    let mut run = 0;
+    for index in 0..knots.len() {
+        run = if index > 0 && knots[index] == knots[index - 1] {
+            run + 1
+        } else {
+            1
+        };
+        if run <= degree + 1 {
+            read.push(knots[index].clone());
         }
     }
-    let run = |knots: &mut dyn Iterator<Item = &Rational>| {
-        let first = knots.next();
-        1 + knots.take_while(|&knot| Some(knot) == first).count()
-    };
-    let start = run(&mut knots.iter());
-    let end = run(&mut knots.iter().rev());
-    if start == knots.len() {
-        return (knots, controls, weights);
+    if read.len() != kept.len() + degree + 1 {
+        return as_written(knots);
     }
-    let extra = [start, end].map(|run| run.saturating_sub(degree + 1));
-    if extra[0] + extra[1] == 0 || controls.len() < extra[0] + extra[1] + degree + 1 {
-        return (knots, controls, weights);
+    KnotReading { knots: read, kept }
+}
+
+/// The items at the kept indices.
+fn kept(items: &[Rational], indices: &[usize]) -> Vec<Rational> {
+    indices.iter().map(|&index| items[index].clone()).collect()
+}
+
+/// The multiplicities as written, for explicit knot data.
+fn written_multiplicities(data: &KnotData) -> Option<&[usize]> {
+    match data {
+        KnotData::Explicit(multiplicities, _, _) => Some(multiplicities),
+        _ => None,
     }
-    knots.drain(..extra[0]);
-    knots.truncate(knots.len() - extra[1]);
-    controls.drain(..extra[0]);
-    controls.truncate(controls.len() - extra[1]);
-    if let Some(weights) = &mut weights {
-        weights.drain(..extra[0]);
-        weights.truncate(weights.len() - extra[1]);
-    }
-    (knots, controls, weights)
 }
 
 fn expanded_knots(

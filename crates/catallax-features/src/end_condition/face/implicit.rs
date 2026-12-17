@@ -1,17 +1,27 @@
-//! First hits on a selected trimmed face whose support has a global equation.
+//! First hits on a selected trimmed face whose support has a global equation
+//! or a finite spline carrier with an exact line solver.
 //!
 //! The extrusion tool and a copy of the trimmed face share one arrangement.
-//! Each cell is classified by the exact real roots of the support equation
-//! along its sweep line, so bores, cavities and second sheets resolve to the
-//! least positive hit on the selected face itself, not on its support.
+//! Each cell is classified by the exact hits of its sweep line on the
+//! support: the real roots of the support equation, or the spline carrier's
+//! certified transverse crossings. Bores, cavities and second sheets resolve
+//! to the least positive hit on the selected face itself, not on its support.
 
 use super::*;
 use catallax_numbers::RealPoly;
 
-/// A curved support with its global equation.
+/// How a support meets a whole line.
+enum Hits {
+    /// The real roots of the support's global equation along the line.
+    Equation(RealPoly),
+    /// The finite carrier's exact line solver.
+    Spline(SplineSupport),
+}
+
+/// A curved support with an exact way to meet a line.
 pub(super) struct Support {
     surface: Surface,
-    equation: RealPoly,
+    hits: Hits,
 }
 
 /// The least hit above a bound, or why there is no answer at this witness.
@@ -25,14 +35,17 @@ enum Hit {
 }
 
 impl Support {
-    /// Planes keep their own path; finite spline carriers have no equation.
+    /// Planes keep their own path. A finite spline carrier meets lines
+    /// through its own solver.
     pub(super) fn new(surface: &Surface) -> Option<Self> {
-        if matches!(surface, Surface::Plane(_) | Surface::BSpline(_)) {
-            return None;
-        }
+        let hits = match surface {
+            Surface::Plane(_) => return None,
+            Surface::BSpline(support) => Hits::Spline(support.clone()),
+            _ => Hits::Equation(surface.implicit()?),
+        };
         Some(Self {
-            equation: surface.implicit()?,
             surface: surface.clone(),
+            hits,
         })
     }
 
@@ -45,12 +58,15 @@ impl Support {
         through: bool,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Real>>, Refusal> {
+        let equation = match &self.hits {
+            Hits::Equation(equation) => equation,
+            Hits::Spline(support) => return spline_roots(support, p, w, through, dec),
+        };
         let line = |origin: &Real, step: &Real| {
             &RealPoly::constant(3, origin.clone()) + &RealPoly::var(3, 0).scale(step)
         };
         // Each substitution leaves the line parameter in variable zero.
-        let along = self
-            .equation
+        let along = equation
             .substitute(0, &line(&p.x, &w.x))
             .substitute(1, &line(&p.y, &w.y))
             .substitute(2, &line(&p.z, &w.z));
@@ -116,6 +132,35 @@ impl Support {
         }
         Ok(Hit::Missing)
     }
+}
+
+/// The parameters `s` of the finite carrier's hits `p + s w`, in increasing
+/// order, leaving out `p` itself with `through`. `None` when the carrier has
+/// no line solver, or when it cannot prove this line's meetings transverse:
+/// the witness is then undecided, never a miss.
+fn spline_roots(
+    support: &SplineSupport,
+    p: &Point3,
+    w: &Vector3,
+    through: bool,
+    dec: &mut Decider,
+) -> Result<Option<Vec<Real>>, Refusal> {
+    let points = match support.line_hits(p, w, dec) {
+        Ok(Some(points)) => points,
+        Ok(None) => return Ok(None),
+        Err(error) if error.code.starts_with("numbers.") => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let speed = w.norm_squared();
+    let mut roots = Vec::with_capacity(points.len());
+    for point in points {
+        let s = &point.minus(p).dot(w) / &speed;
+        if through && sign(&s, dec)? == Sign::Zero {
+            continue;
+        }
+        roots.push(s);
+    }
+    Ok(Some(roots))
 }
 
 /// Caps a sweep on the first positive hit on one curved trimmed face.
@@ -198,8 +243,12 @@ pub(super) fn build(
                     Hit::At(_) => return Ok(Some(PatchSelection::Discard)),
                     Hit::Missing => {}
                 }
-                let Some(normal) = support.surface.gradient(point) else {
-                    return Err(unsupported("the curved limit has no global equation"));
+                let normal = match &support.hits {
+                    Hits::Equation(_) => support
+                        .surface
+                        .gradient(point)
+                        .ok_or_else(|| unsupported("the curved limit has no global equation"))?,
+                    Hits::Spline(_) => support.surface.normal_at(point, dec)?,
                 };
                 let sense = match (sign(&normal.dot(&ray), dec)?, sense) {
                     (Sign::Zero, _) => return Ok(None),

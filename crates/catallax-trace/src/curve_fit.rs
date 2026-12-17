@@ -694,6 +694,90 @@ fn approximate_derivatives(
     Ok((knots, controls))
 }
 
+/// The least-squares curve of [`approximate_derivatives`] with no end
+/// derivatives, solved by Givens rotations of the banded basis rows, as
+/// FITPACK's `fpcurf` solves its fits, rather than by the normal equations.
+/// The normal equations square the condition number of the basis rows, so
+/// clustered parameters or a high degree can leave SMLib's elimination with
+/// no pivot above its tolerance, or a large error, where the rows themselves
+/// still fix the curve. The rotations are orthogonal, so they add no more
+/// rounding than the rows hold. The points are taken relative to the first,
+/// so a far offset does not round their differences away.
+fn rotated_least_squares(
+    points: &[Vector3],
+    n: usize,
+    p: usize,
+    u: &[f64],
+) -> Result<(Vec<f64>, Vec<Vector3>), Fault> {
+    let m = points.len().checked_sub(1).ok_or(Fault::Degenerate)?;
+    if p == 0 || p > MAX_DEGREE || n < p || n > m || u.len() != points.len() {
+        return Err(Fault::Degenerate);
+    }
+    let knots = approximation_knots(u, n as i64, p as i64, 0, 0)?;
+    let origin = points[0];
+    let end = points[m] - origin;
+    let zero = Vector3::new(0.0, 0.0, 0.0);
+    let mut controls = vec![zero; n + 1];
+    controls[n] = end;
+    // The unknowns are control points 1 to n - 1. Row `c` of the triangle
+    // holds columns `c` to `c + p` of the unknowns.
+    let unknowns = n - 1;
+    let width = p + 1;
+    let mut triangle = vec![0.0f64; unknowns * width];
+    let mut sides = vec![zero; unknowns];
+    for i in 1..m {
+        let (span, basis) = basis_eval(&knots, p, u[i])?;
+        let mut side = points[i] - origin;
+        let mut row = vec![0.0f64; width];
+        let mut column = None;
+        for (offset, &value) in basis.iter().enumerate() {
+            let control = span + offset - p;
+            if control == n {
+                side = side - end * value;
+            } else if control > 0 {
+                let first = *column.get_or_insert(control - 1);
+                row[control - 1 - first] = value;
+            }
+        }
+        let Some(mut column) = column else {
+            continue;
+        };
+        while column < unknowns {
+            if row[0] != 0.0 {
+                let diagonal = triangle[column * width];
+                let length = diagonal.hypot(row[0]);
+                let (cos, sin) = (diagonal / length, row[0] / length);
+                for offset in 0..width {
+                    let old = triangle[column * width + offset];
+                    triangle[column * width + offset] = cos * old + sin * row[offset];
+                    row[offset] = cos * row[offset] - sin * old;
+                }
+                let old = sides[column];
+                sides[column] = old * cos + side * sin;
+                side = side * cos - old * sin;
+            }
+            row.rotate_left(1);
+            row[width - 1] = 0.0;
+            column += 1;
+            if row.iter().all(|&value| value == 0.0) {
+                break;
+            }
+        }
+    }
+    for column in (0..unknowns).rev() {
+        let diagonal = triangle[column * width];
+        if division_is_bad(1.0, diagonal) {
+            return Err(Fault::Degenerate);
+        }
+        let mut sum = sides[column];
+        for offset in 1..width.min(unknowns - column) {
+            sum = sum - controls[column + 1 + offset] * triangle[column * width + offset];
+        }
+        controls[column + 1] = sum * (1.0 / diagonal);
+    }
+    Ok((knots, controls.into_iter().map(|c| c + origin).collect()))
+}
+
 /// The control points of a fit in `dimension` 2 or 3, unweighted.
 fn unweighted(controls: Vec<Vector3>, dimension: usize) -> Vec<ControlPoint> {
     controls
@@ -877,6 +961,9 @@ pub struct ToleranceFit {
     /// The largest bound, over the points, of each point's distance from the
     /// curve point at its data parameter, rounding included.
     pub bound: f64,
+    /// Each given point's data parameter, in the order the points were given:
+    /// the parameter the bound was taken at.
+    pub parameters: Vec<f64>,
     /// How many least-squares fits the search made.
     pub fits: usize,
 }
@@ -920,7 +1007,19 @@ fn point_bound(curve: &BSplineCurve, parameters: &[f64], points: &[Vector3]) -> 
 ///
 /// As many control points as points interpolate them, so any tolerance above
 /// the rounding of the data is met when `most` allows that many: no point set
-/// that a curve can pass through is refused. Repeated neighbouring points are
+/// that a curve can pass through is refused. SMLib's normal equations square
+/// the basis rows' condition number, so where no count within `most` meets
+/// the tolerance with them the search runs again with the same knots solved
+/// by Givens rotations ([`rotated_least_squares`]). Fits that met the
+/// tolerance with SMLib's solve are unchanged. Where SMLib leaves two points
+/// on one parameter, as it does for a polygon shorter than `NL_PTOL`, the
+/// retry spreads them (`spread_parameters`); [`ToleranceFit::parameters`]
+/// gives the parameters the bound was taken at. When no count within
+/// `most` meets the tolerance at the degree asked for, the retry lowers the
+/// degree one step at a time, and the curve's degree says which met it. At
+/// degree one, as many control points as points pass through every point,
+/// so with `most` at least the number of distinct points every tolerance
+/// above the rounding of the data is met. Repeated neighbouring points are
 /// fitted once. The degree falls to the number of distinct points less one.
 /// When no fit within `most` meets the tolerance the one with the smallest
 /// bound comes back, for the caller to compare with its tolerance.
@@ -946,16 +1045,64 @@ pub fn approximate_within(
         return Err(Fault::InvalidInput);
     }
     let mut data: Vec<Vector3> = Vec::with_capacity(points.len());
+    let mut index = Vec::with_capacity(points.len());
     for &point in points {
         if data.last() != Some(&point) {
             data.push(point);
         }
+        index.push(data.len() - 1);
     }
     if data.len() < 2 {
         return Err(Fault::Degenerate);
     }
     let parameters = parameter_values(&data, parameterization)?;
-    search_within(&data, &parameters, degree, tolerance, most)
+    let stable = if increasing(&parameters) {
+        parameters.clone()
+    } else {
+        spread_parameters(&data, parameterization)
+    };
+    let fit = search_within(&data, &parameters, &stable, degree, tolerance, most)?;
+    let parameters = index.iter().map(|&i| fit.parameters[i]).collect();
+    Ok(ToleranceFit { parameters, ..fit })
+}
+
+fn increasing(parameters: &[f64]) -> bool {
+    parameters.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// The parameters of [`parameter_values`] for the rotated retry, where
+/// SMLib's leave two points on one parameter. SMLib writes no interior
+/// parameter when the data polygon is shorter than `NL_PTOL`, so a tiny set
+/// of distinct points gets its chord shares here however short it is, and
+/// equal parameters left by rounding fall back to uniform ones.
+fn spread_parameters(points: &[Vector3], parameterization: Parameterization) -> Vec<f64> {
+    let n = points.len() - 1;
+    let uniform = || (0..=n).map(|i| i as f64 / n as f64).collect::<Vec<_>>();
+    if parameterization == Parameterization::Uniform {
+        return uniform();
+    }
+    let gaps: Vec<f64> = points
+        .windows(2)
+        .map(|pair| {
+            let gap = distance(pair[0], pair[1]);
+            if parameterization == Parameterization::Centripetal {
+                gap.sqrt()
+            } else {
+                gap
+            }
+        })
+        .collect();
+    let sum: f64 = gaps.iter().sum();
+    let mut u = vec![0.0; n + 1];
+    u[n] = 1.0;
+    for i in 1..n {
+        u[i] = u[i - 1] + gaps[i - 1] / sum;
+    }
+    if sum > 0.0 && increasing(&u) {
+        u
+    } else {
+        uniform()
+    }
 }
 
 /// [`approximate_within`] with the data parameter of each point given rather
@@ -991,13 +1138,26 @@ pub fn approximate_within_at(
     if points.len() < 2 {
         return Err(Fault::Degenerate);
     }
-    search_within(points, parameters, degree, tolerance, most)
+    search_within(points, parameters, parameters, degree, tolerance, most)
 }
 
-/// The count search of [`approximate_within`] over `data` at `parameters`.
+/// How a count's least-squares system is solved.
+#[derive(Clone, Copy)]
+enum Solver {
+    /// SMLib's banded normal equations ([`approximate_derivatives`]).
+    Normal,
+    /// Givens rotations of the basis rows ([`rotated_least_squares`]).
+    Rotated,
+}
+
+/// The count search of [`approximate_within`] over `data`: first with
+/// SMLib's normal equations at `parameters`, then, when no count within
+/// `most` meets the tolerance, with rotations at `stable`, at the degree
+/// asked for and then at each lower degree in turn.
 fn search_within(
     data: &[Vector3],
     parameters: &[f64],
+    stable: &[f64],
     degree: usize,
     tolerance: f64,
     most: usize,
@@ -1008,19 +1168,52 @@ fn search_within(
     }
     let cap = most.min(data.len());
     let mut fits = 0;
+    let mut best: Option<ToleranceFit> = None;
+    let tries = std::iter::once((Solver::Normal, parameters, p))
+        .chain((1..=p).rev().map(|q| (Solver::Rotated, stable, q)));
+    for (solver, at, q) in tries {
+        if let Some(within) =
+            count_search(data, at, q, tolerance, cap, solver, &mut fits, &mut best)
+        {
+            return Ok(ToleranceFit { fits, ..within });
+        }
+    }
+    let best = best.ok_or(Fault::Degenerate)?;
+    Ok(ToleranceFit { fits, ..best })
+}
+
+/// One solver's count search: it doubles the count from `p + 1` until a
+/// fit is within the tolerance, then halves the gap between the largest
+/// count that failed and the smallest that passed. `best` keeps the fit
+/// with the smallest bound seen.
+#[allow(clippy::too_many_arguments)]
+fn count_search(
+    data: &[Vector3],
+    parameters: &[f64],
+    p: usize,
+    tolerance: f64,
+    cap: usize,
+    solver: Solver,
+    fits: &mut usize,
+    best: &mut Option<ToleranceFit>,
+) -> Option<ToleranceFit> {
     let mut fit = |count: usize| -> Option<ToleranceFit> {
-        fits += 1;
-        let (knots, controls) =
-            approximate_derivatives(data, &[], &[], count as i64 - 1, p, parameters).ok()?;
+        *fits += 1;
+        let (knots, controls) = match solver {
+            Solver::Normal => {
+                approximate_derivatives(data, &[], &[], count as i64 - 1, p, parameters).ok()?
+            }
+            Solver::Rotated => rotated_least_squares(data, count - 1, p, parameters).ok()?,
+        };
         let curve = constructed(p, knots, unweighted(controls, 3)).ok()?;
         let bound = point_bound(&curve, parameters, data).ok()?;
         Some(ToleranceFit {
             curve,
             bound,
+            parameters: parameters.to_vec(),
             fits: 0,
         })
     };
-    let mut best: Option<ToleranceFit> = None;
     let mut failed = p;
     let mut count = p + 1;
     let mut passed = None;
@@ -1029,7 +1222,7 @@ fn search_within(
         if let Some(candidate) = &candidate
             && best.as_ref().is_none_or(|old| candidate.bound < old.bound)
         {
-            best = Some(candidate.clone());
+            *best = Some(candidate.clone());
         }
         match candidate {
             Some(candidate) if candidate.bound <= tolerance => {
@@ -1043,23 +1236,18 @@ fn search_within(
         }
         count = (2 * count).min(cap);
     }
-    let result = match passed {
-        Some((mut count, mut within)) => {
-            while count - failed > 1 {
-                let middle = failed + (count - failed) / 2;
-                match fit(middle) {
-                    Some(candidate) if candidate.bound <= tolerance => {
-                        count = middle;
-                        within = candidate;
-                    }
-                    _ => failed = middle,
-                }
+    let (mut count, mut within) = passed?;
+    while count - failed > 1 {
+        let middle = failed + (count - failed) / 2;
+        match fit(middle) {
+            Some(candidate) if candidate.bound <= tolerance => {
+                count = middle;
+                within = candidate;
             }
-            within
+            _ => failed = middle,
         }
-        None => best.ok_or(Fault::Degenerate)?,
-    };
-    Ok(ToleranceFit { fits, ..result })
+    }
+    Some(within)
 }
 
 /// The tangents and higher derivatives after [`fair_blend_curve_derivatives`].

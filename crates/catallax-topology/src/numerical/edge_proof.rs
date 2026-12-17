@@ -208,7 +208,17 @@ pub fn prove_numerical_edges(
 pub(super) enum ProofMode {
     General,
     Boolean,
+    /// As [`ProofMode::Boolean`], with each use proved cell by cell from a
+    /// predicted depth. Only for new edges on certified sections.
+    Sectioned,
     EdgeEdit,
+}
+
+impl ProofMode {
+    /// Whether the Boolean enclosures apply.
+    fn boolean(self) -> bool {
+        matches!(self, Self::Boolean | Self::Sectioned)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -832,14 +842,21 @@ fn prove_use_on(
         curve: &edge.curve,
         surface: &face.surface,
         monotone_uv: work.charged
-            && mode != ProofMode::Boolean
+            && !mode.boolean()
             && matches!(edge.curve, Curve::Circle(_))
             && map.monotone_uv(),
         map,
-        optimized: optimized
-            && (!matches!(edge.curve, Curve::Circle(_)) || mode == ProofMode::Boolean),
+        optimized: optimized && (!matches!(edge.curve, Curve::Circle(_)) || mode.boolean()),
     };
-    let bound = bisect(&copies, lo, hi, limit_sq, work, dec, 0)?;
+    let bound = match mode {
+        // The tests are not monotone under halving: a cell can stay unproved
+        // where its parent passes. The plain halving then decides.
+        ProofMode::Sectioned => match predicted(&copies, lo, hi, limit_sq, work, dec) {
+            Err(EdgeProofFailure::Unresolved) => bisect(&copies, lo, hi, limit_sq, work, dec, 0)?,
+            found => found?,
+        },
+        _ => bisect(&copies, lo, hi, limit_sq, work, dec, 0)?,
+    };
     Ok(upper.max(bound))
 }
 
@@ -943,7 +960,7 @@ fn circular_copy(
     }
     work.spend(Some(dec))?;
     let mid = &(lo + hi) / &Rational::from(2);
-    let (uv, slope) = if mode == ProofMode::Boolean {
+    let (uv, slope) = if mode.boolean() {
         map.first([&mid, &mid], dec).map_err(unproved)?
     } else {
         let first = map.uv([lo, lo], BITS, dec).map_err(unproved)?;
@@ -1229,7 +1246,50 @@ impl<'a> RoundFit<'a> {
 
 // Each accepted leaf covers a closed interval. The maximum of all accepted
 // leaves bounds the whole use; no point test can accept a non-point interval.
-fn bisect(
+/// The proof of [`bisect`] over `[lo, hi]`, cell by cell from left to right.
+/// A cell its tests do not prove is halved and its left half tried next.
+/// After a proved cell the next starts one level coarser where the cell
+/// there begins at its end, so a gap of steady size skips many of the cells
+/// that would only be halved. The cells are
+/// the same halvings of the range and pass the same tests, so the bound holds
+/// as `bisect`'s does.
+fn predicted(
+    copies: &Copies<'_>,
+    lo: &Rational,
+    hi: &Rational,
+    limit_sq: &Rational,
+    work: &mut Work<'_>,
+    dec: &mut Decider,
+) -> Result<Rational, EdgeProofFailure> {
+    const DEEPEST: u8 = 32;
+    let width = hi - lo;
+    let unit = 1u64 << DEEPEST;
+    let at = |position: u64| -> Rational {
+        let share = Rational::from_ratio(position as i64, unit as i64).expect("a nonzero unit");
+        lo + &(&width * &share)
+    };
+    let mut upper = Rational::zero();
+    let mut position = 0;
+    let mut depth = 0;
+    while position < unit {
+        let end = position + (unit >> depth);
+        match cell(copies, &at(position), &at(end), limit_sq, work, dec, depth)? {
+            Some(bound) => {
+                upper = upper.max(bound);
+                position = end;
+                if depth > 0 && position % (unit >> (depth - 1)) == 0 {
+                    depth -= 1;
+                }
+            }
+            None => depth += 1,
+        }
+    }
+    Ok(upper)
+}
+
+/// One cell's tests: its bound when one of them proves the cell, `None`
+/// when it must be halved.
+fn cell(
     copies: &Copies<'_>,
     lo: &Rational,
     hi: &Rational,
@@ -1237,7 +1297,7 @@ fn bisect(
     work: &mut Work<'_>,
     dec: &mut Decider,
     depth: u8,
-) -> Result<Rational, EdgeProofFailure> {
+) -> Result<Option<Rational>, EdgeProofFailure> {
     work.spend(Some(dec))?;
     if copies.optimized && dec.check_deadline().is_err() {
         return Err(EdgeProofFailure::WorkCap);
@@ -1254,7 +1314,7 @@ fn bisect(
     if let Ok(residual) = copies.residual([lo, hi], bits, dec) {
         let squared = norm_squared(&residual);
         if squared.hi() <= *limit_sq {
-            return Ok(squared.hi());
+            return Ok(Some(squared.hi()));
         }
         if interval_only && squared.lo() > *limit_sq {
             return Err(EdgeProofFailure::AboveLimit);
@@ -1276,7 +1336,7 @@ fn bisect(
             });
             let bound = norm_squared(&enclosure).hi();
             if bound <= *limit_sq {
-                return Ok(bound);
+                return Ok(Some(bound));
             }
         }
         // The residual is continuous and piecewise smooth. Spline jet boxes
@@ -1286,13 +1346,31 @@ fn bisect(
             let enclosure = std::array::from_fn(|i| &center[i] + &(&offset * &derivative[i]));
             let bound = norm_squared(&enclosure).hi();
             if bound <= *limit_sq {
-                return Ok(bound);
+                return Ok(Some(bound));
             }
         }
     }
     if depth == 32 || lo == hi {
         return Err(EdgeProofFailure::Unresolved);
     }
+    Ok(None)
+}
+
+/// The largest squared gap over `[lo, hi]`, halving each cell its tests do
+/// not prove.
+fn bisect(
+    copies: &Copies<'_>,
+    lo: &Rational,
+    hi: &Rational,
+    limit_sq: &Rational,
+    work: &mut Work<'_>,
+    dec: &mut Decider,
+    depth: u8,
+) -> Result<Rational, EdgeProofFailure> {
+    if let Some(bound) = cell(copies, lo, hi, limit_sq, work, dec, depth)? {
+        return Ok(bound);
+    }
+    let mid = &(lo + hi) / &Rational::from(2);
     let left = bisect(copies, lo, &mid, limit_sq, work, dec, depth + 1)?;
     let right = bisect(copies, &mid, hi, limit_sq, work, dec, depth + 1)?;
     Ok(left.max(right))

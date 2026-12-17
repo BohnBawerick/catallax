@@ -2083,8 +2083,14 @@ impl Decider {
                                 None => {
                                     crate::quadratic::sign(x, work).and_then(|sign| match sign {
                                         Some(s) => Ok(Some(s)),
-                                        None => crate::generator::rational(x, work)
-                                            .map(|r| r.map(|r| r.sign())),
+                                        None => {
+                                            crate::generator::rational(x, work).and_then(
+                                                |r| match r {
+                                                    Some(r) => Ok(Some(r.sign())),
+                                                    None => number_field_sign(x, work),
+                                                },
+                                            )
+                                        }
                                     })
                                 }
                             }),
@@ -2589,7 +2595,7 @@ fn root_polynomial_sign(
     }
 }
 
-fn enclose_algebraic(a: &Algebraic, p: u32, w: &mut Work) -> Result<Ball, &'static str> {
+pub(crate) fn enclose_algebraic(a: &Algebraic, p: u32, w: &mut Work) -> Result<Ball, &'static str> {
     w.ball(p, true)?;
     match &a.repr {
         AlgebraicRepr::Rational(r) => Ok(Ball::from_rational(r, p)),
@@ -2869,6 +2875,16 @@ fn zero_proof(x: &Real, b: &Ball, w: &mut Work) -> Result<bool, &'static str> {
         return Ok(true);
     }
     Ok(separation_bound(x, w)?.is_some_and(|bound| b.magnitude() < bound))
+}
+/// Exact arithmetic over the number field of the algebraic leaves, with
+/// modular zero tests, tried after the other exact methods decline. Only an
+/// expression with a root of degree three or more and no system coordinate
+/// qualifies.
+fn number_field_sign(x: &Real, w: &mut Work) -> Result<Option<Sign>, &'static str> {
+    if x.node.identity_atoms & 3 != 1 {
+        return Ok(None);
+    }
+    crate::number_field::sign(x, w)
 }
 fn separation_bound(x: &Real, w: &mut Work) -> Result<Option<Rational>, &'static str> {
     if let Some(bound) = crate::height::separation(x, w)? {

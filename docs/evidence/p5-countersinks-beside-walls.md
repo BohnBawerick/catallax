@@ -93,6 +93,24 @@ which pinned `intersect.trace-native-window` for these parallel holes. The
 skew hole in that test still refuses with `intersect.trace-native-cover`.
 No exact answer that main gave changes: each of these parts refused on main.
 
+## Main against this change
+
+Each part built from a recipe in a scratch probe test, under a 400M
+allowance, release build on the build station:
+
+| Part | Main | This change |
+| --- | --- | --- |
+| Scenario, as SolidDraft writes it | refuses `intersect.trace-native-window` at 156,530 work | builds in 1,435,566 work |
+| Scenario from solids | refuses `intersect.trace-native-window` at 175,153 | builds in 1,541,517 |
+| Scenario from solids, before the last countersink | builds in 161,304 | builds in 161,304 |
+| Two countersinks 6 apart, one feature | refuses `intersect.trace-native-window` at 23,905 | builds in 718,078 |
+| The same, one after the other | refuses `intersect.trace-native-window` at 23,905 | builds in 718,078 |
+| Two countersinks 8 apart, mouths touching | refuses `intersect.trace-native-window` at 23,905 | builds in 289,655 |
+| Plain hole through a frustum boss's wall | refuses `intersect.trace-native-window` at 73,901 | builds in 437,513 |
+| Countersink through a frustum boss's wall | refuses `intersect.trace-native-window` at 74,825 | refuses `intersect.traced-pair-required` at 75,434: the cones' slopes differ |
+| Oblique countersink into a rod | refuses `intersect.trace-native-window` at 5,906 | the same |
+| Countersinks at right angles into a rod, straight and tilted | exhaust 400M | the same |
+
 ## Other done-when parts
 
 - **Equal-radius crossing cylinders build.** They already did on main and
@@ -109,6 +127,34 @@ No exact answer that main gave changes: each of these parts refused on main.
   `intersect.traced-pair-required`. The runner calls only
   `intersect_surfaces` and `intersect_surfaces_traced`, so the later
   classification changes do not reach it.
+
+## Census controls
+
+All 822 published Phase 6 passes ran through the opening observer twice:
+on main `ff8c9ca1234e`, and on main with this change and the P8 control
+net change (#893) together. Each ran at the default allowance of 20
+million and at `u64::MAX`. Each response records every body's admission,
+tier and proof, every charged work counter and the SHA-256 of each
+exported STEP file. No response changed, and no control's total work
+changed.
+
+| Work allowance | Identical responses | Controls with different total work |
+| --- | ---: | ---: |
+| Default (20 million) | 822 / 822 | 0 |
+| Uncapped (`u64::MAX`) | 822 / 822 | 0 |
+
+| Work allowance | Stage | Charged work, main and head | Total work, main and head |
+| --- | --- | ---: | ---: |
+| Default | Open | 2,385,393,892 | 13,528,005,319 |
+| Default | Export | 358,424,116 | 4,399,876,098 |
+| Uncapped | Open | 1,537,714,946,438 | 2,392,266,843,370 |
+| Uncapped | Export | 531,787,472 | 6,497,755,117 |
+
+Opening and export never reach the traced surface pairs or Boolean
+classification, so equal work is the expected result. The rerun follows
+the [hole nesting census procedure](numerical-circular-hole-nesting.md#rerun-procedure),
+except that the observer now takes `--work-limit=N` itself. Its edit adds
+only the refunded and uncharged counters to each response.
 
 ## Limits
 

@@ -65,15 +65,16 @@ use std::{collections::HashMap, rc::Rc};
 const LIMIT: &str = "number-field-limit";
 /// Largest residue ring, the product of the generators' degrees.
 const MAX_SIZE: usize = 64;
+/// Square-root levels of the tower.
 const MAX_LEVELS: usize = 8;
+/// Nodes of the base ring's program.
 const MAX_OPS: usize = 100_000;
 /// Primes a single zero test may use, about 62,000 bits of height bound.
 const MAX_PRIMES: usize = 1024;
 /// Unusable primes, or residues that are neither zero nor units, tolerated
 /// in one test before the method declines.
 const MAX_SKIPPED: usize = 8;
-// The decider tries this method only after its other exact methods declined,
-// where refinement of a high-degree root is the alternative.
+/// Work a decision may spend here, or half its remaining allowance if less.
 const MAX_WORK: u64 = 16_000_000;
 /// Every prime is above 2^61.
 const PRIME_BITS: u64 = 61;
@@ -312,10 +313,10 @@ impl Program {
             return Err(LIMIT);
         }
         w.charge(1)?;
+        let fraction = self.fraction(&op, &summary, w)?;
         if let Some(key) = key {
             self.known.insert(key, self.ops.len());
         }
-        let fraction = self.fraction(&op, &summary, w)?;
         self.ops.push(op);
         self.summaries.push(summary);
         self.fractions.push(fraction);
@@ -1545,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn large_rational_coefficients_cost_no_more_primes() {
+    fn large_rational_coefficients_stay_cheap() {
         let [_, c] = degrees(5);
         let big = Real::from(
             Rational::new(
@@ -1602,8 +1603,8 @@ mod tests {
 
     #[test]
     fn the_decider_proves_such_zeros_algebraically() {
-        // Coefficients of 950 bits leave the height bound past the precision
-        // limit, where refinement alone could never prove the zero.
+        // A coefficient of over 1,000 bits leaves the height bound of
+        // height.rs past the precision limit.
         let [s, c] = degrees(5);
         let big = Real::from(
             Rational::new(

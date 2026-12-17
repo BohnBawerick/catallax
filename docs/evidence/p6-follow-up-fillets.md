@@ -28,6 +28,12 @@ The [tolerant Boolean](https://github.com/BohnBawerick/catallax/pull/802) still 
 
 Next, bound each finite strip segment from its source contact intervals before projecting. Discard a tool-edge interval only when those bounds prove separation. On the remaining intervals, bracket the generating station along the spine and subdivide until the two-offset solve has a regular local chart or must refuse. This avoids requiring a global nearest point on the extended tube.
 
+### Which face stops the slot?
+
+`slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend` places the tool between z = 0.75 and 1.25 across the station at z = 1. The first refusal is **not the rolling band**. At 64,559,549 of 100M units the edge search cannot exclude original loft side `#10` (two charts) by its box. Overlapping boxes do not establish a crossing. The diagnostic now reports which atlas needs the signed-distance test.
+
+The independently admitted round has four two-chart sides and a separate `round/blend/#20` with 581 charts. Its 3,405 checked positions give a maximum sampled residual of 4.523e-8 mm. That is not a whole-band bound. The numerical Boolean receives the admitted body, not the two support offsets and spine. Treating its regular atlas as the rolling definition would change P3's acceptance rule. The slot remains refused. A definition-based solve needs both finite side-chart intersection and a certified bound on the original offset strip before classifying the tool intervals.
+
 ## Plane pruning
 
 - [Spring junction](https://github.com/BohnBawerick/catallax/pull/834): on `a3db2ebf6b`, `graph::box_excludes` and `imprinting::clear_of_singular` already call `carrier_bounds::edge_enclosure`. The remaining duplicate was the straight path on a plane in `probe_path::bezier`. Both now take the hull of the same two hardware intervals per coordinate, with the same strict comparison and early exit. No refinement or work charge.

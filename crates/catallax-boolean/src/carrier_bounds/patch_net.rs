@@ -22,7 +22,7 @@ const PAIR_DEPTH: u32 = 4;
 /// The homogeneous controls (x w, y w, z w, w) of one Bezier span, with the
 /// first parameter's index outermost.
 #[derive(Clone)]
-struct Net {
+pub(crate) struct Net {
     controls: Vec<[Interval; 4]>,
     count: [usize; 2],
 }
@@ -50,7 +50,7 @@ fn apart(a: &Box3, b: &Box3) -> bool {
 impl Net {
     /// The net of a rational patch support of one span with finite controls
     /// and strictly positive weights.
-    fn of(surface: &Surface) -> Option<Self> {
+    pub(crate) fn of(surface: &Surface) -> Option<Self> {
         let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
             return None;
         };
@@ -193,18 +193,24 @@ fn unit(axis: usize) -> Box3 {
 
 /// Whether a point is proved off a rational patch support.
 pub(crate) fn point_misses_patch(surface: &Surface, query: &Point3) -> bool {
-    fn misses(net: &Net, target: &Box3, depth: u32) -> bool {
-        (0..3).any(|axis| net.beside(target, &unit(axis)))
-            || net
-                .facing()
-                .is_some_and(|normal| net.beside(target, &normal))
-            || (depth > 0
-                && net
-                    .parts(depth)
-                    .iter()
-                    .all(|part| misses(part, target, depth - 1)))
+    Net::of(surface).is_some_and(|net| net.misses_point(query))
+}
+
+impl Net {
+    pub(crate) fn misses_point(&self, query: &Point3) -> bool {
+        fn misses(net: &Net, target: &Box3, depth: u32) -> bool {
+            (0..3).any(|axis| net.beside(target, &unit(axis)))
+                || net
+                    .facing()
+                    .is_some_and(|normal| net.beside(target, &normal))
+                || (depth > 0
+                    && net
+                        .parts(depth)
+                        .iter()
+                        .all(|part| misses(part, target, depth - 1)))
+        }
+        misses(self, &point(query), POINT_DEPTH)
     }
-    Net::of(surface).is_some_and(|net| misses(&net, &point(query), POINT_DEPTH))
 }
 
 /// Whether the ray from `origin` along `direction` is proved clear of a
@@ -374,32 +380,36 @@ pub(super) fn box_misses_patch(bounds: &Box3, surface: &Surface) -> bool {
 /// Whether a rational patch support is proved clear of another support: an
 /// analytic surface its control boxes exclude, or another patch whose control
 /// boxes stand apart from its own.
-pub(crate) fn patch_misses_surface(patch: &Surface, other: &Surface) -> bool {
-    fn clear(net: &Net, other: &Surface, depth: u32) -> bool {
-        net.bounds().is_some_and(|own| excludes(&own, other))
-            || (depth > 0
-                && net
-                    .parts(depth)
-                    .iter()
-                    .all(|part| clear(part, other, depth - 1)))
-    }
-    fn nets_apart(a: &Net, b: &Net, depth: u32) -> bool {
-        let (Some(first), Some(second)) = (a.bounds(), b.bounds()) else {
-            return false;
-        };
-        apart(&first, &second)
-            || (depth > 0
-                && a.parts(depth)
-                    .iter()
-                    .all(|a| b.parts(depth).iter().all(|b| nets_apart(a, b, depth - 1))))
-    }
-    let Some(net) = Net::of(patch) else {
-        return false;
-    };
-    match Net::of(other) {
-        Some(other) => nets_apart(&net, &other, PAIR_DEPTH),
-        None if matches!(other, Surface::BSpline(_)) => false,
-        None => clear(&net, other, SURFACE_DEPTH),
+#[cfg(test)]
+fn patch_misses_surface(patch: &Surface, other: &Surface) -> bool {
+    Net::of(patch).is_some_and(|net| net.misses_surface(other, Net::of(other).as_ref()))
+}
+
+impl Net {
+    pub(crate) fn misses_surface(&self, other: &Surface, other_net: Option<&Net>) -> bool {
+        fn clear(net: &Net, other: &Surface, depth: u32) -> bool {
+            net.bounds().is_some_and(|own| excludes(&own, other))
+                || (depth > 0
+                    && net
+                        .parts(depth)
+                        .iter()
+                        .all(|part| clear(part, other, depth - 1)))
+        }
+        fn nets_apart(a: &Net, b: &Net, depth: u32) -> bool {
+            let (Some(first), Some(second)) = (a.bounds(), b.bounds()) else {
+                return false;
+            };
+            apart(&first, &second)
+                || (depth > 0
+                    && a.parts(depth)
+                        .iter()
+                        .all(|a| b.parts(depth).iter().all(|b| nets_apart(a, b, depth - 1))))
+        }
+        match other_net {
+            Some(other) => nets_apart(self, other, PAIR_DEPTH),
+            None if matches!(other, Surface::BSpline(_)) => false,
+            None => clear(self, other, SURFACE_DEPTH),
+        }
     }
 }
 

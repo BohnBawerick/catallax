@@ -10,6 +10,24 @@ This page describes Catallax v0.7.0. The SolidDraft notes retain the v0.8.0 appl
 - Both evaluators use the same recipe definitions. The field builds supported lattices and gyroids, with separate print and mass stand-in requests. [The comparison route](COMPARE.md) reports sampled agreement, disagreement or unresolved checks. It does not certify a whole body.
 - SolidDraft uses Catallax for modelling, assemblies and drawings. A kernel library result does not by itself establish app acceptance. The [CLI](BUILDING.md) can replay requests and compare strict output bytes across worker counts.
 
+## STEP exports
+
+OpenCASCADE read both writers' exports at `e554b7f26c8a2c40a0b8715b423991195690c722`. The paired set contains the [P1](research/step-census-phase-6/README.md) reference positives for which both writers produced a document. The frozen set also counts missing exports against each writer.
+
+| Check and input set | Catallax | OpenCASCADE self-export |
+| --- | ---: | ---: |
+| **Normal read**, paired | **2,655/2,656 (99.96%)** | **2,639/2,656 (99.36%)** |
+| Normal read, frozen reference positives | 2,655/2,706 (98.12%) | 2,688/2,706 (99.33%) |
+| Normal read, entire P1 selection | 2,663/3,000 | 2,694/3,000 |
+| Strict raw stress, paired | 846/2,656 | 824/2,656 |
+| Strict raw stress, frozen reference positives | 846/2,706 (31.26%) | 830/2,706 (30.67%) |
+
+**Admission only:** Catallax admitted complete solids on 2,730/3,000 inputs. OpenCASCADE's 2,706/3,000 healed-valid inputs define the reference set. The [published per-file census](evidence/native-step-periodic-traces-p1.csv) at `c26b3f99a2e2967bdbf931243d2948b2ed42bd3b` supplies Catallax's admission count and 846 strict raw passes. The comparison reused those passes rather than rerunning the raw check on Catallax.
+
+A normal read uses default transfer with no explicit fix. The whole shape must be valid, contain at least one solid and have no free shell, face, wire, edge or vertex. Every solid must be valid. Passing does not prove that every boundary survived.
+
+Of Catallax's 51 misses on the frozen set, **one was a reader failure**. The other 50 produced no document: 28 open timeouts, 10 memory stops, 10 export refusals and two surface-only inputs. Three OpenCASCADE controls were unavailable on the full selection.
+
 ## Release evidence
 
 | Edit chains | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE | SMLib |
@@ -20,7 +38,7 @@ This page describes Catallax v0.7.0. The SolidDraft notes retain the v0.8.0 appl
 
 The [comparison evidence](evidence/v0.7.0-comparison.md) records the same-input rerun and the separate result for the tagged P8 fixture: both shapes built, but the edit display timed out. Both releases scored [31 of 61 coverage points](COVERAGE.md#release-recounts), with one full line and 60 partial lines.
 
-| STEP census, 3,000 files | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE, v0.7.0 run |
+| Historical STEP census, 3,000 files | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE, v0.7.0 run |
 | --- | ---: | ---: | ---: |
 | Complete-source checked solid exports | 767 | 841 | — |
 | Healed-valid solids | — | — | 2,706 |

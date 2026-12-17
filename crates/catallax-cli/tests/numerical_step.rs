@@ -735,8 +735,8 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         "{detail}"
     );
 
-    // A sweep in a recipe that reads an embedded source has no numerical
-    // evaluator. The request is still a numerical one, and says so.
+    // The sweep replay must resolve the sheet as well as the helix, even
+    // though the selected body does not consume the sheet.
     let mut attached = sweep_fixture["recipe"].clone();
     attached["format"] = json!("catallax-recipe/5");
     attached["steps"].as_array_mut().unwrap().push(json!({
@@ -746,11 +746,10 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     for problem in forms(&attached) {
         let manifest = &answer_recipe(problem, &dir, 20_000_000)["manifest"];
         assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
-        assert_eq!(manifest["status"], "refused", "{manifest}");
-        assert_eq!(
-            manifest["refusal"]["code"],
-            "sweep.requires-numerical-evaluation"
-        );
+        assert_eq!(manifest["status"], "answered", "{manifest}");
+        assert_eq!(manifest["result"]["faces"], 10);
+        assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
+        assert!(dir.join("answer.step").exists());
     }
 
     let mut zero_direction = collar_with_skew_hole("2");

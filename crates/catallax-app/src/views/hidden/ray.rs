@@ -24,10 +24,23 @@ use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
 use catallax_shapes::{Curve, Line, Point3, PointId, RationalPatch, Vector3};
 use catallax_topology::{FaceId, Loop, Model};
 
+use super::generator::{self, Location};
 use super::geo::{Box3, V3, ray_meets};
 use crate::queries::sign;
 use crate::views::float::{double, rational};
 use crate::views::{on_edge_span, same_point};
+
+pub(super) fn contains(
+    model: &mut Model,
+    face: FaceId,
+    p: &Point3,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    match generator::locate(model, face, p, dec)? {
+        Some(location) => Ok(location != Location::Outside),
+        None => face_contains(model, face, p, dec),
+    }
+}
 
 /// The solid seen by the rays: its faces with binary64 boxes widened by
 /// `margin` (`None` where no cheap bound exists), and its vertices.
@@ -174,6 +187,26 @@ fn meetings(
 /// off a set of measure zero decides; the next is tried when one grazes.
 const PROBES: [[i64; 3]; 4] = [[2, 3, 5], [-3, 5, 7], [5, -7, 11], [7, 11, -13]];
 
+fn locate_hit(
+    model: &mut Model,
+    face: FaceId,
+    point: PointId,
+    contact: Contact,
+    dec: &mut Decider,
+) -> Result<Location, Refusal> {
+    let p = model.geom().position(point);
+    if let Some(location) = generator::locate(model, face, &p, dec)? {
+        return Ok(location);
+    }
+    if !face_contains_point(model, face, point, dec)? {
+        Ok(Location::Outside)
+    } else if contact == Contact::Crossing && on_boundary(model, face, point, dec)? {
+        Ok(Location::Boundary)
+    } else {
+        Ok(Location::Inside)
+    }
+}
+
 /// Whether `point`, which lies on no face, is inside the solid: the parity
 /// of a ray's transversal crossings of face interiors.
 fn inside(
@@ -238,13 +271,11 @@ fn inside(
                 if sign(&at, dec)? <= 0 {
                     continue;
                 }
-                if !face_contains_point(scratch, face, hit.point, dec)? {
-                    continue;
+                match locate_hit(scratch, face, hit.point, hit.contact, dec)? {
+                    Location::Outside => continue,
+                    Location::Inside if hit.contact == Contact::Crossing => crossings += 1,
+                    _ => continue 'probe,
                 }
-                if hit.contact != Contact::Crossing || on_boundary(scratch, face, hit.point, dec)? {
-                    continue 'probe;
-                }
-                crossings += 1;
             }
         }
         return Ok(crossings % 2 == 1);
@@ -346,11 +377,10 @@ pub(super) fn hidden(
             if sign(&at, dec)? <= 0 {
                 continue;
             }
-            if !face_contains_point(scratch, face, hit.point, dec)? {
-                continue;
-            }
-            if hit.contact == Contact::Crossing && !on_boundary(scratch, face, hit.point, dec)? {
-                return Ok(true);
+            match locate_hit(scratch, face, hit.point, hit.contact, dec)? {
+                Location::Outside => continue,
+                Location::Inside if hit.contact == Contact::Crossing => return Ok(true),
+                _ => {}
             }
             insert(&mut stops, at, dec)?;
         }
@@ -399,7 +429,7 @@ pub(super) fn hidden(
         let probe = p.plus(&d.scaled(&middle));
         let mut boundary = false;
         for &face in &along {
-            if face_contains(scratch, face, &probe, dec)? {
+            if contains(scratch, face, &probe, dec)? {
                 boundary = true;
                 break;
             }

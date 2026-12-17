@@ -102,6 +102,7 @@ struct TraceCache {
 /// The owner must not reuse this workspace with another model or decider.
 #[derive(Clone, Default)]
 pub(crate) struct RegionCache {
+    pub(crate) filters: Option<std::sync::Arc<crate::graph::FaceFilters>>,
     traces: TraceCache,
     coordinates: HashMap<(PointId, u32), [Ball; 3]>,
 }
@@ -605,6 +606,13 @@ fn torus_chart<const CACHE: bool>(
 }
 
 impl RegionCache {
+    pub(crate) fn for_graph(filters: std::sync::Arc<crate::graph::FaceFilters>) -> Self {
+        Self {
+            filters: Some(filters),
+            ..Self::default()
+        }
+    }
+
     /// Runs a loop item on a thread that is ahead of the writer, on a copy of
     /// `base` and with a copy of this cache, which is the loop's cache as it
     /// was when the loop was handed over.

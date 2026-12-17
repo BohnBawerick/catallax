@@ -256,10 +256,9 @@ one by one: the two reservations stand for them. A declined attempt returns
 every charge, and the cached-span cell search then runs exactly as on main.
 The search's own preparation and exclusion charge what they did.
 
-One cleanup remains open: `Cell::clearly_meets` still accepts a whole cell,
-but its only caller supplies an edge. Whole-cell estimates use
-`Hull::clearly_meets`. Removing the unused mode would change neither an
-answer nor a charge.
+`Cell::clearly_meets` now takes the required border. Whole-cell estimates
+use `Hull::clearly_meets` and iterate the same indices in order without
+allocating a list. Both still charge three units per index.
 
 Chart admission is unchanged, so the moved pose still pays for its charts.
 Scratch builds that bounded a failing atlas cell a second time, from the

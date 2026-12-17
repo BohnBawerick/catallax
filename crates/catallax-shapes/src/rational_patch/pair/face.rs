@@ -230,7 +230,7 @@ pub(super) fn face_excluded(
     if disjoint(&border_cell.edges[edge], &other.bbox, dec)? {
         return Ok(true);
     }
-    if !border_cell.clearly_meets(other, Some(edge), dec)?
+    if !border_cell.clearly_meets(other, edge, dec)?
         && apart(
             &border_cell.edge_slab(&other.frame[0], edge, dec)?,
             &other.own[0],

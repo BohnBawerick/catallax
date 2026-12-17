@@ -410,6 +410,48 @@ impl SplineFillet {
         offset: Rational,
         dec: &mut Decider,
     ) -> Result<Option<FilletCut>, Refusal> {
+        self.plane_cut_with(
+            normal,
+            offset,
+            |_, _, _| {
+                Err(Refusal::new(
+                    SPLINE_FILLET_CUT,
+                    "the cut does not meet both rails at fit nodes",
+                ))
+            },
+            dec,
+        )
+    }
+
+    /// The transverse graph on the original surface, including cuts that
+    /// end strictly inside rail spans. No rail border or fit node is moved.
+    pub fn transverse_cut(
+        &self,
+        normal: [Rational; 3],
+        offset: Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<FilletCut<Real>>, Refusal> {
+        self.plane_cut_with(normal, offset, cut::interior_root, dec)
+    }
+
+    /// Evaluate a rail at the exact end of a transverse cut.
+    pub fn rail_at(&self, side: usize, tau: &Real, dec: &mut Decider) -> Result<Point3, Refusal> {
+        if let Some(node) = tau.as_rational()
+            && let Some(point) = self.rail_point(side, &node)
+        {
+            return Ok(point);
+        }
+        let boundary = [crate::SplineBoundary::VMin, crate::SplineBoundary::VMax][side];
+        crate::BSplineCurve::boundary(self.carrier(), boundary).point_at(tau, dec)
+    }
+
+    fn plane_cut_with<T: From<Rational>>(
+        &self,
+        normal: [Rational; 3],
+        offset: Rational,
+        interior: cut::Interior<T>,
+        dec: &mut Decider,
+    ) -> Result<Option<FilletCut<T>>, Refusal> {
         let (local_normal, local_offset) = surface::local_plane(&self.data.frame, &normal, &offset)
             .ok_or_else(|| {
                 Refusal::new(
@@ -424,6 +466,7 @@ impl SplineFillet {
             &self.data.fit.nodes,
             local_normal,
             local_offset,
+            interior,
             dec,
         )?;
         Ok(cut.map(|cut| FilletCut {

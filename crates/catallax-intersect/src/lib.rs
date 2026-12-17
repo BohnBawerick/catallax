@@ -274,19 +274,24 @@ impl TracePiece {
             TraceCoordinates::PatchPair(piece) => piece.taylor(t, order, dec),
             TraceCoordinates::FilletCut(cut, forward) => {
                 dec.check_deadline()?;
-                if order != 0 {
-                    return Err(Refusal::new(
-                        "intersect.fillet-cut-derivative",
-                        "a cap-cut trace encloses positions; exact derivative enclosures are not implemented",
-                    ));
-                }
-                let point = if *forward {
-                    cut.enclose(t, dec)?
+                let reversed;
+                let parameter = if *forward {
+                    t
                 } else {
-                    let parameter = &Ball::from_rational(&Rational::one(), t.precision()) - t;
-                    cut.enclose(&parameter, dec)?
+                    reversed = &Ball::from_rational(&Rational::one(), t.precision()) - t;
+                    &reversed
                 };
-                Ok(vec![point])
+                match order {
+                    0 => Ok(vec![cut.enclose(parameter, dec)?]),
+                    1 => {
+                        let [p, d] = cut.first_jet(parameter, dec)?;
+                        Ok(vec![p, if *forward { d } else { d.map(|v| -&v) }])
+                    }
+                    _ => Err(Refusal::new(
+                        "intersect.fillet-cut-derivative",
+                        "a cap-cut trace encloses positions and first derivatives only",
+                    )),
+                }
             }
         }
     }

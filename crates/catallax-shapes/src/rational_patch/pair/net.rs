@@ -965,21 +965,18 @@ impl Cell {
         edge_indices(self.degree, edge)
     }
 
-    /// Whether, in binary64, this cell's slab (or one border's) along
+    /// Whether, in binary64, this border's slab along
     /// `other`'s direction overlaps `other`'s own slab by far more than any
     /// rounding, so the exact test could not separate them. A `false`
     /// decides nothing; the exact test then runs.
     pub(super) fn clearly_meets(
         &self,
         other: &Cell,
-        edge: Option<usize>,
+        edge: usize,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let indices: Vec<usize> = match edge {
-            Some(edge) => self.edge_indices(edge),
-            None => (0..self.rough.boxes.len()).collect(),
-        };
-        self.rough.clearly_meets(indices, &other.rough, dec)
+        self.rough
+            .clearly_meets(self.edge_indices(edge).into_iter(), &other.rough, dec)
     }
 
     /// The bounds that exclusion by boxes and slabs reads.
@@ -1252,7 +1249,7 @@ impl Rough {
     /// clearly overlaps `other`'s own slab. See [`Cell::clearly_meets`].
     fn clearly_meets(
         &self,
-        indices: Vec<usize>,
+        indices: impl ExactSizeIterator<Item = usize>,
         other: &Rough,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
@@ -1368,8 +1365,8 @@ impl Hull<'_> {
         other: &Hull<'_>,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let indices = (0..self.rough.boxes.len()).collect();
-        self.rough.clearly_meets(indices, other.rough, dec)
+        self.rough
+            .clearly_meets(0..self.rough.boxes.len(), other.rough, dec)
     }
 
     /// The range of `direction . P` over the patch on the cell.

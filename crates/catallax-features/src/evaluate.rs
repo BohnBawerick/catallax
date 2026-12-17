@@ -1016,12 +1016,13 @@ pub(crate) fn import_refusal(error: catallax_import::ImportRefusal) -> Refusal {
 
 pub(crate) fn numerical_sweep_impl(
     recipe: &Recipe,
+    files: &ImportFiles<'_>,
     context: &mut crate::general_sweep::Context,
     dec: &mut Decider,
 ) -> Result<(Model, BodyId), BuildError> {
     let state = evaluate_impl(
         recipe,
-        &ImportFiles::new(),
+        files,
         None,
         Some(context),
         EvaluationState::default(),

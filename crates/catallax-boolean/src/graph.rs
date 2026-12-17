@@ -97,6 +97,7 @@ fn face_edges(model: &Model, face: FaceId) -> Vec<CurveId> {
 // These are non-identity proofs only, never curve-disjointness proofs.
 #[derive(Clone)]
 struct SectionEnds {
+    carriers: CarrierBoxes,
     boxes: BTreeMap<CurveId, Option<std::sync::Arc<[[Ball; 3]; 2]>>>,
     #[cfg(feature = "work-span")]
     span: catallax_numbers::work_span::Instance,
@@ -106,6 +107,7 @@ impl SectionEnds {
     fn new() -> Self {
         Self {
             boxes: BTreeMap::new(),
+            carriers: BTreeMap::new(),
             #[cfg(feature = "work-span")]
             span: catallax_numbers::work_span::Instance::new(),
         }
@@ -185,17 +187,18 @@ fn add_curve(
     let _append = catallax_numbers::work_span::append();
     #[cfg(feature = "work-span")]
     let span_tasks = catallax_numbers::work_span::search("carrier merge");
-    let bounds = crate::carrier_bounds::enclosure(model.geom(), curve);
+    let bounds = *ends
+        .carriers
+        .entry(curve)
+        .or_insert_with(|| crate::carrier_bounds::enclosure(model.geom(), curve));
     let mut ahead = catallax_numbers::run_ahead!(dec, pool.len());
     for (index, &other) in pool.iter().enumerate() {
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
         // Carriers whose boxes are apart are different curves. The boxes
         // are hardware intervals and cost no work.
-        if let (Some(a), Some(b)) = (
-            &bounds,
-            crate::carrier_bounds::enclosure(model.geom(), other),
-        ) && (0..3).any(|axis| a[axis].hi() < b[axis].lo() || b[axis].hi() < a[axis].lo())
+        if let (Some(a), Some(b)) = (&bounds, ends.carriers[&other])
+            && (0..3).any(|axis| a[axis].hi() < b[axis].lo() || b[axis].hi() < a[axis].lo())
         {
             continue;
         }
@@ -246,7 +249,7 @@ fn carrier_hits(
     let mut marks = MarkLog::new();
     let mut complete = Complete::new();
     let enclosure = exclusions
-        .then(|| crate::carrier_bounds::enclosure(model.geom(), curve))
+        .then(|| trimmed.carrier_box(model, curve))
         .flatten();
     let mut validated = false;
     for &surface in surfaces {
@@ -291,7 +294,7 @@ fn carrier_hits(
                         | "intersect.unsupported-pair"
                         | "intersect.traced-pair-required"
                         | "intersect.parametric-surface"
-                ) && let Some(bounds) = crate::carrier_bounds::enclosure(model.geom(), curve)
+                ) && let Some(bounds) = trimmed.carrier_box(model, curve)
                     && trimmed.carrier_misses_support(model, curve, &bounds, surface, dec)
                 {
                     complete.insert(surface, Vec::new());
@@ -678,10 +681,16 @@ pub(crate) fn containing_faces(
     for &face in faces {
         // A point the control nets prove off a patch is not on it. The nets
         // are hardware intervals and cost no work.
-        if crate::carrier_bounds::point_misses_patch(
-            model.geom().surface(model.face(face).surface),
-            &position,
-        ) {
+        let missed = match &regions.filters {
+            Some(filters) => filters
+                .net(model, face)
+                .is_some_and(|net| net.misses_point(&position)),
+            None => crate::carrier_bounds::point_misses_patch(
+                model.geom().surface(model.face(face).surface),
+                &position,
+            ),
+        };
+        if missed {
             continue;
         }
         let on = crate::geometry::on_surface(
@@ -704,35 +713,72 @@ pub(crate) fn containing_faces(
     Ok(result)
 }
 
-/// Whether a box proves `position` off the face: the control nets of a
-/// rational patch, or the boundary of a plane face, which holds the face in
-/// its hull. `false` proves nothing.
-fn box_excludes(model: &Model, face: FaceId, position: &catallax_shapes::Point3) -> bool {
+type HardwareBox = [catallax_numbers::Interval; 3];
+pub(crate) type CarrierBoxes = BTreeMap<CurveId, Option<HardwareBox>>;
+
+// Input faces never change during a graph pass. Workers can share their
+// hardware filters, but not boxes of carriers their model copies append.
+enum Filter {
+    Plane(Option<HardwareBox>),
+    Patch(crate::carrier_bounds::Net),
+    Unknown,
+}
+
+pub(crate) struct FaceFilters(BTreeMap<FaceId, std::sync::OnceLock<Filter>>);
+
+impl FaceFilters {
+    fn get(&self, model: &Model, face: FaceId) -> &Filter {
+        self.0[&face].get_or_init(|| {
+            let surface = model.geom().surface(model.face(face).surface);
+            if matches!(surface, catallax_shapes::Surface::Plane(_)) {
+                // Reading a line endpoint at an isolated meet constructs a
+                // coordinate ball. Which thread fills the box must not count.
+                Filter::Plane(catallax_numbers::uncounted_memo(|| plane_box(model, face)))
+            } else {
+                crate::carrier_bounds::Net::of(surface).map_or(Filter::Unknown, Filter::Patch)
+            }
+        })
+    }
+
+    fn net(&self, model: &Model, face: FaceId) -> Option<&crate::carrier_bounds::Net> {
+        if !matches!(
+            model.geom().surface(model.face(face).surface),
+            catallax_shapes::Surface::BSpline(_)
+        ) {
+            return None;
+        }
+        match self.get(model, face) {
+            Filter::Patch(net) => Some(net),
+            _ => None,
+        }
+    }
+
+    fn excludes(&self, model: &Model, face: FaceId, position: &catallax_shapes::Point3) -> bool {
+        match self.get(model, face) {
+            Filter::Plane(Some(bounds)) => crate::carrier_bounds::excludes_point(bounds, position),
+            Filter::Patch(net) => net.misses_point(position),
+            _ => false,
+        }
+    }
+}
+
+fn plane_box(model: &Model, face: FaceId) -> Option<HardwareBox> {
     let f = model.face(face);
-    let surface = model.geom().surface(f.surface);
-    if crate::carrier_bounds::point_misses_patch(surface, position) {
-        return true;
-    }
-    if !matches!(surface, catallax_shapes::Surface::Plane(_)) || f.loops.is_empty() {
-        return false;
-    }
     let mut bounds: Option<[catallax_numbers::Interval; 3]> = None;
     for &lp in &f.loops {
         let Loop::Coedges(coedges) = model.loop_(lp) else {
-            return false;
+            return None;
         };
         for &coedge in coedges {
             let edge = model.coedge(coedge).edge;
-            let Some(next) = crate::carrier_bounds::edge_enclosure(model, edge) else {
-                return false;
-            };
+            let next = crate::carrier_bounds::edge_enclosure(model, edge)?;
             bounds = Some(match bounds {
                 None => next,
                 Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
             });
         }
     }
-    bounds.is_some_and(|bounds| crate::carrier_bounds::excludes_point(&bounds, position))
+    bounds
 }
 
 type SharedFaces = (Vec<FaceId>, Vec<FaceId>);
@@ -763,10 +809,14 @@ fn shared_faces(
     // that settles the conjunction before either set is searched. The boxes
     // are hardware intervals and cost no work.
     let position = model.geom().position(point);
+    let filters = regions
+        .filters
+        .as_ref()
+        .expect("section graph face filters");
     for faces in [smaller, larger] {
         if faces
             .iter()
-            .all(|&face| box_excludes(model, face, &position))
+            .all(|&face| filters.excludes(model, face, &position))
         {
             return Ok(None);
         }
@@ -1184,6 +1234,14 @@ fn section_inputs(
         }));
     }
     let mut pass = PairPass {
+        // Carrier discovery visits even the faces excluded from membership.
+        filters: std::sync::Arc::new(FaceFilters(
+            face_order
+                .into_iter()
+                .flatten()
+                .map(|&id| (id, std::sync::OnceLock::new()))
+                .collect(),
+        )),
         bounds: crate::bounds::FaceBounds::new(algebraic),
         trimmed,
         finite_bounds: crate::bounds::FaceBounds::new(false),
@@ -1201,7 +1259,7 @@ fn section_inputs(
         active: Vec::new(),
         overlapping_coincidence: false,
     };
-    let mut regions = RegionCache::default();
+    let mut regions = RegionCache::for_graph(pass.filters.clone());
     let vertices = arrangement_vertices.unwrap_or_else(|| {
         let mut vertices = Vec::new();
         for (body, opposite) in [(a, &bounds[1]), (b, &bounds[0])] {
@@ -1281,6 +1339,7 @@ fn section_inputs(
     drop(span_tasks);
     let PairPass {
         mut trimmed,
+        section_ends,
         pool,
         has_native_spline,
         mut points,
@@ -1291,6 +1350,9 @@ fn section_inputs(
         overlapping_coincidence,
         ..
     } = pass;
+    if !section_ends.carriers.is_empty() {
+        trimmed.carriers = Some(std::sync::Arc::new(section_ends.carriers));
+    }
     // Otherwise every section piece lies on a carrier of a potentially meeting
     // pair, so a skipped carrier keeps no piece and a point found only on
     // skipped carriers is neither a kept cut nor an isolated point.
@@ -1672,6 +1734,7 @@ fn section_inputs(
 /// order the pairs produce them.
 #[derive(Clone)]
 struct PairPass {
+    filters: std::sync::Arc<FaceFilters>,
     bounds: crate::bounds::FaceBounds,
     trimmed: crate::trim_bounds::TrimBounds,
     finite_bounds: crate::bounds::FaceBounds,
@@ -1720,11 +1783,13 @@ fn face_pair(
     let sb = model.face(fb).surface;
     // A rational patch lies in its control nets. Nets proved clear of the
     // other support hold no meeting with it, whatever the trims.
-    for (patch, other) in [(sa, sb), (sb, sa)] {
-        if crate::carrier_bounds::patch_misses_surface(
-            model.geom().surface(patch),
-            model.geom().surface(other),
-        ) {
+    for (patch, other) in [(fa, fb), (fb, fa)] {
+        if let Some(net) = pass.filters.net(model, patch)
+            && net.misses_surface(
+                model.geom().surface(model.face(other).surface),
+                pass.filters.net(model, other),
+            )
+        {
             return Ok(());
         }
     }
@@ -1998,7 +2063,7 @@ fn carrier_sections(
     let mut cuts = Vec::new();
     let bounds = order
         .carrier_exclusions
-        .then(|| crate::carrier_bounds::enclosure(model.geom(), curve))
+        .then(|| order.trimmed.carrier_box(model, curve))
         .flatten();
     for &point in points {
         if bounds.as_ref().is_some_and(|bounds| {

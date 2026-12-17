@@ -59,15 +59,22 @@ enum LocalKind {
 }
 
 impl LocalChart {
-    fn sample(&self, [u, v]: &[Ball; 2]) -> [Ball; 3] {
+    fn sample(
+        &self,
+        [u, v]: &[Ball; 2],
+        mut checkpoint: impl FnMut(u64) -> Result<(), Refusal>,
+    ) -> Result<[Ball; 3], Refusal> {
         let Some(angle) = &self.angle else {
             let LocalKind::Plane { length, zero } = &self.kind else {
                 unreachable!();
             };
-            return [u * length, v * length, zero.clone()];
+            return Ok([u * length, v * length, zero.clone()]);
         };
         let azimuth = u * angle;
-        let (sin_u, cos_u) = (azimuth.sin(), azimuth.cos());
+        let sin_u = azimuth.sin();
+        checkpoint(1 + super::ex::TURN)?;
+        let cos_u = azimuth.cos();
+        checkpoint(super::ex::TURN)?;
         let (radial, z) = match &self.kind {
             LocalKind::Plane { .. } => unreachable!(),
             LocalKind::Cylinder { length, radius } => (radius.clone(), v * length),
@@ -81,14 +88,18 @@ impl LocalChart {
             }
             LocalKind::Sphere { radius } => {
                 let latitude = v * angle;
-                (radius * &latitude.cos(), radius * &latitude.sin())
+                let radial = radius * &latitude.cos();
+                checkpoint(2 + super::ex::TURN)?;
+                (radial, radius * &latitude.sin())
             }
             LocalKind::Torus { major, minor } => {
                 let meridian = v * angle;
-                (major + &(minor * &meridian.cos()), minor * &meridian.sin())
+                let radial = major + &(minor * &meridian.cos());
+                checkpoint(3 + super::ex::TURN)?;
+                (radial, minor * &meridian.sin())
             }
         };
-        [&radial * &cos_u, &radial * &sin_u, z]
+        Ok([&radial * &cos_u, &radial * &sin_u, z])
     }
 }
 
@@ -189,29 +200,43 @@ impl AnalyticChart {
                 Ok(Constants { local, frame })
             })?;
             if let Some(kept) = kept {
-                let local = kept.local.sample(parameters);
-                // If the wall clock expired during local sampling, only that
-                // part ran. Otherwise charge the frame after placing the point.
-                let remaining = if dec.deadline().is_some() {
-                    dec.charge_traversal(tally - Self::FRAME_WORK)?;
-                    Self::FRAME_WORK
-                } else {
-                    tally
-                };
-                let placed = std::array::from_fn(|i| {
+                // With a wall deadline, pay for each completed prefix before
+                // starting another turn or frame product. Keep the single
+                // sample checkpoint and the same total tariff.
+                let timed = dec.deadline().is_some();
+                let mut remaining = tally;
+                let local = kept.local.sample(parameters, |work| {
+                    if timed {
+                        remaining -= work;
+                        dec.charge_traversal(work)?;
+                    }
+                    Ok(())
+                })?;
+                if timed {
+                    dec.charge_traversal(remaining - Self::FRAME_WORK)?;
+                    remaining = Self::FRAME_WORK;
+                }
+                let mut coordinate = |i: usize| -> Result<Ball, Refusal> {
                     let mut result = kept.frame[4 * i].clone();
                     for (axis, value) in kept.frame[4 * i + 1..4 * i + 4].iter().zip(&local) {
                         result = result + axis * value;
+                        if timed && remaining > 2 {
+                            dec.charge_traversal(2)?;
+                            remaining -= 2;
+                        }
                     }
-                    result
-                });
+                    Ok(result)
+                };
+                let placed = [coordinate(0)?, coordinate(1)?, coordinate(2)?];
                 dec.charge_work(remaining)?;
                 return Ok(placed);
             }
         }
         // The long way, where nothing is kept or the sample is singular.
         dec.charge_work(1)?;
-        let local = self.enclose_local(bits, dec)?.sample(parameters);
+        let local = self
+            .enclose_local(bits, dec)?
+            .sample(parameters, |_| dec.check_deadline_if_set())?;
         let coordinate = |i: usize| -> Result<Ball, MappingError> {
             // Preserve the expression chart's accumulator order and bounds.
             let mut result = dec.enclose_at(point[i], bits)?;
@@ -490,11 +515,12 @@ END-ISO-10303-21;
         assert!(work.exhausted);
         assert_eq!((dec.stats().work, work.used), (0, 0));
 
-        // Warm the constants so the checkpoints are preflight, local, frame.
+        // Warm the constants. After preflight and the local point, each
+        // frame multiply-add costs two units.
         with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec))
             .0
             .unwrap();
-        for (checkpoint, expected) in [(2, 2), (3, 20)] {
+        for (checkpoint, expected) in [(2, 2), (3, 4), (10, 18), (11, 20)] {
             let mut dec = Decider::default();
             let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, checkpoint);
             dec.set_deadline(Some(clock.instant()));

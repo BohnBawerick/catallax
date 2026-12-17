@@ -16,8 +16,8 @@ use catallax_shapes::{
     RPoint3, RVector3, Sphere, Surface as GeomSurface, Torus, Vector3,
 };
 use catallax_topology::{
-    Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, Model, Sense, Shell, Vertex,
-    VertexId,
+    Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, LumpId, Model, Sense, Shell,
+    Vertex, VertexId,
 };
 
 use crate::exact::{cross, dot, is_zero, sub, unit};
@@ -30,8 +30,8 @@ use crate::{
 pub(crate) struct BuildRefusal {
     pub error: Box<ImportRefusal>,
     pub face: Option<Box<str>>,
-    /// All faces of this shell built, but its closure declaration failed.
-    pub sheet_boundary: bool,
+    /// The shell's faces built in the candidate model, but its closure declaration failed.
+    pub sheet_boundary: Option<LumpId>,
 }
 
 impl From<ImportRefusal> for BuildRefusal {
@@ -39,7 +39,7 @@ impl From<ImportRefusal> for BuildRefusal {
         Self {
             error: Box::new(error),
             face: None,
-            sheet_boundary: false,
+            sheet_boundary: None,
         }
     }
 }
@@ -51,7 +51,7 @@ impl BuildRefusal {
                 || matches!(&error, ImportRefusal::Unsupported { entity, .. } if entity == &face.name))
                 .then(|| face.name.as_str().into()),
             error: Box::new(error),
-            sheet_boundary: false,
+            sheet_boundary: None,
         }
     }
 }
@@ -140,9 +140,13 @@ fn build_surface_model_with_deadline(
     let mut lumps = Vec::new();
     for shell in &source.shells {
         let faces = build_source_faces(model, &shell.name, &shell.faces, step, deadline)?;
+        let shell_id = model.add_shell(Shell { faces });
+        let lump = model.add_lump(Lump {
+            shells: vec![shell_id],
+        });
         if shell.closed {
             let mut uses = BTreeMap::<EdgeId, usize>::new();
-            for face in &faces {
+            for face in &model.shell(shell_id).faces {
                 for boundary in &model.face(*face).loops {
                     if let Loop::Coedges(coedges) = model.loop_(*boundary) {
                         for coedge in coedges {
@@ -158,15 +162,20 @@ fn build_surface_model_with_deadline(
                         shell.name
                     ))),
                     face: None,
-                    sheet_boundary: true,
+                    sheet_boundary: Some(lump),
                 });
             }
         }
-        let shell = model.add_shell(Shell { faces });
-        lumps.push(model.add_lump(Lump {
-            shells: vec![shell],
-        }));
+        lumps.push(lump);
     }
+    finish_surface_model(model, source, lumps)
+}
+
+pub(crate) fn finish_surface_model(
+    model: &mut Model,
+    source: &SurfaceModel,
+    lumps: Vec<LumpId>,
+) -> Result<BodyId, BuildRefusal> {
     let body = model.add_body(Body {
         kind: BodyKind::Surface,
         lumps,
@@ -230,7 +239,7 @@ fn build_solid_with_repair(
     let with_face = |error| BuildRefusal {
         error: Box::new(error),
         face: failure.face.clone(),
-        sheet_boundary: false,
+        sheet_boundary: None,
     };
     let gap = Box::new(
         crate::incidence::measure_solid(solid, &failure.error, deadline).map_err(with_face)?,

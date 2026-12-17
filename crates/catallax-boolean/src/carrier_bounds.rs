@@ -6,8 +6,7 @@ use catallax_topology::{EdgeId, Model};
 
 mod patch_net;
 pub(crate) use patch_net::{
-    Fraction, line_crosses_patch_once, patch_centre, patch_misses_surface, point_misses_patch,
-    ray_misses_patch,
+    Fraction, Net, line_crosses_patch_once, patch_centre, point_misses_patch, ray_misses_patch,
 };
 
 type Box3 = [Interval; 3];

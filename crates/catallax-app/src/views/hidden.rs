@@ -58,7 +58,7 @@
 use std::f64::consts::{PI, TAU};
 
 use catallax_intersect::{
-    CurveForm, Cyclic, arc_point, curve_form, curve_is_closed, cyclic_order, order_on_curve,
+    CurveForm, Cyclic, arc_point, curve_is_closed, cyclic_order, order_on_curve,
 };
 use catallax_numbers::{
     Answer, BoundKind, Decider, Mark, MarkLog, Outcome, Rational, Real, Refusal, StrictOrder,
@@ -79,6 +79,7 @@ use crate::queries::{QueryRefusal, drawing_query, sign};
 
 mod cross;
 mod exact;
+mod generator;
 pub(super) mod geo;
 mod open_conic;
 mod ray;
@@ -341,7 +342,7 @@ fn carrier(
     marks: &mut MarkLog,
     dec: &mut Decider,
 ) -> Result<Carrier, Refusal> {
-    match curve_form(scratch.geom(), curve, dec)? {
+    match super::drawing::drawing_form(scratch, curve, dec)? {
         CurveForm::Line { origin, dir } => {
             let geo = Geo::Line {
                 o: point64(&origin, floor, dec)?,
@@ -1578,7 +1579,13 @@ pub fn hidden_line_view(
             vertices.push((point, point64(&scratch.geom().position(point), &fine, dec)?));
         }
         let mut patches = std::collections::BTreeMap::new();
-        for face in faces.iter().map(|f| f.0).collect::<Vec<_>>() {
+        for &(face, _) in &faces {
+            // A trimmed patch rejected by the contour pass is not a whole
+            // row chart for ray tests either. Its control hull below still
+            // bounds every stroke that might be hidden.
+            if unsupported.iter().any(|u| u.face == face) {
+                continue;
+            }
             let cells = match scratch.geom().surface(scratch.face(face).surface) {
                 Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_)) => vec![face],
                 Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_)) => scratch

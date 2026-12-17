@@ -367,8 +367,9 @@ retry would spend that allowance and change the refusal.
   A rail of no length ahead of the bend, for a loft after it, is the same
   case. The exact evaluator would refuse the rail first, so the explicit
   form keeps preparation's refusal at the bend.
-- A sweep in a recipe that reads an embedded source keeps its refusal, in the
-  numerical manifest, in all three forms.
+- `numerical_routes_preserve_exact_refusals_and_app_sweeps` selects the ten-face
+  quarter helix beside an embedded STEP sheet. Plain, seamed and explicit
+  requests pass the same import bytes to sweep admission and write STEP.
 - A cut of a loft guided by a rail answers in all three forms with the
   loft's own corner in the file.
 - The refused tolerance check of a fitted rim and the refused export of a
@@ -402,8 +403,8 @@ Review declined two warnings that remain open for the owner to decide.
   `work.uncharged`. The warning asked to preserve main's whole work record.
   The meter counts that arithmetic by design.
 
-See the [P21 follow-up](../../ROADMAP.md) for
-sweeps beside embedded sources.
+The [P21 follow-up](../../ROADMAP.md) keeps import steps in authored order,
+including those outside the selected result.
 
 ### Parts scoreboard at 1M
 

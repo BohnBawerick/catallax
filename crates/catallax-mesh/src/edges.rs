@@ -1046,11 +1046,17 @@ fn sample_edges(
                 .map(|piece| cap(piece, dec))
                 .transpose()?
                 .flatten();
-            let hint = |i: usize| {
-                cap.as_ref().map(|cap| {
-                    let side = if cap.forward { i } else { 1 - i };
-                    [cap.trace.cut().ends[side].to_f64_nearest(), side as f64]
-                })
+            let hint = |i: usize, dec: &mut Decider| -> Result<Option<Uv>, Refusal> {
+                let Some(cap) = &cap else {
+                    return Ok(None);
+                };
+                let side = if cap.forward { i } else { 1 - i };
+                let tau = &cap.trace.cut().ends[side];
+                let parameter = match tau.as_rational() {
+                    Some(q) => q,
+                    None => dec.enclose(tau, &Rational::one().mul_pow2(-64))?.mid(),
+                };
+                Ok(Some([parameter.to_f64_nearest(), side as f64]))
             };
             let mut first_point = if let Some(point) = initial.take() {
                 point
@@ -1061,11 +1067,11 @@ fn sample_edges(
                     edge_end: None,
                 }
             };
-            first_point.cap_hint = hint(0);
+            first_point.cap_hint = hint(0, dec)?;
             let first_point = Rc::new(first_point);
             let last_point = Rc::new(EdgePoint {
                 enclosure: piece.enclose_end(&one, dec)?,
-                cap_hint: hint(1),
+                cap_hint: hint(1, dec)?,
                 edge_end: (i + 1 == pieces.len()).then_some(1),
             });
             let last = if i + 1 == pieces.len() {

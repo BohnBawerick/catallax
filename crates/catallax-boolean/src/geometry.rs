@@ -578,13 +578,24 @@ pub(crate) fn perpendicular(
     dec: &mut Decider,
     code: &'static str,
 ) -> Result<Vector3, Refusal> {
+    transverse(vector, dec, code)?
+        .ok_or_else(|| refusal(code, "zero direction has no transverse axis"))
+}
+
+/// A direction perpendicular to `vector`, or `None` when `vector` is
+/// exactly zero. The decisions are those of [`perpendicular`].
+pub(crate) fn transverse(
+    vector: &Vector3,
+    dec: &mut Decider,
+    code: &'static str,
+) -> Result<Option<Vector3>, Refusal> {
     for axis in 0..3 {
         let direction = vector.cross(&unit(axis));
         if sign(&direction.norm_squared(), dec, code)? != Sign::Zero {
-            return Ok(direction);
+            return Ok(Some(direction));
         }
     }
-    Err(refusal(code, "zero direction has no transverse axis"))
+    Ok(None)
 }
 
 /// A diagonal enumeration of two signed Calkin-Wilf sequences. Its rational

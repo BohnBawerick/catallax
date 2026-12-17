@@ -1,5 +1,6 @@
 //! Minor-angle interval sets, retained nappes, finite trims and singular limits.
 mod common;
+use common::curves::check_trace;
 use common::*;
 
 fn supports(major: Real, minor: Real, offset: Real, base: Real, slope: Real) -> [Surface; 2] {
@@ -45,96 +46,6 @@ fn construct(
         panic!("expected retained components");
     };
     (geom, ids, parts)
-}
-fn overlap(a: &[Ball; 3], b: &[Ball; 3]) {
-    for (a, b) in a.iter().zip(b) {
-        assert!(a.lo() <= b.hi() && b.lo() <= a.hi(), "disconnected trace");
-    }
-}
-fn check_trace(geom: &GeomStore, curve: CurveId) {
-    assert!(curve_is_closed(geom, curve, &mut Decider::default()).unwrap());
-    let traced = exact(trace(geom, curve, None, None, &mut Decider::default()));
-    let domain = Ball::from_rational(&n(0), 128).hull(&Ball::from_rational(&n(1), 128));
-    let mut first = None;
-    let mut previous = None;
-    let equations = geom.curve(curve).equations(geom).unwrap();
-    for piece in traced.pieces() {
-        let bounds = piece.taylor(&domain, 4, &Decider::default()).unwrap();
-        let (lo, hi) = piece.range();
-        let start = piece
-            .evaluate(&Ball::from_rational(&lo, 128), &Decider::default())
-            .unwrap();
-        let end = piece
-            .evaluate(&Ball::from_rational(&hi, 128), &Decider::default())
-            .unwrap();
-        if let Some(previous) = &previous {
-            overlap(previous, &start);
-        }
-        if first.is_none() {
-            first = Some(start);
-        }
-        previous = Some(end);
-        for parameter in [lo.clone(), (&lo + &hi) / n(2), hi.clone()] {
-            let position = piece
-                .evaluate(&Ball::from_rational(&parameter, 128), &Decider::default())
-                .unwrap();
-            let exact_position = piece
-                .evaluate_exact(&parameter, &mut Decider::default())
-                .unwrap();
-            for (coordinate, bound) in xyz(&exact_position).iter().zip(&bounds[0]) {
-                for separation in [
-                    coordinate - &Real::from(bound.lo()),
-                    &Real::from(bound.hi()) - coordinate,
-                ] {
-                    assert!(
-                        matches!(
-                            Decider::default().sign(&separation),
-                            Outcome::Proven(StrictSign::Positive) | Outcome::ProvenCoincident(_)
-                        ),
-                        "exact point outside whole-piece bounds at {parameter}"
-                    );
-                }
-            }
-            for equation in &equations {
-                assert!(
-                    equation
-                        .eval_ball(&position, &Decider::default())
-                        .unwrap()
-                        .contains_zero()
-                );
-            }
-        }
-        let middle = (&lo + &hi) / n(2);
-        let point = piece
-            .evaluate_exact(&middle, &mut Decider::default())
-            .unwrap();
-        let Curve::Intersection(definition) = geom.curve(curve) else {
-            panic!("branch")
-        };
-        let expected = geom
-            .surface(definition.surfaces[0])
-            .normal_at(&point, &mut Decider::default())
-            .unwrap()
-            .cross(
-                &geom
-                    .surface(definition.surfaces[1])
-                    .normal_at(&point, &mut Decider::default())
-                    .unwrap(),
-            );
-        let tangent = piece
-            .derivative(&Ball::from_rational(&middle, 128), &Decider::default())
-            .unwrap();
-        let expected = [&expected.x, &expected.y, &expected.z]
-            .map(|value| Decider::default().enclose_at(value, 128).unwrap());
-        let dot = &(&expected[0] * &tangent[0])
-            + &(&(&expected[1] * &tangent[1]) + &(&expected[2] * &tangent[2]));
-        assert_eq!(
-            dot.sign(),
-            Some(StrictSign::Positive),
-            "natural branch orientation"
-        );
-    }
-    overlap(previous.as_ref().unwrap(), first.as_ref().unwrap());
 }
 
 #[test]

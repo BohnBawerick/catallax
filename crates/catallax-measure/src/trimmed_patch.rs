@@ -37,7 +37,10 @@ pub(crate) struct Face {
     terms: Vec<Term>,
     base: Rational,
     same: bool,
-    level: u32,
+    /// Panel depths along the pieces and across the reach.
+    levels: [u32; 2],
+    /// The last attempt's quadrature remainder widths on those two axes.
+    errors: [f64; 2],
     best: Option<Vec<Ball>>,
 }
 
@@ -398,7 +401,8 @@ pub(crate) fn prepare(
         terms,
         base,
         same: definition.sense == Sense::Same,
-        level: 0,
+        levels: [0; 2],
+        errors: [0.; 2],
         best: None,
     }))
 }
@@ -412,18 +416,22 @@ impl Face {
         work: &mut Work,
     ) -> Result<Vec<Ball>, Stop> {
         if rectangle {
-            return self.panels(depth, false, work);
+            return self
+                .panels([depth; 2], false, work)
+                .map(|(values, _)| values);
         }
-        if let Some(best) = &self.best
-            && best.iter().zip(rest).all(|(own, rest)| {
+        if let Some(best) = &self.best {
+            if best.iter().zip(rest).all(|(own, rest)| {
                 (own.hi() - own.lo()) * Rational::from_i64(8) <= rest.hi() - rest.lo()
-            })
-        {
-            return Ok(best.clone());
+            }) {
+                return Ok(best.clone());
+            }
+            // Refine the axis whose quadrature remainder was the wider.
+            let axis = usize::from(self.errors[1] > self.errors[0]);
+            self.levels[axis] += 1;
         }
-        let level = depth.min(self.level);
-        let values = self.panels(level, true, work)?;
-        self.level = level + 1;
+        let (values, errors) = self.panels(self.levels, true, work)?;
+        self.errors = errors;
         self.best = Some(values.clone());
         Ok(values)
     }
@@ -441,6 +449,7 @@ impl Face {
         base: &Ball,
         rule: Option<&crate::integrate::GaussRule>,
         split: u32,
+        errors: &mut [f64; 2],
         work: &mut Work,
     ) -> Result<Vec<Ball>, Stop> {
         match self.programs[term.program].boundary_panel(
@@ -449,6 +458,7 @@ impl Face {
             base,
             jets,
             rule,
+            errors,
             work,
         ) {
             Err(Stop::Refusal(refusal))
@@ -469,10 +479,20 @@ impl Face {
                     base,
                     rule,
                     split + 1,
+                    errors,
                     work,
                 )?;
-                let right =
-                    self.panel(term, jets, [middle, end], tau, base, rule, split + 1, work)?;
+                let right = self.panel(
+                    term,
+                    jets,
+                    [middle, end],
+                    tau,
+                    base,
+                    rule,
+                    split + 1,
+                    errors,
+                    work,
+                )?;
                 left.iter()
                     .zip(&right)
                     .map(|(a, b)| work.add(a, b))
@@ -482,10 +502,18 @@ impl Face {
         }
     }
 
-    fn panels(&self, depth: u32, gauss: bool, work: &mut Work) -> Result<Vec<Ball>, Stop> {
-        let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
-        let panels = count
-            .checked_mul(count)
+    fn panels(
+        &self,
+        levels: [u32; 2],
+        gauss: bool,
+        work: &mut Work,
+    ) -> Result<(Vec<Ball>, [f64; 2]), Stop> {
+        let counts = [
+            1u64.checked_shl(levels[0]).ok_or(Stop::Budget)?,
+            1u64.checked_shl(levels[1]).ok_or(Stop::Budget)?,
+        ];
+        let panels = counts[0]
+            .checked_mul(counts[1])
             .and_then(|cells| cells.checked_mul(self.terms.len() as u64))
             .ok_or(Stop::Budget)?;
         if panels > work.remaining() {
@@ -496,18 +524,23 @@ impl Face {
         } else {
             None
         };
-        let cuts: Vec<Rational> = (0..=count)
-            .map(|i| Rational::from_integer(Integer::from_u64(i)).mul_pow2(-i64::from(depth)))
-            .collect();
+        let cuts: [Vec<Rational>; 2] = std::array::from_fn(|axis| {
+            (0..=counts[axis])
+                .map(|i| {
+                    Rational::from_integer(Integer::from_u64(i)).mul_pow2(-i64::from(levels[axis]))
+                })
+                .collect()
+        });
         let base = work.rational(&self.base)?;
         let mut sums: Option<Vec<Ball>> = None;
+        let mut errors = [0.; 2];
         for term in &self.terms {
             let jets = Jets {
                 source: &self.sources[term.source],
                 u: term.u.as_ref(),
             };
-            for t in cuts.windows(2) {
-                for tau in cuts.windows(2) {
+            for t in cuts[0].windows(2) {
+                for tau in cuts[1].windows(2) {
                     let values = self.panel(
                         term,
                         &jets,
@@ -516,6 +549,7 @@ impl Face {
                         &base,
                         rule.as_deref(),
                         0,
+                        &mut errors,
                         work,
                     )?;
                     sums = Some(match sums {
@@ -553,6 +587,6 @@ impl Face {
         if area.lo() <= Rational::zero() {
             work.quadrature_dominates = true;
         }
-        Ok(values)
+        Ok((values, errors))
     }
 }

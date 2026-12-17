@@ -621,3 +621,98 @@ fn loosely_written_knots_read_as_the_curve_they_mean() {
     assert_eq!(no_domain.knots(), unit.knots());
     assert_eq!(no_domain.controls(), unit.controls());
 }
+
+/// Census files also write a first knot whose noise is larger beside the
+/// whole domain but tiny beside every real span, `(8.49E-15, 0., h, ...)`;
+/// a one-span edge whose knots fall, `(3.47E-18, 0.)`; and a two-piece edge
+/// with every knot `0.`. The first reads as the curve without the three
+/// control points that span no knot interval, the others as Bezier pieces on
+/// unit spans. A real fall is still refused.
+#[test]
+fn noisy_falling_and_collapsed_knots_read_as_bezier_pieces() {
+    let s = read(
+        "
+#1=CARTESIAN_POINT('',(9.,9.,9.));
+#2=CARTESIAN_POINT('',(8.,8.,8.));
+#3=CARTESIAN_POINT('',(7.,7.,7.));
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#5=CARTESIAN_POINT('',(1.,1.,0.));
+#6=CARTESIAN_POINT('',(2.,1.,0.));
+#7=CARTESIAN_POINT('',(3.,0.,0.));
+#8=CARTESIAN_POINT('',(4.,0.,1.));
+#9=CARTESIAN_POINT('',(5.,1.,1.));
+#10=CARTESIAN_POINT('',(6.,2.,1.));
+#11=B_SPLINE_CURVE_WITH_KNOTS('',3,(#1,#2,#3,#4,#5,#6,#7,#8,#9,#10),.UNSPECIFIED.,.F.,.F.,(4,3,3,4),(8.49174500819729E-15,0.,1.77341134927258E-06,1.10292577463208E-03),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7,#8,#9,#10),.UNSPECIFIED.,.F.,.F.,(4,3,4),(8.49174500819729E-15,1.77341134927258E-06,1.10292577463208E-03),.UNSPECIFIED.);
+#13=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,4),(3.46944695195361E-18,0.),.UNSPECIFIED.);
+#14=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7,#8,#9,#10),.UNSPECIFIED.,.F.,.F.,(4,3,4),(0.,0.,0.),.UNSPECIFIED.);
+#15=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7,#8,#9,#10),.UNSPECIFIED.,.F.,.F.,(4,3,4),(0.,1.,2.),.UNSPECIFIED.);
+#16=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7,#8,#9,#10),.UNSPECIFIED.,.F.,.F.,(4,3,4),(0.,1.,0.5),.UNSPECIFIED.);
+#17=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7,#8,#9,#10),.UNSPECIFIED.,.F.,.F.,(4,1,1,1,4),(0.,0.,0.,0.,0.),.UNSPECIFIED.);
+",
+    );
+    let mut dec = Decider::default();
+    let one = [q("1"), q("1"), q("1")];
+    let mut curve = |id| s.spline_curve(id, &one, &mut dec);
+    let (noisy, clean) = (curve(11).unwrap(), curve(12).unwrap());
+    assert_eq!(noisy.knots(), clean.knots());
+    assert_eq!(noisy.controls(), clean.controls());
+    let (falling, collapsed, chain) = (curve(13).unwrap(), curve(14).unwrap(), curve(15).unwrap());
+    let first = q("3.46944695195361E-18");
+    let after = &first + &q("1");
+    assert_eq!(
+        falling.knots(),
+        &[
+            first.clone(),
+            first.clone(),
+            first.clone(),
+            first,
+            after.clone(),
+            after.clone(),
+            after.clone(),
+            after
+        ]
+    );
+    assert_eq!(collapsed.knots(), chain.knots());
+    assert_eq!(collapsed.controls(), chain.controls());
+    assert!(curve(16).is_err());
+    assert!(curve(17).is_err());
+}
+
+/// A surface reads its knots the same way along each direction: an inner
+/// knot written three times on a linear direction gives a row whose basis
+/// function spans no interval, and a doubled end knot a column; both are
+/// dropped, and the rest of the grid keeps its order.
+#[test]
+fn a_surface_drops_the_rows_and_columns_that_span_no_interval() {
+    let s = read(
+        "
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,1.,0.));
+#3=CARTESIAN_POINT('',(0.,2.,0.));
+#4=CARTESIAN_POINT('',(1.,0.,0.));
+#5=CARTESIAN_POINT('',(1.,1.,0.));
+#6=CARTESIAN_POINT('',(1.,2.,0.));
+#7=CARTESIAN_POINT('',(9.,9.,9.));
+#8=CARTESIAN_POINT('',(8.,8.,8.));
+#9=CARTESIAN_POINT('',(7.,7.,7.));
+#10=CARTESIAN_POINT('',(2.,0.,1.));
+#11=CARTESIAN_POINT('',(2.,1.,1.));
+#12=CARTESIAN_POINT('',(2.,2.,1.));
+#13=CARTESIAN_POINT('',(3.,0.,1.));
+#14=CARTESIAN_POINT('',(3.,1.,1.));
+#15=CARTESIAN_POINT('',(3.,2.,1.));
+#20=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2,#3),(#4,#5,#6),(#7,#8,#9),(#10,#11,#12),(#13,#14,#15)),.UNSPECIFIED.,.F.,.F.,.F.,(2,3,2),(2,1,2),(0.,1.,2.),(0.,0.,1.),.UNSPECIFIED.);
+#21=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#2,#3),(#5,#6),(#11,#12),(#14,#15)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2,2),(2,2),(0.,1.,2.),(0.,1.),.UNSPECIFIED.);
+",
+    );
+    let mut dec = Decider::default();
+    let (loose, clean) = (
+        s.spline_surface(20, &q("1"), &mut dec).unwrap(),
+        s.spline_surface(21, &q("1"), &mut dec).unwrap(),
+    );
+    assert_eq!(loose.control_count(), [4, 2]);
+    assert_eq!(loose.knots(), clean.knots());
+    assert_eq!(loose.controls(), clean.controls());
+    assert_eq!(loose.weights(), clean.weights());
+}

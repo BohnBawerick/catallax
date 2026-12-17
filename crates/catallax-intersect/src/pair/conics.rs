@@ -1,7 +1,7 @@
 //! Exact analytic conics with a native rational arithmetic path.
 //! Regular witnesses retain their supports; no rounded coordinate becomes a definition.
 
-use super::{Divider, Plan, Spec, compare, cylinder_ellipse, is_zero, s};
+use super::{Divider, Frame, Plan, Spec, compare, cylinder_ellipse, is_zero, s};
 use crate::{
     Contact, CurveForm,
     math::{root_real as root, *},
@@ -306,6 +306,127 @@ pub(super) fn cone_cylinder(
             "non-coaxial cone/cylinder intersection requires certified branch tracing",
         )),
     }
+}
+
+/// A cone whose axis is parallel to a cylinder's but off it, with its apex
+/// off the cylinder, meets it in one closed branch over the whole cylinder
+/// circle. On the cylinder axis at the apex height, with e1 towards the apex
+/// at distance delta and e3 into the nappe, the surfaces are x² + y² = R²
+/// and (x - delta)² + y² = s² z² with z > 0. Their difference gives
+/// z² = (R² + delta² - 2 delta x) / s² >= (R - delta)² / s² > 0, so the
+/// height is a smooth function of the cylinder angle. `None` leaves every
+/// other configuration, the apex on the cylinder included, to the caller.
+pub(super) fn parallel_cone_cylinder(
+    c: &Cone,
+    y: &Cylinder,
+    sigma: &Real,
+    dec: &mut Decider,
+) -> Result<Option<Plan>, Refusal> {
+    if !super::axes_parallel(&c.axis, &y.axis, dec)? {
+        return Ok(None);
+    }
+    let foot = y.origin.plus(
+        &y.axis
+            .scaled(&(c.apex.minus(&y.origin).dot(&y.axis) / y.axis.norm_squared())),
+    );
+    let offset = c.apex.minus(&foot);
+    let delta_sq = offset.norm_squared();
+    if is_zero(&delta_sq, dec)? {
+        return Ok(None);
+    }
+    let inside = match compare(&delta_sq, &y.radius_sq, dec)? {
+        Sign::Zero => return Ok(None),
+        side => side == Sign::Negative,
+    };
+    let delta = root(&delta_sq);
+    let radius = y.radius();
+    let slope_sq = sq(&c.slope);
+    let e3 = unit(&c.axis);
+    let e1 = offset.scaled(&(&Real::one() / &delta));
+    let e2 = e3.cross(&e1);
+    // At x = R, nearest the apex side, the height is |R - delta| / s.
+    let gap = if inside {
+        &radius - &delta
+    } else {
+        &delta - &radius
+    };
+    let witness = foot
+        .plus(&e1.scaled(&radius))
+        .plus(&e3.scaled(&(&gap / &c.slope)));
+    let frame = Frame::ConeCylinder {
+        origin: foot,
+        e1,
+        e2,
+        e3,
+        k: &(&y.radius_sq + &delta_sq) / &slope_sq,
+        d: -(&delta / &slope_sq),
+        radius,
+        sense: if sign(sigma, dec)? == Sign::Positive {
+            1
+        } else {
+            -1
+        },
+    };
+    Ok(Some(Plan::branches(vec![witness], None, None, frame)))
+}
+
+/// Two cones with parallel axes and equal slopes whose apexes A and B are
+/// off one axis line. Their equations differ by an affine function L, so
+/// they meet where the plane L = 0 cuts the first cone. With d the unit
+/// axis of the first, h = (B - A).d and n = (B - A) - (1 + s²) h d, the plane
+/// is n.(p - A) = (|B - A|² - (1 + s²) h²) / 2. On the curve grad L x
+/// grad(first) is grad(first) x grad(second), so the plane/cone order keeps
+/// the pair's natural direction. A conic of the pencil meets the plane
+/// through B square to the axis only at B, so it lies on one nappe of the
+/// second cone; one point decides which. `None` leaves unequal slopes and
+/// conics through either apex to the caller.
+pub(super) fn parallel_cones(
+    a: &Cone,
+    b: &Cone,
+    rational: bool,
+    dec: &mut Decider,
+) -> Result<Option<Plan>, Refusal> {
+    if !super::axes_parallel(&a.axis, &b.axis, dec)?
+        || !super::zero_unless_apart(&(&a.slope - &b.slope), dec)?
+    {
+        return Ok(None);
+    }
+    let axis = unit(&a.axis);
+    let apart = b.apex.minus(&a.apex);
+    let height = apart.dot(&axis);
+    let factor = &s(1) + &sq(&a.slope);
+    let normal = apart.minus(&axis.scaled(&(&factor * &height)));
+    let normal_sq = normal.norm_squared();
+    let offset = &(&apart.norm_squared() - &(&factor * &sq(&height))) / &s(2);
+    if is_zero(&normal_sq, dec)? || is_zero(&offset, dec)? {
+        return Ok(None);
+    }
+    let plane = Plane {
+        origin: a.apex.plus(&normal.scaled(&(&offset / &normal_sq))),
+        ref_dir: perp(&normal, dec)?,
+        normal,
+    };
+    let plan = plane_cone(&plane, a, s(1), rational, dec)?;
+    if plan.terminal.is_some() {
+        return Ok(Some(plan));
+    }
+    let [spec] = plan.curves.as_slice() else {
+        return Ok(None);
+    };
+    if !plan.points.is_empty() {
+        return Ok(None);
+    }
+    // An ellipse's centre is on the same side as all of it.
+    let at = match (&spec.form, &spec.witness) {
+        (CurveForm::Ellipse { center, .. }, _) => center.clone(),
+        (_, Some(witness)) => witness.clone(),
+        _ => return Ok(None),
+    };
+    Ok(match sign(&at.minus(&b.apex).dot(&b.axis), dec)? {
+        Sign::Positive => Some(plan),
+        Sign::Negative => Some(Plan::disjoint()),
+        Sign::Zero => None,
+    })
 }
 
 fn shared_sphere_sections(

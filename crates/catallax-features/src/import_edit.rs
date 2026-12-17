@@ -30,6 +30,9 @@ pub struct StepReplacement {
     pub file: FileRef,
     /// Newly resolved decisions. Old decisions are never copied implicitly.
     pub decisions: BTreeMap<String, String>,
+    /// A new IGES repair policy for the new bytes. An old policy is never
+    /// copied implicitly, and a STEP import takes none.
+    pub repair: Option<catallax_recipe::IgesRepairPolicy>,
     /// Explicit relation between face entity keys in the two hash-fixed files.
     /// This bounded entry accepts singleton targets only. Splits and deletion
     /// need an explicit selection edit, not an arbitrary chosen target.
@@ -189,17 +192,31 @@ pub fn replace_step(
         .iter_mut()
         .find(|s| s.id == edit.step)
         .expect("checked step");
-    let (Operation::ImportStep {
-        file, decisions, ..
+    match &mut step.op {
+        Operation::ImportStep {
+            file, decisions, ..
+        } => {
+            if edit.repair.is_some() {
+                return Err(refusal(
+                    "import.replace-repair",
+                    "a repair policy applies only to an IGES import",
+                ));
+            }
+            *file = edit.file.clone();
+            *decisions = edit.decisions.clone();
+        }
+        Operation::ImportIges {
+            file,
+            decisions,
+            repair,
+            ..
+        } => {
+            *file = edit.file.clone();
+            *decisions = edit.decisions.clone();
+            *repair = edit.repair.clone();
+        }
+        _ => unreachable!(),
     }
-    | Operation::ImportIges {
-        file, decisions, ..
-    }) = &mut step.op
-    else {
-        unreachable!()
-    };
-    *file = edit.file.clone();
-    *decisions = edit.decisions.clone();
     evaluate_with_files(&candidate, files, dec)
         .map_err(|e| refusal("import.replace-build", e.to_string()))
 }
@@ -401,6 +418,7 @@ mod tests {
                 ("#1".into(), vec!["#10".into()]),
                 ("#2".into(), vec!["#20".into()]),
             ]),
+            repair: None,
         }
     }
 

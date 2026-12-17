@@ -168,6 +168,7 @@ impl NumericalImport {
                 face_tolerances: vec![],
                 source_incidence: vec![],
                 cylinder_radius: vec![],
+                iges_repair: None,
             },
             source_admission: None,
         }

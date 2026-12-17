@@ -1,0 +1,338 @@
+//! Finite section authority for retained faces of numerical rounds.
+//!
+//! The exact model supplies support equations and the edge that selected a
+//! rolling branch. The admitted body supplies the *current* clips, never a
+//! replacement definition for a rolling surface. Neither is an exact solid
+//! operand. A changed evaluation does not inherit this binding.
+use super::*;
+use crate::fillet::numerical::rolling::{RolledChain, RolledStrip};
+use catallax_numbers::Sign;
+use catallax_shapes::{
+    AtlasCrossing, AtlasPairMeeting, AtlasSection, Curve, RationalAtlas, SectionSurface,
+    SplineSupport,
+};
+use catallax_topology::{FaceId, numerical::NumericalFace};
+
+mod clip;
+
+#[derive(Debug)]
+pub(crate) struct Provenance {
+    original: Model,
+    retained: BTreeMap<String, FaceId>,
+    strips: BTreeMap<String, RolledStrip>,
+}
+
+impl Provenance {
+    pub(crate) fn spline(
+        model: &Model,
+        body: BodyId,
+        step: &str,
+        edge: EdgeId,
+        built: crate::fillet::numerical::NumericalFilletBuilt,
+    ) -> Result<(NumericalBody, Self), Refusal> {
+        let mut source = Self::rolling(model, body, step, Vec::new());
+        let (admitted, strip) = built.into_rolling(edge, &source.retained)?;
+        source
+            .strips
+            .insert(format!("{step}/blend/{edge:?}"), strip);
+        Ok((admitted, source))
+    }
+
+    pub(crate) fn rolling(
+        model: &Model,
+        body: BodyId,
+        step: &str,
+        chains: Vec<RolledChain>,
+    ) -> Self {
+        let retained = model
+            .faces_of_body(body)
+            .into_iter()
+            .map(|id| (format!("{id:?}"), id))
+            .collect();
+        let strips = chains
+            .into_iter()
+            .flat_map(|chain| chain.strips)
+            .map(|strip| (format!("{step}/blend/{:?}", strip.source.edge), strip))
+            .collect();
+        Self {
+            original: model.clone(),
+            retained,
+            strips,
+        }
+    }
+}
+
+enum Authority<'a> {
+    Retained(&'a RationalAtlas),
+    Rolling(&'a RolledStrip),
+    Skin,
+}
+
+fn authority<'a>(
+    source: Option<&'a Provenance>,
+    face: &NumericalFace,
+) -> Result<Authority<'a>, Refusal> {
+    let (Some(source), Surface::BSpline(SplineSupport::RationalAtlas(stored))) =
+        (source, &face.surface)
+    else {
+        return Ok(Authority::Skin);
+    };
+    if let Some(&id) = source.retained.get(&face.key) {
+        let original = source.original.face(id);
+        if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+            source.original.geom().surface(original.surface)
+            && stored.shares_definition_nodes(atlas)
+            && original.sense == face.sense
+        {
+            return Ok(Authority::Retained(atlas));
+        }
+    } else if let Some(strip) = source.strips.get(&face.key) {
+        if stored.shares_definition_nodes(strip.fillet.surface()) {
+            return Ok(Authority::Rolling(strip));
+        }
+    } else {
+        return Ok(Authority::Skin);
+    }
+    Err(refuse(
+        "boolean.tolerant-stale-definition",
+        format!(
+            "face {} no longer has its original oriented carrier",
+            face.key
+        ),
+    ))
+}
+
+/// Complete records on the finite carrier domains. Physical clipping can
+/// remove components, never add them. In particular no edge hits does not
+/// imply that the faces are apart.
+enum Section {
+    Apart,
+    Analytic(AtlasSection),
+    Pair(Box<AtlasPairMeeting>),
+}
+
+fn section(atlas: &RationalAtlas, tool: &Surface, dec: &mut Decider) -> Result<Section, Refusal> {
+    if let Some(surface) = SectionSurface::of(tool) {
+        let found = atlas.sections_for_tracing(&surface, dec)?;
+        if found.points().is_empty()
+            && found.branches().is_empty()
+            && found.curves().next().is_none()
+        {
+            return Ok(Section::Apart);
+        }
+        return Ok(Section::Analytic(found));
+    }
+    if let Surface::BSpline(SplineSupport::RationalAtlas(second)) = tool {
+        let found = atlas.patch_meeting_with_border(second, dec)?;
+        if matches!(&found, AtlasPairMeeting::Cells(cells) if cells.branches().is_empty()) {
+            return Ok(Section::Apart);
+        }
+        return Ok(Section::Pair(Box::new(found)));
+    }
+    Err(refuse(
+        "boolean.tolerant-tool-section",
+        "the tool has no certified finite section equations",
+    ))
+}
+
+struct Events {
+    entering: Vec<AtlasCrossing>,
+    leaving: Vec<AtlasCrossing>,
+}
+
+fn edge_events(
+    atlas: &RationalAtlas,
+    clip: &clip::Clip<'_>,
+    sense: Sense,
+    model: &Model,
+    id: EdgeId,
+    dec: &mut Decider,
+) -> Result<Events, Refusal> {
+    let edge = model.edge(id);
+    let (Curve::Line(_), Some(a), Some(b)) = (model.geom().curve(edge.curve), edge.start, edge.end)
+    else {
+        return Err(refuse(
+            "boolean.tolerant-tool-section",
+            format!("tool edge {id:?} needs a finite curve/atlas proof"),
+        ));
+    };
+    if edge.tolerance.is_some()
+        || model.vertex(a).tolerance.is_some()
+        || model.vertex(b).tolerance.is_some()
+    {
+        return Err(refuse(
+            "boolean.tolerant-tool-section",
+            format!("tool edge {id:?} has uncertain endpoints"),
+        ));
+    }
+    let [start, end] = [a, b].map(|v| model.geom().position(model.vertex(v).point));
+    let direction = end.minus(&start);
+    let mut events = Events {
+        entering: Vec::new(),
+        leaving: Vec::new(),
+    };
+    for hit in atlas.segment_crossings(&start, &end, dec)? {
+        let mut kept = false;
+        for (_, uv) in &hit.preimages {
+            kept |= clip.contains(uv, dec)?;
+        }
+        if kept {
+            let positive = clip::sign(&hit.normal.dot(&direction), dec)? == Sign::Positive;
+            if positive == (sense == Sense::Same) {
+                events.leaving.push(hit);
+            } else {
+                events.entering.push(hit);
+            }
+        }
+    }
+    Ok(events)
+}
+
+// Keep the tool's original planes and finite edge endpoints in scope beside
+// the embedding. The implicit walker cannot consume a partial arrangement.
+pub(crate) fn prepare(
+    body: &NumericalBody,
+    source: Option<&Provenance>,
+    model: &Model,
+    tool: BodyId,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let mut pending = Vec::new();
+    let mut rolling = Vec::new();
+    let mut tool_edges = None;
+    let mut tool_faces = None;
+    for face in &body.definition().faces {
+        if !matches!(face.surface, Surface::BSpline(_)) {
+            continue;
+        }
+        let atlas = match authority(source, face)? {
+            Authority::Skin => {
+                return Err(refuse(
+                    "boolean.tolerant-fitted-face",
+                    format!("face {} has no retained surface definition", face.key),
+                ));
+            }
+            Authority::Rolling(strip) => {
+                rolling.push(format!(
+                    "{}: {:?} strip on {:?}, radius {} mm, offsets {:?}, law {:?}",
+                    face.key,
+                    strip.section,
+                    strip.source.faces,
+                    strip.radius,
+                    strip.offsets,
+                    strip.law
+                ));
+                continue;
+            }
+            Authority::Retained(atlas) => atlas,
+        };
+        let clip = clip::Clip::new(body, face);
+        let mut entering = 0;
+        let mut leaving = 0;
+        for &edge in tool_edges
+            .get_or_insert_with(|| model.edges_of_body(tool))
+            .iter()
+        {
+            dec.charge_work(1)?;
+            let hits =
+                edge_events(atlas, &clip, face.sense, model, edge, dec).map_err(|mut error| {
+                    error.detail = format!(
+                        "face {} against tool edge {edge:?}: {}",
+                        face.key, error.detail
+                    );
+                    error
+                })?;
+            entering += hits.entering.len();
+            leaving += hits.leaving.len();
+        }
+        let mut components = 0;
+        for &id in tool_faces
+            .get_or_insert_with(|| model.faces_of_body(tool))
+            .iter()
+        {
+            dec.charge_work(1)?;
+            let surface = model.geom().surface(model.face(id).surface);
+            components += match section(atlas, surface, dec)? {
+                Section::Apart => 0,
+                Section::Analytic(found) => {
+                    found.points().len() + found.curves().count() + found.branches().len()
+                }
+                Section::Pair(pair) => match *pair {
+                    AtlasPairMeeting::Cells(found) => found.branches().len(),
+                    AtlasPairMeeting::StraightBorder(_) => 1,
+                },
+            };
+        }
+        pending.push(format!("{} (rational atlas with {} charts): {entering} entering, {leaving} leaving, {components} carrier components before clipping", face.key, atlas.charts().len()));
+    }
+    if !rolling.is_empty() {
+        return Err(refuse(
+            "boolean.tolerant-fitted-face",
+            format!(
+                "rolling section lacks a continuous fit proof for {}; {}",
+                rolling.join(", "),
+                pending.join("; ")
+            ),
+        ));
+    }
+    if !pending.is_empty() {
+        return Err(refuse(
+            "boolean.tolerant-section-arrangement",
+            format!(
+                "physical face clipping and containment remain unresolved for {}",
+                pending.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_shapes::Pose;
+
+    #[test]
+    fn replay_cannot_lend_a_rolling_definition_to_another_fit() {
+        let mut model = Model::default();
+        let body = catallax_topology::block(
+            &mut model,
+            [4, 5, 6].map(Rational::from_i64),
+            &Pose::identity(),
+        )
+        .unwrap();
+        let edge = model.edges_of_body(body)[0];
+        let key = format!("round/blend/{edge:?}");
+        let roll = |radius: &str| {
+            let chains = crate::fillet::numerical::rolling::construct(
+                &model,
+                body,
+                &[edge],
+                &Rational::parse(radius).unwrap(),
+                &Rational::parse("0.0000001").unwrap(),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            Provenance::rolling(&model, body, "round", chains)
+        };
+        let original = roll("1/10");
+        let strip = &original.strips[&key];
+        let face = NumericalFace {
+            key,
+            surface: Surface::BSpline(SplineSupport::RationalAtlas(strip.fillet.surface().clone())),
+            sense: Sense::Same,
+            loops: Vec::new(),
+        };
+        assert!(matches!(authority(None, &face), Ok(Authority::Skin)));
+        assert!(matches!(
+            authority(Some(&original), &face),
+            Ok(Authority::Rolling(_))
+        ));
+        for replay in [roll("1/5"), roll("1/10")] {
+            let Err(error) = authority(Some(&replay), &face) else {
+                panic!("a face key alone cannot authorize a different fit");
+            };
+            assert_eq!(error.code, "boolean.tolerant-stale-definition");
+        }
+    }
+}

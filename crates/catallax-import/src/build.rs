@@ -110,14 +110,49 @@ pub(crate) fn build_file_with_joined_loops(
     deadline: Option<Instant>,
     joined_faces: &[&str],
 ) -> Result<Vec<BuiltBody>, BuildRefusal> {
+    build_file_labelled(model, file, step, deadline, joined_faces, &BTreeMap::new())
+}
+
+/// [`build_file_with_joined_loops`] that gives each body the marks its name
+/// is mapped to, such as a derived body's record of what moved. A body that is
+/// not named keeps an empty log.
+pub(crate) fn build_file_labelled(
+    model: &mut Model,
+    file: &StepFile,
+    step: Option<&StepId>,
+    deadline: Option<Instant>,
+    joined_faces: &[&str],
+    labels: &BTreeMap<String, MarkLog>,
+) -> Result<Vec<BuiltBody>, BuildRefusal> {
+    let none = MarkLog::new();
+    let label = |name: &str| labels.get(name).unwrap_or(&none);
     let repair = file.solids.iter().any(has_spline);
     let mut bodies = file
         .solids
         .iter()
-        .map(|solid| build_solid_with_repair(model, solid, step, repair, deadline, joined_faces))
+        .map(|solid| {
+            build_solid_with_repair(
+                model,
+                solid,
+                step,
+                repair,
+                deadline,
+                joined_faces,
+                label(&solid.name),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for surface in &file.surface_models {
-        bodies.push(build_surface_model_with_deadline(model, surface, step, deadline)?.into());
+        bodies.push(
+            build_surface_model_with_deadline(
+                model,
+                surface,
+                step,
+                deadline,
+                label(&surface.name),
+            )?
+            .into(),
+        );
     }
     Ok(bodies)
 }
@@ -128,7 +163,8 @@ pub fn build_surface_model(
     source: &SurfaceModel,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_surface_model_with_deadline(model, source, step, None).map_err(|failure| *failure.error)
+    build_surface_model_with_deadline(model, source, step, None, &MarkLog::new())
+        .map_err(|failure| *failure.error)
 }
 
 fn build_surface_model_with_deadline(
@@ -136,6 +172,7 @@ fn build_surface_model_with_deadline(
     source: &SurfaceModel,
     step: Option<&StepId>,
     deadline: Option<Instant>,
+    marks: &MarkLog,
 ) -> Result<BodyId, BuildRefusal> {
     let mut lumps = Vec::new();
     for shell in &source.shells {
@@ -168,19 +205,20 @@ fn build_surface_model_with_deadline(
         }
         lumps.push(lump);
     }
-    finish_surface_model(model, source, lumps)
+    finish_surface_model(model, source, lumps, marks)
 }
 
 pub(crate) fn finish_surface_model(
     model: &mut Model,
     source: &SurfaceModel,
     lumps: Vec<LumpId>,
+    marks: &MarkLog,
 ) -> Result<BodyId, BuildRefusal> {
     let body = model.add_body(Body {
         kind: BodyKind::Surface,
         lumps,
         wires: Vec::new(),
-        marks: MarkLog::new(),
+        marks: marks.clone(),
     });
     if let Some(fault) = model.check(body).first() {
         return Err(not_solid(format!(
@@ -198,9 +236,17 @@ pub fn build_solid(
     solid: &Solid,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_solid_with_repair(model, solid, step, has_spline(solid), None, &[])
-        .map(|built| built.body)
-        .map_err(|failure| *failure.error)
+    build_solid_with_repair(
+        model,
+        solid,
+        step,
+        has_spline(solid),
+        None,
+        &[],
+        &MarkLog::new(),
+    )
+    .map(|built| built.body)
+    .map_err(|failure| *failure.error)
 }
 
 /// [`build_solid`] that stops at `deadline`.
@@ -209,9 +255,17 @@ pub(crate) fn build_solid_until(
     solid: &Solid,
     deadline: Option<Instant>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_solid_with_repair(model, solid, None, has_spline(solid), deadline, &[])
-        .map(|built| built.body)
-        .map_err(|failure| *failure.error)
+    build_solid_with_repair(
+        model,
+        solid,
+        None,
+        has_spline(solid),
+        deadline,
+        &[],
+        &MarkLog::new(),
+    )
+    .map(|built| built.body)
+    .map_err(|failure| *failure.error)
 }
 
 fn build_solid_with_repair(
@@ -221,13 +275,13 @@ fn build_solid_with_repair(
     repair: bool,
     deadline: Option<Instant>,
     joined_faces: &[&str],
+    marks: &MarkLog,
 ) -> Result<BuiltBody, BuildRefusal> {
     if !repair {
-        return build_solid_exact(model, solid, step, &MarkLog::new(), deadline)
-            .map(BuiltBody::from);
+        return build_solid_exact(model, solid, step, marks, deadline).map(BuiltBody::from);
     }
     let original = model.clone();
-    let result = build_solid_exact(model, solid, step, &MarkLog::new(), deadline);
+    let result = build_solid_exact(model, solid, step, marks, deadline);
     let failure = match result {
         Ok(body) => return Ok(body.into()),
         Err(failure) => failure,
@@ -265,7 +319,9 @@ fn build_solid_with_repair(
             }
         },
     )?;
-    match build_solid_exact(model, &prepared.solid, step, &prepared.marks, deadline) {
+    let mut combined = marks.clone();
+    combined.extend(&prepared.marks);
+    match build_solid_exact(model, &prepared.solid, step, &combined, deadline) {
         Ok(body) => Ok(BuiltBody {
             body,
             incidence_faces: Some(prepared.solid.faces),

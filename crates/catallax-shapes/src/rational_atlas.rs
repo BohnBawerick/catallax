@@ -9,9 +9,11 @@ use catallax_numbers::{Decider, Rational, Refusal};
 
 mod query;
 mod section;
+mod segment;
 use crate::rational_patch::{MAX_PROOF_CELLS, PolynomialBounds};
 use crate::{BSplineSurface, RationalPatch, RollingEnvelope, SplineBoundary};
 pub use section::AtlasSection;
+pub use segment::AtlasCrossing;
 
 type Domain = [[Rational; 2]; 2];
 

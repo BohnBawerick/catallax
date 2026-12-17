@@ -359,9 +359,39 @@ pub struct NumericalFilletBuilt {
     radius: Rational,
     tolerance_mm: Rational,
     fillet: NumericalSplineFillet,
+    sides: [usize; 2],
     constrained_parameter_controls: usize,
 }
 impl NumericalFilletBuilt {
+    /// Only the recipe evaluator can bind this numerical construction to
+    /// exact face IDs. Preserve the solver's side order, not model ID order.
+    pub(crate) fn into_rolling(
+        self,
+        edge: catallax_topology::EdgeId,
+        retained: &BTreeMap<String, catallax_topology::FaceId>,
+    ) -> Result<(NumericalBody, rolling::RolledStrip), Refusal> {
+        let sides = self.sides.map(|i| &self.source.definition().faces[i]);
+        let [first, second] = sides.map(|face| {
+            retained
+                .get(&face.key)
+                .copied()
+                .ok_or_else(|| bad("the rolling support lost its source face"))
+        });
+        let strip = rolling::RolledStrip {
+            source: crate::fillet_build::chains::ChainEdge {
+                edge,
+                faces: [first?, second?],
+            },
+            convex: true,
+            section: catallax_shapes::NumericalFilletSection::Circular,
+            offsets: signed_offsets(sides, &self.radius),
+            radius: self.radius,
+            law: None,
+            fillet: self.fillet,
+        };
+        Ok((self.body, strip))
+    }
+
     /// Complete admitted numerical body, suitable for the numerical STEP writer.
     pub fn body(&self) -> &NumericalBody {
         &self.body
@@ -775,13 +805,7 @@ fn build_impl(
     let first_seed =
         &uv[0][0][1 - axes[0]] + &(&(&uv[0][1][1 - axes[0]] - &uv[0][0][1 - axes[0]]) * &share);
     let seed = [first_seed, second_seed[0].clone(), second_seed[1].clone()];
-    let distances = sides.map(|face| {
-        if original.faces[face].sense == Sense::Same {
-            -radius.clone()
-        } else {
-            radius.clone()
-        }
-    });
+    let distances = signed_offsets(sides.map(|face| &original.faces[face]), &radius);
     let [first, second] = extended;
     let [first_distance, second_distance] = distances;
     let supports = [
@@ -1094,7 +1118,18 @@ fn build_impl(
         radius,
         tolerance_mm,
         fillet,
+        sides,
         constrained_parameter_controls,
+    })
+}
+
+fn signed_offsets(sides: [&NumericalFace; 2], radius: &Rational) -> [Rational; 2] {
+    sides.map(|face| {
+        if face.sense == Sense::Same {
+            -radius
+        } else {
+            radius.clone()
+        }
     })
 }
 

@@ -278,7 +278,8 @@ pub struct CylinderRadiusRepair {
 /// derivative from the source and this record alone.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct RepairRecord {
-    /// [`REPAIR_FORMAT`], [`INCIDENCE_REPAIR_FORMAT`] or [`CYLINDER_REPAIR_FORMAT`].
+    /// [`REPAIR_FORMAT`], [`INCIDENCE_REPAIR_FORMAT`], [`CYLINDER_REPAIR_FORMAT`] or
+    /// [`crate::iges_repair::IGES_REPAIR_FORMAT`].
     pub format: String,
     /// The immutable source.
     pub source: SourceRef,
@@ -296,6 +297,10 @@ pub struct RepairRecord {
     /// Explicit cylindrical source interpretation, present only in `/4` records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cylinder_radius: Vec<CylinderRadiusRepair>,
+    /// The IGES repair route's record, present only in records of format
+    /// [`crate::iges_repair::IGES_REPAIR_FORMAT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iges_repair: Option<Box<crate::IgesRepairRecord>>,
 }
 
 /// Typed refusals of an import. None of these is an impossible-geometry claim

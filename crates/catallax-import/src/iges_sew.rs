@@ -42,6 +42,12 @@ pub(crate) struct Patch {
     /// The surface entity's directory entry, the face key.
     pub(crate) name: String,
     pub(crate) surface: Surface,
+    /// Whether the surface's normal is the IGES surface normal.
+    pub(crate) agrees: bool,
+    /// Which loops run against the IGES normal's directions for them (outer
+    /// counter-clockwise, others clockwise), when the surface's parameters
+    /// decide them, as for a surface of revolution.
+    pub(crate) sides: Option<Vec<bool>>,
     /// Chained loops, outer first, each piece with its direction of travel.
     pub(crate) loops: Vec<Vec<(Piece, bool)>>,
 }
@@ -118,7 +124,7 @@ pub(crate) fn chain(face: &str, pieces: Vec<Piece>) -> Result<Vec<(Piece, bool)>
 
 /// A curve between two points, independent of the direction it was written in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Key {
+pub(crate) enum Key {
     Segment(Vec3, Vec3),
     Arc(Vec3, Vec3, Vec3, Rational, Vec3),
     Ring(Vec3, Vec3, Rational, Vec3),
@@ -142,7 +148,7 @@ fn negated(v: &Vec3) -> Vec3 {
 }
 
 /// The key of a piece and whether the piece runs along the key's direction.
-fn key(piece: &Piece) -> (Key, bool) {
+pub(crate) fn key(piece: &Piece) -> (Key, bool) {
     let (a, b) = (&piece.start, &piece.end);
     match &piece.curve {
         Curve::Circle(place, radius) if a == b => {
@@ -302,9 +308,15 @@ struct Sided {
 fn sided(patch: &Patch) -> Sided {
     let keep = |surface: Surface| Sided {
         surface,
-        same_sense: true,
+        same_sense: patch.agrees,
         reversed: vec![false; patch.loops.len()],
     };
+    if let Some(reversed) = &patch.sides {
+        return Sided {
+            reversed: reversed.clone(),
+            ..keep(patch.surface.clone())
+        };
+    }
     let plane = match &patch.surface {
         Surface::BSpline(spline) => {
             if let Some(same_sense) = patch_side(spline, &patch.loops) {

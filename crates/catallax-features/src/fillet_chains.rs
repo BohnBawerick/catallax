@@ -6,6 +6,7 @@ use catallax_numbers::{Ball, NumericalCheck, NumericalSample};
 
 pub(crate) type Endpoint = (EdgeId, usize);
 
+#[derive(Debug)]
 pub(crate) struct ChainEdge {
     pub edge: EdgeId,
     pub faces: [FaceId; 2],

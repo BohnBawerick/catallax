@@ -127,6 +127,7 @@ use catallax_topology::{
 };
 
 pub(crate) mod blend;
+pub(crate) mod finite;
 mod geometry;
 mod operand;
 mod regions;

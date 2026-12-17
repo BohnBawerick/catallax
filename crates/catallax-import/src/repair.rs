@@ -535,6 +535,7 @@ pub(crate) fn apply_file(
         face_tolerances,
         source_incidence,
         cylinder_radius: Vec::new(),
+        iges_repair: None,
     };
     Decider::default()
         .check_deadline()
@@ -918,6 +919,23 @@ pub fn rebuild_source(
     record: &RepairRecord,
     step: Option<&StepId>,
 ) -> Result<Imported, ImportRefusal> {
+    // An IGES repair replays by reopening the source under its own policy.
+    match (&record.iges_repair, format) {
+        (Some(iges), SourceFormat::Iges) if record.format == crate::IGES_REPAIR_FORMAT => {
+            let opened = crate::iges_repair::reopen_iges(source, iges, &Decider::default())?;
+            let imported = crate::iges_repair::imported(model, opened, step)?;
+            if imported.record != *record {
+                return Err(failed("", "the record does not match the repair"));
+            }
+            return Ok(imported);
+        }
+        (None, _) if record.format != crate::IGES_REPAIR_FORMAT => {}
+        _ => {
+            return Err(ImportRefusal::Malformed {
+                detail: "an IGES repair record replays only its IGES source".into(),
+            });
+        }
+    }
     if record.format != REPAIR_FORMAT
         && record.format != crate::INCIDENCE_REPAIR_FORMAT
         && record.format != crate::CYLINDER_REPAIR_FORMAT

@@ -628,16 +628,21 @@ impl Copies<'_> {
             return None;
         };
         let surface = surface.carrier();
-        // The slope can jump at a knot, so bound one smooth span at a time.
-        let one_span = |knots: &[Rational], [lo, hi]: [&Rational; 2]| {
-            knots
-                .get(knots.partition_point(|knot| knot <= lo))
-                .is_none_or(|knot| knot >= hi)
+        // Taylor's second-order remainder holds for a residual whose slope is
+        // continuous and whose second derivative is bounded on each piece.
+        // Jet boxes include both sides of a knot, so an interval may cross
+        // knots of multiplicity below the degree. The slope jumps at the rest.
+        let smooth = |knots: &[Rational], degree: usize, [lo, hi]: [&Rational; 2]| {
+            let start = knots.partition_point(|knot| knot <= lo);
+            let end = knots.partition_point(|knot| knot < hi).max(start);
+            knots[start..end]
+                .chunk_by(|a, b| a == b)
+                .all(|run| run.len() < degree)
         };
         let zero = || ball(&Rational::zero());
         let curve_second = match self.curve {
             Curve::Line(_) => [zero(), zero(), zero()],
-            Curve::BSpline(curve) if one_span(curve.knots(), t) => {
+            Curve::BSpline(curve) if smooth(curve.knots(), curve.degree(), t) => {
                 curve.jet_box(t, BITS, dec).ok()?.second
             }
             _ => return None,
@@ -648,7 +653,7 @@ impl Copies<'_> {
                 slope.each_ref().map(ball),
                 [zero(), zero()],
             ),
-            ParameterMap::Native(uv) if one_span(uv.knots(), t) => {
+            ParameterMap::Native(uv) if smooth(uv.knots(), uv.degree(), t) => {
                 let jet = uv.jet_box(t, BITS, dec).ok()?;
                 let [u, v, _] = jet.value;
                 let [du, dv, _] = jet.first;
@@ -659,7 +664,8 @@ impl Copies<'_> {
         };
         let [a, b] = uv.each_ref().map(|axis| axis.each_ref());
         let [ku, kv] = surface.knots();
-        if !one_span(ku, a) || !one_span(kv, b) {
+        let [du, dv] = surface.degrees();
+        if !smooth(ku, du, a) || !smooth(kv, dv, b) {
             return None;
         }
         let jet = surface.jet_box(a, b, BITS, dec).ok()?;
@@ -801,6 +807,9 @@ fn prove_use_on(
         }
     }
     let (lo, hi) = (first.min(last), first.max(last));
+    if optimized && carrier_row(&edge.curve, &face.surface, &map, [lo, hi]) {
+        return Ok(upper);
+    }
     if optimized
         && matches!(edge.curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
@@ -832,6 +841,70 @@ fn prove_use_on(
     };
     let bound = bisect(&copies, lo, hi, limit_sq, work, dec, 0)?;
     Ok(upper.max(bound))
+}
+
+/// Whether the edge curve is its face carrier's own end row, traced at the
+/// same parameter. End interpolation of the clamped v knots then makes the
+/// gap exactly zero, with no enclosure.
+fn carrier_row(
+    curve: &Curve,
+    surface: &Surface,
+    map: &ParameterMap<'_>,
+    [lo, hi]: [&Rational; 2],
+) -> bool {
+    let (Curve::BSpline(curve), Surface::BSpline(surface), ParameterMap::Native(uv)) =
+        (curve, surface, map)
+    else {
+        return false;
+    };
+    // The face copy is the line u = t, v = v0 on a range that holds the use.
+    let knots = uv.knots();
+    if uv.degree() != 1 || uv.control_count() != 2 || knots.len() != 4 {
+        return false;
+    }
+    let (Some(start), Some(end)) = (
+        uv.control(0).rational_components(),
+        uv.control(1).rational_components(),
+    ) else {
+        return false;
+    };
+    if knots[0] != knots[1]
+        || knots[2] != knots[3]
+        || *start[0] != knots[0]
+        || *end[0] != knots[3]
+        || start[1] != end[1]
+        || lo < &knots[0]
+        || hi > &knots[3]
+        || !uv
+            .weights()
+            .all(|w| w.rational_ref() == Some(&Rational::one()))
+    {
+        return false;
+    }
+    let carrier = surface.carrier();
+    let [du, dv] = carrier.degrees();
+    let [ku, kv] = carrier.knots();
+    let [nu, nv] = carrier.control_count();
+    let v0 = start[1];
+    let row = if kv[..=dv].iter().all(|k| k == v0) {
+        0
+    } else if kv[nv..].iter().all(|k| k == v0) {
+        nv - 1
+    } else {
+        return false;
+    };
+    let same_point = |a: &Point3, b: &Point3| {
+        a.x.same_definition(&b.x) && a.y.same_definition(&b.y) && a.z.same_definition(&b.z)
+    };
+    curve.degree() == du
+        && curve.knots() == ku
+        && curve.control_count() == nu
+        && (0..nu).all(|i| {
+            same_point(curve.control(i), &carrier.controls()[i * nv + row])
+                && curve
+                    .weight(i)
+                    .same_definition(&carrier.weights()[i * nv + row])
+        })
 }
 
 fn cardinal_angles() -> [Ball; 3] {

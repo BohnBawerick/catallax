@@ -92,6 +92,148 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
     assert!(upper <= &limit * &limit);
 }
 
+/// A cubic with a double knot keeps its slope, so the second-order bound
+/// may span the knot. A triple knot is a corner, and the bound stops there.
+#[test]
+fn the_second_order_bound_spans_only_knots_that_keep_the_slope() {
+    use catallax_shapes::{BSplineSurface, RationalPatch, SplineSupport};
+    let mut dec = Decider::default();
+    let half = || Rational::from_ratio(1, 2).unwrap();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [[0, 0, 1, 1].map(q).to_vec(), [0, 0, 1, 1].map(q).to_vec()],
+        [2, 2],
+        vec![
+            point(0, 0, 0),
+            point(0, 1, 0),
+            point(1, 0, 0),
+            point(1, 1, 0),
+        ],
+        vec![Real::from(1); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let surface = Surface::BSpline(SplineSupport::RationalPatch(
+        RationalPatch::new(carrier, &mut dec).unwrap(),
+    ));
+    let pcurve = BSplineCurve::new(
+        1,
+        [0, 0, 1, 1].map(q).to_vec(),
+        vec![point(0, 0, 0), point(1, 1, 0)],
+        vec![Real::from(1); 2],
+        &mut dec,
+    )
+    .unwrap();
+    let cubic = |inner: usize, dec: &mut Decider| {
+        let mut knots = vec![q(0); 4];
+        knots.extend(std::iter::repeat_n(half(), inner));
+        knots.extend([q(1), q(1), q(1), q(1)]);
+        let controls = (0..knots.len() - 4)
+            .map(|i| point(i as i64, i as i64, i64::from(i % 2 == 1)))
+            .collect::<Vec<_>>();
+        let weights = vec![Real::from(1); controls.len()];
+        Curve::BSpline(BSplineCurve::new(3, knots, controls, weights, dec).unwrap())
+    };
+    let acceleration = |curve: &Curve, t: [&Rational; 2], dec: &Decider| {
+        Copies {
+            curve,
+            surface: &surface,
+            map: ParameterMap::Native(&pcurve),
+            optimized: true,
+            monotone_uv: false,
+        }
+        .spline_residual_acceleration(t, dec)
+    };
+    let quarter = Rational::from_ratio(1, 4).unwrap();
+    let smooth = cubic(2, &mut dec);
+    assert!(acceleration(&smooth, [&q(0), &q(1)], &dec).is_some());
+    let corner = cubic(3, &mut dec);
+    assert!(acceleration(&corner, [&q(0), &q(1)], &dec).is_none());
+    assert!(acceleration(&corner, [&q(0), &quarter], &dec).is_some());
+    assert!(acceleration(&corner, [&half(), &q(1)], &dec).is_some());
+}
+
+/// A rail made from its blend carrier's end row has no gap by construction.
+/// The proof recognises the identity and spends no work. A curve one
+/// micrometre off the row is measured as before.
+#[test]
+fn a_carrier_end_row_is_its_own_face_copy() {
+    use catallax_shapes::{BSplineSurface, RationalPatch, SplineSupport};
+    let mut dec = Decider::default();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [[0, 0, 1, 1].map(q).to_vec(), [0, 0, 1, 1].map(q).to_vec()],
+        [2, 2],
+        vec![
+            point(0, 0, 0),
+            point(0, 1, 1),
+            point(2, 0, 1),
+            point(2, 1, 0),
+        ],
+        vec![Real::from(1); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let face = NumericalFace {
+        key: "blend".into(),
+        surface: Surface::BSpline(SplineSupport::RationalPatch(
+            RationalPatch::new(carrier.clone(), &mut dec).unwrap(),
+        )),
+        sense: Sense::Same,
+        loops: Vec::new(),
+    };
+    let line = |controls: Vec<Point3>, dec: &mut Decider| {
+        BSplineCurve::new(
+            1,
+            [0, 0, 1, 1].map(q).to_vec(),
+            controls,
+            vec![Real::from(1); 2],
+            dec,
+        )
+        .unwrap()
+    };
+    let pcurve = line(vec![point(0, 0, 0), point(1, 0, 0)], &mut dec);
+    let trim = NumericalTrim {
+        edge: 0,
+        sense: Sense::Same,
+        uv: [[q(0), q(0)], [q(1), q(0)]],
+        tag: CopyTag::Independent,
+    };
+    let row = line(
+        vec![carrier.controls()[0].clone(), carrier.controls()[2].clone()],
+        &mut dec,
+    );
+    let mut lifted = carrier.controls()[2].clone();
+    lifted.z = Real::from_rational(Rational::from_ratio(1_000_001, 1_000_000).unwrap());
+    let off = line(vec![carrier.controls()[0].clone(), lifted], &mut dec);
+    let cancel = AtomicBool::new(false);
+    let mut prove = |curve: &BSplineCurve, left| {
+        let edge = NumericalEdge {
+            key: "rail".into(),
+            curve: Curve::BSpline(curve.clone()),
+            vertices: [0, 1],
+            parameters: [q(0), q(1)],
+        };
+        prove_use_on(
+            &edge,
+            &face,
+            &trim,
+            Some(&pcurve),
+            &Rational::from_ratio(1, 100).unwrap(),
+            &mut Work {
+                left,
+                cancel: &cancel,
+                charged: false,
+            },
+            &mut dec,
+            ProofMode::Boolean,
+        )
+    };
+    assert_eq!(prove(&row, 0), Ok(Rational::zero()));
+    assert_eq!(prove(&off, 0), Err(EdgeProofFailure::WorkCap));
+    assert!(prove(&off, 256).unwrap() > Rational::zero());
+}
+
 #[test]
 fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
     use super::super::{

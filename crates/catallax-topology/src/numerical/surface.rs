@@ -8,7 +8,8 @@ use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
 mod offset;
 pub use offset::{
-    CertifiedSplineOffset, certified_adaptive_offset, certified_global_offset, certified_offset,
+    CertifiedSplineOffset, OFFSET_MAY_FOLD, OffsetRegularity, certified_adaptive_offset,
+    certified_global_offset, certified_offset, certify_offset_regularity,
 };
 
 /// An editable finite spline sheet, admitted as a surface body without material.

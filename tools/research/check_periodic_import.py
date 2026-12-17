@@ -44,6 +44,14 @@ capture = args.capture
 probe = args.imports
 
 
+def pair_count(admission):
+    """Every within-solid source pair: the listed checks plus the counted ones."""
+    return len(admission["intersection_checks"]) + sum(
+        solid["apart_pairs"] + solid.get("unattempted_pairs", 0)
+        + sum(face["pairs"] for face in solid["unresolved_faces"])
+        for solid in admission.get("pair_summary", []))
+
+
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -207,7 +215,7 @@ for key in ["00001818", "00009734", "00002345"]:
     assert response["solids"][0]["edited_step"]["source_history_stages"] == 1
     repairs = response["source_admission"]["topology_repairs"]
     if key == "00002345":
-        assert len(repairs) == 1 and len(response["source_admission"]["intersection_checks"]) == 21
+        assert len(repairs) == 1 and pair_count(response["source_admission"]) == 21
         assert b"=SEAM_CURVE(" in (folder / "solid-0.step").read_bytes()
         assert abs(av - expected) < 1e-9 * max(1, expected)
         assert topology(a) == dict(

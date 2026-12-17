@@ -153,6 +153,87 @@ fn the_second_order_bound_spans_only_knots_that_keep_the_slope() {
     assert!(acceleration(&corner, [&half(), &q(1)], &dec).is_some());
 }
 
+/// A rail made from its blend carrier's end row has no gap by construction.
+/// The proof recognises the identity and spends no work. A curve one
+/// micrometre off the row is measured as before.
+#[test]
+fn a_carrier_end_row_is_its_own_face_copy() {
+    use catallax_shapes::{BSplineSurface, RationalPatch, SplineSupport};
+    let mut dec = Decider::default();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [[0, 0, 1, 1].map(q).to_vec(), [0, 0, 1, 1].map(q).to_vec()],
+        [2, 2],
+        vec![
+            point(0, 0, 0),
+            point(0, 1, 1),
+            point(2, 0, 1),
+            point(2, 1, 0),
+        ],
+        vec![Real::from(1); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let face = NumericalFace {
+        key: "blend".into(),
+        surface: Surface::BSpline(SplineSupport::RationalPatch(
+            RationalPatch::new(carrier.clone(), &mut dec).unwrap(),
+        )),
+        sense: Sense::Same,
+        loops: Vec::new(),
+    };
+    let line = |controls: Vec<Point3>, dec: &mut Decider| {
+        BSplineCurve::new(
+            1,
+            [0, 0, 1, 1].map(q).to_vec(),
+            controls,
+            vec![Real::from(1); 2],
+            dec,
+        )
+        .unwrap()
+    };
+    let pcurve = line(vec![point(0, 0, 0), point(1, 0, 0)], &mut dec);
+    let trim = NumericalTrim {
+        edge: 0,
+        sense: Sense::Same,
+        uv: [[q(0), q(0)], [q(1), q(0)]],
+        tag: CopyTag::Independent,
+    };
+    let row = line(
+        vec![carrier.controls()[0].clone(), carrier.controls()[2].clone()],
+        &mut dec,
+    );
+    let mut lifted = carrier.controls()[2].clone();
+    lifted.z = Real::from_rational(Rational::from_ratio(1_000_001, 1_000_000).unwrap());
+    let off = line(vec![carrier.controls()[0].clone(), lifted], &mut dec);
+    let cancel = AtomicBool::new(false);
+    let mut prove = |curve: &BSplineCurve, left| {
+        let edge = NumericalEdge {
+            key: "rail".into(),
+            curve: Curve::BSpline(curve.clone()),
+            vertices: [0, 1],
+            parameters: [q(0), q(1)],
+        };
+        prove_use_on(
+            &edge,
+            &face,
+            &trim,
+            Some(&pcurve),
+            &Rational::from_ratio(1, 100).unwrap(),
+            &mut Work {
+                left,
+                cancel: &cancel,
+                charged: false,
+            },
+            &mut dec,
+            ProofMode::Boolean,
+        )
+    };
+    assert_eq!(prove(&row, 0), Ok(Rational::zero()));
+    assert_eq!(prove(&off, 0), Err(EdgeProofFailure::WorkCap));
+    assert!(prove(&off, 256).unwrap() > Rational::zero());
+}
+
 #[test]
 fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
     use super::super::{

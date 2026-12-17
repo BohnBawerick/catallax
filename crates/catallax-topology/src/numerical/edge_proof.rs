@@ -807,6 +807,9 @@ fn prove_use_on(
         }
     }
     let (lo, hi) = (first.min(last), first.max(last));
+    if optimized && carrier_row(&edge.curve, &face.surface, &map, [lo, hi]) {
+        return Ok(upper);
+    }
     if optimized
         && matches!(edge.curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
@@ -838,6 +841,70 @@ fn prove_use_on(
     };
     let bound = bisect(&copies, lo, hi, limit_sq, work, dec, 0)?;
     Ok(upper.max(bound))
+}
+
+/// Whether the edge curve is its face carrier's own end row, traced at the
+/// same parameter. End interpolation of the clamped v knots then makes the
+/// gap exactly zero, with no enclosure.
+fn carrier_row(
+    curve: &Curve,
+    surface: &Surface,
+    map: &ParameterMap<'_>,
+    [lo, hi]: [&Rational; 2],
+) -> bool {
+    let (Curve::BSpline(curve), Surface::BSpline(surface), ParameterMap::Native(uv)) =
+        (curve, surface, map)
+    else {
+        return false;
+    };
+    // The face copy is the line u = t, v = v0 on a range that holds the use.
+    let knots = uv.knots();
+    if uv.degree() != 1 || uv.control_count() != 2 || knots.len() != 4 {
+        return false;
+    }
+    let (Some(start), Some(end)) = (
+        uv.control(0).rational_components(),
+        uv.control(1).rational_components(),
+    ) else {
+        return false;
+    };
+    if knots[0] != knots[1]
+        || knots[2] != knots[3]
+        || *start[0] != knots[0]
+        || *end[0] != knots[3]
+        || start[1] != end[1]
+        || lo < &knots[0]
+        || hi > &knots[3]
+        || !uv
+            .weights()
+            .all(|w| w.rational_ref() == Some(&Rational::one()))
+    {
+        return false;
+    }
+    let carrier = surface.carrier();
+    let [du, dv] = carrier.degrees();
+    let [ku, kv] = carrier.knots();
+    let [nu, nv] = carrier.control_count();
+    let v0 = start[1];
+    let row = if kv[..=dv].iter().all(|k| k == v0) {
+        0
+    } else if kv[nv..].iter().all(|k| k == v0) {
+        nv - 1
+    } else {
+        return false;
+    };
+    let same_point = |a: &Point3, b: &Point3| {
+        a.x.same_definition(&b.x) && a.y.same_definition(&b.y) && a.z.same_definition(&b.z)
+    };
+    curve.degree() == du
+        && curve.knots() == ku
+        && curve.control_count() == nu
+        && (0..nu).all(|i| {
+            same_point(curve.control(i), &carrier.controls()[i * nv + row])
+                && curve
+                    .weight(i)
+                    .same_definition(&carrier.weights()[i * nv + row])
+        })
 }
 
 fn cardinal_angles() -> [Ball; 3] {

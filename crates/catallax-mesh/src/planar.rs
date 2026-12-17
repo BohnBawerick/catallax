@@ -183,6 +183,7 @@ pub(crate) fn crossing_edges(
     });
     let mut polygon = Polygon {
         points: projected,
+        lines: Vec::new(),
         dec,
     };
     let mut crossings = BTreeSet::new();
@@ -224,7 +225,16 @@ pub(crate) fn crossing_edges(
 
 struct Polygon<'a> {
     points: BTreeMap<usize, Point>,
+    /// Point sets proved to lie on one line by exact zero turns.
+    lines: Vec<BTreeSet<usize>>,
     dec: &'a mut Decider,
+}
+
+/// Bounds that part in either axis prove two projected points distinct
+/// without a decision.
+fn apart(p: &Point, q: &Point) -> bool {
+    (0..2)
+        .any(|axis| p.bounds[axis][1] < q.bounds[axis][0] || q.bounds[axis][1] < p.bounds[axis][0])
 }
 
 impl Polygon<'_> {
@@ -237,15 +247,57 @@ impl Polygon<'_> {
         if let Some(value) = filtered_turn(&self.points[&a], &self.points[&b], &self.points[&c]) {
             return Ok(value);
         }
-        sign(
-            &cross(
-                &self.points[&a],
-                &self.points[&b],
-                &self.points[&c],
-                self.dec,
-            )?,
+        // A straight edge stored as a spline with algebraic weights, such as a
+        // loft chord sharing an arc's parametrization, samples into a long run
+        // of exactly collinear points. Each zero turn among them needs an
+        // algebraic proof, so three points of a proved line skip it.
+        if self
+            .lines
+            .iter()
+            .any(|line| line.contains(&a) && line.contains(&b) && line.contains(&c))
+        {
+            return Ok(Sign::Zero);
+        }
+        let value = cross(
+            &self.points[&a],
+            &self.points[&b],
+            &self.points[&c],
             self.dec,
-        )
+        )?;
+        let turn = sign(&value, self.dec)?;
+        // Rational zeros are cheap and stay as they are.
+        if turn == Sign::Zero && value.rational_ref().is_none() {
+            self.collinear([a, b, c]);
+        }
+        Ok(turn)
+    }
+
+    /// Records three points that turn by zero. Two distinct points fix a line,
+    /// so a recorded set holding two parted points of the triple takes all of
+    /// it, and sets joined that way merge.
+    fn collinear(&mut self, triple: [usize; 3]) {
+        let parted = |points: &BTreeMap<usize, Point>, shared: &[usize]| {
+            shared.iter().enumerate().any(|(i, p)| {
+                shared[i + 1..]
+                    .iter()
+                    .any(|q| apart(&points[p], &points[q]))
+            })
+        };
+        if !parted(&self.points, &triple) {
+            return;
+        }
+        let mut merged: BTreeSet<usize> = triple.into_iter().collect();
+        let mut kept = Vec::with_capacity(self.lines.len() + 1);
+        for line in std::mem::take(&mut self.lines) {
+            let shared: Vec<usize> = triple.into_iter().filter(|p| line.contains(p)).collect();
+            if parted(&self.points, &shared) {
+                merged.extend(line);
+            } else {
+                kept.push(line);
+            }
+        }
+        kept.push(merged);
+        self.lines = kept;
     }
 
     fn area(&mut self, ring: &[usize]) -> Result<Real, Refusal> {
@@ -960,6 +1012,7 @@ pub(crate) fn build(
     }
     let mut polygon = Polygon {
         points: projected,
+        lines: Vec::new(),
         dec,
     };
     let mut triangles =
@@ -1129,6 +1182,7 @@ mod tests {
         let mut dec = Decider::default();
         let mut polygon = Polygon {
             points,
+            lines: Vec::new(),
             dec: &mut dec,
         };
         assert_eq!(
@@ -1159,6 +1213,7 @@ mod tests {
         let mut dec = Decider::default();
         let mut polygon = Polygon {
             points,
+            lines: Vec::new(),
             dec: &mut dec,
         };
         let (result, work) = with_operation_budget(2, || {
@@ -1169,6 +1224,68 @@ mod tests {
         assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
         assert_eq!(work.used, 2);
         assert!(work.exhausted);
+    }
+
+    #[test]
+    fn a_proved_line_settles_later_zero_turns_without_work() {
+        // Points (k, k sqrt 2) on one line with an algebraic slope, and one
+        // point off it. Their binary64 bounds cannot decide a zero turn.
+        let root = Real::from(2).sqrt();
+        let mut dec = Decider::default();
+        let mut points: BTreeMap<usize, Point> = (0..6_u8)
+            .map(|k| {
+                let y = &root * &Real::from(i64::from(k));
+                let ball = dec.enclose_at(&y, 128).unwrap();
+                let bounds = [
+                    [f64::from(k); 2],
+                    [
+                        ball.lo().to_f64_nearest().next_down(),
+                        ball.hi().to_f64_nearest().next_up(),
+                    ],
+                ];
+                let position = Position::Exact([Real::from(i64::from(k)), y, Real::zero()]);
+                (
+                    k as usize,
+                    Point {
+                        position,
+                        axes: [0, 1],
+                        bounds,
+                    },
+                )
+            })
+            .collect();
+        points.insert(
+            6,
+            Point {
+                position: Position::Exact([Real::from(1), Real::zero(), Real::zero()]),
+                axes: [0, 1],
+                bounds: [[1.0; 2], [0.0; 2]],
+            },
+        );
+        let mut polygon = Polygon {
+            points,
+            lines: Vec::new(),
+            dec: &mut dec,
+        };
+        // Two exact zeros sharing the parted points 0 and 1 prove 0..=3 collinear.
+        for triple in [[0, 1, 2], [0, 1, 3]] {
+            let (turn, work) =
+                with_operation_budget(u64::MAX, || polygon.turn(triple[0], triple[1], triple[2]));
+            assert_eq!(turn.unwrap(), Sign::Zero);
+            assert!(work.used > 0);
+        }
+        let (turns, work) = with_operation_budget(u64::MAX, || {
+            [[1, 2, 3], [3, 0, 2], [2, 3, 1]].map(|[a, b, c]| polygon.turn(a, b, c).unwrap())
+        });
+        assert_eq!(turns, [Sign::Zero; 3]);
+        assert_eq!(work.used, 3, "only the deadline checks");
+        // A point not yet proved on the line still gets its exact turn, and a
+        // point off the line stays off it.
+        let (turn, work) = with_operation_budget(u64::MAX, || polygon.turn(0, 1, 4));
+        assert_eq!(turn.unwrap(), Sign::Zero);
+        assert!(work.used > 1);
+        assert_ne!(polygon.turn(0, 1, 6).unwrap(), Sign::Zero);
+        assert_eq!(polygon.lines, vec![BTreeSet::from([0, 1, 2, 3, 4])]);
     }
 }
 

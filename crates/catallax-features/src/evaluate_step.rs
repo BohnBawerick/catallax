@@ -1536,13 +1536,46 @@ fn build(
         }
         Operation::Offset { body, distance } => {
             let input = &bodies[body];
-            let result = crate::distance_build::offset(
+            let exact = |model: &mut Model, dec: &mut Decider| {
+                crate::distance_build::offset(
+                    model,
+                    input.body,
+                    &distance.value().clone().into(),
+                    &step.id,
+                    dec,
+                )
+            };
+            // An inward offset of a convex spline prism has fitted walls.
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                if distance.value().sign() != catallax_numbers::Sign::Negative {
+                    return Err(refusal);
+                }
+                context.spline_prism(
+                    model,
+                    input,
+                    crate::distance_build::spline_prism::Request::Inset,
+                    &distance.value().abs(),
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some(result) = exact_or_fitted(
+                numerical.as_deref_mut(),
+                false,
+                step,
                 model,
-                input.body,
-                &distance.value().clone().into(),
-                &step.id,
                 dec,
-            )?;
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
+            };
             BodyValue {
                 body: crate::distance_build::inherit_marks(model, input.body, result),
                 radius: &input.radius + &distance.value().abs(),
@@ -1554,14 +1587,48 @@ fn build(
             thickness,
         } => {
             let input = &bodies[body];
-            let result = crate::distance_build::shell(
+            let exact = |model: &mut Model, dec: &mut Decider| {
+                crate::distance_build::shell(
+                    model,
+                    input.body,
+                    open,
+                    &thickness.value().clone().into(),
+                    &step.id,
+                    dec,
+                )
+            };
+            // A shell of a convex spline prism that keeps its sides has
+            // fitted walls.
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                context.spline_prism(
+                    model,
+                    input,
+                    crate::distance_build::spline_prism::Request::Shell {
+                        open,
+                        step: &step.id,
+                    },
+                    thickness.value(),
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some(result) = exact_or_fitted(
+                numerical.as_deref_mut(),
+                false,
+                step,
                 model,
-                input.body,
-                open,
-                &thickness.value().clone().into(),
-                &step.id,
                 dec,
-            )?;
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
+            };
             BodyValue {
                 body: crate::distance_build::inherit_marks(model, input.body, result),
                 radius: input.radius.clone(),

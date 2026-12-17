@@ -245,7 +245,7 @@ pub(super) fn check_loops(
     } else {
         BTreeMap::new()
     };
-    let mut winding = nesting::Arcs::for_face(face, edges, ends);
+    let mut winding = nesting::FiniteLoops::for_face(face, edges);
     let sampled = sample_planar_loops(face, edges, winding.as_mut(), dec)?;
     super::check_loops(
         &sampled,
@@ -256,13 +256,13 @@ pub(super) fn check_loops(
         }),
         dec,
     )?;
-    winding.map_or(Ok(()), |arcs| arcs.check(&sampled, dec))
+    winding.map_or(Ok(()), |loops| loops.check(dec))
 }
 
 fn sample_planar_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
-    mut winding: Option<&mut nesting::Arcs<'_>>,
+    mut winding: Option<&mut nesting::FiniteLoops<'_>>,
     dec: &mut Decider,
 ) -> Result<NumericalFace, Refusal> {
     let mut sampled = face.clone();
@@ -287,14 +287,21 @@ fn sample_planar_loops(
                     let s = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
                     let t = a + &(&s * &(b - a));
                     if i == 1
-                        && let Some(arcs) = winding.as_deref_mut()
-                        && let Some(uv) = arcs.sample(loop_index, index, &t, dec)?
+                        && let Some(loops) = winding.as_deref_mut()
+                        && let Some(uv) = loops.sample(loop_index, index, &t, dec)?
                     {
                         uv
                     } else {
                         let point = crate::numerical::curve_at(&edge.curve, &t, dec)?
                             .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?;
-                        curved::parameters(&face.surface, &point, dec)?
+                        let at = face
+                            .surface
+                            .parameters_of(&point, dec)?
+                            .ok_or_else(|| bad("trim", "planar curve projection is unresolved"))?;
+                        if let Some(loops) = winding.as_deref_mut() {
+                            loops.record(loop_index, index, i, &at);
+                        }
+                        at.each_ref().map(Ball::mid)
                     }
                 };
                 polygon.push(NumericalTrim {

@@ -2,7 +2,7 @@
 
 Roadmap step 6.3, item P9, the oblique cylinder half of "the agreed shell
 cases with a spline face and an oblique cylinder build as checked solids".
-The case list waits on the owner. The proposal puts two shells of the
+The owner agreed the case list on 17 Dec 2026. It puts two shells of the
 `oblique-cylinder` stock from the [fillet cases](../../parts/fillets/cases.jsonl)
 on it: closed, and open at the flat base, both 1 mm thick.
 

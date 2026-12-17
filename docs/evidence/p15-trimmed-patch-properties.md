@@ -101,6 +101,41 @@ is 0. The default accuracy asks for an absolute width of `1e-30` there, as
 it does for the x and y of the threaded boss, whose properties alone take
 88.0M of the 100M allowance (75M of it the centroid, at 128 bits).
 
+## Follow-up: precision from the target, and separable trimmed faces
+
+Two changes cut the whole part's request from 604.0M to 449.3M. It still
+answers with the centroid marked, and still exhausts under 100M.
+
+- **Precision from the target.** A fitted body starts its Gauss rounds at
+  64 bits. After a round whose enclosures are narrower than the body's
+  largest component, later rounds run at the precision the target needs at
+  that scale: 8 bits more than the size over the target, in whole 64-bit
+  limbs. A centroid coordinate that is 0 needs 128 bits, and the rounds that
+  could not narrow at 64 bits are skipped. The allowance counts operations,
+  not bits. Only fitted bodies change; the others start at 128 bits already.
+- **Separable trimmed faces.** Where a trimmed patch's weight is `a(u) b(v)`,
+  as every trimmed span of the P8 spring's is, volume and centroid forms are
+  sums of `c(u) h(v)`. The integral of `c` from the first row comes from
+  Taylor expansions about the middles of eight parts of the span. Each is
+  certified by Cauchy's bound, with `|c|` at most `|N|` over the least
+  `|a|^k` on a disk of radius 1/2, and chained from the first row. Each
+  boundary piece is then one Gauss integral over its own parameter instead
+  of a product over the piece and the reach. Area keeps the product panels.
+  The plane-cut domes take this path, since a constant weight separates.
+
+| Request | Before | After |
+| --- | ---: | ---: |
+| Threaded boss, properties | 88.0M | 64.4M |
+| Whole part, volume | 48.2M | 12.6M |
+| Whole part, area | 213.7M | 213.7M |
+| Whole part, centroid | 342.1M | 222.0M |
+| Whole part, request | 604.0M | 449.3M |
+
+The rest of the whole part's request, without any trimmed area or trimmed
+moments, already takes about 111M: volume 12.6M, the other faces' area
+about 48M, and the threaded boss's share of the centroid about 51M. So no
+route for the trimmed faces alone can bring the whole part under 100M.
+
 ## Census controls
 
 All 822 published Phase 6 passes ran on base
@@ -109,6 +144,9 @@ export, at the default allowance of 20 million and at `u64::MAX`, with the
 [rerun procedure of the hole-nesting evidence](numerical-circular-hole-nesting.md#rerun-procedure)
 (the observer's `--work-limit` argument in place of the allowance patch).
 Imports never build a trimmed patch face, so nothing reaches the new path.
+The follow-up ran the same controls against this change's first head
+(`798d20fd3689b0fd434088e439ce34fe5c13790c`) with the same result: 822
+identical responses and identical total work at both allowances.
 
 | Work allowance | Identical responses | Controls with different total work | Total work, base | Total work, head |
 | --- | ---: | ---: | ---: | ---: |
@@ -126,4 +164,7 @@ Imports never build a trimmed patch face, so nothing reaches the new path.
   ones.
 - `crates/catallax-intersect/src/section_trace_tests.rs`: section models
   hold the root on their panels and close only on small disks.
+- `crates/catallax-measure/src/trimmed_patch/separable/tests.rs`: an
+  expansion and its tail hold the arctangent at every sampled point; a
+  weight with a root on the disk has no expansion.
 - `crates/catallax-app/tests/rational_patches.rs`: the plane-cut domes.

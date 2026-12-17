@@ -582,7 +582,7 @@ impl Neg for Expr<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum Coefficients {
+pub(crate) enum Coefficients {
     All,
     Center,
     Remainder,
@@ -679,7 +679,7 @@ impl Program {
         Ok(found)
     }
 
-    fn evaluate<const N: usize>(
+    pub(crate) fn evaluate<const N: usize>(
         &self,
         input: &[[Ball; N]],
         coefficients: Coefficients,

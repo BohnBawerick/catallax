@@ -47,7 +47,8 @@ probe = args.imports
 def pair_count(admission):
     """Every within-solid source pair: the listed checks plus the counted ones."""
     return len(admission["intersection_checks"]) + sum(
-        solid["apart_pairs"] + sum(face["pairs"] for face in solid["unresolved_faces"])
+        solid["apart_pairs"] + solid.get("unattempted_pairs", 0)
+        + sum(face["pairs"] for face in solid["unresolved_faces"])
         for solid in admission.get("pair_summary", []))
 
 

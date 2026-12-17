@@ -35,15 +35,17 @@ pub struct NumericalSourceAdmission {
     pub method: String,
     /// Explicit changes to source topology; source geometry is retained.
     pub topology_repairs: Vec<NumericalTopologyRepair>,
-    /// The within-solid source face pairs checked one at a time, in source
-    /// order: pairs a proof decided and curved pairs left unresolved.
+    /// The within-solid source face pairs a check or a proof ran on, in
+    /// source order: polygon pairs, and curved pairs a proof decided or left
+    /// unresolved.
     /// `pair_summary` counts the rest, so the two together cover every
     /// within-solid pair. Separate solids are not compared, matching the
     /// existing import policy.
     pub intersection_checks: Vec<NumericalSourcePairCheck>,
-    /// For each source solid, in source order, the pairs that face boxes or
-    /// a face's incidence refusal settle without a check of their own. A
-    /// record per pair grew with the square of the face count.
+    /// For each source solid, in source order, the pairs settled without a
+    /// check of their own: by face boxes, by a face's incidence refusal, or
+    /// left unresolved when the collective proof allowance ran out. A record
+    /// per pair grew with the square of the face count.
     pub pair_summary: Vec<NumericalSourcePairSummary>,
     /// One collective prepayment for optional curved source-pair proofs.
     pub optional_exact_work_reserved: u64,
@@ -68,6 +70,7 @@ pub(crate) fn pair_count(
             .iter()
             .map(|solid| {
                 solid.apart_pairs
+                    + solid.unattempted_pairs
                     + solid
                         .unresolved_faces
                         .iter()
@@ -88,6 +91,9 @@ pub struct NumericalSourcePairSummary {
     /// Faces whose tolerated incidence prerequisite refused, in the order of
     /// their first pair. Every pair using such a face is unresolved.
     pub unresolved_faces: Vec<NumericalUnresolvedFace>,
+    /// Curved pairs the collective proof allowance did not reach. They are
+    /// unresolved; `optional_exact_work_reserved` bounds the proofs that ran.
+    pub unattempted_pairs: u64,
 }
 
 /// A face whose incidence refusal leaves each of its pairs unresolved. A pair

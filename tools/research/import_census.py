@@ -154,7 +154,11 @@ def observe(binary, path, key, expected_hash, raw, timeout, baseline, max_rss_mb
                                   + [{'solid': solid['solid'], 'face': face['face'], 'pairs': face['pairs'],
                                       'code': face['refusal']['code']}
                                      for solid in imported.get('source_pair_summary') or []
-                                     for face in solid['unresolved_faces']]),
+                                     for face in solid['unresolved_faces']]
+                                  + [{'solid': solid['solid'], 'pairs': solid['unattempted_pairs'],
+                                      'code': 'self_intersection_not_verified'}
+                                     for solid in imported.get('source_pair_summary') or []
+                                     if solid.get('unattempted_pairs')]),
         'max_checked_residual_mm': imported.get('max_checked_residual_mm'),
         'referenced_faces': source.get('referenced_faces'),
         'face_kinds': source.get('face_kinds', {}),

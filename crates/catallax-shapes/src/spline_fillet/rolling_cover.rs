@@ -68,6 +68,21 @@ fn enclosed(outer: &Ball, inner: &Ball) -> bool {
     outer.lo() <= inner.lo() && inner.hi() <= outer.hi()
 }
 
+struct Seam {
+    index: usize,
+    high: bool,
+    coordinate: Rational,
+    increasing: bool,
+    ranges: [Ball; 3],
+    boxes: [Ball; 3],
+}
+
+struct Bound {
+    upper: Rational,
+    margin: Rational,
+    seam: Option<Seam>,
+}
+
 struct Trial<'a> {
     exact: &'a Exact,
     stored: &'a BSplineSurface,
@@ -76,11 +91,7 @@ struct Trial<'a> {
 }
 
 impl Trial<'_> {
-    fn bound(
-        &self,
-        interval: [&Rational; 2],
-        dec: &mut Decider,
-    ) -> Result<(Rational, Rational), Refusal> {
+    fn bound(&self, interval: [&Rational; 2], dec: &mut Decider) -> Result<Bound, Refusal> {
         let solve = |t: &Rational| {
             self.exact
                 .newton(t.to_f64_nearest(), self.seed)
@@ -113,16 +124,41 @@ impl Trial<'_> {
         if interval[0] < &a.domain[axis][0] || interval[1] > &a.domain[axis][1] {
             return Err(fail("first chart seam"));
         }
+        let monotone = |j: usize| {
+            let velocity = &whole.x[j].0[1];
+            velocity.lo().sign() == Sign::Positive || velocity.hi().sign() == Sign::Negative
+        };
+        let ranges: [Ball; 3] = std::array::from_fn(|j| {
+            if monotone(j) {
+                endpoints[0].x[j].0[0].hull(&endpoints[1].x[j].0[0])
+            } else {
+                whole.x[j].0[0].clone()
+            }
+        });
+        let mut seam = None;
         for (j, bounds) in domains.iter().enumerate() {
-            let span = &whole.x[j].0;
-            let range =
-                if span[1].lo().sign() == Sign::Positive || span[1].hi().sign() == Sign::Negative {
-                    endpoints[0].x[j].0[0].hull(&endpoints[1].x[j].0[0])
-                } else {
-                    span[0].clone()
-                };
-            if range.lo() < bounds[0] || range.hi() > bounds[1] {
-                return Err(fail("contact crosses a chart boundary"));
+            let range = &ranges[j];
+            let high = range.hi() > bounds[1];
+            if range.lo() < bounds[0] || high {
+                if !monotone(j) || seam.is_some() || high && range.lo() < bounds[0] {
+                    return Err(fail("contact crosses multiple or non-monotone boundaries"));
+                }
+                let increasing = whole.x[j].0[1].lo().sign() == Sign::Positive;
+                let coordinate = bounds[usize::from(high)].clone();
+                let low_end = usize::from(!increasing);
+                if endpoints[low_end].x[j].0[0].hi() >= coordinate
+                    || endpoints[1 - low_end].x[j].0[0].lo() <= coordinate
+                {
+                    return Err(fail("seam not bracketed"));
+                }
+                seam = Some(Seam {
+                    index: j,
+                    high,
+                    coordinate,
+                    increasing,
+                    ranges: ranges.clone(),
+                    boxes: whole.x.each_ref().map(|x| x.0[0].clone()),
+                });
             }
         }
         let ends = [
@@ -139,9 +175,16 @@ impl Trial<'_> {
             .map(|row| row.each_ref().map(|x| x.as_rational().unwrap()))
             .collect::<Vec<_>>();
         dec.charge_work(1200)?;
+        // Translate both homogeneous nets by the same pole before taking
+        // norms. Otherwise weight error is multiplied by distance to world zero.
+        let origin: [Rational; 3] = std::array::from_fn(|i| &net[0][i] / &net[0][3]);
         let size = net
             .iter()
-            .map(|p| (p[0].abs() + p[1].abs() + p[2].abs()) / p[3].clone())
+            .map(|p| {
+                (0..3).fold(Rational::zero(), |s, i| {
+                    s + (&p[i] / &p[3] - origin[i].clone()).abs()
+                })
+            })
             .max()
             .unwrap();
         let weight = graph.homogeneous[1][3].0[0].lo().min(Rational::one());
@@ -150,28 +193,53 @@ impl Trial<'_> {
         }
         let h = interval[1] - interval[0];
         let remainder = h.pow(4).unwrap().mul_pow2(-4);
-        let handle = &h * &Rational::from_ratio(4, 27).unwrap();
-        let scale = &Rational::from_i64(3) / &h;
+        let handle = ball(&(&h / &Rational::from_i64(3)));
         let mut worst = Rational::zero();
         for i in 0..3 {
-            let mut row = Rational::zero();
+            let mut position_sq = Rational::zero();
+            let mut weight_error = Rational::zero();
             for c in 0..4 {
-                let pole = |j: usize| &net[3 * j + i][c];
-                let values = [pole(0), pole(3)];
-                let slopes = [&scale * &(pole(1) - pole(0)), &scale * &(pole(3) - pole(2))];
-                let mut error = &remainder * &magnitude(&graph.homogeneous[i][c].0[4]);
-                let mut value = Rational::zero();
-                for k in 0..2 {
-                    let target = &ends[k].homogeneous[i][c].0;
-                    value = value.max(magnitude(&(&ball(values[k]) - &target[0])));
-                    error = error + &handle * &magnitude(&(&ball(&slopes[k]) - &target[1]));
+                let coordinate = |data: &ArcData, k: usize| {
+                    let rows = &data.homogeneous[i];
+                    let value = &rows[c].0[k];
+                    if c == 3 {
+                        value.clone()
+                    } else {
+                        value - &(&ball(&origin[c]) * &rows[3].0[k])
+                    }
+                };
+                let pole = |j: usize| {
+                    let row = &net[3 * j + i];
+                    if c == 3 {
+                        ball(&row[c])
+                    } else {
+                        ball(&(&row[c] - &(&origin[c] * &row[3])))
+                    }
+                };
+                let start = coordinate(&ends[0], 0);
+                let end = coordinate(&ends[1], 0);
+                let left = &start + &(&handle * &coordinate(&ends[0], 1));
+                let right = &end - &(&handle * &coordinate(&ends[1], 1));
+                let residual = [start, left, right, end]
+                    .iter()
+                    .enumerate()
+                    .map(|(j, expected)| magnitude(&(expected - &pole(j))))
+                    .max()
+                    .unwrap();
+                let absolute = residual + &remainder * &magnitude(&coordinate(&graph, 4));
+                if c == 3 {
+                    weight_error = absolute;
+                } else {
+                    position_sq = position_sq + &absolute * &absolute;
                 }
-                let absolute = error + value;
-                row = row + if c == 3 { &size * &absolute } else { absolute };
             }
-            worst = worst.max(row);
+            worst = worst.max(bound::root_up(&position_sq, dec)? + &size * &weight_error);
         }
-        Ok((worst / weight, graph.margin))
+        Ok(Bound {
+            upper: worst / weight,
+            margin: graph.margin,
+            seam,
+        })
     }
 }
 
@@ -235,31 +303,69 @@ impl NumericalSplineFillet {
                             .ok_or_else(|| fail("no chart seed"))
                     };
                 let key = [owner(0)?, owner(1)?];
-                let exact = match pairs.entry(key) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        let [a, b] = [0, 1].map(|s| {
-                            Support::new(
-                                supports[s].0.charts()[key[s]].patch(),
-                                supports[s].1.sign(),
-                                dec,
-                            )
-                        });
-                        entry.insert(Exact {
-                            supports: [a?, b?],
-                            radius: supports[0].1.abs(),
-                            axis,
-                        })
+                let mut trial = |key: [usize; 2], dec: &mut Decider| -> Result<Bound, Refusal> {
+                    let exact = match pairs.entry(key) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            let [a, b] = [0, 1].map(|s| {
+                                Support::new(
+                                    supports[s].0.charts()[key[s]].patch(),
+                                    supports[s].1.sign(),
+                                    dec,
+                                )
+                            });
+                            entry.insert(Exact {
+                                supports: [a?, b?],
+                                radius: supports[0].1.abs(),
+                                axis,
+                            })
+                        }
+                    };
+                    let trial = Trial {
+                        exact,
+                        stored,
+                        span,
+                        seed,
+                    };
+                    cover.attempts += 1;
+                    trial.bound(interval.each_ref(), dec)
+                };
+                let answer = trial(key, dec).and_then(|first| {
+                    let Some(seam) = first.seam else {
+                        return Ok((first.upper, first.margin));
+                    };
+                    // The crossing has a unique station by strict monotonicity.
+                    // At that station the adjacent G1 row has the same point
+                    // and oriented normal. Its uniform uniqueness box must
+                    // contain the first solution, not just its Newton seed.
+                    let (side, coord) = if seam.index == 0 {
+                        (0, 1 - axis)
+                    } else {
+                        (1, seam.index - 1)
+                    };
+                    use crate::SplineBoundary::{UMax, UMin, VMax, VMin};
+                    let boundary = [[UMin, UMax], [VMin, VMax]][coord][usize::from(seam.high)];
+                    let mut next = key;
+                    next[side] = supports[side].0.charts()[key[side]]
+                        .neighbor(boundary)
+                        .ok_or_else(|| fail("physical border"))?;
+                    let second = trial(next, dec)?;
+                    let other = second
+                        .seam
+                        .ok_or_else(|| fail("no opposite chart crossing"))?;
+                    if seam.index != other.index
+                        || seam.increasing != other.increasing
+                        || seam.high == other.high
+                        || seam.coordinate != other.coordinate
+                        || !(0..3).all(|i| enclosed(&other.boxes[i], &seam.ranges[i]))
+                    {
+                        return Err(fail("unproved seam identity"));
                     }
-                };
-                let trial = Trial {
-                    exact,
-                    stored,
-                    span,
-                    seed,
-                };
-                cover.attempts += 1;
-                let answer = trial.bound(interval.each_ref(), dec);
+                    Ok((
+                        first.upper.max(second.upper),
+                        first.margin.min(second.margin),
+                    ))
+                });
                 let reason = match answer {
                     Ok((error, margin)) if &error <= target => {
                         cover.upper = cover.upper.max(error);
@@ -279,7 +385,7 @@ impl NumericalSplineFillet {
                     }
                     Err(e) => return Err(e),
                 };
-                if depth == 6 {
+                if depth == 10 || (depth >= 6 && reason.starts_with("fit ")) {
                     cover.gaps.push((interval, reason));
                 } else {
                     let [low, high] = interval;

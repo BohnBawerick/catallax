@@ -711,31 +711,44 @@ fn measure_rolling_cover() {
         tolerance,
         cap
     );
-    let (result, work) = with_operation_budget(2_000_000_000, || {
-        let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
-            max_work: 2_000_000_000,
-            ..Default::default()
-        });
-        strip.rolling_cover(tolerance, &mut dec)
-    });
-    println!("ROLL work={} exhausted={}", work.used, work.exhausted);
-    let cover = result.unwrap();
+    let (refit, refit_work) =
+        with_operation_budget(100_000_000, || round_the_smooth_loft(&q("1/10")).0.unwrap());
     println!(
-        "ROLL leaves={} attempts={} worst={:.9e} regularity={:.9e} missed={}",
-        cover.leaves,
-        cover.attempts,
-        cover.upper.to_f64_nearest(),
-        cover.margin.to_f64_nearest(),
-        cover.gaps.len()
+        "REFIT construction={} charts={} stations={} sampled={} fit_target={} proof_cap={}",
+        refit_work.used,
+        refit.fillet().surface().charts().len(),
+        refit.fillet().spine().nodes().len(),
+        refit.fillet().sampled_error_mm().to_f64_nearest(),
+        refit.fillet().spine().tolerance_mm(),
+        cap
     );
-    for (interval, problem) in &cover.gaps {
+    for strip in [strip, refit.fillet()] {
+        let (result, work) = with_operation_budget(2_000_000_000, || {
+            let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
+                max_work: 2_000_000_000,
+                ..Default::default()
+            });
+            strip.rolling_cover(tolerance, &mut dec)
+        });
+        println!("ROLL work={} exhausted={}", work.used, work.exhausted);
+        let cover = result.unwrap();
         println!(
-            "GAP {:.14e} {:.14e} {problem}",
-            interval[0].to_f64_nearest(),
-            interval[1].to_f64_nearest()
+            "ROLL leaves={} attempts={} worst={:.9e} regularity={:.9e} missed={}",
+            cover.leaves,
+            cover.attempts,
+            cover.upper.to_f64_nearest(),
+            cover.margin.to_f64_nearest(),
+            cover.gaps.len()
         );
+        for (interval, problem) in &cover.gaps {
+            println!(
+                "GAP {:.14e} {:.14e} {problem}",
+                interval[0].to_f64_nearest(),
+                interval[1].to_f64_nearest()
+            );
+        }
+        assert!(cover.leaves > 0 && cover.margin.sign() == catallax_numbers::Sign::Positive);
     }
-    assert!(cover.leaves > 0 && cover.margin.sign() == catallax_numbers::Sign::Positive);
 }
 
 /// The smooth loft as a numerical body, with the edge between its two

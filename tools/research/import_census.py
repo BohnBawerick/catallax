@@ -143,12 +143,22 @@ def observe(binary, path, key, expected_hash, raw, timeout, baseline, max_rss_mb
                                      (imported.get('source_intersection_checks') or [])),
         'source_pair_checked_count': (None if imported.get('source_intersection_checks') is None else
                                       sum(check['status'] == 'checked_no_crossing' for check in
-                                          imported['source_intersection_checks'])),
+                                          imported['source_intersection_checks'])
+                                      + sum(solid['apart_pairs'] for solid in
+                                            imported.get('source_pair_summary') or [])),
         'source_pair_unresolved': (None if imported.get('source_intersection_checks') is None else
                                   [{'solid': check['solid'], 'faces': check['faces'],
                                    'code': check['refusal']['code']} for check in
                                   imported['source_intersection_checks']
-                                  if check['status'] == 'unresolved']),
+                                  if check['status'] == 'unresolved']
+                                  + [{'solid': solid['solid'], 'face': face['face'], 'pairs': face['pairs'],
+                                      'code': face['refusal']['code']}
+                                     for solid in imported.get('source_pair_summary') or []
+                                     for face in solid['unresolved_faces']]
+                                  + [{'solid': solid['solid'], 'pairs': solid['unattempted_pairs'],
+                                      'code': 'self_intersection_not_verified'}
+                                     for solid in imported.get('source_pair_summary') or []
+                                     if solid.get('unattempted_pairs')]),
         'max_checked_residual_mm': imported.get('max_checked_residual_mm'),
         'referenced_faces': source.get('referenced_faces'),
         'face_kinds': source.get('face_kinds', {}),

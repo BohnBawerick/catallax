@@ -108,7 +108,7 @@ fn authority<'a>(
 enum Section {
     Apart,
     Analytic(AtlasSection),
-    Pair(AtlasPairMeeting),
+    Pair(Box<AtlasPairMeeting>),
 }
 
 fn section(atlas: &RationalAtlas, tool: &Surface, dec: &mut Decider) -> Result<Section, Refusal> {
@@ -127,7 +127,7 @@ fn section(atlas: &RationalAtlas, tool: &Surface, dec: &mut Decider) -> Result<S
         if matches!(&found, AtlasPairMeeting::Cells(cells) if cells.branches().is_empty()) {
             return Ok(Section::Apart);
         }
-        return Ok(Section::Pair(found));
+        return Ok(Section::Pair(Box::new(found)));
     }
     Err(refuse(
         "boolean.tolerant-tool-section",
@@ -199,6 +199,8 @@ pub(crate) fn prepare(
 ) -> Result<(), Refusal> {
     let mut pending = Vec::new();
     let mut rolling = Vec::new();
+    let mut tool_edges = None;
+    let mut tool_faces = None;
     for face in &body.definition().faces {
         if !matches!(face.surface, Surface::BSpline(_)) {
             continue;
@@ -227,7 +229,10 @@ pub(crate) fn prepare(
         let clip = clip::Clip::new(body, face);
         let mut entering = 0;
         let mut leaving = 0;
-        for edge in model.edges_of_body(tool) {
+        for &edge in tool_edges
+            .get_or_insert_with(|| model.edges_of_body(tool))
+            .iter()
+        {
             dec.charge_work(1)?;
             let hits =
                 edge_events(atlas, &clip, face.sense, model, edge, dec).map_err(|mut error| {
@@ -241,7 +246,10 @@ pub(crate) fn prepare(
             leaving += hits.leaving.len();
         }
         let mut components = 0;
-        for id in model.faces_of_body(tool) {
+        for &id in tool_faces
+            .get_or_insert_with(|| model.faces_of_body(tool))
+            .iter()
+        {
             dec.charge_work(1)?;
             let surface = model.geom().surface(model.face(id).surface);
             components += match section(atlas, surface, dec)? {
@@ -249,8 +257,10 @@ pub(crate) fn prepare(
                 Section::Analytic(found) => {
                     found.points().len() + found.curves().count() + found.branches().len()
                 }
-                Section::Pair(AtlasPairMeeting::Cells(found)) => found.branches().len(),
-                Section::Pair(AtlasPairMeeting::StraightBorder(_)) => 1,
+                Section::Pair(pair) => match *pair {
+                    AtlasPairMeeting::Cells(found) => found.branches().len(),
+                    AtlasPairMeeting::StraightBorder(_) => 1,
+                },
             };
         }
         pending.push(format!("{} (rational atlas with {} charts): {entering} entering, {leaving} leaving, {components} carrier components before clipping", face.key, atlas.charts().len()));

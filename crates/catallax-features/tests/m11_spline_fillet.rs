@@ -630,10 +630,15 @@ fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend(
     };
     assert_eq!(step.as_str(), "slot");
     assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
-    // The station seam divides the original side into two charts. The
-    // numerical rolling band has a separate, much finer atlas.
+    // The side was sectioned, but there is no whole-band proof yet.
     assert!(
-        refusal.detail.contains("rational atlas with 2 charts"),
+        refusal
+            .detail
+            .contains("#10 (rational atlas with 2 charts)")
+            && refusal
+                .detail
+                .contains("rolling section lacks a continuous fit proof")
+            && refusal.detail.contains("round/blend/"),
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");

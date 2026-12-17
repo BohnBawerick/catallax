@@ -181,3 +181,37 @@ impl<'a> Clip<'a> {
         Ok(inside)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_native_arc_can_cross_the_ray_between_its_endpoints() {
+        let mut dec = Decider::default();
+        // x=8t(1-t), y=2t-1; replacing the arc by its chord loses the crossing.
+        let curve = BSplineCurve::new(
+            2,
+            [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec(),
+            [(0, -1), (4, 0), (0, 1)]
+                .map(|(x, y)| Point3::new(Real::from_i64(x), Real::from_i64(y), Real::zero()))
+                .to_vec(),
+            vec![Real::one(); 3],
+            &mut dec,
+        )
+        .unwrap();
+        let mut hit = |x| {
+            arc(
+                &curve,
+                2,
+                curve.domain(),
+                &[Real::from_i64(x), Real::zero()],
+                32,
+                &mut dec,
+            )
+        };
+        assert!(hit(1).unwrap());
+        assert!(!hit(3).unwrap());
+        assert_eq!(hit(2).unwrap_err().code, "boolean.tolerant-trim-incidence");
+    }
+}

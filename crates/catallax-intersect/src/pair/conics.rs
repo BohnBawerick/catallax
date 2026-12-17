@@ -322,7 +322,7 @@ pub(super) fn parallel_cone_cylinder(
     sigma: &Real,
     dec: &mut Decider,
 ) -> Result<Option<Plan>, Refusal> {
-    if !is_zero(&c.axis.cross(&y.axis).norm_squared(), dec)? {
+    if !super::axes_parallel(&c.axis, &y.axis, dec)? {
         return Ok(None);
     }
     let foot = y.origin.plus(
@@ -386,8 +386,8 @@ pub(super) fn parallel_cones(
     rational: bool,
     dec: &mut Decider,
 ) -> Result<Option<Plan>, Refusal> {
-    if !is_zero(&a.axis.cross(&b.axis).norm_squared(), dec)?
-        || !is_zero(&(&a.slope - &b.slope), dec)?
+    if !super::axes_parallel(&a.axis, &b.axis, dec)?
+        || !super::zero_unless_apart(&(&a.slope - &b.slope), dec)?
     {
         return Ok(None);
     }

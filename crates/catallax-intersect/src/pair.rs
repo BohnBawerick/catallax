@@ -264,6 +264,28 @@ fn vector_zero(value: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
     is_zero(&value.norm_squared(), dec)
 }
 
+/// Whether a value is zero. Outward-rounded enclosures charge nothing, so a
+/// value whose enclosure is clear of zero costs no work; only an enclosure
+/// that holds zero gets the exact decision.
+fn zero_unless_apart(value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+    if !value.approx().contains_zero() {
+        return Ok(false);
+    }
+    is_zero(value, dec)
+}
+
+/// Whether two axes are parallel, free of charge for axes visibly apart.
+fn axes_parallel(a: &Vector3, b: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
+    let cross = a.cross(b);
+    if [&cross.x, &cross.y, &cross.z]
+        .into_iter()
+        .any(|value| !value.approx().contains_zero())
+    {
+        return Ok(false);
+    }
+    vector_zero(&cross, dec)
+}
+
 fn two_lines(base: Point3, v: Vector3, h2: Real, dirs: [Vector3; 2], first_positive: bool) -> Plan {
     let root = root_real(&h2);
     let offset = v.scaled(&root);
@@ -909,10 +931,10 @@ pub(super) fn traced_branches(
 ) -> Result<Option<Arc<Plan>>, Refusal> {
     let parallel = match (geom.surface(ids[0]), geom.surface(ids[1])) {
         (Surface::Cone(c), Surface::Cylinder(y)) | (Surface::Cylinder(y), Surface::Cone(c)) => {
-            vector_zero(&c.axis.cross(&y.axis), dec)?
+            axes_parallel(&c.axis, &y.axis, dec)?
         }
         (Surface::Cone(a), Surface::Cone(b)) => {
-            vector_zero(&a.axis.cross(&b.axis), dec)? && is_zero(&(&a.slope - &b.slope), dec)?
+            axes_parallel(&a.axis, &b.axis, dec)? && zero_unless_apart(&(&a.slope - &b.slope), dec)?
         }
         _ => false,
     };

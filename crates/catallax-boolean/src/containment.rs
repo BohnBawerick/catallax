@@ -347,7 +347,19 @@ fn ray_crossings(
         {
             continue;
         }
-        match locate(model, face, hit.point, dec)? {
+        let location = match locate(model, face, hit.point, dec) {
+            Ok(location) => location,
+            // A ray through a point where the support has no tangent plane,
+            // such as a cone's apex, is not generic: another ray decides.
+            // Only a refused location pays for this check.
+            Err(refusal) => {
+                if singular_on_support(model, face, hit.point, dec)? {
+                    return Ok(None);
+                }
+                return Err(refusal);
+            }
+        };
+        match location {
             Location::Outside => {}
             Location::Boundary => return Ok(None),
             Location::Inside => {
@@ -358,6 +370,21 @@ fn ray_crossings(
         }
     }
     Ok(Some(crossings))
+}
+
+/// Whether the face's support has a zero normal at the point.
+fn singular_on_support(
+    model: &Model,
+    face: FaceId,
+    point: catallax_shapes::PointId,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let position = model.geom().position(point);
+    let surface = model.geom().surface(model.face(face).surface);
+    let Ok(normal) = surface.normal_at(&position, dec) else {
+        return Ok(false);
+    };
+    Ok(sign(&normal.norm_squared(), dec, "boolean.classify-ambiguous")? == Sign::Zero)
 }
 
 pub(crate) fn ray_parity(

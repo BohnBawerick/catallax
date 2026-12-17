@@ -31,6 +31,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// How many times a panel may halve both ways where wide enclosures leave a
+/// division or square root undecided.
+const WIDE_SPLITS: u32 = 6;
+
 pub(crate) struct Face {
     programs: Vec<Program>,
     sources: Vec<Source>,
@@ -437,69 +441,68 @@ impl Face {
     }
 
     /// One panel of a term. As along a trace ([`crate::engine::trace_panel`]),
-    /// a panel whose section jets refuse over its range is halved while they
-    /// hold at its midpoint.
+    /// a panel whose section jets refuse over its range is halved along the
+    /// piece while they hold at its midpoint. A panel whose enclosures are
+    /// too wide to decide a division or square root is halved both ways.
     #[allow(clippy::too_many_arguments)]
     fn panel(
         &self,
         term: &Term,
         jets: &Jets<'_>,
         t: [Rational; 2],
-        tau: [&Rational; 2],
+        tau: [Rational; 2],
         base: &Ball,
         rule: Option<&crate::integrate::GaussRule>,
         split: u32,
         errors: &mut [f64; 2],
         work: &mut Work,
     ) -> Result<Vec<Ball>, Stop> {
-        match self.programs[term.program].boundary_panel(
+        let found = self.programs[term.program].boundary_panel(
             [&t[0], &t[1]],
-            tau,
+            [&tau[0], &tau[1]],
             base,
             jets,
             rule,
             errors,
             work,
-        ) {
+        );
+        let halves = |range: &[Rational; 2]| {
+            let middle = (&range[0] + &range[1]).mul_pow2(-1);
+            [
+                [range[0].clone(), middle.clone()],
+                [middle, range[1].clone()],
+            ]
+        };
+        let parts: Vec<([Rational; 2], [Rational; 2])> = match found {
             Err(Stop::Refusal(refusal))
                 if refusal.code == crate::engine::SECTION_JETS
                     && split < crate::engine::SECTION_SPLITS =>
             {
-                let [start, end] = t;
-                let middle = (&start + &end).mul_pow2(-1);
-                let point = work.rational(&middle)?;
+                let point = work.rational(&(&t[0] + &t[1]).mul_pow2(-1))?;
                 if jets.jets(&point, 1, work).is_err() {
                     return Err(Stop::Refusal(refusal));
                 }
-                let left = self.panel(
-                    term,
-                    jets,
-                    [start, middle.clone()],
-                    tau,
-                    base,
-                    rule,
-                    split + 1,
-                    errors,
-                    work,
-                )?;
-                let right = self.panel(
-                    term,
-                    jets,
-                    [middle, end],
-                    tau,
-                    base,
-                    rule,
-                    split + 1,
-                    errors,
-                    work,
-                )?;
-                left.iter()
-                    .zip(&right)
-                    .map(|(a, b)| work.add(a, b))
-                    .collect()
+                halves(&t).into_iter().map(|t| (t, tau.clone())).collect()
             }
-            other => other,
+            Err(Stop::Split) if split < WIDE_SPLITS => halves(&t)
+                .into_iter()
+                .flat_map(|t| halves(&tau).into_iter().map(move |tau| (t.clone(), tau)))
+                .collect(),
+            other => return other,
+        };
+        let mut sums: Option<Vec<Ball>> = None;
+        for (t, tau) in parts {
+            let values = self.panel(term, jets, t, tau, base, rule, split + 1, errors, work)?;
+            sums = Some(match sums {
+                None => values,
+                Some(sums) => sums
+                    .iter()
+                    .zip(&values)
+                    .map(|(a, b)| work.add(a, b))
+                    .collect::<Result<_, _>>()?,
+            });
         }
+        Ok(sums.expect("two or four parts"))
     }
 
     fn panels(
@@ -545,7 +548,7 @@ impl Face {
                         term,
                         &jets,
                         [t[0].clone(), t[1].clone()],
-                        [&tau[0], &tau[1]],
+                        [tau[0].clone(), tau[1].clone()],
                         &base,
                         rule.as_deref(),
                         0,

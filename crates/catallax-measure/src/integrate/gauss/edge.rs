@@ -11,8 +11,7 @@
 
 use super::*;
 
-/// Parts of a panel over which the remainder along its piece is bounded.
-const REMAINDER_PARTS: u32 = 8;
+use super::super::REMAINDER_PARTS;
 
 /// Taylor jets of a boundary piece's patch coordinates in its own parameter
 /// `t`. Coefficient `k` is the `k`th derivative divided by `k!`. Jets at a

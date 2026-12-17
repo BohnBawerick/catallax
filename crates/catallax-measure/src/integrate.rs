@@ -17,6 +17,9 @@ pub(crate) use gauss::{BoundaryJets, NativeArea, Rule as GaussRule};
 const ORDER: usize = 20;
 const SIZE: usize = ORDER + 1;
 
+/// Parts of a panel over which a remainder along a section is bounded.
+pub(crate) const REMAINDER_PARTS: u32 = 8;
+
 #[derive(Clone, Debug)]
 pub(crate) enum Stop {
     Budget,
@@ -873,15 +876,61 @@ impl Program {
         b: &Rational,
         work: &mut Work,
     ) -> Checked<Vec<Ball>> {
+        self.panel_in_parts(piece, a, b, 1, work)
+    }
+
+    /// [`Self::panel`], with the whole-panel remainder coefficient bounded as
+    /// the hull of its bounds on `parts` equal parts of the panel. An
+    /// implicit section's jets over a range widen much faster than the
+    /// range, so the parts give a tighter bound for the same panel.
+    pub(crate) fn panel_in_parts(
+        &self,
+        piece: &TracePiece,
+        a: &Rational,
+        b: &Rational,
+        parts: u32,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
         let midpoint = (a + b).mul_pow2(-1);
         let center = work.rational(&midpoint)?;
-        let range = work.interval(&a.clone().min(b.clone()), &a.clone().max(b.clone()))?;
+        let (low, high) = (a.clone().min(b.clone()), a.clone().max(b.clone()));
         // Symmetric integration uses center orders 0, 2, ..., ORDER-2.
         // Only the whole-panel remainder needs the full order.
         let at_center = input::<{ ORDER - 1 }>(piece, &center, work)?;
-        let on_range = input::<SIZE>(piece, &range, work)?;
         let center = self.evaluate(&at_center, Coefficients::Center, work)?;
-        let range = self.evaluate(&on_range, Coefficients::Remainder, work)?;
+        let range = if parts <= 1 {
+            let range = work.interval(&low, &high)?;
+            let on_range = input::<SIZE>(piece, &range, work)?;
+            self.evaluate(&on_range, Coefficients::Remainder, work)?
+        } else {
+            let step = (&high - &low) / Rational::from_i64(i64::from(parts));
+            let mut hull: Option<Vec<(Rational, Rational)>> = None;
+            for index in 0..parts {
+                let start = &low + &(&step * &Rational::from_i64(i64::from(index)));
+                let end = &start + &step;
+                let range = work.interval(&start, &end)?;
+                let on_range = input::<SIZE>(piece, &range, work)?;
+                let bounds = self.evaluate(&on_range, Coefficients::Remainder, work)?;
+                hull = Some(match hull {
+                    None => bounds
+                        .iter()
+                        .map(|b| (b[ORDER].lo(), b[ORDER].hi()))
+                        .collect(),
+                    Some(hull) => hull
+                        .into_iter()
+                        .zip(&bounds)
+                        .map(|((lo, hi), b)| (lo.min(b[ORDER].lo()), hi.max(b[ORDER].hi())))
+                        .collect(),
+                });
+            }
+            let mut range = Vec::new();
+            for (lo, hi) in hull.expect("at least one part") {
+                let mut jet: Jet = work.zeros();
+                jet[ORDER] = work.interval(&lo, &hi)?;
+                range.push(jet);
+            }
+            range
+        };
         center
             .iter()
             .zip(&range)

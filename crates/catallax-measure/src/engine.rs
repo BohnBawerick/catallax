@@ -118,6 +118,9 @@ struct Curved<'a> {
     torus: Option<crate::torus::Programs>,
     rectangle: Option<std::sync::Arc<crate::torus::rectangle::Domain>>,
     analytic_only: bool,
+    /// Parts over which a section trace panel bounds its remainder: one,
+    /// except on a body with a trimmed patch face, which main refused.
+    remainder_parts: u32,
 }
 
 enum Prepared<'a> {
@@ -661,10 +664,21 @@ pub(crate) fn measure_with_work(
             torus,
             rectangle,
             analytic_only,
+            remainder_parts: 1,
         }));
     }
     for band in marginals.finish() {
         prepared.push(Prepared::RationalPatch(band));
+    }
+    if prepared
+        .iter()
+        .any(|face| matches!(face, Prepared::TrimmedPatch(_)))
+    {
+        for face in &mut prepared {
+            if let Prepared::Curved(face) = face {
+                face.remainder_parts = crate::integrate::REMAINDER_PARTS;
+            }
+        }
     }
     // A band sets its effort by what the other faces leave, so it comes last.
     prepared.sort_by_key(|face| {
@@ -1165,11 +1179,14 @@ pub(crate) fn trace_panel(
     a: &Rational,
     b: &Rational,
     rectangle: bool,
+    parts: u32,
     split: u32,
     work: &mut Work,
 ) -> Result<Vec<Ball>, Stop> {
     let values = if rectangle {
         program.rectangle(piece, a, b, work)
+    } else if piece.encloses_tighter() {
+        program.panel_in_parts(piece, a, b, parts, work)
     } else {
         program.panel(piece, a, b, work)
     };
@@ -1180,8 +1197,26 @@ pub(crate) fn trace_panel(
             if piece.taylor(&point, 1, work.dec).is_err() {
                 return Err(Stop::Refusal(refusal));
             }
-            let left = trace_panel(program, piece, a, &middle, rectangle, split + 1, work)?;
-            let right = trace_panel(program, piece, &middle, b, rectangle, split + 1, work)?;
+            let left = trace_panel(
+                program,
+                piece,
+                a,
+                &middle,
+                rectangle,
+                parts,
+                split + 1,
+                work,
+            )?;
+            let right = trace_panel(
+                program,
+                piece,
+                &middle,
+                b,
+                rectangle,
+                parts,
+                split + 1,
+                work,
+            )?;
             left.iter()
                 .zip(&right)
                 .map(|(l, r)| work.add(l, r))
@@ -1300,8 +1335,16 @@ fn integrate_face(
                             + &(&step
                                 * &Rational::from_integer(catallax_numbers::Integer::from_u64(i)));
                         let b = &a + &step;
-                        let values =
-                            trace_panel(&compiled.boundary, piece, &a, &b, rectangle, 0, work)?;
+                        let values = trace_panel(
+                            &compiled.boundary,
+                            piece,
+                            &a,
+                            &b,
+                            rectangle,
+                            face.remainder_parts,
+                            0,
+                            work,
+                        )?;
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?

@@ -7,8 +7,9 @@
 //! anything outside the subset is refused with its entity and IGES type.
 //!
 //! Read: 186 manifold solid, 514 closed shell, 510 face, 508 loop, 504 edge list,
-//! 502 vertex list; 190 plane, 192 cylinder, 194 cone, 196 sphere, 198 torus and
-//! 128 rational B-spline surfaces; 110 line, 100 circular arc and 126 rational
+//! 502 vertex list; 190 plane, 192 cylinder, 194 cone, 196 sphere, 198 torus,
+//! 120 surface of revolution (see `iges_revolution`) and 128 rational B-spline
+//! surfaces; 110 line, 100 circular arc and 126 rational
 //! B-spline curves; 116 points, 123 directions and 124 orthonormal transforms.
 //! Parameter-space curves of loops are not read: the model-space curve decides,
 //! as it does for STEP.
@@ -39,6 +40,7 @@ use catallax_topology::FaceStyle;
 
 use crate::assembly::Part;
 
+use crate::iges_revolution::{Generatrix, RawRevolution, ReadSurface, Trim};
 use crate::iges_sew::{Patch, Piece};
 use crate::iges_source::{BoundaryRead, SourceBoundary, SourcePatch};
 use crate::{
@@ -795,6 +797,7 @@ pub(crate) struct Reader<'a> {
 }
 
 /// One trimmed or bounded surface taken into a scope, before sewing.
+#[allow(clippy::large_enum_variant)] // Each is moved once into its scope's list.
 pub(crate) enum Accepted {
     /// Converted by strict reading: exact support, exactly closed loops.
     Strict(Patch),
@@ -1506,7 +1509,7 @@ impl Reader<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             (self.int(p, 1)?, bounds, count > 0)
         };
-        let surface = self.surface(support);
+        let (surface, revolution) = self.support(support);
         let boundaries = bounds
             .into_iter()
             .map(|bound| SourceBoundary {
@@ -1520,6 +1523,7 @@ impl Reader<'_> {
             kind: e.kind,
             support,
             surface,
+            revolution,
             outer_given,
             boundaries,
         })
@@ -1529,17 +1533,29 @@ impl Reader<'_> {
     /// exactly and each boundary must close exactly, outer first.
     pub(crate) fn strict_patch(&self, source: SourcePatch) -> Result<Patch, ImportRefusal> {
         let name = format!("D{}", source.entity);
-        let surface = source.surface?;
+        let read = source.surface?;
         let mut loops = Vec::with_capacity(source.boundaries.len() + 1);
         if !source.outer_given {
-            loops.push(self.domain_boundary(&name, source.kind, source.support, &surface)?);
+            loops.push(self.domain_boundary(&name, source.kind, source.support, &read.surface)?);
         }
         for bound in source.boundaries {
             loops.push(crate::iges_sew::chain(&name, bound.read?.pieces)?);
         }
+        let mut sides = None;
+        if let Some(sweep) = &read.sweep {
+            let trims: Vec<Trim<'_>> = loops
+                .iter()
+                .flatten()
+                .map(|(piece, _)| (piece.name.as_str(), &piece.curve, &piece.start, &piece.end))
+                .collect();
+            sweep.require(&source.key, &trims)?;
+            sides = Some(sweep.sides(&source.key, &loops)?);
+        }
         Ok(Patch {
             name: source.key,
-            surface,
+            surface: read.surface,
+            agrees: read.agrees,
+            sides,
             loops,
         })
     }
@@ -1782,21 +1798,7 @@ impl Reader<'_> {
                 }))
             }
             126 => {
-                let mut spline = self.spline_curve(sequence, &motion)?;
-                if let Some(range) = self.curve_range(sequence)? {
-                    let [lo, hi] = spline.geometry.domain();
-                    if range != [lo.clone(), hi.clone()] {
-                        if !(lo <= &range[0] && range[0] < range[1] && &range[1] <= hi) {
-                            return Err(malformed(format!(
-                                "D{sequence} has a parameter range outside its knots"
-                            )));
-                        }
-                        spline.geometry = spline
-                            .geometry
-                            .extracted([&range[0], &range[1]], self.dec)
-                            .map_err(source_error)?;
-                    }
-                }
+                let spline = self.written_spline(sequence, &motion)?;
                 let g = &spline.geometry;
                 let (a, b) = (
                     g.controls()[0].clone(),
@@ -1814,6 +1816,30 @@ impl Reader<'_> {
             }
             kind => Err(unsupported(sequence, kind_text(kind, e.form))),
         }
+    }
+
+    /// A 126 restricted to its written parameter range.
+    fn written_spline(
+        &self,
+        sequence: usize,
+        motion: &Motion,
+    ) -> Result<StepSplineCurve, ImportRefusal> {
+        let mut spline = self.spline_curve(sequence, motion)?;
+        if let Some(range) = self.curve_range(sequence)? {
+            let [lo, hi] = spline.geometry.domain();
+            if range != [lo.clone(), hi.clone()] {
+                if !(lo <= &range[0] && range[0] < range[1] && &range[1] <= hi) {
+                    return Err(malformed(format!(
+                        "D{sequence} has a parameter range outside its knots"
+                    )));
+                }
+                spline.geometry = spline
+                    .geometry
+                    .extracted([&range[0], &range[1]], self.dec)
+                    .map_err(source_error)?;
+            }
+        }
+        Ok(spline)
     }
 
     /// A 126's written parameter range V(0), V(1), when present.
@@ -1835,7 +1861,7 @@ impl Reader<'_> {
     fn face(&self, sequence: usize, same_sense: bool) -> Result<Face, ImportRefusal> {
         self.untransformed(sequence)?;
         let p = self.params(sequence, &[510])?;
-        let surface = self.surface(self.int(p, 0)?)?;
+        let read = self.read_surface(self.int(p, 0)?)?;
         let count = self.int(p, 1)?;
         span(p, 3, count, 1)?;
         let outer = self.int(p, 2)? == 1;
@@ -1848,10 +1874,20 @@ impl Reader<'_> {
             bound.orientation = same_sense;
             loops.push(bound);
         }
+        if let Some(sweep) = &read.sweep {
+            let trims: Vec<Trim<'_>> = loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .map(|e| (e.edge.as_str(), &e.curve, &e.start.point, &e.end.point))
+                .collect();
+            sweep.require(&format!("D{sequence}"), &trims)?;
+        }
+        // The face's normal against its surface's, which a specialized
+        // surface of revolution may turn against the IGES normal.
         Ok(Face {
             name: format!("D{sequence}"),
-            surface,
-            same_sense,
+            surface: read.surface,
+            same_sense: same_sense == read.agrees,
             loops,
         })
     }
@@ -2058,9 +2094,149 @@ impl Reader<'_> {
         })
     }
 
-    fn surface(&self, sequence: usize) -> Result<Surface, ImportRefusal> {
+    /// A support surface, with its relation to the IGES definition.
+    fn read_surface(&self, sequence: usize) -> Result<ReadSurface, ImportRefusal> {
+        self.support(sequence).0
+    }
+
+    /// A support surface and, for a surface of revolution (120), its data as
+    /// written, which the repair route reads when strict reading refuses.
+    pub(crate) fn support(
+        &self,
+        sequence: usize,
+    ) -> (Result<ReadSurface, ImportRefusal>, Option<RawRevolution>) {
+        let placed = self
+            .entry(sequence)
+            .and_then(|e| Ok((e, self.placed(sequence)?)));
+        let (e, motion) = match placed {
+            Ok(placed) => placed,
+            Err(error) => return (Err(error), None),
+        };
+        if e.kind == 120 {
+            return match self.revolution(sequence, e, &motion) {
+                Ok(raw) => (raw.strict(self.dec), Some(raw)),
+                Err(error) => (Err(error), None),
+            };
+        }
+        (
+            self.surface(sequence, e, &motion).map(ReadSurface::plain),
+            None,
+        )
+    }
+
+    /// A surface of revolution (120) as written: L, C, SA, TA. Its axis line
+    /// and generatrix are placed by their own matrices, then by the 120's.
+    fn revolution(
+        &self,
+        sequence: usize,
+        e: &Entry,
+        motion: &Motion,
+    ) -> Result<RawRevolution, ImportRefusal> {
+        let p = &e.params;
+        let axis = self.int(p, 0)?;
+        let curve = self.int(p, 1)?;
+        let start = self.real(p, 2)?;
+        let terminate = self.real(p, 3)?;
+        let line = self.params(axis, &[110])?;
+        let placed = motion.after(&self.motion(axis)?);
+        let end = |at: usize| -> Result<Vec3, ImportRefusal> {
+            Ok(placed.point(&[
+                self.length(line, at)?,
+                self.length(line, at + 1)?,
+                self.length(line, at + 2)?,
+            ]))
+        };
+        let (a, b) = (end(0)?, end(3)?);
+        let generatrix = self
+            .generatrix(curve, &motion.after(&self.motion(curve)?))
+            .map_err(|error| match error {
+                ImportRefusal::Unsupported { type_name, .. } => unsupported(
+                    sequence,
+                    format!(
+                        "IGES 120 form {} (SURFACE OF REVOLUTION whose generatrix D{curve} is {type_name})",
+                        e.form
+                    ),
+                ),
+                other => other,
+            })?;
+        Ok(RawRevolution {
+            entity: sequence,
+            form: e.form,
+            axis: crate::exact::sub(&b, &a),
+            origin: a,
+            generatrix,
+            start,
+            terminate,
+        })
+    }
+
+    /// A 120's generatrix as written, in model space.
+    fn generatrix(&self, sequence: usize, motion: &Motion) -> Result<Generatrix, ImportRefusal> {
         let e = self.entry(sequence)?;
-        let motion = self.placed(sequence)?;
+        let p = &e.params;
+        match e.kind {
+            110 => {
+                let at = |i: usize| -> Result<Vec3, ImportRefusal> {
+                    Ok(motion.point(&[
+                        self.length(p, i)?,
+                        self.length(p, i + 1)?,
+                        self.length(p, i + 2)?,
+                    ]))
+                };
+                let (start, end) = (at(0)?, at(3)?);
+                if start == end {
+                    return Err(malformed(format!("D{sequence} is a line of zero length")));
+                }
+                Ok(Generatrix::Line {
+                    entity: sequence,
+                    start,
+                    end,
+                })
+            }
+            100 => {
+                let z = self.length(p, 0)?;
+                let local = |i: usize| -> Result<Vec3, ImportRefusal> {
+                    Ok([self.length(p, i)?, self.length(p, i + 1)?, z.clone()])
+                };
+                let (centre, start, end) = (local(1)?, local(3)?, local(5)?);
+                if start == centre {
+                    return Err(malformed(format!("D{sequence} is an arc of zero radius")));
+                }
+                let x = motion.rotate(&[Rational::one(), Rational::zero(), Rational::zero()]);
+                let y = motion.rotate(&[Rational::zero(), Rational::one(), Rational::zero()]);
+                Ok(Generatrix::Arc {
+                    entity: sequence,
+                    centre: motion.point(&centre),
+                    start: motion.point(&start),
+                    end: motion.point(&end),
+                    normal: cross(&x, &y),
+                })
+            }
+            126 => {
+                let curve = self.written_spline(sequence, motion)?;
+                let g = &curve.geometry;
+                if g.degree() == 1 && g.controls().len() == 2 && g.weights()[0] == g.weights()[1] {
+                    return Ok(Generatrix::Line {
+                        entity: sequence,
+                        start: g.controls()[0].clone(),
+                        end: g.controls()[1].clone(),
+                    });
+                }
+                Ok(Generatrix::Spline {
+                    entity: sequence,
+                    curve,
+                })
+            }
+            kind => Err(unsupported(sequence, kind_text(kind, e.form))),
+        }
+    }
+
+    fn surface(
+        &self,
+        sequence: usize,
+        e: &Entry,
+        motion: &Motion,
+    ) -> Result<Surface, ImportRefusal> {
         let p = &e.params;
         let located = |at: usize| -> Result<Vec3, ImportRefusal> {
             Ok(motion.point(&self.point(self.int(p, at)?)?))
@@ -2121,7 +2297,7 @@ impl Reader<'_> {
                     minor,
                 )
             }
-            (128, _) => Surface::BSpline(self.spline_surface(sequence, &motion)?),
+            (128, _) => Surface::BSpline(self.spline_surface(sequence, motion)?),
             (kind, form) => return Err(unsupported(sequence, kind_text(kind, form))),
         })
     }

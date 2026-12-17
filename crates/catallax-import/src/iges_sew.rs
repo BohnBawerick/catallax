@@ -42,6 +42,12 @@ pub(crate) struct Patch {
     /// The surface entity's directory entry, the face key.
     pub(crate) name: String,
     pub(crate) surface: Surface,
+    /// Whether the surface's normal is the IGES surface normal.
+    pub(crate) agrees: bool,
+    /// Which loops run against the IGES normal's directions for them (outer
+    /// counter-clockwise, others clockwise), when the surface's parameters
+    /// decide them, as for a surface of revolution.
+    pub(crate) sides: Option<Vec<bool>>,
     /// Chained loops, outer first, each piece with its direction of travel.
     pub(crate) loops: Vec<Vec<(Piece, bool)>>,
 }
@@ -302,9 +308,15 @@ struct Sided {
 fn sided(patch: &Patch) -> Sided {
     let keep = |surface: Surface| Sided {
         surface,
-        same_sense: true,
+        same_sense: patch.agrees,
         reversed: vec![false; patch.loops.len()],
     };
+    if let Some(reversed) = &patch.sides {
+        return Sided {
+            reversed: reversed.clone(),
+            ..keep(patch.surface.clone())
+        };
+    }
     let plane = match &patch.surface {
         Surface::BSpline(spline) => {
             if let Some(same_sense) = patch_side(spline, &patch.loops) {

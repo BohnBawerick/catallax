@@ -18,18 +18,21 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{BoundKind, Decider, Integer, Mark, MarkLog, Rational, Sign};
 use catallax_recipe::StepId;
-use catallax_topology::numerical::tolerance;
+use catallax_topology::numerical::tolerance::{self, EntityKind};
 use catallax_topology::{BodyId, Model};
 use serde::{Deserialize, Serialize};
 
 use crate::exact::{dot, isqrt, sub};
 use crate::iges::{Accepted, Reader, Sewing, Strict};
+use crate::iges_revolution::{RevolutionMove, Trim};
 use crate::iges_sew::Piece;
 use crate::iges_source::SourcePatch;
 use crate::{
-    DerivativeRef, ImportRefusal, Solid, SourceRef, StepFile, SurfaceModel, Vec3, sha256_hex,
+    Curve, DerivativeRef, ImportRefusal, Solid, SourceRef, StepFile, Surface, SurfaceModel, Vec3,
+    sha256_hex,
 };
 
 /// Format tag of [`IgesRepairPolicy`].
@@ -163,7 +166,12 @@ impl IgesRepairPolicy {
                 return Err(invalid("a selected repair needs an approver"));
             }
         }
-        Ok(Limits { operations })
+        Ok(Limits {
+            operations,
+            displacement,
+            representation,
+            beyond_resolution: self.beyond_resolution,
+        })
     }
 }
 
@@ -171,6 +179,31 @@ impl IgesRepairPolicy {
 pub(crate) struct Limits {
     /// The selected operations.
     pub operations: BTreeSet<IgesRepairOperation>,
+    /// The caller's limit on any movement against the source, in millimetres.
+    pub displacement: Rational,
+    /// The caller's limit on any representation error, in millimetres.
+    pub representation: Rational,
+    /// Whether a movement may exceed the file's stated resolution.
+    pub beyond_resolution: bool,
+}
+
+impl Limits {
+    /// Rule T3's cap for one class of entity: the automatic cap of its kind,
+    /// raised to the caller's limit when that limit is an opt-in above 0.01
+    /// mm, and the caller's own limit for every kind when it is smaller.
+    fn cap(&self, kind: IgesEntityKind) -> Rational {
+        let kind = match kind {
+            IgesEntityKind::Vertex => EntityKind::Vertex,
+            IgesEntityKind::Edge => EntityKind::Edge,
+            IgesEntityKind::Face => EntityKind::Face,
+        };
+        let automatic = tolerance::import_cap_mm();
+        if self.displacement < automatic {
+            return self.displacement.clone();
+        }
+        let opt_in = (self.displacement > automatic).then_some(&self.displacement);
+        tolerance::import_cap_for(kind, opt_in).unwrap_or_else(|_| self.displacement.clone())
+    }
 }
 
 /// The kind of source entity a movement belongs to, which fixes its rule T3
@@ -271,9 +304,12 @@ pub struct IgesComponent {
     pub faces: Vec<String>,
     /// What became of the component.
     pub outcome: IgesOutcome,
-    /// Why it was refused.
+    /// Strict reading's refusal of the component, when it did not read exactly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<ImportRefusal>,
+    /// Why the selected operations did not repair it, when it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_refusal: Option<ImportRefusal>,
     /// Measured trim gaps of a component that did not read exactly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<IgesTrimGap>,
@@ -338,12 +374,14 @@ impl OpenedIges {
             .any(|c| c.outcome == IgesOutcome::Repaired)
     }
 
-    /// The first component refusal, in reading order.
+    /// The first refused component's reason, in reading order: why a repair
+    /// that applied failed, or else strict reading's refusal.
     pub fn first_refusal(&self) -> Option<&ImportRefusal> {
         self.record
             .components
             .iter()
-            .find_map(|c| c.refusal.as_ref())
+            .filter(|c| c.outcome == IgesOutcome::Refused)
+            .find_map(|c| c.repair_refusal.as_ref().or(c.refusal.as_ref()))
     }
 
     /// Marks for the body each derived solid or surface model becomes, by name.
@@ -411,6 +449,9 @@ pub fn open_iges(
         return Err(refusal);
     }
     let sewing = RepairSewing {
+        limits: &limits,
+        resolution: parsed.resolution.clone(),
+        scale: parsed.scale.clone(),
         components: RefCell::new(Vec::new()),
         labels: RefCell::new(BTreeMap::new()),
     };
@@ -495,12 +536,17 @@ pub fn import_iges_repaired(
 }
 
 /// The repair route's sewing: one component at a time.
-struct RepairSewing {
+struct RepairSewing<'p> {
+    limits: &'p Limits,
+    /// The file's stated resolution in millimetres.
+    resolution: Option<Rational>,
+    /// Millimetres per model unit.
+    scale: Rational,
     components: RefCell<Vec<IgesComponent>>,
     labels: RefCell<BTreeMap<String, MarkLog>>,
 }
 
-impl Sewing for RepairSewing {
+impl Sewing for RepairSewing<'_> {
     fn accept(&self, _reader: &Reader<'_>, patch: SourcePatch) -> Result<Accepted, ImportRefusal> {
         Ok(Accepted::Source(patch))
     }
@@ -546,7 +592,7 @@ impl Sewing for RepairSewing {
 
 type Sewn = (Vec<Solid>, Vec<SurfaceModel>);
 
-impl RepairSewing {
+impl RepairSewing<'_> {
     /// One component: exact, repaired or refused. Only exhausted work is an
     /// error; every other failure is the component's refusal.
     fn component(
@@ -560,6 +606,7 @@ impl RepairSewing {
             faces: group.iter().map(|p| p.key.clone()).collect(),
             outcome: IgesOutcome::Exact,
             refusal: None,
+            repair_refusal: None,
             gaps: Vec::new(),
             movements: Vec::new(),
         };
@@ -568,13 +615,380 @@ impl RepairSewing {
             Err(ImportRefusal::ResourceLimit) => return Err(ImportRefusal::ResourceLimit),
             Err(refusal) => refusal,
         };
-        // No selected operation repairs what this component needs; its
-        // measured gaps are the diagnostic.
-        component.outcome = IgesOutcome::Refused;
+        let first = component.faces[0].clone();
         component.refusal = Some(refusal);
         component.gaps = trim_gaps(group);
-        Ok((None, component))
+        // A refused component keeps strict reading's refusal, and why an
+        // operation that applied could not repair it.
+        let failed = |mut component: IgesComponent, detail: Option<String>| {
+            component.outcome = IgesOutcome::Refused;
+            component.repair_refusal = detail.map(|detail| ImportRefusal::ValidationFailed {
+                id: first.clone(),
+                detail,
+            });
+            Ok((None, component))
+        };
+        // Each selected operation works on a private copy of the component.
+        let mut candidate: Vec<SourcePatch> = group.iter().map(|p| (*p).clone()).collect();
+        let mut moves: Vec<Move> = Vec::new();
+        let mut unrepaired: Option<String> = None;
+        if self
+            .limits
+            .operations
+            .contains(&IgesRepairOperation::ReconcileConstraints)
+        {
+            for patch in &mut candidate {
+                let Some(raw) = patch.revolution.clone() else {
+                    continue;
+                };
+                let pieces = readable_pieces(patch);
+                let trims: Vec<Trim<'_>> = pieces
+                    .iter()
+                    .map(|p| (p.name.as_str(), &p.curve, &p.start, &p.end))
+                    .collect();
+                match raw.reconcile(&patch.key, &trims, &self.limits.displacement, reader.dec) {
+                    Ok(reconciled) if reconciled.moves.is_empty() => {}
+                    Ok(reconciled) => {
+                        moves.extend(
+                            reconciled
+                                .moves
+                                .into_iter()
+                                .map(|m| Move::of_revolution(m, &patch.key)),
+                        );
+                        patch.surface = Ok(reconciled.surface);
+                    }
+                    Err(why) => {
+                        unrepaired.get_or_insert(why);
+                    }
+                }
+            }
+        }
+        if unrepaired.is_some() || moves.is_empty() {
+            return failed(component, unrepaired);
+        }
+        // Every strict check again, then the movement ledger, then a scratch
+        // build of each body.
+        let sewn = match strict_sew(reader, candidate.iter().cloned()) {
+            Ok(sewn) => sewn,
+            Err(ImportRefusal::ResourceLimit) => return Err(ImportRefusal::ResourceLimit),
+            Err(refusal) => {
+                return failed(
+                    component,
+                    Some(format!(
+                        "the repaired component does not read strictly: {refusal:?}"
+                    )),
+                );
+            }
+        };
+        let movements = match self.ledger(moves, &candidate) {
+            Ok(movements) => movements,
+            Err(why) => return failed(component, Some(why)),
+        };
+        if let Err(why) = self.verify(&sewn, reader) {
+            if catallax_numbers::current_operation_work().exhausted {
+                return Err(ImportRefusal::ResourceLimit);
+            }
+            return failed(component, Some(why));
+        }
+        component.outcome = IgesOutcome::Repaired;
+        component.movements = movements;
+        component.gaps.clear();
+        Ok((Some(sewn), component))
     }
+
+    /// Holds every movement to the policy: the caller's displacement limit
+    /// against the original source, rule T3's cap of its class on rule T4's
+    /// stored value, the file's resolution unless the policy goes beyond it,
+    /// the representation limit, and rule T5's clearance from features that
+    /// share no topology with it. Different movements of one entity add up,
+    /// so the total is bounded against the original source.
+    fn ledger(
+        &self,
+        moves: Vec<Move>,
+        candidate: &[SourcePatch],
+    ) -> Result<Vec<IgesMovement>, String> {
+        let mut merged: Vec<Move> = Vec::new();
+        for m in moves {
+            match merged
+                .iter_mut()
+                .find(|p| p.kind == m.kind && p.before == m.before)
+            {
+                // The same measurement, repeated for another face using it.
+                Some(previous)
+                    if previous.operation == m.operation && previous.definition == m.definition =>
+                {
+                    previous.upper = previous.upper.clone().max(m.upper);
+                    previous.lower = previous.lower.clone().max(m.lower);
+                    for u in m.uses {
+                        if !previous.uses.contains(&u) {
+                            previous.uses.push(u);
+                        }
+                    }
+                }
+                Some(previous) => {
+                    previous.upper = &previous.upper + &m.upper;
+                    previous.lower = previous.lower.clone().max(m.lower);
+                    previous.reason = format!("{}; {}", previous.reason, m.reason);
+                }
+                None => merged.push(m),
+            }
+        }
+        let margin = Rational::from_ratio(11, 10).expect("rule T4 margin");
+        let mut out = Vec::with_capacity(merged.len());
+        for m in merged {
+            let what = format!("{:?} {}", m.kind, m.before.join(", ")).to_lowercase();
+            if m.upper > self.limits.displacement {
+                return Err(format!(
+                    "{what} moves up to {} mm, over the approved source displacement of {} mm",
+                    up(&m.upper),
+                    up(&self.limits.displacement)
+                ));
+            }
+            let stored = &margin * &m.upper;
+            let cap = self.limits.cap(m.kind);
+            if stored > cap {
+                return Err(format!(
+                    "{what} stores {} mm under rule T4, over the rule T3 cap of {} mm for its class",
+                    up(&stored),
+                    up(&cap)
+                ));
+            }
+            let beyond = match &self.resolution {
+                Some(resolution) => &m.upper > resolution,
+                None => !m.upper.is_zero(),
+            };
+            if beyond && !self.limits.beyond_resolution {
+                return Err(format!(
+                    "{what} moves up to {} mm, beyond the file's resolution of {}, which the policy does not allow",
+                    up(&m.upper),
+                    self.resolution
+                        .as_ref()
+                        .map_or("none stated".into(), |r| format!("{} mm", up(r)))
+                ));
+            }
+            let representation = Rational::zero();
+            if representation > self.limits.representation {
+                return Err(format!("{what} exceeds the representation error limit"));
+            }
+            clearance(&m, &stored, candidate)?;
+            out.push(IgesMovement {
+                operation: m.operation,
+                before: m.before,
+                after: m.after,
+                uses: m.uses,
+                entity_kind: m.kind,
+                definition: m.definition,
+                reason: m.reason,
+                displacement_lower_mm: down(&m.lower),
+                displacement_upper_mm: up(&m.upper),
+                stored_mm: up(&stored),
+                cap_mm: up(&cap),
+                representation_error_upper_mm: decimal(&representation),
+                beyond_resolution: beyond,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A scratch build of every repaired body: no two faces pass through
+    /// each other, each solid builds with a positive volume and each surface
+    /// model builds.
+    fn verify(&self, sewn: &Sewn, reader: &Reader<'_>) -> Result<(), String> {
+        let file = StepFile {
+            mm_per_unit: self.scale.clone(),
+            solids: sewn.0.clone(),
+            surface_models: sewn.1.clone(),
+        };
+        crate::check_self_intersection(&file)
+            .map_err(|refusal| format!("the repaired component intersects itself: {refusal:?}"))?;
+        let mut scratch = Model::new();
+        for solid in &file.solids {
+            reader
+                .dec
+                .check_deadline()
+                .map_err(|_| "the work allowance ended".to_string())?;
+            let body = crate::build_solid(&mut scratch, solid, None)
+                .map_err(|refusal| format!("{} does not build: {refusal:?}", solid.name))?;
+            let measured = volume(
+                &scratch,
+                body,
+                &Accuracy::default(),
+                &mut Decider::default(),
+            )
+            .map_err(|_| format!("the volume of {} could not be measured", solid.name))?;
+            if measured.value.lo.sign() != Sign::Positive {
+                return Err(format!("{} is inside out or empty", solid.name));
+            }
+        }
+        for surface in &file.surface_models {
+            crate::build_surface_model(&mut scratch, surface, None)
+                .map_err(|refusal| format!("{} does not build: {refusal:?}", surface.name))?;
+        }
+        Ok(())
+    }
+}
+
+/// One movement a repair proposes, before the ledger holds it to the policy.
+pub(crate) struct Move {
+    pub operation: IgesRepairOperation,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub uses: Vec<String>,
+    pub kind: IgesEntityKind,
+    pub definition: String,
+    pub reason: String,
+    pub lower: Rational,
+    pub upper: Rational,
+    /// What rule T5 checks the movement's clearance from.
+    pub region: Region,
+}
+
+/// Where a movement happens, for rule T5.
+pub(crate) enum Region {
+    /// The whole face with this key.
+    Face(String),
+    /// A defining curve, not part of the topology: its surface's movement is
+    /// checked instead.
+    Definition,
+}
+
+impl Move {
+    fn of_revolution(m: RevolutionMove, face: &str) -> Self {
+        let entity = format!("D{}", m.entity);
+        Self {
+            operation: IgesRepairOperation::ReconcileConstraints,
+            before: vec![entity.clone()],
+            after: vec![entity],
+            uses: vec![face.into()],
+            kind: if m.curve {
+                IgesEntityKind::Edge
+            } else {
+                IgesEntityKind::Face
+            },
+            definition: m.definition,
+            reason: m.reason,
+            lower: m.lower,
+            upper: m.upper,
+            region: if m.curve {
+                Region::Definition
+            } else {
+                Region::Face(face.into())
+            },
+        }
+    }
+}
+
+/// The readable model-space pieces of a patch's boundaries, in written order.
+fn readable_pieces(patch: &SourcePatch) -> Vec<Piece> {
+    patch
+        .boundaries
+        .iter()
+        .filter_map(|b| b.read.as_ref().ok())
+        .flat_map(|read| read.pieces.iter().cloned())
+        .collect()
+}
+
+type Bounds3 = [Vec3; 2];
+
+fn hull(boxes: impl IntoIterator<Item = Bounds3>) -> Option<Bounds3> {
+    boxes.into_iter().reduce(|a, b| {
+        [
+            std::array::from_fn(|i| a[0][i].clone().min(b[0][i].clone())),
+            std::array::from_fn(|i| a[1][i].clone().max(b[1][i].clone())),
+        ]
+    })
+}
+
+fn around(centre: &Vec3, reach: &Rational) -> Bounds3 {
+    [
+        std::array::from_fn(|i| &centre[i] - reach),
+        std::array::from_fn(|i| &centre[i] + reach),
+    ]
+}
+
+fn points_box<'a>(points: impl IntoIterator<Item = &'a Vec3>) -> Option<Bounds3> {
+    hull(points.into_iter().map(|p| [p.clone(), p.clone()]))
+}
+
+/// A box holding a piece: a circle's box is its centre plus its radius on
+/// every axis, a spline's its control net's.
+fn piece_box(piece: &Piece) -> Option<Bounds3> {
+    match &piece.curve {
+        Curve::Line(..) => points_box([&piece.start, &piece.end]),
+        Curve::Circle(place, radius) => Some(around(&place.origin, radius)),
+        Curve::Ellipse(place, a, b) => Some(around(&place.origin, &a.clone().max(b.clone()))),
+        Curve::BSpline(spline) => points_box(spline.geometry.controls()),
+        Curve::Retained(_) => None,
+    }
+}
+
+/// A box holding a face: its closed support's box, or its spline net's, or
+/// else the box of its trims.
+fn face_box(patch: &SourcePatch, pieces: &[Piece]) -> Option<Bounds3> {
+    let support = match patch.surface.as_ref().map(|read| &read.surface) {
+        Ok(Surface::Sphere(place, radius)) => Some(around(&place.origin, radius)),
+        Ok(Surface::Torus(place, major, minor)) => Some(around(&place.origin, &(major + minor))),
+        Ok(Surface::BSpline(spline)) => points_box(spline.geometry.controls()),
+        _ => None,
+    };
+    support.or_else(|| hull(pieces.iter().filter_map(piece_box)))
+}
+
+fn box_distance2(a: &Bounds3, b: &Bounds3) -> Rational {
+    (0..3).fold(Rational::zero(), |sum, i| {
+        let gap = (&a[0][i] - &b[1][i])
+            .max(&b[0][i] - &a[1][i])
+            .max(Rational::zero());
+        sum + &gap * &gap
+    })
+}
+
+/// Rule T5 for one movement: every trim piece that shares no point with the
+/// moved face must stay more than twice the stored movement away, proved by
+/// boxes. An exact neighbour has no tolerance of its own.
+fn clearance(m: &Move, stored: &Rational, candidate: &[SourcePatch]) -> Result<(), String> {
+    let Region::Face(key) = &m.region else {
+        return Ok(());
+    };
+    let Some(patch) = candidate.iter().find(|p| &p.key == key) else {
+        return Ok(());
+    };
+    let own = readable_pieces(patch);
+    let points: BTreeSet<&Vec3> = own.iter().flat_map(|p| [&p.start, &p.end]).collect();
+    let Some(face) = face_box(patch, &own) else {
+        return Err(format!("rule T5: face {key} has no bounds to check"));
+    };
+    let reach = &Rational::from_i64(2) * stored;
+    for other in candidate.iter().filter(|p| &p.key != key) {
+        for piece in readable_pieces(other) {
+            if points.contains(&piece.start) || points.contains(&piece.end) {
+                continue;
+            }
+            let near =
+                piece_box(&piece).is_none_or(|b| box_distance2(&face, &b) <= &reach * &reach);
+            if near {
+                return Err(format!(
+                    "rule T5: piece {} of face {} is not proved more than {} mm from face {key}, twice its stored movement",
+                    piece.name,
+                    other.key,
+                    up(&reach)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A decimal at or above `q`.
+fn up(q: &Rational) -> String {
+    q.to_decimal_exact()
+        .unwrap_or_else(|| q.to_decimal_bounds(12).1)
+}
+
+/// A decimal at or below `q`.
+fn down(q: &Rational) -> String {
+    q.to_decimal_exact()
+        .unwrap_or_else(|| q.to_decimal_bounds(12).0)
 }
 
 /// Strict conversion and sewing of one component's surfaces.

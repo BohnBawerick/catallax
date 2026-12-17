@@ -7,8 +7,9 @@
 //! curve spaces, so a repair can name exactly what it would move and leave the
 //! rest as written. Entity keys are scoped to the source's SHA-256.
 
+use crate::ImportRefusal;
+use crate::iges_revolution::{RawRevolution, ReadSurface};
 use crate::iges_sew::Piece;
-use crate::{ImportRefusal, Surface};
 
 /// A trimmed or bounded surface as written.
 #[derive(Clone, Debug)]
@@ -23,7 +24,10 @@ pub(crate) struct SourcePatch {
     /// The support surface's directory entry.
     pub support: usize,
     /// The support read exactly, or strict reading's refusal of it.
-    pub surface: Result<Surface, ImportRefusal>,
+    pub surface: Result<ReadSurface, ImportRefusal>,
+    /// A surface of revolution's data as written, which the repair route
+    /// reconciles when strict reading refuses them.
+    pub revolution: Option<RawRevolution>,
     /// Whether an outer boundary is written. Otherwise the support's own
     /// domain bounds the face.
     pub outer_given: bool,

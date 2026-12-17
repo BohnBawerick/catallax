@@ -29,6 +29,7 @@ mod hull;
 mod iges;
 /// The explicit IGES repair route: a caller's policy, the record and the derived bodies.
 pub mod iges_repair;
+mod iges_revolution;
 mod iges_sew;
 mod iges_source;
 mod incidence;

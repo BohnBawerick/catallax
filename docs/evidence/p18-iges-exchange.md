@@ -96,7 +96,8 @@ or charged work changes on a case that built before.
 
 ## Left for later
 
-- Surfaces of revolution (120) and other swept IGES surfaces.
+- Swept IGES surfaces other than surfaces of revolution (120), which strict
+  reading now reads by exact identity.
 - Trim gaps such as case 3845, which need recorded local tolerances.
 - Partly trimmed spline faces other than parallelogram planes. The exact
   builder admits only whole rational patches.

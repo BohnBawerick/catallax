@@ -48,14 +48,14 @@ Each OpenCASCADE volume lies within Catallax's enclosure of the original part's 
 
 ## Census controls
 
-All 822 published Phase 6 passes ran through the census observer on base `b932fbe2bcd8fd3e1965c8f07e00c455fee78e78` and on `20219f7b705b7b34924067ce082f5166d7e7653c`, at the default allowance of 20 million and at `u64::MAX`. That revision differs from this change's head only by a lifetime elision and a merge of main that touches no import code. Every response was identical, work included.
+All 822 published Phase 6 passes ran through the census observer on main `1e65ba4bc68e9a50d16d998578999a8630eb1274` and on this change merged with it, `f71af407273588d506f69e5ae12f629d32ba6846`, at the default allowance of 20 million and at `u64::MAX`. Every response was identical, work included. An earlier run against main `b932fbe2bcd8fd3e1965c8f07e00c455fee78e78` gave the same result.
 
-| Work allowance | Identical responses | Charged work, base | Charged work, head |
+| Work allowance | Identical responses | Charged work, main | Charged work, this change |
 | --- | ---: | ---: | ---: |
-| Default (20 million), opening | 822 / 822 | 2,385,393,892 | 2,385,393,892 |
-| Default (20 million), export | 822 / 822 | 358,424,116 | 358,424,116 |
-| Uncapped, opening | 822 / 822 | 1,537,714,946,438 | 1,537,714,946,438 |
-| Uncapped, export | 822 / 822 | 531,787,472 | 531,787,472 |
+| Default (20 million), opening | 822 / 822 | 2,396,368,926 | 2,396,368,926 |
+| Default (20 million), export | 822 / 822 | 358,633,136 | 358,633,136 |
+| Uncapped, opening | 822 / 822 | 1,537,763,874,202 | 1,537,763,874,202 |
+| Uncapped, export | 822 / 822 | 532,094,708 | 532,094,708 |
 
 The rerun follows the [circular hole nesting procedure](numerical-circular-hole-nesting.md#rerun-procedure) with one difference: the observer now takes `--work-limit=N`, so it needs no patch, and its responses carry no refunded or uncharged counters.
 

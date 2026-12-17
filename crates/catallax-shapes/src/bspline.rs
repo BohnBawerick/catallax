@@ -270,7 +270,7 @@ impl Net {
                             if weight.is_zero() {
                                 Ball::from_rational(&Rational::zero(), precision)
                             } else {
-                                Ball::from_rational(&(control[axis].mid() / &weight), precision)
+                                Ball::from_rational(&(&control[axis].mid() / &weight), precision)
                             }
                         })
                     });

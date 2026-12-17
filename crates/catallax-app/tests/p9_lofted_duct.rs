@@ -42,7 +42,7 @@ fn each_loft_builds_from_algebraic_charts() {
     // the definition integrated in floating point, without Catallax, to about
     // 1e-10. A unit-wide enclosure keeps this test to seconds; at 1e-6 the
     // outer loft's enclosure also holds its witness (see
-    // docs/evidence/p9-algebraic-lofts.md).
+    // docs/evidence/edit-chain-lofted-duct-lofts.md).
     for (first, result, volume) in [
         ("outer_inlet", "outer", "24448.303020513"),
         ("inner_inlet", "inner", "18597.812119658"),

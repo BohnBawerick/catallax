@@ -1,6 +1,6 @@
-# P9 lofts with algebraic chart coefficients
+# Lofted duct: lofts with algebraic chart coefficients
 
-ROADMAP 6.2 counts the [P9 lofted duct](../../tools/checkpoint/phase2/P9-lofted-duct.json) among the three phase-2 edit chains. Its outer loft runs from a 40 by 20 rounded rectangle at z = 0 to a radius-12 circle at z = 40; the inner loft from a 36 by 16 rounded rectangle at z = -1 to a radius-10 circle at z = 41. On main 75de0c8a9 both lofts refuse. This page records why, what changed and how the bodies now built were checked. The subtract that makes the duct is a separate change.
+ROADMAP 6.2 counts the phase-2 [lofted duct](../../tools/checkpoint/phase2/P9-lofted-duct.json) among its three target edit chains. Its outer loft runs from a 40 by 20 rounded rectangle at z = 0 to a radius-12 circle at z = 40; the inner loft from a 36 by 16 rounded rectangle at z = -1 to a radius-10 circle at z = 41. At the edit-chain recount on main a82cb6f23 the outer loft refuses, and the inner loft refuses the same way when built alone. This page records why, what changed and how the bodies now built were checked. The subtract that makes the duct is a separate change.
 
 ## Why the carriers are algebraic
 
@@ -16,7 +16,7 @@ Measured on a shared build station in release builds, by probes inside the loft 
 
 ## Change
 
-- **Loft positivity** (`loft/proof.rs`, `loft/proof/bernstein.rs`). Where one ball evaluation does not prove a polynomial with algebraic coefficients positive on its box, the polynomial's tensor Bernstein form on the box is split by de Casteljau until every coefficient is positive or 16,384 cells are spent. Then the previous ball cover runs as before. Polynomials with rational coefficients keep the ball cover alone. For P9 the Bernstein form proves every polar span without splitting; the proof costs 2.2M work.
+- **Loft positivity** (`loft/proof.rs`, `loft/proof/bernstein.rs`). Where one ball evaluation does not prove a polynomial with algebraic coefficients positive on its box, the polynomial's tensor Bernstein form on the box is split by de Casteljau until every coefficient is positive or 16,384 cells are spent. Then the previous ball cover runs as before. Polynomials with rational coefficients keep the ball cover alone. For the duct the Bernstein form proves every polar span without splitting; the proof costs 2.2M work.
 - **Chart cover** (`rational_patch/ball_bounds.rs`, `RationalAtlas::partition_with_ball_bounds`). Each knot span's homogeneous Bernstein controls are enclosed once at 128 bits, and the tangent numerators `W X' - X W'` are formed from them as Bernstein nets of balls. A coefficient that cancels exactly becomes a ball of the working width about zero. Each cell restricts the nets by de Casteljau and bounds its derivatives by the coefficient hulls over `W^2`. A cell's projection comes from rounded centre tangents of the same nets; only that projection's margin is proved, so it need not be exact.
 - **Joins** (`loft::proof::smooth_joins`, `RationalAtlas::joined`). Where every section's incoming and outgoing tangents at an interval boundary are parallel with a positive dot product, the ruled or two-station surface has one tangent plane along that whole boundary. The atlas takes those joins without proving them again. It decides every other knot line once, from the two source spans, instead of once per cell pair. A crease shows as a cross-product coefficient of the two normal rows whose enclosure excludes zero, and needs no exact zero proof. Remaining seam identities screen their coefficients with 64-bit enclosures before any exact zero proof.
 
@@ -24,7 +24,7 @@ All of this runs only for lofts whose sections have algebraic coordinates. Every
 
 ## Results
 
-Release builds on the same station, with this change and the default 100M allowance per phase. The scoreboard runs used the loft steps of the P9 recipe alone, through the same head-to-head driver and OCCT 8.0.1.1 check as the edit-chain scoreboard.
+Release builds on the same station, with this change and the default 100M allowance per phase. The scoreboard runs used the loft steps of the duct recipe alone, through the same head-to-head driver and OCCT 8.0.1.1 check as the edit-chain scoreboard.
 
 | Loft | Build work | Build time | Chart grid | Model faces | STEP faces | STEP work | OCCT check |
 |---|---|---|---|---|---|---|---|

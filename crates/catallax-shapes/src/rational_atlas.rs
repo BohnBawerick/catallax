@@ -69,6 +69,17 @@ type CertifiedCover = (Vec<Band>, Vec<Band>, Vec<RationalPatch>);
 
 const NO_JOINS: [Vec<Rational>; 2] = [Vec::new(), Vec::new()];
 
+/// What a source with algebraic coefficients brings to its join decisions.
+#[derive(Clone, Copy)]
+struct AlgebraicJoins<'a> {
+    /// Knots per axis, a periodic axis's domain end included, where the
+    /// caller has proved that the rows on either side are the same points
+    /// with one tangent plane and one normal orientation.
+    proved: &'a [Vec<Rational>; 2],
+    /// Each knot span's ball nets, which decide every other knot line once.
+    nets: &'a BTreeMap<[usize; 2], BallBounds>,
+}
+
 enum CoverProof<'a> {
     General,
     Polynomial(&'a BTreeMap<[usize; 2], PolynomialBounds>),
@@ -233,16 +244,7 @@ impl RationalAtlas {
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let cover = cover(&source, CoverProof::General, dec)?;
-        Self::joined(
-            source,
-            periodic,
-            Bounds::General,
-            false,
-            &NO_JOINS,
-            None,
-            cover,
-            dec,
-        )
+        Self::joined(source, periodic, Bounds::General, false, None, cover, dec)
     }
 
     /// [`Self::partition`] for a source with algebraic coefficients. Each
@@ -279,8 +281,10 @@ impl RationalAtlas {
             periodic,
             Bounds::Balls,
             false,
-            joins,
-            Some(&bounds),
+            Some(AlgebraicJoins {
+                proved: joins,
+                nets: &bounds,
+            }),
             cover,
             dec,
         )
@@ -300,7 +304,6 @@ impl RationalAtlas {
             [false, false],
             Bounds::General,
             true,
-            &NO_JOINS,
             None,
             cover,
             dec,
@@ -326,7 +329,6 @@ impl RationalAtlas {
             periodic,
             Bounds::Polynomial,
             false,
-            &NO_JOINS,
             None,
             cover,
             dec,
@@ -341,16 +343,7 @@ impl RationalAtlas {
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let cover = cover(&source, CoverProof::Graph(frame), dec)?;
-        Self::joined(
-            source,
-            [false; 2],
-            Bounds::Graph,
-            false,
-            &NO_JOINS,
-            None,
-            cover,
-            dec,
-        )
+        Self::joined(source, [false; 2], Bounds::Graph, false, None, cover, dec)
     }
 
     /// Re-admit a rewritten source with this atlas's finite-cover method and
@@ -380,8 +373,7 @@ impl RationalAtlas {
         periodic: [bool; 2],
         bounds: Bounds,
         smooth_source: bool,
-        joins: &[Vec<Rational>; 2],
-        screen: Option<&BTreeMap<[usize; 2], BallBounds>>,
+        algebraic: Option<AlgebraicJoins<'_>>,
         (u, v, patches): CertifiedCover,
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
@@ -419,16 +411,16 @@ impl RationalAtlas {
                     let multiplicity = source.knots()[axis].iter().filter(|k| *k == knot).count();
                     let smooth = if (!wrap
                         && (smooth_source || same_span || multiplicity < source.degrees()[axis]))
-                        || joins[axis].contains(knot)
+                        || algebraic.is_some_and(|joins| joins.proved[axis].contains(knot))
                     {
                         true
                     } else {
                         let check = wrap || multiplicity > source.degrees()[axis];
-                        match screen {
+                        match algebraic {
                             // Algebraic sources decide each knot line once,
                             // from their source spans: every cell pair along
                             // it between the same two spans has one answer.
-                            Some(screen) => {
+                            Some(AlgebraicJoins { nets, .. }) => {
                                 let key =
                                     (axis, [ub.source_span, vb.source_span], next_span, check);
                                 match seams.get(&key) {
@@ -438,8 +430,8 @@ impl RationalAtlas {
                                         // already make equal keep their exact
                                         // position check.
                                         let smooth = (check
-                                            || !screen[&key.1].proves_crease(
-                                                &screen[&key.2],
+                                            || !nets[&key.1].proves_crease(
+                                                &nets[&key.2],
                                                 axis,
                                                 dec,
                                             )?)

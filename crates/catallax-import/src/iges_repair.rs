@@ -35,6 +35,8 @@ use crate::{
     sha256_hex,
 };
 
+mod gaps;
+
 /// Format tag of [`IgesRepairPolicy`].
 pub const IGES_REPAIR_POLICY_FORMAT: &str = "catallax-iges-repair-policy/1";
 /// Format tag of [`IgesRepairRecord`].
@@ -663,6 +665,20 @@ impl RepairSewing<'_> {
                 }
             }
         }
+        if unrepaired.is_none()
+            && self
+                .limits
+                .operations
+                .contains(&IgesRepairOperation::CloseTrimGaps)
+        {
+            match gaps::close(&mut candidate, reader.dec) {
+                Ok(found) => moves.extend(found),
+                Err(gaps::Unclosed::Exhausted(refusal)) => return Err(refusal),
+                Err(gaps::Unclosed::Refused(why)) => {
+                    unrepaired.get_or_insert(why);
+                }
+            }
+        }
         if unrepaired.is_some() || moves.is_empty() {
             return failed(component, unrepaired);
         }
@@ -847,6 +863,10 @@ pub(crate) struct Move {
 pub(crate) enum Region {
     /// The whole face with this key.
     Face(String),
+    /// A trim piece, as repaired.
+    Piece(Box<Piece>),
+    /// A vertex, as repaired.
+    Point(Vec3),
     /// A defining curve, not part of the topology: its surface's movement is
     /// checked instead.
     Definition,
@@ -944,31 +964,57 @@ fn box_distance2(a: &Bounds3, b: &Bounds3) -> Rational {
 }
 
 /// Rule T5 for one movement: every trim piece that shares no point with the
-/// moved face must stay more than twice the stored movement away, proved by
-/// boxes. An exact neighbour has no tolerance of its own.
+/// moved face, piece or vertex must stay more than twice the stored movement
+/// away, proved by boxes. An exact neighbour has no tolerance of its own.
 fn clearance(m: &Move, stored: &Rational, candidate: &[SourcePatch]) -> Result<(), String> {
-    let Region::Face(key) = &m.region else {
-        return Ok(());
-    };
-    let Some(patch) = candidate.iter().find(|p| &p.key == key) else {
-        return Ok(());
-    };
-    let own = readable_pieces(patch);
-    let points: BTreeSet<&Vec3> = own.iter().flat_map(|p| [&p.start, &p.end]).collect();
-    let Some(face) = face_box(patch, &own) else {
-        return Err(format!("rule T5: face {key} has no bounds to check"));
-    };
+    let (what, bounds, touching, own_face): (String, Bounds3, BTreeSet<Vec3>, Option<&str>) =
+        match &m.region {
+            Region::Definition => return Ok(()),
+            Region::Face(key) => {
+                let Some(patch) = candidate.iter().find(|p| &p.key == key) else {
+                    return Ok(());
+                };
+                let own = readable_pieces(patch);
+                let Some(bounds) = face_box(patch, &own) else {
+                    return Err(format!("rule T5: face {key} has no bounds to check"));
+                };
+                let touching = own
+                    .iter()
+                    .flat_map(|p| [p.start.clone(), p.end.clone()])
+                    .collect();
+                (format!("face {key}"), bounds, touching, Some(key.as_str()))
+            }
+            Region::Piece(piece) => {
+                let Some(bounds) = piece_box(piece) else {
+                    return Err(format!(
+                        "rule T5: piece {} has no bounds to check",
+                        piece.name
+                    ));
+                };
+                let touching = [piece.start.clone(), piece.end.clone()].into();
+                (format!("piece {}", piece.name), bounds, touching, None)
+            }
+            Region::Point(p) => (
+                format!("the vertex at ({})", coordinates(p).join(", ")),
+                [p.clone(), p.clone()],
+                [p.clone()].into(),
+                None,
+            ),
+        };
     let reach = &Rational::from_i64(2) * stored;
-    for other in candidate.iter().filter(|p| &p.key != key) {
+    for other in candidate
+        .iter()
+        .filter(|p| Some(p.key.as_str()) != own_face)
+    {
         for piece in readable_pieces(other) {
-            if points.contains(&piece.start) || points.contains(&piece.end) {
+            if touching.contains(&piece.start) || touching.contains(&piece.end) {
                 continue;
             }
             let near =
-                piece_box(&piece).is_none_or(|b| box_distance2(&face, &b) <= &reach * &reach);
+                piece_box(&piece).is_none_or(|b| box_distance2(&bounds, &b) <= &reach * &reach);
             if near {
                 return Err(format!(
-                    "rule T5: piece {} of face {} is not proved more than {} mm from face {key}, twice its stored movement",
+                    "rule T5: piece {} of face {} is not proved more than {} mm from {what}, twice its stored movement",
                     piece.name,
                     other.key,
                     up(&reach)

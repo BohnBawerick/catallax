@@ -2,12 +2,19 @@
 //! runs only for operations a caller's policy selects, and every component's
 //! outcome is recorded against the immutable source.
 
-use catallax_import::iges_repair::{IGES_REPAIR_FORMAT, IgesOutcome};
-use catallax_import::{
-    IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, ImportRefusal, open_iges, read_iges,
-    reopen_iges, sha256_hex,
+use catallax_import::iges_repair::{
+    IGES_REPAIR_FORMAT, IGES_REPAIR_MARK, IgesComponent, IgesEntityKind, IgesOutcome,
 };
-use catallax_numbers::Decider;
+use catallax_import::{
+    IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, ImportRefusal, import_iges_repaired,
+    open_iges, read_iges, reopen_iges, sha256_hex,
+};
+use catallax_measure::{Accuracy, area, volume};
+use catallax_numbers::{Decider, Rational};
+use catallax_topology::{BodyKind, Model};
+
+mod iges_fixture;
+use iges_fixture::Fixture;
 
 fn case(name: &str) -> Vec<u8> {
     std::fs::read(format!("tests/fixtures/iges/exchange/{name}.igs")).unwrap()
@@ -208,4 +215,258 @@ fn a_record_reopens_only_against_its_source_and_policy() {
         reopen_iges(&bytes, &edited, &Decider::default()),
         Err(ImportRefusal::ValidationFailed { .. })
     ));
+}
+
+fn close(limit: &str) -> IgesRepairPolicy {
+    IgesRepairPolicy::new(&[IgesRepairOperation::CloseTrimGaps], limit, "test").beyond_resolution()
+}
+
+fn only(opened: &catallax_import::OpenedIges) -> &IgesComponent {
+    let [component] = opened.record().components.as_slice() else {
+        panic!("{:?}", opened.record());
+    };
+    component
+}
+
+fn detail(component: &IgesComponent) -> &str {
+    match &component.repair_refusal {
+        Some(ImportRefusal::ValidationFailed { detail, .. }) => detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Builds a repaired file and returns the measured volume or area of its one
+/// body, which must contain \`expected\`, and its kind.
+fn build(bytes: &[u8], policy: &IgesRepairPolicy, expected: i64) -> BodyKind {
+    let mut model = Model::new();
+    let (bodies, _) =
+        import_iges_repaired(&mut model, bytes, &sha256_hex(bytes), "case", policy, None)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+    let [body] = bodies.as_slice() else {
+        panic!("{bodies:?}");
+    };
+    let kind = model.body(*body).kind;
+    let value = match kind {
+        BodyKind::Solid => {
+            assert_eq!(model.faces_of_body(*body).len(), 6);
+            volume(&model, *body, &Accuracy::default(), &mut Decider::default())
+        }
+        _ => area(&model, *body, &Accuracy::default(), &mut Decider::default()),
+    }
+    .unwrap()
+    .value;
+    let q = Rational::from_i64(expected);
+    assert!(value.lo <= q && q <= value.hi, "{value:?}");
+    assert!(
+        model
+            .body(*body)
+            .marks
+            .iter()
+            .any(|m| m.code == IGES_REPAIR_MARK)
+    );
+    kind
+}
+
+#[test]
+fn the_box_closes_its_gap_by_extending_the_shared_segment_to_its_corner() {
+    let bytes = case(GAP);
+    let opened = open(&bytes, &close("0.02")).unwrap();
+    let component = only(&opened);
+    assert_eq!(component.outcome, IgesOutcome::Repaired, "{component:?}");
+    let moved: Vec<(Vec<String>, IgesEntityKind, &str, &str, &str)> = component
+        .movements
+        .iter()
+        .map(|m| {
+            (
+                m.before.clone(),
+                m.entity_kind,
+                m.displacement_upper_mm.as_str(),
+                m.stored_mm.as_str(),
+                m.cap_mm.as_str(),
+            )
+        })
+        .collect();
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // The segment's two uses move 0.01 mm along their own line, to where the
+    // other pieces meet; rule T4 stores 0.011 mm, inside the opt-in cap.
+    assert_eq!(
+        moved,
+        [
+            (
+                names(&["D3"]),
+                IgesEntityKind::Edge,
+                "0.01",
+                "0.011",
+                "0.02"
+            ),
+            (
+                names(&["D73"]),
+                IgesEntityKind::Edge,
+                "0.01",
+                "0.011",
+                "0.02"
+            ),
+            (
+                names(&["D3:2", "D73:1"]),
+                IgesEntityKind::Vertex,
+                "0.01",
+                "0.011",
+                "0.02"
+            ),
+        ]
+    );
+    assert!(component.movements.iter().all(|m| m.beyond_resolution));
+    assert_eq!(component.movements[2].uses, ["D15", "D79"]);
+    assert!(component.gaps.is_empty());
+    assert_eq!(build(&bytes, &close("0.02"), 6000), BodyKind::Solid);
+    // Reopening measures again and gives the same record.
+    let again = reopen_iges(&bytes, opened.record(), &Decider::default()).unwrap();
+    assert_eq!(again.record(), opened.record());
+}
+
+#[test]
+fn the_box_needs_an_opt_in_at_least_rule_t4s_stored_movement() {
+    let bytes = case(GAP);
+    // The edge stores 0.011 mm: over the automatic 0.01 mm edge cap and an
+    // opt-in just below it, inside an opt-in at it.
+    for limit in ["0.01", "0.0109"] {
+        let opened = open(&bytes, &close(limit)).unwrap();
+        let component = only(&opened);
+        assert_eq!(component.outcome, IgesOutcome::Refused, "{limit}");
+        assert!(
+            detail(component).contains("rule T3 cap"),
+            "{limit}: {}",
+            detail(component)
+        );
+        assert!(opened.file().solids.is_empty());
+    }
+    assert_eq!(build(&bytes, &close("0.011"), 6000), BodyKind::Solid);
+    // 0.01 mm is far beyond the file's 1e-6 mm resolution.
+    let within = IgesRepairPolicy::new(&[IgesRepairOperation::CloseTrimGaps], "0.02", "test");
+    let opened = open(&bytes, &within).unwrap();
+    assert!(detail(only(&opened)).contains("beyond the file's resolution"));
+}
+
+#[test]
+fn the_segment_closes_in_either_written_direction() {
+    let text = String::from_utf8(case(GAP)).unwrap();
+    let (forward, backward) = (
+        "110,0.0,0.0,0.0,0.0,19.99,0.0;",
+        "110,0.0,19.99,0.0,0.0,0.0,0.0;",
+    );
+    // Swap the two uses' written directions.
+    let flipped = text
+        .replacen(forward, "@", 1)
+        .replacen(backward, forward, 1)
+        .replacen("@", backward, 1);
+    assert_ne!(flipped, text);
+    let opened = open(flipped.as_bytes(), &close("0.02")).unwrap();
+    let vertex = &only(&opened).movements[2];
+    assert_eq!(vertex.before, ["D3:1", "D73:2"]);
+    assert_eq!(
+        build(flipped.as_bytes(), &close("0.02"), 6000),
+        BodyKind::Solid
+    );
+}
+
+/// A planar sheet in z = 0 on a 20 x 20 patch, bounded by line pieces given
+/// as their (x, y) ends in loop order.
+fn sheet(pieces: &[([&str; 2], [&str; 2])]) -> Vec<u8> {
+    let mut f = Fixture::new();
+    let plane = f.patch([[0, 0, 0], [20, 0, 0], [0, 20, 0], [20, 20, 0]]);
+    let lines: Vec<usize> = pieces
+        .iter()
+        .map(|(a, b)| {
+            f.add(
+                110,
+                0,
+                0,
+                &format!("{},{},0.,{},{},0.", a[0], a[1], b[0], b[1]),
+            )
+        })
+        .collect();
+    f.face(plane, &lines);
+    f.bytes()
+}
+
+#[test]
+fn an_open_sheet_closes_its_corner_on_its_own_lines() {
+    let bytes = sheet(&[
+        (["0.", "0."], ["19.99", "0."]),
+        (["20.", "0."], ["20.", "20."]),
+        (["20.", "20."], ["0.", "20."]),
+        (["0.", "20."], ["0.", "0."]),
+    ]);
+    assert!(read_iges(&bytes).is_err());
+    let opened = open(&bytes, &close("0.02")).unwrap();
+    assert_eq!(only(&opened).outcome, IgesOutcome::Repaired);
+    assert_eq!(build(&bytes, &close("0.02"), 400), BodyKind::Surface);
+}
+
+#[test]
+fn two_lines_short_of_their_corner_both_extend_to_where_they_meet() {
+    let bytes = sheet(&[
+        (["0.", "0."], ["19.99", "0."]),
+        (["20.", "0.01"], ["20.", "20."]),
+        (["20.", "20."], ["0.", "20."]),
+        (["0.", "20."], ["0.", "0."]),
+    ]);
+    let opened = open(&bytes, &close("0.02")).unwrap();
+    let component = only(&opened);
+    assert_eq!(component.outcome, IgesOutcome::Repaired, "{component:?}");
+    let kinds: Vec<IgesEntityKind> = component.movements.iter().map(|m| m.entity_kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            IgesEntityKind::Edge,
+            IgesEntityKind::Edge,
+            IgesEntityKind::Vertex,
+            IgesEntityKind::Vertex
+        ]
+    );
+    assert_eq!(build(&bytes, &close("0.02"), 400), BodyKind::Surface);
+}
+
+#[test]
+fn a_gap_two_points_could_close_is_refused_and_nothing_moves() {
+    // Both ends lie on one line, so either could move to the other.
+    let bytes = sheet(&[
+        (["0.", "0."], ["10.", "0."]),
+        (["10.01", "0."], ["20.", "0."]),
+        (["20.", "0."], ["20.", "20."]),
+        (["20.", "20."], ["0.", "20."]),
+        (["0.", "20."], ["0.", "0."]),
+    ]);
+    let opened = open(&bytes, &close("0.02")).unwrap();
+    let component = only(&opened);
+    assert_eq!(component.outcome, IgesOutcome::Refused);
+    assert!(
+        detail(component).contains("the file does not choose"),
+        "{}",
+        detail(component)
+    );
+    assert!(component.movements.is_empty());
+    assert_eq!(component.gaps.len(), 1);
+    assert!(opened.file().surface_models.is_empty());
+}
+
+#[test]
+fn a_short_feature_beside_a_closed_gap_is_kept_apart_by_rule_t5() {
+    // A 0.005 mm piece at the corner: extending the bottom line to it would
+    // leave the next piece 0.005 mm from a line stored at 0.011 mm.
+    let bytes = sheet(&[
+        (["0.", "0."], ["19.99", "0."]),
+        (["20.", "0."], ["20.", "0.005"]),
+        (["20.", "0.005"], ["20.", "20."]),
+        (["20.", "20."], ["0.", "20."]),
+        (["0.", "20."], ["0.", "0."]),
+    ]);
+    let opened = open(&bytes, &close("0.02")).unwrap();
+    let component = only(&opened);
+    assert_eq!(component.outcome, IgesOutcome::Refused);
+    assert!(
+        detail(component).contains("rule T5"),
+        "{}",
+        detail(component)
+    );
 }

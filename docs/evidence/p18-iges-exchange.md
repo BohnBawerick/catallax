@@ -98,7 +98,8 @@ or charged work changes on a case that built before.
 
 - Swept IGES surfaces other than surfaces of revolution (120), which strict
   reading now reads by exact identity.
-- Trim gaps such as case 3845, which need recorded local tolerances.
+- Trim gaps such as case 3845 in strict reading. They close only on the
+  explicit repair route, by the `close_trim_gaps` operation.
 - Partly trimmed spline faces other than parallelogram planes. The exact
   builder admits only whole rational patches.
 - IGES level names: a layer whose name is not a positive whole number is

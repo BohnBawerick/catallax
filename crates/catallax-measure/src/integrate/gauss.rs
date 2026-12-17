@@ -3,7 +3,9 @@
 use super::{Ball, Checked, Coefficients, Program, Rational, Refusal, Stop, Work, turning};
 use catallax_numbers::{Integer, Sign};
 
+mod edge;
 mod tensor;
+pub(crate) use edge::BoundaryJets;
 pub(crate) use tensor::NativeArea;
 
 pub(super) const ORDER: usize = 16;

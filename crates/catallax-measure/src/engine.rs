@@ -124,6 +124,7 @@ enum Prepared<'a> {
     Curved(Curved<'a>),
     Band(crate::pipe::Band),
     RationalPatch(crate::rational_patch::Band),
+    TrimmedPatch(crate::trimmed_patch::Face),
     PlanarArea {
         area_numerator: Rational,
         normal_squared: Rational,
@@ -368,7 +369,7 @@ pub(crate) fn measure_with_work(
         let face = model.face(id);
         let surface = model.geom().surface(face.surface);
         if matches!(surface, Surface::BSpline(SplineSupport::RationalPatch(_))) {
-            if let Some(band) = crate::rational_patch::prepare(
+            match crate::rational_patch::prepare(
                 model,
                 id,
                 anchor,
@@ -377,8 +378,27 @@ pub(crate) fn measure_with_work(
                 &mut marginals,
                 !traces.independent_area,
                 dec,
-            )? {
-                prepared.push(Prepared::RationalPatch(band));
+            ) {
+                Ok(Some(band)) => prepared.push(Prepared::RationalPatch(band)),
+                Ok(None) => {}
+                // Only a face the complete patch refuses is tried as a
+                // trimmed one; any other face keeps that refusal.
+                Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => {
+                    let Some(face) = crate::trimmed_patch::prepare(
+                        model,
+                        id,
+                        anchor,
+                        property,
+                        traces.fitted_patches,
+                        &mut traces.curves,
+                        dec,
+                    )?
+                    else {
+                        return Err(refusal);
+                    };
+                    prepared.push(Prepared::TrimmedPatch(face));
+                }
+                Err(refusal) => return Err(refusal),
             }
             continue;
         }
@@ -647,7 +667,12 @@ pub(crate) fn measure_with_work(
         prepared.push(Prepared::RationalPatch(band));
     }
     // A band sets its effort by what the other faces leave, so it comes last.
-    prepared.sort_by_key(|face| matches!(face, Prepared::Band(_) | Prepared::RationalPatch(_)));
+    prepared.sort_by_key(|face| {
+        matches!(
+            face,
+            Prepared::Band(_) | Prepared::RationalPatch(_) | Prepared::TrimmedPatch(_)
+        )
+    });
     refine(
         prepared, anchor, accuracy, property, &exact, &indices, work, traces, dec,
     )
@@ -988,6 +1013,7 @@ fn evaluate(
                 vec![work.div(&numerator, &norm)?]
             }
             Prepared::Band(band) => band.integrate(&sums, depth, rectangle, work)?,
+            Prepared::TrimmedPatch(face) => face.integrate(&sums, depth, rectangle, work)?,
             Prepared::RationalPatch(_) => unreachable!(),
             Prepared::Curved(face) => {
                 let mut answer = None;

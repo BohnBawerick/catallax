@@ -12,7 +12,7 @@ mod analytic;
 mod gauss;
 mod gauss_nodes;
 pub(crate) use analytic::Analytic;
-pub(crate) use gauss::{NativeArea, Rule as GaussRule};
+pub(crate) use gauss::{BoundaryJets, NativeArea, Rule as GaussRule};
 
 const ORDER: usize = 20;
 const SIZE: usize = ORDER + 1;
@@ -31,7 +31,7 @@ impl From<Refusal> for Stop {
     }
 }
 
-type Checked<T> = Result<T, Stop>;
+pub(crate) type Checked<T> = Result<T, Stop>;
 type Jet = [Ball; SIZE];
 
 pub(crate) struct Work<'a> {

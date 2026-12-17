@@ -91,13 +91,15 @@ area's first Gauss round alone costs 166M, almost all of it in the 16
 trimmed faces: their area forms carry a square root, and its disk models
 close only on much smaller panels than the volume forms.
 
-The centroid's x is exactly 0. The spring's five whole turns cancel, and
-the stretch of spring inside the plate is symmetric about the half turn:
-the plate top cuts the tube between 60 and 300 degrees of the coil, so
-the slices at `180 + p` and `180 - p` add to whole sections. The default
-accuracy then asks for an absolute width of `1e-30`, as it does for the
-threaded boss, whose properties alone take 88.0M of the 100M allowance
-(75M of it the centroid, at 128 bits).
+The centroid's x is exactly 0, though no symmetry of the part shows it.
+The spring's five whole turns have no x moment. The plate top cuts the tube
+between 60 and 300 degrees of the coil, where the coil's axis crosses the
+plate top at 180 degrees, so the parts inside the plate of the slices at
+`180 + p` and `180 - p` add to one whole section. The stretch inside the
+plate then has the x moment of a whole tube over the first half turn, which
+is 0. The default accuracy asks for an absolute width of `1e-30` there, as
+it does for the x and y of the threaded boss, whose properties alone take
+88.0M of the 100M allowance (75M of it the centroid, at 128 bits).
 
 ## Census controls
 

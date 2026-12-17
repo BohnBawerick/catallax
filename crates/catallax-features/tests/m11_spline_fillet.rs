@@ -733,6 +733,13 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
             )
         });
         assert!(!work.exhausted);
+        println!(
+            "rolling proof: {workers} workers, {} intervals, {:.10e} mm, margin {:.10e}, construction and proof {} work",
+            result.0,
+            result.1.to_f64_nearest(),
+            result.2.to_f64_nearest(),
+            work.used
+        );
         let evidence = (result, work.used);
         if let Some(previous) = &previous {
             assert_eq!(&evidence, previous);
@@ -756,7 +763,15 @@ fn tight_refit_stays_within_its_own_cap_after_a_budget_refusal() {
         refit.fillet().rolling_cover(&mut Decider::default())
     });
     assert!(!work.exhausted);
-    assert!(proof.unwrap().error_mm() <= &limit);
+    let proof = proof.unwrap();
+    assert!(proof.error_mm() <= &limit);
+    println!(
+        "tight refit: {} intervals, {:.10e} mm, margin {:.10e}, proof {} work",
+        proof.intervals().len(),
+        proof.error_mm().to_f64_nearest(),
+        proof.regularity_margin().to_f64_nearest(),
+        work.used
+    );
 }
 
 /// The smooth loft as a numerical body, with the edge between its two

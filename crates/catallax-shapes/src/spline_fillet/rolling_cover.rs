@@ -375,25 +375,6 @@ fn cubic_error(
     residual + remainder * &magnitude(fourth)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_between_node_bulge_cannot_pass_by_matching_the_endpoints_and_midpoint() {
-        // 3 t(1-t)(1-2t) vanishes at all three stations and reaches 9/32
-        // at t=1/4. The definition is identically zero.
-        let zero = || ball(&Rational::zero());
-        let bound = cubic_error(
-            [[zero(), zero()], [zero(), zero()]],
-            &ball(&(Rational::one() / Rational::from_i64(3))),
-            &Rational::one().mul_pow2(-4),
-            &zero(),
-            |j| ball(&Rational::from_i64([0, 1, -1, 0][j])),
-        );
-        assert!(bound >= Rational::from_i64(9).mul_pow2(-5));
-    }
-}
 impl NumericalSplineFillet {
     /// Certify the full stored carrier at its construction target. Successful
     /// proofs belong to this immutable fit, not to a face name. An aborted
@@ -580,5 +561,25 @@ impl NumericalSplineFillet {
         orientation::separate(&cover.cells, projection.0, &da.abs(), &cover.upper, dec)?;
         global::check(&cover.cells, axis, supports, dec)?;
         Ok(cover)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_between_node_bulge_cannot_pass_by_matching_the_endpoints_and_midpoint() {
+        // 3 t(1-t)(1-2t) vanishes at all three stations and reaches 9/32
+        // at t=1/4. The definition is identically zero.
+        let zero = || ball(&Rational::zero());
+        let bound = cubic_error(
+            [[zero(), zero()], [zero(), zero()]],
+            &ball(&(Rational::one() / Rational::from_i64(3))),
+            &Rational::one().mul_pow2(-4),
+            &zero(),
+            |j| ball(&Rational::from_i64([0, 1, -1, 0][j])),
+        );
+        assert!(bound >= Rational::from_i64(9).mul_pow2(-5));
     }
 }

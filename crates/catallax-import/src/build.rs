@@ -859,14 +859,14 @@ impl Builder<'_> {
                 k.1 = !k.1;
             }
         }
-        fn start<'e>((e, forward): (&'e OrientedEdge, bool)) -> &'e Vec3 {
+        fn start((e, forward): (&OrientedEdge, bool)) -> &Vec3 {
             if forward {
                 &e.start.point
             } else {
                 &e.end.point
             }
         }
-        fn end<'e>((e, forward): (&'e OrientedEdge, bool)) -> &'e Vec3 {
+        fn end((e, forward): (&OrientedEdge, bool)) -> &Vec3 {
             if forward {
                 &e.end.point
             } else {

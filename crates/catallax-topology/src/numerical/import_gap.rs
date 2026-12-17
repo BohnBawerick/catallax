@@ -553,6 +553,7 @@ mod tests {
     ) -> (Result<NumericalBody, Refusal>, Accounts) {
         let mut accounts = accounts(source, edge, work);
         let admitted = admit_import_on(
+            BodyKind::Solid,
             source.clone(),
             vec![copy.clone()],
             NumericalOptions {
@@ -574,6 +575,7 @@ mod tests {
     ) -> (Result<NumericalBody, Refusal>, Accounts) {
         let mut accounts = accounts(source, edge, work);
         let admitted = admit_on(
+            BodyKind::Solid,
             source.clone(),
             vec![copy.clone()],
             tolerance::import_options(q("0.01")),
@@ -1166,6 +1168,7 @@ mod tests {
         let build = |work: u64| {
             let mut accounts = accounts(&source, at, work);
             let built = admit_on(
+                BodyKind::Solid,
                 source.clone(),
                 Vec::new(),
                 NumericalOptions::default(),

@@ -1,7 +1,8 @@
 //! Existing exact stock builders as immutable, named recipe inputs.
 
-use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
-use catallax_recipe::{ElementId, Operation, Origin, Role, StepId};
+use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
+use catallax_recipe::{ElementId, Operation, Origin, Recipe, Role, StepId};
+use catallax_shapes::{Cylinder, Point3, RPoint3, RVector3, Surface};
 use catallax_topology::{Body, BodyId, Lump, Model, Shell};
 
 fn side(name: &str) -> Role {
@@ -175,4 +176,104 @@ pub fn evaluate_canonical_stock(
         step.clone(),
     ));
     Ok(Some(built))
+}
+
+/// The stock cylinder that a normal extrusion of one circle makes: the same
+/// solid (section 4.0 of RECIPE.md), placed on the circle's centre at the
+/// extrusion's lower end. Any other step, and an extrusion whose direction
+/// leaves the sketch normal, has none.
+pub(crate) fn circle_cylinder(
+    recipe: &Recipe,
+    target: &StepId,
+    dec: &mut Decider,
+) -> Result<Option<Operation>, Refusal> {
+    let Some(Operation::Extrude {
+        profile,
+        distance,
+        direction,
+    }) = recipe.step(target).map(|step| &step.op)
+    else {
+        return Ok(None);
+    };
+    let Some(Operation::Sketch { plane, loops }) = recipe.step(profile).map(|step| &step.op) else {
+        return Ok(None);
+    };
+    let [boundary] = loops.as_slice() else {
+        return Ok(None);
+    };
+    let [catallax_recipe::Segment::Circle { centre, radius, .. }] = boundary.0.as_slice() else {
+        return Ok(None);
+    };
+    let frame = crate::profile::placement(plane, dec)?;
+    let axis = crate::profile::rational_vector(
+        &frame,
+        &RVector3::new(Rational::zero(), Rational::zero(), Rational::one()),
+    );
+    let direction = direction
+        .as_ref()
+        .map(|v| {
+            let [x, y, z] = v.0.each_ref().map(|n| n.value().clone());
+            RVector3::new(x, y, z)
+        })
+        .unwrap_or_else(|| axis.clone());
+    if !direction.cross(&axis).is_zero() {
+        return Ok(None);
+    }
+    let backwards = direction.dot(&axis).sign() != distance.value().sign();
+    let local = RPoint3::new(
+        centre.0[0].value().clone(),
+        centre.0[1].value().clone(),
+        if backwards {
+            -distance.value().abs()
+        } else {
+            Rational::zero()
+        },
+    );
+    let RPoint3 { x, y, z } = crate::profile::rational_point(&frame, &local);
+    let mut pose = plane.clone();
+    pose.translation = catallax_recipe::Vector3([x.into(), y.into(), z.into()]);
+    Ok(Some(Operation::Cylinder {
+        radius: radius.clone(),
+        height: distance.value().abs().into(),
+        pose,
+    }))
+}
+
+/// Whether `op` extrudes a sketch of one loop holding one circle, the shape
+/// [`circle_cylinder`] reads. Checked from the recipe alone, at no work.
+pub(crate) fn circle_extrusion(recipe: &Recipe, op: &Operation) -> bool {
+    let Operation::Extrude { profile, .. } = op else {
+        return false;
+    };
+    let Some(Operation::Sketch { loops, .. }) = recipe.step(profile).map(|step| &step.op) else {
+        return false;
+    };
+    matches!(loops.as_slice(), [boundary]
+        if matches!(boundary.0.as_slice(), [catallax_recipe::Segment::Circle { .. }]))
+}
+
+/// The wall of a stock cylinder, placed as [`catallax_topology::cylinder`]
+/// places it: its origin on the axis at the base and its axis along the
+/// placement's `z`, into the solid. `None` for any other operation.
+pub(crate) fn cylinder_wall(
+    op: &Operation,
+    dec: &mut Decider,
+) -> Result<Option<Cylinder>, Refusal> {
+    let Operation::Cylinder { radius, pose, .. } = op else {
+        return Ok(None);
+    };
+    let unit = |axis: usize| {
+        let [x, y, z] = std::array::from_fn(|i| Rational::from_i64(i64::from(i == axis)));
+        RVector3::new(x, y, z).to_real()
+    };
+    let local = Surface::Cylinder(Cylinder {
+        origin: Point3::origin(),
+        axis: unit(2),
+        radius_sq: Real::from(radius.value().clone()).square(),
+        ref_dir: unit(0),
+    });
+    match local.transformed(&crate::profile::placement(pose, dec)?) {
+        Surface::Cylinder(wall) => Ok(Some(wall)),
+        _ => unreachable!("a placed cylinder stays a cylinder"),
+    }
 }

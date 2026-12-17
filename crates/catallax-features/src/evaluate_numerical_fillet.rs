@@ -286,12 +286,17 @@ impl Context {
 
     /// A fitted corner alone admits only this finite through cut. The
     /// general intersector still requires a rolling-fillet ancestor.
+    ///
+    /// The tool's cylindrical wall names the bore's walls. Its own surface is
+    /// the bore's frame unless `frame` gives one: the wall of the stock
+    /// cylinder that the tool's extrusion makes, on the axis at its lower end.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cut_corner_cylinder(
         &mut self,
         model: &Model,
         target: &StepId,
         tool: BodyId,
+        frame: Option<&catallax_shapes::Cylinder>,
         height: &Rational,
         step: &StepId,
         recipe: &Recipe,
@@ -307,11 +312,11 @@ impl Context {
                     _ => None,
                 },
             )
-            .expect("a primitive cylinder has a cylindrical wall");
+            .expect("a circular bore tool has a cylindrical wall");
         let drilled = crate::hole::through_tolerant::subtract_cylinder(
             &source.body,
             step.as_str(),
-            cylinder,
+            frame.unwrap_or(cylinder),
             height,
             dec,
         )?;

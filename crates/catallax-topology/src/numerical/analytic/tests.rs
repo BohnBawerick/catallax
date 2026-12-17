@@ -1,6 +1,7 @@
 use super::*;
 use catallax_shapes::{Circle, Plane, RPoint3, RVector3};
 
+mod near_zero;
 
 fn q(value: &str) -> Rational {
     Rational::parse(value).unwrap()

@@ -16,7 +16,7 @@ fn defining(a: &Algebraic) -> &UPoly {
         AlgebraicRepr::Rational(_) => unreachable!("rational leaves have no generator"),
     }
 }
-fn same(a: &Algebraic, b: &Algebraic) -> bool {
+pub(crate) fn same(a: &Algebraic, b: &Algebraic) -> bool {
     match (&a.repr, &b.repr) {
         (AlgebraicRepr::Root(a), AlgebraicRepr::Root(b)) => {
             Arc::ptr_eq(a, b) || (a.polynomial == b.polynomial && a.lo == b.lo && a.hi == b.hi)
@@ -24,7 +24,7 @@ fn same(a: &Algebraic, b: &Algebraic) -> bool {
         _ => false,
     }
 }
-fn remainder(p: UPoly, modulus: &UPoly, work: &mut Work) -> Result<UPoly, &'static str> {
+pub(crate) fn remainder(p: UPoly, modulus: &UPoly, work: &mut Work) -> Result<UPoly, &'static str> {
     if p.degree() < modulus.degree() {
         return Ok(p);
     }

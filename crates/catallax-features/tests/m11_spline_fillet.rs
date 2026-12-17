@@ -782,7 +782,7 @@ fn the_rounded_slot_source_has_checked_native_edge_uses() {
     );
     let bounds = bounds.unwrap();
     for edge in &body.definition().edges {
-        assert!(bounds.as_map()[&edge.key] <= body.tolerances().cap_mm);
+        assert!(bounds.as_map()[edge.key.as_str()] <= body.tolerances().cap_mm);
     }
     assert!(!work.exhausted);
 }

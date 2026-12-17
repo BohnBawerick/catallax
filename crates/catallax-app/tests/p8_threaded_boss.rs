@@ -335,7 +335,10 @@ fn threaded_boss_properties_at_default_accuracy_fit_100m() {
     });
     let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
-    assert!(work.refunded > 0, "the full round must have been tried first: {work:?}");
+    assert!(
+        work.refunded > 0,
+        "the full round must have been tried first: {work:?}"
+    );
     assert!(found.marks.is_empty(), "{:?}", found.marks);
     assert_threaded_boss(&found.fitted, &accuracy);
 }

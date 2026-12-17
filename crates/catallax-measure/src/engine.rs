@@ -733,9 +733,7 @@ fn refine(
                     traces,
                     &mut work,
                 ) {
-                    Err(Stop::Refusal(refusal)) if refusal.code == OPERATION_BUDGET => {
-                        Err(refusal)
-                    }
+                    Err(Stop::Refusal(refusal)) if refusal.code == OPERATION_BUDGET => Err(refusal),
                     attempt => Ok(attempt),
                 }
             });
@@ -968,7 +966,10 @@ fn component_targets(
     property: Property,
 ) -> Vec<Rational> {
     if !matches!(property, Property::Centroid | Property::FaceCentroid) {
-        return raw.iter().map(|value| accuracy.allowed_width(value)).collect();
+        return raw
+            .iter()
+            .map(|value| accuracy.allowed_width(value))
+            .collect();
     }
     let divisor = raw[0].lo.abs().min(raw[0].hi.abs());
     let mut targets = vec![accuracy.allowed_width(&raw[0])];

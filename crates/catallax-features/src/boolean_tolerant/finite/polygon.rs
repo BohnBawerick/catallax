@@ -185,6 +185,22 @@ impl Window {
             }
         }
         if branch.closed {
+            if start
+                && count == 1
+                && !branch.pieces.iter().any(|piece| {
+                    piece
+                        .relations
+                        .iter()
+                        .any(|relation| matches!(relation, RollingPlaneRelation::Crossing { .. }))
+                })
+            {
+                // A loop inside the tool face has no end for a trace to start
+                // from.
+                return Err(refuse(
+                    "boolean.tolerant-section-loop",
+                    "the band meets a tool face in a closed loop inside it",
+                ));
+            }
             if !branch.pieces[0].relations.iter().map(initial).eq(signs) {
                 return Err(ambiguous(
                     "cyclic clipping did not return to its starting region",

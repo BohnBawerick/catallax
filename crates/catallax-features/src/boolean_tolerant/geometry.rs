@@ -12,7 +12,10 @@
 use catallax_numbers::{Decider, Real, Refusal};
 use catallax_shapes::{Curve, Point3, Surface, Vector3};
 
-use crate::numerical_embedding::{Circle64, nurbs::Curve64};
+use crate::numerical_embedding::{
+    Circle64,
+    nurbs::{Curve64, Surface64},
+};
 
 pub(super) type V = [f64; 3];
 
@@ -86,6 +89,133 @@ pub(super) enum Implicit {
         major: f64,
         minor: f64,
     },
+    /// A spline carrier read near a point: the distance along its natural
+    /// normal from the nearest point of the finite carrier. Only for local
+    /// steps beside a section a certified record has already found.
+    Local(std::sync::Arc<Local>),
+}
+
+/// A finite spline carrier for local projection. It has no closed signed
+/// distance, so it never decides a crossing or a containment by itself.
+pub(super) struct Local {
+    surface: Surface64,
+    domain: [[f64; 2]; 2],
+    /// Starting places for the projection, spread over every knot span.
+    seeds: Vec<([f64; 2], V)>,
+    /// The least radius of curvature a walk should assume.
+    radius: f64,
+}
+
+/// The upper end of a parameter range, read from just inside. A face's upper
+/// border can be a corner knot of a shared source, where the jet reads the
+/// next span's derivatives.
+fn just_inside([lo, hi]: [f64; 2]) -> f64 {
+    hi - 1e-13 * (hi - lo).max(hi.abs()).max(1.0)
+}
+
+impl std::fmt::Debug for Local {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Local")
+            .field("domain", &self.domain)
+            .finish()
+    }
+}
+
+impl Local {
+    /// A reading of a spline carrier on its face's part of the parameter
+    /// domain: an atlas's source can hold other faces beside it.
+    pub(super) fn of(
+        support: &catallax_shapes::SplineSupport,
+        radius: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let source = support.carrier();
+        let mut domain = source
+            .domain()
+            .map(|[a, b]| [a.to_f64_nearest(), b.to_f64_nearest()]);
+        if let catallax_shapes::SplineSupport::RationalAtlas(atlas) = support {
+            let mut hull = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for chart in atlas.charts() {
+                for (axis, [lo, hi]) in chart.patch().domain().iter().enumerate() {
+                    hull[axis][0] = hull[axis][0].min(lo.to_f64_nearest());
+                    hull[axis][1] = hull[axis][1].max(hi.to_f64_nearest());
+                }
+            }
+            if hull.iter().all(|[lo, hi]| lo < hi) {
+                domain = hull;
+            }
+        }
+        let surface = Surface64::new(source, dec)?;
+        let mut rows: [Vec<f64>; 2] = Default::default();
+        for axis in 0..2 {
+            let mut cuts = vec![domain[axis][0]];
+            cuts.extend(
+                surface
+                    .internal_knots(axis)
+                    .iter()
+                    .filter(|k| domain[axis][0] < **k && **k < domain[axis][1]),
+            );
+            cuts.push(domain[axis][1]);
+            cuts.dedup();
+            for pair in cuts.windows(2) {
+                for k in 0..4 {
+                    rows[axis].push(pair[0] + (pair[1] - pair[0]) * k as f64 / 4.0);
+                }
+            }
+            rows[axis].push(just_inside(domain[axis]));
+        }
+        dec.charge_work((rows[0].len() * rows[1].len()) as u64)?;
+        let mut seeds = Vec::with_capacity(rows[0].len() * rows[1].len());
+        for &u in &rows[0] {
+            for &v in &rows[1] {
+                seeds.push(([u, v], surface.point([u, v])));
+            }
+        }
+        Ok(Self {
+            surface,
+            domain,
+            seeds,
+            radius,
+        })
+    }
+
+    /// The least radius of curvature a walk on it assumes.
+    pub(super) fn radius(&self) -> f64 {
+        self.radius
+    }
+
+    /// The nearest place of the finite carrier to `p`, its point and its
+    /// unit natural normal.
+    pub(super) fn foot(&self, p: V) -> Option<([f64; 2], V, V)> {
+        let mut uv = self
+            .seeds
+            .iter()
+            .min_by(|a, b| distance(a.1, p).total_cmp(&distance(b.1, p)))?
+            .0;
+        for _ in 0..64 {
+            let [q, du, dv] = self.surface.jet(uv);
+            let r = sub(p, q);
+            let a = [[dot(du, du), dot(du, dv)], [dot(du, dv), dot(dv, dv)]];
+            let b = [dot(du, r), dot(dv, r)];
+            let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+            if !det.is_finite() || det.abs() <= 0.0 {
+                return None;
+            }
+            let step = [
+                (b[0] * a[1][1] - b[1] * a[0][1]) / det,
+                (a[0][0] * b[1] - a[1][0] * b[0]) / det,
+            ];
+            let next = [0, 1]
+                .map(|i| (uv[i] + step[i]).clamp(self.domain[i][0], just_inside(self.domain[i])));
+            let moved = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
+            uv = next;
+            if moved <= 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
+                break;
+            }
+        }
+        let [q, du, dv] = self.surface.jet(uv);
+        Some((uv, q, unit(cross(du, dv))?))
+    }
 }
 
 impl Implicit {
@@ -148,6 +278,9 @@ impl Implicit {
                 let (height, across) = Self::about(*centre, *axis, p);
                 libm::hypot(norm(across) - major, height) - minor
             }
+            Self::Local(local) => local
+                .foot(p)
+                .map_or(f64::NAN, |(_, q, normal)| dot(sub(p, q), normal)),
         }
     }
 
@@ -167,6 +300,7 @@ impl Implicit {
                 let outward = unit(across)?;
                 unit(add(mul(outward, norm(across) - major), mul(*axis, height)))
             }
+            Self::Local(local) => local.foot(p).map(|(_, _, normal)| normal),
         }
     }
 
@@ -177,6 +311,7 @@ impl Implicit {
             Self::Plane { .. } => None,
             Self::Cylinder { radius, .. } => Some(*radius),
             Self::Torus { minor, .. } => Some(*minor),
+            Self::Local(local) => Some(local.radius),
         }
     }
 }

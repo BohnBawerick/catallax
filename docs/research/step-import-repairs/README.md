@@ -139,7 +139,9 @@ The 47 that do not meet it, by named refusal:
 
 Rounded rims are also accepted where their anchors share a generatrix. A rim's radius difference, its centre's distance from the axis and its tilt times its radius may each be up to the admission tolerance. The anchors may sit off one generatrix by the same distance. None of the 27 files needs this. The [tube band regression](../../../crates/catallax-import/tests/source_repairs.rs) covers it.
 
-CONTROLS_PLACEHOLDER
+The 822 census controls, the [P1 baseline](../step-census-phase-6/README.md) passes, ran under the same protocol, paired with main. All 822 pass on both, and no body changes tier or proof. Their combined opening and export work rises from 2,926,809,587,971 to 2,926,858,822,971 (0.0017%). Work changes in 391 files. The largest rise is 5.9% (`00009184`); none passes 10%. The extra work is the healing check's outer-bound pass and faces built again one turn up.
+
+In the 27 files, combined work rises from 450,164,115 to 610,871,164, because 11 files now admit and export sheets they only retained before. The largest rises are `00006503` (3,901,771 to 47,702,566), `00008459` (1,455,223 to 17,151,812), `00000662` (7,411,192 to 60,703,044).
 
 ### Follow-up measurements
 

@@ -26,6 +26,8 @@ use crate::{
     SurfaceModel, Vec3,
 };
 
+pub(crate) mod derived;
+
 #[derive(Debug)]
 pub(crate) struct BuildRefusal {
     pub error: Box<ImportRefusal>,
@@ -394,7 +396,7 @@ fn build_source_faces(
     if !has_spline {
         crate::intersect::check_faces_with_deadline(name, source, None, deadline)?;
     }
-    let mut b = Builder::with_deadline(model, false, deadline);
+    let mut b = Builder::for_solid(model, false, source, deadline);
     let mut faces = Vec::new();
     for face in source {
         let origins = step
@@ -435,6 +437,8 @@ struct Builder<'a> {
     edges: BTreeMap<String, Joined>,
     /// Straight edges by their joined vertex pair, lower id first.
     segments: BTreeMap<(VertexId, VertexId), Joined>,
+    /// Rounded vertices and edges rebuilt on their exact carriers.
+    derived: Option<std::rc::Rc<derived::Derived>>,
 }
 
 /// One use of an edge in a loop, before seams are removed.
@@ -454,7 +458,20 @@ impl<'a> Builder<'a> {
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
             segments: BTreeMap::new(),
+            derived: None,
         }
+    }
+
+    /// A builder for one solid's faces, with any rounded incidence rebuilt.
+    fn for_solid(
+        model: &'a mut Model,
+        scratch: bool,
+        faces: &[StepFace],
+        deadline: Option<Instant>,
+    ) -> Self {
+        let mut builder = Self::with_deadline(model, scratch, deadline);
+        builder.derived = derived::for_faces(faces, deadline);
+        builder
     }
 }
 
@@ -466,7 +483,7 @@ pub(crate) fn scratch_faces(
     faces: &[StepFace],
     deadline: Option<Instant>,
 ) -> Result<Vec<catallax_topology::FaceId>, BuildRefusal> {
-    let mut b = Builder::with_deadline(model, true, deadline);
+    let mut b = Builder::for_solid(model, true, faces, deadline);
     faces.iter().map(|f| b.face(f, Vec::new())).collect()
 }
 
@@ -475,10 +492,13 @@ impl Builder<'_> {
         if let Some(v) = self.vertices.get(p) {
             return *v;
         }
-        let id = self
-            .model
-            .geom_mut()
-            .add_point(PointDef::Explicit(point(p)));
+        let exact = self
+            .derived
+            .as_ref()
+            .and_then(|derived| derived.points.get(p))
+            .cloned()
+            .unwrap_or_else(|| point(p));
+        let id = self.model.geom_mut().add_point(PointDef::Explicit(exact));
         let v = self.model.add_vertex(Vertex {
             point: id,
             tolerance: None,
@@ -628,6 +648,13 @@ impl Builder<'_> {
             Curve::Ellipse(..) => return Err(unsupported(&e.edge, "ELLIPSE")),
             Curve::BSpline(_) => crate::spline_build::curve(e, &mut self.dec)?,
         };
+        // A line rebuilt on its faces' carriers replaces the rounded one.
+        let curve = self
+            .derived
+            .as_ref()
+            .and_then(|derived| derived.curves.get(&e.edge))
+            .cloned()
+            .unwrap_or(curve);
         let line = matches!(curve, GeomCurve::Line(_));
         if line && let Some((id, ends)) = self.segments.get(&key) {
             return Ok((*id, *ends, ends[0] != Some(start)));
@@ -711,6 +738,10 @@ impl Builder<'_> {
                         Sense::Reversed
                     };
                     let data = self.model.edge(edge).clone();
+                    let rebuilt_curve = self
+                        .derived
+                        .as_ref()
+                        .is_some_and(|derived| derived.curves.contains_key(&e.edge));
                     let spline_surface = matches!(face.surface, Surface::BSpline(_));
                     let spline_edge = matches!(e.curve, Curve::BSpline(_));
                     if !self.scratch || spline_surface || spline_edge {
@@ -738,7 +769,11 @@ impl Builder<'_> {
                                 }
                                 incidence == crate::spline_build::Incidence::WholeCurve
                             } else {
-                                check_on_surface(face, e).map_err(at_face)?;
+                                // A rebuilt line is where this face's carrier
+                                // meets its neighbour's, so it lies on both.
+                                if !rebuilt_curve {
+                                    check_on_surface(face, e).map_err(at_face)?;
+                                }
                                 true
                             };
                             // Incident facts quantify over the full retained carrier.
@@ -746,8 +781,13 @@ impl Builder<'_> {
                                 self.fact(GeomKey::Curve(data.curve), GeomKey::Surface(surface));
                             }
                         }
-                        if !spline_edge {
-                            check_on_curve(e)?;
+                        if !spline_edge && !rebuilt_curve {
+                            // A rebuilt end was proved on every curve at it.
+                            check_on_curve(e, |p| {
+                                self.derived
+                                    .as_ref()
+                                    .is_some_and(|derived| derived.points.contains_key(p))
+                            })?;
                         }
                         for v in [data.start, data.end].into_iter().flatten() {
                             let p = self.model.vertex(v).point;
@@ -1054,19 +1094,25 @@ fn check_on_surface(face: &StepFace, e: &OrientedEdge) -> Result<(), ImportRefus
     }
 }
 
-/// Exact test that both ends of the edge lie on its curve.
-fn check_on_curve(e: &OrientedEdge) -> Result<(), ImportRefusal> {
-    if let Curve::Retained(source) = &e.curve {
-        return Err(source.admission_refusal());
-    }
-    let on = |p: &Vec3| match &e.curve {
+/// Exact test that a written point lies on a written line or circle.
+fn on_written_curve(curve: &Curve, p: &Vec3) -> bool {
+    match curve {
         Curve::Line(o, d) => is_zero(&cross(&sub(p, o), d)),
         Curve::Circle(c, r) => {
             let rel = sub(p, &c.origin);
             dot(&rel, &c.axis).is_zero() && dot(&rel, &rel) == r * r
         }
         Curve::Ellipse(..) | Curve::BSpline(_) | Curve::Retained(_) => false,
-    };
+    }
+}
+
+/// Exact test that both ends of the edge lie on its curve, except ends that
+/// were rebuilt on their carriers.
+fn check_on_curve(e: &OrientedEdge, rebuilt: impl Fn(&Vec3) -> bool) -> Result<(), ImportRefusal> {
+    if let Curve::Retained(source) = &e.curve {
+        return Err(source.admission_refusal());
+    }
+    let on = |p: &Vec3| rebuilt(p) || on_written_curve(&e.curve, p);
     if on(&e.start.point) && on(&e.end.point) {
         Ok(())
     } else {

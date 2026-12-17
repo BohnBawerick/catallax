@@ -610,6 +610,30 @@ pub fn intersect_surfaces_traced(
     pair::construct(geom, a, b, true, dec)
 }
 
+/// The untraced answer, except where it defers a plane and a torus at an
+/// angle to its axis: there the traced answer. A caller that already holds
+/// a curve of such a pair, or that has no exclusion proof to try first,
+/// reads the pair through this.
+pub fn intersect_surfaces_or_traced(
+    geom: &mut GeomStore,
+    a: SurfaceId,
+    b: SurfaceId,
+    dec: &mut Decider,
+) -> Answered<SurfacePair> {
+    match intersect_surfaces(geom, a, b, dec) {
+        Err(refusal)
+            if refusal.code == "intersect.traced-pair-required"
+                && matches!(
+                    (geom.surface(a), geom.surface(b)),
+                    (Surface::Plane(_), Surface::Torus(_)) | (Surface::Torus(_), Surface::Plane(_))
+                ) =>
+        {
+            intersect_surfaces_traced(geom, a, b, dec)
+        }
+        other => other,
+    }
+}
+
 /// Where a curve meets a surface; new points are added to `geom`.
 pub fn intersect_curve_surface(
     geom: &mut GeomStore,

@@ -26,6 +26,10 @@ pub(super) fn plan(a: &Surface, b: &Surface, dec: &mut Decider) -> Result<Plan, 
         (Surface::Cylinder(y), Surface::Cone(c)) => cone_cylinder(c, y, s(-1), dec),
         (Surface::Cone(c), Surface::Sphere(sphere)) => sphere::cone_sphere(c, sphere, s(1), dec),
         (Surface::Sphere(sphere), Surface::Cone(c)) => sphere::cone_sphere(c, sphere, s(-1), dec),
+        (Surface::Plane(p), Surface::Torus(t)) => super::conics::plane_torus(p, t, s(1), true, dec),
+        (Surface::Torus(t), Surface::Plane(p)) => {
+            super::conics::plane_torus(p, t, s(-1), true, dec)
+        }
         _ => Err(refused_pair()),
     }
 }

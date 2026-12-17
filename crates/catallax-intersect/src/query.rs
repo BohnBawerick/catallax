@@ -46,7 +46,21 @@ pub(super) fn validate(
             if !crate::supports(geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])) {
                 return Err(refused_curve());
             }
-            let p = pair::plan(geom, i.surfaces, false, dec)?;
+            let p = match pair::plan(geom, i.surfaces, false, dec) {
+                // Only the traced pass builds a plane's section of a torus
+                // at an angle to its axis; its curves keep that plan.
+                Err(refusal)
+                    if refusal.code == "intersect.traced-pair-required"
+                        && matches!(
+                            (geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])),
+                            (Surface::Plane(_), Surface::Torus(_))
+                                | (Surface::Torus(_), Surface::Plane(_))
+                        ) =>
+                {
+                    pair::plan(geom, i.surfaces, true, dec)?
+                }
+                other => other?,
+            };
             if p.shared_sphere
                 && let Some(divider) = &p.divider
                 && sign(&divider.value(&geom.position(i.witness)), dec)? != Sign::Negative

@@ -107,7 +107,8 @@ pub(crate) struct Sector {
     pub lo: Real,
     pub span: Real,
     pub orders: [usize; 2],
-    pub factors: [Polynomial; 4],
+    /// The factors whose product is `|y|` squared, times the law's scale.
+    pub factors: Vec<Polynomial>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Domain {
@@ -116,12 +117,52 @@ pub(crate) struct Domain {
     /// Zero joins both sheets at the endpoints; +/-1 keeps a full-circle sheet.
     pub sheet: i64,
 }
+/// How the surface that meets the torus places the meeting along `e1` at
+/// each minor angle. Both laws leave `y` one square root: on the circle of
+/// the torus at that angle, `y = ±sqrt(rho² - x²)`.
+#[derive(Clone, Debug)]
+pub(crate) enum Law {
+    /// A cone whose axis is parallel to the torus axis at `distance` along
+    /// `e1`, of radius `radius_base + radius_sine sin` at the minor angle:
+    /// `x = (rho² + distance² - radius²) / (2 distance)`.
+    Cone {
+        distance: Real,
+        radius_base: Real,
+        radius_sine: Real,
+    },
+    /// A plane whose normal lies in the span of `e1` and `e3`:
+    /// `x = base + slope sin`.
+    Plane { base: Real, slope: Real },
+}
+impl Law {
+    /// The meeting's coordinate along `e1` on the circle of radius `rho`
+    /// at height `minor sin`.
+    pub fn x(&self, rho: &Real, sine: &Real) -> Real {
+        match self {
+            Self::Cone {
+                distance,
+                radius_base,
+                radius_sine,
+            } => {
+                let radius = radius_base + &(radius_sine * sine);
+                (rho.square() + distance.square() - radius.square()) / (s(2) * distance.clone())
+            }
+            Self::Plane { base, slope } => base + &(slope * sine),
+        }
+    }
+    /// The positive divisor of the square root of the factors' product that
+    /// gives `|y|`, before the minor angle's rational denominators.
+    pub fn scale(&self) -> Real {
+        match self {
+            Self::Cone { distance, .. } => s(2) * distance.clone(),
+            Self::Plane { .. } => s(1),
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct ConeTorusFrame {
     pub coordinates: Arc<Coordinates>,
-    pub distance: Real,
-    pub radius_base: Real,
-    pub radius_sine: Real,
+    pub law: Law,
     pub sectors: Vec<Sector>,
     pub domains: Vec<Domain>,
     pub sense: i64,
@@ -193,9 +234,7 @@ impl ConeTorusFrame {
     fn position(&self, quarter: usize, parameter: &Real, sheet: i64) -> Point3 {
         let [cosine, sine] = angle(quarter, parameter);
         let rho = &self.coordinates.major + &(&self.coordinates.minor * &cosine);
-        let radius = &self.radius_base + &(&self.radius_sine * &sine);
-        let x = (rho.square() + self.distance.square() - radius.square())
-            / (s(2) * self.distance.clone());
+        let x = self.law.x(&rho, &sine);
         let y = if sheet == 0 {
             s(0)
         } else {
@@ -274,8 +313,12 @@ fn add_root(
     }
     Ok(())
 }
+/// The quarter's events: its ends, the roots of the first `bounding`
+/// factors, which can end a component, and the vertex of every positive
+/// quadratic factor.
 fn events(
-    polynomials: &[[Real; 3]; 4],
+    polynomials: &[[Real; 3]],
+    bounding: usize,
     dec: &mut Decider,
 ) -> Result<(Vec<Event>, [usize; 4]), Refusal> {
     let mut events = Vec::with_capacity(12);
@@ -294,16 +337,16 @@ fn events(
         if quadratic_sign == Sign::Zero {
             if sign(linear, dec)? != Sign::Zero {
                 degrees[index] = 1;
-                if index < 3 {
+                if index < bounding {
                     add_root(&mut events, index, &(-constant) / linear, 1, dec)?;
                 }
             }
             continue;
         }
         degrees[index] = 2;
-        // The fourth factor is rho+a+d = (rho+a-d)+2d, strictly positive
-        // throughout the retained domain; its roots cannot bound a component.
-        if index < 3 {
+        // A factor past the bounding ones is strictly positive throughout
+        // the retained domain; its roots cannot bound a component.
+        if index < bounding {
             let discriminant = linear.square() - s(4) * quadratic.clone() * constant.clone();
             match sign(&discriminant, dec)? {
                 Sign::Negative => {}
@@ -427,7 +470,85 @@ pub(super) fn parallel(
     let slope = &cone.slope * &cone_sense;
     let radius_base = -(&slope * &axial);
     let radius_sine = &slope * &torus.minor;
-    let coordinates = Arc::new(Coordinates {
+    // rho+a-d, rho-a+d, a-rho+d and rho+a+d, with a the cone's radius: their
+    // product is 4d² (rho² - x²).
+    let factors = [
+        [
+            &torus.major + &radius_base - distance.clone(),
+            torus.minor.clone(),
+            radius_sine.clone(),
+        ],
+        [
+            &torus.major - &radius_base + distance.clone(),
+            torus.minor.clone(),
+            -&radius_sine,
+        ],
+        [
+            &radius_base - &torus.major + distance.clone(),
+            -&torus.minor,
+            radius_sine.clone(),
+        ],
+        [
+            &torus.major + &radius_base + distance.clone(),
+            torus.minor.clone(),
+            radius_sine.clone(),
+        ],
+    ];
+    let law = Law::Cone {
+        distance,
+        radius_base,
+        radius_sine,
+    };
+    let sense = if sign(&sigma, dec)? == Sign::Positive {
+        1
+    } else {
+        -1
+    };
+    sections(coordinates(torus, e1, e2, e3), law, &factors, 3, sense, dec)
+}
+
+/// A plane that is neither square to the torus axis nor through it. The
+/// circle of the torus at each minor angle meets the plane where `x` takes
+/// its value, so the section is one square root of the minor angle, as for a
+/// parallel cone, with two factors: `rho - x` and `rho + x`.
+pub(super) fn plane(
+    plane: &Plane,
+    torus: &Torus,
+    sigma: Real,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let e3 = unit(&torus.axis);
+    let along = plane.normal.dot(&e3);
+    let across = plane.normal.minus(&e3.scaled(&along));
+    let width = root_real(&across.norm_squared());
+    let e1 = across.scaled(&(s(1) / width.clone()));
+    let e2 = e3.cross(&e1);
+    // n.(p - o) = 0 with p = c + x e1 + y e2 + minor sin e3.
+    let base = plane.origin.minus(&torus.center).dot(&plane.normal) / width.clone();
+    let slope = -(&along * &torus.minor) / width;
+    let factors = [
+        [&torus.major - &base, torus.minor.clone(), -&slope],
+        [&torus.major + &base, torus.minor.clone(), slope.clone()],
+    ];
+    // Along increasing minor angle, n x grad(torus) has the sign of y, the
+    // opposite of a parallel cone's.
+    let sense = if sign(&sigma, dec)? == Sign::Positive {
+        -1
+    } else {
+        1
+    };
+    sections(
+        coordinates(torus, e1, e2, e3),
+        Law::Plane { base, slope },
+        &factors,
+        2,
+        sense,
+        dec,
+    )
+}
+
+fn coordinates(torus: &Torus, e1: Vector3, e2: Vector3, e3: Vector3) -> Arc<Coordinates> {
+    Arc::new(Coordinates {
         origin: torus.center.clone(),
         e1,
         e2,
@@ -437,53 +558,39 @@ pub(super) fn parallel(
         inverse_minor: s(1) / torus.minor.clone(),
         inverse_twice_radii: s(1) / (s(2) * torus.major.clone() * torus.minor.clone()),
         squared_radii: torus.major.square() + torus.minor.square(),
-    });
+    })
+}
+
+/// The section's components from the factors `constant + cosine cos +
+/// sine sin` of the minor angle whose product, over the law's scale squared,
+/// is `rho² - x²`. The first `bounding` of them must stay nonnegative on a
+/// component; any others are positive there.
+fn sections(
+    coordinates: Arc<Coordinates>,
+    law: Law,
+    factors: &[[Real; 3]],
+    bounding: usize,
+    sense: i64,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
     // Four quarter seams, at most two roots per inequality, and one quadratic
     // vertex per factor per quarter. These are reserve sizes, not work limits.
     const BOUNDARIES: usize = 4 + 2 * 3 + 4 * 4;
     let mut frame = ConeTorusFrame {
         coordinates,
-        distance,
-        radius_base,
-        radius_sine,
+        law,
         sectors: Vec::with_capacity(BOUNDARIES),
         domains: Vec::with_capacity(6),
-        sense: if sign(&sigma, dec)? == Sign::Positive {
-            1
-        } else {
-            -1
-        },
+        sense,
     };
     let mut boundaries: Vec<Boundary> = Vec::with_capacity(BOUNDARIES);
     let mut spans = Vec::with_capacity(BOUNDARIES);
     for quarter in 0..4 {
-        let polynomials = [
-            coefficients(
-                &(&torus.major + &frame.radius_base - frame.distance.clone()),
-                &torus.minor,
-                &frame.radius_sine,
-                quarter,
-            ),
-            coefficients(
-                &(&torus.major - &frame.radius_base + frame.distance.clone()),
-                &torus.minor,
-                &(-&frame.radius_sine),
-                quarter,
-            ),
-            coefficients(
-                &(&frame.radius_base - &torus.major + frame.distance.clone()),
-                &(-&torus.minor),
-                &frame.radius_sine,
-                quarter,
-            ),
-            coefficients(
-                &(&torus.major + &frame.radius_base + frame.distance.clone()),
-                &torus.minor,
-                &frame.radius_sine,
-                quarter,
-            ),
-        ];
-        let (events, degrees) = events(&polynomials, dec)?;
+        let polynomials: Vec<[Real; 3]> = factors
+            .iter()
+            .map(|[constant, cosine, sine]| coefficients(constant, cosine, sine, quarter))
+            .collect();
+        let (events, degrees) = events(&polynomials, bounding, dec)?;
         let mut indices = Vec::with_capacity(events.len());
         for (index, event) in events.iter().enumerate() {
             let boundary_index = if index == 0 && quarter != 0 {
@@ -492,7 +599,7 @@ pub(super) fn parallel(
                 0
             } else {
                 let mut valid = true;
-                for (index, polynomial) in polynomials[..3].iter().enumerate() {
+                for (index, polynomial) in polynomials[..bounding].iter().enumerate() {
                     if event.roots[index] == 0
                         && sign(&value(polynomial, &event.at), dec)? == Sign::Negative
                     {
@@ -518,19 +625,18 @@ pub(super) fn parallel(
             let [lo, hi] = endpoints else { unreachable!() };
             let middle = (&lo.at + &hi.at) / s(2);
             let mut valid = true;
-            for polynomial in &polynomials[..3] {
+            for polynomial in &polynomials[..bounding] {
                 if sign(&value(polynomial, &middle), dec)? != Sign::Positive {
                     valid = false;
                     break;
                 }
             }
             let sector = if valid {
-                let factors = [
-                    factor(&polynomials[0], lo, hi, 0, degrees[0]),
-                    factor(&polynomials[1], lo, hi, 1, degrees[1]),
-                    factor(&polynomials[2], lo, hi, 2, degrees[2]),
-                    factor(&polynomials[3], lo, hi, 3, degrees[3]),
-                ];
+                let factors = polynomials
+                    .iter()
+                    .enumerate()
+                    .map(|(index, polynomial)| factor(polynomial, lo, hi, index, degrees[index]))
+                    .collect();
                 frame.sectors.push(Sector {
                     quarter,
                     lo: lo.at.clone(),

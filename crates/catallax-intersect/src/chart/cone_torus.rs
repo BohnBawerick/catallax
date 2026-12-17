@@ -1,7 +1,7 @@
 //! Positive Bernstein factors with simple endpoint roots extracted before jets.
 
 use super::*;
-use crate::pair::cone_torus::{ConeTorusFrame, Polynomial, Sector};
+use crate::pair::cone_torus::{ConeTorusFrame, Law, Polynomial, Sector};
 
 fn polynomial(polynomial: &Polynomial, u: &E, complement: &E) -> E {
     let [a, b, c] = &polynomial.bernstein;
@@ -60,11 +60,21 @@ fn sector(frame: &ConeTorusFrame, sector: &Sector, sheet: i64) -> Chart {
     let coordinates = &frame.coordinates;
     let rho =
         E::constant(coordinates.major.clone()) + E::constant(coordinates.minor.clone()) * cosine;
-    let radius = E::constant(frame.radius_base.clone())
-        + E::constant(frame.radius_sine.clone()) * sine.clone();
-    let twice_distance = E::constant(Real::from_i64(2) * frame.distance.clone());
-    let x = (rho.square() + E::constant(frame.distance.square()) - radius.square())
-        / twice_distance.clone();
+    let x = match &frame.law {
+        Law::Cone {
+            distance,
+            radius_base,
+            radius_sine,
+        } => {
+            let radius =
+                E::constant(radius_base.clone()) + E::constant(radius_sine.clone()) * sine.clone();
+            (rho.square() + E::constant(distance.square()) - radius.square())
+                / E::constant(Real::from_i64(2) * distance.clone())
+        }
+        Law::Plane { base, slope } => {
+            E::constant(base.clone()) + E::constant(slope.clone()) * sine.clone()
+        }
+    };
     let mut positive = polynomial(&sector.factors[0], &u, &complement);
     for factor in &sector.factors[1..] {
         positive = positive * polynomial(factor, &u, &complement);
@@ -87,7 +97,13 @@ fn sector(frame: &ConeTorusFrame, sector: &Sector, sheet: i64) -> Chart {
         2 => y = y * E::constant(sector.span.clone()),
         _ => unreachable!(),
     }
-    y = E::integer(sheet) * y / (twice_distance * denominator.square());
+    // Each factor carries the minor angle's denominator once, so the root
+    // of their product carries it to half their count.
+    let mut carried = E::constant(frame.law.scale());
+    for _ in 0..sector.factors.len() / 2 {
+        carried = carried * denominator.clone();
+    }
+    y = E::integer(sheet) * y / carried;
     let z = E::constant(coordinates.minor.clone()) * sine;
     Chart {
         coords: point(
@@ -138,7 +154,8 @@ pub(super) fn charts(frame: &ConeTorusFrame, component: usize) -> Vec<Chart> {
     } else if domain.sheet > 0 {
         reverse(&mut charts);
     }
-    // grad(cone) x grad(torus) = -16 R d y times increasing minor angle.
+    // grad(cone) x grad(torus) = -16 R d y times increasing minor angle. A
+    // plane's frame carries the opposite sign in its sense.
     if frame.sense < 0 {
         reverse(&mut charts);
     }

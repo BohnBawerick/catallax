@@ -619,6 +619,44 @@ fn axial_torus(
     ))
 }
 
+/// A plane's section of a torus meets another plane where the two planes'
+/// line meets the torus: one quartic in the line's parameter, where the
+/// general solver would eliminate three equations. `None` unless `c` is
+/// such a section and `s` a plane across its plane; the torus's points
+/// still pass the branch's own component test.
+fn plane_torus_line(
+    geom: &GeomStore,
+    c: CurveId,
+    s: SurfaceId,
+    dec: &mut Decider,
+) -> Result<Option<(Point3, Vector3, SurfaceId)>, Refusal> {
+    let (Curve::Intersection(section), Surface::Plane(cut)) = (geom.curve(c), geom.surface(s))
+    else {
+        return Ok(None);
+    };
+    let [a, b] = section.surfaces;
+    let (plane, torus) = match (geom.surface(a), geom.surface(b)) {
+        (Surface::Plane(plane), Surface::Torus(_)) => (plane, b),
+        (Surface::Torus(_), Surface::Plane(plane)) => (plane, a),
+        _ => return Ok(None),
+    };
+    let direction = plane.normal.cross(&cut.normal);
+    let length = direction.norm_squared();
+    if sign(&length, dec)? == Sign::Zero {
+        return Ok(None);
+    }
+    // n1.x = h1 and n2.x = h2 at h1 (n2 x d) + h2 (d x n1), over |d|².
+    let first = plane.normal.dot(&plane.origin.minus(&Point3::origin()));
+    let second = cut.normal.dot(&cut.origin.minus(&Point3::origin()));
+    let offset = cut
+        .normal
+        .cross(&direction)
+        .scaled(&first)
+        .plus(&direction.cross(&plane.normal).scaled(&second))
+        .scaled(&(&Real::one() / &length));
+    Ok(Some((Point3::origin().plus(&offset), direction, torus)))
+}
+
 // A line already supplies a separating parameter. Eliminating x, y and z
 // independently loses that correlation and needlessly eliminates coefficients.
 fn algebraic_line(
@@ -1402,6 +1440,9 @@ fn intersect_with(
             || !geom.surface(s).has_rational_definition())
     {
         algebraic_line(origin, dir, geom.surface(s), implicit, dec)?
+    } else if let Some((origin, direction, torus)) = plane_torus_line(geom, c, s, dec)? {
+        let equation = geom.implicit(torus).expect("a torus has an equation");
+        algebraic_line(&origin, &direction, geom.surface(torus), equation, dec)?
     } else {
         let equations = carrier_equations(geom, c, &form, plan.as_deref(), dec)?;
         solve::intersections(&equations, implicit, dec)?

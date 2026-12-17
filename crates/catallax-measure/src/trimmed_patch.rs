@@ -1,56 +1,77 @@
 //! Flux, area and moments of a rational patch face that sections trim.
 //!
-//! The face is one exact Bézier span of its patch, bounded by parts of the
+//! The face lies on one exact rational patch and is bounded by parts of the
 //! patch's rows and by sections of its own chart. By Green's theorem the
 //! integral of a form `f(u, v)` over the trimmed domain is `∮ F dv` around
-//! its loops, with `F(u, v)` the integral of `f(s, v)` from the base row
-//! `u = b` to `u`. Rows of constant `v` add nothing, nor does the base row.
-//! The far row adds a rectangle, and each section piece adds an integral over
-//! its own parameter and the reach from the base row
-//! ([`Program::boundary_panel`]). A loop runs counterclockwise in the chart
-//! when the face keeps the patch's sense, so the face integral is the loop
-//! sum, negated for an opposite face. The signed parameter area comes out of
-//! the same panels and must agree with that orientation.
+//! its loops, with `F(u, v)` the integral of `f(s, v)` from the first row
+//! `u = u0` to `u`. Rows of constant `v` add nothing, nor does the first row.
+//!
+//! The form is one polynomial program per Bézier span. Along a boundary piece
+//! in span column `i` and span row `j`, `F` is the whole width of each
+//! column before `i` plus the reach into column `i`. In each span's own
+//! Bézier parameters the knot widths cancel between `dσ` and `dv`, so every
+//! term is a [`Program::boundary_panel`] in those parameters: the piece's own
+//! reach with its span's forms, and a full column with each earlier span's.
+//! Span lines inside the face never need to be found.
+//!
+//! A loop runs counterclockwise in the chart when the face keeps the patch's
+//! sense, so the face integral is the loop sum, negated for an opposite face.
+//! The signed parameter area comes out of the same panels and must agree.
 
 use crate::integrate::{BoundaryJets, Checked, Program, Stop, Work};
 use crate::surface::Property;
 use catallax_intersect::{CurveTrace, TracePiece};
-use catallax_numbers::{Ball, Decider, Integer, Rational, Real, Refusal};
+use catallax_numbers::{
+    Ball, Decider, Integer, Outcome, Rational, Real, Refusal, StrictSign, ZeroProof,
+};
 use catallax_shapes::{Curve, RPoint3, SplineBoundary, SplineSupport, Surface};
 use catallax_topology::{EdgeId, FaceId, Loop, Model, Sense};
-use std::collections::HashMap;
+use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub(crate) struct Face {
-    program: Program,
+    programs: Vec<Program>,
+    sources: Vec<Source>,
+    terms: Vec<Term>,
     base: Rational,
-    pieces: Vec<Piece>,
     same: bool,
     level: u32,
     best: Option<Vec<Ball>>,
 }
 
-struct Piece {
-    jets: Jets,
-    reversed: bool,
-}
-
-enum Jets {
-    /// A section trace piece in the patch's own chart, with each axis's
-    /// map `local = knot scale + offset` to the span's Bézier parameters.
+/// Where a boundary piece runs, in the Bézier parameters of its span.
+enum Source {
+    /// A section trace piece of the patch's own chart, with each axis's map
+    /// `local = knot scale + offset` into its span.
     Section {
         piece: TracePiece,
         map: [[Rational; 2]; 2],
     },
-    /// The far row, at a fixed `u`, from one `v` to another.
-    Row { u: Rational, v: [Real; 2] },
+    /// Part of the last row of constant `u`, from one local `v` to another.
+    Line { v: [Real; 2] },
 }
 
-impl BoundaryJets for Jets {
+/// One integral along a source: with `u = None` the reach to the source's
+/// own `u`, otherwise a whole column, reaching the constant far side.
+struct Term {
+    source: usize,
+    u: Option<Rational>,
+    program: usize,
+    reversed: bool,
+}
+
+struct Jets<'a> {
+    source: &'a Source,
+    u: Option<&'a Rational>,
+}
+
+impl BoundaryJets for Jets<'_> {
     fn jets(&self, t: &Ball, order: usize, work: &mut Work) -> Checked<[Vec<Ball>; 2]> {
-        match self {
-            Self::Section { piece, map } => {
+        let zero = work.rational(&Rational::zero())?;
+        let [mut u_jet, v_jet] = match self.source {
+            Source::Section { piece, map } => {
                 let found = piece
                     .section_parameters(t, order, work.dec)?
                     .ok_or_else(|| Stop::Refusal(domain("a section piece lost its chart")))?;
@@ -66,24 +87,26 @@ impl BoundaryJets for Jets {
                         jets[axis].push(value);
                     }
                 }
-                Ok(jets)
+                jets
             }
-            Self::Row { u, v } => {
-                let zero = work.rational(&Rational::zero())?;
+            Source::Line { v } => {
                 let start = work.dec.enclose_at(&v[0], work.precision)?;
                 let end = work.dec.enclose_at(&v[1], work.precision)?;
                 let rate = work.sub(&end, &start)?;
                 let along = work.mul(&rate, t)?;
-                let mut u_jet = vec![zero.clone(); order + 1];
-                u_jet[0] = work.rational(u)?;
-                let mut v_jet = vec![zero; order + 1];
+                let mut v_jet = vec![zero.clone(); order + 1];
                 v_jet[0] = work.add(&start, &along)?;
                 if order > 0 {
                     v_jet[1] = rate;
                 }
-                Ok([u_jet, v_jet])
+                [vec![zero.clone(); order + 1], v_jet]
             }
+        };
+        if let Some(u) = self.u {
+            u_jet = vec![zero; order + 1];
+            u_jet[0] = work.rational(u)?;
         }
+        Ok([u_jet, v_jet])
     }
 }
 
@@ -91,9 +114,50 @@ fn domain(detail: &str) -> Refusal {
     Refusal::new("measure.rational-patch-domain", detail)
 }
 
-/// A trimmed face of one Bézier span whose every boundary curve is a patch
-/// row or a section of its own chart. `None` for any other face, which
-/// keeps the complete patch's refusal.
+fn compare(a: &Real, b: &Real, dec: &mut Decider) -> Result<Option<Ordering>, Refusal> {
+    Ok(match dec.sign(&(a - b)) {
+        Outcome::Proven(StrictSign::Positive) => Some(Ordering::Greater),
+        Outcome::Proven(StrictSign::Negative) => Some(Ordering::Less),
+        Outcome::ProvenCoincident(proof) if proof.proof != ZeroProof::SeparationBound => {
+            Some(Ordering::Equal)
+        }
+        Outcome::ProvenCoincident(_) => None,
+        Outcome::NotExact(error) => return Err(Refusal::from(error)),
+        Outcome::Refused(error) => return Err(error),
+    })
+}
+
+/// The span intervals of one axis, in order, and the map of each into its
+/// span's Bézier parameter.
+struct Axis {
+    cuts: Vec<Rational>,
+    shift: Rational,
+}
+
+impl Axis {
+    fn index(&self, value: &Ball) -> Option<usize> {
+        let (lo, hi) = (value.lo(), value.hi());
+        self.cuts
+            .windows(2)
+            .position(|cut| cut[0] < lo && hi < cut[1])
+    }
+
+    fn map(&self, index: usize) -> [Rational; 2] {
+        let (lo, hi) = (&self.cuts[index], &self.cuts[index + 1]);
+        let scale = Rational::one() / (hi - lo);
+        let offset = -(lo * &scale) - &self.shift;
+        [scale, offset]
+    }
+
+    fn local(&self, index: usize, knot: &Real) -> Real {
+        let [scale, offset] = self.map(index);
+        knot * &Real::from_rational(scale) + Real::from_rational(offset)
+    }
+}
+
+/// A trimmed face whose every boundary curve is a patch row or a section of
+/// its own chart. `None` for any other face, which keeps the complete
+/// patch's refusal.
 pub(crate) fn prepare(
     model: &Model,
     face: FaceId,
@@ -107,11 +171,6 @@ pub(crate) fn prepare(
     let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
         model.geom().surface(definition.surface)
     else {
-        return Ok(None);
-    };
-    let carrier = patch.carrier();
-    let spans: Vec<[usize; 2]> = carrier.span_indices().collect();
-    let [span] = spans.as_slice() else {
         return Ok(None);
     };
     let mut coedges = Vec::new();
@@ -148,19 +207,42 @@ pub(crate) fn prepare(
     } else {
         Rational::zero()
     };
-    let map: [[Rational; 2]; 2] = std::array::from_fn(|axis| {
-        let [lo, hi] = &patch.domain()[axis];
-        let scale = Rational::one() / (hi - lo);
-        let offset = -(lo * &scale) - &shift;
-        [scale, offset]
+    // The spans must tile the domain as a grid of columns and rows.
+    let mut spans = BTreeMap::new();
+    for (bounds, controls) in patch.bezier_spans(dec)? {
+        spans.insert(bounds.clone(), controls.to_vec());
+    }
+    let axes: [Axis; 2] = std::array::from_fn(|axis| {
+        let mut cuts: Vec<Rational> = spans.keys().map(|bounds| bounds[axis][0].clone()).collect();
+        cuts.push(patch.domain()[axis][1].clone());
+        cuts.sort();
+        cuts.dedup();
+        Axis {
+            cuts,
+            shift: shift.clone(),
+        }
     });
-    let local = |axis: usize, knot: &Real| {
-        knot * &Real::from_rational(map[axis][0].clone())
-            + Real::from_rational(map[axis][1].clone())
-    };
+    let columns = axes[0].cuts.len() - 1;
+    let rows = axes[1].cuts.len() - 1;
+    if spans.len() != columns * rows
+        || spans.keys().any(|bounds| {
+            (0..2).any(|axis| {
+                axes[axis]
+                    .cuts
+                    .windows(2)
+                    .all(|cut| bounds[axis][0] != cut[0] || bounds[axis][1] != cut[1])
+            })
+        })
+    {
+        return Ok(None);
+    }
     let base = -shift.clone();
     let far = &base + &Rational::one();
-    let mut pieces = Vec::new();
+    let mut sources = Vec::new();
+    // Spans by column and row, each with its terms' sources.
+    let mut needed: BTreeMap<[usize; 2], ()> = BTreeMap::new();
+    let mut pending: Vec<(usize, Option<Rational>, [usize; 2], bool)> = Vec::new();
+    let half = Ball::from_rational(&Rational::one().mul_pow2(-1), 128);
     for c in coedges {
         dec.check_deadline()?;
         let use_ = model.coedge(c);
@@ -180,34 +262,41 @@ pub(crate) fn prepare(
             };
             let reversed = (edge.sense == Sense::Reversed) != (use_.sense == Sense::Reversed);
             for piece in traced.pieces() {
-                if !piece.encloses_tighter() {
+                let Some(middle) = piece.section_parameters(&half, 0, dec)? else {
                     return Ok(None);
-                }
-                pieces.push(Piece {
-                    jets: Jets::Section {
-                        piece: piece.clone(),
-                        map: map.clone(),
-                    },
-                    reversed,
+                };
+                let (Some(column), Some(row)) =
+                    (axes[0].index(&middle[0][0]), axes[1].index(&middle[0][1]))
+                else {
+                    return Ok(None);
+                };
+                sources.push(Source::Section {
+                    piece: piece.clone(),
+                    map: [axes[0].map(column), axes[1].map(row)],
                 });
+                let source = sources.len() - 1;
+                pending.push((source, None, [column, row], reversed));
+                for earlier in 0..column {
+                    pending.push((source, Some(far.clone()), [earlier, row], reversed));
+                }
             }
             continue;
         }
-        let mut row = None;
-        for side in [
+        let mut side = None;
+        for candidate in [
             SplineBoundary::VMin,
             SplineBoundary::VMax,
             SplineBoundary::UMin,
             SplineBoundary::UMax,
         ] {
-            if patch.boundary_orientation(side, curve, dec)?.is_some() {
-                row = Some(side);
+            if patch.boundary_orientation(candidate, curve, dec)?.is_some() {
+                side = Some(candidate);
                 break;
             }
         }
-        match row {
+        match side {
             None => return Ok(None),
-            // Rows of constant v, and the base row, add nothing.
+            // Rows of constant v, and the first row, add nothing.
             Some(SplineBoundary::VMin | SplineBoundary::VMax | SplineBoundary::UMin) => {}
             Some(SplineBoundary::UMax) => {
                 let (start, end) = if use_.sense == Sense::Reversed {
@@ -218,31 +307,96 @@ pub(crate) fn prepare(
                 let (Some(start), Some(end)) = (start, end) else {
                     return Ok(None);
                 };
-                let mut v = Vec::with_capacity(2);
+                let mut ends = Vec::with_capacity(2);
                 for vertex in [start, end] {
                     let point = model.geom().position(model.vertex(vertex).point);
                     let Some(at) = patch.parameters_at(&point, dec)? else {
                         return Ok(None);
                     };
-                    v.push(local(1, &at[1]));
+                    ends.push(at[1].clone());
                 }
-                let v: [Real; 2] = v.try_into().expect("two ends");
-                pieces.push(Piece {
-                    jets: Jets::Row { u: far.clone(), v },
-                    reversed: false,
-                });
+                let Some(order) = compare(&ends[0], &ends[1], dec)? else {
+                    return Ok(None);
+                };
+                let reversed = match order {
+                    Ordering::Less => false,
+                    Ordering::Greater => true,
+                    Ordering::Equal => continue,
+                };
+                let (low, high) = if reversed {
+                    (&ends[1], &ends[0])
+                } else {
+                    (&ends[0], &ends[1])
+                };
+                // Split the row where it crosses span rows.
+                for row in 0..rows {
+                    let cut = |index: usize| Real::from_rational(axes[1].cuts[index].clone());
+                    let lo = match compare(low, &cut(row), dec)? {
+                        Some(Ordering::Less | Ordering::Equal) => cut(row),
+                        Some(Ordering::Greater) => low.clone(),
+                        None => return Ok(None),
+                    };
+                    let hi = match compare(high, &cut(row + 1), dec)? {
+                        Some(Ordering::Greater | Ordering::Equal) => cut(row + 1),
+                        Some(Ordering::Less) => high.clone(),
+                        None => return Ok(None),
+                    };
+                    if compare(&lo, &hi, dec)? != Some(Ordering::Less) {
+                        continue;
+                    }
+                    sources.push(Source::Line {
+                        v: [axes[1].local(row, &lo), axes[1].local(row, &hi)],
+                    });
+                    let source = sources.len() - 1;
+                    for column in 0..columns {
+                        pending.push((source, Some(far.clone()), [column, row], reversed));
+                    }
+                }
             }
         }
     }
-    let degrees = carrier.degrees();
-    let controls = carrier.span_bezier_controls(*span, dec)?;
+    for (_, _, span, _) in &pending {
+        needed.insert(*span, ());
+    }
     let coordinates = [&anchor.x, &anchor.y, &anchor.z].map(|r| Real::from_rational(r.clone()));
-    let coordinates =
-        crate::rational_patch::unit_equations(&controls, degrees[1] + 1, &coordinates, fitted);
+    let degrees = patch.carrier().degrees();
+    let mut programs = Vec::new();
+    let mut index = BTreeMap::new();
+    for span in needed.keys() {
+        let bounds = [
+            [
+                axes[0].cuts[span[0]].clone(),
+                axes[0].cuts[span[0] + 1].clone(),
+            ],
+            [
+                axes[1].cuts[span[1]].clone(),
+                axes[1].cuts[span[1] + 1].clone(),
+            ],
+        ];
+        let controls = &spans[&bounds];
+        let equations =
+            crate::rational_patch::unit_equations(controls, degrees[1] + 1, &coordinates, fitted);
+        index.insert(*span, programs.len());
+        programs.push(crate::rational_patch::boundary_forms(
+            &equations,
+            property,
+            definition.sense,
+        ));
+    }
+    let terms = pending
+        .into_iter()
+        .map(|(source, u, span, reversed)| Term {
+            source,
+            u,
+            program: index[&span],
+            reversed,
+        })
+        .collect();
     Ok(Some(Face {
-        program: crate::rational_patch::boundary_forms(&coordinates, property, definition.sense),
+        programs,
+        sources,
+        terms,
         base,
-        pieces,
         same: definition.sense == Sense::Same,
         level: 0,
         best: None,
@@ -278,7 +432,7 @@ impl Face {
         let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
         let panels = count
             .checked_mul(count)
-            .and_then(|cells| cells.checked_mul(self.pieces.len() as u64))
+            .and_then(|cells| cells.checked_mul(self.terms.len() as u64))
             .ok_or(Stop::Budget)?;
         if panels > work.remaining() {
             return Err(Stop::Budget);
@@ -293,25 +447,29 @@ impl Face {
             .collect();
         let base = work.rational(&self.base)?;
         let mut sums: Option<Vec<Ball>> = None;
-        for piece in &self.pieces {
+        for term in &self.terms {
+            let jets = Jets {
+                source: &self.sources[term.source],
+                u: term.u.as_ref(),
+            };
             for t in cuts.windows(2) {
                 for tau in cuts.windows(2) {
-                    let values = self.program.boundary_panel(
+                    let values = self.programs[term.program].boundary_panel(
                         [&t[0], &t[1]],
                         [&tau[0], &tau[1]],
                         &base,
-                        &piece.jets,
+                        &jets,
                         rule.as_deref(),
                         work,
                     )?;
                     sums = Some(match sums {
-                        None if piece.reversed => values.iter().map(|value| -value).collect(),
+                        None if term.reversed => values.iter().map(|value| -value).collect(),
                         None => values,
                         Some(sums) => sums
                             .iter()
                             .zip(&values)
                             .map(|(sum, value)| {
-                                if piece.reversed {
+                                if term.reversed {
                                     work.sub(sum, value)
                                 } else {
                                     work.add(sum, value)

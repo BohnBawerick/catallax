@@ -1,7 +1,7 @@
 //! Public-kernel carrier consumers. Loft and sweep recipe entry are separate work.
 mod rational_patch_cases;
 
-use catallax_boolean::Containment;
+use catallax_boolean::{BoolOp, Containment};
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_mesh::{Mesh, MeshOptions};
 use catallax_numbers::{Ball, BoundKind, Decider};
@@ -416,4 +416,84 @@ fn warmed_definition_caches_do_not_leak_through_reflection() {
         contains(actual, expected);
     }
     contains(&original.volume, "5/4");
+}
+
+/// A vertical plane, 3x + 4y = 7/2, trims each roof along a curve of its
+/// own chart. On the two-span bump the curve crosses a knot line. The cut
+/// solids' volumes and centroids are exact polynomial integrals over the
+/// trimmed unit square, independent of any patch quadrature.
+#[test]
+fn plane_trimmed_roofs_keep_exact_volumes_and_centroids() {
+    let cases = [
+        (
+            Roof::Rational,
+            BoolOp::Intersect,
+            "181/256",
+            ["588/905", "7727/10860", "46969/65160"],
+        ),
+        (
+            Roof::Rational,
+            BoolOp::Subtract,
+            "139/256",
+            ["796/2085", "2513/8340", "27271/50040"],
+        ),
+        (
+            Roof::NonuniformBump,
+            BoolOp::Intersect,
+            "7/12",
+            ["173/280", "1581/2240", "41/70"],
+        ),
+        (
+            Roof::NonuniformBump,
+            BoolOp::Subtract,
+            "7/12",
+            ["107/280", "659/2240", "41/70"],
+        ),
+    ];
+    for (kind, op, volume, centroid) in cases {
+        let mut fixture = solid(kind);
+        let block = catallax_topology::block_in_frame(
+            &mut fixture.model,
+            &RPoint3::new(r("13/10"), r("-1/10"), r("-1")),
+            &[
+                RVector3::new(r("6/5"), r("8/5"), r("0")),
+                RVector3::new(r("-8/5"), r("6/5"), r("0")),
+                RVector3::new(r("0"), r("0"), r("4")),
+            ],
+        )
+        .unwrap();
+        let mut dec = Decider::default();
+        let cut = catallax_boolean::boolean(&mut fixture.model, fixture.body, block, op, &mut dec)
+            .unwrap()
+            .body;
+        let trimmed = fixture
+            .model
+            .faces_of_body(cut)
+            .into_iter()
+            .filter(|&face| {
+                matches!(
+                    fixture
+                        .model
+                        .geom()
+                        .surface(fixture.model.face(face).surface),
+                    catallax_shapes::Surface::BSpline(
+                        catallax_shapes::SplineSupport::RationalPatch(_)
+                    )
+                ) && RationalPatchFace::of_face(&fixture.model, face, &mut dec).is_err()
+            })
+            .count();
+        assert!(trimmed > 0, "{kind:?} {op:?}: no trimmed roof face");
+        let answer =
+            catallax_measure::mass_properties(&fixture.model, cut, &accuracy(), &mut dec).unwrap();
+        assert!(
+            answer.marks.is_empty(),
+            "{kind:?} {op:?}: {:?}",
+            answer.marks
+        );
+        let mass = answer.value;
+        contains(&mass.volume, volume);
+        for (actual, expected) in mass.centroid.unwrap().iter().zip(centroid) {
+            contains(actual, expected);
+        }
+    }
 }

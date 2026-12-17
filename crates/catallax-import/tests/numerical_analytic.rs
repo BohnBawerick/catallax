@@ -166,17 +166,25 @@ fn source_pair_coverage_includes_every_unaffected_solid() {
         panic!("expected numerical bodies")
     };
     assert_eq!(imported.bodies().len(), 2);
-    let checks = &imported.source_admission().unwrap().intersection_checks;
-    assert_eq!(checks.len(), 10 + 15);
-    let untouched = checks
+    let admission = imported.source_admission().unwrap();
+    assert_eq!(admission.pair_count(), 10 + 15);
+    let box_name = &recognized.solids[1].name;
+    let listed = admission
+        .intersection_checks
         .iter()
         .filter(|check| {
             matches!(check,
         numerical::NumericalSourcePairCheck::CheckedNoCrossing { solid, .. }
-        if solid == &recognized.solids[1].name)
+        if solid == box_name)
         })
-        .count();
-    assert_eq!(untouched, 15);
+        .count() as u64;
+    let summary = admission
+        .pair_summary
+        .iter()
+        .find(|summary| &summary.solid == box_name)
+        .unwrap();
+    assert!(summary.unresolved_faces.is_empty());
+    assert_eq!(listed + summary.apart_pairs, 15);
 }
 
 #[test]
@@ -188,7 +196,7 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
     };
     let admission = imported.source_admission().unwrap();
     assert_eq!(admission.method, "retained_shared_analytic_boundaries/3");
-    assert_eq!(admission.intersection_checks.len(), 10);
+    assert_eq!(admission.pair_count(), 10);
     assert!(admission.intersection_checks.iter().any(|check| matches!(
         check,
         numerical::NumericalSourcePairCheck::CheckedNoCrossing { .. }
@@ -205,6 +213,18 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
             )
         {
             assert!(faces.contains(&affected));
+        }
+    }
+    for face in admission
+        .pair_summary
+        .iter()
+        .flat_map(|summary| &summary.unresolved_faces)
+    {
+        if matches!(
+            face.refusal.as_ref(),
+            catallax_import::ImportRefusal::NotSolid { .. }
+        ) {
+            assert_eq!(face.face, affected);
         }
     }
     assert_eq!(admission.tolerance_mm, q("0.01"));

@@ -28,6 +28,13 @@ SOURCE_SHA = "9ee5c0862a70c2f7eef35ce8bf61fb1a748fc173fa6c6b606745a9842e36e4a7"
 QUOTED = r"'(?:''|[^'])*'"
 
 
+def pair_count(admission):
+    """Every within-solid source pair: the listed checks plus the counted ones."""
+    return len(admission["intersection_checks"]) + sum(
+        solid["apart_pairs"] + sum(face["pairs"] for face in solid["unresolved_faces"])
+        for solid in admission.get("pair_summary", []))
+
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -218,7 +225,7 @@ def main():
     assert r["status"] == "numerical" and r["exact"] is False and len(r["solids"]) == 1
     assert r["source_admission"]["tolerance_mm"] == "1/100"
     assert len(r["source_admission"]["topology_repairs"]) == 2
-    assert len(r["source_admission"]["intersection_checks"]) == 16 * 15 // 2
+    assert pair_count(r["source_admission"]) == 16 * 15 // 2
     assert r["work_used"] <= r["work_limit"] == 20_000_000
     assert r["work_used"] == r["work"]["import"] + sum(r["solids"][0]["work"].values())
     phase_checks = {}

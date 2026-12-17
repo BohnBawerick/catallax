@@ -240,7 +240,7 @@ fn missing_seam_joins_retained_rims_and_records_the_derived_edge() {
     };
     let record = result.source_admission().unwrap();
     assert_eq!(record.topology_repairs.len(), 1);
-    assert_eq!(record.intersection_checks.len(), 21);
+    assert_eq!(record.pair_count(), 21);
     let repair = &record.topology_repairs[0];
     assert_eq!(repair.method, "paired_cylinder_generatrix/1");
     let body = &result.bodies()[0].1;

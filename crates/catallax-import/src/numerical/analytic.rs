@@ -816,6 +816,7 @@ fn charge_face(face: &crate::Face, dec: &mut Decider) -> Result<(), ImportError>
 #[derive(Debug)]
 struct SourceChecks {
     pairs: Vec<NumericalSourcePairCheck>,
+    summary: Vec<NumericalSourcePairSummary>,
     optional_work_reserved: u64,
     optional_work_used: u64,
 }
@@ -894,6 +895,7 @@ fn intersection_checks(
     dec: &mut Decider,
 ) -> Result<SourceChecks, ImportError> {
     let mut checks = Vec::new();
+    let mut summary = Vec::new();
     let mut optional = Vec::new();
     for solid in &file.solids {
         let mut incidence = Vec::new();
@@ -904,21 +906,34 @@ fn intersection_checks(
             bounds.push(crate::curved::face_bounds(face));
             dec.check_deadline()?;
         }
+        // Pairs settled by a face's incidence refusal or by apart boxes are
+        // counted, not listed. Each pair still charges its one unit.
+        let mut apart_pairs = 0;
+        let mut unresolved_faces: Vec<NumericalUnresolvedFace> = Vec::new();
+        let mut unresolved_slot: Vec<Option<usize>> = vec![None; solid.faces.len()];
         for (i, a) in solid.faces.iter().enumerate() {
             for (j, b) in solid.faces.iter().enumerate().skip(i + 1) {
                 dec.charge_work(1)?;
-                let faces = [a.name.clone(), b.name.clone()];
-                if let Some(refusal) = incidence[i].as_ref().or(incidence[j].as_ref()) {
-                    checks.push(unresolved_pair(&solid.name, faces, refusal.clone(), 0));
-                } else if let (Some(a), Some(b)) = (&bounds[i], &bounds[j])
+                if let Some(face) = [i, j].into_iter().find(|&k| incidence[k].is_some()) {
+                    let slot = *unresolved_slot[face].get_or_insert_with(|| {
+                        unresolved_faces.push(NumericalUnresolvedFace {
+                            face: solid.faces[face].name.clone(),
+                            refusal: Box::new(incidence[face].clone().expect("refused face")),
+                            pairs: 0,
+                        });
+                        unresolved_faces.len() - 1
+                    });
+                    unresolved_faces[slot].pairs += 1;
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (&bounds[i], &bounds[j])
                     && crate::curved::apart(a, b)
                 {
-                    checks.push(NumericalSourcePairCheck::CheckedNoCrossing {
-                        solid: solid.name.clone(),
-                        faces,
-                        exact_attempt_work_used: 0,
-                    });
-                } else if polygonal(a) && polygonal(b) {
+                    apart_pairs += 1;
+                    continue;
+                }
+                let faces = [a.name.clone(), b.name.clone()];
+                if polygonal(a) && polygonal(b) {
                     let before = catallax_numbers::current_operation_work().used;
                     source_pair(&solid.name, a, b, dec)?;
                     dec.check_deadline()?;
@@ -939,10 +954,16 @@ fn intersection_checks(
                 }
             }
         }
+        summary.push(NumericalSourcePairSummary {
+            solid: solid.name.clone(),
+            apart_pairs,
+            unresolved_faces,
+        });
     }
     if optional.is_empty() || optional_allowance == 0 {
         return Ok(SourceChecks {
             pairs: checks,
+            summary,
             optional_work_reserved: 0,
             optional_work_used: 0,
         });
@@ -983,6 +1004,7 @@ fn intersection_checks(
     result?;
     Ok(SourceChecks {
         pairs: checks,
+        summary,
         optional_work_reserved: optional_allowance,
         optional_work_used: work.used,
     })
@@ -1082,7 +1104,7 @@ fn many_planar_pairs_do_not_prepay_optional_work() {
     });
     assert!(result.is_ok() && !work.exhausted, "{result:?}, {work:?}");
     let checks = result.unwrap();
-    assert_eq!(checks.pairs.len(), 406);
+    assert_eq!(pair_count(&checks.pairs, &checks.summary), 406);
     assert_eq!(checks.optional_work_reserved, 0);
 }
 
@@ -1467,6 +1489,7 @@ fn admit_definition_inner(
             .into(),
             topology_repairs,
             intersection_checks: intersection_checks.pairs,
+            pair_summary: intersection_checks.summary,
             optional_exact_work_reserved: intersection_checks.optional_work_reserved,
             optional_exact_work_used: intersection_checks.optional_work_used,
         }),

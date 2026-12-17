@@ -204,6 +204,7 @@ fn main() {
         "export_work":export_work.used,"exhausted":edit_work.exhausted||export_work.exhausted,
         "before_faces":before.faces().len(),"after_faces":after.faces().len(),
         "history":format!("{:?}",after.history()),"source_pair_checks":admission.source_pair_checks(),
+        "source_pair_summary":admission.source_pair_summary(),
         "topology_repairs":admission.topology_repairs(),"files":exports}),
     );
 }

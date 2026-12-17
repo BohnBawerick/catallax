@@ -147,7 +147,8 @@ fn export(
             file.check_written(file.bytes(), dec)?;
             Ok(Some((
                 file.bytes().to_vec(),
-                json!({"bodies":[index],"kind":"solid"}),
+                json!({"bodies":[index],"kind":
+                if body.kind() == BodyKind::Surface { "surface" } else { "solid" }}),
             )))
         }
         BodyView::Tolerant { import, body } => {

@@ -276,6 +276,21 @@ fn admission_view(admission: &StepImport, index: usize) -> BodyView<'_> {
     }
 }
 
+/// The tier of a body numerical admission took: a surface model's sheet
+/// keeps the surface tier, and a solid is a repaired one.
+fn numerical_tier(admitted: &StepImport) -> Tier {
+    match admitted {
+        StepImport::Numerical(a)
+            if a.bodies()
+                .iter()
+                .all(|(_, body)| body.kind() == BodyKind::Surface) =>
+        {
+            Tier::SurfaceBody
+        }
+        _ => Tier::RepairedSolid,
+    }
+}
+
 fn classify(admission: &StepImport, index: usize) -> (Tier, bool) {
     match admission {
         StepImport::Certified(a) => {
@@ -294,7 +309,14 @@ fn classify(admission: &StepImport, index: usize) -> (Tier, bool) {
         }
         // Finite numerical source interpretation is explicitly recorded by
         // NumericalImport even when retained 3D geometry has not moved.
-        StepImport::Numerical(_) => (Tier::RepairedSolid, true),
+        StepImport::Numerical(a) => (
+            if a.bodies()[index].1.kind() == BodyKind::Surface {
+                Tier::SurfaceBody
+            } else {
+                Tier::RepairedSolid
+            },
+            true,
+        ),
     }
 }
 
@@ -318,6 +340,8 @@ fn still_to_admit(bodies: &[BodyOutcome]) -> Vec<bool> {
         .iter()
         .map(|body| {
             body.tier == Tier::SurfaceBody
+                // A sheet that numerical admission took is settled.
+                && !matches!(body.storage, Storage::Numerical(_))
                 && !body.refusal.as_ref().is_some_and(admission::edge_work_cap)
         })
         .collect()
@@ -490,6 +514,7 @@ fn open_prepared(
         let upgrade = || {
             let mut native_spline = upgrade_native(&mut result, step, &mut spline, dec);
             repair_refused(&parsed, &mut result, repairs, step, dec);
+            admit_sheets(&mut result, &mut spline, dec);
             admit_spline_candidates(&parsed, &mut result, &mut spline, &mut native_spline, dec);
         };
         if operation_budget_active() {
@@ -568,7 +593,7 @@ fn upgrade_native(
                     ));
                 }
             })?;
-            outcome.tier = Tier::RepairedSolid;
+            outcome.tier = numerical_tier(&admitted);
             outcome.approximate = true;
             outcome.storage = Storage::Numerical(Box::new(admitted));
             Ok::<_, Error>(())
@@ -655,6 +680,7 @@ pub fn open_checked_step(
         dec,
     );
     repair_refused(&parsed, &mut result, repairs, step, dec);
+    admit_sheets(&mut result, &mut spline, dec);
     admit_spline_candidates(&parsed, &mut result, &mut spline, &mut [], dec);
     Ok(result)
 }
@@ -691,6 +717,59 @@ struct SplineCandidate {
 struct PendingSplines {
     checked: BTreeMap<usize, SplineCandidate>,
     original: BTreeMap<usize, SplineCandidate>,
+    /// Healed surface models with a boundary, for numerical admission as
+    /// surface bodies once every exact repair has had its turn.
+    sheets: BTreeMap<usize, SplineCandidate>,
+}
+
+/// Numerical admission of the healed sheets of surface models. A body an
+/// exact repair or a left-out face took keeps that answer; only one still
+/// kept as its source becomes a numerical surface body here. A sheet with
+/// spline parts the analytic family refuses goes on to the spline family.
+fn admit_sheets(result: &mut OpenedStep, spline: &mut PendingSplines, dec: &mut Decider) {
+    let options = upgrade_options(&result.source.options.maximum_mm);
+    for (index, candidate) in std::mem::take(&mut spline.sheets) {
+        if current_operation_work().exhausted {
+            return;
+        }
+        let outcome = &mut result.bodies[index];
+        if !matches!(outcome.storage, Storage::Source) {
+            continue;
+        }
+        match numerical::admit_retained_definition(
+            &candidate.definition,
+            None,
+            result.source.source_sha256(),
+            candidate.refusal.clone(),
+            &options,
+            candidate.recorded.as_ref(),
+            &mut numerical::EdgeCap::of_the_checker(),
+            dec,
+        ) {
+            Ok(admitted) => {
+                let original = outcome.refusal.take();
+                outcome.checked_refusal.get_or_insert_with(|| {
+                    original.unwrap_or_else(|| candidate.refusal.clone().into())
+                });
+                outcome.upgrade_refusal = None;
+                outcome.first_blocker = None;
+                outcome.tier = numerical_tier(&admitted);
+                outcome.approximate = true;
+                outcome.storage = Storage::Numerical(Box::new(admitted));
+            }
+            Err(error) => {
+                let stop = control_refusal(&error);
+                outcome.refusal = Some(error);
+                if numerical::spline_parts(&candidate.definition) {
+                    spline.original.remove(&index);
+                    spline.checked.insert(index, candidate);
+                }
+                if stop {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn admit_spline_candidates(
@@ -829,7 +908,7 @@ fn admit_spline_family<'a>(
                     .get_or_insert_with(|| original.unwrap_or_else(|| refusal.clone().into()));
                 outcome.upgrade_refusal = None;
                 outcome.first_blocker = None;
-                outcome.tier = Tier::RepairedSolid;
+                outcome.tier = numerical_tier(&admitted);
                 outcome.approximate = true;
                 let admitted = Box::new(admitted);
                 outcome.storage = match (&outcome.storage, family) {
@@ -1039,13 +1118,50 @@ fn checked_admit_under(
             outcome.healed = Some(healed);
             continue;
         }
-        let may_admit = healed.bodies()[0].shells.len() == 1
-            && healed.report().issues.iter().all(|issue| {
-                issue.code.ends_with("-pending")
-                    || issue.code == "solid.unresolved-prerequisites"
-                    || issue.code == "wire.small-line-requires-curved-or-empty-boundary-analysis"
-            });
-        if may_admit {
+        let pending = |issue: &healing::HealingIssue| {
+            issue.code.ends_with("-pending")
+                || issue.code == "solid.unresolved-prerequisites"
+                || issue.code == "wire.small-line-requires-curved-or-empty-boundary-analysis"
+        };
+        let one_shell = healed.bodies()[0].shells.len() == 1;
+        let closed = one_shell && healed.report().issues.iter().all(pending);
+        // A surface model's shell with a boundary is a sheet. Numerical
+        // admission checks its edge uses as a surface body's: one use on the
+        // boundary and two opposite ones inside, so an overused edge still
+        // refuses there. Healing may leave nothing else open.
+        let sheet = !closed
+            && one_shell
+            && !result.source.bodies[index].declared_solid
+            && healed
+                .report()
+                .issues
+                .iter()
+                .all(|issue| pending(issue) || issue.code == "shell.open-or-nonmanifold");
+        // Check once: a candidate healing left as the file wrote it is taken
+        // with the tolerance the file records. One whose topology healing
+        // changed is no longer the file's own, and is measured.
+        let recorded = recorded
+            .as_ref()
+            .filter(|_| healed.report().changes.is_empty())
+            .map(|record| &record.tolerance_mm);
+        if sheet {
+            // The sheet waits until every exact repair has had its turn.
+            match healed.definition(dec) {
+                Ok(definition) => {
+                    spline.sheets.insert(
+                        index,
+                        SplineCandidate {
+                            offsets: OffsetFits::default(),
+                            definition,
+                            refusal: error.clone(),
+                            recorded: recorded.cloned(),
+                        },
+                    );
+                }
+                Err(error) => outcome.refusal = Some(error),
+            }
+        }
+        if closed {
             let candidate = healed.definition(dec).map(|mut definition| {
                 // Only an already connected, closed candidate reaches here.
                 // Source surface declarations remain unchanged in `source`.
@@ -1058,14 +1174,6 @@ fn checked_admit_under(
                 }
                 definition
             });
-            // Check once: a candidate healing left as the file wrote it
-            // is taken with the tolerance the file records. One whose
-            // topology healing changed is no longer the file's own, and
-            // is measured.
-            let recorded = recorded
-                .as_ref()
-                .filter(|_| healed.report().changes.is_empty())
-                .map(|record| &record.tolerance_mm);
             match candidate.and_then(|definition| {
                 numerical::admit_retained_definition(
                     &definition,
@@ -1096,7 +1204,7 @@ fn checked_admit_under(
                 })
             }) {
                 Ok(admitted) => {
-                    outcome.tier = Tier::RepairedSolid;
+                    outcome.tier = numerical_tier(&admitted);
                     outcome.approximate = true;
                     outcome.storage = Storage::Numerical(Box::new(admitted));
                     outcome.refusal = None;
@@ -1540,6 +1648,7 @@ pub(crate) fn assert_two_body_spline_pass(
     let mut candidates = PendingSplines {
         checked,
         original: BTreeMap::new(),
+        sheets: BTreeMap::new(),
     };
     let ((), work) = with_operation_budget(work_left, || {
         admit_spline_candidates(&parsed, &mut opened, &mut candidates, &mut [], &mut dec);

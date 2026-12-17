@@ -43,8 +43,9 @@ jobs:
     needs: select
     if: needs.select.outputs.affected == 'true'
     runs-on: ubuntu-24.04
-    # A cold single-worker capture took 50 min on hosted runners.
-    timeout-minutes: 80
+    # A cold single-worker capture took 80 min on hosted runners on 17 Dec
+    # 2026: mesh 7, app 20, features 41 and field 12.
+    timeout-minutes: 120
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -107,9 +108,10 @@ jobs:
     needs: select
     if: needs.select.outputs.affected == 'true'
     runs-on: ubuntu-24.04
-    # The hosted head runs took 50 min cold (1 worker) and 40 min warm
-    # (4 workers). Budget for a cold build in both jobs, plus headroom.
-    timeout-minutes: 80
+    # On 17 Dec 2026 the single-worker head job spent 12 min on the corpus
+    # previews and 80 min on a cold capture, and the 4-worker job 72 min.
+    # Budget for a cold build in both jobs, plus headroom.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

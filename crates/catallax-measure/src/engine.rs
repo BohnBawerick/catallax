@@ -681,8 +681,9 @@ fn refine(
         if traces.fitted_patches { 64u32 } else { 128u32 }.min(policy.max_precision_bits);
     let mut split_precision = false;
     let mut tensor_depth = [0; 2];
-    let mut native_area = traces.fitted_patches
-        && property == Property::Area
+    // Only fitted bands and exact bands with marginal weights carry
+    // binary64 area panels.
+    let mut native_area = property == Property::Area
         && policy.max_precision_bits >= f64::MANTISSA_DIGITS
         && prepared
             .iter()

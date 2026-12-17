@@ -51,7 +51,7 @@ impl Cone {
                 }
             })
         });
-        let scale = ball(&(Rational::from_i64(3) / h));
+        let scale = ball(&(&Rational::from_i64(3) / h));
         for j in 0..3 {
             for k in 0..3 {
                 let p = rows[j][k].0[0]

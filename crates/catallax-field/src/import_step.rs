@@ -483,10 +483,20 @@ impl Plan {
                 format!("expected {}, actual {actual}", file.sha256),
             ));
         }
-        let source = format.read(bytes).map_err(source_error)?;
+        // A repaired IGES source has no strict reading to look into; the
+        // shared importer below opens it under its policy.
+        let repairing = matches!(
+            &step.op,
+            Operation::ImportIges { repair: Some(policy), .. } if policy.repairs()
+        );
+        let source = if repairing {
+            None
+        } else {
+            Some(format.read(bytes).map_err(source_error)?)
+        };
         let spline = source
-            .solids
             .iter()
+            .flat_map(|source| &source.solids)
             .flat_map(|solid| &solid.faces)
             .find(|face| matches!(face.surface, catallax_import::Surface::BSpline(_)));
         // Admission, saved repairs and placement are shared; field queries retain
@@ -632,7 +642,9 @@ impl Plan {
                 )
             }) {
                 if format == catallax_import::SourceFormat::Step
-                    && import_spline::has_rectangular_trim(&source, model, body)
+                    && source.as_ref().is_some_and(|source| {
+                        import_spline::has_rectangular_trim(source, model, body)
+                    })
                 {
                     let leaf = import_spline::rectangular_shell(model, body, dec)?;
                     return self.leaf(leaf, Vec::new(), dec);

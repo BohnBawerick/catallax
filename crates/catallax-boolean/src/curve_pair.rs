@@ -4,7 +4,7 @@
 
 use catallax_intersect::{
     Component, CurveForm, CurveSurface, SurfacePair, curve_form, intersect_curve_surface,
-    intersect_surfaces, on_curve, same_curve,
+    intersect_surfaces_or_traced, on_curve, same_curve,
 };
 use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, MPoly, Outcome, Real, RealPoly, Refusal, Sign,
@@ -459,7 +459,7 @@ pub(crate) fn meetings(
                 break;
             }
         }
-        let pair = intersect_surfaces(
+        let pair = intersect_surfaces_or_traced(
             model.geom_mut(),
             branch.surfaces[0],
             branch.surfaces[1],
@@ -628,6 +628,7 @@ pub(crate) fn meetings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_intersect::intersect_surfaces;
     use catallax_numbers::{Rational, StrictSign};
     use catallax_shapes::{Circle, Cylinder, IntersectionCurve, Line, Plane, RPoint3, RVector3};
 

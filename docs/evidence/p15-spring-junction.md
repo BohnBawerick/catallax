@@ -241,9 +241,15 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
   2,000,000-work allowance at absolute width `1e-17`. The grouped
   integrator meets that width under the same allowance.
 
-- The box filters that prune section arcs and face pairs compute the
-  bounds of unchanged curves and faces again in every search, outside the
-  charged work. That costs wall time, not answers.
+- The graph now retains whole-carrier boxes (including missing boxes),
+  original plane-face bounds and rational patch control nets for the pass.
+  Speculative workers share only filters of immutable input faces and the
+  frozen carrier table. A worker's newly allocated curve IDs stay local.
+  The exclusions use the same hardware intervals and strict comparisons.
+  With a single request allowance of 100M, `the_spring_unites_through_the_plate`
+  uses 80,052,506 and `the_checkpoint_edit_builds` uses 85,545,272, exactly
+  the charged work of the same tests before the cache on `e554b7f26`.
+  The placement and inventory assertions pass in both cases.
 - On a multi-span patch, a section can lie wholly in a knot span too narrow
   to contain a point of the finest chart grid (spacing 2^-128). The whole
   patch can still pass the grid check, so the section may be tried before a

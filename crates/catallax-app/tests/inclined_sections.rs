@@ -8,7 +8,7 @@ use catallax_app::queries::{SectionPlane, SectionSource, section_solid};
 use catallax_app::views::{StrokeSource, Visibility, hidden_line_view, stroke_drawing};
 use catallax_boolean::{BoolOp, boolean};
 use catallax_numbers::{Decider, Rational, Sign, set_threads, with_operation_budget};
-use catallax_shapes::{Pose, RPoint3, RVector3, Rotation, Surface};
+use catallax_shapes::{Curve, Pose, RPoint3, RVector3, Rotation, Surface};
 use catallax_topology::{BodyId, BodyKind, Loop, Model, Sense, block, cone, cylinder};
 
 fn vector(x: i64, y: i64, z: i64) -> RVector3 {
@@ -72,7 +72,7 @@ fn fitted_sections_keep_the_cap_and_original_faces() {
 }
 
 #[test]
-fn a_section_between_loft_rail_nodes_names_the_missing_proof() {
+fn ruled_loft_section_meets_both_original_rails_between_nodes() {
     let corpus: serde_json::Value =
         serde_json::from_str(include_str!("../../../tools/predictor/corpus.json")).unwrap();
     let loft = corpus
@@ -92,10 +92,55 @@ fn a_section_between_loft_rail_nodes_names_the_missing_proof() {
         origin: RPoint3::new(0.into(), 0.into(), 1.into()),
         normal: vector(0, 0, 1),
     };
-    let error =
-        section_solid(&built.model, built.result, &plane, &mut Decider::default()).unwrap_err();
-    assert_eq!(error.refusal.code, "fillet.spline-cut");
-    assert!(error.refusal.detail.contains("fit nodes"));
+    let mut dec = Decider::default();
+    let cut = section_solid(&built.model, built.result, &plane, &mut dec)
+        .unwrap()
+        .value;
+    let model = &cut.model;
+    assert!(model.check(cut.body).is_empty());
+    let cap = cut
+        .face_sources
+        .iter()
+        .find_map(|(&face, sources)| (sources == &[SectionSource::Cap(face)]).then_some(face))
+        .unwrap();
+    let Loop::Coedges(edges) = model.loop_(model.face(cap).loops[0]) else {
+        panic!()
+    };
+    assert_eq!(edges.len(), 5);
+    let mut rail_ends = BTreeSet::new();
+    for &id in edges {
+        let edge = model.edge(model.coedge(id).edge);
+        if matches!(model.geom().curve(edge.curve), Curve::Intersection(_)) {
+            for v in [edge.start.unwrap(), edge.end.unwrap()] {
+                let p = model.geom().position(model.vertex(v).point);
+                assert!(matches!(dec.sign(&(&p.z - &catallax_numbers::Real::one())),
+                    catallax_numbers::Outcome::ProvenCoincident(proof)
+                        if proof.proof != catallax_numbers::ZeroProof::SeparationBound));
+                rail_ends.insert(v);
+            }
+        }
+    }
+    let (view, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+        hidden_line_view(model, cut.body, &plane.normal, &mut dec)
+    });
+    let view = view.unwrap().value;
+    assert!(!work.exhausted);
+    for &id in edges {
+        let source = StrokeSource::Edge(model.coedge(id).edge);
+        assert!(view.strokes.iter().any(|s| s.source == source));
+    }
+    assert_eq!(rail_ends.len(), 2);
+    for v in rail_ends {
+        assert!(cut.edge_sources.iter().any(|(&id, sources)| {
+            let edge = model.edge(id);
+            let [SectionSource::Original(old)] = sources.as_slice() else {
+                return false;
+            };
+            (edge.start == Some(v) || edge.end == Some(v))
+                && edge.curve == model.edge(*old).curve
+                && matches!(model.geom().curve(edge.curve), Curve::BSpline(_))
+        }));
+    }
 }
 
 fn at(x: i64, y: i64, z: i64) -> Pose {

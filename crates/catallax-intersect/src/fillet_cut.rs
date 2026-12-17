@@ -87,9 +87,18 @@ pub(crate) fn of_curve(
     // The unique graph supplies the component; its witness must still belong
     // to both supports, rather than merely name them.
     let witness = geom.position(branch.witness);
-    if fillet.side_at(&witness, dec)? != catallax_numbers::Sign::Zero
-        || math::sign(&witness.minus(&plane.origin).dot(&plane.normal), dec)?
-            != catallax_numbers::Sign::Zero
+    // A rail endpoint constructed from this very root is already on both
+    // supports. Avoid eliminating its algebraic coordinates a second time.
+    let at_end = (0..2).any(|side| {
+        let p = trace.endpoint(side);
+        witness.x.same_definition(&p.x)
+            && witness.y.same_definition(&p.y)
+            && witness.z.same_definition(&p.z)
+    });
+    if !at_end
+        && (fillet.side_at(&witness, dec)? != catallax_numbers::Sign::Zero
+            || math::sign(&witness.minus(&plane.origin).dot(&plane.normal), dec)?
+                != catallax_numbers::Sign::Zero)
     {
         return Err(Refusal::new(
             "intersect.fillet-cut-witness",

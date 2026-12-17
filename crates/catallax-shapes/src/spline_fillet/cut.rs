@@ -15,8 +15,8 @@
 //!
 //! So each such curve crosses the plane exactly once, and the cut is a graph
 //! `tau(theta)` over the whole of `[0, 1]`. Its ends are the exact zeros of
-//! `g` on the two rails, which must lie at fit nodes; a rail border there
-//! makes them rational.
+//! `g` on the two rails. At a fit node these are rational. Between nodes
+//! strict monotonicity selects one algebraic root on the crossing span.
 
 use super::carrier::SpanRows;
 use super::*;
@@ -24,13 +24,13 @@ use super::*;
 /// A plane's cut of the face: a graph `tau(theta)` over `theta` in `[0, 1]`
 /// that crosses each curve of constant `theta` once.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FilletCut {
+pub struct FilletCut<T = Rational> {
     /// The plane's normal.
     pub normal: [Rational; 3],
     /// The plane's offset: its points `x` have `normal . x = offset`.
     pub offset: Rational,
     /// The cut's ends, as `tau` on the first rail and on the second.
-    pub ends: [Rational; 2],
+    pub ends: [T; 2],
     /// The first and last span the cut crosses.
     pub spans: [usize; 2],
     /// The side of the plane, the sign of `normal . x - offset`, of the face
@@ -88,13 +88,46 @@ pub(super) fn coefficients(
     Ok(out)
 }
 
-pub(super) fn plane(
+/// Convert the Bernstein row to powers by forward differences. The coefficient
+/// of s^k is binomial(n, k) times the kth difference at the left end.
+pub(super) fn interior_root(
+    row: &[Rational],
+    [a, b]: [&Rational; 2],
+    dec: &mut Decider,
+) -> Result<Real, Refusal> {
+    let degree = row.len() - 1;
+    let mut differences = row.to_vec();
+    let mut terms = Vec::with_capacity(row.len());
+    for k in 0..=degree {
+        let factor = crate::rolling_envelope::binomial(degree, k);
+        dec.reserve_exact_arithmetic(&factor, &differences[0], true)?;
+        terms.push((vec![k as u32], Real::from(&factor * &differences[0])));
+        for i in 0..degree - k {
+            dec.reserve_exact_arithmetic(&differences[i + 1], &differences[i], false)?;
+            differences[i] = &differences[i + 1] - &differences[i];
+        }
+    }
+    let equation = catallax_numbers::RealPoly::from_terms(1, terms);
+    for s in equation.real_roots(dec)? {
+        if crate::math::sign(&s, dec)? == Sign::Positive
+            && crate::math::sign(&(&s - &Real::one()), dec)? == Sign::Negative
+        {
+            return Ok(&Real::from(a.clone()) + &(&s * &Real::from(b - a)));
+        }
+    }
+    Err(refused("the isolated rail roots miss the crossing span"))
+}
+
+pub(super) type Interior<T> = fn(&[Rational], [&Rational; 2], &mut Decider) -> Result<T, Refusal>;
+
+pub(super) fn plane<T: From<Rational>>(
     rows: &[SpanRows],
     nodes: &[Node],
     normal: [Rational; 3],
     offset: Rational,
+    interior: Interior<T>,
     dec: &mut Decider,
-) -> Result<Option<FilletCut>, Refusal> {
+) -> Result<Option<FilletCut<T>>, Refusal> {
     if normal.iter().all(Rational::is_zero) {
         return Err(definition("a cutting plane needs a nonzero normal"));
     }
@@ -145,27 +178,25 @@ pub(super) fn plane(
     if last == spans.len() - 1 && common(column(last, degree)) != Some(after) {
         return Err(refused("the cut reaches the face's last end"));
     }
-    // Each rail's zero, at a node of the crossing spans.
-    let mut ends: [Option<Rational>; 2] = [None, None];
-    for (end, row) in ends.iter_mut().zip([0, 2]) {
-        for node in first..=last + 1 {
-            let value = if node <= last {
-                &spans[node].0[row][0]
-            } else {
-                &spans[last].0[row][degree]
-            };
-            if value.is_zero() {
-                *end = Some(nodes[node].tau.clone());
+    let mut end = |row: usize| {
+        for i in first..=last {
+            let g = &spans[i].0[row];
+            if g[0].is_zero() {
+                return Ok(T::from(nodes[i].tau.clone()));
+            }
+            if g[degree].is_zero() {
+                return Ok(T::from(nodes[i + 1].tau.clone()));
+            }
+            if g[0].sign() != g[degree].sign() {
+                return interior(g, [&nodes[i].tau, &nodes[i + 1].tau], dec);
             }
         }
-    }
-    let [Some(start), Some(end)] = ends else {
-        return Err(refused("the cut does not meet both rails at fit nodes"));
+        Err(refused("the cut does not cross the whole band"))
     };
     Ok(Some(FilletCut {
         normal,
         offset,
-        ends: [start, end],
+        ends: [end(0)?, end(2)?],
         spans: [first, last],
         before,
     }))

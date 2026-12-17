@@ -16,6 +16,7 @@
 //! that edge. Only the faces themselves are touched, never a Boolean of the
 //! whole body.
 
+mod loft;
 mod neck;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +110,9 @@ pub(crate) fn cut_solid(
     let (cut, history) = match subtract_with_history(&mut scratch, body, tool, dec) {
         Ok(answer) => answer,
         Err(error) if error.refusal.code == "intersect.unsupported-pair" => {
+            if let Some(section) = loft::cut(model, body, plane, dec)? {
+                return Ok(Answer::with_marks(section, model.body(body).marks.clone()));
+            }
             // Give the caller the actual restriction on the fitted carrier,
             // rather than the Boolean's generic unsupported-pair message.
             for id in model.faces_of_body(body) {

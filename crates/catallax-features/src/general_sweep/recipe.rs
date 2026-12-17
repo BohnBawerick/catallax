@@ -154,6 +154,17 @@ pub fn prepare_recipe(
     options: NumericalOptions,
     dec: &mut Decider,
 ) -> Result<RecipeCandidate, crate::BuildError> {
+    prepare_recipe_with_files(recipe, &crate::ImportFiles::new(), options, dec)
+}
+
+/// As [`prepare_recipe`], resolving import steps from the caller's source
+/// bytes. All steps, including imports outside the result, are evaluated.
+pub fn prepare_recipe_with_files(
+    recipe: &Recipe,
+    files: &crate::ImportFiles<'_>,
+    options: NumericalOptions,
+    dec: &mut Decider,
+) -> Result<RecipeCandidate, crate::BuildError> {
     require_budget().map_err(|refusal| crate::BuildError::Geometry {
         step: recipe.result.clone(),
         refusal,
@@ -162,7 +173,8 @@ pub fn prepare_recipe(
         tolerance: options.tolerance_mm.clone(),
         checks: BTreeMap::new(),
     };
-    let (mut model, body) = crate::evaluate::numerical_sweep_impl(recipe, &mut context, dec)?;
+    let (mut model, body) =
+        crate::evaluate::numerical_sweep_impl(recipe, files, &mut context, dec)?;
     // A boss wall around a thread has no single sheet of parameters; cut it
     // before the numerical embedding lays its trims out.
     let body = super::meridians::split(&mut model, body, dec).map_err(|refusal| {

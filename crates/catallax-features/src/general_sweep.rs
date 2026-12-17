@@ -26,7 +26,7 @@ mod tests;
 pub(crate) use recipe::{Context, path_needs_numerical};
 pub use recipe::{
     RecipeCandidate, RecipeSwept, authored_definition, exact_stops_before, prepare_recipe,
-    requires_numerical,
+    prepare_recipe_with_files, requires_numerical,
 };
 
 /// Exact chart of one authored sketch segment, before numerical transport.

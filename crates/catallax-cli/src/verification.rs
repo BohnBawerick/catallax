@@ -533,6 +533,7 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             {
                 return crate::numerical_step::after_loft_preflight(
                     &recipe,
+                    files,
                     &manifest,
                     &request.out,
                     &mut dec,

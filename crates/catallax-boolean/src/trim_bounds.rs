@@ -494,6 +494,9 @@ pub(crate) struct TrimBounds {
     enabled: bool,
     faces: BTreeMap<FaceId, Option<Box3>>,
     supports: BTreeMap<SurfaceId, Option<Box3>>,
+    /// Hardware bounds of graph carriers, frozen before fan-out. A cached
+    /// `None` means there is no whole-carrier exclusion for this curve.
+    pub(crate) carriers: Option<std::sync::Arc<crate::graph::CarrierBoxes>>,
     // Optional witnesses stay in this copy, outside the caller's model.
     probe: Option<Model>,
     /// Embedded patch walls among the pass's faces.
@@ -525,6 +528,18 @@ impl TrimBounds {
 }
 
 impl TrimBounds {
+    pub(crate) fn carrier_box(
+        &self,
+        model: &Model,
+        curve: CurveId,
+    ) -> Option<[catallax_numbers::Interval; 3]> {
+        self.carriers
+            .as_ref()
+            .and_then(|boxes| boxes.get(&curve))
+            .copied()
+            .unwrap_or_else(|| crate::carrier_bounds::enclosure(model.geom(), curve))
+    }
+
     pub(crate) fn has_fitted_band(&self) -> bool {
         self.enabled
     }

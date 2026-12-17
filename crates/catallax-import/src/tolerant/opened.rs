@@ -338,19 +338,19 @@ fn strict_retry(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Option<BuildRefusal>, catallax_numbers::Refusal> {
-    strict_retry_with_joined_loops(outcome, definition, step, dec, &[])
+    strict_retry_in(&mut Model::new(), outcome, definition, step, dec, &[])
 }
 
-fn strict_retry_with_joined_loops(
+fn strict_retry_in(
+    model: &mut Model,
     outcome: &mut BodyOutcome,
     definition: &crate::StepFile,
     step: &StepId,
     dec: &mut Decider,
     joined_faces: &[&str],
 ) -> Result<Option<BuildRefusal>, catallax_numbers::Refusal> {
-    let mut model = Model::new();
     let built = crate::build::build_file_with_joined_loops(
-        &mut model,
+        model,
         definition,
         Some(step),
         dec.deadline(),
@@ -371,7 +371,7 @@ fn strict_retry_with_joined_loops(
             };
             outcome.repaired_faces = built.incidence_faces.map(Arc::from);
             outcome.storage = Storage::Certified {
-                model: Box::new(model),
+                model: Box::new(std::mem::take(model)),
                 body,
                 surfaces: Vec::new(),
             };
@@ -674,6 +674,8 @@ struct RepairCandidate {
     index: usize,
     definition: Option<crate::StepFile>,
     refusal: BuildRefusal,
+    /// For a single shell only: the unpublished model owning `sheet_boundary`.
+    sheet: Option<Box<Model>>,
 }
 
 /// A body with spline parts the analytic family refused, for the spline
@@ -967,9 +969,10 @@ fn checked_admit_under(
                     repairs.push(RepairCandidate {
                         index,
                         definition: None,
+                        sheet: None,
                         refusal: BuildRefusal {
                             error: Box::new(refusal.clone()),
-                            sheet_boundary: false,
+                            sheet_boundary: None,
                             face: Some(format!("#{face}").into_boxed_str()),
                         },
                     });
@@ -982,7 +985,9 @@ fn checked_admit_under(
                 continue;
             }
         };
-        let strict_refusal = match strict_retry(outcome, &definition, step, dec) {
+        let mut model = Model::new();
+        let strict_refusal = match strict_retry_in(&mut model, outcome, &definition, step, dec, &[])
+        {
             Ok(None) => continue,
             Ok(Some(error)) => error,
             Err(error) => {
@@ -1003,10 +1008,15 @@ fn checked_admit_under(
                 },
             );
         }
+        let sheet = (strict_refusal.sheet_boundary.is_some()
+            && definition.solids.is_empty()
+            && matches!(definition.surface_models.as_slice(), [s] if s.shells.len() == 1))
+        .then(|| Box::new(model));
         repairs.push(RepairCandidate {
             index,
             definition: Some(definition),
             refusal: strict_refusal,
+            sheet,
         });
         if current_operation_work().exhausted {
             break;
@@ -1115,6 +1125,7 @@ fn repair_refused(
         index,
         definition,
         refusal,
+        sheet,
     } in candidates
     {
         if current_operation_work().exhausted {
@@ -1138,8 +1149,10 @@ fn repair_refused(
         if let Some(definition) = definition
             // Reopening a shell cannot fix a refused face. In particular do
             // not repeat expensive spline incidence checks in that case.
-            && (definition.surface_models.is_empty() || refusal.sheet_boundary)
-            && let Err(error) = repaired_retry(outcome, definition, &refusal.error, step, dec)
+            && (definition.surface_models.is_empty() || refusal.sheet_boundary.is_some())
+            && let Err(error) = repaired_retry(
+                outcome, definition, &refusal.error, sheet.zip(refusal.sheet_boundary), step, dec,
+            )
         {
             let error = error.into();
             let stop = control_refusal(&error);
@@ -1175,6 +1188,7 @@ fn repaired_retry(
     outcome: &mut BodyOutcome,
     definition: crate::StepFile,
     original: &ImportRefusal,
+    sheet: Option<(Box<Model>, catallax_topology::LumpId)>,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<(), catallax_numbers::Refusal> {
@@ -1235,7 +1249,37 @@ fn repaired_retry(
             _ => None,
         })
         .collect();
-    if strict_retry_with_joined_loops(outcome, &repaired, step, dec, &joined_faces)?.is_some() {
+    if let Some((mut model, lump)) = sheet
+        && let [SourceRepair::OpenedSheet { .. }] = repairs.as_slice()
+    {
+        // Opening the shell changes only the declaration. Its faces and their
+        // incidence have already passed the strict build. Check the complete
+        // surface body just as a fresh build would, before publishing anything.
+        let built =
+            crate::build::finish_surface_model(&mut model, &repaired.surface_models[0], vec![lump]);
+        dec.check_deadline()?;
+        let Ok(body) = built else {
+            return Ok(());
+        };
+        if current_operation_work().exhausted {
+            return Ok(());
+        }
+        outcome.tier = Tier::SurfaceBody;
+        outcome.storage = Storage::Certified {
+            model,
+            body,
+            surfaces: Vec::new(),
+        };
+    } else if strict_retry_in(
+        &mut Model::new(),
+        outcome,
+        &repaired,
+        step,
+        dec,
+        &joined_faces,
+    )?
+    .is_some()
+    {
         return Ok(());
     }
     if repairs.iter().any(|repair| {

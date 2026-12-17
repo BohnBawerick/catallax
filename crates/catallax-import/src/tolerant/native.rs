@@ -747,7 +747,7 @@ impl Carrier {
                     // Every chart still to try is at least this far.
                     break;
                 }
-                if patches[chart].clear_of(target, held.residual_mm, dec)? {
+                if patches[chart].subdivision_clear_of(target, held.residual_mm, dec)? {
                     continue;
                 }
             }

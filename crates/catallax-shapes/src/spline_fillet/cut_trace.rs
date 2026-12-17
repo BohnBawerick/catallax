@@ -9,7 +9,8 @@ use catallax_numbers::Interval;
 #[derive(Clone, Debug)]
 pub struct FilletCutTrace {
     fillet: SplineFillet,
-    cut: FilletCut,
+    cut: FilletCut<Real>,
+    endpoints: [Point3; 2],
     coefficients: Vec<[Vec<Rational>; 3]>,
 }
 
@@ -95,7 +96,7 @@ impl SplineFillet {
         offset: Rational,
         dec: &mut Decider,
     ) -> Result<Option<FilletCutTrace>, Refusal> {
-        let Some(cut) = self.plane_cut(normal, offset, dec)? else {
+        let Some(cut) = self.transverse_cut(normal, offset, dec)? else {
             return Ok(None);
         };
         let (normal, offset) = surface::local_plane(&self.data.frame, &cut.normal, &cut.offset)
@@ -103,9 +104,14 @@ impl SplineFillet {
         let coefficients = (cut.spans[0]..=cut.spans[1])
             .map(|span| cut::coefficients(&self.data.fit.rows[span], &normal, &offset, dec))
             .collect::<Result<_, _>>()?;
+        let endpoints = [
+            self.rail_at(0, &cut.ends[0], dec)?,
+            self.rail_at(1, &cut.ends[1], dec)?,
+        ];
         Ok(Some(FilletCutTrace {
             fillet: self.clone(),
             cut,
+            endpoints,
             coefficients,
         }))
     }
@@ -113,7 +119,7 @@ impl SplineFillet {
 
 impl FilletCutTrace {
     /// The checked cut, including its exact rail endpoints.
-    pub fn cut(&self) -> &FilletCut {
+    pub fn cut(&self) -> &FilletCut<Real> {
         &self.cut
     }
 
@@ -124,9 +130,7 @@ impl FilletCutTrace {
 
     /// The exact endpoint on rail `side`.
     pub fn endpoint(&self, side: usize) -> Point3 {
-        self.fillet
-            .rail_point(side, &self.cut.ends[side])
-            .expect("a cut ends at rail nodes")
+        self.endpoints[side].clone()
     }
 
     /// Prepares outward-rounded coefficients for repeated display sampling.
@@ -168,10 +172,60 @@ impl FilletCutTrace {
                 [&endpoint.x, &endpoint.y, &endpoint.z].map(|v| dec.enclose_at(v, bits));
             return Ok([x?, y?, z?]);
         }
+        let theta = theta.with_precision(bits);
+        let [a, b] = self.bracket(&theta, 24, dec)?;
+        let tau = Ball::from_rational(&a, bits).hull(&Ball::from_rational(&b, bits));
+        self.fillet.carrier().evaluate(&tau, &theta, dec)
+    }
+
+    /// Enclose the point and tangent of the plane section by implicit
+    /// differentiation of n · S(tau(theta), theta) = offset.
+    pub fn first_jet(&self, theta: &Ball, dec: &Decider) -> Result<[[Ball; 3]; 2], Refusal> {
+        let bits = theta.precision().min(dec.policy().max_precision_bits);
+        if bits == 0 || theta.lo() < Rational::zero() || theta.hi() > Rational::one() {
+            return Err(Refusal::new(
+                SPLINE_FILLET_CUT,
+                "cut tangent needs theta in [0,1] and nonzero precision",
+            ));
+        }
+        let theta = theta.with_precision(bits);
+        let [a, b] = self.bracket(&theta, 52, dec)?;
+        let jet = self
+            .fillet
+            .carrier()
+            .jet_box([&a, &b], [&theta.lo(), &theta.hi()], bits, dec)?;
+        let [along, across] = jet.first;
+        let project = |v: &[Ball; 3]| {
+            self.cut.normal.iter().zip(v).fold(
+                Ball::from_rational(&Rational::zero(), bits),
+                |sum, (n, x)| &sum + &(x * &Ball::from_rational(n, bits)),
+            )
+        };
+        let ratio = project(&across)
+            .checked_div(&project(&along))
+            .ok_or_else(|| {
+                Refusal::new(
+                    SPLINE_FILLET_CUT,
+                    "the cap tangent needs a separated axial derivative",
+                )
+            })?;
+        Ok([
+            jet.value,
+            std::array::from_fn(|i| &across[i] - &(&ratio * &along[i])),
+        ])
+    }
+
+    fn bracket(
+        &self,
+        theta: &Ball,
+        rounds: usize,
+        dec: &Decider,
+    ) -> Result<[Rational; 2], Refusal> {
         let fit = &self.fillet.data.fit;
         let [first, last] = self.cut.spans;
+        let bits = theta.precision();
+        let zero = Rational::zero();
         let ball = |q: &Rational| Ball::from_rational(q, bits);
-        let theta = theta.with_precision(bits);
         let side = |tau: &Rational| -> Result<Option<Sign>, Refusal> {
             dec.check_deadline()?;
             let span = (first..=last)
@@ -183,7 +237,7 @@ impl FilletCutTrace {
             let rows = self.coefficients[span - first]
                 .each_ref()
                 .map(|row| evaluate(row.iter().map(&ball).collect(), &s));
-            let value = evaluate(rows.to_vec(), &theta);
+            let value = evaluate(rows.to_vec(), theta);
             Ok(if value.lo() > zero {
                 Some(Sign::Positive)
             } else if value.hi() < zero {
@@ -200,7 +254,7 @@ impl FilletCutTrace {
         // every root, even when theta is an interval with many root values.
         let mut lower = range.clone();
         let mut upper = range;
-        for _ in 0..24 {
+        for _ in 0..rounds {
             let middle = (&lower[0] + &lower[1]).mul_pow2(-1);
             if side(&middle)? == Some(self.cut.before) {
                 lower[0] = middle;
@@ -214,8 +268,7 @@ impl FilletCutTrace {
                 upper[0] = middle;
             }
         }
-        let tau = ball(&lower[0]).hull(&ball(&upper[1]));
-        self.fillet.carrier().evaluate(&tau, &theta, dec)
+        Ok([lower[0].clone(), upper[1].clone()])
     }
 }
 

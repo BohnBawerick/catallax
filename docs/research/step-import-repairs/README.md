@@ -91,3 +91,9 @@ Of 2,943 files with both release and candidate work counters, 16 rose over 10%. 
 Eleven of 12 ellipse-bearing P8 inputs supplied both work counters (`00009206` did not). Combined work was unchanged at 20M (209,087,134) and rose from 288,896,227,613 to 288,896,708,250 uncapped, at most 0.19% on any file. These are whole-batch figures. The aligned two-rim regression isolates the single read: 2,203,304 → 2,203,055 opening units, unchanged 31,594 export units and one valid numerical solid at both allowances.
 
 The crossing tube changed from sampled and raw-invalid to numerical and raw-valid (3,757,113 opening units, 314,014 export). The document checker expects only solids, so the flange fixture was checked separately with `raw_solid` and `raw_surface` on the same exported bytes. Both roots passed `BRepCheck_Analyzer`: one six-face solid and a one-face sheet with no solid. The mixed file gets no all-solids credit.
+
+### Reusing the checked sheet on 00000402
+
+The uncapped observer at `2ae00bd240e58b5ff43934f2e36de788c534b882` spent 1,297,295,094 opening and 501,976 exporting. At `e554b7f26c8a2c40a0b8715b423991195690c722` those counts were 1,488,688,388 and 1,812,106. The entire opening increase was in checked upgrade. All 200 newly certified bodies recorded one `OpenedSheet` repair. Each strict build had checked every face before rejecting the closed-shell declaration. For a single shell, reuse those faces and check the complete surface body after the declaration repair.
+
+With reuse, opening costs 1,297,296,992 and export 1,812,106: combined work is 0.10% above the earlier figure. The 200 sheets remain checked. This file lies outside the 2,706 reference positives. The separate `shapes.rational-patch-unproven` refusal still prevents full admission. No solid is inferred.

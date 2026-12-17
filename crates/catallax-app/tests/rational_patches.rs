@@ -418,57 +418,75 @@ fn warmed_definition_caches_do_not_leak_through_reflection() {
     contains(&original.volume, "5/4");
 }
 
-/// A vertical plane, 3x + 4y = 7/2, trims each roof along a curve of its
-/// own chart. On the two-span bump the curve crosses a knot line. The cut
-/// solids' volumes and centroids are exact polynomial integrals over the
-/// trimmed unit square, independent of any patch quadrature.
+/// The true value lies within 1e-40 of each closed form's leading digits.
+fn near(actual: &Enclosure, expected: &str) {
+    let value = r(expected);
+    let slack = r("1e-40");
+    assert!(
+        actual.lo <= &value + &slack && &value - &slack <= actual.hi,
+        "{actual:?} excludes {expected}"
+    );
+    assert!(
+        actual.width() <= accuracy().absolute,
+        "unmet requested accuracy: {actual:?}"
+    );
+}
+
+/// A vertical cylinder of radius 1/4 about x = y = 1/2 pierces each roof.
+/// The hole's rim is a quartic section of the roof's own chart, so the roof
+/// keeps a trimmed patch face with an inner loop. On the two-span bump the
+/// rim crosses the knot line x = 1/3. Each pierced solid's volume is the
+/// solid's less the roof height integrated over the disk, and its centroid
+/// follows the same way: closed forms in pi, independent of any patch
+/// quadrature.
 #[test]
-fn plane_trimmed_roofs_keep_exact_volumes_and_centroids() {
+fn pierced_roofs_keep_closed_form_volumes_and_centroids() {
     let cases = [
         (
             Roof::Rational,
-            BoolOp::Intersect,
-            "181/256",
-            ["588/905", "7727/10860", "46969/65160"],
-        ),
-        (
-            Roof::Rational,
-            BoolOp::Subtract,
-            "139/256",
-            ["796/2085", "2513/8340", "27271/50040"],
-        ),
-        (
-            Roof::NonuniformBump,
-            BoolOp::Intersect,
-            "7/12",
-            ["173/280", "1581/2240", "41/70"],
+            // 5/4 - 5 pi / 64
+            "1.0045630739382974032451059856812888371720961406738",
+            [
+                // (4096 - 243 pi) / (480 (16 - pi)) on both axes
+                "0.539950389298547985646979811815519992060779228049218027426725",
+                "0.539950389298547985646979811815519992060779228049218027426725",
+                // (475136 - 28947 pi) / (46080 (16 - pi))
+                "0.648415738449208686898708236418128584978784969398128447550174",
+            ],
         ),
         (
             Roof::NonuniformBump,
-            BoolOp::Subtract,
-            "7/12",
-            ["107/280", "659/2240", "41/70"],
+            // 7/6 - 79 pi / 1024
+            "0.92429770218073535237120882752693939337411160558206",
+            [
+                "0.5",
+                "0.5",
+                // (671744 - 46815 pi) / (320 (3584 - 237 pi))
+                "0.577435460843003248817229617884046581734382899613211676074346",
+            ],
         ),
     ];
-    for (kind, op, volume, centroid) in cases {
+    for (kind, volume, centroid) in cases {
         let mut fixture = solid(kind);
-        let block = catallax_topology::block_in_frame(
-            &mut fixture.model,
-            &RPoint3::new(r("13/10"), r("-1/10"), r("-1")),
-            &[
-                RVector3::new(r("6/5"), r("8/5"), r("0")),
-                RVector3::new(r("-8/5"), r("6/5"), r("0")),
-                RVector3::new(r("0"), r("0"), r("4")),
-            ],
-        )
-        .unwrap();
+        let pose = catallax_shapes::Pose::from_rational(
+            catallax_shapes::Rotation::identity(),
+            RVector3::new(r("1/2"), r("1/2"), r("-1")),
+        );
+        let hole =
+            catallax_topology::cylinder(&mut fixture.model, r("1/4"), r("4"), &pose).unwrap();
         let mut dec = Decider::default();
-        let cut = catallax_boolean::boolean(&mut fixture.model, fixture.body, block, op, &mut dec)
-            .unwrap()
-            .body;
+        let pierced = catallax_boolean::boolean(
+            &mut fixture.model,
+            fixture.body,
+            hole,
+            BoolOp::Subtract,
+            &mut dec,
+        )
+        .unwrap()
+        .body;
         let trimmed = fixture
             .model
-            .faces_of_body(cut)
+            .faces_of_body(pierced)
             .into_iter()
             .filter(|&face| {
                 matches!(
@@ -482,18 +500,15 @@ fn plane_trimmed_roofs_keep_exact_volumes_and_centroids() {
                 ) && RationalPatchFace::of_face(&fixture.model, face, &mut dec).is_err()
             })
             .count();
-        assert!(trimmed > 0, "{kind:?} {op:?}: no trimmed roof face");
+        assert!(trimmed > 0, "{kind:?}: no trimmed roof face");
         let answer =
-            catallax_measure::mass_properties(&fixture.model, cut, &accuracy(), &mut dec).unwrap();
-        assert!(
-            answer.marks.is_empty(),
-            "{kind:?} {op:?}: {:?}",
-            answer.marks
-        );
+            catallax_measure::mass_properties(&fixture.model, pierced, &accuracy(), &mut dec)
+                .unwrap();
+        assert!(answer.marks.is_empty(), "{kind:?}: {:?}", answer.marks);
         let mass = answer.value;
-        contains(&mass.volume, volume);
+        near(&mass.volume, volume);
         for (actual, expected) in mass.centroid.unwrap().iter().zip(centroid) {
-            contains(actual, expected);
+            near(actual, expected);
         }
     }
 }

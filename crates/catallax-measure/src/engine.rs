@@ -1152,6 +1152,48 @@ fn integrate_patch_batch(
     Ok(())
 }
 
+/// The refusal of a finite patch section's jets over a range.
+pub(crate) const SECTION_JETS: &str = "intersect.rational-patch-section";
+
+/// One panel along a trace piece. Over a wide range a finite section's
+/// transverse derivative can lose its strict sign, though it keeps it at
+/// every point. Such a panel is halved where it refuses, while the jets
+/// still hold at its midpoint; any other refusal stands.
+pub(crate) fn trace_panel(
+    program: &crate::integrate::Program,
+    piece: &catallax_intersect::TracePiece,
+    a: &Rational,
+    b: &Rational,
+    rectangle: bool,
+    split: u32,
+    work: &mut Work,
+) -> Result<Vec<Ball>, Stop> {
+    let values = if rectangle {
+        program.rectangle(piece, a, b, work)
+    } else {
+        program.panel(piece, a, b, work)
+    };
+    match values {
+        Err(Stop::Refusal(refusal)) if refusal.code == SECTION_JETS && split < SECTION_SPLITS => {
+            let middle = (a + b).mul_pow2(-1);
+            let point = work.rational(&middle)?;
+            if piece.taylor(&point, 1, work.dec).is_err() {
+                return Err(Stop::Refusal(refusal));
+            }
+            let left = trace_panel(program, piece, a, &middle, rectangle, split + 1, work)?;
+            let right = trace_panel(program, piece, &middle, b, rectangle, split + 1, work)?;
+            left.iter()
+                .zip(&right)
+                .map(|(l, r)| work.add(l, r))
+                .collect()
+        }
+        other => other,
+    }
+}
+
+/// How many times a trace panel may halve where its section jets refuse.
+pub(crate) const SECTION_SPLITS: u32 = 16;
+
 fn integrate_face(
     face: &Curved<'_>,
     compiled: &Compiled,
@@ -1258,11 +1300,8 @@ fn integrate_face(
                             + &(&step
                                 * &Rational::from_integer(catallax_numbers::Integer::from_u64(i)));
                         let b = &a + &step;
-                        let values = if rectangle {
-                            compiled.boundary.rectangle(piece, &a, &b, work)?
-                        } else {
-                            compiled.boundary.panel(piece, &a, &b, work)?
-                        };
+                        let values =
+                            trace_panel(&compiled.boundary, piece, &a, &b, rectangle, 0, work)?;
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?

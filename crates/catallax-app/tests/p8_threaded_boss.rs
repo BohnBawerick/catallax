@@ -3,6 +3,7 @@
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
 use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid};
+use catallax_mesh::MeshOptions;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::Surface;
@@ -365,4 +366,50 @@ fn a_screw_sweep_names_what_it_does_not_build() {
         };
         assert!(error.contains(code), "{code}: {error}");
     }
+}
+
+fn assert_display_fits_100m(body: &numerical_sweeps::SweepBody) -> catallax_numbers::OperationWork {
+    let options = MeshOptions::default();
+    let (display, work) = with_operation_budget(100_000_000, || {
+        body.display(&options, &mut Decider::default())
+    });
+    let display = display.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert!(display.marks.is_empty(), "{:?}", display.marks);
+    let mesh = &display.fitted_mesh;
+    assert!(!mesh.triangles.is_empty());
+    for face in &mesh.faces {
+        assert!(
+            face.max_chord_error <= options.chord_tolerance,
+            "face {:?}: {}",
+            face.face,
+            face.max_chord_error
+        );
+    }
+    work
+}
+
+// Each of the 288 screw-wall patches bounds its chord with one derivative
+// bound over the whole span. Meshing the thread that way takes 143M, so the
+// request spends its allowance, takes the charges back and meshes again with
+// each wall span bounded on 4 by 4 exact sub-patches.
+#[test]
+fn thread_display_fits_100m() {
+    let (built, work) = build(prefix("thread"), 20_000_000);
+    let thread = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let work = assert_display_fits_100m(&thread);
+    assert!(
+        work.refunded > 0,
+        "the whole-span mesh must be tried first: {work:?}"
+    );
+}
+
+// The threaded boss's whole-span mesh fits the allowance, so it is the mesh
+// main gives, with nothing refunded.
+#[test]
+fn threaded_boss_display_fits_100m() {
+    let (built, work) = build(prefix("threaded"), 100_000_000);
+    let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let work = assert_display_fits_100m(&threaded);
+    assert_eq!(work.refunded, 0, "{work:?}");
 }

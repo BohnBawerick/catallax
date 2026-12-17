@@ -577,6 +577,37 @@ fn smooth_recipe() -> Recipe {
 }
 
 #[test]
+fn retained_side_at_the_slot_station_has_one_owned_seam_crossing() {
+    let mut value = serde_json::to_value(smooth_recipe()).unwrap();
+    value["steps"].as_array_mut().unwrap().pop();
+    value["result"] = json!("loft");
+    let mut dec = Decider::default();
+    let built = evaluate(&Recipe::parse(&value.to_string()).unwrap(), &mut dec).unwrap();
+    let model = &built.model;
+    let side = model
+        .faces_of_body(built.result)
+        .into_iter()
+        .find(|id| format!("{id:?}") == "#10")
+        .unwrap();
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+        model.geom().surface(model.face(side).surface)
+    else {
+        panic!("the smooth loft side must retain its source atlas");
+    };
+    let mut crossings = Vec::new();
+    for y in ["-3/5", "-1/10"] {
+        let point = |x| catallax_shapes::Point3::new(q(x).into(), q(y).into(), q("1").into());
+        crossings.extend(
+            atlas
+                .segment_crossings(&point("7/10"), &point("9/5"), &mut dec)
+                .unwrap(),
+        );
+    }
+    assert_eq!(crossings.len(), 1);
+    assert_eq!(crossings[0].preimages.len(), 2);
+}
+
+#[test]
 fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend() {
     let mut value = serde_json::to_value(smooth_recipe()).unwrap();
     value["steps"].as_array_mut().unwrap().extend([

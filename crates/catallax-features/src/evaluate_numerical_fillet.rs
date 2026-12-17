@@ -1,6 +1,7 @@
 //! Numerical fillet retention without an exact checkpoint or model conversion.
 
 use super::*;
+use crate::boolean_tolerant::finite::{self, Provenance};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
     EdgeId, FaceId,
@@ -61,6 +62,7 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
+    provenance: Option<Arc<Provenance>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -263,6 +265,7 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -316,6 +319,7 @@ impl Context {
                 body: drilled.body,
                 origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -342,6 +346,7 @@ impl Context {
         let source = Arc::clone(&self.bodies[target]);
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
+        finite::prepare(&source.body, source.provenance.as_deref(), model, tool, dec)?;
         let built = crate::boolean_tolerant::boolean(
             &source.body,
             &shells,
@@ -357,6 +362,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -396,6 +402,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -536,6 +543,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    provenance: None,
                 });
             }
             // A corner verdict belongs to the selected edges, not to the
@@ -588,6 +596,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    provenance: None,
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -820,11 +829,13 @@ impl Context {
                         })
                 })
                 .collect::<Result<_, _>>()?;
+            let provenance = Provenance::rolling(model, target.body, step.as_str(), chains);
             Ok(NumericalFilletEvaluation {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
                 deformation: None,
+                provenance: Some(Arc::new(provenance)),
             })
         })()
         .map_err(|refusal: Refusal| {
@@ -1009,6 +1020,7 @@ impl Context {
                 body,
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
+                provenance: None,
             }),
         );
         Ok(())

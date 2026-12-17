@@ -790,6 +790,7 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
     assert_eq!(inserted, 2);
     assert_eq!(native.bodies()[0].counts().edges, 5);
     let file = native.export_body(0, &mut Decider::default()).unwrap();
+    catallax_step::check_seams(file.bytes()).expect("a face copy for each meridian and pole");
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("native-poles.step"),

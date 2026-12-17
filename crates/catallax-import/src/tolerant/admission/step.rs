@@ -94,6 +94,34 @@ impl Builder<'_> {
             ],
         )
     }
+    fn collapsed_curve(&mut self, name: Param, point: u64) -> Result<u64, Error> {
+        self.add(
+            "B_SPLINE_CURVE_WITH_KNOTS",
+            vec![
+                name,
+                Param::Number("1".into()),
+                references([point, point]),
+                Param::Enum("UNSPECIFIED".into()),
+                boolean(true),
+                Param::Enum("U".into()),
+                Param::List(vec![Param::Number("2".into()); 2]),
+                Param::List(vec![Param::Number("0.".into()), Param::Number("1.".into())]),
+                Param::Enum("UNSPECIFIED".into()),
+            ],
+        )
+    }
+    fn oriented(&mut self, edge: u64, forward: bool) -> Result<u64, Error> {
+        self.add(
+            "ORIENTED_EDGE",
+            vec![
+                text(""),
+                Param::Derived,
+                Param::Derived,
+                reference_to(edge),
+                boolean(forward),
+            ],
+        )
+    }
     fn source_curve(&self, name: &str, dec: &mut Decider) -> Result<Option<u64>, Error> {
         let Some(entity) = name.strip_prefix('#').and_then(|value| value.parse().ok()) else {
             return Ok(None);
@@ -217,11 +245,36 @@ pub(super) fn rebuild(
                 "native body root has no finite shells",
             ));
         }
+        // A seam has two copies on one face, not just two surfaces with
+        // equal geometry. Rotate its associations with the corresponding uses.
+        let mut starts = BTreeMap::new();
+        for uses in trims.values() {
+            if let [a, b] = uses.as_slice()
+                && a.face == b.face
+                && a.boundary == b.boundary
+            {
+                starts.insert((a.face.as_str(), a.boundary), 0);
+            }
+        }
         let mut active = vec![false; body.edges.len()];
         let mut active_vertices = vec![false; body.vertices.len()];
         for shell in &body.shells {
             for face in &shell.faces {
-                for boundary in &face.loops {
+                uv.plan_band(&builder, body, face, &trims, dec)?;
+                for (i, boundary) in face.loops.iter().enumerate() {
+                    if let Some(start) = starts.get_mut(&(face.name.as_str(), i)) {
+                        *start = catallax_step::numerical::seam_start(
+                            &boundary.edges,
+                            |usage| {
+                                let same = usage.forward == body.edges[usage.edge].curve_same_sense;
+                                Some((
+                                    usage.edge,
+                                    same == (boundary.orientation == face.same_sense),
+                                ))
+                            },
+                            dec,
+                        )?;
+                    }
                     if let Some(vertex) = boundary.vertex {
                         active_vertices[vertex] = true;
                     }
@@ -277,23 +330,7 @@ pub(super) fn rebuild(
                     }
                     Curve::BSpline(spline) if edge.degenerate => {
                         let point = builder.point(&spline.geometry.controls()[0], scale)?;
-                        builder.add(
-                            "B_SPLINE_CURVE_WITH_KNOTS",
-                            vec![
-                                builder.name(&edge.name),
-                                Param::Number("1".into()),
-                                references([point, point]),
-                                Param::Enum("UNSPECIFIED".into()),
-                                boolean(true),
-                                Param::Enum("U".into()),
-                                Param::List(vec![Param::Number("2".into()); 2]),
-                                Param::List(vec![
-                                    Param::Number("0.".into()),
-                                    Param::Number("1.".into()),
-                                ]),
-                                Param::Enum("UNSPECIFIED".into()),
-                            ],
-                        )?
+                        builder.collapsed_curve(builder.name(&edge.name), point)?
                     }
                     _ => {
                         return Err(invalid(
@@ -303,13 +340,19 @@ pub(super) fn rebuild(
                     }
                 },
             };
-            let curve = uv.edge_geometry(
-                &mut builder,
-                edge,
-                curve,
-                trims.get(edge.name.as_str()).map_or(&[], Vec::as_slice),
-                dec,
-            )?;
+            let uses = trims
+                .get_mut(edge.name.as_str())
+                .map_or(&mut [][..], Vec::as_mut_slice);
+            if let [a, b] = uses
+                && a.face == b.face
+                && a.boundary == b.boundary
+            {
+                let start = starts[&(a.face.as_str(), a.boundary)];
+                if (a.use_index < start, a.use_index) > (b.use_index < start, b.use_index) {
+                    std::mem::swap(a, b);
+                }
+            }
+            let curve = uv.edge_geometry(&mut builder, edge, curve, uses, dec)?;
             let parameters = vec![
                 builder.name(&edge.name),
                 reference_to(endpoints[0]),
@@ -340,7 +383,15 @@ pub(super) fn rebuild(
                     },
                 };
                 let mut bounds = Vec::with_capacity(face.loops.len());
-                for boundary in &face.loops {
+                let boundaries = if let Some(bound) =
+                    uv.band_bound(&mut builder, face, surface, &vertices, &edges)?
+                {
+                    bounds.push(bound);
+                    &[][..]
+                } else {
+                    &face.loops[..]
+                };
+                for (i, boundary) in boundaries.iter().enumerate() {
                     let loop_id = if let Some(vertex) = boundary.vertex {
                         builder.add(
                             "VERTEX_LOOP",
@@ -350,24 +401,17 @@ pub(super) fn rebuild(
                             ],
                         )?
                     } else {
+                        let start = starts.get(&(face.name.as_str(), i)).copied().unwrap_or(0);
                         let mut uses = Vec::with_capacity(boundary.edges.len());
-                        for usage in &boundary.edges {
+                        let (before, after) = boundary.edges.split_at(start);
+                        for usage in after.iter().chain(before) {
                             let edge = edges[usage.edge].ok_or_else(|| {
                                 invalid(
                                     "import.tolerant-broken-reference",
                                     "native trim references an inactive edge",
                                 )
                             })?;
-                            uses.push(builder.add(
-                                "ORIENTED_EDGE",
-                                vec![
-                                    text(""),
-                                    Param::Derived,
-                                    Param::Derived,
-                                    reference_to(edge),
-                                    boolean(usage.forward),
-                                ],
-                            )?);
+                            uses.push(builder.oriented(edge, usage.forward)?);
                         }
                         builder.add("EDGE_LOOP", vec![text(""), references(uses)])?
                     };

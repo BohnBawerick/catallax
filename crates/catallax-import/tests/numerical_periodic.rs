@@ -169,6 +169,60 @@ fn import(bytes: &[u8]) -> Result<StepImport, numerical::ImportError> {
     )
 }
 #[test]
+fn sampled_bore_exports_both_sides_of_one_shared_cut() {
+    use catallax_import::tolerant::admission;
+    let original = String::from_utf8(source("-1.99999999")).unwrap();
+    let mut input = original.clone();
+    for wrapper in original.lines().filter(|s| s.contains("=SURFACE_CURVE(")) {
+        let id = wrapper.split_once('=').unwrap().0;
+        let basis = refs(wrapper)[0];
+        input = input.replace(&format!(",{id},"), &format!(",#{basis},"));
+    }
+    let mut dec = Decider::default();
+    let native = admission::import_step(
+        input.as_bytes(),
+        &sha256_hex(input.as_bytes()),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let file = native.export_body(0, &mut dec).unwrap();
+    let output = std::str::from_utf8(file.bytes()).unwrap();
+    let line = |id| {
+        output
+            .lines()
+            .find(|s| s.starts_with(&format!("#{id}=")))
+            .unwrap()
+    };
+    let wall = output
+        .lines()
+        .find(|s| s.contains("=ADVANCED_FACE('bore-wall',"))
+        .unwrap();
+    let [bound, surface] = refs(wall)[..] else {
+        panic!("expected one bound")
+    };
+    let uses = refs(line(refs(line(bound))[0]));
+    let [a, b, c, d] = uses[..] else {
+        panic!("expected two rims and a repeated cut")
+    };
+    let edges = [a, b, c, d].map(|id| refs(line(id))[0]);
+    let (first, second) = if edges[0] == edges[2] { (a, c) } else { (b, d) };
+    assert_eq!(refs(line(first)), refs(line(second)));
+    assert_ne!(
+        line(first).ends_with(".T.);"),
+        line(second).ends_with(".T.);")
+    );
+    let seam = line(refs(line(refs(line(first))[0]))[2]);
+    let [_, left, right] = refs(seam)[..] else {
+        panic!("expected two traces")
+    };
+    assert_ne!(left, right);
+    for trace in [left, right] {
+        assert_eq!(refs(line(trace))[0], surface);
+    }
+}
+
+#[test]
 fn missing_seam_joins_retained_rims_and_records_the_derived_edge() {
     let bytes = source("-1.99999999");
     let before = bytes.clone();

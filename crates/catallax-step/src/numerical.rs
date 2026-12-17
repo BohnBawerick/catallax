@@ -20,6 +20,7 @@ use catallax_topology::{
     },
 };
 
+pub use analytic::seam_start;
 pub use catallax_topology::numerical::tolerance::ReceiverProfile;
 
 mod analytic;

@@ -4,6 +4,28 @@ use super::super::{NativeTrim, SampledCheck, TolerantImport};
 use super::*;
 use crate::geometry_source::{Curve, Geometry};
 
+mod band;
+mod fit;
+
+fn interpolate<const N: usize>(a: [f64; N], b: [f64; N], t: f64) -> [f64; N] {
+    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+}
+
+// First interior Bezier control interpolating samples at 0, 1/3, 2/3, 1.
+// Reversing the four samples gives the second interior control.
+fn interior<const N: usize>(a: [f64; N], b: [f64; N], c: [f64; N], d: [f64; N]) -> [f64; N] {
+    std::array::from_fn(|i| (18. * b[i] - 9. * c[i] - 5. * a[i] + 2. * d[i]) / 6.)
+}
+
+fn cubic<const N: usize>([a, p, q, d]: [[f64; N]; 4], t: f64) -> [f64; N] {
+    let mid = interpolate(p, q, t);
+    interpolate(
+        interpolate(interpolate(a, p, t), mid, t),
+        interpolate(mid, interpolate(q, d, t), t),
+        t,
+    )
+}
+
 fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     (0..3).fold(0.0, |distance, axis| {
         libm::hypot(distance, a[axis] - b[axis])
@@ -83,6 +105,7 @@ pub(super) struct Writer<'a> {
     context: Option<u64>,
     checks: Vec<SampledCheck>,
     bases: BTreeMap<u64, u64>,
+    bands: BTreeMap<String, band::Band>,
 }
 
 impl<'a> Writer<'a> {
@@ -92,6 +115,7 @@ impl<'a> Writer<'a> {
             context: None,
             checks: Vec::new(),
             bases: BTreeMap::new(),
+            bands: BTreeMap::new(),
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -455,23 +479,37 @@ impl<'a> Writer<'a> {
         dec: &mut Decider,
     ) -> Result<u64, Error> {
         let scale = self.parameter_scale(builder, original, trim, dec)?;
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
         let mut controls = Vec::with_capacity(copy.controls.len());
         for uv in &copy.controls {
-            let coordinates = uv
-                .iter()
-                .map(|value| number(*value))
-                .collect::<Result<_, _>>()?;
+            let coordinates = vec![number(uv[0] + offset)?, number(uv[1])?];
             controls
                 .push(builder.add("CARTESIAN_POINT", vec![text(""), Param::List(coordinates)])?);
         }
         let mut knots: Vec<Param> = Vec::new();
         let mut multiplicities: Vec<usize> = Vec::new();
+        let shift = self
+            .written_period(builder, original, scale, dec)?
+            .map_or(0., |period| reader_branch(copy.knots[0] * scale, period));
+        let shift = if shift != 0.
+            && copy
+                .knots
+                .windows(2)
+                .any(|pair| pair[0] < pair[1] && pair[0] * scale - shift >= pair[1] * scale - shift)
+        {
+            0.
+        } else {
+            shift
+        };
         let mut previous = None;
         for knot in &copy.knots {
             if previous == Some(*knot) {
                 *multiplicities.last_mut().expect("a counted knot") += 1;
             } else {
-                knots.push(number(knot * scale)?);
+                knots.push(number(knot * scale - shift)?);
                 multiplicities.push(1);
                 previous = Some(*knot);
             }
@@ -517,6 +555,10 @@ impl<'a> Writer<'a> {
         let width = last.curve.parameters[0] - first.curve.parameters[0];
         let scale = self.parameter_scale(builder, original, trim, dec)?;
         let reverse = width < 0.0;
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
         let count = trim.samples.len();
         let points = (0..count)
             .map(|index| {
@@ -526,7 +568,7 @@ impl<'a> Writer<'a> {
                     Some(end) if index + 1 == count => end,
                     _ => sample.surface.parameters,
                 };
-                (uv, sample.curve.parameters[0] * scale)
+                ([uv[0] + offset, uv[1]], sample.curve.parameters[0] * scale)
             })
             .collect();
         let period = self.written_period(builder, original, scale, dec)?;
@@ -635,7 +677,11 @@ impl<'a> Writer<'a> {
         };
         let first = trim.samples.first().expect("admitted native trim");
         let last = trim.samples.last().expect("admitted native trim");
-        let end_uv = end.unwrap_or(last.surface.parameters);
+        let mut start_uv = first.surface.parameters;
+        let mut end_uv = end.unwrap_or(last.surface.parameters);
+        if let Some(limits) = self.bands.get(&trim.face).and_then(|band| band.bounded_u) {
+            [start_uv[0], end_uv[0]] = limits[trim.boundary];
+        }
         let t0 = first.curve.parameters[0];
         let t1 = last.curve.parameters[0];
         let width = t1 - t0;
@@ -656,10 +702,7 @@ impl<'a> Writer<'a> {
         for (index, sample) in trim.samples.iter().enumerate() {
             dec.charge_work(1)?;
             let fraction = (sample.curve.parameters[0] - t0) / width;
-            let uv = std::array::from_fn(|axis| {
-                first.surface.parameters[axis]
-                    + fraction * (end_uv[axis] - first.surface.parameters[axis])
-            });
+            let uv = interpolate(start_uv, end_uv, fraction);
             let Ok(location) = surface.location(uv) else {
                 return Ok(None);
             };
@@ -686,7 +729,14 @@ impl<'a> Writer<'a> {
                 return Ok(None);
             }
         }
-        let mut endpoints = vec![(first.surface.parameters, t0 * scale), (end_uv, t1 * scale)];
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
+        let mut endpoints = vec![(start_uv, t0 * scale), (end_uv, t1 * scale)];
+        for (uv, _) in &mut endpoints {
+            uv[0] += offset;
+        }
         if t1 < t0 {
             endpoints.reverse();
         }
@@ -738,7 +788,12 @@ impl<'a> Writer<'a> {
                 let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
                 Some(self.reconstructed(builder, original, surface, trim, end, dec)?)
             } else {
-                self.affine(builder, edge, original, surface, trim, dec)?
+                match self.affine(builder, edge, original, surface, trim, dec)? {
+                    None if trim.source_pcurve.is_none() => {
+                        self.fitted(builder, edge, original, surface, trim, dec)?
+                    }
+                    other => other,
+                }
             };
             associated.push(match curve {
                 Some(curve) => curve,
@@ -755,7 +810,11 @@ impl<'a> Writer<'a> {
         if associated.is_empty() {
             return Ok(basis);
         }
-        let seam = all_pcurves && surfaces.len() == 2 && surfaces[0] == surfaces[1];
+        let seam = all_pcurves
+            && trims.len() == 2
+            && trims[0].face == trims[1].face
+            && surfaces.len() == 2
+            && surfaces[0] == surfaces[1];
         builder.add(
             if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
             vec![

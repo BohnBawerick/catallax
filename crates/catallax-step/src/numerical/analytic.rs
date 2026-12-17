@@ -800,7 +800,7 @@ pub(super) fn normalize_cylinder_cell(
 ) -> Result<(), Refusal> {
     if !matches!(
         face.surface,
-        Surface::Cylinder(_) | Surface::EllipticCylinder(_)
+        Surface::Cylinder(_) | Surface::EllipticCylinder(_) | Surface::Cone(_)
     ) {
         return Ok(());
     }
@@ -860,15 +860,30 @@ pub(super) fn seam_loop_start(
             == (edges[trim.edge].parameters[0] < edges[trim.edge].parameters[1]))
             == (face_sense == Sense::Same)
     };
+    seam_start(
+        boundary,
+        |trim| is_candidate(trim.edge).then(|| (trim.edge, forward(trim))),
+        dec,
+    )
+}
+
+/// Choose a cyclic start for a STEP edge loop without changing its winding.
+/// For each possible seam supply the shared edge index and the direction of
+/// traversal against the 3D curve after applying bound and face orientation.
+/// The reader installs both pcurves on the last occurrence of each seam.
+pub fn seam_start<T>(
+    boundary: &[T],
+    candidate: impl Fn(&T) -> Option<(usize, bool)>,
+    dec: &mut Decider,
+) -> Result<usize, Refusal> {
     let mut last = std::collections::BTreeMap::new();
-    for trim in boundary {
+    for usage in boundary {
         dec.charge_work(1)?;
-        if !is_candidate(trim.edge) {
-            continue;
+        if let Some((edge, forward)) = candidate(usage) {
+            let entry = last.entry(edge).or_insert((0_usize, false));
+            entry.0 += 1;
+            entry.1 = forward;
         }
-        let entry = last.entry(trim.edge).or_insert((0_usize, false));
-        entry.0 += 1;
-        entry.1 = forward(trim);
     }
     last.retain(|_, (count, _)| *count == 2);
     let mut wrong = last.values().filter(|(_, forward)| !forward).count();
@@ -877,11 +892,13 @@ pub(super) fn seam_loop_start(
     }
     // Moving the first use to the end changes only that edge's last use. This
     // linear walk tests every cyclic start without rebuilding the other uses.
-    for (index, trim) in boundary.iter().enumerate() {
+    for (index, usage) in boundary.iter().enumerate() {
         dec.charge_work(1)?;
-        if let Some((_, previous)) = last.get_mut(&trim.edge) {
+        if let Some((edge, forward)) = candidate(usage)
+            && let Some((_, previous)) = last.get_mut(&edge)
+        {
             wrong -= usize::from(!*previous);
-            *previous = forward(trim);
+            *previous = forward;
             wrong += usize::from(!*previous);
             if wrong == 0 {
                 return Ok((index + 1) % boundary.len());

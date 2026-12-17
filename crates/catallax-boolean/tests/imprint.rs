@@ -219,3 +219,187 @@ fn an_empty_part_of_a_split_takes_an_imprint_and_stays_empty() {
     let imprinted = imprint_body(&mut m, answer.inside, tool, &mut dec).unwrap();
     assert_eq!(m.body(imprinted.body).kind, BodyKind::Empty);
 }
+
+/// A surface body of the given faces, in one shell.
+fn sheet_of(m: &mut Model, faces: Vec<FaceId>) -> BodyId {
+    let shell = m.add_shell(Shell { faces });
+    let lump = m.add_lump(Lump {
+        shells: vec![shell],
+    });
+    m.add_body(Body {
+        kind: BodyKind::Surface,
+        lumps: vec![lump],
+        wires: Vec::new(),
+        marks: MarkLog::new(),
+    })
+}
+
+/// A sheet on the plane `z`, its normal `+z`, over `x` and `y` in the
+/// given ranges: the top face of a block.
+fn plane_sheet(m: &mut Model, z: i64, x: [i64; 2], y: [i64; 2]) -> BodyId {
+    let solid = block(
+        m,
+        [r(x[1] - x[0]), r(y[1] - y[0]), r(1)],
+        &moved(x[0], y[0], z - 1),
+    )
+    .unwrap();
+    // The block lists its faces by axis, minimum then maximum.
+    let top = m.faces_of_body(solid)[5];
+    sheet_of(m, vec![top])
+}
+
+/// The cylindrical wall of a cylinder, as a closed tube sheet whose normal
+/// points away from the axis.
+fn tube_sheet(m: &mut Model, radius: i64, height: i64, at: Pose) -> BodyId {
+    let solid = cylinder(m, r(radius), r(height), &at).unwrap();
+    let wall: Vec<_> = m
+        .faces_of_body(solid)
+        .into_iter()
+        .filter(|&face| matches!(m.geom().surface(m.face(face).surface), Surface::Cylinder(_)))
+        .collect();
+    sheet_of(m, wall)
+}
+
+#[test]
+fn a_sheet_through_a_box_splits_it_into_a_piece_on_each_side() {
+    let mut m = Model::new();
+    let target = cube(&mut m);
+    let sheet = plane_sheet(&mut m, 4, [-5, 15], [-5, 15]);
+    let mut dec = Decider::default();
+    let split = split_by_sheet(&mut m, target, sheet, &mut dec).unwrap();
+    assert!(split.marks.is_empty(), "{:?}", split.marks);
+    let sides: Vec<_> = split.pieces.iter().map(|piece| piece.side).collect();
+    assert_eq!(sides.len(), 2, "{sides:?}");
+    for piece in &split.pieces {
+        let got = m.counts(piece.body);
+        assert_eq!((got.faces, got.edges, got.vertices), (6, 12, 8));
+        assert_eq!(check_body(&m, piece.body, &mut dec).unwrap(), Vec::new());
+        let (inside, outside) = match piece.side {
+            SheetSide::Front => (p("5", "5", "6"), p("5", "5", "2")),
+            SheetSide::Back => (p("5", "5", "2"), p("5", "5", "6")),
+            other => panic!("unexpected side {other:?}"),
+        };
+        query(&mut m, piece.body, &inside, Location::Inside, &mut dec);
+        query(&mut m, piece.body, &outside, Location::Outside, &mut dec);
+        query(
+            &mut m,
+            piece.body,
+            &p("5", "5", "4"),
+            Location::On,
+            &mut dec,
+        );
+    }
+    assert!(sides.contains(&SheetSide::Front) && sides.contains(&SheetSide::Back));
+}
+
+#[test]
+fn a_sheet_imprints_every_face_it_crosses_or_only_the_chosen_ones() {
+    let mut m = Model::new();
+    let target = cube(&mut m);
+    let sheet = plane_sheet(&mut m, 4, [-5, 15], [-5, 15]);
+    let mut dec = Decider::default();
+    let answer = imprint_body(&mut m, target, sheet, &mut dec).unwrap();
+    let got = m.counts(answer.body);
+    // Each of the four walls is cut in two.
+    assert_eq!((got.faces, got.edges, got.vertices), (10, 20, 12));
+    assert_eq!(check_body(&m, answer.body, &mut dec).unwrap(), Vec::new());
+    query(
+        &mut m,
+        answer.body,
+        &p("5", "5", "5"),
+        Location::Inside,
+        &mut dec,
+    );
+    query(
+        &mut m,
+        answer.body,
+        &p("0", "5", "4"),
+        Location::On,
+        &mut dec,
+    );
+    // Only the wall at y = 0 is chosen: its neighbours' edges are split
+    // where the cut ends, and nothing else is cut.
+    let front = m.faces_of_body(target)[2];
+    let answer = imprint_faces(&mut m, target, &[front], sheet, &mut dec).unwrap();
+    let got = m.counts(answer.body);
+    assert_eq!((got.faces, got.edges, got.vertices), (7, 15, 10));
+    assert_eq!(check_body(&m, answer.body, &mut dec).unwrap(), Vec::new());
+    query(
+        &mut m,
+        answer.body,
+        &p("5", "0", "4"),
+        Location::On,
+        &mut dec,
+    );
+}
+
+#[test]
+fn a_tube_sheet_cuts_a_core_out_of_a_box() {
+    let mut m = Model::new();
+    let target = cube(&mut m);
+    let sheet = tube_sheet(&mut m, 2, 20, moved(5, 5, -5));
+    let mut dec = Decider::default();
+    let split = split_by_sheet(&mut m, target, sheet, &mut dec).unwrap();
+    assert_eq!(split.pieces.len(), 2);
+    for piece in &split.pieces {
+        assert_eq!(check_body(&m, piece.body, &mut dec).unwrap(), Vec::new());
+        // The wall's normal points out of the core, into the rest.
+        let (inside, outside) = match piece.side {
+            SheetSide::Back => (p("5", "5", "5"), p("1", "1", "5")),
+            SheetSide::Front => (p("1", "1", "5"), p("5", "5", "5")),
+            other => panic!("unexpected side {other:?}"),
+        };
+        query(&mut m, piece.body, &inside, Location::Inside, &mut dec);
+        query(&mut m, piece.body, &outside, Location::Outside, &mut dec);
+        query(
+            &mut m,
+            piece.body,
+            &p("7", "5", "5"),
+            Location::On,
+            &mut dec,
+        );
+    }
+}
+
+#[test]
+fn a_sheet_that_does_not_cut_through_refuses() {
+    let mut m = Model::new();
+    let target = cube(&mut m);
+    let mut dec = Decider::default();
+    // The sheet ends at x = 5, inside the box.
+    let short = plane_sheet(&mut m, 4, [-5, 5], [-5, 15]);
+    let refusal = split_by_sheet(&mut m, target, short, &mut dec).unwrap_err();
+    assert_eq!(
+        refusal.refusal.code, "boolean.split-sheet-open",
+        "{}",
+        refusal.refusal.detail
+    );
+    // One cut across the wall of a tube leaves its material in one piece.
+    let outer = cylinder(&mut m, r(5), r(10), &Pose::identity()).unwrap();
+    let bore = cylinder(&mut m, r(3), r(12), &moved(0, 0, -1)).unwrap();
+    let tube = boolean(&mut m, outer, bore, BoolOp::Subtract, &mut dec)
+        .unwrap()
+        .body;
+    let solid = block(&mut m, [r(8), r(1), r(20)], &moved(2, -1, -5)).unwrap();
+    let wall = m.faces_of_body(solid)[3];
+    let across = sheet_of(&mut m, vec![wall]);
+    let refusal = split_by_sheet(&mut m, tube, across, &mut dec).unwrap_err();
+    assert_eq!(
+        refusal.refusal.code, "boolean.split-sheet-joins",
+        "{}",
+        refusal.refusal.detail
+    );
+}
+
+#[test]
+fn a_sheet_that_misses_leaves_the_target_whole_on_neither_side() {
+    let mut m = Model::new();
+    let target = cube(&mut m);
+    let sheet = plane_sheet(&mut m, 20, [-5, 15], [-5, 15]);
+    let mut dec = Decider::default();
+    let split = split_by_sheet(&mut m, target, sheet, &mut dec).unwrap();
+    assert_eq!(split.pieces.len(), 1);
+    assert_eq!(split.pieces[0].side, SheetSide::Neither);
+    let got = m.counts(split.pieces[0].body);
+    assert_eq!((got.faces, got.edges, got.vertices), (6, 12, 8));
+}

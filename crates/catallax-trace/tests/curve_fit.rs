@@ -516,3 +516,285 @@ fn points_fit_at_their_given_parameters() {
     );
     assert_eq!(fault(&points[..1], &parameters[..1]), Fault::Degenerate);
 }
+
+/// SplitMix64: a fixed seed freezes the generated set below.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    /// Uniform in `[0, 1)`.
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.unit()
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[(self.next() % items.len() as u64) as usize]
+    }
+}
+
+/// The families of the generated set. Each draws its shape and its
+/// sampling from the seed; every set is a possible curve's points.
+const FAMILIES: [&str; 11] = [
+    "spline",
+    "arc",
+    "helix",
+    "corners",
+    "noisy",
+    "closed",
+    "eight",
+    "cluster",
+    "zigzag",
+    "collinear",
+    "repeats",
+];
+
+/// Increasing sample parameters on `[0, 1]`: even, random, or clustered so
+/// that neighbouring gaps differ by up to nine orders of magnitude.
+fn parameters(rng: &mut Seeded, count: usize, clustered: bool) -> Vec<f64> {
+    let mut gaps: Vec<f64> = (1..count)
+        .map(|_| {
+            if clustered && rng.unit() < 0.5 {
+                10f64.powf(-rng.range(3.0, 9.0))
+            } else {
+                rng.range(0.2, 1.0)
+            }
+        })
+        .collect();
+    if rng.unit() < 0.3 && !clustered {
+        gaps.iter_mut().for_each(|gap| *gap = 1.0);
+    }
+    let total: f64 = gaps.iter().sum();
+    let mut t = vec![0.0];
+    let mut sum = 0.0;
+    for gap in gaps {
+        sum += gap;
+        t.push((sum / total).min(1.0));
+    }
+    t
+}
+
+/// A clamped cubic through random controls, evaluated by de Casteljau
+/// on each of its Bezier pieces.
+fn random_spline(rng: &mut Seeded, t: f64, controls: &[[f64; 3]]) -> [f64; 3] {
+    let _ = rng;
+    let pieces = (controls.len() - 1) / 3;
+    let s = (t * pieces as f64).min(pieces as f64 - 1e-15);
+    let piece = s.floor() as usize;
+    let u = s - piece as f64;
+    let mut p: Vec<[f64; 3]> = controls[3 * piece..=3 * piece + 3].to_vec();
+    for level in 1..4 {
+        for i in 0..4 - level {
+            for axis in 0..3 {
+                p[i][axis] = (1.0 - u) * p[i][axis] + u * p[i + 1][axis];
+            }
+        }
+    }
+    p[0]
+}
+
+fn generated(rng: &mut Seeded, family: &str, count: usize) -> Vec<Vector3> {
+    let clustered = family == "cluster";
+    let t = parameters(rng, count, clustered);
+    let a = rng.range(0.5, 3.0);
+    let b = rng.range(0.5, 3.0);
+    let turns = rng.range(0.5, 4.0);
+    let controls: Vec<[f64; 3]> = (0..10)
+        .map(|_| {
+            [
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+            ]
+        })
+        .collect();
+    let corners: Vec<[f64; 3]> = (0..rng.pick(&[2usize, 3, 5, 8]))
+        .map(|_| {
+            [
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+            ]
+        })
+        .collect();
+    let noise = 10f64.powf(-rng.range(1.0, 8.0));
+    let direction = [
+        rng.range(-1.0, 1.0),
+        rng.range(-1.0, 1.0),
+        rng.range(-1.0, 1.0),
+    ];
+    let mut points: Vec<[f64; 3]> = t
+        .iter()
+        .map(|&t| match family {
+            "spline" | "cluster" => random_spline(rng, t, &controls),
+            "arc" => {
+                let angle = turns * std::f64::consts::PI * t;
+                [a * angle.cos(), a * angle.sin(), 0.0]
+            }
+            "helix" => {
+                let angle = 2.0 * turns * std::f64::consts::PI * t;
+                [a * angle.cos(), a * angle.sin(), b * t]
+            }
+            "corners" => {
+                let s = t * (corners.len() - 1) as f64;
+                let i = (s.floor() as usize).min(corners.len() - 2);
+                let u = s - i as f64;
+                std::array::from_fn(|k| (1.0 - u) * corners[i][k] + u * corners[i + 1][k])
+            }
+            "noisy" => {
+                let jitter = [
+                    rng.range(-1.0, 1.0),
+                    rng.range(-1.0, 1.0),
+                    rng.range(-1.0, 1.0),
+                ];
+                std::array::from_fn(|k| direction[k] * t + noise * jitter[k])
+            }
+            "closed" => {
+                let angle = 2.0 * std::f64::consts::PI * t;
+                [a * angle.cos(), b * angle.sin(), 0.1 * (3.0 * angle).sin()]
+            }
+            "eight" => {
+                let angle = 2.0 * std::f64::consts::PI * t;
+                [a * angle.sin(), b * angle.sin() * angle.cos(), 0.0]
+            }
+            "zigzag" => [t, if rng.unit() < 0.5 { 0.0 } else { a * 0.01 }, 0.0],
+            "collinear" => std::array::from_fn(|k| direction[k] * t),
+            "repeats" => {
+                let angle = turns * std::f64::consts::PI * t;
+                [a * angle.cos(), a * angle.sin(), b * t]
+            }
+            _ => unreachable!("family"),
+        })
+        .collect();
+    if family == "closed" {
+        let first = points[0];
+        *points.last_mut().unwrap() = first;
+    }
+    if family == "repeats" && count > 3 {
+        // Repeat some neighbours exactly, and come back to earlier points.
+        for _ in 0..count / 4 {
+            let i = 1 + (rng.next() % (count as u64 - 2)) as usize;
+            points[i] = points[i - 1];
+        }
+        let j = (rng.next() % count as u64) as usize;
+        points.push(points[j]);
+    }
+    points
+        .into_iter()
+        .map(|[x, y, z]| Vector3::new(x, y, z))
+        .collect()
+}
+
+/// ROADMAP 6.10 P12 and COVERAGE C7: least-squares fitting within a stated
+/// tolerance builds on a generated set without refusing possible geometry.
+///
+/// The set is frozen by its seed: 11 families of point sets (random
+/// splines, arcs, helices, polygons with corners, noisy lines, closed
+/// loops, self-crossing loops, clustered samples, zigzags, collinear points
+/// and sets with repeated points), each at 2 to 500 points, scaled from
+/// 1e-3 to 1e4, moved up to 1e5 from the origin, at degrees 1 to 17, with
+/// every parameterization, at tolerances from a tenth of the set's size
+/// down to 1e-10 of it. A curve through the points exists for each, so
+/// every tolerance the data's rounding allows is possible: one above
+/// `2^12 (p + 2)` roundings of the largest coordinate. Each must fit with
+/// its bound within the tolerance, and every point must lie within the
+/// tolerance of the curve at the parameter the fit gives it, evaluated here.
+#[test]
+fn a_generated_set_fits_within_each_possible_tolerance() {
+    let mut rng = Seeded(0x0006_0010_0012_c7c7);
+    let mut cases = 0;
+    let mut lowered = 0;
+    let mut failures = Vec::new();
+    for case in 0..3000 {
+        let family = FAMILIES[case % FAMILIES.len()];
+        let count = rng.pick(&[2usize, 3, 4, 7, 20, 60, 150, 500]);
+        let degree = rng.pick(&[1usize, 2, 3, 3, 5, 7, 9, 17]);
+        let parameterization = rng.pick(&[
+            Parameterization::Uniform,
+            Parameterization::ChordLength,
+            Parameterization::Centripetal,
+        ]);
+        let scale = rng.pick(&[1e-3, 1.0, 1.0, 1e2, 1e4]);
+        let offset = if rng.unit() < 0.3 {
+            [
+                rng.range(-1e5, 1e5),
+                rng.range(-1e5, 1e5),
+                rng.range(-1e5, 1e5),
+            ]
+        } else {
+            [0.0; 3]
+        };
+        let relative = rng.pick(&[1e-1, 1e-3, 1e-6, 1e-8, 1e-10]);
+        let points: Vec<Vector3> = generated(&mut rng, family, count)
+            .into_iter()
+            .map(|p| {
+                Vector3::new(
+                    offset[0] + scale * p.x,
+                    offset[1] + scale * p.y,
+                    offset[2] + scale * p.z,
+                )
+            })
+            .collect();
+        let largest = points.iter().map(|p| p.length()).fold(0.0, f64::max);
+        let floor = 4096.0 * (degree as f64 + 2.0) * f64::EPSILON * largest;
+        let tolerance = relative * scale;
+        if tolerance <= floor {
+            continue;
+        }
+        if points.windows(2).all(|w| w[0] == w[1]) {
+            continue;
+        }
+        cases += 1;
+        let name = format!(
+            "case {case}: {family}, {count} points, degree {degree}, {parameterization:?}, scale {scale}, offset {}, tolerance {tolerance:e}",
+            offset[0] != 0.0
+        );
+        match approximate_within(&points, degree, parameterization, tolerance, points.len()) {
+            Ok(fit) if fit.bound <= tolerance => {
+                if fit.curve.degree() > degree {
+                    failures.push(format!("{name}: degree {}", fit.curve.degree()));
+                    continue;
+                }
+                if fit.curve.degree() < degree.min(points.len() - 1) {
+                    lowered += 1;
+                }
+                let knots = fit.curve.knots();
+                let p = fit.curve.degree();
+                let (low, high) = (knots[p], knots[knots.len() - 1 - p]);
+                let order = fit.parameters.len() == points.len()
+                    && fit.parameters.windows(2).all(|pair| pair[0] <= pair[1])
+                    && fit.parameters.iter().all(|&u| low <= u && u <= high);
+                if !order {
+                    failures.push(format!("{name}: parameters out of order or domain"));
+                    continue;
+                }
+                for (point, &u) in points.iter().zip(&fit.parameters) {
+                    let distance = fit.curve.evaluate_point(u).unwrap().distance(*point);
+                    if distance > tolerance + 64.0 * f64::EPSILON * largest {
+                        failures.push(format!(
+                            "{name}: a point is {distance:e} from the curve at its parameter"
+                        ));
+                        break;
+                    }
+                }
+            }
+            Ok(fit) => failures.push(format!("{name}: bound {:e}", fit.bound)),
+            Err(fault) => failures.push(format!("{name}: {fault:?}")),
+        }
+    }
+    assert!(cases >= 2000, "the generated set lost cases: {cases}");
+    eprintln!("{cases} cases; {lowered} met the tolerance at a lower degree");
+    assert!(
+        failures.is_empty(),
+        "{} of {cases} fits refused or missed the tolerance:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

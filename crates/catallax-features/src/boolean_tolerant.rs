@@ -404,6 +404,13 @@ pub(crate) fn boolean(
         }
     }
     let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
+    // New edges on certified sections are long fitted curves on fitted
+    // faces; their proofs start each cell near the depth its neighbour needed.
+    let bounds = if certified.is_some() {
+        bounds.sectioned()
+    } else {
+        bounds
+    };
     let tool_bounds = Ball::with_series_reciprocals(|| {
         catallax_topology::numerical::boolean_operand_bounds(
             &tool_definition,

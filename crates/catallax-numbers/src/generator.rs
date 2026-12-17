@@ -24,7 +24,7 @@ pub(crate) fn same(a: &Algebraic, b: &Algebraic) -> bool {
         _ => false,
     }
 }
-fn remainder(p: UPoly, modulus: &UPoly, work: &mut Work) -> Result<UPoly, &'static str> {
+pub(crate) fn remainder(p: UPoly, modulus: &UPoly, work: &mut Work) -> Result<UPoly, &'static str> {
     if p.degree() < modulus.degree() {
         return Ok(p);
     }

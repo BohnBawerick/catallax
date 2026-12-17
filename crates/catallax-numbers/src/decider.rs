@@ -2083,8 +2083,14 @@ impl Decider {
                                 None => {
                                     crate::quadratic::sign(x, work).and_then(|sign| match sign {
                                         Some(s) => Ok(Some(s)),
-                                        None => crate::generator::rational(x, work)
-                                            .map(|r| r.map(|r| r.sign())),
+                                        None => {
+                                            crate::generator::rational(x, work).and_then(
+                                                |r| match r {
+                                                    Some(r) => Ok(Some(r.sign())),
+                                                    None => field_sign(x, work),
+                                                },
+                                            )
+                                        }
                                     })
                                 }
                             }),
@@ -2111,15 +2117,7 @@ impl Decider {
                         // annihilator or refinement far beyond this
                         // precision. Only there does the number-field method
                         // run, ahead of both.
-                        let far = match &bound {
-                            Ok(None) => true,
-                            Ok(Some(bound)) => {
-                                bound.denominator().bit_length()
-                                    > bound.numerator().bit_length() + NUMBER_FIELD_BITS
-                            }
-                            Err(_) => false,
-                        };
-                        if far {
+                        if bound.as_ref().is_ok_and(beyond_refinement) {
                             match number_field_sign(x, work) {
                                 Ok(Some(Sign::Zero)) => {
                                     return coincident(ZeroProof::Algebraic);
@@ -2549,7 +2547,10 @@ fn evaluate_uncached(
             if known_defined
                 && b.contains_zero()
                 && !b.rad().is_zero()
-                && crate::tower::sign(a, w)? == Some(Sign::Zero)
+                && match crate::tower::sign(a, w)? {
+                    Some(sign) => sign == Sign::Zero,
+                    None => field_sign(a, w)? == Some(Sign::Zero),
+                }
             {
                 b = Rc::new(Ball::from_rational(&Rational::zero(), p));
             }
@@ -2901,7 +2902,29 @@ fn zero_proof(x: &Real, b: &Ball, w: &mut Work) -> Result<bool, &'static str> {
     if crate::generator::rational(x, w)?.is_some_and(|r| r.is_zero()) {
         return Ok(true);
     }
-    Ok(separation_bound(x, w)?.is_some_and(|bound| b.magnitude() < bound))
+    if let Some(sign) = field_sign(x, w)? {
+        return Ok(sign == Sign::Zero);
+    }
+    let bound = crate::height::separation(x, w)?;
+    if beyond_refinement(&bound)
+        && let Some(sign) = number_field_sign(x, w)?
+    {
+        return Ok(sign == Sign::Zero);
+    }
+    let bound = match bound {
+        Some(bound) => Some(bound),
+        None => annihilator_bound(x, w)?,
+    };
+    Ok(bound.is_some_and(|bound| b.magnitude() < bound))
+}
+/// A quadratic tower over one algebraic leaf of degree three or more, tried
+/// after the other exact methods decline. Only an expression with such a
+/// leaf and no system coordinate qualifies, so no other decision changes.
+fn field_sign(x: &Real, w: &mut Work) -> Result<Option<Sign>, &'static str> {
+    if x.node.identity_atoms & 3 != 1 {
+        return Ok(None);
+    }
+    crate::tower::field_sign(x, w)
 }
 /// Separation bounds finer than this many bits make refinement too costly a
 /// zero proof; the number-field method is tried first.
@@ -2918,11 +2941,12 @@ fn number_field_sign(x: &Real, w: &mut Work) -> Result<Option<Sign>, &'static st
     }
     crate::number_field::sign(x, w)
 }
-fn separation_bound(x: &Real, w: &mut Work) -> Result<Option<Rational>, &'static str> {
-    if let Some(bound) = crate::height::separation(x, w)? {
-        return Ok(Some(bound));
-    }
-    annihilator_bound(x, w)
+/// Whether a height bound leaves a zero proof to the annihilator or to
+/// refinement past `NUMBER_FIELD_BITS`.
+fn beyond_refinement(bound: &Option<Rational>) -> bool {
+    bound.as_ref().is_none_or(|bound| {
+        bound.denominator().bit_length() > bound.numerator().bit_length() + NUMBER_FIELD_BITS
+    })
 }
 /// Cauchy's bound on the nonzero roots of an annihilating polynomial.
 fn annihilator_bound(x: &Real, w: &mut Work) -> Result<Option<Rational>, &'static str> {

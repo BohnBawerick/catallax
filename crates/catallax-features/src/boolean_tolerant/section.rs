@@ -187,6 +187,20 @@ fn radial(path: &Path, range: [f64; 2], origin: V, axis: V) -> Option<[f64; 2]> 
     }
 }
 
+/// Fitted target faces whose sections with the tool a certified finite
+/// record supplies: the tool edges that go through them, found on the
+/// defining surfaces. Their shared curves are stepped on local carrier
+/// readings between those ends; nothing is searched on them.
+#[derive(Default)]
+pub(super) struct Certified {
+    /// Physical faces of the target.
+    pub faces: BTreeSet<usize>,
+    /// A tool edge, the target face it goes through, and the point.
+    pub crossings: Vec<(usize, usize, V)>,
+    /// The clipped arc count of a rolling face against each tool face.
+    pub arcs: BTreeMap<[usize; 2], usize>,
+}
+
 /// What refuses where the construction would have to cut a fitted face.
 fn fitted_face(face: &super::operand::OperandFace) -> Refusal {
     let carrier = match &face.surface {
@@ -689,6 +703,7 @@ fn separated(
 pub(super) fn crossings(
     operands: [&Operand; 2],
     contacts: &[Contact],
+    certified: &Certified,
     settings: &Settings,
     dec: &mut Decider,
 ) -> Result<Vec<PhysicalCrossing>, Refusal> {
@@ -728,6 +743,7 @@ pub(super) fn crossings(
                     .iter()
                     .all(|&(idx, _)| lying.contains(&(side, idx, face)))
                     || boxes_apart(&bounds, &other.physical_bounds(face))
+                    || side == Side::Tool && certified.faces.contains(&face)
                 {
                     continue;
                 }
@@ -860,6 +876,29 @@ pub(super) fn crossings(
                 }
             }
         }
+    }
+    let tool = operands[1];
+    for &(edge, face, point) in &certified.crossings {
+        dec.charge_work(1)?;
+        let own = &tool.edges[edge];
+        let (gap, at) = own.path.nearest(point, own.range);
+        if gap > settings.floor {
+            return Err(refuse(
+                "boolean.tolerant-section",
+                format!(
+                    "a certified crossing of tool edge {} is off the edge by {gap:e} mm",
+                    own.key
+                ),
+            ));
+        }
+        found.push(PhysicalCrossing {
+            side: Side::Tool,
+            edge,
+            origin: own.origin.clone(),
+            at,
+            face,
+            point,
+        });
     }
     Ok(found)
 }
@@ -1623,7 +1662,11 @@ fn shaped(
     let mut segments = Vec::new();
     if straight(points) && from != to {
         segments.push(line(vertices, from, to));
-    } else if let Some((centre, normal, radius)) = circular(points) {
+    } else if let Some((centre, normal, radius)) = circular(points)
+        // A section on a fitted carrier is no exact circle, however close
+        // its points come to one.
+        .filter(|_| !matches!(first, Implicit::Local(_)) && !matches!(second, Implicit::Local(_)))
+    {
         let axis = exact_vector(normal)?;
         let reference = perpendicular(&axis, sub(points[0], centre))?;
         let [x, y, z] = [centre[0], centre[1], centre[2]].map(rational);
@@ -1702,6 +1745,41 @@ fn off_trace(points: &[V], p: V) -> f64 {
     })
 }
 
+/// Points of the curve two surfaces share between two of its points,
+/// stepped along the chord and put on both surfaces. `None` where a point
+/// has no place on both, or the steps do not move steadily from one end to
+/// the other.
+fn marched(
+    first: &Implicit,
+    second: &Implicit,
+    from: V,
+    to: V,
+    settings: &Settings,
+    dec: &mut Decider,
+) -> Result<Option<Vec<V>>, Refusal> {
+    let length = distance(from, to);
+    let pieces = (length / (0.02 * first.radius().unwrap_or(1.0).min(1.0)))
+        .ceil()
+        .clamp(16.0, 4096.0) as usize;
+    dec.charge_work(pieces as u64)?;
+    let mut points = vec![from];
+    for k in 1..pieces {
+        let guess = lerp(from, to, k as f64 / pieces as f64);
+        let Some(p) = onto(first, second, guess) else {
+            return Ok(None);
+        };
+        let last = points[points.len() - 1];
+        if distance(p, last) > 4.0 * length / pieces as f64 + settings.floor
+            || dot(sub(p, last), sub(to, from)) <= 0.0
+        {
+            return Ok(None);
+        }
+        points.push(p);
+    }
+    points.push(to);
+    Ok(Some(points))
+}
+
 /// A curve two faces share, traced on the physical faces before either is
 /// cut into charts.
 pub(super) struct PhysicalTrace {
@@ -1758,6 +1836,7 @@ fn section_inward(
 pub(super) fn physical_traces(
     operands: [&Operand; 2],
     crossings: &[PhysicalCrossing],
+    certified: &Certified,
     settings: &Settings,
     dec: &mut Decider,
 ) -> Result<Vec<PhysicalTrace>, Refusal> {
@@ -1768,9 +1847,8 @@ pub(super) fn physical_traces(
             operands[hit.side.other() as usize],
         );
         let edge = &own.edges[hit.edge];
-        let second = other.faces[hit.face]
-            .implicit
-            .as_ref()
+        let second = other
+            .surface_of(hit.face)
             .expect("a classified crossing has a surface");
         let mut seen = BTreeSet::new();
         for &(chart, ..) in &edge.uses {
@@ -1779,9 +1857,8 @@ pub(super) fn physical_traces(
             if !seen.insert(face) {
                 continue;
             }
-            let first = own.faces[face]
-                .implicit
-                .as_ref()
+            let first = own
+                .surface_of(face)
                 .ok_or_else(|| fitted_face(&own.faces[face]))?;
             let inward = section_inward(own, chart, hit.edge, hit.at, hit.point, first, second)
                 .ok_or_else(|| {
@@ -1806,8 +1883,7 @@ pub(super) fn physical_traces(
     let mut traces = Vec::new();
     for (faces, mut ends) in pairs {
         dec.charge_work(ends.len() as u64)?;
-        let [first, second] =
-            [0, 1].map(|i| operands[i].faces[faces[i]].implicit.as_ref().unwrap());
+        let [first, second] = [0, 1].map(|i| operands[i].surface_of(faces[i]).unwrap());
         if ends.len() % 2 != 0 {
             return Err(refuse(
                 "boolean.tolerant-section",
@@ -1816,6 +1892,48 @@ pub(super) fn physical_traces(
                     operands[0].faces[faces[0]].key, operands[1].faces[faces[1]].key
                 ),
             ));
+        }
+        // A certified face's open piece is stepped between its two ends on
+        // the local reading; its record says those ends are one piece.
+        if certified.faces.contains(&faces[0]) {
+            let names = || {
+                format!(
+                    "{} and {}",
+                    operands[0].faces[faces[0]].key, operands[1].faces[faces[1]].key
+                )
+            };
+            let [Some(a), Some(b)] = [0, 1].map(|i| ends.get(i).and_then(|end| end.hit)) else {
+                return Err(refuse(
+                    "boolean.tolerant-section",
+                    format!("faces {} have a section end with no crossing", names()),
+                ));
+            };
+            if ends.len() != 2 {
+                return Err(refuse(
+                    "boolean.tolerant-section",
+                    format!(
+                        "faces {} have {} section ends; pairing more than two needs the certified components",
+                        names(),
+                        ends.len()
+                    ),
+                ));
+            }
+            let points = marched(first, second, ends[0].point, ends[1].point, settings, dec)?
+                .ok_or_else(|| {
+                    refuse(
+                        "boolean.tolerant-section",
+                        format!(
+                            "the certified piece of faces {} has no stepped reading",
+                            names()
+                        ),
+                    )
+                })?;
+            traces.push(PhysicalTrace {
+                faces,
+                points,
+                ends: Some([a, b]),
+            });
+            continue;
         }
         for start in 0..ends.len() {
             if ends[start].used {
@@ -1830,6 +1948,20 @@ pub(super) fn physical_traces(
                 points: walked.points,
                 ends: Some(hits),
             });
+        }
+    }
+    // Each certified face meets each tool face in as many open pieces as its
+    // clipped record holds: a missed or extra piece is not guessed at.
+    for (pair, count) in &certified.arcs {
+        let made = traces.iter().filter(|trace| trace.faces == *pair).count();
+        if made != *count {
+            return Err(refuse(
+                "boolean.tolerant-section",
+                format!(
+                    "faces {} and {} have {made} stepped pieces against {count} certified arcs",
+                    operands[0].faces[pair[0]].key, operands[1].faces[pair[1]].key
+                ),
+            ));
         }
     }
     Ok(traces)
@@ -1961,6 +2093,7 @@ fn transverse_parallel_cylinders(first: &Surface, second: &Surface, dec: &mut De
 pub(super) fn unseen(
     operands: [&Operand; 2],
     contacts: &[Contact],
+    certified: &Certified,
     traces: &mut Vec<PhysicalTrace>,
     settings: &Settings,
     dec: &mut Decider,
@@ -1990,7 +2123,8 @@ pub(super) fn unseen(
             let tool_face = &tool.faces[tool_index];
             let b = tool.physical_bounds(tool_index);
             dec.charge_work(1)?;
-            if boxes_apart(&a, &b) {
+            // A certified record has no closed section left on that face.
+            if boxes_apart(&a, &b) || certified.faces.contains(&face) {
                 continue;
             }
             let (Some(first), Some(second)) = (&target_face.implicit, &tool_face.implicit) else {
@@ -2539,9 +2673,9 @@ pub(super) fn chords(
         dec.charge_work(trace.points.len() as u64)?;
         let closed = trace.ends.is_none();
         let surfaces = [0, 1].map(|i| {
-            operands[i].faces[trace.faces[i]]
-                .implicit
-                .clone()
+            operands[i]
+                .surface_of(trace.faces[i])
+                .cloned()
                 .expect("a traced face has a surface")
         });
         let [first, second] = &surfaces;

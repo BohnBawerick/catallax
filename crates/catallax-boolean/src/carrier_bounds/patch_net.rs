@@ -10,7 +10,7 @@
 
 use super::{Box3, cross, excludes, point, vector};
 use catallax_numbers::Interval;
-use catallax_shapes::{Point3, SplineSupport, Surface, Vector3};
+use catallax_shapes::{Point3, RationalPatch, SplineSupport, Surface, Vector3};
 
 /// Halvings tried against a point or a ray.
 const POINT_DEPTH: u32 = 12;
@@ -54,6 +54,12 @@ impl Net {
         let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
             return None;
         };
+        Self::of_patch(patch)
+    }
+
+    /// The net of one rational patch, such as a chart of an atlas, under the
+    /// same conditions as [`Net::of`].
+    pub(crate) fn of_patch(patch: &RationalPatch) -> Option<Self> {
         let carrier = patch.carrier();
         let count = carrier.control_count();
         let degrees = carrier.degrees();
@@ -194,6 +200,11 @@ fn unit(axis: usize) -> Box3 {
 /// Whether a point is proved off a rational patch support.
 pub(crate) fn point_misses_patch(surface: &Surface, query: &Point3) -> bool {
     Net::of(surface).is_some_and(|net| net.misses_point(query))
+}
+
+/// Whether a point is proved off one rational patch, such as an atlas chart.
+pub(crate) fn point_misses_chart(patch: &RationalPatch, query: &Point3) -> bool {
+    Net::of_patch(patch).is_some_and(|net| net.misses_point(query))
 }
 
 impl Net {

@@ -21,6 +21,8 @@ mod bored;
 mod planar;
 #[path = "spline_cap_shell.rs"]
 mod spline_caps;
+#[path = "spline_prism_shell.rs"]
+pub(crate) mod spline_prism;
 
 fn bad(detail: &str) -> Refusal {
     Refusal::new("distance.unsupported-envelope", detail)

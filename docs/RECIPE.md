@@ -1539,42 +1539,59 @@ Version 5 adds `mesh_decimate`: a closed triangle mesh with edges collapsed towa
 
 ### 4.23 Imprint
 
-Version 6 adds `imprint`: the target with its faces cut where a tool body's boundary meets them.
+Version 6 adds `imprint`: the target with its faces cut where a tool meets them.
 
 | Parameter | Value |
 |---|---|
 | `target` | body `A` |
-| `tool` | body `B` |
+| `tool` | body `B`; absent when `path` is given |
+| `path` | a path `C`, in place of `tool` |
+| `direction` | optional with `path`: a nonzero vector `d` |
+| `faces` | optional with `direction`: face references; absent or empty means every face |
 
-**Definition.** The point set is `A`. Each face of `A` is cut along the curves where the boundary of `B` meets it, and the cuts stay as edges. A tool that misses `A`, or an empty tool, leaves the faces of `A` as they are.
+**Definition.** The point set is `A`. Each face of `A` is cut along curves, and the cuts stay as edges:
+
+- With `tool`, along the curves where the boundary of `B` meets the face. A tool that misses `A`, or an empty tool, leaves the faces of `A` as they are.
+- With `path` alone, along the curves of `C` that lie on the face.
+- With `path` and `direction`, along the curves where the sheet `S` meets the face. `S` is the set of points `c + t d` for every `c` on `C` and every real `t`: the path swept along `d` both ways. Only the faces that `faces` chooses are cut.
 
 **Names.** None made. Each piece keeps the set of the face it came from (rule 3 of section 3.2), so a reference to that origin resolves to every piece. A reference with `near` (section 3.4) picks one.
 
-**Impossible.** A target or tool with no material, such as a surface body.
+**Impossible.** A target with no material, and a tool with no material, such as a surface body. A cut whose end lies inside a face, because a face holds no edge with a free end: `boolean.imprint-open-end`. One cut from rim to rim of a closed band, which leaves the band in one piece with a slit: `boolean.imprint-slit`. A path curve that lies on no face of `A`: `boolean.imprint-off-body`. A path that does not sweep a sheet along `d`: a line along `d` (`features.sheet-along-direction`) or an arc whose plane holds `d` (`features.sheet-arc-in-plane`).
 
 - **The cuts break the maximal face structure on purpose.** An imprint exists to keep edges between faces on one surface, so its own result is the second exception of section 1.4. A later step that sews faces, such as a boolean or a split, merges the pieces back. The alternative is keeping imprint edges through every later step. Each operation would then have to tell an imprint edge from a redundant one, and existing recipes would make different faces.
-- **The tool is a body.** To imprint a sketch on a face, extrude the sketch through the face and imprint with that body. Curves alone have no recipe step that makes them a body. The kernel call `catallax_boolean::imprint_body` also takes a wire body whose curves lie on the target.
+- **A path is projected along a direction, both ways.** A sweep along a direction is exact for every path the language has: a line sweeps a plane, an arc a circular or elliptic cylinder, and a spline span a ruled rational patch. OpenCASCADE's cylindrical projection (`BRepProj_Projection`) also projects both ways; `faces` chooses which faces take the cut. The alternative, a projection along face normals, gives curves of higher degree that have no exact representation here. Normal projection, wrapping and projection from a point are not covered.
+- **A tool is a body or a path.** To imprint a sketch, use a path with the same segments. The kernel call `catallax_boolean::imprint_body` also takes a wire body whose curves lie on the target, or a surface body. `imprint_faces` cuts only chosen faces.
 
 ### 4.24 Split
 
-Version 6 adds `split`: the part of a body on one side of a plane.
+Version 6 adds `split`: the part of a body on one side of a plane or a sheet.
 
 | Parameter | Value |
 |---|---|
 | `target` | body `A` |
-| `plane` | a placement; its local `z = 0` plane is the cut and its local `+z` the normal `n` |
-| `keep` | `"above"`, the side `n` points to, or `"below"` |
+| `plane` | a placement; its local `z = 0` plane is the cut and its local `+z` the normal `n`. Absent when `path` is given |
+| `path` | a path `C`, in place of `plane` |
+| `direction` | with `path`: a nonzero vector `d` |
+| `keep` | `"above"`, the side the normal points to, or `"below"` |
 
-**Definition.** With `H` the closed half-space of points `p` with `(p - o)·n >= 0`, where `o` is the plane's origin, `above` is `A ∩* H` and `below` is `A −* H`, regularised (section 1.4).
+**Definition.** With a plane, and `H` the closed half-space of points `p` with `(p - o)·n >= 0`, where `o` is the plane's origin, `above` is `A ∩* H` and `below` is `A −* H`, regularised (section 1.4).
 
-**Names.** `cut` for the faces on the plane. Every other face follows rules 2 to 4 of section 3.2.
+With a path, the sheet `S` of section 4.23 cuts `A` into pieces: the closures of the components of `A` less `S`. At a point of `S` its normal is `T × d`, with `T` the path's tangent there. `above` is the union of the pieces that the normal points into where `S` bounds them, and `below` the union of the others.
 
-**Impossible.** Only what a boolean finds impossible. A plane that misses `A` keeps all of `A` on one side and nothing on the other.
+**Names.** `cut` for the faces on the plane or the sheet. Every other face follows rules 2 to 4 of section 3.2.
 
-- **One side per step.** Two steps give both parts. The alternative is one step that returns both parts. A step makes one body, and the two parts in one body would touch along the cut.
-- **A plane, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts, from one boolean each.
+**Impossible.** With a plane, only what a boolean finds impossible. A plane that misses `A` keeps all of `A` on one side and nothing on the other. With a path:
 
-The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
+- a sheet with an edge inside `A`, which does not cut through: `boolean.split-sheet-open`;
+- a piece with `S` on both of its sides, as when one cut crosses a tube, or a piece that `S` does not bound: `boolean.split-sheet-joins` or `features.split-side`;
+- a path that does not sweep a sheet along `d`, as in section 4.23.
+
+- **One side per step.** Two steps give both parts. The alternative is one step that returns both parts. A step makes one body, and the two parts in one body would touch along the cut. The kernel call `catallax_boolean::split_by_sheet` returns every piece with its side.
+- **A plane or a sheet, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts, from one boolean each.
+- **A sheet must cut through.** A sheet that ends inside the target would leave a face inside the material, which a solid cannot hold. The alternative, extending the sheet past its edges, would make geometry the recipe did not ask for; the kernel's exact sheet extension (`SplineSurfaceBody::extend`) does that as a separate step.
+
+The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds the sheet past the same sphere along `d`, imprints it on the target, keeps the sheet's pieces inside the target and sews each cell, pairing the uses of each sheet edge from the faces' senses. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
 
 ## 5. On-disk form
 

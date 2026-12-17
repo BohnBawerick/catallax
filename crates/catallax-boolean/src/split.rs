@@ -59,7 +59,7 @@ fn refused(code: &'static str, detail: &str) -> BooleanRefusal {
     }
 }
 
-fn exact_operands(model: &Model, bodies: [BodyId; 2]) -> Result<(), BooleanRefusal> {
+pub(crate) fn exact_operands(model: &Model, bodies: [BodyId; 2]) -> Result<(), BooleanRefusal> {
     if let Some((body, entity)) = bodies
         .into_iter()
         .find_map(|body| Some((body, model.tolerant_entity(body)?)))
@@ -81,10 +81,13 @@ fn exact_operands(model: &Model, bodies: [BodyId; 2]) -> Result<(), BooleanRefus
 /// boundary, and each of its ends must lie on a face boundary or continue as
 /// another tool curve, so that every new edge divides a face. A solid tool
 /// imprints the curves where its boundary meets the target's boundary; a
-/// solid tool proved apart from the target imprints nothing. An empty tool
-/// imprints nothing, and an empty target stays empty. Pieces keep their
-/// face's surface, sense and origins; no boundary between two pieces is
-/// removed.
+/// solid tool proved apart from the target imprints nothing. A surface
+/// body, a sheet, imprints the curves where its faces meet the target's
+/// boundary; each must divide the face it lies on, so a sheet whose edge
+/// ends a curve inside a face refuses with `boolean.imprint-slit`. An
+/// empty tool imprints nothing, and an empty target stays empty. Pieces
+/// keep their face's surface, sense and origins; no boundary between two
+/// pieces is removed.
 pub fn imprint_body(
     model: &mut Model,
     target: BodyId,
@@ -110,7 +113,7 @@ pub fn imprint_body(
         return Ok(unchanged(model, target, operand_marks));
     }
     if model.body(tool).kind != BodyKind::Solid {
-        return imprinted(model, target, tool, operand_marks, dec, &mut None);
+        return imprinted(model, target, tool, None, operand_marks, dec, &mut None);
     }
     // Appending is all an imprint does, so this snapshot shares the history.
     let snapshot = model.clone();
@@ -119,6 +122,7 @@ pub fn imprint_body(
         model,
         target,
         tool,
+        None,
         operand_marks.clone(),
         dec,
         &mut apart_proof,
@@ -134,6 +138,51 @@ pub fn imprint_body(
     }
     *model = snapshot;
     Ok(unchanged(model, target, operand_marks))
+}
+
+/// [`imprint_body`] with a sheet, a surface body, for the tool, cutting
+/// only the listed faces of the target. Each listed face is cut where the
+/// sheet meets it; the other faces keep their interiors, and only their
+/// boundary edges are split where a cut ends on them. This is how a curve
+/// projected along a direction lands on the faces a user picks: the sheet
+/// is the curve swept along the direction. Every cut must divide the face it
+/// lies on, as for [`imprint_body`]. A listed face that is not the
+/// target's refuses with `boolean.imprint-face`.
+pub fn imprint_faces(
+    model: &mut Model,
+    target: BodyId,
+    faces: &[FaceId],
+    tool: BodyId,
+    dec: &mut Decider,
+) -> Result<BooleanAnswer, BooleanRefusal> {
+    if model.body(target).kind != BodyKind::Solid {
+        return Err(refused("boolean.not-solid", "imprint target is not solid"));
+    }
+    if model.body(tool).kind != BodyKind::Surface {
+        return Err(refused(
+            "boolean.imprint-tool-kind",
+            "only a sheet imprints chosen faces",
+        ));
+    }
+    let own: BTreeSet<FaceId> = model.faces_of_body(target).into_iter().collect();
+    if faces.iter().any(|face| !own.contains(face)) {
+        return Err(refused(
+            "boolean.imprint-face",
+            "a chosen face is not a face of the target",
+        ));
+    }
+    exact_operands(model, [target, tool])?;
+    let mut operand_marks = model.body(target).marks.clone();
+    operand_marks.extend(&model.body(tool).marks);
+    imprinted(
+        model,
+        target,
+        tool,
+        Some(faces),
+        operand_marks,
+        dec,
+        &mut None,
+    )
 }
 
 /// A copy of the target with the operands' marks.
@@ -154,6 +203,7 @@ fn imprinted(
     model: &mut Model,
     target: BodyId,
     tool: BodyId,
+    faces: Option<&[FaceId]>,
     operand_marks: MarkLog,
     dec: &mut Decider,
     apart_proof: &mut Option<crate::trim_bounds::BodyApartProof>,
@@ -204,10 +254,45 @@ fn imprinted(
                 .collect();
             (imprinted.first, owners)
         }
+        BodyKind::Surface => {
+            let free = stages.run(Stage::Intersect, |dec| {
+                crate::graph::sheet_free_edges(model, target, tool, dec)
+                    .map(catallax_numbers::Answer::exact)
+            })?;
+            if free
+                .inside_faces
+                .iter()
+                .any(|face| faces.is_none_or(|chosen| chosen.contains(face)))
+            {
+                return Err(refused(
+                    "boolean.imprint-open-end",
+                    "an edge of the sheet ends a cut inside a face, so the cut divides nothing",
+                ));
+            }
+            let graph = stages.run(Stage::Intersect, |dec| {
+                crate::graph::sheet_section(model, target, tool, faces, dec)
+            })?;
+            let mut sources = crate::imprinting::ImprintSources::default();
+            let imprinted = stages.run(Stage::Imprint, |dec| {
+                crate::stages::imprint_for_boolean(
+                    model,
+                    &graph,
+                    dec,
+                    &mut None,
+                    Some(&mut sources),
+                )
+            })?;
+            let owners = imprinted
+                .first
+                .iter()
+                .map(|piece| (*piece, sources.faces[piece]))
+                .collect();
+            (imprinted.first, owners)
+        }
         _ => {
             return Err(refused(
                 "boolean.imprint-tool-kind",
-                "imprint takes a wire, solid or empty tool",
+                "imprint takes a wire, solid, surface or empty tool",
             ));
         }
     };

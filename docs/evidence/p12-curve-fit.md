@@ -46,6 +46,49 @@ The native admission ran bodies one after another on one shared allowance. A bod
 
 The bodies the fix admits are native sampled. The [P8 evidence](p8-swept-offset-census.md) found that tier fails the census builder check, so the checked-solid count does not change either way.
 
+## Generated set and the last knot data (6.10)
+
+The roadmap's done-when line asks for two things: a generated set of point sets fits within the stated tolerance without refusing possible geometry, and curve-fit census blockers drop.
+
+### The generated set
+
+`a_generated_set_fits_within_each_possible_tolerance` in `catallax-trace` `tests/curve_fit.rs` draws 3,000 cases from a fixed seed. There are 11 families: random splines, arcs, helices, polygons with corners, noisy lines, closed loops, self-crossing loops, clustered samples, zigzags, collinear points and sets with repeated points. Sizes run from 2 to 500 points, scales from 1e-3 to 1e4 with offsets up to 1e5, degrees from 1 to 17, all three parameterizations, and tolerances from a tenth of the set's size down to 1e-10 of it. A case counts when its tolerance is above `2^12 (p + 2)` roundings of the largest coordinate, since a curve through the points then exists; 2,657 cases count. Each fit must report a bound within the tolerance, and the test evaluates the curve at the parameter the fit gives each point and checks the distance itself.
+
+| Fitter | Cases that refused or missed |
+|---|---:|
+| SMLib's least squares, as ported | 103 |
+| with a Givens-rotation retry | 19 |
+| and the degree falling when no count meets the tolerance | 0 |
+
+The 103 were clustered parameters, high degrees and large sets. SMLib solves the normal equations of the basis rows by banded LU without pivoting and refuses a pivot below 1e-9. The normal equations square the rows' condition number, so four clustered points at degree 3 could refuse outright. When no control count within the caller's limit meets the tolerance, the search now runs again on the same knots, solved by Givens rotations of the banded rows as FITPACK's `fpcurf` does. A fit that SMLib's solve accepts is unchanged, so the 377 SMLib gate cases still match. The last 19 were degree 9 and 17 interpolants whose controls grew too large to evaluate within the tolerance. The retry then lowers the degree one step at a time; degree one passes through every point, so with as many control points as points no case above the rounding floor is refused. 46 of the 2,657 cases met the tolerance at a lower degree. `ToleranceFit::parameters` gives the parameter each bound was taken at, and SMLib's rule, which leaves every interior parameter at zero for a polygon shorter than 1e-12, is spread for the retry.
+
+### Knot data
+
+The survey reran the observer on the 413 files with no work cap and 300 s per file, opening only, at base `a82cb6f23` and at this branch; the 822 controls ran under both allowances.
+
+At base, 7 bodies in 7 files stopped at the curve fit, and 2 more stopped at the surface fit, all but one for knot data:
+
+| File | Knot data as written | Reading |
+|---|---|---|
+| 00002811 | a one-span cubic edge, knots `(3.47E-18, 0.)` with multiplicities `(4, 4)` | knots that never increase have no span; one Bezier piece on a unit domain |
+| 00005201, 00008543 | a first knot such as `(8.49E-15, 0., 1.77E-06, ...)` with multiplicities `(4, 3, ...)`: in 00005201 the drop is 2^-37 of the knot width, past the old 2^-40 rule, but 2^-28 of the narrowest span | rounding noise, now also when the drop is at most 2^-20 of the narrowest span; the three control points that then span no interval are dropped |
+| 00004729, 00009590, 00009600 | two Bezier pieces with every knot `0.`, multiplicities `(4, 3, 4)` | a Bezier chain; each piece's shape does not depend on its knots, so the pieces are read on unit spans |
+| 00009202 | a surface direction with an end knot written twice, `(0., 0., 1., 1.0000007)` with `(4, 3, 3, 4)` | the doubled end knot's columns are dropped, as for curves |
+| 00004483 | a surface direction with eighteen equal interior knots at `0.` | the rows whose basis functions span no interval are dropped |
+| 00007177 | a finite self-loop whose curve ends are not closed | not knot data; still refused |
+
+Each reading applies only to knots the spline rules refuse, so a file that read before reads the same. The interior reading is exact: a basis function whose knots are all equal vanishes everywhere, and the others see at most `p + 1` knots of the run, so dropping the vanishing ones leaves the same spline. OpenCASCADE's STEP reader (`StepToGeom`, `MakeBSplineCurveCommon`) merges every knot that does not increase into the one before it, by any amount, and drops the extra end poles; it reads a vector with one distinct knot as no curve, and leaves an interior run past `p + 1` unread.
+
+At this branch the curve-fit blockers fall from 7 bodies in 7 files to 1 body in 1 file, the open self-loop of 00007177. Seven bodies that stopped at knot data now open as tolerant solids: body 0 of 00002811, 00004729, 00005201, 00008543, 00009590 and 00009600, and body 6 of 00009202. 00004483 now reads its surface and stops later, at a discontinuous internal knot (`shapes.bspline-data`).
+
+One more file changes without a work cap. 00007512 has two spline surfaces whose start knot in v is written twice, `(0., 0., ...)` with multiplicities `(4, 3, ...)`. At base it runs past 600 s; here it opens in 21 s, its one body a tolerant solid. Two files near the 300 s deadline, 00002175 and 00009193, open with the same bodies and the same work at base and here, and only their times wander across the deadline. Run side by side at 600 s, they took 281 and 347 s at base and 283 and 306 s here.
+
+With the default 20M allowance, no body that opened at base is refused here. Three of the knot-data bodies open as tolerant solids (00005201, 00009590, 00009600). The others stop later in the allowance: 00002811 at a crossing cut, 00004729 at the surface fit's budget, and body 0 of 00008543 at the trace rebuild's limit. Body 4 of 00008543 still stops at sewing, now as a resource limit after body 0 takes more of the shared allowance. Work changes only in these files and in 00009991, which uses 943 fewer of its 20M units and stops at the same crossing cap.
+
+### Census controls
+
+All 822 files that passed in P1 open with the same bodies, tiers, proofs, exportability, first blockers and work at base and at this branch, under the default 20M allowance and with no work cap.
+
 ## Census controls
 
 All 822 files that passed in P1 open with the same bodies, tiers, proofs and work at main and at the final revision. Each knot reading applies only to knots the spline rules refuse, so a file that opened before is read as before.

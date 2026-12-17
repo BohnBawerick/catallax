@@ -566,6 +566,17 @@ impl RationalPatch {
             .collect();
         let mut workspace =
             (polynomial.is_none() && projected.is_none()).then(|| carrier.span_workspace());
+        // The derivatives do not move with the face, but their interval
+        // quotient rule carries the position. Measure it from a point near
+        // the cell, its first control to binary64, so a moved face keeps the
+        // cover it has in place.
+        let offset = interval_frame.is_some().then(|| {
+            let first = &carrier.controls()[0];
+            [&first.x, &first.y, &first.z].map(|value| {
+                let near = Rational::from_f64_exact(value.to_f64()).unwrap_or_else(Rational::zero);
+                Ball::from_rational(&near, bits)
+            })
+        });
         let mut visited = 0usize;
         let mut lower: Option<Rational> = None;
         while let Some((indices, cell, depth)) = pending.pop() {
@@ -581,9 +592,10 @@ impl RationalPatch {
             } else {
                 let derivatives = match polynomial {
                     Some(bounds) => bounds.derivatives(&cell, bits, dec)?,
-                    None => carrier.derivatives_on_span(
+                    None => carrier.derivatives_on_span_about(
                         indices,
                         &cell,
+                        offset.as_ref(),
                         bits,
                         dec,
                         workspace.as_mut().expect("interval span workspace"),

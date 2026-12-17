@@ -232,6 +232,22 @@ impl Net {
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
     ) -> Result<[Ball; 4], Refusal> {
+        self.evaluate_span_about(span, parameter, None, precision, dec, workspace)
+    }
+
+    /// [`Self::evaluate_span`] of the net moved by `-offset`. Each
+    /// homogeneous control `(x, y, z, w)` is read as `(x - c w, ..., w)`
+    /// before the evaluation, so the enclosure widths follow the distance
+    /// from `offset`, not from the origin.
+    fn evaluate_span_about<P: DeBoorParameter>(
+        &self,
+        span: [usize; 2],
+        parameter: [P; 2],
+        offset: Option<&[Ball; 3]>,
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<[Ball; 4], Refusal> {
         let [row, columns] = workspace;
         columns.clear();
         for j in span[1] - self.degrees[1]..=span[1] {
@@ -239,12 +255,18 @@ impl Net {
             for i in span[0] - self.degrees[0]..=span[0] {
                 dec.check_deadline()?;
                 let point = &self.controls[i * self.count[1] + j];
-                row.push([
+                let mut control = [
                     dec.enclose_at(&point[0], precision)?,
                     dec.enclose_at(&point[1], precision)?,
                     dec.enclose_at(&point[2], precision)?,
                     dec.enclose_at(&point[3], precision)?,
-                ]);
+                ];
+                if let Some(offset) = offset {
+                    for axis in 0..3 {
+                        control[axis] = &control[axis] - &(&offset[axis] * &control[3]);
+                    }
+                }
+                row.push(control);
             }
             columns.push(de_boor(
                 row,

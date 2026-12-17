@@ -638,6 +638,18 @@ impl BSplineSurface {
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
     ) -> Result<([[Ball; 4]; N], Ball), Refusal> {
+        self.homogeneous_span_about(span, domain, None, precision, dec, workspace)
+    }
+
+    fn homogeneous_span_about<const N: usize>(
+        &self,
+        span: [usize; 2],
+        domain: &[[Rational; 2]; 2],
+        offset: Option<&[Ball; 3]>,
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<([[Ball; 4]; N], Ball), Refusal> {
         for axis in 0..2 {
             if span[axis] < self.data.degrees[axis]
                 || span[axis] >= self.data.count[axis]
@@ -652,9 +664,10 @@ impl BSplineSurface {
         let mut values: [Option<[Ball; 4]>; N] = [const { None }; N];
         for (i, output) in values.iter_mut().enumerate() {
             *output = Some(match &self.data.jets[i] {
-                Some(net) => net.evaluate_span(
+                Some(net) => net.evaluate_span_about(
                     [span[0] - orders[i][0], span[1] - orders[i][1]],
                     domain.each_ref().map(|bounds| bounds.each_ref()),
+                    offset,
                     precision,
                     dec,
                     workspace,
@@ -688,8 +701,23 @@ impl BSplineSurface {
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
     ) -> Result<[[Ball; 3]; 2], Refusal> {
+        self.derivatives_on_span_about(span, domain, None, precision, dec, workspace)
+    }
+
+    /// First derivatives on a parameter box, from the net moved by
+    /// `-offset`. The derivatives do not depend on the move, but the
+    /// quotient rule's position term then measures from `offset`.
+    pub(crate) fn derivatives_on_span_about(
+        &self,
+        span: [usize; 2],
+        domain: &[[Rational; 2]; 2],
+        offset: Option<&[Ball; 3]>,
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<[[Ball; 3]; 2], Refusal> {
         let ([position, du, dv], denominator) =
-            self.homogeneous_span(span, domain, precision, dec, workspace)?;
+            self.homogeneous_span_about(span, domain, offset, precision, dec, workspace)?;
         if self.data.constant_weight {
             return Ok([cartesian(&du, &denominator)?, cartesian(&dv, &denominator)?]);
         }

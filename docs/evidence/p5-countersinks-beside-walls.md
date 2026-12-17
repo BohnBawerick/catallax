@@ -42,7 +42,9 @@ non-coaxial cones.
 - **Only on the traced path.** Both plans answer only the traced pair. The
   Boolean asks for it only after the plain pair refuses and the trimmed
   faces' boxes fail to part the pair, so parts that build today keep their
-  path and their work. Curve queries on the new branches read the traced
+  path and their work. Each plan first tests whether the axes are parallel
+  on outward-rounded enclosures, which charge nothing, so traced pairs
+  with axes visibly apart pay no work for it. Curve queries on the new branches read the traced
   plan when the plain plan leaves the pair to tracing
   ([query.rs](../../crates/catallax-intersect/src/query.rs)).
 - **Callers that hold a branch.** Point classification and sewing ask where

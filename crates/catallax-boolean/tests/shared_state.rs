@@ -342,12 +342,6 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "quadratic_hulls",
         Kind::Guarded,
     ),
-    // check_loops allocates these endpoint cells per face. No other worker shares them.
-    (
-        "catallax-topology/src/numerical/analytic/nesting.rs",
-        "shared_end",
-        Kind::PerThread,
-    ),
     ("catallax-intersect/src/chart.rs", "balls", Kind::Guarded),
     // Uncharged for a rational constant; guarded where an enclosure fills it.
     ("catallax-intersect/src/chart.rs", "interval", Kind::Guarded),

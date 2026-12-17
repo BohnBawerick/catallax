@@ -145,7 +145,7 @@ impl Axis {
     fn map(&self, index: usize) -> [Rational; 2] {
         let (lo, hi) = (&self.cuts[index], &self.cuts[index + 1]);
         let scale = Rational::one() / (hi - lo);
-        let offset = -(lo * &scale) - &self.shift;
+        let offset = &(-(lo * &scale)) - &self.shift;
         [scale, offset]
     }
 

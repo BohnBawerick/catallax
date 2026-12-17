@@ -2156,3 +2156,21 @@ fn real_roots_answers_with_a_root_list_or_a_refusal() {
         }
     }
 }
+
+#[test]
+fn charge_counted_moves_a_steps_arithmetic_from_uncharged_to_used() {
+    let product = |_: &Decider| &ball("1/3", 256) * &ball("1/7", 256);
+    // Uncharged, a 256-bit product counts 8 * 4^2 + 1 units.
+    let (_, free) = with_operation_budget(1_000, || product(&Decider::default()));
+    assert_eq!((free.used, free.uncharged), (0, 129));
+    // Charged, the same units move to `used`, with the deadline check's
+    // one, and leave the uncharged count.
+    let (value, paid) = with_operation_budget(1_000, || Decider::default().charge_counted(product));
+    assert!(value.is_ok());
+    assert_eq!((paid.used, paid.uncharged, paid.exhausted), (130, 0, false));
+    // A charge that does not fit refuses and leaves the count uncharged.
+    let (value, short) = with_operation_budget(100, || Decider::default().charge_counted(product));
+    assert_eq!(value.unwrap_err().code, "numbers.operation-budget");
+    assert!(short.exhausted);
+    assert_eq!(short.uncharged, 129);
+}

@@ -996,6 +996,9 @@ fn keep_narrow_faces(prepared: &mut [Prepared<'_>], targets: &[Rational]) {
         .iter()
         .filter(|face| matches!(face, Prepared::Curved(_)))
         .count();
+    if curved == 0 {
+        return;
+    }
     let parts = Rational::from_i64(4 * curved as i64);
     let shares: Vec<_> = targets.iter().map(|target| target / &parts).collect();
     let mut kept = vec![Rational::zero(); targets.len()];

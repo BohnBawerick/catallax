@@ -108,6 +108,8 @@ profile's collector with its 600-second deadline and the raw builder check,
 one process per file and one kernel thread. At the default 20,000,000-unit
 allowance all 822 rows are identical on both: outcome, tier, export
 validity, exported STEP digests and work, 2,755,002,062 units in total.
+With no work limit they are identical as well, 1,538,295,968,910 units in
+total.
 
 The SSI corpus ran all 119 pairs in all four poses on both builds, with
 scorer mode `gsi`, tolerance `1e-6` and 100,000,000 units per pair and pose,

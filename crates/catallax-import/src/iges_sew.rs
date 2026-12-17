@@ -118,7 +118,7 @@ pub(crate) fn chain(face: &str, pieces: Vec<Piece>) -> Result<Vec<(Piece, bool)>
 
 /// A curve between two points, independent of the direction it was written in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Key {
+pub(crate) enum Key {
     Segment(Vec3, Vec3),
     Arc(Vec3, Vec3, Vec3, Rational, Vec3),
     Ring(Vec3, Vec3, Rational, Vec3),
@@ -142,7 +142,7 @@ fn negated(v: &Vec3) -> Vec3 {
 }
 
 /// The key of a piece and whether the piece runs along the key's direction.
-fn key(piece: &Piece) -> (Key, bool) {
+pub(crate) fn key(piece: &Piece) -> (Key, bool) {
     let (a, b) = (&piece.start, &piece.end);
     match &piece.curve {
         Curve::Circle(place, radius) if a == b => {

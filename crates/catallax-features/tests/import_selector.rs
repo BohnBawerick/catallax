@@ -378,6 +378,7 @@ fn selected_replacement_cannot_reuse_an_entity_key_in_different_bytes() {
             },
             decisions: BTreeMap::new(),
             faces: BTreeMap::new(),
+            repair: None,
         };
         let saved = selected.to_text();
         match replace_step(&selected, &edit, &files, &mut Decider::default()) {

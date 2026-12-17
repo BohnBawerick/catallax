@@ -7,8 +7,9 @@
 //! anything outside the subset is refused with its entity and IGES type.
 //!
 //! Read: 186 manifold solid, 514 closed shell, 510 face, 508 loop, 504 edge list,
-//! 502 vertex list; 190 plane, 192 cylinder, 194 cone, 196 sphere, 198 torus and
-//! 128 rational B-spline surfaces; 110 line, 100 circular arc and 126 rational
+//! 502 vertex list; 190 plane, 192 cylinder, 194 cone, 196 sphere, 198 torus,
+//! 120 surface of revolution (see `iges_revolution`) and 128 rational B-spline
+//! surfaces; 110 line, 100 circular arc and 126 rational
 //! B-spline curves; 116 points, 123 directions and 124 orthonormal transforms.
 //! Parameter-space curves of loops are not read: the model-space curve decides,
 //! as it does for STEP.
@@ -16,8 +17,14 @@
 //! A file with no 186 is read from its standalone shells (514 forms 1 and 2)
 //! as surface models, and from its trimmed (144) and bounded (143 with 141)
 //! surfaces, whose 142 and 141 boundaries give 110, 100, 126 and 102 curves.
-//! Those faces are sewn into solids and surface models by `iges_sew`. Faces
-//! sew only to faces of the same scope: the file's top level, one group (402
+//! Each trimmed or bounded surface is first read into a source-keyed
+//! [`SourcePatch`]: its support, its boundary entities with their trim
+//! preference and curve pointers, and its model-space pieces in written order,
+//! before anything is chained. Strict reading then requires an exact support
+//! and exactly closed boundaries, and refuses with the same errors in the same
+//! order as it always has; the explicit repair route in `iges_repair` reads the
+//! same intermediate instead. Those faces are sewn into solids and surface
+//! models by `iges_sew`. Faces sew only to faces of the same scope: the file's top level, one group (402
 //! forms 1, 7, 14 and 15) or one subfigure definition (308). A definition is
 //! read only through its instances (408), each placed by its exact rigid
 //! motion; [`read_iges_assembly`] keeps definitions and instances as products
@@ -33,7 +40,9 @@ use catallax_topology::FaceStyle;
 
 use crate::assembly::Part;
 
+use crate::iges_revolution::{Generatrix, RawRevolution, ReadSurface, Trim};
 use crate::iges_sew::{Patch, Piece};
+use crate::iges_source::{BoundaryRead, SourceBoundary, SourcePatch};
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, Placement, SemiAngle, Solid, StepFile,
     StepSplineCurve, StepSplineSurface, Surface, SurfaceModel, SurfaceShell, Vec3, Vertex,
@@ -47,7 +56,7 @@ enum Token {
     Number(String),
 }
 
-struct Entry {
+pub(crate) struct Entry {
     kind: u32,
     form: u32,
     transform: usize,
@@ -116,14 +125,7 @@ pub fn read_iges(bytes: &[u8]) -> Result<StepFile, ImportRefusal> {
 /// Reads exact IGES source geometry using caller-owned cancellation and work
 /// policy. Spline data do not acquire incidence or solid proofs through reading.
 pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, ImportRefusal> {
-    let (entries, scale, _) = parse(bytes)?;
-    Reader {
-        entries: &entries,
-        scale,
-        dec,
-        outer: None,
-    }
-    .file()
+    parse(bytes)?.reader(dec, &Strict).file()
 }
 
 /// Names of the solids and surface models [`read_iges`] gives, keyed by
@@ -131,14 +133,9 @@ pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
 /// entity (186, 514 or the first 143 or 144 of a sewn body), or else the
 /// name of its nearest named group (402) or subfigure definition (308).
 pub fn read_iges_names(bytes: &[u8]) -> Result<BTreeMap<String, String>, ImportRefusal> {
-    let (entries, scale, _) = parse(bytes)?;
+    let parsed = parse(bytes)?;
     let dec = Decider::default();
-    let reader = Reader {
-        entries: &entries,
-        scale,
-        dec: &dec,
-        outer: None,
-    };
+    let reader = parsed.reader(&dec, &Strict);
     let flat = reader.flat()?;
     let keys = flat
         .solids
@@ -186,16 +183,12 @@ pub fn read_iges_assembly(
     bytes: &[u8],
     dec: &mut Decider,
 ) -> Result<Assembly<Part>, ImportRefusal> {
-    let (entries, scale, product) = parse(bytes)?;
+    let parsed = parse(bytes)?;
+    let product = parsed.product.clone();
     let mut drafts = Drafts::default();
     {
-        let reader = Reader {
-            entries: &entries,
-            scale,
-            dec: &*dec,
-            outer: None,
-        };
-        if entries.values().any(|e| e.kind == 186) {
+        let reader = parsed.reader(&*dec, &Strict);
+        if parsed.entries.values().any(|e| e.kind == 186) {
             drafts.products.push((
                 product.clone(),
                 Draft::Assembly(vec![(product.clone(), 1, Motion::identity())]),
@@ -261,14 +254,9 @@ struct Flat {
 /// definitions (type 314, in percent) are read exactly; a level is named by
 /// its number, the first of a level list (type 406 form 1).
 pub fn read_iges_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, ImportRefusal> {
-    let (entries, scale, _) = parse(bytes)?;
+    let parsed = parse(bytes)?;
     let dec = Decider::default();
-    let reader = Reader {
-        entries: &entries,
-        scale,
-        dec: &dec,
-        outer: None,
-    };
+    let reader = parsed.reader(&dec, &Strict);
     let file = reader.file()?;
     let mut styles = BTreeMap::new();
     for (_, face) in file.named_faces() {
@@ -280,9 +268,42 @@ pub fn read_iges_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, Imp
     Ok(styles)
 }
 
-/// The entries of an IGES file by directory sequence number, its
-/// millimetres per unit and its product identification.
-fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational, String), ImportRefusal> {
+/// What [`parse`] reads from an IGES file: its entries by directory sequence
+/// number, exactly as written, and the global section's units, product and
+/// resolution.
+pub(crate) struct Parsed {
+    entries: BTreeMap<usize, Entry>,
+    /// Millimetres per model unit.
+    pub(crate) scale: Rational,
+    /// The sender's product identification.
+    pub(crate) product: String,
+    /// Global parameter 19, the writer's minimum intended resolution, in
+    /// millimetres. `None` when it is missing, unreadable or not positive. It
+    /// describes the writer; it grants no repair.
+    pub(crate) resolution: Option<Rational>,
+}
+
+impl Parsed {
+    /// A reader of the file's top level with the given sewing.
+    pub(crate) fn reader<'a>(&'a self, dec: &'a Decider, sewing: &'a dyn Sewing) -> Reader<'a> {
+        Reader {
+            entries: &self.entries,
+            scale: self.scale.clone(),
+            dec,
+            outer: None,
+            sewing,
+        }
+    }
+
+    /// Whether the file has a manifold solid B-rep object (186), whose
+    /// topology is read as written and never sewn.
+    pub(crate) fn has_solid_breps(&self) -> bool {
+        self.entries.values().any(|e| e.kind == 186)
+    }
+}
+
+/// Reads an IGES file's records into a [`Parsed`] intermediate.
+pub(crate) fn parse(bytes: &[u8]) -> Result<Parsed, ImportRefusal> {
     // Columns are bytes: a multibyte character would shift every field.
     if !bytes.is_ascii() {
         return Err(malformed("IGES text is not ASCII"));
@@ -322,6 +343,11 @@ fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational, String), Imp
         Some(Token::Text(name)) => name.clone(),
         _ => String::new(),
     };
+    let resolution = global
+        .get(18)
+        .and_then(|token| real(token).ok())
+        .filter(|r| r.sign() == catallax_numbers::Sign::Positive)
+        .map(|r| &r * &scale);
     let directory = sections.get(&'D').map_or(&[][..], Vec::as_slice);
     if !directory.len().is_multiple_of(2) {
         return Err(malformed("IGES directory entries come in pairs of records"));
@@ -374,7 +400,12 @@ fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational, String), Imp
             },
         );
     }
-    Ok((entries, scale, product))
+    Ok(Parsed {
+        entries,
+        scale,
+        product,
+        resolution,
+    })
 }
 
 fn malformed(detail: impl Into<String>) -> ImportRefusal {
@@ -755,12 +786,67 @@ fn source_error(error: catallax_numbers::Refusal) -> ImportRefusal {
     }
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     entries: &'a BTreeMap<usize, Entry>,
     scale: Rational,
-    dec: &'a Decider,
+    pub(crate) dec: &'a Decider,
     /// The motion of the subfigure instance being read, if any.
     outer: Option<Motion>,
+    /// How each scope's trimmed and bounded surfaces become bodies.
+    sewing: &'a dyn Sewing,
+}
+
+/// One trimmed or bounded surface taken into a scope, before sewing.
+#[allow(clippy::large_enum_variant)] // Each is moved once into its scope's list.
+pub(crate) enum Accepted {
+    /// Converted by strict reading: exact support, exactly closed loops.
+    Strict(Patch),
+    /// Kept as read, for a repair to examine.
+    Source(SourcePatch),
+}
+
+/// How the trimmed and bounded surfaces of one sewing scope become bodies.
+/// Every reader of the file shares one traversal of scopes and instances;
+/// only this step differs between strict reading and the repair route.
+pub(crate) trait Sewing {
+    /// Takes one surface as it is read, in member order. Strict reading
+    /// converts it here, so its first refusal is the one it always gave.
+    fn accept(&self, reader: &Reader<'_>, patch: SourcePatch) -> Result<Accepted, ImportRefusal>;
+
+    /// Sews one scope's surfaces into solids and surface models, in the order
+    /// of their first face. `scope` names the instances the scope is read
+    /// through, innermost first, as face keys end.
+    fn sew(
+        &self,
+        reader: &Reader<'_>,
+        scope: &str,
+        patches: Vec<Accepted>,
+    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal>;
+}
+
+/// Strict reading: exact supports, exactly closed loops and exact sewing.
+pub(crate) struct Strict;
+
+impl Sewing for Strict {
+    fn accept(&self, reader: &Reader<'_>, patch: SourcePatch) -> Result<Accepted, ImportRefusal> {
+        reader.strict_patch(patch).map(Accepted::Strict)
+    }
+
+    fn sew(
+        &self,
+        reader: &Reader<'_>,
+        _scope: &str,
+        patches: Vec<Accepted>,
+    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+        let patches = patches
+            .into_iter()
+            .map(|patch| match patch {
+                Accepted::Strict(patch) => Ok(patch),
+                Accepted::Source(source) => reader.strict_patch(source),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::iges_sew::sew(patches, reader.dec)
+    }
 }
 
 fn is_group(e: &Entry) -> bool {
@@ -982,7 +1068,7 @@ impl Reader<'_> {
             .map(|l| l.to_string()))
     }
 
-    fn file(&self) -> Result<StepFile, ImportRefusal> {
+    pub(crate) fn file(&self) -> Result<StepFile, ImportRefusal> {
         let flat = self.flat()?;
         Ok(StepFile {
             mm_per_unit: self.scale.clone(),
@@ -992,6 +1078,19 @@ impl Reader<'_> {
     }
 
     fn flat(&self) -> Result<Flat, ImportRefusal> {
+        let flat = self.flat_parts()?;
+        if flat.solids.is_empty() && flat.surface_models.is_empty() {
+            return Err(malformed(
+                "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
+                 BOUNDED SURFACE (type 143) or TRIMMED SURFACE (type 144) in the file",
+            ));
+        }
+        Ok(flat)
+    }
+
+    /// The file's solids and surface models, which may be none when a repair
+    /// route has refused every component.
+    fn flat_parts(&self) -> Result<Flat, ImportRefusal> {
         let mut flat = Flat {
             solids: Vec::new(),
             surface_models: Vec::new(),
@@ -1008,13 +1107,17 @@ impl Reader<'_> {
         // Without a solid, shells are surface models and trimmed or bounded
         // surfaces are sewn into solids and surface models.
         self.flatten(&self.top_level()?, "", &[], 0, &mut flat)?;
-        if flat.solids.is_empty() && flat.surface_models.is_empty() {
-            return Err(malformed(
-                "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
-                 BOUNDED SURFACE (type 143) or TRIMMED SURFACE (type 144) in the file",
-            ));
-        }
         Ok(flat)
+    }
+
+    /// [`Self::file`] without requiring any body, for the repair route.
+    pub(crate) fn file_parts(&self) -> Result<StepFile, ImportRefusal> {
+        let flat = self.flat_parts()?;
+        Ok(StepFile {
+            mm_per_unit: self.scale.clone(),
+            solids: flat.solids,
+            surface_models: flat.surface_models,
+        })
     }
 
     /// Entries outside every group and subfigure definition.
@@ -1068,14 +1171,14 @@ impl Reader<'_> {
                     shells.push(shell);
                 }
                 143 | 144 => {
-                    let mut patch = self.patch(sequence)?;
-                    patch.name.push_str(suffix);
-                    patches.push(patch);
+                    let mut patch = self.source_patch(sequence)?;
+                    patch.key.push_str(suffix);
+                    patches.push(self.sewing.accept(self, patch)?);
                 }
                 _ => {}
             }
         }
-        let (solids, sewn) = crate::iges_sew::sew(patches, self.dec)?;
+        let (solids, sewn) = self.sewing.sew(self, suffix, patches)?;
         shells.extend(sewn);
         Ok((solids, shells))
     }
@@ -1131,6 +1234,7 @@ impl Reader<'_> {
                     Some(outer) => outer.after(&motion),
                     None => motion,
                 }),
+                sewing: self.sewing,
             };
             let members = self.members(definition)?;
             let suffix = format!("/D{sequence}{suffix}");
@@ -1374,13 +1478,14 @@ impl Reader<'_> {
         })
     }
 
-    /// A trimmed (144) or bounded (143) surface with its boundary loops, outer
-    /// first, read from their model-space curves.
-    fn patch(&self, sequence: usize) -> Result<Patch, ImportRefusal> {
+    /// A trimmed (144) or bounded (143) surface as written: its support and
+    /// each boundary's model-space pieces in written order, unchained. A
+    /// refusal of the support or of one boundary is kept with it, so strict
+    /// conversion gives the same first refusal as reading straight through.
+    pub(crate) fn source_patch(&self, sequence: usize) -> Result<SourcePatch, ImportRefusal> {
         self.untransformed(sequence)?;
         let e = self.entry(sequence)?;
         let p = &e.params;
-        let name = format!("D{sequence}");
         let (support, bounds, outer_given) = if e.kind == 144 {
             // PTS, N1, N2, PTO, PTI1..PTIN2.
             let inner = self.int(p, 2)?;
@@ -1404,29 +1509,68 @@ impl Reader<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             (self.int(p, 1)?, bounds, count > 0)
         };
-        let surface = self.surface(support)?;
-        let mut loops = Vec::with_capacity(bounds.len() + 1);
-        if !outer_given {
-            loops.push(self.domain_boundary(&name, e.kind, support, &surface)?);
+        let (surface, revolution) = self.support(support);
+        let boundaries = bounds
+            .into_iter()
+            .map(|bound| SourceBoundary {
+                entity: bound,
+                read: self.source_boundary(bound),
+            })
+            .collect();
+        Ok(SourcePatch {
+            key: format!("D{sequence}"),
+            entity: sequence,
+            kind: e.kind,
+            support,
+            surface,
+            revolution,
+            outer_given,
+            boundaries,
+        })
+    }
+
+    /// Strict conversion of a surface as read: its support must be read
+    /// exactly and each boundary must close exactly, outer first.
+    pub(crate) fn strict_patch(&self, source: SourcePatch) -> Result<Patch, ImportRefusal> {
+        let name = format!("D{}", source.entity);
+        let read = source.surface?;
+        let mut loops = Vec::with_capacity(source.boundaries.len() + 1);
+        if !source.outer_given {
+            loops.push(self.domain_boundary(&name, source.kind, source.support, &read.surface)?);
         }
-        for bound in bounds {
-            loops.push(self.boundary(&name, bound)?);
+        for bound in source.boundaries {
+            loops.push(crate::iges_sew::chain(&name, bound.read?.pieces)?);
+        }
+        let mut sides = None;
+        if let Some(sweep) = &read.sweep {
+            let trims: Vec<Trim<'_>> = loops
+                .iter()
+                .flatten()
+                .map(|(piece, _)| (piece.name.as_str(), &piece.curve, &piece.start, &piece.end))
+                .collect();
+            sweep.require(&source.key, &trims)?;
+            sides = Some(sweep.sides(&source.key, &loops)?);
         }
         Ok(Patch {
-            name,
-            surface,
+            name: source.key,
+            surface: read.surface,
+            agrees: read.agrees,
+            sides,
             loops,
         })
     }
 
-    /// One boundary: a 142 curve on the surface or a 141 boundary, read from
-    /// its model-space curves and chained.
-    fn boundary(&self, face: &str, sequence: usize) -> Result<Vec<(Piece, bool)>, ImportRefusal> {
+    /// One boundary as written: a 142 curve on the surface or a 141
+    /// boundary, with its model-space pieces in written order and the
+    /// pointers to its parameter-space curves, which are kept, not read.
+    fn source_boundary(&self, sequence: usize) -> Result<BoundaryRead, ImportRefusal> {
         self.untransformed(sequence)?;
         let e = self.entry(sequence)?;
         let p = &e.params;
         let mut pieces = Vec::new();
-        match e.kind {
+        let mut parameter_curves = Vec::new();
+        let mut model_curves = Vec::new();
+        let preference = match e.kind {
             // CRTN, SPTR, BPTR, CPTR, PREF.
             142 => {
                 let model = self.int(p, 3)?;
@@ -1436,7 +1580,16 @@ impl Reader<'_> {
                         "IGES 142 (CURVE ON A PARAMETRIC SURFACE with only a parameter-space curve)",
                     ));
                 }
+                // Kept as written; a pointer strict reading never needed
+                // must not become a new refusal.
+                if let Some(Ok(parameter)) = p.get(2).map(integer)
+                    && parameter != 0
+                {
+                    parameter_curves.push(parameter);
+                }
+                model_curves.push(model);
                 self.pieces(model, 0, &mut pieces)?;
+                p.get(4).and_then(|token| integer(token).ok())
             }
             // TYPE, PREF, SPTR, N, then per curve CRVPT, SENSE, K, PSCPT1..PSCPTK.
             141 => {
@@ -1446,13 +1599,24 @@ impl Reader<'_> {
                 for _ in 0..count {
                     let curve = self.int(p, at)?;
                     let k = self.int(p, at + 2)?;
-                    at = span(p, at + 3, k, 1)?;
+                    let next = span(p, at + 3, k, 1)?;
+                    parameter_curves.extend(
+                        (at + 3..next).filter_map(|i| p.get(i).and_then(|t| integer(t).ok())),
+                    );
+                    at = next;
+                    model_curves.push(curve);
                     self.pieces(curve, 0, &mut pieces)?;
                 }
+                p.get(1).and_then(|token| integer(token).ok())
             }
             kind => return Err(unsupported(sequence, kind_text(kind, e.form))),
-        }
-        crate::iges_sew::chain(face, pieces)
+        };
+        Ok(BoundaryRead {
+            preference,
+            model_curves,
+            parameter_curves,
+            pieces,
+        })
     }
 
     /// The four boundary rows of a rational B-spline surface's whole domain,
@@ -1634,21 +1798,7 @@ impl Reader<'_> {
                 }))
             }
             126 => {
-                let mut spline = self.spline_curve(sequence, &motion)?;
-                if let Some(range) = self.curve_range(sequence)? {
-                    let [lo, hi] = spline.geometry.domain();
-                    if range != [lo.clone(), hi.clone()] {
-                        if !(lo <= &range[0] && range[0] < range[1] && &range[1] <= hi) {
-                            return Err(malformed(format!(
-                                "D{sequence} has a parameter range outside its knots"
-                            )));
-                        }
-                        spline.geometry = spline
-                            .geometry
-                            .extracted([&range[0], &range[1]], self.dec)
-                            .map_err(source_error)?;
-                    }
-                }
+                let spline = self.written_spline(sequence, &motion)?;
                 let g = &spline.geometry;
                 let (a, b) = (
                     g.controls()[0].clone(),
@@ -1666,6 +1816,30 @@ impl Reader<'_> {
             }
             kind => Err(unsupported(sequence, kind_text(kind, e.form))),
         }
+    }
+
+    /// A 126 restricted to its written parameter range.
+    fn written_spline(
+        &self,
+        sequence: usize,
+        motion: &Motion,
+    ) -> Result<StepSplineCurve, ImportRefusal> {
+        let mut spline = self.spline_curve(sequence, motion)?;
+        if let Some(range) = self.curve_range(sequence)? {
+            let [lo, hi] = spline.geometry.domain();
+            if range != [lo.clone(), hi.clone()] {
+                if !(lo <= &range[0] && range[0] < range[1] && &range[1] <= hi) {
+                    return Err(malformed(format!(
+                        "D{sequence} has a parameter range outside its knots"
+                    )));
+                }
+                spline.geometry = spline
+                    .geometry
+                    .extracted([&range[0], &range[1]], self.dec)
+                    .map_err(source_error)?;
+            }
+        }
+        Ok(spline)
     }
 
     /// A 126's written parameter range V(0), V(1), when present.
@@ -1687,7 +1861,7 @@ impl Reader<'_> {
     fn face(&self, sequence: usize, same_sense: bool) -> Result<Face, ImportRefusal> {
         self.untransformed(sequence)?;
         let p = self.params(sequence, &[510])?;
-        let surface = self.surface(self.int(p, 0)?)?;
+        let read = self.read_surface(self.int(p, 0)?)?;
         let count = self.int(p, 1)?;
         span(p, 3, count, 1)?;
         let outer = self.int(p, 2)? == 1;
@@ -1700,10 +1874,20 @@ impl Reader<'_> {
             bound.orientation = same_sense;
             loops.push(bound);
         }
+        if let Some(sweep) = &read.sweep {
+            let trims: Vec<Trim<'_>> = loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .map(|e| (e.edge.as_str(), &e.curve, &e.start.point, &e.end.point))
+                .collect();
+            sweep.require(&format!("D{sequence}"), &trims)?;
+        }
+        // The face's normal against its surface's, which a specialized
+        // surface of revolution may turn against the IGES normal.
         Ok(Face {
             name: format!("D{sequence}"),
-            surface,
-            same_sense,
+            surface: read.surface,
+            same_sense: same_sense == read.agrees,
             loops,
         })
     }
@@ -1910,9 +2094,149 @@ impl Reader<'_> {
         })
     }
 
-    fn surface(&self, sequence: usize) -> Result<Surface, ImportRefusal> {
+    /// A support surface, with its relation to the IGES definition.
+    fn read_surface(&self, sequence: usize) -> Result<ReadSurface, ImportRefusal> {
+        self.support(sequence).0
+    }
+
+    /// A support surface and, for a surface of revolution (120), its data as
+    /// written, which the repair route reads when strict reading refuses.
+    pub(crate) fn support(
+        &self,
+        sequence: usize,
+    ) -> (Result<ReadSurface, ImportRefusal>, Option<RawRevolution>) {
+        let placed = self
+            .entry(sequence)
+            .and_then(|e| Ok((e, self.placed(sequence)?)));
+        let (e, motion) = match placed {
+            Ok(placed) => placed,
+            Err(error) => return (Err(error), None),
+        };
+        if e.kind == 120 {
+            return match self.revolution(sequence, e, &motion) {
+                Ok(raw) => (raw.strict(self.dec), Some(raw)),
+                Err(error) => (Err(error), None),
+            };
+        }
+        (
+            self.surface(sequence, e, &motion).map(ReadSurface::plain),
+            None,
+        )
+    }
+
+    /// A surface of revolution (120) as written: L, C, SA, TA. Its axis line
+    /// and generatrix are placed by their own matrices, then by the 120's.
+    fn revolution(
+        &self,
+        sequence: usize,
+        e: &Entry,
+        motion: &Motion,
+    ) -> Result<RawRevolution, ImportRefusal> {
+        let p = &e.params;
+        let axis = self.int(p, 0)?;
+        let curve = self.int(p, 1)?;
+        let start = self.real(p, 2)?;
+        let terminate = self.real(p, 3)?;
+        let line = self.params(axis, &[110])?;
+        let placed = motion.after(&self.motion(axis)?);
+        let end = |at: usize| -> Result<Vec3, ImportRefusal> {
+            Ok(placed.point(&[
+                self.length(line, at)?,
+                self.length(line, at + 1)?,
+                self.length(line, at + 2)?,
+            ]))
+        };
+        let (a, b) = (end(0)?, end(3)?);
+        let generatrix = self
+            .generatrix(curve, &motion.after(&self.motion(curve)?))
+            .map_err(|error| match error {
+                ImportRefusal::Unsupported { type_name, .. } => unsupported(
+                    sequence,
+                    format!(
+                        "IGES 120 form {} (SURFACE OF REVOLUTION whose generatrix D{curve} is {type_name})",
+                        e.form
+                    ),
+                ),
+                other => other,
+            })?;
+        Ok(RawRevolution {
+            entity: sequence,
+            form: e.form,
+            axis: crate::exact::sub(&b, &a),
+            origin: a,
+            generatrix,
+            start,
+            terminate,
+        })
+    }
+
+    /// A 120's generatrix as written, in model space.
+    fn generatrix(&self, sequence: usize, motion: &Motion) -> Result<Generatrix, ImportRefusal> {
         let e = self.entry(sequence)?;
-        let motion = self.placed(sequence)?;
+        let p = &e.params;
+        match e.kind {
+            110 => {
+                let at = |i: usize| -> Result<Vec3, ImportRefusal> {
+                    Ok(motion.point(&[
+                        self.length(p, i)?,
+                        self.length(p, i + 1)?,
+                        self.length(p, i + 2)?,
+                    ]))
+                };
+                let (start, end) = (at(0)?, at(3)?);
+                if start == end {
+                    return Err(malformed(format!("D{sequence} is a line of zero length")));
+                }
+                Ok(Generatrix::Line {
+                    entity: sequence,
+                    start,
+                    end,
+                })
+            }
+            100 => {
+                let z = self.length(p, 0)?;
+                let local = |i: usize| -> Result<Vec3, ImportRefusal> {
+                    Ok([self.length(p, i)?, self.length(p, i + 1)?, z.clone()])
+                };
+                let (centre, start, end) = (local(1)?, local(3)?, local(5)?);
+                if start == centre {
+                    return Err(malformed(format!("D{sequence} is an arc of zero radius")));
+                }
+                let x = motion.rotate(&[Rational::one(), Rational::zero(), Rational::zero()]);
+                let y = motion.rotate(&[Rational::zero(), Rational::one(), Rational::zero()]);
+                Ok(Generatrix::Arc {
+                    entity: sequence,
+                    centre: motion.point(&centre),
+                    start: motion.point(&start),
+                    end: motion.point(&end),
+                    normal: cross(&x, &y),
+                })
+            }
+            126 => {
+                let curve = self.written_spline(sequence, motion)?;
+                let g = &curve.geometry;
+                if g.degree() == 1 && g.controls().len() == 2 && g.weights()[0] == g.weights()[1] {
+                    return Ok(Generatrix::Line {
+                        entity: sequence,
+                        start: g.controls()[0].clone(),
+                        end: g.controls()[1].clone(),
+                    });
+                }
+                Ok(Generatrix::Spline {
+                    entity: sequence,
+                    curve,
+                })
+            }
+            kind => Err(unsupported(sequence, kind_text(kind, e.form))),
+        }
+    }
+
+    fn surface(
+        &self,
+        sequence: usize,
+        e: &Entry,
+        motion: &Motion,
+    ) -> Result<Surface, ImportRefusal> {
         let p = &e.params;
         let located = |at: usize| -> Result<Vec3, ImportRefusal> {
             Ok(motion.point(&self.point(self.int(p, at)?)?))
@@ -1973,7 +2297,7 @@ impl Reader<'_> {
                     minor,
                 )
             }
-            (128, _) => Surface::BSpline(self.spline_surface(sequence, &motion)?),
+            (128, _) => Surface::BSpline(self.spline_surface(sequence, motion)?),
             (kind, form) => return Err(unsupported(sequence, kind_text(kind, form))),
         })
     }

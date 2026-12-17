@@ -41,6 +41,7 @@
 
 mod check;
 mod ids;
+mod iges_repair;
 mod names;
 mod number;
 mod operation;
@@ -49,6 +50,7 @@ mod stock;
 mod text;
 
 pub use ids::{ElementId, IdError, StepId};
+pub use iges_repair::{IGES_REPAIR_POLICY_FORMAT, IgesRepairOperation, IgesRepairPolicy};
 pub use names::{
     EdgeName, EdgeRef, EdgeSelection, FaceRef, HolePart, NameError, Origin, OriginPattern, Role,
     VertexName,

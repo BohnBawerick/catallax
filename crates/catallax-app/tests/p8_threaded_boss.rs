@@ -439,3 +439,54 @@ fn threaded_boss_display_fits_100m() {
     let work = assert_display_fits_100m(&threaded);
     assert_eq!(work.refunded, 0, "{work:?}");
 }
+
+/// The threaded boss as SolidDraft writes it: the plate and the boss are
+/// sketches extruded, with the sketch planes it emits.
+fn extruded_threaded() -> Value {
+    let mut recipe = prefix("threaded");
+    let plane = |z: &str| json!({"rotation":["-1","0","0","0"],"translation":["0","0",z]});
+    let steps: Vec<Value> = recipe["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|step| match step["id"].as_str().unwrap() {
+            "plate" => vec![
+                json!({"id":"plate_sketch","op":"sketch","plane":plane("0"),"loops":[[
+                    {"id":"s0","kind":"line","to":["25","-25"]},
+                    {"id":"s1","kind":"line","to":["25","25"]},
+                    {"id":"s2","kind":"line","to":["-25","25"]},
+                    {"id":"s3","kind":"line","to":["-25","-25"]}]]}),
+                json!({"id":"plate","op":"extrude","profile":"plate_sketch",
+                    "direction":["0","0","1"],"distance":"4"}),
+            ],
+            "boss" => vec![
+                json!({"id":"boss_sketch","op":"sketch","plane":plane("4"),"loops":[[
+                    {"id":"c","kind":"circle","centre":["0","0"],"radius":"8"}]]}),
+                json!({"id":"boss","op":"extrude","profile":"boss_sketch",
+                    "direction":["0","0","1"],"distance":"20"}),
+            ],
+            _ => vec![step.clone()],
+        })
+        .collect();
+    recipe["steps"] = steps.into();
+    recipe
+}
+
+#[test]
+fn an_extruded_plate_costs_what_a_block_plate_costs() {
+    // On main the extruded plate exhausted even a 1,000M allowance. The
+    // result shell is oriented from its first face, here the extrusion's
+    // start cap, whose probe lands on the thread's axis. Every thread patch
+    // then solved for the preimage of that point. Their control nets clear
+    // it, so the same geometry now costs about the same however it was built.
+    let (block, block_work) = build(prefix("threaded"), 100_000_000);
+    let block = block.unwrap_or_else(|error| panic!("{block_work:?}: {error:?}"));
+    let (extruded, extruded_work) = build(extruded_threaded(), 100_000_000);
+    let extruded = extruded.unwrap_or_else(|error| panic!("{extruded_work:?}: {error:?}"));
+    assert!(!extruded_work.exhausted, "{extruded_work:?}");
+    assert_eq!(extruded.body().counts().faces, block.body().counts().faces);
+    assert!(
+        extruded_work.used.abs_diff(block_work.used) * 10 <= block_work.used,
+        "{extruded_work:?} against {block_work:?}"
+    );
+}

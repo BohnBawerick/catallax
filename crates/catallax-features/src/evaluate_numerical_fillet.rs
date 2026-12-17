@@ -63,6 +63,7 @@ pub struct NumericalFilletEvaluation {
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
     provenance: Option<Arc<Provenance>>,
+    offset: Option<Arc<crate::OffsetBounds>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -87,6 +88,12 @@ impl NumericalFilletEvaluation {
     /// the exact warp of the source geometry.
     pub fn deform_bounds(&self) -> Option<&crate::deform::DeformBounds> {
         self.deformation.as_deref()
+    }
+    /// What the fit proved, where this body is a shell or an inward offset
+    /// of a convex spline prism: for every fitted wall, an upper bound on its
+    /// distance from the exact offset of its side at the same parameters.
+    pub fn offset_bounds(&self) -> Option<&crate::OffsetBounds> {
+        self.offset.as_deref()
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
@@ -271,6 +278,7 @@ impl Context {
                 origins,
                 deformation: None,
                 provenance: None,
+                offset: None,
             }),
         );
         Ok(())
@@ -325,6 +333,7 @@ impl Context {
                 origins,
                 deformation: None,
                 provenance: None,
+                offset: None,
             }),
         );
         Ok(())
@@ -351,26 +360,48 @@ impl Context {
         let source = Arc::clone(&self.bodies[target]);
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
-        if let Some(geometry) = source.provenance.as_deref()
+        let certified = if let Some(geometry) = source.provenance.as_deref()
             && let Some(hit) = finite::incidence(&source.body, geometry, model, tool, dec)
         {
-            finite::prepare(&source.body, geometry, model, tool, Some(hit), dec)?;
-        }
+            Some(finite::prepare(
+                &source.body,
+                geometry,
+                model,
+                tool,
+                Some(hit),
+                dec,
+            )?)
+        } else {
+            None
+        };
+        let origins = |face: &str| source.origins.get(face).cloned().unwrap_or_default();
         let built = crate::boolean_tolerant::boolean(
             &source.body,
             &shells,
             kind,
             step.as_str(),
-            &|face| source.origins.get(face).cloned().unwrap_or_default(),
+            &origins,
+            certified.as_ref(),
             dec,
         )
         .or_else(|error| {
             // A fitted face may be disjoint. Let the ordinary walker exclude
             // it or finish the Boolean before asking for a finite section.
             if error.code == "boolean.tolerant-fitted-face"
+                && certified.is_none()
                 && let Some(source_geometry) = source.provenance.as_deref()
             {
-                finite::prepare(&source.body, source_geometry, model, tool, None, dec)?;
+                let certified =
+                    finite::prepare(&source.body, source_geometry, model, tool, None, dec)?;
+                return crate::boolean_tolerant::boolean(
+                    &source.body,
+                    &shells,
+                    kind,
+                    step.as_str(),
+                    &origins,
+                    Some(&certified),
+                    dec,
+                );
             }
             Err(error)
         })?;
@@ -382,6 +413,7 @@ impl Context {
                 origins: built.origins,
                 deformation: None,
                 provenance: None,
+                offset: None,
             }),
         );
         Ok(())
@@ -422,6 +454,7 @@ impl Context {
                 origins: built.origins,
                 deformation: None,
                 provenance: None,
+                offset: None,
             }),
         );
         Ok(())
@@ -562,6 +595,7 @@ impl Context {
                     origins,
                     deformation: None,
                     provenance: Some(Arc::new(provenance)),
+                    offset: None,
                 });
             }
 
@@ -616,6 +650,7 @@ impl Context {
                     origins,
                     deformation: None,
                     provenance: None,
+                    offset: None,
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -855,6 +890,7 @@ impl Context {
                 origins,
                 deformation: None,
                 provenance: Some(Arc::new(provenance)),
+                offset: None,
             })
         })()
         .map_err(|refusal: Refusal| {
@@ -950,6 +986,122 @@ impl Context {
         )
     }
 
+    /// Shells or insets a convex spline prism with fitted walls
+    /// (`distance_build::spline_prism`). The walls are fitted to rule T2's
+    /// target and the result is admitted under its cap, over rule T1's floor
+    /// in the frame of the exact body's vertices. Where the body is not such
+    /// a prism, the exact refusal stands.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spline_prism(
+        &mut self,
+        model: &Model,
+        target: &BodyValue,
+        request: crate::distance_build::spline_prism::Request<'_>,
+        distance: &Rational,
+        step: &StepId,
+        recipe: &Recipe,
+        exact_refusal: Refusal,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        if !model.check(target.body).is_empty() {
+            return Err(exact_refusal);
+        }
+        let built = (|| {
+            let eps = exact_floor(model, target.body, dec)?;
+            let fitted = tolerance::own_fitted(&eps, None);
+            let Some(built) = crate::distance_build::spline_prism::fitted(
+                model,
+                target.body,
+                request,
+                distance,
+                &fitted.target_mm,
+                dec,
+            )?
+            else {
+                return Ok(None);
+            };
+            let (mut definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+                &built.model,
+                built.body,
+                recipe.name.clone(),
+                &fitted.target_mm,
+                dec,
+            )?;
+            // A kept Bezier side is written as an atlas of its own carrier:
+            // the same surface in the same parameters, so the trims and every
+            // stated gap stay as they are.
+            for face in &mut definition.faces {
+                if let catallax_shapes::Surface::BSpline(
+                    catallax_shapes::SplineSupport::BezierExtrusion(support),
+                ) = &face.surface
+                {
+                    let [atlas] = <[_; 1]>::try_from(
+                        catallax_shapes::RationalAtlas::partition_with_polynomial_bounds(
+                            support.carrier().clone(),
+                            [false, false],
+                            dec,
+                        )?,
+                    )
+                    .map_err(|_| {
+                        Refusal::new(
+                            "distance.unsupported-envelope",
+                            "a kept Bezier side does not form one regular face",
+                        )
+                    })?;
+                    face.surface = catallax_shapes::Surface::BSpline(
+                        catallax_shapes::SplineSupport::RationalAtlas(atlas),
+                    );
+                }
+            }
+            let body = catallax_topology::numerical::build_with_native_trims(
+                definition,
+                trims,
+                NumericalOptions {
+                    tolerance_mm: fitted.cap_mm.clone(),
+                    vertex_tolerance_mm: None,
+                },
+                dec,
+            )?;
+            Ok(Some((built, body)))
+        })()
+        .map_err(|refusal: Refusal| both_refusals(exact_refusal.clone(), refusal))?;
+        let Some((built, body)) = built else {
+            return Err(exact_refusal);
+        };
+        let named: BTreeMap<_, _> = built
+            .model
+            .faces_of_body(built.body)
+            .into_iter()
+            .map(|face| (format!("{face:?}"), built.model.face_origins(face).to_vec()))
+            .collect();
+        let mut origins = BTreeMap::new();
+        let mut bounds = crate::OffsetBounds::default();
+        for face in &body.definition().faces {
+            let found = named.get(&face.key).ok_or_else(|| {
+                Refusal::new(
+                    "features.numerical-shell-name",
+                    format!("output face {} lost its canonical origins", face.key),
+                )
+            })?;
+            if let Some((_, bound)) = built.walls.iter().find(|(wall, _)| wall == found) {
+                bounds.faces.insert(face.key.clone(), bound.clone());
+            }
+            origins.insert(face.key.clone(), found.clone());
+        }
+        self.bodies.insert(
+            step.clone(),
+            Arc::new(NumericalFilletEvaluation {
+                recipe: Arc::new(recipe.clone()),
+                body,
+                origins,
+                deformation: None,
+                provenance: None,
+                offset: Some(Arc::new(bounds)),
+            }),
+        );
+        Ok(())
+    }
+
     /// Refits a definition through a warp, admits it with the proved gap
     /// bound of every edge use, and stores the result under `step`.
     ///
@@ -1040,6 +1192,7 @@ impl Context {
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
                 provenance: None,
+                offset: None,
             }),
         );
         Ok(())
@@ -1513,6 +1666,18 @@ fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
             })
         }
         Operation::FilletG2 { .. } => Ok(()),
+        // A shell, and an inward offset, of a convex spline prism has fitted
+        // walls (`distance_build::spline_prism`).
+        Operation::Shell { thickness, .. }
+            if thickness.value().sign() == catallax_numbers::Sign::Positive =>
+        {
+            Ok(())
+        }
+        Operation::Offset { distance, .. }
+            if distance.value().sign() == catallax_numbers::Sign::Negative =>
+        {
+            Ok(())
+        }
         _ => Err(None),
     }
 }

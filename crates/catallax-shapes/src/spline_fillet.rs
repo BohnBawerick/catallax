@@ -54,6 +54,11 @@ mod cut_trace;
 mod jets;
 #[path = "spline_fillet/numerical.rs"]
 mod numerical;
+#[path = "spline_fillet/rolling_cover.rs"]
+mod rolling_cover;
+pub use rolling_cover::{
+    RollingCover, RollingPlaneBranch, RollingPlanePiece, RollingPlaneRelation, RollingPlaneRoot,
+};
 #[path = "spline_fillet/surface.rs"]
 mod surface;
 

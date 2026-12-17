@@ -14,6 +14,7 @@ use catallax_shapes::{
 use catallax_topology::{FaceId, numerical::NumericalFace};
 
 mod clip;
+mod polygon;
 
 #[derive(Debug)]
 pub(crate) struct Provenance {
@@ -23,6 +24,10 @@ pub(crate) struct Provenance {
 }
 
 impl Provenance {
+    pub(crate) fn strip(&self, key: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
+        self.strips.get(key).map(|strip| &strip.fillet)
+    }
+
     pub(crate) fn spline(
         model: &Model,
         body: BodyId,
@@ -188,24 +193,99 @@ fn edge_events(
     Ok(events)
 }
 
+// The closed box of the tool's vertices. A planar polyhedral tool lies in it.
+fn reach(model: &Model, tool: BodyId, dec: &mut Decider) -> Result<[[Rational; 2]; 3], Refusal> {
+    let mut region: Option<[[Rational; 2]; 3]> = None;
+    for vertex in model.vertices_of_body(tool) {
+        dec.charge_work(1)?;
+        let p = model.geom().position(model.vertex(vertex).point);
+        let mut corner = Vec::with_capacity(3);
+        for x in [&p.x, &p.y, &p.z] {
+            let b = dec.enclose_at(x, 64)?;
+            corner.push([b.lo(), b.hi()]);
+        }
+        let corner: [[Rational; 2]; 3] = corner.try_into().expect("three coordinates");
+        region = Some(match region {
+            None => corner,
+            Some(r) => std::array::from_fn(|i| {
+                [
+                    r[i][0].clone().min(corner[i][0].clone()),
+                    r[i][1].clone().max(corner[i][1].clone()),
+                ]
+            }),
+        });
+    }
+    region.ok_or_else(|| refuse("boolean.tolerant-rolling-tool", "the tool has no vertices"))
+}
+
+pub(crate) struct Incidence {
+    face: usize,
+    edge: EdgeId,
+    hits: Events,
+}
+
+// A transverse tool edge through an original face proves the implicit
+// walker will need a section it cannot construct. On a miss (including a
+// loop entirely inside a face) this is not a separation proof. The ordinary
+// Boolean must still get its full allowance, and may request a section later.
+pub(crate) fn incidence(
+    body: &NumericalBody,
+    source: &Provenance,
+    model: &Model,
+    tool: BodyId,
+    dec: &mut Decider,
+) -> Option<Incidence> {
+    if source.strips.is_empty() {
+        return None;
+    }
+    catallax_numbers::refund_on_refusal(|| {
+        let mut edges = None;
+        for (i, face) in body.definition().faces.iter().enumerate() {
+            let Ok(Authority::Retained(atlas)) = authority(Some(source), face) else {
+                continue;
+            };
+            let clip = clip::Clip::new(body, face);
+            for &edge in edges
+                .get_or_insert_with(|| model.edges_of_body(tool))
+                .iter()
+            {
+                dec.charge_work(1).map_err(|_| ())?;
+                let hits =
+                    edge_events(atlas, &clip, face.sense, model, edge, dec).map_err(|_| ())?;
+                if !hits.entering.is_empty() || !hits.leaving.is_empty() {
+                    return Ok(Incidence {
+                        face: i,
+                        edge,
+                        hits,
+                    });
+                }
+            }
+        }
+        Err(())
+    })
+    .ok()
+}
+
 // Keep the tool's original planes and finite edge endpoints in scope beside
 // the embedding. The implicit walker cannot consume a partial arrangement.
 pub(crate) fn prepare(
     body: &NumericalBody,
-    source: Option<&Provenance>,
+    source: &Provenance,
     model: &Model,
     tool: BodyId,
+    mut incidence: Option<Incidence>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let mut pending = Vec::new();
     let mut rolling = Vec::new();
     let mut tool_edges = None;
     let mut tool_faces = None;
-    for face in &body.definition().faces {
+    let mut tool_box = None;
+    for (index, face) in body.definition().faces.iter().enumerate() {
         if !matches!(face.surface, Surface::BSpline(_)) {
             continue;
         }
-        let atlas = match authority(source, face)? {
+        let atlas = match authority(Some(source), face)? {
             Authority::Skin => {
                 return Err(refuse(
                     "boolean.tolerant-fitted-face",
@@ -213,14 +293,60 @@ pub(crate) fn prepare(
                 ));
             }
             Authority::Rolling(strip) => {
+                if strip.law.is_some()
+                    || strip.section != catallax_shapes::NumericalFilletSection::Circular
+                    || strip.offsets.iter().any(|d| d.abs() != strip.radius)
+                {
+                    return Err(refuse(
+                        "boolean.tolerant-rolling-law",
+                        format!("face {} needs a section proof for its own law", face.key),
+                    ));
+                }
+                if tool_box.is_none() {
+                    tool_box = Some(reach(model, tool, dec)?);
+                }
+                let region = tool_box.as_ref().expect("the tool box was just set");
+                let proof = strip.fillet.rolling_cover_near(region, dec)?;
+                if proof.intervals().len() == 0 {
+                    // Every station is proved apart from the tool's box.
+                    continue;
+                }
+                if proof.error_mm() > &body.tolerances().cap_mm {
+                    return Err(refuse(
+                        "boolean.tolerant-rolling-cap",
+                        format!("the certified carrier of {} exceeds the body cap", face.key),
+                    ));
+                }
+                let band = polygon::Band {
+                    body,
+                    source,
+                    face,
+                    strip,
+                    proof: &proof,
+                };
+                let mut branches = 0;
+                for &id in tool_faces
+                    .get_or_insert_with(|| model.faces_of_body(tool))
+                    .iter()
+                {
+                    let Surface::Plane(plane) = model.geom().surface(model.face(id).surface) else {
+                        return Err(refuse(
+                            "boolean.tolerant-rolling-tool",
+                            "a nonplanar tool requires a regular surface-pair cover",
+                        ));
+                    };
+                    branches += band.clip(model, id, plane, dec).map_err(|mut error| {
+                        error.detail =
+                            format!("{} against tool face {id:?}: {}", face.key, error.detail);
+                        error
+                    })?;
+                }
                 rolling.push(format!(
-                    "{}: {:?} strip on {:?}, radius {} mm, offsets {:?}, law {:?}",
+                    "{}: {} certified intervals on {:?}, radius {} mm, {branches} clipped plane components",
                     face.key,
-                    strip.section,
+                    proof.intervals().len(),
                     strip.source.faces,
-                    strip.radius,
-                    strip.offsets,
-                    strip.law
+                    strip.radius
                 ));
                 continue;
             }
@@ -234,14 +360,19 @@ pub(crate) fn prepare(
             .iter()
         {
             dec.charge_work(1)?;
-            let hits =
+            let hits = if let Some(known) =
+                incidence.take_if(|hit| hit.face == index && hit.edge == edge)
+            {
+                known.hits
+            } else {
                 edge_events(atlas, &clip, face.sense, model, edge, dec).map_err(|mut error| {
                     error.detail = format!(
                         "face {} against tool edge {edge:?}: {}",
                         face.key, error.detail
                     );
                     error
-                })?;
+                })?
+            };
             entering += hits.entering.len();
             leaving += hits.leaving.len();
         }
@@ -269,7 +400,7 @@ pub(crate) fn prepare(
         return Err(refuse(
             "boolean.tolerant-fitted-face",
             format!(
-                "rolling section lacks a continuous fit proof for {}; {}",
+                "no clipped rolling section arrangement for {}; {}",
                 rolling.join(", "),
                 pending.join("; ")
             ),

@@ -64,6 +64,13 @@ pub(super) struct Contact {
 }
 
 impl NumericalFilletSupport {
+    pub(super) fn atlas(&self) -> Option<&RationalAtlas> {
+        match &self.geometry {
+            Geometry::Atlas(charts) => Some(&charts.atlas),
+            Geometry::Native { .. } => None,
+        }
+    }
+
     /// Retains the surface's native parameters. A negative distance places the
     /// ball opposite `S_u cross S_v`; zero traces the unoffset sharp guide.
     pub fn new(

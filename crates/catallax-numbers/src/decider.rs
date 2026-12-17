@@ -2083,14 +2083,8 @@ impl Decider {
                                 None => {
                                     crate::quadratic::sign(x, work).and_then(|sign| match sign {
                                         Some(s) => Ok(Some(s)),
-                                        None => {
-                                            crate::generator::rational(x, work).and_then(
-                                                |r| match r {
-                                                    Some(r) => Ok(Some(r.sign())),
-                                                    None => number_field_sign(x, work),
-                                                },
-                                            )
-                                        }
+                                        None => crate::generator::rational(x, work)
+                                            .map(|r| r.map(|r| r.sign())),
                                     })
                                 }
                             }),
@@ -2111,7 +2105,40 @@ impl Decider {
                     if separation.is_none() {
                         // A failed reservation spends no work. Keep the work
                         // already performed, but never retry a failed attempt.
-                        separation = Some(separation_bound(x, work).unwrap_or(None));
+                        let mut bound = crate::height::separation(x, work);
+                        // Without a height bound, or with one past
+                        // NUMBER_FIELD_BITS, a zero proof needs the costly
+                        // annihilator or refinement far beyond this
+                        // precision. Only there does the number-field method
+                        // run, ahead of both.
+                        let far = match &bound {
+                            Ok(None) => true,
+                            Ok(Some(bound)) => {
+                                bound.denominator().bit_length()
+                                    > bound.numerator().bit_length() + NUMBER_FIELD_BITS
+                            }
+                            Err(_) => false,
+                        };
+                        if far {
+                            match number_field_sign(x, work) {
+                                Ok(Some(Sign::Zero)) => {
+                                    return coincident(ZeroProof::Algebraic);
+                                }
+                                Ok(Some(s)) => {
+                                    self.stats.exact += 1;
+                                    return Outcome::Proven(if s == Sign::Negative {
+                                        StrictSign::Negative
+                                    } else {
+                                        StrictSign::Positive
+                                    });
+                                }
+                                Ok(None) | Err(_) => {}
+                            }
+                        }
+                        if matches!(bound, Ok(None)) {
+                            bound = annihilator_bound(x, work);
+                        }
+                        separation = Some(bound.unwrap_or(None));
                     }
                     if separation
                         .as_ref()
@@ -2876,10 +2903,15 @@ fn zero_proof(x: &Real, b: &Ball, w: &mut Work) -> Result<bool, &'static str> {
     }
     Ok(separation_bound(x, w)?.is_some_and(|bound| b.magnitude() < bound))
 }
+/// Separation bounds finer than this many bits make refinement too costly a
+/// zero proof; the number-field method is tried first.
+const NUMBER_FIELD_BITS: u64 = 1024;
+
 /// Exact arithmetic over the number field of the algebraic leaves, with
-/// modular zero tests, tried after the other exact methods decline. Only an
-/// expression with a root of degree three or more and no system coordinate
-/// qualifies.
+/// modular zero tests. The decider tries it only where the other exact
+/// methods declined and the height bound is missing or past
+/// `NUMBER_FIELD_BITS`. Only an expression with a root of degree three or
+/// more and no system coordinate qualifies.
 fn number_field_sign(x: &Real, w: &mut Work) -> Result<Option<Sign>, &'static str> {
     if x.node.identity_atoms & 3 != 1 {
         return Ok(None);
@@ -2890,6 +2922,10 @@ fn separation_bound(x: &Real, w: &mut Work) -> Result<Option<Rational>, &'static
     if let Some(bound) = crate::height::separation(x, w)? {
         return Ok(Some(bound));
     }
+    annihilator_bound(x, w)
+}
+/// Cauchy's bound on the nonzero roots of an annihilating polynomial.
+fn annihilator_bound(x: &Real, w: &mut Work) -> Result<Option<Rational>, &'static str> {
     let Some(p) = annihilator(x, w)? else {
         return Ok(None);
     };

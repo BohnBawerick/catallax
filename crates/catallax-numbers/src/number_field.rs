@@ -1602,8 +1602,17 @@ mod tests {
 
     #[test]
     fn the_decider_proves_such_zeros_algebraically() {
+        // Coefficients of 950 bits leave the height bound past the precision
+        // limit, where refinement alone could never prove the zero.
         let [s, c] = degrees(5);
-        let x = &(&(&s / &c) * &c) - &s;
+        let big = Real::from(
+            Rational::new(
+                crate::Integer::from_i64(3).pow(300),
+                crate::Integer::from_i64(7).pow(200),
+            )
+            .unwrap(),
+        );
+        let x = &(&(&(&big * &s) / &c) * &c) - &(&big * &s);
         let mut dec = Decider::default();
         assert!(matches!(
             dec.sign(&x),

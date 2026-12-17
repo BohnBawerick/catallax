@@ -114,6 +114,14 @@ pub struct BooleanEdgeBounds<'a> {
 }
 
 impl<'a> BooleanEdgeBounds<'a> {
+    /// The same bounds, with the result's new edges proved cell by cell from
+    /// a predicted depth. For a Boolean whose new edges lie on certified
+    /// sections.
+    pub fn sectioned(mut self) -> Self {
+        self.mode = edge_proof::ProofMode::Sectioned;
+        self
+    }
+
     /// The proved bounds by stable edge key.
     pub fn as_map(&self) -> &BTreeMap<&'a str, Rational> {
         &self.bounds

@@ -309,10 +309,11 @@ impl NumericalOptions {
 /// millimetres against the declared loop endpoints. Every edge endpoint is
 /// checked against its vertex. Projected or retained native UV walks keep
 /// their sampled simplicity checks. Complete planar circular boundaries
-/// additionally receive continuous projected-disk clearance checks. Curved
-/// boundary nesting also has a finite-arc check for eligible planar pairs.
-/// See `docs/evidence/numerical-finite-arc-nesting.md` for its scope and
-/// precision limits. Curved containment outside these checks remains sampled.
+/// additionally receive continuous projected-disk clearance checks. Planar
+/// boundaries of lines and finite arcs get a proof of simplicity and nesting
+/// that refines up to the caller's precision cap; see
+/// `docs/evidence/numerical-finite-arc-nesting.md`. Curved containment
+/// outside these checks remains sampled.
 /// Explicitly declared numerical atlas carriers use a 9 by 9 chart-box grid
 /// and nine UV-walk locations per coedge for face-local checks. Their evidence
 /// says numerical samples, never continuous filled-box or curved-loop proof.

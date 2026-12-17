@@ -3,6 +3,8 @@
 //! tolerance. "Reopening trusts the tolerance recorded at export."
 #[path = "common/analytic.rs"]
 mod fixture;
+#[path = "common/notched_prism.rs"]
+mod notched;
 use catallax_numbers::{Decider, NumericalCheck, with_operation_budget};
 use catallax_shapes::Surface;
 use catallax_topology::{
@@ -170,5 +172,64 @@ fn the_structure_is_still_checked_and_a_record_must_be_positive() {
         )
         .unwrap_err();
         assert_eq!(refusal.code, "numerical.invalid-definition");
+    }
+}
+
+#[test]
+fn a_hole_past_a_side_between_samples_is_refused_by_every_admission() {
+    // The hole's unit arc reaches x = 1 between two polygon samples. A side
+    // at x = 0.99 crosses it there; one at x = 1.01 stays clear.
+    for (right, valid) in [("0.99", false), ("1.01", true)] {
+        let recorded = q("0.000001");
+        let dec = &mut Decider::default();
+        let answers = [
+            (
+                "measured solid",
+                n::build(notched::prism(right), options("0.01"), dec).map(drop),
+            ),
+            (
+                "measured face",
+                n::build_surface(notched::face(right), options("0.01"), dec).map(drop),
+            ),
+            (
+                "recorded solid",
+                n::admit_recorded(
+                    BodyKind::Solid,
+                    notched::prism(right),
+                    Vec::new(),
+                    options("0.01"),
+                    &recorded,
+                    dec,
+                )
+                .map(drop),
+            ),
+            (
+                "recorded face",
+                n::admit_recorded(
+                    BodyKind::Surface,
+                    notched::face(right),
+                    Vec::new(),
+                    options("0.01"),
+                    &recorded,
+                    dec,
+                )
+                .map(drop),
+            ),
+        ];
+        for (caller, answer) in answers {
+            match answer {
+                Ok(()) => assert!(valid, "{caller} admitted the crossing"),
+                Err(refusal) => {
+                    assert!(!valid, "{caller}: {refusal:?}");
+                    assert_eq!(refusal.code, "numerical.invalid-trim", "{caller}");
+                    assert!(
+                        refusal
+                            .detail
+                            .contains("hole crosses or touches another boundary"),
+                        "{caller}: {refusal:?}"
+                    );
+                }
+            }
+        }
     }
 }

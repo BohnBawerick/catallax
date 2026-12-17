@@ -8,12 +8,17 @@ use catallax_numbers::scoped_try_collect;
 use join::Resolved;
 use unit::{Cover, Done, Node, Step};
 
-/// The complete search: every accepted arc in a fixed order, and the counts.
+/// Every accepted arc in a fixed order, the counts, and the contact when the
+/// whole pair meets only there.
+type Searched = (Vec<Resolved>, PatchPairSearch, Option<Box<face::Contact>>);
+
+/// The complete search: every accepted arc in a fixed order, the counts,
+/// and an isolated touch point when the whole pair meets only there.
 pub(super) fn search(
     ctx: &Context,
     reuse_proofs: bool,
     dec: &mut Decider,
-) -> Result<(Vec<Resolved>, PatchPairSearch), Refusal> {
+) -> Result<Searched, Refusal> {
     let mut record = PatchPairSearch::default();
     let mut cache = reuse_proofs.then(reuse::Cache::default);
     let cover: Arc<[Arc<Cell>]> = ctx.sides[1]
@@ -55,7 +60,7 @@ pub(super) fn search(
                     record.cells = index + 1;
                     record.excluded = index;
                     record.cover = 1;
-                    return Ok((arcs, record));
+                    return Ok((arcs, record, None));
                 }
             };
             // Tangent and normal nets, and the span pair's equations, only
@@ -120,11 +125,22 @@ pub(super) fn search(
                     next.extend(children);
                 }
                 Step::Unresolved(refusal) => return Err(refusal),
+                Step::Contact(contact) => {
+                    // Only a proof that the whole pair meets at this point
+                    // and nowhere else replaces the refusal: then no arc can
+                    // exist either.
+                    if arcs.is_empty()
+                        && correlated::isolated_touch(&ctx.sides, &contact.parameters, dec)
+                    {
+                        return Ok((Vec::new(), record, Some(contact)));
+                    }
+                    return Err(contact.refusal);
+                }
             }
         }
         level = next;
     }
-    Ok((arcs, record))
+    Ok((arcs, record, None))
 }
 
 /// An allowance or deadline refusal keeps its code and names the cell pair

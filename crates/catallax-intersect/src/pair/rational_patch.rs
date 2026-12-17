@@ -179,6 +179,7 @@ pub(super) fn atlas_pair(
         AtlasPairMeeting::StraightBorder(curve) => {
             return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
         }
+        AtlasPairMeeting::Touch { point, .. } => return Ok(Plan::point(point)),
     };
     let mut plan = Plan::empty();
     for index in 0..meeting.branches().len() {

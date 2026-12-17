@@ -735,23 +735,6 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         "{detail}"
     );
 
-    // The sweep replay must resolve the sheet as well as the helix, even
-    // though the selected body does not consume the sheet.
-    let mut attached = sweep_fixture["recipe"].clone();
-    attached["format"] = json!("catallax-recipe/5");
-    attached["steps"].as_array_mut().unwrap().push(json!({
-        "id":"sheet","op":"import_step","file":{"name":"surface.step","sha256":sha},"pose":pose}));
-    let attached = json!({"format":"catallax-import-recipe/1","files":{sha.as_str():source},
-        "recipe":attached});
-    for problem in forms(&attached) {
-        let manifest = &answer_recipe(problem, &dir, 20_000_000)["manifest"];
-        assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
-        assert_eq!(manifest["status"], "answered", "{manifest}");
-        assert_eq!(manifest["result"]["faces"], 10);
-        assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
-        assert!(dir.join("answer.step").exists());
-    }
-
     let mut zero_direction = collar_with_skew_hole("2");
     zero_direction["steps"]
         .as_array_mut()
@@ -849,6 +832,106 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
             assert_eq!(operations.last().unwrap()["refusal"]["code"], last);
             assert!(!dir.join("answer.step").exists());
         }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The P21 follow-up: a sweep beside an embedded STEP source builds through
+/// sweep admission in the plain, seamed and explicit request forms, whether
+/// the selected result leaves the source aside or reads it.
+#[test]
+fn sweep_beside_an_embedded_source_builds_in_every_request_form() {
+    let dir = std::env::temp_dir().join(format!(
+        "catallax-verify-embedded-sweep-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let pose = |z: &str| json!({"rotation":["1","0","0","0"],"translation":["0","0",z]});
+    let seamed = |recipe: &Value| json!({"format":"catallax-step/1","recipe":recipe});
+    let explicit = |recipe: &Value| json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"0.01"});
+    let forms = |recipe: &Value| [recipe.clone(), seamed(recipe), explicit(recipe)];
+    let embed = |recipe: Value, sha: &str, source: &str| json!({"format":"catallax-import-recipe/1","files":{sha:source},"recipe":recipe});
+    // Every form answers through sweep admission. The explicit wrapper sends
+    // a recipe with no attachment there by its text, and its manifest keeps
+    // the fields it had before these routes, without `admission`.
+    let answers = |recipe: &Value, embedded: bool, max_work: u64| -> Vec<Value> {
+        forms(recipe)
+            .into_iter()
+            .enumerate()
+            .map(|(form, problem)| {
+                let manifest = answer_recipe(problem, &dir, max_work)["manifest"].clone();
+                assert_eq!(
+                    manifest["format"], "catallax-numerical-manifest/1",
+                    "{manifest}"
+                );
+                assert_eq!(manifest["status"], "answered", "{manifest}");
+                let admission = &manifest["numerical"]["admission"];
+                if embedded || form != 2 {
+                    assert_eq!(admission["verdict"], "admitted", "{manifest}");
+                } else {
+                    assert!(admission.is_null(), "{manifest}");
+                }
+                assert!(dir.join("answer.step").exists());
+                manifest
+            })
+            .collect()
+    };
+
+    // Beside: the replay resolves the sheet as well as the helix, though
+    // the selected body does not consume the sheet.
+    let sheet = include_str!("../../catallax-import/tests/fixtures/surface-square.step");
+    let sheet_sha = format!("{:x}", Sha256::digest(sheet.as_bytes()));
+    let sweep_fixture: Value =
+        serde_json::from_str(include_str!("fixtures/fitted-quarter-helix.json")).unwrap();
+    let mut helix = sweep_fixture["recipe"].clone();
+    helix["format"] = json!("catallax-recipe/5");
+    helix["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"sheet","op":"import_step",
+        "file":{"name":"surface.step","sha256":sheet_sha},"pose":pose("0")}));
+    for manifest in answers(&embed(helix, &sheet_sha, sheet), true, 20_000_000) {
+        assert_eq!(manifest["result"]["faces"], 10);
+    }
+
+    // Read: a thread swept onto a boss that only the embedded file defines.
+    // The same thread on the authored boss is the witness for its topology.
+    let boss = json!({"id":"boss","op":"cylinder","radius":"8","height":"20","pose":pose("4")});
+    let exact = answer_recipe(
+        json!({"format":"catallax-recipe/5","name":"boss","result":"boss","steps":[boss]}),
+        &dir,
+        20_000_000,
+    );
+    assert_eq!(exact["manifest"]["status"], "answered", "{exact}");
+    let boss_step = fs::read_to_string(dir.join("answer.step")).unwrap();
+    let boss_sha = format!("{:x}", Sha256::digest(boss_step.as_bytes()));
+    let thread = |boss: Value| {
+        json!({"format":"catallax-recipe/6","name":"threaded boss","result":"threaded","steps":[
+            boss,
+            {"id":"thread_profile","op":"sketch",
+             "plane":{"rotation":["1","1","0","0"],"translation":["0","0","0"]},
+             "loops":[[{"kind":"circle","id":"thread_section","centre":["8","7"],"radius":"0.6"}]]},
+            {"id":"thread_path","op":"path","start":["8","0","7"],"segments":[
+                {"kind":"helix","id":"thread_turns","centre":["0","0","7"],"axis":["0","0","1"],
+                 "angle":"720","rise":"3"}]},
+            {"id":"thread","op":"sweep","profile":"thread_profile","path":"thread_path",
+             "orientation":"screw"},
+            {"id":"threaded","op":"boolean","kind":"union","target":"boss","tool":"thread"}
+        ]})
+    };
+    let authored = answers(&thread(boss), false, 200_000_000);
+    let imported = answers(
+        &embed(
+            thread(json!({"id":"boss","op":"import_step",
+                "file":{"name":"boss.step","sha256":boss_sha},"pose":pose("0")})),
+            &boss_sha,
+            &boss_step,
+        ),
+        true,
+        200_000_000,
+    );
+    for (authored, imported) in authored.iter().zip(&imported) {
+        assert_eq!(imported["result"], authored["result"], "{imported}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

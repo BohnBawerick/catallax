@@ -351,7 +351,6 @@ impl Context {
         let source = Arc::clone(&self.bodies[target]);
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
-        finite::prepare(&source.body, source.provenance.as_deref(), model, tool, dec)?;
         let built = crate::boolean_tolerant::boolean(
             &source.body,
             &shells,
@@ -359,7 +358,17 @@ impl Context {
             step.as_str(),
             &|face| source.origins.get(face).cloned().unwrap_or_default(),
             dec,
-        )?;
+        )
+        .or_else(|error| {
+            // A fitted face may be disjoint. Let the ordinary walker exclude
+            // it or finish the Boolean before asking for a finite section.
+            if error.code == "boolean.tolerant-fitted-face"
+                && let Some(source_geometry) = source.provenance.as_deref()
+            {
+                finite::prepare(&source.body, Some(source_geometry), model, tool, dec)?;
+            }
+            Err(error)
+        })?;
         self.bodies.insert(
             step.clone(),
             Arc::new(NumericalFilletEvaluation {

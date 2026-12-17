@@ -63,7 +63,14 @@ fn displacement(p: &[Ball; 3], origin: &Point3, dec: &Decider) -> Result<[Ball; 
 struct Phase {
     numerator: Integer,
     denominator: Integer,
+    // The phase scaled by 2^SCALED_BITS and floored. A corner far from the
+    // origin on a fine box has a phase with many thousands of bits; corners
+    // usually differ well above this scale, so comparing these settles them
+    // without the full cross products.
+    scaled: Option<Integer>,
 }
+
+const SCALED_BITS: u64 = 256;
 impl Phase {
     fn new(x: &Rational, y: &Rational) -> Self {
         let bits = x
@@ -84,20 +91,40 @@ impl Phase {
         } else {
             &denominator * &Integer::from_i64(3) + x
         };
+        let scaled = numerator
+            .mul_pow2(SCALED_BITS)
+            .div_rem_floor(&denominator)
+            .map(|(quotient, _)| quotient);
         Self {
             numerator,
             denominator,
+            scaled,
         }
     }
 
     fn shifted(&self, amount: i64) -> Self {
+        let amount = Integer::from_i64(amount);
         Self {
-            numerator: &self.numerator + &(&self.denominator * &Integer::from_i64(amount)),
+            numerator: &self.numerator + &(&self.denominator * &amount),
             denominator: self.denominator.clone(),
+            // The floor of a value plus an integer is its floor plus that
+            // integer.
+            scaled: self
+                .scaled
+                .as_ref()
+                .map(|scaled| scaled + &amount.mul_pow2(SCALED_BITS)),
         }
     }
 
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Floors of the scaled phases that differ order the phases strictly.
+        // Equal floors leave a difference below one unit at that scale.
+        if let (Some(a), Some(b)) = (&self.scaled, &other.scaled) {
+            let order = a.cmp(b);
+            if order.is_ne() {
+                return order;
+            }
+        }
         (&self.numerator * &other.denominator).cmp(&(&other.numerator * &self.denominator))
     }
 
@@ -574,6 +601,52 @@ mod tests {
         assert!(projection.on_torus_pole(&pole, &mut dec).unwrap());
         let other = Projection::new(&torus, 1).unwrap();
         assert!(other.project_certified(&xyz, &mut dec).unwrap().is_some());
+    }
+
+    #[test]
+    fn scaled_phase_order_matches_the_cross_products() {
+        let exact = |a: &Phase, b: &Phase| {
+            (&a.numerator * &b.denominator).cmp(&(&b.numerator * &a.denominator))
+        };
+        // A fixed linear congruential sequence: dyadic coordinates of every
+        // sign, with scales far apart and with corners closer than the
+        // scaled bits, as fine boxes far from the origin give.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 11
+        };
+        let mut corners = Vec::new();
+        for _ in 0..400 {
+            let mut value = || {
+                let mantissa = i64::try_from(next() % (1 << 40)).unwrap() - (1 << 39);
+                let scale = i64::try_from(next() % 1200).unwrap() - 600;
+                Rational::from_i64(mantissa).mul_pow2(scale)
+            };
+            let (x, y) = (value(), value());
+            if x.is_zero() && y.is_zero() {
+                continue;
+            }
+            let tiny = Rational::one().mul_pow2(-300 - i64::try_from(next() % 4000).unwrap());
+            corners.push(Phase::new(&x, &y));
+            corners.push(Phase::new(&(&x + &tiny), &y));
+            corners.push(Phase::new(&x, &(&y - &tiny)));
+            // The same direction at another scale has the same phase.
+            corners.push(Phase::new(&x.mul_pow2(7), &y.mul_pow2(7)));
+        }
+        let mut ties = 0;
+        for (i, a) in corners.iter().enumerate() {
+            for b in corners.iter().skip(i.saturating_sub(5)).take(10) {
+                for shift in [-4, 0, 2] {
+                    let b = b.shifted(shift);
+                    assert_eq!(a.cmp(&b), exact(a, &b));
+                    ties += usize::from(a.scaled == b.scaled);
+                }
+            }
+        }
+        assert!(ties > 400, "{ties} pairs reached the cross products");
     }
 
     #[test]

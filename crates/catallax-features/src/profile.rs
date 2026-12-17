@@ -8,7 +8,7 @@ type P = [Rational; 2];
 type X = [Real; 2];
 
 mod bezier;
-mod ellipse;
+pub(crate) mod ellipse;
 
 /// A validated sketch with exact curved boundaries and odd-nesting material.
 #[derive(Clone, Debug)]

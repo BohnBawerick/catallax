@@ -253,7 +253,27 @@ pub(crate) fn build(
     }
     let atlases = sources
         .into_iter()
-        .map(|source| catallax_shapes::RationalAtlas::partition(source, [true, false], dec))
+        .zip(&common)
+        .map(|(source, intervals)| {
+            // Rational sources keep the general cover. Algebraic ones, such as
+            // a circle split at an irrational point to meet a polygon, enclose
+            // their tangent numerators in balls and carry joins the sections
+            // prove (see `proof::smooth_joins`).
+            if intervals
+                .iter()
+                .flat_map(|part| part.sections.iter().flatten().flatten())
+                .all(|x| x.rational_ref().is_some())
+            {
+                return catallax_shapes::RationalAtlas::partition(source, [true, false], dec);
+            }
+            let joins = proof::smooth_joins(intervals, shape, dec)?;
+            catallax_shapes::RationalAtlas::partition_with_ball_bounds(
+                source,
+                [true, false],
+                &[joins, Vec::new()],
+                dec,
+            )
+        })
         .collect::<Result<Vec<_>, Refusal>>()?;
     let body = topology::assemble(
         model,

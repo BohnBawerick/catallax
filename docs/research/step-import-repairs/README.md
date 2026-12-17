@@ -73,6 +73,76 @@ The [checkpoint count](../../archive/checkpoints/checkpoint-4.md#step-census) is
 
 The other 17 files in the earlier set did not have that first blocker at the checkpoint. The two sets together cover 44 files.
 
+### D5 surface models open as named surface bodies
+
+Decision D5's requirement for these 27 files, as the owner set it on 17 Dec 2026: each surface model opens as a B-rep surface body named by its source entity and exports as `SHELL_BASED_SURFACE_MODEL` that OpenCASCADE reads as valid. Any residue is listed by its named refusal. The 27 files hold 785 `SHELL_BASED_SURFACE_MODEL` bodies, 18 `MANIFOLD_SOLID_BREP` bodies and 66 faceless `GEOMETRIC_CURVE_SET` bodies. The solids and the curve sets are outside this requirement and open as they did. The [D5 replay](#d5-which-27-files) named 697 of the 785 surface models; the other 88 had a different first blocker at `v0.5.0` or already opened. This census measures all 785.
+
+On main (`a82cb6f2`) 19 surface models opened as checked surface bodies. Most of the rest failed the strict build's exact incidence proof on rounded decimals. They stayed retained source surfaces, with no B-rep and nothing to export, because native admission takes closed shells only. Three changes let them open:
+
+- The opener admits a healed surface model with a boundary numerically, as a surface body, after the exact source repairs and left-out faces have had their turn. See the [import contract](../../pieces/08-step-import-repair.md#surface-bodies) and the [interface note](../../interface-changes/2026-12-17-numerical-surface-models.md).
+- Healing reads a lone `FACE_BOUND` as the face's outer boundary. These files write every bound that way, and healing had reversed every planar outer loop as if it were a hole. Without this fix, 117 of the newly admitted sheets refused with `numerical.invalid-trim`.
+- A face on a cylinder, cone or elliptic cylinder whose loops would lie wholly at u ≤ 0 is built with each loop starting one turn up. OpenCASCADE's face check rejected 25 such numerical sheets whose edges and wires all passed. One turn up, each of them is valid.
+
+The measurement replays the [P1 protocol](../step-census-phase-6/README.md) on the 27 sources: unlimited work, a 600-second deadline, the 6,144 MiB memory guard, one kernel thread, and the raw OpenCASCADE 8.0.1.1 check of every exported body. Main (`a82cb6f2`) and this change at `4f57bce6` ran on one build host, 12 observers at a time.
+
+| Surface models | Main | Head |
+| --- | ---: | ---: |
+| Certified surface body, OCCT valid | 19 | 19 |
+| Numerical surface body, OCCT valid | 0 | 719 |
+| Numerical surface body, export refused | 0 | 2 |
+| Closed shell opened as a sampled body, OCCT invalid | 3 | 3 |
+| Retained source surfaces | 763 | 42 |
+| Total | 785 | 785 |
+
+So 738 of 785 surface models meet the requirement, up from 19. No surface model's export is invalid in OpenCASCADE except the three sampled closed shells, which are unchanged from main. Every body keeps its source name; the selected document writes each numerical sheet's `SHELL_BASED_SURFACE_MODEL` under it.
+
+| Model | Surface models | Checked on main | Certified | Numerical, OCCT valid | Numerical, export refused | Sampled closed shell | Retained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 00000662 | 3 | 0 | 0 | 2 | 0 | 0 | 1 |
+| 00001046 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00001058 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 00001136 | 138 | 0 | 0 | 106 | 0 | 0 | 32 |
+| 00001198 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| 00001222 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00001762 | 79 | 4 | 4 | 73 | 0 | 0 | 2 |
+| 00002374 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00002438 | 2 | 1 | 1 | 1 | 0 | 0 | 0 |
+| 00002868 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 00002873 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 00002877 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 00002879 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 00002892 | 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 00002893 | 5 | 5 | 5 | 0 | 0 | 0 | 0 |
+| 00003341 | 10 | 2 | 2 | 8 | 0 | 0 | 0 |
+| 00003701 | 2 | 1 | 1 | 1 | 0 | 0 | 0 |
+| 00003941 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00005930 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00006503 | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
+| 00007084 | 7 | 0 | 0 | 4 | 0 | 3 | 0 |
+| 00008459 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00008464 | 279 | 0 | 0 | 279 | 0 | 0 | 0 |
+| 00008543 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
+| 00009065 | 234 | 0 | 0 | 233 | 0 | 0 | 1 |
+| 00009314 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| 00009562 | 6 | 0 | 0 | 5 | 0 | 0 | 1 |
+
+The 47 that do not meet it, by named refusal:
+
+| Surface models | Files | Refusal | What blocks them |
+| ---: | --- | --- | --- |
+| 32 | 00001136 | `import.numerical-unsupported-family`: periodic rim anchors must share one generatrix | Tube bands whose two complete rims start on opposite generatrices. Joining them needs a vertex split into one rim, which the first periodic family does not make. |
+| 5 | 00000662, 00008543 | `import.tolerant-non-manifold` | Healing finds more than one face component in the shell. Publishing each component needs one source body to yield several surface bodies. |
+| 4 | 00001762, 00009065, 00009562 | `import.numerical-unsupported-family`: the retained analytic source family requires finite lines and circular arcs | Spline edges on curved analytic faces other than cylinders. |
+| 1 | 00001198 | `import.numerical-unsupported-family` | A spline face whose patch Jacobian is not proved positive (`shapes.rational-patch-unproven`). |
+| 2 | 00006503 | `step.numerical-rounding-topology` | Numerical spline sheets that open, but whose written atlas no longer has the original charts, so the writer refuses them. |
+| 3 | 00007084 | `numerical.invalid-trim` | Closed shells in surface models that native admission opens as sampled bodies. The numerical upgrade refuses a face without a loop. Unchanged from main. |
+
+Rounded rims are also accepted where their anchors share a generatrix. A rim's radius difference, its centre's distance from the axis and its tilt times its radius may each be up to the admission tolerance. The anchors may sit off one generatrix by the same distance. None of the 27 files needs this. The [tube band regression](../../../crates/catallax-import/tests/source_repairs.rs) covers it.
+
+The 822 census controls, the [P1 baseline](../step-census-phase-6/README.md) passes, ran under the same protocol, paired with main. All 822 pass on both, and no body changes tier or proof. Their combined opening and export work rises from 2,926,809,587,971 to 2,926,858,822,971 (0.0017%). Work changes in 391 files. The largest rise is 5.9% (`00009184`); none passes 10%. The extra work is the healing check's outer-bound pass and faces built again one turn up.
+
+In the 27 files, combined work rises from 450,164,115 to 610,871,164, because 11 files now admit and export sheets they only retained before. The largest rises are `00006503` (3,901,771 to 47,702,566), `00008459` (1,455,223 to 17,151,812), `00000662` (7,411,192 to 60,703,044).
+
 ### Follow-up measurements
 
 The [P1 protocol](../step-census-phase-6/README.md) and [v0.7.0 recount](../../evidence/v0.7.0-comparison.md) define the inputs and pass rule. The release observer at `062cd5f9ea1a834a7b5997435eb05ac6ef0ca166` ran on all 3,000 matching SHA-256 inputs with one kernel thread, four observers, 6,144 MiB per process, a 600-second deadline per file and `u64::MAX` work for opening and export. The independent raw reader used OCP 8.0.1.1. No opening outcome changed against [the release rows](../../evidence/v0.7.0-p1.csv). **843 checked exports, up from 841, zero lost.** Both gains (`00003045`, `00008611`) already pass on main `a0a73e19dd72a37880cce64558f6b20f1af9295e`. Neither is a new whole-file pass from these repairs. The 43 timeouts and 15 memory limits are not passes. The SHA-256 of the sorted checked IDs (eight digits and LF per row) is `047ff15e9e1513e0473746ec4506ccf85f1cc8eef8e9b3b91bc374659d88a624`.

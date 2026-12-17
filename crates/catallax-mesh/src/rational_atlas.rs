@@ -10,6 +10,7 @@ pub(super) fn build(
     expansion: &ChartExpansion,
     options: &MeshOptions,
     mut edit: Option<reuse::Edit<'_, '_>>,
+    spans: Spans,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
     catallax_numbers::reuse_operation_enclosures();
@@ -21,7 +22,7 @@ pub(super) fn build(
         previous: edit.previous.filter(|input| input.records.is_some()),
         capture: edit.capture.as_deref_mut(),
     });
-    let mut answer = mesh_body_impl(mesh_model, body, options, inner, dec)?;
+    let mut answer = mesh_body_impl(mesh_model, body, options, inner, spans, dec)?;
     if let Some(capture) = edit.and_then(|edit| edit.capture)
         && capture.expanded.is_none()
     {

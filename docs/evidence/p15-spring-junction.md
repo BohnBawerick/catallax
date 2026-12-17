@@ -273,6 +273,40 @@ as its own request. Until the follow-up lands, its P8 row will report those
 two as not finished, as it would the properties of the threaded boss and
 the display of the thread asked on their own.
 
+## Display of the thread and the threaded boss
+
+A screw-wall patch is one rational Bézier span. The display chart bounds its
+chord with one derivative bound over the whole span, so a triangle anywhere
+on the wall pays for the span's worst weight ratio and distance from the
+span's first control. On main the thread alone needs 518,184 triangles and
+142,818,126 units; the threaded boss 265,648 triangles and 68,415,471 units.
+
+Rolling bands already avoid this by bounding each span on 4 by 4 exact
+sub-patches (`split_spans` in
+[chart/spline.rs](../../crates/catallax-mesh/src/chart/spline.rs)).
+[lib.rs](../../crates/catallax-mesh/src/lib.rs) now first meshes as it always
+has. Only when that spends the request's allowance on a body with rational
+patch faces do its charges go back, and the mesh is built again with those
+spans bounded the same way. The chord stays proved on every triangle, with
+local bounds. A display that fits its allowance is main's mesh, byte for
+byte, with the same work.
+
+| Request at 100M, one thread | Main | This change |
+| --- | --- | --- |
+| display of the thread | refuses `numbers.operation-budget` | 49,200,676 units used, 99,999,998 refunded, 255,156 triangles |
+| display of the threaded boss | 68,415,471 units, 265,648 triangles | unchanged |
+
+With the local bounds on every patch the thread needs 255,156 triangles and
+the threaded boss 139,032, at 49.2M and 25.0M units.
+`thread_display_fits_100m` and `threaded_boss_display_fits_100m` in
+[p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
+check both requests at 100M and the proved chord of every face.
+
+Display of the whole part still exceeds 100M with local bounds. The plate's
+top face cuts the shallow spring tube along a closed curve about 140 mm long,
+sampled at 5,874 points for 60.4M units. The planar mesher then checks
+orientations on those exact section points and spends the rest.
+
 ## Tests
 
 [p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs):

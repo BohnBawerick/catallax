@@ -392,6 +392,43 @@ fn known(model: &Model, point: PointId) -> (Vec<SurfaceId>, Vec<CurveId>) {
     (surfaces, curves)
 }
 
+/// A point where the face's carrier has no normal. On a cone that is the
+/// apex, where no tangent plane exists, but every plane through the axis
+/// cuts the carrier along generators through the apex. A first boundary hit
+/// along one of them places the apex. A plane whose generators need an
+/// algebraic direction proves nothing, so the next one is tried.
+fn apex(
+    model: &mut Model,
+    face: FaceId,
+    point: PointId,
+    p: &Point3,
+    edges: &[(EdgeId, Sense)],
+    dec: &mut Decider,
+) -> Result<Option<Location>, Refusal> {
+    let Surface::Cone(cone) = model.geom().surface(model.face(face).surface).clone() else {
+        return Ok(None);
+    };
+    let mut normals: Vec<Vector3> = (0..3)
+        .map(|axis| cone.axis.cross(&crate::geometry::unit(axis)))
+        .collect();
+    normals.push(cone.ref_dir.clone());
+    normals.push(cone.axis.cross(&cone.ref_dir));
+    for normal in normals {
+        let surface = match plane_through(model, GeomKey::Point(point), p.clone(), normal, dec) {
+            Ok(Some(surface)) => surface,
+            Ok(None) => continue,
+            Err(error) => return Err(error),
+        };
+        match try_surface(model, face, point, surface, edges, dec) {
+            Ok(Some(location)) => return Ok(Some(location)),
+            Ok(None) => {}
+            Err(error) if error.code == "intersect.algebraic-direction-required" => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn locate(
     model: &mut Model,
     face: FaceId,
@@ -444,7 +481,10 @@ pub(crate) fn locate(
             .geom()
             .surface(model.face(face).surface)
             .normal_at(&p, dec)?;
-        let u = crate::geometry::perpendicular(&normal, dec, "boolean.classify-ambiguous")?;
+        let Some(u) = crate::geometry::transverse(&normal, dec, "boolean.classify-ambiguous")?
+        else {
+            return apex(model, face, point, &p, &edges, dec);
+        };
         let v = normal.cross(&u);
         for index in 0..attempts {
             let (a, b) = crate::geometry::probe_parameters(index);

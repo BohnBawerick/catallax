@@ -1,6 +1,6 @@
 # P19 first batch: imprint, split and exact sheet extension
 
-Roadmap item P19 (section 6.10). This batch is the kernel half; the SolidDraft commands come later.
+Roadmap item P19 (section 6.10). This batch is the kernel half; the SolidDraft commands come later. The [second batch](p19-surface-tools.md) adds projection, open-curve imprint and split by a sheet.
 
 ## What builds
 

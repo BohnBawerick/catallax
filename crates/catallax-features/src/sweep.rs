@@ -19,6 +19,44 @@ use glue::{Piece, caps, normal};
 #[derive(Clone, Debug)]
 pub(crate) struct Path(Arc<Definition>);
 
+/// The exact curve of one path segment, for tools that read a path's curves
+/// rather than sweep a profile along it.
+pub(crate) enum PathCurve<'a> {
+    /// A straight segment.
+    Line,
+    /// An arc about `centre`, counterclockwise about `axis`.
+    Arc {
+        centre: &'a RPoint3,
+        axis: &'a RVector3,
+    },
+    /// A clamped rational spline segment as the recipe wrote it.
+    Spline(&'a PathSegment),
+}
+
+impl Path {
+    /// Each segment's id, start, end and curve, in path order.
+    pub(crate) fn curves(&self) -> Vec<(&ElementId, &RPoint3, &RPoint3, PathCurve<'_>)> {
+        let mut from = &self.0.start;
+        self.0
+            .segments
+            .iter()
+            .map(|segment| {
+                let curve = match &segment.motion {
+                    Motion::Line => PathCurve::Line,
+                    Motion::Arc(turn) => PathCurve::Arc {
+                        centre: &turn.centre,
+                        axis: &turn.axis,
+                    },
+                    Motion::Spline(spline) => PathCurve::Spline(spline),
+                };
+                let item = (&segment.id, from, &segment.end, curve);
+                from = &segment.end;
+                item
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 struct Definition {
     start: RPoint3,

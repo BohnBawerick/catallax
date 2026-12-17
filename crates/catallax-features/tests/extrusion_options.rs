@@ -3,7 +3,7 @@
 //! test names the SolidCraft extent tests it follows; the expected values are
 //! worked out here from the dimensions.
 use catallax_features::{BuildError, Built, evaluate};
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use serde_json::{Value, json};
 
@@ -444,4 +444,451 @@ fn a_taper_widens_the_hole_of_its_profile() {
         };
         volume(&built, simpson(section, 0.0, 2.0));
     }
+}
+
+/// tan 5 degrees in binary64, for the expected volumes.
+const TAN_5: f64 = 0.087_488_663_525_924_01;
+
+/// SolidCraft's frustum: a circle of radius 10 tapered over 20 by 5 degrees,
+/// widening for "-5" and narrowing for "5".
+fn tapered_frustum(angle: &str) -> Vec<Value> {
+    vec![
+        json!({"id":"base","op":"sketch","plane":pose(IDENTITY,["0","0","0"]),
+            "loops":[[{"kind":"circle","id":"rim","centre":["0","0"],"radius":"10"}]]}),
+        json!({"id":"frustum","op":"extrude_tapered","profile":"base","distance":"20","angle":angle}),
+    ]
+}
+
+/// A 4 by 4 window cut through the widening 5 degree frustum, `x` in
+/// `[-2, 2]`, `z` in `[8, 12]`, takes `2 integral of (2 sqrt(r^2 - 4) +
+/// r^2 asin(2 / r))` over `z` from the frustum `pi h (R0^2 + R0 R1 + R1^2) / 3`,
+/// `r = 10 + z tan 5`. Main spent the whole work allowance on one sign of it.
+#[test]
+fn a_window_cut_through_a_five_degree_frustum() {
+    let mut steps = tapered_frustum("-5");
+    steps.extend([
+        json!({"id":"w","op":"sketch","plane":pose(UPRIGHT,["0","-30","0"]),"loops":rectangle(["-2","2"],["8","12"])}),
+        json!({"id":"block","op":"extrude","profile":"w","distance":"60","direction":["0","1","0"]}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"frustum","tool":"block"}),
+    ]);
+    let built = build(&recipe(
+        "window through a 5 degree frustum",
+        Value::Array(steps),
+        "cut",
+    ));
+    let top = 10.0 + 20.0 * TAN_5;
+    let frustum = std::f64::consts::PI * 20.0 * (100.0 + 10.0 * top + top * top) / 3.0;
+    let removed = simpson(
+        |z| {
+            let r = 10.0 + z * TAN_5;
+            2.0 * (2.0 * (r * r - 4.0).sqrt() + r * r * (2.0 / r).asin())
+        },
+        8.0,
+        12.0,
+    );
+    volume(&built, frustum - removed);
+}
+
+/// SolidCraft `a_cut_to_a_frustum_s_outside_behind_its_bore_ends_on_the_outside`
+/// on its own 5 degree tapered frustum: a slot through the axis crosses the
+/// bore, then ends on the outside `r = 10 + z tan 5`.
+#[test]
+#[ignore = "the 5 degree up-to arrangement still runs out of work; docs/evidence/p17-extents.md"]
+fn a_slot_past_a_bore_ends_on_a_five_degree_frustum() {
+    let mut steps = tapered_frustum("-5");
+    steps.extend([
+        json!({"id":"bore","op":"cylinder","radius":"4","height":"30","pose":pose(IDENTITY,["0","0","-5"])}),
+        json!({"id":"body","op":"boolean","kind":"subtract","target":"frustum","tool":"bore"}),
+        json!({"id":"slot","op":"sketch","plane":pose(UPRIGHT,["0","0","0"]),"loops":rectangle(["-1","1"],["8","12"])}),
+        json!({"id":"tool","op":"extrude_to","target":"body","profile":"slot","limit":wall("frustum","rim")}),
+    ]);
+    let built = build(&recipe(
+        "slot to a 5 degree frustum",
+        Value::Array(steps),
+        "tool",
+    ));
+    extrusion_names(&built, "tool");
+    volume(
+        &built,
+        simpson(
+            |z| chord_band(10.0 + z * TAN_5) - chord_band(4.0),
+            8.0,
+            12.0,
+        ),
+    );
+}
+
+/// SolidCraft `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between`,
+/// on 5 degree tapered frustums both ways: a 4 by 4 post from `y = -30` runs
+/// up to the near side `y = -sqrt(r^2 - x^2)`, `r = 10 +- z tan 5`, and
+/// joins.
+#[test]
+#[ignore = "the 5 degree up-to arrangement still runs out of work; docs/evidence/p17-extents.md"]
+fn posts_join_up_to_five_degree_frustums_that_widen_or_narrow() {
+    for (angle, s) in [("-5", 1.0), ("5", -1.0)] {
+        let post = |join: bool| {
+            let mut steps = tapered_frustum(angle);
+            steps.extend([
+                json!({"id":"p","op":"sketch","plane":pose(UPRIGHT,["0","-30","0"]),"loops":rectangle(["-2","2"],["8","12"])}),
+                json!({"id":"post","op":"extrude_to","target":"frustum","profile":"p","direction":["0","1","0"],"limit":wall("frustum","rim")}),
+            ]);
+            if join {
+                steps.push(json!({"id":"joined","op":"boolean","kind":"union","target":"frustum","tool":"post"}));
+            }
+            recipe(
+                "post to a 5 degree frustum",
+                Value::Array(steps),
+                if join { "joined" } else { "post" },
+            )
+        };
+        let built = build(&post(false));
+        extrusion_names(&built, "post");
+        let section = |z: f64| {
+            let r = 10.0 + s * z * TAN_5;
+            120.0 - 2.0 * (r * r - 4.0).sqrt() - r * r * (2.0 / r).asin()
+        };
+        volume(&built, simpson(section, 8.0, 12.0));
+        build(&post(true));
+    }
+}
+
+/// The revolved wall of SolidCraft's sector and wedge cuts, sketched as
+/// `(x, y) = (-z, r)`: the exit cone is `z = 18 - r` for `r` from 6 to 13,
+/// 3 above the parallel cone `z = 15 - r`.
+fn revolved_wall() -> Vec<Value> {
+    let points = [
+        ["10", "17"],
+        ["-7", "17"],
+        ["-7", "13"],
+        ["-5", "13"],
+        ["-12", "6"],
+        ["-14", "6"],
+        ["-14", "3"],
+        ["-10", "3"],
+        ["-10", "5"],
+        ["0", "15"],
+        ["10", "15"],
+    ];
+    let ids = ["a", "b", "c", "d", "exit", "f", "g", "h", "i", "lower", "k"];
+    let section: Vec<Value> = points
+        .iter()
+        .zip(ids)
+        .map(|(to, id)| json!({"kind":"line","id":id,"to":to}))
+        .collect();
+    vec![
+        json!({"id":"section","op":"sketch","plane":pose(SIDEWAYS,["0","0","0"]),"loops":[section]}),
+        json!({"id":"wall","op":"revolve","profile":"section","axis":{"point":["0","0","0"],"direction":["0","0","1"]},"angle":"360"}),
+    ]
+}
+
+/// The wall's volume by Pappus: `2 pi` times the first moment about the
+/// axis of its `(r, z)` section.
+fn revolved_wall_volume() -> f64 {
+    let rz = [
+        (17.0, -10.0),
+        (17.0, 7.0),
+        (13.0, 7.0),
+        (13.0, 5.0),
+        (6.0, 12.0),
+        (6.0, 14.0),
+        (3.0, 14.0),
+        (3.0, 10.0),
+        (5.0, 10.0),
+        (15.0, 0.0),
+        (15.0, -10.0),
+    ];
+    let moment: f64 = (0..rz.len())
+        .map(|i| {
+            let (r0, z0) = rz[i];
+            let (r1, z1) = rz[(i + 1) % rz.len()];
+            (r0 + r1) * (r0 * z1 - r1 * z0) / 6.0
+        })
+        .sum();
+    2.0 * std::f64::consts::PI * moment.abs()
+}
+
+/// Half the angle between the rays through `(+-5, -12)`.
+fn half_angle() -> f64 {
+    (5.0f64 / 12.0).atan()
+}
+
+/// An annular sector between radii `ri` and `ro` on the rays through
+/// `(+-5, -12)`, given by its four corners.
+fn sector_window(outer: [[&str; 2]; 2], inner: [[&str; 2]; 2]) -> Value {
+    json!([[
+        {"kind":"arc","id":"outer","centre":["0","0"],"to":outer[1],"turn":"ccw"},
+        {"kind":"line","id":"right","to":inner[1]},
+        {"kind":"arc","id":"inner","centre":["0","0"],"to":inner[0],"turn":"cw"},
+        {"kind":"line","id":"left","to":outer[0]}
+    ]])
+}
+
+/// A wedge from `vertex` to the arc counterclockwise between `outer`'s ends.
+fn wedge_window(vertex: [&str; 2], outer: [[&str; 2]; 2]) -> Value {
+    json!([[
+        {"kind":"line","id":"left","to":outer[0]},
+        {"kind":"arc","id":"outer","centre":["0","0"],"to":outer[1],"turn":"ccw"},
+        {"kind":"line","id":"right","to":vertex}
+    ]])
+}
+
+/// A window at `z = -10` cut up to the exit cone, alone or patterned four
+/// times about the axis: the tool or its copies, subtracted once.
+fn cut_to_exit(name: &str, window: Value, copies: u32, near: Option<[&str; 3]>) -> Recipe {
+    let mut limit = json!({"face":{"step":"wall","role":{"side":{"segment":"exit"}}}});
+    if let Some(near) = near {
+        limit["near"] = json!(near);
+    }
+    let mut steps = revolved_wall();
+    steps.extend([
+        json!({"id":"p","op":"sketch","plane":pose(IDENTITY,["0","0","-10"]),"loops":window}),
+        json!({"id":"tool","op":"extrude_to","target":"wall","profile":"p","limit":limit}),
+    ]);
+    let tool = if copies > 1 {
+        steps.push(json!({"id":"tools","op":"pattern","body":"tool","layout":{"circular":{
+            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"angle":"90","count":copies}}}));
+        "tools"
+    } else {
+        "tool"
+    };
+    steps.push(json!({"id":"cut","op":"boolean","kind":"subtract","target":"wall","tool":tool}));
+    let name = format!("{name} cut to the exit cone, {copies} copies");
+    recipe(&name, Value::Array(steps), "cut")
+}
+
+/// SolidCraft's sector and wedge cuts to the exit cone, single and patterned
+/// four times: every window lies between the radii 6 and 13 where the wall
+/// is 3 thick, so each copy removes 3 times its area. Rational points stand
+/// in for SolidCraft's angles: the rays through `(+-5, -12)`.
+#[test]
+fn sector_and_wedge_cuts_to_the_exit_cone_remove_the_wall() {
+    let theta = 2.0 * half_angle();
+    let sector = |ri: f64, ro: f64| theta / 2.0 * (ro * ro - ri * ri);
+    // The triangle from the vertex to the chord, and the segment past it.
+    let wedge = |vertex: f64, ro: f64| {
+        let k = ro / 13.0;
+        5.0 * k * (12.0 * k - vertex) + ro * ro / 2.0 * (theta - 120.0 / 169.0)
+    };
+    let whole = revolved_wall_volume();
+    let cases = [
+        // SolidCraft a_full_width_sector_cut_to_the_exit_cone_removes_the_wall
+        (
+            "full-width sector",
+            sector_window(
+                [["-5", "-12"], ["5", "-12"]],
+                [["-30/13", "-72/13"], ["30/13", "-72/13"]],
+            ),
+            sector(6.0, 13.0),
+        ),
+        // SolidCraft an_inset_sector_cut_to_the_exit_cone_removes_the_wall
+        (
+            "inset sector",
+            sector_window(
+                [["-60/13", "-144/13"], ["60/13", "-144/13"]],
+                [["-35/13", "-84/13"], ["35/13", "-84/13"]],
+            ),
+            sector(7.0, 12.0),
+        ),
+        // SolidCraft a_full_width_wedge_cut_to_the_exit_cone_removes_the_wall
+        (
+            "full-width wedge",
+            wedge_window(["0", "-6"], [["-5", "-12"], ["5", "-12"]]),
+            wedge(6.0, 13.0),
+        ),
+        // SolidCraft a_wedge_short_of_the_inner_rim_cut_removes_the_wall
+        (
+            "wedge short of the inner rim",
+            wedge_window(["0", "-7"], [["-5", "-12"], ["5", "-12"]]),
+            wedge(7.0, 13.0),
+        ),
+        // SolidCraft a_wedge_short_of_the_outer_rim_cut_removes_the_wall
+        (
+            "wedge short of the outer rim",
+            wedge_window(["0", "-6"], [["-60/13", "-144/13"], ["60/13", "-144/13"]]),
+            wedge(6.0, 12.0),
+        ),
+    ];
+    for (name, window, area) in cases {
+        for copies in [1, 4] {
+            let built = build(&cut_to_exit(name, window.clone(), copies, None));
+            volume(&built, whole - 3.0 * area * f64::from(copies));
+        }
+    }
+}
+
+/// SolidCraft `a_pattern_builds_for_a_to_pick_anywhere_on_the_split_face` and
+/// `a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it`: a pick
+/// on the exit cone at any radius inside the full-width sector names the same
+/// face, so the four copies remove the same wall.
+#[test]
+fn a_pattern_of_a_sector_cut_takes_its_limit_from_a_pick_anywhere_on_the_cone() {
+    let theta = 2.0 * half_angle();
+    let removed = 4.0 * 3.0 * theta / 2.0 * (169.0 - 36.0);
+    let whole = revolved_wall_volume();
+    let window = sector_window(
+        [["-5", "-12"], ["5", "-12"]],
+        [["-30/13", "-72/13"], ["30/13", "-72/13"]],
+    );
+    for r in ["6", "10", "129/10"] {
+        let z = (&q(18) - &Rational::parse(r).unwrap()).to_string();
+        let near = ["0", &format!("-{r}"), &z];
+        let built = build(&cut_to_exit(
+            &format!("pick at radius {r}"),
+            window.clone(),
+            4,
+            Some(near),
+        ));
+        volume(&built, whole - removed);
+    }
+}
+
+fn q(n: i64) -> Rational {
+    Rational::from_i64(n)
+}
+
+/// SolidCraft `extend_to_face_on_a_rods_end_edge_ends_on_the_end_face`: a
+/// post of radius 1 from `z = 10` down to a rod's planar end face at
+/// `z = 8` holds `2 pi`.
+#[test]
+fn a_post_ends_on_a_rod_s_end_face() {
+    let built = build(&recipe(
+        "post to a rod's end",
+        json!([
+            {"id":"rod","op":"cylinder","radius":"5","height":"8","pose":pose(IDENTITY,["0","0","0"])},
+            {"id":"p","op":"sketch","plane":pose(IDENTITY,["0","0","10"]),
+                "loops":[[{"kind":"circle","id":"rim","centre":["0","0"],"radius":"1"}]]},
+            {"id":"tool","op":"extrude_to","target":"rod","profile":"p","direction":["0","0","-1"],
+                "limit":{"face":{"step":"rod","role":"end"}}}
+        ]),
+        "tool",
+    ));
+    extrusion_names(&built, "tool");
+    volume(&built, 2.0 * std::f64::consts::PI);
+}
+
+/// SolidCraft `a_plain_to_on_an_edge_whose_face_the_profile_never_reaches_is_refused`
+/// and `extend_the_to_face_refuses_where_the_surface_never_meets_the_profile`:
+/// a profile the selected cone never lies over is refused by name, whether
+/// it misses the cone entirely or partly lies over its hole.
+#[test]
+fn profiles_a_selected_cone_does_not_lie_over_are_refused_by_name() {
+    let lines = |points: &[[&str; 2]], ids: &[&str]| {
+        json!([points
+            .iter()
+            .zip(ids)
+            .map(|(to, id)| json!({"kind":"line","id":id,"to":to}))
+            .collect::<Vec<_>>()])
+    };
+    // Sketch (x, y) = (r, z): a conical bore z = 2 - r from r 2 to 6.
+    let outline = lines(
+        &[
+            ["10", "-10"],
+            ["10", "0"],
+            ["2", "0"],
+            ["6", "-4"],
+            ["6", "-8"],
+            ["0", "-8"],
+            ["0", "-10"],
+        ],
+        &["bottom", "rim", "top", "bore", "wall", "floor", "axis"],
+    );
+    let missed = recipe(
+        "post beside a conical bore",
+        json!([
+            {"id":"outline","op":"sketch","plane":pose(UPRIGHT,["0","0","0"]),"loops":outline},
+            {"id":"part","op":"revolve","profile":"outline","axis":{"point":["0","0","0"],"direction":["0","0","1"]},"angle":"360"},
+            {"id":"p","op":"sketch","plane":pose(IDENTITY,["0","0","10"]),"loops":rectangle(["7","9"],["-1/2","1/2"])},
+            {"id":"tool","op":"extrude_to","target":"part","profile":"p","direction":["0","0","-1"],
+             "limit":{"face":{"step":"part","role":{"side":{"segment":"bore"}}}}}
+        ]),
+        "tool",
+    );
+    // A 60 degree cone shell, inner face from r 4 at z 0 to r 14 at its foot,
+    // under a profile over r 3 to 8: x 3 to 4 lies over its hole.
+    let shell = lines(
+        &[["0", "4"], ["35/2", "14"], ["35/2", "15"], ["0", "5"]],
+        &["top", "inner", "foot", "outer"],
+    );
+    let partly = recipe(
+        "post partly over a cone's hole",
+        json!([
+            {"id":"shell","op":"sketch","plane":pose(SIDEWAYS,["0","0","0"]),"loops":shell},
+            {"id":"cone","op":"revolve","profile":"shell","axis":{"point":["0","0","0"],"direction":["0","0","1"]},"angle":"360"},
+            {"id":"p","op":"sketch","plane":pose(IDENTITY,["0","0","0"]),"loops":rectangle(["3","8"],["0","1"])},
+            {"id":"tool","op":"extrude_to","target":"cone","profile":"p","direction":["0","0","-1"],
+             "limit":{"face":{"step":"cone","role":{"side":{"segment":"inner"}}}}}
+        ]),
+        "tool",
+    );
+    for case in [missed, partly] {
+        assert_eq!(refusal(&case), "features.limit-missed", "{}", case.name);
+    }
+}
+
+/// A post ends on a twisted side of a ruled loft, a bilinear patch with no
+/// global equation of the kinds above. The loft runs from the square of half
+/// width 10 at `z = 0` to the diamond through `(+-10, 0)` and `(0, +-10)` at
+/// `z = 20`, so its `+x` side is `P(u, v) = (1 - v) (10, 20 u - 10, 0) +
+/// v (10 - 10 u, 10 u, 20)`. A 4 by 4 post from `x = 30` runs back to it;
+/// at `v = z / 20` it meets the side at `x = 10 - 10 u v` with
+/// `u = (y + 10 - 10 v) / (20 - 10 v)`.
+#[test]
+#[ignore = "the arrangement refuses boolean.spline-chart: the twisted patch has no proved injective projection for face winding"]
+fn a_post_ends_on_a_twisted_loft_side() {
+    let diamond = json!([[
+        {"kind":"line","id":"d0","to":["10","0"]},
+        {"kind":"line","id":"d1","to":["0","10"]},
+        {"kind":"line","id":"d2","to":["-10","0"]},
+        {"kind":"line","id":"d3","to":["0","-10"]}
+    ]]);
+    let built = build(&recipe(
+        "post to a twisted loft side",
+        json!([
+            {"id":"lower","op":"sketch","plane":pose(IDENTITY,["0","0","0"]),"loops":rectangle(["-10","10"],["-10","10"])},
+            {"id":"upper","op":"sketch","plane":pose(IDENTITY,["0","0","20"]),"loops":diamond},
+            {"id":"twist","op":"loft","shape":"ruled","sections":[
+                {"profile":"lower","start":["bottom"]},{"profile":"upper","start":["d0"]}]},
+            {"id":"p","op":"sketch","plane":pose(SIDEWAYS,["30","0","0"]),"loops":rectangle(["-12","-8"],["-2","2"])},
+            {"id":"tool","op":"extrude_to","target":"twist","profile":"p","direction":["-1","0","0"],
+             "limit":wall("twist","right")}
+        ]),
+        "tool",
+    ));
+    extrusion_names(&built, "tool");
+    let hit = |y: f64, z: f64| {
+        let v = z / 20.0;
+        let u = (y + 10.0 - 10.0 * v) / (20.0 - 10.0 * v);
+        10.0 - 10.0 * u * v
+    };
+    volume(
+        &built,
+        simpson(|z| simpson(|y| 30.0 - hit(y, z), -2.0, 2.0), 8.0, 12.0),
+    );
+}
+
+/// A round post down to a Bézier extrusion wall, a profile outside the
+/// wall's chord chart path. The wall is the quadratic from `(0, 0)` over
+/// `(2, 4)` to `(4, 0)` in the `xz` plane, extruded 4 along `y`: the roof
+/// `z = 2 - u^2 / 2` at `u = x - 2`. The unit disc about `(2, 2)` from
+/// `z = 3` holds `integral of 2 sqrt(1 - u^2) (1 + u^2 / 2) = 9 pi / 8`.
+#[test]
+#[ignore = "the arrangement refuses intersect.unsupported-pair: a cylinder against a Bezier extrusion is outside intersector coverage"]
+fn a_round_post_ends_on_a_bezier_extrusion_wall() {
+    let built = build(&recipe(
+        "round post to a Bezier wall",
+        json!([
+            {"id":"section","op":"sketch","plane":pose(UPRIGHT,["0","0","0"]),"loops":[[
+                {"kind":"bezier","id":"roof","controls":[["2","4"]],"to":["4","0"]},
+                {"kind":"line","id":"floor","to":["0","0"]}
+            ]]},
+            {"id":"target","op":"extrude","profile":"section","direction":["0","1","0"],"distance":"4"},
+            {"id":"p","op":"sketch","plane":pose(IDENTITY,["0","0","3"]),
+                "loops":[[{"kind":"circle","id":"rim","centre":["2","2"],"radius":"1"}]]},
+            {"id":"tool","op":"extrude_to","target":"target","profile":"p","direction":["0","0","-1"],
+             "limit":wall("target","roof")}
+        ]),
+        "tool",
+    ));
+    extrusion_names(&built, "tool");
+    volume(&built, 9.0 * std::f64::consts::PI / 8.0);
 }

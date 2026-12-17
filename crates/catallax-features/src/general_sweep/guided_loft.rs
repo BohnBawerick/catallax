@@ -8,7 +8,8 @@
 //! rail and sampled checks find the fit within a quarter of it. The station
 //! maps and the refinement loop adapt solidcore's
 //! `solidcore-sweep/src/sweep/loft_rails.rs` (Apache-2.0), whose station maps
-//! come from SolidCraft's `loft_rails.rs`; see docs/THIRD-PARTY.md. The bound
+//! come from SolidCraft's `loft_rails.rs`, and the warp for three to sixteen
+//! rails adapts its `loft_rails/warp.rs`; see docs/THIRD-PARTY.md. The bound
 //! is new: solidcore bounds the rail in binary64, this one in exact rationals.
 //!
 //! Station maps adapted from solidcore (tangency-labs/solidcraft at
@@ -22,6 +23,11 @@ use catallax_shapes::RPoint3;
 
 /// The most spans one guided loft is fitted through: a resource bound.
 const MAX_SPANS: usize = 4096;
+/// The most rails one loft takes, as in solidcore's guided loft.
+const MAX_RAILS: usize = 16;
+/// The fewest equal parts every chart is split into before stations of
+/// three or more rails are warped, as solidcore's `WARP_SPANS`.
+const WARP_PIECES: i64 = 8;
 /// Samples per chart when a rail's start is found on the first section.
 const PROJECTION_SAMPLES: usize = 64;
 /// Samples along a rail when its crossing of a section's plane is found.
@@ -678,6 +684,170 @@ struct Guided<'a> {
     rails: Vec<Rail>,
     ids: &'a [StepId],
     size: f64,
+    /// Two crossing planes the plain loft keeps, each holding one of two
+    /// rails, when there are such planes.
+    kept: Option<Kept>,
+}
+
+/// Two crossing planes that every section keeps a column of charts in,
+/// each holding one of the two rails (RECIPE.md section 4.12.1). The planes
+/// meet in the line through `origin` along `d`; `e[j]` lies in plane `j`
+/// across `d`, and `dual` reads a point's offset from `origin` in the
+/// basis `d, e[0], e[1]`. `plane[r]` is the plane rail `r` lies in.
+struct Kept {
+    origin: V,
+    d: V,
+    e: [V; 2],
+    dual: [V; 3],
+    plane: [usize; 2],
+}
+
+impl Kept {
+    /// The planes the plain loft keeps: a column of charts lies in one plane
+    /// in every section, so every plain station keeps it too, being an
+    /// affine combination of the sections. Two of them are kept when they
+    /// cross and each holds one rail.
+    fn find(
+        layout: &Layout,
+        wires: &[Vec<V>],
+        rails: &[Rail],
+        size: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
+        let flat = 1e-9 * size;
+        let mut planes: Vec<(V, f64)> = Vec::new();
+        for (lp, offsets) in layout.offsets.iter().enumerate() {
+            for (k, &start) in offsets.iter().enumerate() {
+                let points: Vec<V> = wires
+                    .iter()
+                    .flat_map(|wire| wire[start..=start + layout.degrees[lp][k]].iter().copied())
+                    .collect();
+                let Some(plane) = plane_of(&points, flat) else {
+                    continue;
+                };
+                if !planes.iter().any(|(n, h)| {
+                    norm(cross(*n, plane.0)) <= 1e-9
+                        && (h - plane.1 * dot(*n, plane.0)).abs() <= flat
+                }) {
+                    planes.push(plane);
+                }
+            }
+        }
+        if rails.len() != 2 || planes.len() < 2 {
+            return Ok(None);
+        }
+        let mut holding: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        for (r, rail) in rails.iter().enumerate() {
+            let (lo, hi) = (rail.crossings[0], rail.crossings[rail.crossings.len() - 1]);
+            let mut samples = Vec::with_capacity(17);
+            for j in 0..=16 {
+                samples.push(rail.path.at(lo + (hi - lo) * j as f64 / 16.0, dec)?.0);
+            }
+            for (p, (n, h)) in planes.iter().enumerate() {
+                if samples.iter().all(|x| (dot(*n, *x) - h).abs() <= flat) {
+                    holding[r].push(p);
+                }
+            }
+        }
+        for &a in &holding[0] {
+            for &b in &holding[1] {
+                let ((n1, h1), (n2, h2)) = (planes[a], planes[b]);
+                let line = cross(n1, n2);
+                if norm(line) <= 1e-6 {
+                    continue;
+                }
+                let d = mul(line, 1.0 / norm(line));
+                let origin = mul(
+                    add(mul(cross(n2, d), h1), mul(cross(d, n1), h2)),
+                    1.0 / dot(n1, cross(n2, d)),
+                );
+                let e = [unit(cross(d, n1))?, unit(cross(d, n2))?];
+                let det = dot(d, cross(e[0], e[1]));
+                if det.abs() <= 1e-6 {
+                    continue;
+                }
+                let dual = [
+                    mul(cross(e[0], e[1]), 1.0 / det),
+                    mul(cross(e[1], d), 1.0 / det),
+                    mul(cross(d, e[0]), 1.0 / det),
+                ];
+                return Ok(Some(Self {
+                    origin,
+                    d,
+                    e,
+                    dual,
+                    plane: [0, 1],
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn coordinates(&self, x: V) -> V {
+        let v = sub(x, self.origin);
+        self.dual.map(|w| dot(w, v))
+    }
+
+    /// The station sized along each kept plane and sheared along their
+    /// line so each guided point lands on its target: offsets across the
+    /// line in plane `j` scale by the rail in it. Both planes, and the line,
+    /// stay where they are. `None` when a rail's target leaves its plane or
+    /// the sizes are not positive, so the station is turned instead.
+    fn map(&self, wire: &[V], pairs: &[(V, V)], tiny: f64) -> Option<Vec<V>> {
+        let mut size = [1.0; 2];
+        let mut shear = [0.0; 2];
+        for (r, (g, target)) in pairs.iter().enumerate() {
+            let j = self.plane[r];
+            let (g, t) = (self.coordinates(*g), self.coordinates(*target));
+            if g[2 - j].abs() > tiny || t[2 - j].abs() > tiny || g[1 + j].abs() <= tiny {
+                return None;
+            }
+            size[j] = t[1 + j] / g[1 + j];
+            shear[j] = (t[0] - g[0]) / g[1 + j];
+            if !(size[j] > 0.0 && size[j].is_finite()) {
+                return None;
+            }
+        }
+        Some(
+            wire.iter()
+                .map(|x| {
+                    let [a, b, c] = self.coordinates(*x);
+                    let along = a + shear[0] * b + shear[1] * c;
+                    add(
+                        self.origin,
+                        add(
+                            mul(self.d, along),
+                            add(mul(self.e[0], size[0] * b), mul(self.e[1], size[1] * c)),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The plane `(n, h)`, `n . x = h` with a unit `n`, through `points` when
+/// they span one within `flat`; `None` when they lie on a line or leave it.
+fn plane_of(points: &[V], flat: f64) -> Option<(V, f64)> {
+    let p0 = *points.first()?;
+    let far = points
+        .iter()
+        .copied()
+        .max_by(|a, b| norm(sub(*a, p0)).total_cmp(&norm(sub(*b, p0))))?;
+    let axis = sub(far, p0);
+    let normal = points
+        .iter()
+        .map(|p| cross(axis, sub(*p, p0)))
+        .max_by(|a, b| norm(*a).total_cmp(&norm(*b)))?;
+    if norm(normal) <= flat * norm(axis) {
+        return None;
+    }
+    let n = mul(normal, 1.0 / norm(normal));
+    let h = dot(n, p0);
+    points
+        .iter()
+        .all(|p| (dot(n, *p) - h).abs() <= flat)
+        .then_some((n, h))
 }
 
 impl Guided<'_> {
@@ -732,70 +902,266 @@ impl Guided<'_> {
             params.push(t);
         }
         let tiny = 1e-9 * self.size;
-        let moved: Vec<V> = match pairs.as_slice() {
-            [(g, target)] => {
-                let a = sub(*g, centre);
-                let b = sub(*target, centre);
-                let across = |v: V| sub(v, mul(direction, dot(v, direction)));
-                let (ap, bp) = (across(a), across(b));
-                let (la, lb) = (norm(ap), norm(bp));
-                if la <= tiny || lb <= tiny {
-                    return Err(refusal(
-                        "loft.rail-centre",
-                        format!("rail {} passes through the loft's middle", self.ids[0]),
-                    ));
-                }
-                let k = lb / la;
-                let (ah, bh) = (mul(ap, 1.0 / la), mul(bp, 1.0 / lb));
-                let (cos, sin) = (dot(ah, bh), dot(cross(ah, bh), direction));
-                let shift = dot(sub(b, a), direction);
-                wire.iter()
-                    .map(|x| {
-                        let v = sub(*x, centre);
-                        let along = dot(v, direction);
-                        let side = across(v);
-                        let turned = add(mul(side, cos), mul(cross(direction, side), sin));
-                        add(centre, add(mul(direction, along + shift), mul(turned, k)))
-                    })
-                    .collect()
-            }
-            [(g1, r1), (g2, r2)] => {
-                let e = sub(*g2, *g1);
-                let f = sub(*r2, *r1);
-                let (le, lf) = (norm(e), norm(f));
-                if le <= tiny || lf <= tiny {
-                    return Err(refusal(
-                        "loft.rails-meet",
-                        "the two rails meet, so a station shrinks to nothing",
-                    ));
-                }
-                let k = lf / le;
-                let (eh, fh) = (mul(e, 1.0 / le), mul(f, 1.0 / lf));
-                let axis = cross(eh, fh);
-                let (sin, cos) = (norm(axis), dot(eh, fh));
-                if sin <= 1e-15 && cos < 0.0 {
-                    return Err(refusal(
-                        "loft.rail-crossing",
-                        "the two rails swap sides at a station",
-                    ));
-                }
-                let turn = |v: V| {
-                    if sin <= 1e-15 {
-                        return v;
+        let kept = match pairs.as_slice() {
+            [_, _] => self
+                .kept
+                .as_ref()
+                .and_then(|kept| kept.map(&wire, &pairs, tiny)),
+            _ => None,
+        };
+        let moved: Vec<V> = if let Some(moved) = kept {
+            moved
+        } else {
+            match pairs.as_slice() {
+                [] => wire,
+                [(g, target)] => {
+                    let a = sub(*g, centre);
+                    let b = sub(*target, centre);
+                    let across = |v: V| sub(v, mul(direction, dot(v, direction)));
+                    let (ap, bp) = (across(a), across(b));
+                    let (la, lb) = (norm(ap), norm(bp));
+                    if la <= tiny || lb <= tiny {
+                        return Err(refusal(
+                            "loft.rail-centre",
+                            format!("rail {} passes through the loft's middle", self.ids[0]),
+                        ));
                     }
-                    let w = mul(axis, 1.0 / sin);
-                    add(
-                        add(mul(v, cos), mul(cross(w, v), sin)),
-                        mul(w, dot(w, v) * (1.0 - cos)),
-                    )
-                };
-                wire.iter()
-                    .map(|x| add(*r1, mul(turn(sub(*x, *g1)), k)))
-                    .collect()
+                    let k = lb / la;
+                    let (ah, bh) = (mul(ap, 1.0 / la), mul(bp, 1.0 / lb));
+                    let (cos, sin) = (dot(ah, bh), dot(cross(ah, bh), direction));
+                    let shift = dot(sub(b, a), direction);
+                    wire.iter()
+                        .map(|x| {
+                            let v = sub(*x, centre);
+                            let along = dot(v, direction);
+                            let side = across(v);
+                            let turned = add(mul(side, cos), mul(cross(direction, side), sin));
+                            add(centre, add(mul(direction, along + shift), mul(turned, k)))
+                        })
+                        .collect()
+                }
+                [(g1, r1), (g2, r2)] => {
+                    let e = sub(*g2, *g1);
+                    let f = sub(*r2, *r1);
+                    let (le, lf) = (norm(e), norm(f));
+                    if le <= tiny || lf <= tiny {
+                        return Err(refusal(
+                            "loft.rails-meet",
+                            "the two rails meet, so a station shrinks to nothing",
+                        ));
+                    }
+                    let k = lf / le;
+                    let (eh, fh) = (mul(e, 1.0 / le), mul(f, 1.0 / lf));
+                    let axis = cross(eh, fh);
+                    let (sin, cos) = (norm(axis), dot(eh, fh));
+                    if sin <= 1e-15 && cos < 0.0 {
+                        return Err(refusal(
+                            "loft.rail-crossing",
+                            "the two rails swap sides at a station",
+                        ));
+                    }
+                    let turn = |v: V| {
+                        if sin <= 1e-15 {
+                            return v;
+                        }
+                        let w = mul(axis, 1.0 / sin);
+                        add(
+                            add(mul(v, cos), mul(cross(w, v), sin)),
+                            mul(w, dot(w, v) * (1.0 - cos)),
+                        )
+                    };
+                    wire.iter()
+                        .map(|x| add(*r1, mul(turn(sub(*x, *g1)), k)))
+                        .collect()
+                }
+                _ => self.warp(&wire, &pairs, normal, tiny)?,
             }
-            _ => unreachable!("one or two rails"),
         };
         Ok((moved, params))
+    }
+
+    /// Moves a station so that the points three or more rails guide land on
+    /// their targets (RECIPE.md section 4.12.1). First the affine move
+    /// across the station's plane that fits the rails best in least squares,
+    /// exact for three rails. What is left is taken up by a field of inverse
+    /// multiquadrics about the guided points. The field moves controls, and a
+    /// curve's point is linear in its controls for fixed weights, so the field
+    /// is solved through the curves and moves every point of the station the
+    /// same way wherever it is: charts that meet still meet. A control beside
+    /// a smooth joint takes the field's first-order part about the joint, so
+    /// the joint stays smooth. This adapts solidcore's `warp_station`.
+    fn warp(&self, wire: &[V], pairs: &[(V, V)], normal: V, tiny: f64) -> Result<Vec<V>, Refusal> {
+        let n = pairs.len() as f64;
+        let (mut a_mid, mut q_mid) = ([0.0; 3], [0.0; 3]);
+        for (g, r) in pairs {
+            a_mid = add(a_mid, *g);
+            q_mid = add(q_mid, *r);
+        }
+        let (a_mid, q_mid) = (mul(a_mid, 1.0 / n), mul(q_mid, 1.0 / n));
+        let seed = if normal[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let e1 = unit(sub(seed, mul(normal, dot(seed, normal))))?;
+        let e2 = cross(normal, e1);
+        // Least squares for the images u, v of e1, e2: r - q_mid ~ s u + t v.
+        let (mut ss, mut st, mut tt) = (0.0, 0.0, 0.0);
+        let (mut bs, mut bt) = ([0.0; 3], [0.0; 3]);
+        for (g, r) in pairs {
+            let d = sub(*g, a_mid);
+            let (s, t) = (dot(d, e1), dot(d, e2));
+            ss += s * s;
+            st += s * t;
+            tt += t * t;
+            let q = sub(*r, q_mid);
+            bs = add(bs, mul(q, s));
+            bt = add(bt, mul(q, t));
+        }
+        let det = ss * tt - st * st;
+        let scale = ss + tt;
+        if det.is_nan() || det <= 1e-10 * scale * scale {
+            return Err(refusal(
+                "loft.rails-in-line",
+                "three or more rails meet a station along one line; they have to surround the loft",
+            ));
+        }
+        let u = mul(sub(mul(bs, tt), mul(bt, st)), 1.0 / det);
+        let v = mul(sub(mul(bt, ss), mul(bs, st)), 1.0 / det);
+        let affine = |x: V| {
+            let d = sub(x, a_mid);
+            add(
+                add(q_mid, add(mul(u, dot(d, e1)), mul(v, dot(d, e2)))),
+                mul(normal, dot(d, normal)),
+            )
+        };
+        let mut moved: Vec<V> = wire.iter().map(|x| affine(*x)).collect();
+        let at = |controls: &[V]| -> Vec<V> {
+            self.rails
+                .iter()
+                .map(|rail| {
+                    self.layout.point(
+                        controls,
+                        rail.lp,
+                        rail.interval,
+                        rail_local(&self.layout, rail),
+                    )
+                })
+                .collect()
+        };
+        let guided = at(&moved);
+        let rest: Vec<V> = pairs
+            .iter()
+            .zip(&guided)
+            .map(|((_, target), point)| sub(*target, *point))
+            .collect();
+        if rest.iter().all(|r| norm(*r) <= tiny) {
+            return Ok(moved);
+        }
+        // The field's width: the mean distance from each guided point to its
+        // nearest other.
+        let width = guided
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                guided
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, q)| norm(sub(*p, *q)))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .sum::<f64>()
+            / n;
+        let c2 = width.max(tiny) * width.max(tiny);
+        let anchors = self.anchors(&moved, tiny);
+        let phi = |x: V, centre: V, anchor: Option<V>| match anchor {
+            None => {
+                let d = sub(x, centre);
+                1.0 / libm::sqrt(dot(d, d) + c2)
+            }
+            Some(a) => {
+                let d = sub(a, centre);
+                let r2 = dot(d, d) + c2;
+                (1.0 - dot(d, sub(x, a)) / r2) / libm::sqrt(r2)
+            }
+        };
+        let count = pairs.len();
+        let mut matrix = vec![vec![0.0; count]; count];
+        for (column, centre) in guided.iter().enumerate() {
+            let field: Vec<V> = moved
+                .iter()
+                .zip(&anchors)
+                .map(|(x, anchor)| [phi(*x, *centre, *anchor), 0.0, 0.0])
+                .collect();
+            for (row, value) in at(&field).iter().enumerate() {
+                matrix[row][column] = value[0];
+            }
+        }
+        let weights = solve(matrix, rest).ok_or_else(|| {
+            refusal(
+                "loft.rails-too-close",
+                "the station's controls cannot move its guided points onto their rails independently",
+            )
+        })?;
+        for (x, anchor) in moved.iter_mut().zip(&anchors) {
+            let shift = guided
+                .iter()
+                .zip(&weights)
+                .fold([0.0; 3], |sum, (centre, w)| {
+                    add(sum, mul(*w, phi(*x, *centre, *anchor)))
+                });
+            *x = add(*x, shift);
+        }
+        Ok(moved)
+    }
+
+    /// For each control, the smooth joint it stands beside, if any: the
+    /// shared end of two neighbouring charts of a loop where they are
+    /// tangent. A chart's end, or a control beside two joints, has none.
+    fn anchors(&self, wire: &[V], tiny: f64) -> Vec<Option<V>> {
+        let mut ends = vec![false; wire.len()];
+        for (lp, offsets) in self.layout.offsets.iter().enumerate() {
+            for (k, &start) in offsets.iter().enumerate() {
+                ends[start] = true;
+                ends[start + self.layout.degrees[lp][k]] = true;
+            }
+        }
+        let mut joints = Vec::new();
+        for (lp, offsets) in self.layout.offsets.iter().enumerate() {
+            for (k, &start) in offsets.iter().enumerate() {
+                let next = (k + 1) % offsets.len();
+                let degree = self.layout.degrees[lp][k];
+                if degree < 2 || self.layout.degrees[lp][next] < 2 {
+                    continue;
+                }
+                let (left, joint, right) = (start + degree - 1, start + degree, offsets[next] + 1);
+                let (a, b) = (sub(wire[joint], wire[left]), sub(wire[right], wire[joint]));
+                let (la, lb) = (norm(a), norm(b));
+                if la <= tiny
+                    || lb <= tiny
+                    || dot(a, b) <= 0.0
+                    || norm(cross(a, b)) > 1e-6 * la * lb
+                {
+                    continue;
+                }
+                joints.push((left, joint, right));
+            }
+        }
+        let mut uses = vec![0u8; wire.len()];
+        for &(left, _, right) in &joints {
+            uses[left] += 1;
+            uses[right] += 1;
+        }
+        let mut anchors = vec![None; wire.len()];
+        for &(left, joint, right) in &joints {
+            for side in [left, right] {
+                if uses[side] == 1 && !ends[side] {
+                    anchors[side] = Some(wire[joint]);
+                }
+            }
+        }
+        anchors
     }
 
     fn fit(&self, a: &Rational, b: &Rational, dec: &mut Decider) -> Result<Fit, Refusal> {
@@ -859,6 +1225,121 @@ impl Guided<'_> {
             checked,
         })
     }
+}
+
+/// `m x = b` for a square system, each `b` a vector, by elimination with
+/// partial pivoting; `None` when `m` is singular.
+fn solve(mut m: Vec<Vec<f64>>, mut b: Vec<V>) -> Option<Vec<V>> {
+    let n = b.len();
+    let scale = m.iter().flatten().fold(0.0_f64, |a, v| a.max(v.abs()));
+    for c in 0..n {
+        let p = (c..n).max_by(|&i, &j| m[i][c].abs().total_cmp(&m[j][c].abs()))?;
+        m.swap(c, p);
+        b.swap(c, p);
+        let pivot = m[c][c];
+        if pivot.is_nan() || pivot.abs() <= 1e-12 * scale {
+            return None;
+        }
+        for r in c + 1..n {
+            let f = m[r][c] / pivot;
+            if f != 0.0 {
+                for k in c..n {
+                    m[r][k] -= f * m[c][k];
+                }
+                b[r] = sub(b[r], mul(b[c], f));
+            }
+        }
+    }
+    let mut x = vec![[0.0; 3]; n];
+    for r in (0..n).rev() {
+        let mut acc = b[r];
+        for k in r + 1..n {
+            acc = sub(acc, mul(x[k], m[r][k]));
+        }
+        x[r] = mul(acc, 1.0 / m[r][r]);
+    }
+    Some(x)
+}
+
+type Controls = Vec<crate::loft::math::H>;
+
+/// De Casteljau at `t` on exact homogeneous controls.
+fn split_controls(c: &[crate::loft::math::H], t: &Rational) -> (Controls, Controls) {
+    let t = Real::from(t.clone());
+    let s = &Real::one() - &t;
+    let mut rows = c.to_vec();
+    let mut left = vec![rows[0].clone()];
+    let mut right = vec![rows[rows.len() - 1].clone()];
+    for level in 1..c.len() {
+        for i in 0..c.len() - level {
+            rows[i] =
+                std::array::from_fn(|axis| &(&rows[i][axis] * &s) + &(&rows[i + 1][axis] * &t));
+        }
+        left.push(rows[0].clone());
+        right.push(rows[c.len() - level - 1].clone());
+    }
+    right.reverse();
+    (left, right)
+}
+
+/// Raises straight charts to cubics and splits every chart into `pieces`
+/// equal parts, exactly, so that stations of three or more rails have
+/// controls between the guided points to move. Every section's
+/// curves and their correspondence are unchanged.
+fn refine(
+    common: Vec<Vec<crate::loft::math::Interval>>,
+    pieces: i64,
+) -> Vec<Vec<crate::loft::math::Interval>> {
+    let third = Real::from(Rational::from_ratio(1, 3).expect("nonzero"));
+    common
+        .into_iter()
+        .map(|intervals| {
+            intervals
+                .into_iter()
+                .flat_map(|interval| {
+                    let sections: Vec<Controls> = interval
+                        .sections
+                        .into_iter()
+                        .map(|c| match c.as_slice() {
+                            [a, b] => vec![
+                                a.clone(),
+                                std::array::from_fn(|i| &(&(&a[i] + &a[i]) + &b[i]) * &third),
+                                std::array::from_fn(|i| &(&(&b[i] + &b[i]) + &a[i]) * &third),
+                                b.clone(),
+                            ],
+                            _ => c,
+                        })
+                        .collect();
+                    let [lo, hi] = interval.bounds;
+                    let width = &hi - &lo;
+                    (0..pieces)
+                        .map(|k| {
+                            let a = Rational::from_ratio(k, pieces).expect("nonzero");
+                            let b = Rational::from_ratio(k + 1, pieces).expect("nonzero");
+                            crate::loft::math::Interval {
+                                bounds: [&lo + &(&width * &a), &lo + &(&width * &b)],
+                                sections: sections
+                                    .iter()
+                                    .map(|c| {
+                                        let upper = if b == q(1) {
+                                            c.clone()
+                                        } else {
+                                            split_controls(c, &b).0
+                                        };
+                                        if a.is_zero() {
+                                            upper
+                                        } else {
+                                            split_controls(&upper, &(&a / &b)).1
+                                        }
+                                    })
+                                    .collect(),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn rail_local(layout: &Layout, rail: &Rail) -> f64 {
@@ -925,10 +1406,12 @@ pub(super) fn definition(
     if tolerance.sign() != Sign::Positive {
         return Err(bad("a guided loft needs a positive tolerance"));
     }
-    if rails.is_empty() || rails.len() > 2 {
+    // No rails: the plain loft fitted numerically, where the exact loft has
+    // no certificate.
+    if rails.len() > MAX_RAILS {
         return Err(refusal(
             "loft.rails-unsupported",
-            "a guided loft takes one or two rails; three or more need a warped station map",
+            "a guided loft takes at most sixteen rails",
         ));
     }
     let crate::loft::Sections::Corresponding(crate::loft::Correspondence {
@@ -941,6 +1424,13 @@ pub(super) fn definition(
             "loft.rails-empty",
             "a loft with rails needs nonempty sections",
         ));
+    };
+    let common = if rails.len() >= 3 {
+        // Two pieces a rail at least, so the controls stay denser than the
+        // guided points and follow the field closely.
+        refine(common, WARP_PIECES.max(2 * rails.len() as i64))
+    } else {
+        common
     };
     let n = sections.len();
     let tol = tolerance.to_f64_nearest();
@@ -1154,16 +1644,19 @@ pub(super) fn definition(
         }
         guided_rails.push(rail);
     }
-    if let [a, b] = guided_rails.as_slice() {
+    for (i, a) in guided_rails.iter().enumerate() {
         let pa = a.path.at(a.crossings[0], dec)?.0;
-        let pb = b.path.at(b.crossings[0], dec)?.0;
-        if norm(sub(pa, pb)) <= 1e-9 * size {
-            return Err(refusal(
-                "loft.rails-meet",
-                "two rails start at one point of the first section",
-            ));
+        for b in &guided_rails[i + 1..] {
+            let pb = b.path.at(b.crossings[0], dec)?.0;
+            if norm(sub(pa, pb)) <= 1e-9 * size {
+                return Err(refusal(
+                    "loft.rails-meet",
+                    "two rails start at one point of the first section",
+                ));
+            }
         }
     }
+    let kept = Kept::find(&layout, &wires, &guided_rails, size, dec)?;
     let guided = Guided {
         layout,
         plain,
@@ -1172,6 +1665,7 @@ pub(super) fn definition(
         rails: guided_rails,
         ids: rails,
         size,
+        kept,
     };
 
     // Certified station refinement: split every span whose rail bound

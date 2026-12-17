@@ -761,7 +761,20 @@ fn build(
             rails,
         } => {
             let (body, radius) = if rails.is_empty() {
-                crate::loft::build(model, recipe, sections, *shape, &step.id, profiles, dec)?
+                match crate::loft::build(model, recipe, sections, *shape, &step.id, profiles, dec) {
+                    // Without an exact certificate, the numerical entry fits
+                    // the plain loft under its stated tolerance instead
+                    // (RECIPE.md section 4.12.1).
+                    Err(refusal) if refusal.code == "loft.admissibility-unproven" => {
+                        match numerical_sweep.as_deref_mut() {
+                            Some(context) => {
+                                context.guided_loft(model, recipe, step, profiles, dec)?
+                            }
+                            None => return Err(refusal),
+                        }
+                    }
+                    built => built?,
+                }
             } else {
                 let context = numerical_sweep.as_deref_mut().ok_or_else(|| {
                     Refusal::new(
@@ -1079,21 +1092,72 @@ fn build(
             };
             BodyValue { body, radius }
         }
-        Operation::Imprint { target, tool } => {
+        Operation::Imprint {
+            target,
+            tool,
+            path,
+            direction,
+            faces,
+        } => {
             let a = &bodies[target];
-            let b = &bodies[tool];
-            require_material(model, &[a.body, b.body])?;
-            let body = catallax_boolean::imprint_body(model, a.body, b.body, dec)
-                .map_err(|e| e.refusal)?
-                .body;
+            require_material(model, &[a.body])?;
+            let answer = match (tool, path) {
+                (Some(tool), None) => {
+                    let b = &bodies[tool];
+                    require_material(model, &[b.body])?;
+                    catallax_boolean::imprint_body(model, a.body, b.body, dec)
+                }
+                (None, Some(path)) => {
+                    let path = &paths[path];
+                    match direction {
+                        // RECIPE.md section 4.23: the curves lie on the target.
+                        None => {
+                            let wire = crate::surface_tools::path_wire(model, path, dec)?;
+                            catallax_boolean::imprint_body(model, a.body, wire, dec)
+                        }
+                        // The curves projected along the direction: where
+                        // the sheet they sweep meets the chosen faces.
+                        Some(direction) => {
+                            let sheet = crate::surface_tools::swept_sheet(
+                                model,
+                                path,
+                                &vector(direction),
+                                &a.radius,
+                                &[],
+                                dec,
+                            )?;
+                            let sheet = match sheet {
+                                Some(sheet) => sheet,
+                                None => catallax_topology::empty(model),
+                            };
+                            if faces.is_empty() {
+                                catallax_boolean::imprint_body(model, a.body, sheet, dec)
+                            } else {
+                                let chosen =
+                                    crate::surface_tools::chosen_faces(model, a.body, faces, dec)?;
+                                if model.body(sheet).kind == BodyKind::Empty {
+                                    catallax_boolean::imprint_body(model, a.body, sheet, dec)
+                                } else {
+                                    catallax_boolean::imprint_faces(
+                                        model, a.body, &chosen, sheet, dec,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => unreachable!("the recipe check gives an imprint exactly one tool"),
+            };
             BodyValue {
-                body,
+                body: answer.map_err(|e| e.refusal)?.body,
                 radius: a.radius.clone(),
             }
         }
         Operation::Split {
             target,
             plane,
+            path,
+            direction,
             keep,
         } => {
             let a = &bodies[target];
@@ -1102,15 +1166,31 @@ fn build(
                 step: step.id.clone(),
                 role: catallax_recipe::Role::Cut,
             };
-            let plane = crate::profile::placement(plane, dec)?;
-            let (tool, _) = catallax_boolean::half_space(model, &plane, &a.radius, vec![cut])?;
-            let op = match keep {
-                catallax_recipe::SplitSide::Above => BoolOp::Intersect,
-                catallax_recipe::SplitSide::Below => BoolOp::Subtract,
+            let body = match (plane, path, direction) {
+                (Some(plane), None, None) => {
+                    let plane = crate::profile::placement(plane, dec)?;
+                    let (tool, _) =
+                        catallax_boolean::half_space(model, &plane, &a.radius, vec![cut])?;
+                    let op = match keep {
+                        catallax_recipe::SplitSide::Above => BoolOp::Intersect,
+                        catallax_recipe::SplitSide::Below => BoolOp::Subtract,
+                    };
+                    catallax_boolean::boolean_merging_gaps(model, a.body, tool, op, dec)
+                        .map_err(|e| e.refusal)?
+                        .body
+                }
+                (None, Some(path), Some(direction)) => crate::surface_tools::split_by_path(
+                    model,
+                    a.body,
+                    &a.radius,
+                    &paths[path],
+                    &vector(direction),
+                    *keep,
+                    cut,
+                    dec,
+                )?,
+                _ => unreachable!("the recipe check gives a split a plane or a path and direction"),
             };
-            let body = catallax_boolean::boolean_merging_gaps(model, a.body, tool, op, dec)
-                .map_err(|e| e.refusal)?
-                .body;
             BodyValue {
                 body,
                 radius: a.radius.clone(),
@@ -1536,13 +1616,46 @@ fn build(
         }
         Operation::Offset { body, distance } => {
             let input = &bodies[body];
-            let result = crate::distance_build::offset(
+            let exact = |model: &mut Model, dec: &mut Decider| {
+                crate::distance_build::offset(
+                    model,
+                    input.body,
+                    &distance.value().clone().into(),
+                    &step.id,
+                    dec,
+                )
+            };
+            // An inward offset of a convex spline prism has fitted walls.
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                if distance.value().sign() != catallax_numbers::Sign::Negative {
+                    return Err(refusal);
+                }
+                context.spline_prism(
+                    model,
+                    input,
+                    crate::distance_build::spline_prism::Request::Inset,
+                    &distance.value().abs(),
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some(result) = exact_or_fitted(
+                numerical.as_deref_mut(),
+                false,
+                step,
                 model,
-                input.body,
-                &distance.value().clone().into(),
-                &step.id,
                 dec,
-            )?;
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
+            };
             BodyValue {
                 body: crate::distance_build::inherit_marks(model, input.body, result),
                 radius: &input.radius + &distance.value().abs(),
@@ -1554,14 +1667,48 @@ fn build(
             thickness,
         } => {
             let input = &bodies[body];
-            let result = crate::distance_build::shell(
+            let exact = |model: &mut Model, dec: &mut Decider| {
+                crate::distance_build::shell(
+                    model,
+                    input.body,
+                    open,
+                    &thickness.value().clone().into(),
+                    &step.id,
+                    dec,
+                )
+            };
+            // A shell of a convex spline prism that keeps its sides has
+            // fitted walls.
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                context.spline_prism(
+                    model,
+                    input,
+                    crate::distance_build::spline_prism::Request::Shell {
+                        open,
+                        step: &step.id,
+                    },
+                    thickness.value(),
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some(result) = exact_or_fitted(
+                numerical.as_deref_mut(),
+                false,
+                step,
                 model,
-                input.body,
-                open,
-                &thickness.value().clone().into(),
-                &step.id,
                 dec,
-            )?;
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
+            };
             BodyValue {
                 body: crate::distance_build::inherit_marks(model, input.body, result),
                 radius: input.radius.clone(),

@@ -11,6 +11,7 @@ use crate::{BSplineCurve, BSplineSurface, Isometry, Point3, Pose, SplineBoundary
 mod grid;
 pub use grid::{RationalGridEmbedding, RationalPatchGrid};
 mod pair;
+pub(crate) use ball_bounds::BallBounds;
 pub(crate) use pair::curve_hulls_disjoint;
 pub use pair::{
     AtlasPairMeeting, OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece,
@@ -29,10 +30,13 @@ pub use section::{
     PatchSectionBranch, RationalPatchSection, SectionBranchApproximation, SectionCandidate,
     SectionHits, SectionSearch, SectionSurface, SectionTracePiece,
 };
+mod ball_bounds;
 mod boundary;
 mod join;
 
 pub(crate) const MAX_PROOF_CELLS: usize = 16_384;
+/// Precision of the enclosures that screen a seam identity's coefficients.
+const SEAM_SCREEN_BITS: u32 = 64;
 const MAX_PROOF_DEPTH: u32 = 24;
 
 type Domain = [[Rational; 2]; 2];
@@ -100,6 +104,30 @@ impl Span {
                 ]
             })
         })
+    }
+}
+
+/// Derivative enclosures of an atlas cell from its whole source span, in
+/// place of the cell's interval jets.
+#[derive(Clone, Copy)]
+enum DerivativeBounds<'a> {
+    /// Exact rational numerators.
+    Exact(&'a PolynomialBounds),
+    /// Algebraic numerators enclosed once, in balls.
+    Balls(&'a BallBounds),
+}
+
+impl DerivativeBounds<'_> {
+    fn derivatives(
+        self,
+        cell: &Domain,
+        bits: u32,
+        dec: &mut Decider,
+    ) -> Result<[[Ball; 3]; 2], Refusal> {
+        match self {
+            Self::Exact(bounds) => bounds.derivatives(cell, bits, dec),
+            Self::Balls(bounds) => bounds.derivatives(cell, bits, dec),
+        }
     }
 }
 
@@ -265,6 +293,89 @@ pub(crate) fn exact_sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusa
         Outcome::NotExact(error) => Err(Refusal::from(error)),
         Outcome::Refused(error) => Err(error),
     }
+}
+
+/// Whether span `a` joins span `b` along their shared knot line of `axis`
+/// with one tangent plane and one orientation. With `check_position` the two
+/// rows must also be the same points.
+fn seam(
+    a: &Span,
+    b: &Span,
+    axis: usize,
+    check_position: bool,
+    screen: bool,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let left_value = RealPoly::constant(2, Real::from_rational(a.domain[axis][1].clone()));
+    let right_value = RealPoly::constant(2, Real::from_rational(b.domain[axis][0].clone()));
+    let zero = |poly: &RealPoly, dec: &mut Decider| -> Result<bool, Refusal> {
+        let terms = poly.terms();
+        // A coefficient whose enclosure excludes zero settles the identity
+        // without an exact zero proof of the coefficients before it.
+        if screen {
+            for (_, coefficient) in &terms {
+                if !dec
+                    .enclose_at(coefficient, SEAM_SCREEN_BITS)?
+                    .contains_zero()
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        for (_, coefficient) in terms {
+            if exact_sign(&coefficient, dec)? != Sign::Zero {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if check_position {
+        let left = a
+            .coordinates
+            .each_ref()
+            .map(|poly| poly.substitute(axis, &left_value));
+        let right = b
+            .coordinates
+            .each_ref()
+            .map(|poly| poly.substitute(axis, &right_value));
+        for (a, b) in left[..3].iter().zip(&right[..3]) {
+            if !zero(&(a * &right[3] - b * &left[3]), dec)? {
+                return Err(Refusal::new(
+                    "shapes.rational-atlas-open",
+                    "identified atlas rows have different exact positions",
+                ));
+            }
+        }
+    }
+    let left = a
+        .normal_polynomials()
+        .each_ref()
+        .map(|poly| poly.substitute(axis, &left_value));
+    let right = b
+        .normal_polynomials()
+        .each_ref()
+        .map(|poly| poly.substitute(axis, &right_value));
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        if !zero(&(&left[i] * &right[j] - &left[j] * &right[i]), dec)? {
+            return Ok(false);
+        }
+    }
+    let mut at = [Real::zero(), Real::zero()];
+    at[1 - axis] =
+        Real::from_rational((&a.domain[1 - axis][0] + &a.domain[1 - axis][1]).mul_pow2(-1));
+    let left = left.map(|poly| poly.eval_real(&at));
+    let right = right.map(|poly| poly.eval_real(&at));
+    let dot = left
+        .iter()
+        .zip(&right)
+        .fold(Real::zero(), |sum, (a, b)| sum + a * b);
+    if exact_sign(&dot, dec)? != Sign::Positive {
+        return Err(Refusal::new(
+            "shapes.rational-atlas-folded",
+            "identified regular atlas rows have opposing normal orientations",
+        ));
+    }
+    Ok(true)
 }
 
 fn midpoint(domain: &Domain) -> [Rational; 2] {
@@ -449,14 +560,36 @@ impl RationalPatch {
         bounds: &PolynomialBounds,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        Self::certified(carrier, 0, 1, Some(bounds), false, dec)
+        Self::certified(
+            carrier,
+            0,
+            1,
+            Some(DerivativeBounds::Exact(bounds)),
+            false,
+            dec,
+        )
+    }
+
+    pub(crate) fn new_cell_with_ball_bounds(
+        carrier: BSplineSurface,
+        bounds: &BallBounds,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Self::certified(
+            carrier,
+            0,
+            1,
+            Some(DerivativeBounds::Balls(bounds)),
+            false,
+            dec,
+        )
     }
 
     fn certified(
         carrier: BSplineSurface,
         max_depth: u32,
         max_cells: usize,
-        polynomial: Option<&PolynomialBounds>,
+        polynomial: Option<DerivativeBounds<'_>>,
         regular: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -488,8 +621,22 @@ impl RationalPatch {
                     .all(|(value, [lo, hi])| value >= lo && value <= hi)
             })
             .expect("active spline rectangle has a centre span");
-        let center = center_rational.map(Real::from_rational);
-        let [a, b] = span.derivatives(&center);
+        let center = center_rational.clone().map(Real::from_rational);
+        let [a, b] = match polynomial {
+            // Only the cell's projected margin is proved, for whatever fixed
+            // projection it uses. Rounded centre tangents from the span's ball
+            // nets spare enclosing exact algebraic ones on every cell.
+            Some(DerivativeBounds::Balls(bounds)) => bounds
+                .rounded_tangents(&center_rational, dec)?
+                .map(|[x, y, z]| {
+                    Vector3::new(
+                        Real::from_rational(x),
+                        Real::from_rational(y),
+                        Real::from_rational(z),
+                    )
+                }),
+            _ => span.derivatives(&center),
+        };
         // Use the unit-domain metric, not the arbitrary units of authored knots.
         let a = a.scaled(&Real::from_rational(widths[0].clone()));
         let b = b.scaled(&Real::from_rational(widths[1].clone()));
@@ -706,65 +853,44 @@ impl RationalPatch {
     ) -> Result<bool, Refusal> {
         assert_eq!(self.data.spans.len(), 1);
         assert_eq!(other.data.spans.len(), 1);
-        let a = &self.data.spans[0];
-        let b = &other.data.spans[0];
-        let left_value = RealPoly::constant(2, Real::from_rational(a.domain[axis][1].clone()));
-        let right_value = RealPoly::constant(2, Real::from_rational(b.domain[axis][0].clone()));
-        let zero = |poly: &RealPoly, dec: &mut Decider| -> Result<bool, Refusal> {
-            for (_, coefficient) in poly.terms() {
-                if exact_sign(&coefficient, dec)? != Sign::Zero {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        };
-        if check_position {
-            let left = a
-                .coordinates
-                .each_ref()
-                .map(|poly| poly.substitute(axis, &left_value));
-            let right = b
-                .coordinates
-                .each_ref()
-                .map(|poly| poly.substitute(axis, &right_value));
-            for (a, b) in left[..3].iter().zip(&right[..3]) {
-                if !zero(&(a * &right[3] - b * &left[3]), dec)? {
-                    return Err(Refusal::new(
-                        "shapes.rational-atlas-open",
-                        "identified atlas rows have different exact positions",
-                    ));
-                }
-            }
-        }
-        let left = a
-            .normal_polynomials()
-            .each_ref()
-            .map(|poly| poly.substitute(axis, &left_value));
-        let right = b
-            .normal_polynomials()
-            .each_ref()
-            .map(|poly| poly.substitute(axis, &right_value));
-        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
-            if !zero(&(&left[i] * &right[j] - &left[j] * &right[i]), dec)? {
-                return Ok(false);
-            }
-        }
-        let mut at = [Real::zero(), Real::zero()];
-        at[1 - axis] =
-            Real::from_rational((&a.domain[1 - axis][0] + &a.domain[1 - axis][1]).mul_pow2(-1));
-        let left = left.map(|poly| poly.eval_real(&at));
-        let right = right.map(|poly| poly.eval_real(&at));
-        let dot = left
-            .iter()
-            .zip(&right)
-            .fold(Real::zero(), |sum, (a, b)| sum + a * b);
-        if exact_sign(&dot, dec)? != Sign::Positive {
-            return Err(Refusal::new(
-                "shapes.rational-atlas-folded",
-                "identified regular atlas rows have opposing normal orientations",
-            ));
-        }
-        Ok(true)
+        seam(
+            &self.data.spans[0],
+            &other.data.spans[0],
+            axis,
+            check_position,
+            false,
+            dec,
+        )
+    }
+
+    /// The same join decision as [`Self::seam`], made once from the source
+    /// spans that two atlas cells restrict. A cell's span polynomials are its
+    /// source span's polynomials in the same global parameters, so every cell
+    /// pair along one knot line between the same two source spans gets this
+    /// answer: an identity of polynomials holds on a subinterval exactly when
+    /// it holds on the span, and the normals of a regular cover never vanish,
+    /// so their orientation along the line has one sign. Coefficients are
+    /// screened by enclosure first, so a crease needs no exact zero proof.
+    pub(crate) fn source_seam(
+        source: &BSplineSurface,
+        spans: [[usize; 2]; 2],
+        axis: usize,
+        check_position: bool,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let [a, b] = spans.map(|indices| {
+            let knots = source.knots();
+            let domain = std::array::from_fn(|axis| {
+                [
+                    knots[axis][indices[axis]].clone(),
+                    knots[axis][indices[axis] + 1].clone(),
+                ]
+            });
+            source
+                .span_polynomials(indices, dec)
+                .map(|coordinates| Span::new(indices, domain, coordinates))
+        });
+        seam(&a?, &b?, axis, check_position, true, dec)
     }
 
     /// The unchanged exact rational definition, including knots and weights.

@@ -337,15 +337,31 @@ fn contains(
     ))
 }
 
+/// Fitted faces of the source whose sections with the tool a certified
+/// finite record supplies, by key: the tool edges that go through them,
+/// with the tool edge's key, the face's key and the point.
+pub(crate) struct CertifiedSections {
+    pub faces: BTreeSet<String>,
+    /// The least radius of curvature a walk on those faces assumes: the
+    /// rolling radius, or 1 mm where no rolling face is certified.
+    pub radius: f64,
+    pub crossings: Vec<(String, String, [f64; 3])>,
+    /// How many clipped arcs each rolling face's certified band has inside
+    /// each tool face, by the face's key and the tool face's key.
+    pub arcs: Vec<(String, String, usize)>,
+}
+
 /// The Boolean of `source` with the tool's shells. `key` names the new
 /// entities, and `origins` gives the origins of a face of the source by its
-/// key.
+/// key. `certified` holds the finite sections of fitted faces the tool may
+/// reach.
 pub(crate) fn boolean(
     source: &NumericalBody,
     tool: &[ToolShell],
     kind: BooleanKind,
     key: &str,
     origins: &dyn Fn(&str) -> Vec<Origin>,
+    certified: Option<&CertifiedSections>,
     dec: &mut Decider,
 ) -> Result<Built, Refusal> {
     for face in &source.definition().faces {
@@ -388,6 +404,13 @@ pub(crate) fn boolean(
         }
     }
     let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
+    // New edges on certified sections are long fitted curves on fitted
+    // faces; their proofs start each cell near the depth its neighbour needed.
+    let bounds = if certified.is_some() {
+        bounds.sectioned()
+    } else {
+        bounds
+    };
     let tool_bounds = Ball::with_series_reciprocals(|| {
         catallax_topology::numerical::boolean_operand_bounds(
             &tool_definition,
@@ -397,7 +420,7 @@ pub(crate) fn boolean(
         )
     })?;
     let floor = source.tolerances().floor_mm.to_f64_nearest();
-    let target = Operand::read(
+    let mut target = Operand::read(
         source.definition(),
         source.native_trims(),
         &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
@@ -454,10 +477,58 @@ pub(crate) fn boolean(
         tolerance: fit,
     };
 
+    let mut found = section::Certified::default();
+    if let Some(certified) = certified {
+        target.localise(source.definition(), &certified.faces, certified.radius, dec)?;
+        let face_of = |key: &str| {
+            target
+                .faces
+                .iter()
+                .position(|face| face.key == key)
+                .map(|index| target.group_of[index])
+                .ok_or_else(|| {
+                    refuse(
+                        "boolean.tolerant-section",
+                        format!("certified face {key} is not in the source"),
+                    )
+                })
+        };
+        for face in &certified.faces {
+            found.faces.insert(face_of(face)?);
+        }
+        for (edge, face, point) in &certified.crossings {
+            let index = tool
+                .edges
+                .iter()
+                .position(|own| own.key == *edge)
+                .ok_or_else(|| {
+                    refuse(
+                        "boolean.tolerant-section",
+                        format!("certified crossing names no tool edge {edge}"),
+                    )
+                })?;
+            found.crossings.push((index, face_of(face)?, *point));
+        }
+        for (face, tool_face, count) in &certified.arcs {
+            let other = tool
+                .faces
+                .iter()
+                .position(|own| own.key == *tool_face)
+                .map(|index| tool.group_of[index])
+                .ok_or_else(|| {
+                    refuse(
+                        "boolean.tolerant-section",
+                        format!("certified section names no tool face {tool_face}"),
+                    )
+                })?;
+            found.arcs.insert([face_of(face)?, other], *count);
+        }
+    }
+    let operands = [&target, &tool];
     let contacts = section::contacts(operands, &settings, dec)?;
-    let physical = section::crossings(operands, &contacts, &settings, dec)?;
-    let mut traces = section::physical_traces(operands, &physical, &settings, dec)?;
-    section::unseen(operands, &contacts, &mut traces, &settings, dec)?;
+    let physical = section::crossings(operands, &contacts, &found, &settings, dec)?;
+    let mut traces = section::physical_traces(operands, &physical, &found, &settings, dec)?;
+    section::unseen(operands, &contacts, &found, &mut traces, &settings, dec)?;
     let target = target.unseamed(floor, dec)?;
     let tool = tool.unseamed(floor, dec)?;
     let operands = [&target, &tool];
@@ -1283,6 +1354,7 @@ mod tests {
             BooleanKind::Subtract,
             "clear",
             &|_| Vec::new(),
+            None,
             &mut dec,
         )
         .unwrap();

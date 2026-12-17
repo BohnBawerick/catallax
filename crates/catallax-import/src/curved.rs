@@ -414,11 +414,23 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
                 };
                 boxes.push(around(&c.origin, &radius));
                 if let Some(a) = axial {
-                    // Only a section square to the axis has one axial position.
-                    if !is_zero(&cross(&c.axis, &a.axis)) {
-                        return None;
+                    let norm = dot(&a.axis, &a.axis);
+                    let t = &dot(&sub(&c.origin, &a.origin), &a.axis) / &norm;
+                    if is_zero(&cross(&c.axis, &a.axis)) {
+                        // A section square to the axis has one axial position.
+                        ts.push(t);
+                    } else {
+                        // Any other section lies in the cube of half-width
+                        // `radius` about its centre, so its axial positions
+                        // lie within that cube's projection on the axis.
+                        let reach = a
+                            .axis
+                            .iter()
+                            .fold(Rational::zero(), |sum, v| &sum + &v.abs());
+                        let spread = &(&radius * &reach) / &norm;
+                        ts.push(&t - &spread);
+                        ts.push(&t + &spread);
                     }
-                    ts.push(&dot(&sub(&c.origin, &a.origin), &a.axis) / &dot(&a.axis, &a.axis));
                 }
             }
             Curve::BSpline(_) => return None,
@@ -476,6 +488,63 @@ pub(crate) fn scratch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cylinder_band_with_tilted_rims_keeps_a_sound_box() {
+        use crate::recognize::{FaceLoop, OrientedEdge, Placement, Vertex};
+        use catallax_numbers::Rational;
+        let q = |s: &str| Rational::parse(s).unwrap();
+        let v = |x: &str, y: &str, z: &str| [q(x), q(y), q(z)];
+        let rim = |z: &str, tilt: &str| {
+            let point = Vertex {
+                name: format!("#v{z}"),
+                point: v("1", "0", z),
+            };
+            OrientedEdge {
+                edge: format!("#e{z}"),
+                start: point.clone(),
+                end: point,
+                curve_same_sense: true,
+                curve: crate::Curve::Circle(
+                    Placement {
+                        origin: v("0", "0", z),
+                        axis: v("0", tilt, "1"),
+                        ref_dir: v("1", "0", "0"),
+                    },
+                    q("1"),
+                ),
+                forward: true,
+            }
+        };
+        let band = |tilt: &str| crate::Face {
+            name: "#f".into(),
+            surface: crate::Surface::Cylinder(
+                Placement {
+                    origin: v("0", "0", "0"),
+                    axis: v("0", "0", "1"),
+                    ref_dir: v("1", "0", "0"),
+                },
+                q("1"),
+            ),
+            same_sense: true,
+            loops: ["0", "2"]
+                .map(|z| FaceLoop {
+                    outer: z == "0",
+                    orientation: true,
+                    edges: vec![rim(z, tilt)],
+                    vertex: None,
+                })
+                .into(),
+        };
+        // Rims square to the axis span it exactly; the box adds the radius.
+        let square = super::face_bounds(&band("0")).unwrap();
+        assert_eq!(square, [v("-1", "-1", "-1"), v("1", "1", "3")]);
+        // Rims a rotated copy writes are rarely exactly square to the axis.
+        // Each rim's axial span grows by the reach of its radius-1 cube along
+        // the unit axis, 1 either way, instead of the box being lost.
+        let tilted = super::face_bounds(&band("1/1000")).unwrap();
+        assert_eq!(tilted, [v("-1", "-1", "-2"), v("1", "1", "4")]);
+    }
+
     #[test]
     fn spline_face_bounds_include_interior_controls() {
         let file = crate::read_step(include_bytes!("../tests/fixtures/spline-roof.step")).unwrap();

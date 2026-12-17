@@ -362,7 +362,7 @@ fn publish_sweep_definition(
         body: swept.into_body(),
         recipe_work: current_operation_work().used,
         sweep_checks: checks,
-        deformation: None,
+        bounds: None,
     };
     let publication = if export_tolerance.is_some() {
         Publication::Legacy
@@ -401,7 +401,7 @@ fn publish_saved_recipe(
         body,
         recipe_work: current_operation_work().used,
         sweep_checks: Value::Null,
-        deformation: None,
+        bounds: None,
     };
     publish(
         admitted,
@@ -475,7 +475,7 @@ fn publish(
         body,
         recipe_work,
         sweep_checks,
-        deformation,
+        bounds,
     } = admitted;
     let admitted_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
@@ -532,8 +532,8 @@ fn publish(
             "largest_entity_tolerance_mm": body.tolerances().largest_mm().to_string()
         });
     }
-    if let Some(deformation) = deformation {
-        manifest["numerical"]["deformation"] = deformation;
+    if let Some((key, bounds)) = bounds {
+        manifest["numerical"][key] = bounds;
     }
     Ok(manifest)
 }
@@ -708,7 +708,8 @@ struct Admitted {
     body: numerical::NumericalBody,
     recipe_work: u64,
     sweep_checks: Value,
-    deformation: Option<Value>,
+    /// What a refit proved, under the manifest key it is written to.
+    bounds: Option<(&'static str, Value)>,
 }
 
 impl Admitted {
@@ -722,22 +723,29 @@ impl Admitted {
         if let Some(tolerance) = export_tolerance {
             check_entity_tolerance(built.body(), tolerance)?;
         }
+        let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
+            bounds
+                .iter()
+                .map(|(key, value)| (key.clone(), json!(value.to_string())))
+                .collect::<serde_json::Map<_, _>>()
+        };
         let deformation = built.deform_bounds().map(|bounds| {
-            let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
-                bounds
-                    .iter()
-                    .map(|(key, value)| (key.clone(), json!(value.to_string())))
-                    .collect::<serde_json::Map<_, _>>()
-            };
-            json!({"scope":"refit-to-warped-source", "reference":"warped-input-geometry",
-                "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)})
+            (
+                "deformation",
+                json!({"scope":"refit-to-warped-source", "reference":"warped-input-geometry",
+                "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)}),
+            )
+        });
+        let offset = built.offset_bounds().map(|bounds| {
+            ("offset", json!({"scope":"fitted-wall-to-exact-offset", "reference":"inward-offset-of-input-side",
+                "face_upper_mm":upper_mm(&bounds.faces)}))
         });
         let (body, _, _) = Arc::unwrap_or_clone(built).into_parts();
         Ok(Self {
             body,
             recipe_work: current_operation_work().used,
             sweep_checks: Value::Null,
-            deformation,
+            bounds: deformation.or(offset),
         })
     }
 
@@ -747,7 +755,7 @@ impl Admitted {
             body: built.into_hole().into_body(),
             recipe_work: current_operation_work().used - assembly,
             sweep_checks: Value::Null,
-            deformation: None,
+            bounds: None,
         }
     }
 }
@@ -854,7 +862,7 @@ fn admit_sweep(
         body: built.body,
         recipe_work,
         sweep_checks: serde_json::to_value(built.checks).expect("finite sweep checks"),
-        deformation: None,
+        bounds: None,
     })
 }
 
@@ -968,7 +976,7 @@ fn admit_exact(
         body,
         recipe_work,
         sweep_checks: Value::Null,
-        deformation: None,
+        bounds: None,
     })
 }
 

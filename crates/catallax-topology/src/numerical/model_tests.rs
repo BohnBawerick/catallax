@@ -362,6 +362,131 @@ fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
     }
 }
 
+#[test]
+fn a_piece_of_a_proved_edge_keeps_its_bounds_on_the_same_face_copies() {
+    use catallax_shapes::{BSplineCurve, Point3};
+
+    let mut dec = Decider::default();
+    // The wall's straight edge from (1, 0, 0) to (1, 0, 1), off the wall, its
+    // wall copy bowed along the edge by 3 b t (1 - t), and its plane copy
+    // exact.
+    let definition = gapped("1.0006");
+    let index = definition
+        .edges
+        .iter()
+        .position(|edge| edge.vertices == [1, 4])
+        .unwrap();
+    let key = definition.edges[index].key.clone();
+    let line = |controls: &[[&str; 2]]| {
+        let degree = controls.len() - 1;
+        let mut knots = vec![q("0"); degree + 1];
+        knots.extend(vec![q("1"); degree + 1]);
+        BSplineCurve::new(
+            degree,
+            knots,
+            controls
+                .iter()
+                .map(|[u, v]| Point3::new(q(u).into(), q(v).into(), 0.into()))
+                .collect(),
+            vec![catallax_numbers::Real::one(); degree + 1],
+            &mut Decider::default(),
+        )
+        .unwrap()
+    };
+    let wall = line(&[
+        ["0", "0"],
+        ["0", "1003/3000"],
+        ["0", "2003/3000"],
+        ["0", "1"],
+    ]);
+    let plane = line(&[["1", "0"], ["1", "1"]]);
+    let native =
+        |face: usize, use_index: usize, edge: &str, curve: &BSplineCurve| NumericalNativeTrim {
+            face: format!("f{face}"),
+            boundary: 0,
+            use_index,
+            edge: edge.into(),
+            curve: curve.clone(),
+            tag: CopyTag::Independent,
+        };
+    let source = build_with_native_trims(
+        definition.clone(),
+        vec![native(2, 1, &key, &plane), native(4, 3, &key, &wall)],
+        NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let bounds = source.boolean_edge_bounds(&mut dec).unwrap();
+    let whole = bounds.as_map()[key.as_str()].clone();
+    assert!(whole > q("0.0007"), "{whole}");
+
+    // Split it at a quarter of its height, where the bow is three quarters
+    // of its largest.
+    let split = |wall_lower: &BSplineCurve| {
+        let mut next = definition.clone();
+        next.vertices.push(NumericalVertex {
+            key: "v6".into(),
+            position: [q("1"), q("0"), q("1/4")],
+        });
+        let mut lower = next.edges[index].clone();
+        lower.key = "lower".into();
+        lower.parameters = [q("0"), q("1/4")];
+        lower.vertices = [1, 6];
+        let mut upper = next.edges[index].clone();
+        upper.key = "upper".into();
+        upper.parameters = [q("1/4"), q("1")];
+        upper.vertices = [6, 4];
+        next.edges[index] = lower;
+        next.edges.push(upper);
+        let upper = next.edges.len() - 1;
+        let trim = |edge, sense, uv: [[&str; 2]; 2]| NumericalTrim {
+            tag: CopyTag::Independent,
+            edge,
+            sense,
+            uv: uv.map(|p| p.map(q)),
+        };
+        next.faces[2].loops[0].splice(
+            1..2,
+            [
+                trim(index, Sense::Same, [["1", "0"], ["1", "1/4"]]),
+                trim(upper, Sense::Same, [["1", "1/4"], ["1", "1"]]),
+            ],
+        );
+        next.faces[4].loops[0].splice(
+            3..4,
+            [
+                trim(upper, Sense::Reversed, [["0", "1"], ["0", "1/4"]]),
+                trim(index, Sense::Reversed, [["0", "1/4"], ["0", "0"]]),
+            ],
+        );
+        let natives = vec![
+            native(2, 1, "lower", &plane),
+            native(2, 2, "upper", &plane),
+            native(4, 3, "upper", &wall),
+            native(4, 4, "lower", wall_lower),
+        ];
+        let body = source
+            .rebuild_with_certified_edges(next, natives, &bounds, &mut Decider::default())
+            .unwrap();
+        tolerance::proved_uses(&body.definition, &body.evidence)[&index]
+            .values()
+            .max()
+            .unwrap()
+            .clone()
+    };
+    // On the same copies the lower piece keeps the whole edge's bound.
+    assert_eq!(split(&wall), whole);
+    // A copy of its own is measured afresh, over the piece alone.
+    let own = line(&[
+        ["0", "0"],
+        ["0", "2003/6000"],
+        ["0", "4003/6000"],
+        ["0", "1"],
+    ]);
+    let fresh = split(&own);
+    assert!(fresh < whole, "{fresh} against {whole}");
+}
+
 /// The quarter cylinder with its wall this far off its edges.
 fn gapped(radius: &str) -> NumericalDefinition {
     let mut definition = quarter();

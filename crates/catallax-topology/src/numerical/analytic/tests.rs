@@ -1,6 +1,8 @@
 use super::*;
 use catallax_shapes::{Circle, Plane, RPoint3, RVector3};
 
+mod near_zero;
+
 fn q(value: &str) -> Rational {
     Rational::parse(value).unwrap()
 }
@@ -620,6 +622,30 @@ fn admits_within<T>(main_work: u64, admit: impl FnOnce() -> Result<T, Refusal>) 
     assert!(!work.exhausted);
 }
 
+// Runs `refuse` inside the work the base revision charged the same call to
+// admit it, and expects a proved invalid trim: the 128-bit filter decides
+// it, so the refusal needs no proof work beyond the base's.
+fn refuses_within<T: std::fmt::Debug>(
+    main_work: u64,
+    message: &str,
+    refuse: impl FnOnce() -> Result<T, Refusal>,
+) {
+    let (result, work) = with_operation_budget(main_work, refuse);
+    assert!(!work.exhausted);
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains(message), "{error:?}");
+}
+
+// An independent witness that a bay fixture's hole is off its face. No
+// point of the half-disk is farther from the origin than its far end, and
+// the inner arc beside it keeps at least `h` from the origin.
+fn hole_far_end_inside(def: &NumericalDefinition, h: &Rational) -> bool {
+    let far = def.vertices.iter().find(|v| v.key == "far").unwrap();
+    let [x, y, _] = &far.position;
+    x * x + y * y < h * h
+}
+
 #[test]
 fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
     let tolerance = q("1/1000");
@@ -1021,11 +1047,10 @@ fn opposite_joins_at_a_split_end_do_not_obscure_the_point_winding() {
     face.loops[0][2].uv[1] = join.clone();
     second.uv[0] = join;
     face.loops[0].insert(3, second);
-    let mut wind = nesting::Arcs::for_face(&face, &edges, &q("0.0005")).unwrap();
-    let sampled =
-        sample_planar_loops(&face, &edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let mut wind = nesting::FiniteLoops::for_face(&face, &edges).unwrap();
+    sample_planar_loops(&face, &edges, Some(&mut wind), &mut Decider::default()).unwrap();
     let p = &face.loops[1][0].uv[0];
-    assert_eq!(wind.point_winding(0, p, &sampled.loops[0]), Some(false));
+    assert_eq!(wind.point_side(p, 0), Some(false));
 }
 
 #[test]
@@ -1282,16 +1307,15 @@ fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
     hole[1].uv[1] = p;
     let def = split_half_annulus(def, q("1"), q("0"), |c| c.center.x = algebraic_zero());
     let face = &def.faces[0];
-    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
-    let sampled =
-        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let mut wind = nesting::FiniteLoops::for_face(face, &def.edges).unwrap();
+    sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
     // Geometry and polygon sampling are already available. The disk hits
     // the unit arc, so this nesting check must need zero exact-proof work.
-    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+    let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
         max_work: 0,
         ..Default::default()
     });
-    wind.check(&sampled, &dec).unwrap();
+    wind.check(&mut dec).unwrap();
     admits_within(17_987, || {
         admit_recorded(
             BodyKind::Surface,
@@ -1342,18 +1366,25 @@ fn two_split_bay() -> NumericalDefinition {
 }
 
 #[test]
-fn a_later_disjoint_split_needs_no_earlier_join_proof() {
+fn a_later_split_with_disjoint_ends_does_not_hide_a_hole_in_the_bay() {
     let def = two_split_bay();
-    let face = &def.faces[0];
-    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
-    let sampled =
+    // The second split's following arc is 0.000000001 longer in radius.
+    assert!(hole_far_end_inside(&def, &q("1.00001")));
+    {
+        let face = &def.faces[0];
+        let mut wind = nesting::FiniteLoops::for_face(face, &def.edges).unwrap();
         sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
-    let dec = Decider::new(catallax_numbers::BudgetPolicy {
-        max_work: 0,
-        ..Default::default()
-    });
-    wind.check(&sampled, &dec).unwrap();
-    admits_within(74_102, || {
+        // The filter refuses it: no proof work is needed.
+        let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
+            max_work: 0,
+            ..Default::default()
+        });
+        assert_eq!(
+            wind.check(&mut dec).unwrap_err().code,
+            "numerical.invalid-trim"
+        );
+    }
+    refuses_within(74_102, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1366,7 +1397,7 @@ fn a_later_disjoint_split_needs_no_earlier_join_proof() {
 }
 
 #[test]
-fn projected_singleton_ends_at_different_heights_keep_main_admission() {
+fn projected_singleton_ends_at_different_heights_do_not_hide_a_hole_in_the_bay() {
     let def = split_bay_at_radius(q("1"), q("0"), |c| {
         let delta = Rational::one().mul_pow2(-20);
         let r = &q("1") + &delta;
@@ -1374,7 +1405,10 @@ fn projected_singleton_ends_at_different_heights_keep_main_admission() {
         c.center.x = (-delta).into();
         c.center.z = Rational::one().mul_pow2(-23).into();
     });
-    admits_within(16_522, || {
+    // The second arc's centre is 2^-20 off the origin and its radius 2^-20
+    // longer, so it too keeps at least 1 from the origin.
+    assert!(hole_far_end_inside(&def, &q("1")));
+    refuses_within(16_522, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1387,7 +1421,7 @@ fn projected_singleton_ends_at_different_heights_keep_main_admission() {
 }
 
 #[test]
-fn two_separated_bays_keep_main_admission() {
+fn two_separated_bays_both_refuse_their_holes() {
     let mut first = split_bay(q("0"), |c| {
         c.center.x = algebraic_zero();
         c.center.z = q("0.0000001").into();
@@ -1461,7 +1495,13 @@ fn two_separated_bays_keep_main_admission() {
     }
     boundary.extend(outer);
     first.faces[0].loops.push(hole);
-    admits_within(104_669, || {
+    for key in ["far", "second-far"] {
+        let far = first.vertices.iter().find(|v| v.key == key).unwrap();
+        let x = &far.position[0] - &q(if key == "far" { "0" } else { "-4" });
+        let y = &far.position[1];
+        assert!(&x * &x + y * y < q("1.00001") * q("1.00001"));
+    }
+    refuses_within(104_669, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             first,
@@ -1474,54 +1514,45 @@ fn two_separated_bays_keep_main_admission() {
 }
 
 #[test]
-fn an_unproved_join_keeps_the_polygon_verdict() {
+fn a_hole_in_the_bay_past_an_unprovable_join_needs_no_proof_work() {
     let def = half_disk_at_algebraic_split();
     let face = &def.faces[0];
-    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
-    let sampled =
-        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
-    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+    let mut wind = nesting::FiniteLoops::for_face(face, &def.edges).unwrap();
+    sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
         max_work: 0,
         ..Default::default()
     });
-    wind.check(&sampled, &dec).unwrap();
+    assert_eq!(
+        wind.check(&mut dec).unwrap_err().code,
+        "numerical.invalid-trim"
+    );
 
     let mut expired = Decider::default();
     expired.set_deadline(Some(std::time::Instant::now()));
     assert_eq!(
-        wind.check(&sampled, &expired).unwrap_err().code,
+        wind.check(&mut expired).unwrap_err().code,
         "numbers.deadline"
     );
 }
 
 #[test]
-fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
+fn a_reversed_circle_frame_needs_no_join_proof_to_refuse_a_hole_in_the_bay() {
     let def = half_disk_at_algebraic_split();
+    assert!(hole_far_end_inside(&def, &q("1.00001")));
     polygon_check(&def.faces[0], &def.edges).unwrap();
-    // Main admits at this allowance. Without a completed join proof
-    // the optional search must return its work and preserve that verdict.
-    let limited = def.clone();
-    admits_within(45_753, || {
+    // The base admitted at this allowance, short of a join proof. The
+    // hole's own ends are clear of both arcs, so no join needs one.
+    refuses_within(45_753, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
-            limited,
+            def,
             Vec::new(),
             NumericalOptions::default(),
             &q("0.0005"),
             &mut Decider::default(),
         )
     });
-    let err = admit_recorded(
-        BodyKind::Surface,
-        def,
-        Vec::new(),
-        NumericalOptions::default(),
-        &q("0.0005"),
-        &mut Decider::default(),
-    )
-    .unwrap_err();
-    assert_eq!(err.code, "numerical.invalid-trim");
-    assert!(err.detail.contains("hole is not strictly inside"));
 }
 
 #[test]
@@ -1556,7 +1587,10 @@ fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
 }
 
 #[test]
-fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
+fn a_strict_gap_below_clearance_precision_is_proved_on_both_sides() {
+    // The hole's near end sits 2^-160 inside or outside the inner arc of
+    // radius 1.0002^(1/4). Both distances lie in the 128-bit enclosure of
+    // that radius, so the filter cannot place it, and the proof must refine.
     let dec = &mut Decider::default();
     let radius_sq = catallax_numbers::Real::from(q("1.0002")).sqrt();
     let radius = |bits| dec.enclose_at(&radius_sq, bits).unwrap().sqrt().unwrap();
@@ -1568,6 +1602,7 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
         tolerance_mm: recorded.clone(),
         ..NumericalOptions::default()
     };
+    let unit = [q("9999/10001"), q("200/10001")];
     for outside in [false, true] {
         let distance = if outside {
             &fine.hi() + &step
@@ -1575,30 +1610,78 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
             &fine.lo() - &step
         };
         assert!(coarse.lo() < distance && distance < coarse.hi());
-        assert!(
-            if outside {
-                &distance - &fine.hi()
-            } else {
-                &fine.lo() - &distance
-            } > recorded
-        );
+        // The independent oracle: with the radius's fourth power 5001/5000,
+        // the sign of 5000 d^4 - 5001 places the near end, root-free. Inside,
+        // the hole's diameter crosses the finite inner arc; outside, the
+        // whole half-disk lies in the material, 0.0004 short of the outer arc.
+        let fourth = (&distance * &distance) * (&distance * &distance);
+        let oracle = (Rational::from_i64(5000) * fourth - Rational::from_i64(5001)).sign();
+        assert_eq!(oracle == Sign::Positive, outside);
         let def = radial_half_disk(
             distance,
             radius_sq.clone(),
             fine.mid(),
             q("0.0002"),
-            [q("9999/10001"), q("200/10001")],
+            unit.clone(),
         );
-        admits_within(if outside { 22_604 } else { 23_094 }, || {
+        let admit = |def: NumericalDefinition, mut dec: Decider| {
             admit_recorded(
                 BodyKind::Surface,
                 def,
                 Vec::new(),
                 options.clone(),
                 &recorded,
-                dec,
+                &mut dec,
             )
-        });
+        };
+        let (answer, work) =
+            with_operation_budget(DEFAULT_WORK, || admit(def.clone(), Decider::default()));
+        assert!(!work.exhausted);
+        if outside {
+            answer.unwrap();
+        } else {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code, "numerical.invalid-trim");
+            assert!(error.detail.contains("not strictly inside"), "{error:?}");
+        }
+        // The base revision admitted both at these allowances. The proof
+        // does not fit them: the request runs out of work, which is neither
+        // an admission nor an invalid trim.
+        let main_work = if outside { 22_604 } else { 23_094 };
+        assert!(work.used > main_work);
+        let (old, spent) =
+            with_operation_budget(main_work, || admit(def.clone(), Decider::default()));
+        assert!(spent.exhausted);
+        assert_eq!(old.unwrap_err().code, "numbers.operation-budget");
+        // Capped at the filter's precision the decider still settles the
+        // carrier signs exactly: the radius is algebraic. That is a proof.
+        let capped = admit(
+            def.clone(),
+            Decider::new(catallax_numbers::BudgetPolicy {
+                max_precision_bits: BITS,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(capped.is_ok(), outside);
+        // With no decision work as well, nothing settles the near end: the
+        // decision stays open, which is not an invalid trim.
+        {
+            let face = &def.faces[0];
+            let mut loops = nesting::FiniteLoops::for_face(face, &def.edges).unwrap();
+            sample_planar_loops(face, &def.edges, Some(&mut loops), &mut Decider::default())
+                .unwrap();
+            let mut forced = Decider::new(catallax_numbers::BudgetPolicy {
+                max_precision_bits: BITS,
+                max_work: 0,
+            });
+            let error = loops.check(&mut forced).unwrap_err();
+            assert_eq!(error.code, nesting::UNRESOLVED, "{error:?}");
+            assert!(error.detail.contains("at 128 bits"), "{error:?}");
+        }
+        // A deadline that has passed is not a geometric answer.
+        let mut expired = Decider::default();
+        expired.set_deadline(Some(std::time::Instant::now()));
+        assert_eq!(admit(def, expired).unwrap_err().code, "numbers.deadline");
     }
 }
 

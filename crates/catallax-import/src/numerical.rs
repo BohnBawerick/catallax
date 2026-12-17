@@ -35,14 +35,77 @@ pub struct NumericalSourceAdmission {
     pub method: String,
     /// Explicit changes to source topology; source geometry is retained.
     pub topology_repairs: Vec<NumericalTopologyRepair>,
-    /// Every within-solid source face pair, in source order. A tolerated
-    /// incidence prerequisite is unresolved only for pairs using that face.
-    /// Separate solids are not compared, matching the existing import policy.
+    /// The within-solid source face pairs a check or a proof ran on, in
+    /// source order: polygon pairs, and curved pairs a proof decided or left
+    /// unresolved.
+    /// `pair_summary` counts the rest, so the two together cover every
+    /// within-solid pair. Separate solids are not compared, matching the
+    /// existing import policy.
     pub intersection_checks: Vec<NumericalSourcePairCheck>,
+    /// For each source solid, in source order, the pairs settled without a
+    /// check of their own: by face boxes, by a face's incidence refusal, or
+    /// left unresolved when the collective proof allowance ran out. A record
+    /// per pair grew with the square of the face count.
+    pub pair_summary: Vec<NumericalSourcePairSummary>,
     /// One collective prepayment for optional curved source-pair proofs.
     pub optional_exact_work_reserved: u64,
     /// Actual work used inside that collective proof allowance.
     pub optional_exact_work_used: u64,
+}
+
+impl NumericalSourceAdmission {
+    /// Every within-solid pair the record covers, listed or counted.
+    pub fn pair_count(&self) -> u64 {
+        pair_count(&self.intersection_checks, &self.pair_summary)
+    }
+}
+
+/// Listed checks plus the pairs a summary counts.
+pub(crate) fn pair_count(
+    checks: &[NumericalSourcePairCheck],
+    summary: &[NumericalSourcePairSummary],
+) -> u64 {
+    checks.len() as u64
+        + summary
+            .iter()
+            .map(|solid| {
+                solid.apart_pairs
+                    + solid.unattempted_pairs
+                    + solid
+                        .unresolved_faces
+                        .iter()
+                        .map(|face| face.pairs)
+                        .sum::<u64>()
+            })
+            .sum::<u64>()
+}
+
+/// The pairs of one source solid that need no record of their own.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NumericalSourcePairSummary {
+    /// Stable source solid name.
+    pub solid: String,
+    /// Pairs whose sound face boxes are strictly apart. Such faces cannot
+    /// cross, and no exact work was needed.
+    pub apart_pairs: u64,
+    /// Faces whose tolerated incidence prerequisite refused, in the order of
+    /// their first pair. Every pair using such a face is unresolved.
+    pub unresolved_faces: Vec<NumericalUnresolvedFace>,
+    /// Curved pairs the collective proof allowance did not reach. They are
+    /// unresolved; `optional_exact_work_reserved` bounds the proofs that ran.
+    pub unattempted_pairs: u64,
+}
+
+/// A face whose incidence refusal leaves each of its pairs unresolved. A pair
+/// of two such faces is counted once, under the face earlier in source order.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NumericalUnresolvedFace {
+    /// Stable source face name.
+    pub face: String,
+    /// The face's typed incidence refusal.
+    pub refusal: Box<ImportRefusal>,
+    /// How many pairs this face leaves unresolved.
+    pub pairs: u64,
 }
 
 /// A derived cylinder seam joins two retained noncontractible source rims.

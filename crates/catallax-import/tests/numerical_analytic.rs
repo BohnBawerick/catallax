@@ -29,6 +29,11 @@ fn references(line: &str) -> Vec<u64> {
         .collect()
 }
 fn displaced_wall(delta: &str) -> Vec<u8> {
+    wall_at(delta, false)
+}
+/// The quarter's export with its wall moved to `delta`, keeping the export's
+/// stamp when `stamped`: reopening then trusts the tolerance it records.
+fn wall_at(delta: &str, stamped: bool) -> Vec<u8> {
     let body = n::build(
         quarter(),
         n::NumericalOptions::default(),
@@ -56,16 +61,20 @@ fn displaced_wall(delta: &str) -> Vec<u8> {
     // A wall moved by hand is not what the export recorded. The stamp goes
     // with it, so the file is measured as any import is; with the stamp,
     // reopening would trust the tolerance it records (tests/check_once.rs).
-    text.replace(
+    let moved = text.replace(
         original,
         &format!("#{origin}=CARTESIAN_POINT('',(0.,{delta},0.));"),
-    )
-    .replacen(
-        "catallax numerical approximate;",
-        "another system approximate;",
-        1,
-    )
-    .into_bytes()
+    );
+    if stamped {
+        return moved.into_bytes();
+    }
+    moved
+        .replacen(
+            "catallax numerical approximate;",
+            "another system approximate;",
+            1,
+        )
+        .into_bytes()
 }
 fn checked(bytes: &[u8], tolerance: &str) -> Result<StepImport, numerical::ImportError> {
     numerical::import_step(
@@ -166,17 +175,25 @@ fn source_pair_coverage_includes_every_unaffected_solid() {
         panic!("expected numerical bodies")
     };
     assert_eq!(imported.bodies().len(), 2);
-    let checks = &imported.source_admission().unwrap().intersection_checks;
-    assert_eq!(checks.len(), 10 + 15);
-    let untouched = checks
+    let admission = imported.source_admission().unwrap();
+    assert_eq!(admission.pair_count(), 10 + 15);
+    let box_name = &recognized.solids[1].name;
+    let listed = admission
+        .intersection_checks
         .iter()
         .filter(|check| {
             matches!(check,
         numerical::NumericalSourcePairCheck::CheckedNoCrossing { solid, .. }
-        if solid == &recognized.solids[1].name)
+        if solid == box_name)
         })
-        .count();
-    assert_eq!(untouched, 15);
+        .count() as u64;
+    let summary = admission
+        .pair_summary
+        .iter()
+        .find(|summary| &summary.solid == box_name)
+        .unwrap();
+    assert!(summary.unresolved_faces.is_empty());
+    assert_eq!(listed + summary.apart_pairs, 15);
 }
 
 #[test]
@@ -188,7 +205,7 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
     };
     let admission = imported.source_admission().unwrap();
     assert_eq!(admission.method, "retained_shared_analytic_boundaries/3");
-    assert_eq!(admission.intersection_checks.len(), 10);
+    assert_eq!(admission.pair_count(), 10);
     assert!(admission.intersection_checks.iter().any(|check| matches!(
         check,
         numerical::NumericalSourcePairCheck::CheckedNoCrossing { .. }
@@ -205,6 +222,18 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
             )
         {
             assert!(faces.contains(&affected));
+        }
+    }
+    for face in admission
+        .pair_summary
+        .iter()
+        .flat_map(|summary| &summary.unresolved_faces)
+    {
+        if matches!(
+            face.refusal.as_ref(),
+            catallax_import::ImportRefusal::NotSolid { .. }
+        ) {
+            assert_eq!(face.face, affected);
         }
     }
     assert_eq!(admission.tolerance_mm, q("0.01"));
@@ -491,5 +520,23 @@ fn numerical_cones_export_step_axial_parameters_and_checked_geometry() {
             result.is_ok() && !work.exhausted,
             "{name}: {result:?}, {work:?}"
         );
+    }
+}
+
+#[test]
+fn a_reopened_quarter_cylinder_runs_the_finite_loop_proof_measured_or_recorded() {
+    // Its top and bottom faces are two lines and a finite arc. A wall moved
+    // by 0.000001 mm keeps the file off the exact path, so reopening admits
+    // the faces numerically: measured without the export's stamp, at the
+    // recorded tolerance with it.
+    for stamped in [false, true] {
+        let (reopened, work) = with_operation_budget(n::DEFAULT_WORK, || {
+            checked(&wall_at("0.000001", stamped), "0.01")
+        });
+        assert!(!work.exhausted, "stamped {stamped}");
+        let numerical::StepImport::Numerical(reopened) = reopened.unwrap() else {
+            panic!("stamped {stamped}: the file did not reopen numerically");
+        };
+        assert_eq!(reopened.bodies().len(), 1);
     }
 }

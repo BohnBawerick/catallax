@@ -1,6 +1,7 @@
 //! Position error of a fitted normal offset. All ranges use convex hulls
 //! of tensor Bernstein coefficients on the same closed rectangle.
 
+mod fold;
 mod interval;
 
 use super::super::{Dense, Grid};

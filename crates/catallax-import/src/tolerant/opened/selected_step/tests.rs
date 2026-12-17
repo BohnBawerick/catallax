@@ -223,8 +223,9 @@ fn rotated_ellipse_keeps_native_when_decimal_anchors_leave_the_generator() {
     );
 }
 
-#[test]
-fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
+/// The elliptical bore moved 1e10 mm up, so a vertex needs more than the
+/// numerical writer's 17 significant digits.
+fn translated_bore() -> String {
     let mut source = common::elliptical_extrusion::SOURCE
         .replace("(-2.,0.,", "(-1.,0.,")
         .replace(",2.,1.);", ",1.,0.5);");
@@ -237,6 +238,12 @@ fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
         let point = |height: &str| format!("#{id}=CARTESIAN_POINT('',({x},0.,{height}));");
         source = source.replace(&point(z), &point(translated));
     }
+    source
+}
+
+#[test]
+fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
+    let source = translated_bore();
     // The default native opening already refuses this translation on main:
     // its sampled self-loop endpoints cannot prove closure within 1e-7 mm.
     let mut dec = Decider::default();
@@ -272,6 +279,63 @@ fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
         selected.bodies()[0].roots,
         [assert_selected_ellipse(&parsed, 41, false)]
     );
+}
+
+/// A numerical admission that replaced a native tolerant body, as the
+/// default opening's upgrade does, keeps that body as the document's backup
+/// when its own writer refuses. Before, one such body refused the whole
+/// document and every sibling with it.
+#[test]
+fn a_numerical_upgrade_keeps_its_native_body_when_the_writer_refuses() {
+    let mut opened = open_with_options(
+        &translated_bore(),
+        ToleranceOptions {
+            initial_mm: r("0.001"),
+            ..Default::default()
+        },
+    );
+    let Storage::PromotedNative(admitted, slot) =
+        std::mem::replace(&mut opened.bodies[0].storage, Storage::Source)
+    else {
+        panic!("the native opening keeps both representations");
+    };
+    opened.bodies[0].storage = Storage::Numerical(admitted);
+    assert_eq!(opened.native_backup(0), Some(slot));
+    let mut dec = Decider::default();
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        unreachable!()
+    };
+    let refused = catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(refused.code, "step.numerical-rounding-limit");
+    let selected = opened.export_step_document(&mut dec).unwrap();
+    assert_eq!(
+        (selected.bodies()[0].tier, selected.bodies()[0].proof),
+        (Tier::TolerantSolid, "native_sampled")
+    );
+    // Byte for byte the document the native body writes by itself.
+    opened.bodies[0].storage = Storage::Tolerant(slot);
+    opened.bodies[0].tier = Tier::TolerantSolid;
+    assert_eq!(
+        selected.bytes(),
+        opened.export_step_document(&mut dec).unwrap().bytes()
+    );
+}
+
+#[test]
+fn only_control_refusals_stop_a_document_with_a_native_backup() {
+    use catallax_step::numerical::SelectionWriteError as E;
+    for (code, allowed) in [
+        ("step.numerical-unsupported", true),
+        ("step.numerical-rounding-topology", true),
+        ("import.selected-document", true),
+        ("numbers.operation-budget", false),
+        ("numbers.deadline", false),
+    ] {
+        let error = E::Refused(Refusal::new(code, "test"));
+        assert_eq!(native_backup_allowed(&error), allowed, "{code}");
+    }
+    assert!(native_backup_allowed(&E::PrivateWorkExhausted));
+    assert!(native_backup_allowed(&E::UnprovedSourceWinding));
 }
 
 #[test]

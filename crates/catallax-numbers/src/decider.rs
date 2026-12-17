@@ -1556,6 +1556,29 @@ impl Decider {
         self.check_deadline()
     }
 
+    /// Runs `step` and charges the ball and rational arithmetic it counted,
+    /// at the decider's prices, to this request as proof work. Without it
+    /// that arithmetic stays in [`crate::OperationWork::uncharged`] and is
+    /// charged to nothing ("The count the number types keep" in
+    /// `operation.rs`). Use it for arithmetic a required proof runs outside
+    /// a decision. What is charged leaves that count, so `used + refunded +
+    /// uncharged` still counts it once. Decisions inside the step charge
+    /// themselves as usual and are not counted again.
+    ///
+    /// The step runs before its price is known, so keep each step small. A
+    /// charge that does not fit refuses as [`Self::charge_work`] does, and the
+    /// step's arithmetic then stays counted as uncharged.
+    pub fn charge_counted<T>(&mut self, step: impl FnOnce(&Self) -> T) -> Result<T, Refusal> {
+        let before = crate::operation::uncharged();
+        let value = step(self);
+        let counted = crate::operation::uncharged().wrapping_sub(before);
+        // A reservation inside the step can take off more than it counted.
+        let counted = if counted > u64::MAX / 2 { 0 } else { counted };
+        self.charge_work(counted)?;
+        crate::operation::reserved_arithmetic(counted);
+        Ok(value)
+    }
+
     /// Whether `charge_work(units)` fits, including its one operation
     /// checkpoint. Does not debit the request or mark its budget exhausted.
     pub fn can_charge_work(&self, units: u64) -> bool {

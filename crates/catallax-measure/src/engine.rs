@@ -118,6 +118,11 @@ struct Curved<'a> {
     torus: Option<crate::torus::Programs>,
     rectangle: Option<std::sync::Arc<crate::torus::rectangle::Domain>>,
     analytic_only: bool,
+    /// The face's contribution from the latest panel round that evaluated it.
+    last: Option<Vec<Ball>>,
+    /// A panel contribution already within the face's share of the target.
+    /// Only a round that reuses narrow faces reads it.
+    kept: Option<Vec<Ball>>,
 }
 
 enum Prepared<'a> {
@@ -641,6 +646,8 @@ pub(crate) fn measure_with_work(
             torus,
             rectangle,
             analytic_only,
+            last: None,
+            kept: None,
         }));
     }
     for band in marginals.finish() {
@@ -684,6 +691,9 @@ fn refine(
     let grouped = prepared
         .iter()
         .any(|face| matches!(face, Prepared::RationalPatch(band) if band.is_grouped()));
+    // Set once a round has spent the request's allowance and its rerun kept
+    // the faces already narrow enough. Later rounds keep reusing them.
+    let mut reuse_narrow = false;
     loop {
         dec.check_deadline()?;
         let precision = if rectangle {
@@ -698,22 +708,80 @@ fn refine(
         };
         work.native_area = native_area;
         work.tensor_depth = tensor_depth;
-        let attempt = evaluate(
-            &mut prepared,
-            anchor,
-            property,
-            exact,
-            indices,
-            depth,
-            rectangle,
-            traces,
-            &mut work,
-        );
+        // Every round first runs as it always has, refining every face, so a
+        // request that fits its allowance keeps its answer and its work. Only
+        // when that round spends the request's allowance do its charges go
+        // back, and the round runs again with the faces whose last panel
+        // contribution is already within their share of the target.
+        let narrow = !rectangle
+            && !reuse_narrow
+            && catallax_numbers::operation_budget_active()
+            && prepared
+                .iter()
+                .any(|face| matches!(face, Prepared::Curved(face) if face.kept.is_some()));
+        let attempt = if narrow {
+            let tried = catallax_numbers::refund_on_refusal(|| {
+                match evaluate(
+                    &mut prepared,
+                    anchor,
+                    property,
+                    exact,
+                    indices,
+                    depth,
+                    rectangle,
+                    false,
+                    traces,
+                    &mut work,
+                ) {
+                    Err(Stop::Refusal(refusal)) if refusal.code == OPERATION_BUDGET => Err(refusal),
+                    attempt => Ok(attempt),
+                }
+            });
+            match tried {
+                Ok(attempt) => attempt,
+                Err(_) => {
+                    reuse_narrow = true;
+                    work = match Work::new(&policy, precision, remaining, dec) {
+                        Ok(work) => work,
+                        Err(Stop::Refusal(refusal)) => return Err(refusal),
+                        Err(_) => break,
+                    };
+                    work.native_area = native_area;
+                    work.tensor_depth = tensor_depth;
+                    evaluate(
+                        &mut prepared,
+                        anchor,
+                        property,
+                        exact,
+                        indices,
+                        depth,
+                        rectangle,
+                        true,
+                        traces,
+                        &mut work,
+                    )
+                }
+            }
+        } else {
+            evaluate(
+                &mut prepared,
+                anchor,
+                property,
+                exact,
+                indices,
+                depth,
+                rectangle,
+                reuse_narrow,
+                traces,
+                &mut work,
+            )
+        };
         remaining = work.remaining();
         dec.check_deadline()?;
         match attempt {
             Ok(result) => {
                 volume_enclosure_reached = true;
+                let raw = result.clone();
                 let result = finish(result, anchor, property);
                 match result {
                     Ok(answer) => {
@@ -722,6 +790,11 @@ fn refine(
                         let separated = property != Property::Volume
                             || !answer.value[0].contains(&Rational::zero());
                         let reached = separated && answer.value.iter().all(|v| accuracy.reached(v));
+                        if !reached && !rectangle {
+                            let targets =
+                                component_targets(&raw, &answer.value, accuracy, property);
+                            keep_narrow_faces(&mut prepared, &targets);
+                        }
                         best = Some(answer);
                         if reached {
                             return Ok(best.unwrap());
@@ -881,6 +954,83 @@ fn finish(
     Ok(Answer::exact(result))
 }
 
+const OPERATION_BUDGET: &str = "numbers.operation-budget";
+
+/// The width each raw component may still have when the answer reaches the
+/// requested accuracy. A centroid coordinate is a moment over the volume
+/// (or area), so its width splits between the moment and the divisor.
+fn component_targets(
+    raw: &[Enclosure],
+    answer: &[Enclosure],
+    accuracy: &Accuracy,
+    property: Property,
+) -> Vec<Rational> {
+    if !matches!(property, Property::Centroid | Property::FaceCentroid) {
+        return raw
+            .iter()
+            .map(|value| accuracy.allowed_width(value))
+            .collect();
+    }
+    let divisor = raw[0].lo.abs().min(raw[0].hi.abs());
+    let mut targets = vec![accuracy.allowed_width(&raw[0])];
+    for (moment, coordinate) in raw[1..].iter().zip(answer) {
+        let allowed = accuracy.allowed_width(coordinate);
+        let largest = moment.lo.abs().max(moment.hi.abs());
+        if !largest.is_zero() {
+            let numerator = &(&allowed * &divisor) * &divisor;
+            targets[0] = targets[0].clone().min(&numerator / &largest.mul_pow2(1));
+        }
+        targets.push((&allowed * &divisor).mul_pow2(-1));
+    }
+    targets
+}
+
+/// Decides again, for each curved face this round evaluated, whether its
+/// contribution is within a quarter of its share of every target, the share
+/// being the target divided among the curved faces. Kept contributions then
+/// sum to at most a quarter of each target, so the faces still refined can
+/// meet the rest. Should the kept faces ever reach half a target, none is
+/// kept and every face refines again.
+fn keep_narrow_faces(prepared: &mut [Prepared<'_>], targets: &[Rational]) {
+    let width = |value: &Ball| Enclosure::from_ball(value).width();
+    let curved = prepared
+        .iter()
+        .filter(|face| matches!(face, Prepared::Curved(_)))
+        .count();
+    if curved == 0 {
+        return;
+    }
+    let parts = Rational::from_i64(4 * curved as i64);
+    let shares: Vec<_> = targets.iter().map(|target| target / &parts).collect();
+    let mut kept = vec![Rational::zero(); targets.len()];
+    for face in prepared.iter_mut() {
+        let Prepared::Curved(face) = face else {
+            continue;
+        };
+        if let Some(values) = face.last.take() {
+            face.kept = values
+                .iter()
+                .zip(&shares)
+                .all(|(value, share)| width(value) <= *share)
+                .then_some(values);
+        }
+        for (sum, value) in kept.iter_mut().zip(face.kept.iter().flatten()) {
+            *sum = &*sum + &width(value);
+        }
+    }
+    if kept
+        .iter()
+        .zip(targets)
+        .any(|(sum, target)| sum.mul_pow2(1) > *target)
+    {
+        for face in prepared.iter_mut() {
+            if let Prepared::Curved(face) = face {
+                face.kept = None;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Next {
     Panels,
@@ -942,6 +1092,7 @@ fn evaluate(
     indices: &[usize],
     depth: u32,
     rectangle: bool,
+    reuse_narrow: bool,
     cache: &mut TraceCache,
     work: &mut Work,
 ) -> Result<Vec<Enclosure>, Stop> {
@@ -989,6 +1140,9 @@ fn evaluate(
             }
             Prepared::Band(band) => band.integrate(&sums, depth, rectangle, work)?,
             Prepared::RationalPatch(_) => unreachable!(),
+            Prepared::Curved(face) if reuse_narrow && !rectangle && face.kept.is_some() => {
+                face.kept.clone().expect("kept panel contribution")
+            }
             Prepared::Curved(face) => {
                 let mut answer = None;
                 let candidates = if matches!(face.surface, Surface::Sphere(_))
@@ -1059,7 +1213,11 @@ fn evaluate(
                         Err(e) => return Err(e),
                     }
                 }
-                answer.ok_or(Stop::Split)?
+                let values = answer.ok_or(Stop::Split)?;
+                if !rectangle {
+                    face.last = Some(values.clone());
+                }
+                values
             }
         };
         add_contribution(&mut sums, values, work)?;

@@ -10,6 +10,9 @@ mod global;
 use global::{Cell, Motion};
 #[path = "rolling_orientation.rs"]
 mod orientation;
+#[path = "rolling_section.rs"]
+mod section;
+pub use section::{RollingPlaneBranch, RollingPlanePiece, RollingPlaneRoot};
 
 /// Whole-domain certificate for a fitted rolling strip. Every cell covers
 /// both rails and the complete circular sector between them.
@@ -341,14 +344,17 @@ impl Trial<'_> {
                 &endpoints,
                 graph.motion,
                 &ends[0].motion,
-                orientation::Cone::bound(
-                    &net,
-                    &h,
-                    &origin,
-                    &graph.homogeneous,
-                    &ends[0].homogeneous,
-                    dec,
-                )?,
+                (
+                    orientation::Cone::bound(
+                        &net,
+                        &h,
+                        &origin,
+                        &graph.homogeneous,
+                        &ends[0].homogeneous,
+                        dec,
+                    )?,
+                    section::Sector::new(&ends[0].homogeneous, &graph.homogeneous),
+                ),
             ),
         })
     }

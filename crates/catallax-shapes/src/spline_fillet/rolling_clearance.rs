@@ -38,6 +38,7 @@ struct End {
 pub(super) struct Cell {
     pub(super) range: [Rational; 2],
     pub(super) cone: orientation::Cone,
+    pub(super) sector: section::Sector,
     ends: [End; 2],
     pub(super) motion: Motion,
     x: Box3,
@@ -51,7 +52,7 @@ impl Cell {
         ends: &[Solution],
         mut motion: Motion,
         start: &Motion,
-        cone: orientation::Cone,
+        (cone, sector): (orientation::Cone, section::Sector),
     ) -> Self {
         let dt = ball(&Rational::zero()).hull(&ball(&(interval[1] - interval[0])));
         motion.centre = std::array::from_fn(|i| &start.centre[i] + &(&dt * &motion.velocity[i]));
@@ -64,6 +65,7 @@ impl Cell {
         Self {
             range: interval.map(Clone::clone),
             cone,
+            sector,
             motion,
             ends,
             x,
@@ -76,6 +78,7 @@ impl Cell {
         Self {
             range: self.range,
             cone: self.cone.hull(&other.cone),
+            sector: self.sector.hull(&other.sector),
             ends: [left, right],
             motion: self.motion.hull(&other.motion),
             x: hull(&self.x, &other.x),

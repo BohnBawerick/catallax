@@ -56,7 +56,7 @@ mod jets;
 mod numerical;
 #[path = "spline_fillet/rolling_cover.rs"]
 mod rolling_cover;
-pub use rolling_cover::RollingCover;
+pub use rolling_cover::{RollingCover, RollingPlaneBranch, RollingPlanePiece, RollingPlaneRoot};
 #[path = "spline_fillet/surface.rs"]
 mod surface;
 

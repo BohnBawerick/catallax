@@ -282,8 +282,28 @@ pub(crate) fn prepare(
                         format!("the certified carrier of {} exceeds the body cap", face.key),
                     ));
                 }
+                let mut branches = 0;
+                for &id in tool_faces
+                    .get_or_insert_with(|| model.faces_of_body(tool))
+                    .iter()
+                {
+                    let Surface::Plane(plane) = model.geom().surface(model.face(id).surface) else {
+                        return Err(refuse(
+                            "boolean.tolerant-rolling-tool",
+                            "a nonplanar tool requires a regular surface-pair cover",
+                        ));
+                    };
+                    branches += proof
+                        .plane_sections(plane, dec)
+                        .map_err(|mut error| {
+                            error.detail =
+                                format!("{} against tool face {id:?}: {}", face.key, error.detail);
+                            error
+                        })?
+                        .len();
+                }
                 rolling.push(format!(
-                    "{}: {} certified intervals on {:?}, radius {} mm",
+                    "{}: {} certified intervals on {:?}, radius {} mm, {branches} plane components",
                     face.key,
                     proof.intervals().len(),
                     strip.source.faces,

@@ -629,7 +629,10 @@ fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend(
         panic!("the cut must refuse on the fitted carrier");
     };
     assert_eq!(step.as_str(), "slot");
-    assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
+    assert_eq!(
+        refusal.code, "boolean.tolerant-fitted-face",
+        "{work:?}: {refusal:?}"
+    );
     // The entire rolling face is bounded. Publication still requires
     // a complete clipped arrangement on the defining arc.
     assert!(
@@ -639,7 +642,8 @@ fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend(
             && refusal
                 .detail
                 .contains("no clipped rolling section arrangement")
-            && refusal.detail.contains("round/blend/"),
+            && refusal.detail.contains("round/blend/")
+            && refusal.detail.contains("plane components"),
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");

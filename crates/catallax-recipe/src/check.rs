@@ -556,6 +556,20 @@ impl Ctx<'_> {
                     });
                 }
                 match op {
+                    // RECIPE.md section 4.18.2: the policy's own limits are the
+                    // importer's to check; its format is the recipe's.
+                    Operation::ImportIges {
+                        repair: Some(policy),
+                        ..
+                    } if policy.format != crate::IGES_REPAIR_POLICY_FORMAT => {
+                        Err(RecipeError::Parse {
+                            message: format!(
+                                "step {}: import_iges repair must have format {}",
+                                self.step,
+                                crate::IGES_REPAIR_POLICY_FORMAT
+                            ),
+                        })
+                    }
                     // RECIPE.md section 4.19.1: a recipe error for this non-solid value.
                     Operation::ScanImport { scale, .. }
                         if scale.value().sign() != catallax_numbers::Sign::Positive =>

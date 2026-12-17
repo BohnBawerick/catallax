@@ -66,6 +66,7 @@ fn proposal(old: &[u8], new: &[u8]) -> StepReplacement {
             .into_iter()
             .zip(keys(new).into_iter().map(|k| vec![k]))
             .collect(),
+        repair: None,
     }
 }
 

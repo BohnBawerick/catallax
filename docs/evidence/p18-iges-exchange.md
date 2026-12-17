@@ -88,6 +88,26 @@ turn, and as one product with two occurrences. Two boxes that touch along a
 face, each in its own 402 group, read as two solids; sewn together their
 shared edges would join four faces.
 
+## The explicit repair route
+
+Cases 3806 and 3845 need repairs that strict reading must never make. The
+owner allowed them only as an explicitly selected, recorded operation with a
+caller-approved movement limit, so they open only on the IGES repair route of
+[piece 8](../pieces/08-step-import-repair.md). Strict reading of all seven
+cases is unchanged.
+
+| Case | Policy | Outcome |
+| --- | --- | --- |
+| 3806 revolved arc dome | `reconcile_constraints`, 0.001 mm | one solid of two faces sharing one rim edge, with the cap's volume. The generating arc's centre moves along the axis to the point equidistant from both written ends, and the sweep closes to a full turn; both movements are below 1e-12 mm, inside the file's 1e-6 mm resolution |
+| 3845 trim pieces miss by a gap | `close_trim_gaps`, at least 0.011 mm, beyond resolution | the 10 x 20 x 30 box of volume 6000 with six faces. The segment's two uses extend 0.01 mm along their line to the corner where every other piece meets; rule T4 stores 0.011 mm, over the automatic 0.01 mm edge cap |
+
+OpenCASCADE 8.0.1.1 reads the STEP exports of both as valid closed solids of
+volume 6000.000000000 and 6733.852203712 mm^3, with no healing step. The
+checks are in
+[iges_revolution.rs](../../crates/catallax-import/tests/iges_revolution.rs),
+[iges_repair.rs](../../crates/catallax-import/tests/iges_repair.rs) and
+[iges_repair_exchange.rs](../../crates/catallax-import/tests/iges_repair_exchange.rs).
+
 ## Unchanged
 
 A file with a 186 reads as before, and unstyled IGES and STEP files keep
@@ -98,6 +118,10 @@ or charged work changes on a case that built before.
 
 - Swept IGES surfaces other than surfaces of revolution (120), which strict
   reading now reads by exact identity.
+- IGES export of a repaired body. The IGES writer refuses every marked body.
+- Catallax's own STEP reread of a capped sphere. The writer splits the sphere
+  face at its seam, and the strict reader does not yet decide that the two
+  halves do not overlap.
 - Trim gaps such as case 3845 in strict reading. They close only on the
   explicit repair route, by the `close_trim_gaps` operation.
 - Partly trimmed spline faces other than parallelogram planes. The exact

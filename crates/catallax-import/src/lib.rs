@@ -70,8 +70,8 @@ pub use iges::{
     read_iges_with_decider,
 };
 pub use iges_repair::{
-    IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, OpenedIges, import_iges_repaired,
-    open_iges, reopen_iges,
+    IGES_REPAIR_FORMAT, IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, OpenedIges,
+    apply_iges_repair, import_iges_repaired, open_iges, reopen_iges,
 };
 pub use incidence::measure_incidence;
 pub use intersect::check_self_intersection;

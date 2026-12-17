@@ -37,144 +37,70 @@ use crate::{
 
 mod gaps;
 
-/// Format tag of [`IgesRepairPolicy`].
-pub const IGES_REPAIR_POLICY_FORMAT: &str = "catallax-iges-repair-policy/1";
+pub use catallax_recipe::{IGES_REPAIR_POLICY_FORMAT, IgesRepairOperation, IgesRepairPolicy};
+
 /// Format tag of [`IgesRepairRecord`].
 pub const IGES_REPAIR_FORMAT: &str = "catallax-iges-repair/1";
 /// Mark code on a body built from a repaired component.
 pub const IGES_REPAIR_MARK: &str = "import.iges-repair";
 
-/// A repair a caller may select. None is applied unless the policy names it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IgesRepairOperation {
-    /// Make rounded, redundant constraints of one surface definition agree,
-    /// such as a surface of revolution's generating arc and its sweep, by the
-    /// smallest change that keeps every other written value.
-    ReconcileConstraints,
-    /// Close gaps between trim curves by extending or shortening pieces on
-    /// their unchanged supports, updating every use of a shared piece.
-    CloseTrimGaps,
-}
-
-/// What a caller allows the repair route to change. It is saved with the
-/// record, and it is the only way a repair is ever enabled: nothing is
-/// inferred from a file's extension, a refusal or the STEP defaults.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IgesRepairPolicy {
-    /// [`IGES_REPAIR_POLICY_FORMAT`].
-    pub format: String,
-    /// Selected operations, each at most once. Empty is strict reading.
-    pub operations: Vec<IgesRepairOperation>,
-    /// Largest movement of any source point, curve or surface against the
-    /// original source, in millimetres, as an exact decimal. Above rule T3's
-    /// automatic 0.01 mm it is also the caller's tolerance opt-in, which may
-    /// not exceed 0.1 mm.
-    pub source_displacement_mm: String,
-    /// Largest admitted error of the derived representation against its
-    /// repaired definition, in millimetres, as an exact decimal.
-    pub representation_error_mm: String,
-    /// Whether a movement may exceed the resolution the file states. Without
-    /// it, any movement above that resolution, or any movement at all when the
-    /// file states none, is refused.
-    pub beyond_resolution: bool,
-    /// Who approved this policy. Required when an operation is selected.
-    pub approver: String,
-}
-
-impl IgesRepairPolicy {
-    /// Strict reading: no operation, so nothing can move.
-    pub fn strict() -> Self {
-        Self {
-            format: IGES_REPAIR_POLICY_FORMAT.into(),
-            operations: Vec::new(),
-            source_displacement_mm: "0".into(),
-            representation_error_mm: "0".into(),
-            beyond_resolution: false,
-            approver: String::new(),
+/// The policy's limits, checked against rule T3: an invalid policy is an
+/// `InvalidDecision` refusal.
+fn limits(policy: &IgesRepairPolicy) -> Result<Limits, ImportRefusal> {
+    let invalid = |detail: &str| ImportRefusal::InvalidDecision {
+        id: "iges-repair-policy".into(),
+        detail: detail.into(),
+    };
+    if policy.format != IGES_REPAIR_POLICY_FORMAT {
+        return Err(invalid("unknown IGES repair policy format"));
+    }
+    let mut operations = BTreeSet::new();
+    for operation in &policy.operations {
+        if !operations.insert(*operation) {
+            return Err(invalid("an operation is selected twice"));
         }
     }
-
-    /// A policy selecting `operations` with a source displacement limit, exact
-    /// representations only and movement within the file's resolution.
-    pub fn new(
-        operations: &[IgesRepairOperation],
-        source_displacement_mm: &str,
-        approver: &str,
-    ) -> Self {
-        Self {
-            format: IGES_REPAIR_POLICY_FORMAT.into(),
-            operations: operations.to_vec(),
-            source_displacement_mm: source_displacement_mm.into(),
-            representation_error_mm: "0".into(),
-            beyond_resolution: false,
-            approver: approver.into(),
+    let decimal = |text: &str, what: &str| {
+        let value = Rational::parse(text)
+            .ok()
+            .filter(|v| v.to_decimal_exact().is_some())
+            .ok_or_else(|| invalid(&format!("{what} is not an exact decimal")))?;
+        if value.sign() == Sign::Negative {
+            return Err(invalid(&format!("{what} is negative")));
+        }
+        Ok(value)
+    };
+    let displacement = decimal(
+        &policy.source_displacement_mm,
+        "the source displacement limit",
+    )?;
+    let representation = decimal(
+        &policy.representation_error_mm,
+        "the representation error limit",
+    )?;
+    if !operations.is_empty() {
+        if displacement.is_zero() {
+            return Err(invalid(
+                "a selected repair needs a positive source displacement limit",
+            ));
+        }
+        if displacement > tolerance::import_opt_in_limit_mm()
+            || representation > tolerance::import_opt_in_limit_mm()
+        {
+            return Err(invalid(
+                "a limit above 0.1 mm is outside rule T3's largest opt-in",
+            ));
+        }
+        if policy.approver.trim().is_empty() {
+            return Err(invalid("a selected repair needs an approver"));
         }
     }
-
-    /// The same policy allowing movement beyond the file's stated resolution.
-    pub fn beyond_resolution(mut self) -> Self {
-        self.beyond_resolution = true;
-        self
-    }
-
-    fn validate(&self) -> Result<Limits, ImportRefusal> {
-        let invalid = |detail: &str| ImportRefusal::InvalidDecision {
-            id: "iges-repair-policy".into(),
-            detail: detail.into(),
-        };
-        if self.format != IGES_REPAIR_POLICY_FORMAT {
-            return Err(invalid("unknown IGES repair policy format"));
-        }
-        let mut operations = BTreeSet::new();
-        for operation in &self.operations {
-            if !operations.insert(*operation) {
-                return Err(invalid("an operation is selected twice"));
-            }
-        }
-        let decimal = |text: &str, what: &str| {
-            let value = Rational::parse(text)
-                .ok()
-                .filter(|v| v.to_decimal_exact().is_some())
-                .ok_or_else(|| invalid(&format!("{what} is not an exact decimal")))?;
-            if value.sign() == Sign::Negative {
-                return Err(invalid(&format!("{what} is negative")));
-            }
-            Ok(value)
-        };
-        let displacement = decimal(
-            &self.source_displacement_mm,
-            "the source displacement limit",
-        )?;
-        let representation = decimal(
-            &self.representation_error_mm,
-            "the representation error limit",
-        )?;
-        if !operations.is_empty() {
-            if displacement.is_zero() {
-                return Err(invalid(
-                    "a selected repair needs a positive source displacement limit",
-                ));
-            }
-            if displacement > tolerance::import_opt_in_limit_mm()
-                || representation > tolerance::import_opt_in_limit_mm()
-            {
-                return Err(invalid(
-                    "a limit above 0.1 mm is outside rule T3's largest opt-in",
-                ));
-            }
-            if self.approver.trim().is_empty() {
-                return Err(invalid("a selected repair needs an approver"));
-            }
-        }
-        Ok(Limits {
-            operations,
-            displacement,
-            representation,
-            beyond_resolution: self.beyond_resolution,
-        })
-    }
+    Ok(Limits {
+        operations,
+        displacement,
+        representation,
+        beyond_resolution: policy.beyond_resolution,
+    })
 }
 
 /// A validated policy.
@@ -416,7 +342,7 @@ pub fn open_iges(
             actual,
         });
     }
-    let limits = policy.validate()?;
+    let limits = limits(policy)?;
     let parsed = crate::iges::parse(bytes)?;
     let record = |components: Vec<IgesComponent>, derivative: Option<&[u8]>| IgesRepairRecord {
         format: IGES_REPAIR_FORMAT.into(),
@@ -514,8 +440,81 @@ pub fn import_iges_repaired(
     policy: &IgesRepairPolicy,
     step: Option<&StepId>,
 ) -> Result<(Vec<BodyId>, IgesRepairRecord), ImportRefusal> {
-    let dec = Decider::default();
-    let opened = open_iges(bytes, expected_sha256, name, policy, &dec)?;
+    let opened = open_iges(bytes, expected_sha256, name, policy, &Decider::default())?;
+    let bodies = build_opened(model, &opened, step)?;
+    Ok((bodies, opened.record))
+}
+
+/// [`crate::apply_source`] for an IGES file under a policy that selects
+/// repairs. The file is opened by [`open_iges`], every component must be
+/// admitted, and the bodies are built into `model` keyed by their source
+/// names. The record has format [`IGES_REPAIR_FORMAT`] and carries the IGES
+/// record, which [`crate::rebuild_source`] replays from the source alone.
+pub fn apply_iges_repair(
+    model: &mut Model,
+    source: &[u8],
+    name: &str,
+    policy: &IgesRepairPolicy,
+    step: Option<&StepId>,
+) -> Result<crate::Imported, ImportRefusal> {
+    let opened = open_iges(
+        source,
+        &sha256_hex(source),
+        name,
+        policy,
+        &Decider::default(),
+    )?;
+    imported(model, opened, step)
+}
+
+/// An opening built into `model` as an import, with its persisted record.
+pub(crate) fn imported(
+    model: &mut Model,
+    opened: OpenedIges,
+    step: Option<&StepId>,
+) -> Result<crate::Imported, ImportRefusal> {
+    let mut candidate = model.clone();
+    let built = build_opened(&mut candidate, &opened, step)?;
+    let names = opened
+        .file
+        .solids
+        .iter()
+        .map(|s| s.name.clone())
+        .chain(opened.file.surface_models.iter().map(|s| s.name.clone()));
+    let bodies: Vec<(String, BodyId)> = names.zip(built).collect();
+    let record = crate::RepairRecord {
+        format: IGES_REPAIR_FORMAT.into(),
+        source: opened.record.source.clone(),
+        derivative: opened.record.derivative.clone(),
+        changes: Vec::new(),
+        face_tolerances: Vec::new(),
+        source_incidence: Vec::new(),
+        cylinder_radius: Vec::new(),
+        iges_repair: Some(Box::new(opened.record.clone())),
+    };
+    let comparison = crate::correspondence::SourceSnapshot::new(
+        record.source.sha256.clone(),
+        opened.file.clone(),
+        &bodies,
+        &[],
+        &candidate,
+    );
+    *model = candidate;
+    Ok(crate::Imported {
+        bodies,
+        left_open: Vec::new(),
+        record,
+        derivative: opened.derivative,
+        comparison,
+    })
+}
+
+/// Builds an opening into `model`, or leaves it unchanged.
+fn build_opened(
+    model: &mut Model,
+    opened: &OpenedIges,
+    step: Option<&StepId>,
+) -> Result<Vec<BodyId>, ImportRefusal> {
     if let Some(refusal) = opened.first_refusal() {
         return Err(refusal.clone());
     }
@@ -534,7 +533,7 @@ pub fn import_iges_repaired(
         return Err(ImportRefusal::ResourceLimit);
     }
     *model = candidate;
-    Ok((bodies.into_iter().map(|b| b.body).collect(), opened.record))
+    Ok(bodies.into_iter().map(|b| b.body).collect())
 }
 
 /// The repair route's sewing: one component at a time.

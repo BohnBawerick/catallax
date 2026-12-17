@@ -532,6 +532,10 @@ pub enum Operation {
         /// Saved answers to import questions, such as whether a gap is intended.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         decisions: BTreeMap<String, String>,
+        /// The caller's explicit repair policy for this file. Omission, or a
+        /// policy that selects no operation, is the reading without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repair: Option<crate::IgesRepairPolicy>,
     },
     /// A closed triangle mesh entering the recipe as a fixed piece.
     ImportMesh {

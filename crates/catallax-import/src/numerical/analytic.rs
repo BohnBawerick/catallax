@@ -410,198 +410,237 @@ fn definition(
         // STEP's elementary cylinder pcurves are recovered on [0, 2π).
         // Start the independent splines on that same sheet. Following uses
         // stay next to their predecessor, including when a loop crosses 0.
+        // A loop that starts on the seam and runs backwards would lie wholly
+        // below u = 0, outside the chart's natural turn [0, 2π), where
+        // OpenCASCADE's face check rejects the face. Such a face is built
+        // again with each loop starting one turn up.
+        let lifted = std::cell::Cell::new(false);
         let start_u = |uv: &mut [Rational; 2],
                        previous: Option<&n::NumericalTrim>,
                        dec: &mut Decider|
          -> Result<(), ImportError> {
             if let Some(previous) = previous {
                 uv[0] = near(uv[0].clone(), &previous.uv[1][0], dec)?;
-            } else if fitted_cylinder && uv[0].sign() == Sign::Negative {
-                uv[0] = crate::planar_arithmetic::arithmetic(&uv[0], &turn(), '+', dec)?;
+            } else {
+                if fitted_cylinder && uv[0].sign() == Sign::Negative {
+                    uv[0] = crate::planar_arithmetic::arithmetic(&uv[0], &turn(), '+', dec)?;
+                }
+                if lifted.get() {
+                    uv[0] = crate::planar_arithmetic::arithmetic(&uv[0], &turn(), '+', dec)?;
+                }
             }
             Ok(())
         };
-        let mut loops = Vec::new();
+        let natives = parts.native.len();
         // The u/v point of each vertex on a spline face, shared by its uses.
         let face_vertices = match &spline_carrier {
             Some(spline) => spline.vertex_uvs(face, options)?,
             None => BTreeMap::new(),
         };
-        for bound in face.outer_first() {
-            if bound.vertex.is_some() {
-                return Err(unsupported(
-                    "analytic vertex-loop faces need separate singular admission",
-                ));
-            }
-            for chain in crate::build::chains(&face.name, bound.orientation, &bound.edges)? {
-                let mut trims = Vec::<n::NumericalTrim>::new();
-                for (source, forward) in chain {
-                    let ends = [
-                        add_vertex(&mut result, &mut vertices, &source.start, dec)?,
-                        add_vertex(&mut result, &mut vertices, &source.end, dec)?,
-                    ];
-                    let (curve, ts) = curve(source, family, dec)?;
-                    let index = if let Some(index) = edges.get(&source.edge) {
-                        let prior = &result.edges[*index];
-                        if prior.vertices != ends
-                            || prior.parameters != ts
-                            || source_curves.get(&source.edge) != Some(&source.curve)
-                        {
-                            return Err(unsupported(
-                                "one shared source edge has inconsistent geometry",
-                            ));
-                        }
-                        *index
-                    } else {
-                        let index = result.edges.len();
-                        result.edges.push(n::NumericalEdge {
-                            key: source.edge.clone(),
-                            curve,
-                            vertices: ends,
-                            parameters: ts,
-                        });
-                        edges.insert(source.edge.clone(), index);
-                        source_curves.insert(source.edge.clone(), source.curve.clone());
-                        index
-                    };
-                    let (a, b) = if forward {
-                        (&source.start.point, &source.end.point)
-                    } else {
-                        (&source.end.point, &source.start.point)
-                    };
-                    let sense = if forward {
-                        Sense::Same
-                    } else {
-                        Sense::Reversed
-                    };
-                    if let Some(carrier) = &spline_carrier {
-                        let vertex_uv =
-                            [&source.start, &source.end].map(|vertex| face_vertices[&vertex.name]);
-                        let fitted = carrier.trim(
-                            face,
-                            loops.len(),
-                            trims.len(),
-                            &result.edges[index],
-                            vertex_uv,
-                            sense,
-                            options,
-                            family.expect("a spline carrier has an admission family"),
-                            spline.as_ref().and_then(|(_, offsets)| {
-                                offsets.failed_rim(&face.name, loops.len(), trims.len())
-                            }),
-                            &mut parts.native,
-                            dec,
-                        );
-                        if let Err(error) = &fitted
-                            && !extended
-                            && carrier.winds(&result.edges[index])
-                            && let Some((_, offsets)) = spline.as_mut()
-                        {
-                            offsets.record_rim(&face.name, loops.len(), trims.len(), error);
-                        }
-                        let (uv, lifted_rim) = fitted?;
-                        uses_new_writer |= lifted_rim;
-                        trims.push(n::NumericalTrim {
-                            tag: catallax_topology::numerical::CopyTag::Independent,
-                            edge: index,
-                            sense,
-                            uv,
-                        });
-                        continue;
-                    }
-                    // A spline edge on a cylinder gets a fitted u/v curve.
-                    if extended
-                        && matches!(result.edges[index].curve, Curve::BSpline(_))
-                        && let crate::Surface::Cylinder(frame, radius) = &face.surface
-                    {
-                        let mut start = parameters(a, face, dec)?;
-                        start_u(&mut start, trims.last(), dec)?;
-                        let end = parameters(b, face, dec)?;
-                        uses_new_writer = true;
-                        let uv = spline::CylinderChart::new(frame, radius)?.trim(
-                            face,
-                            loops.len(),
-                            trims.len(),
-                            &result.edges[index],
-                            [start, end],
-                            sense,
-                            options,
-                            &mut parts.native,
-                            dec,
-                        )?;
-                        trims.push(n::NumericalTrim {
-                            tag: catallax_topology::numerical::CopyTag::Independent,
-                            edge: index,
-                            sense,
-                            uv,
-                        });
-                        continue;
-                    }
-                    // Any other spline edge on a curved analytic face would
-                    // need its own u/v curve; a plane takes one by projection.
-                    if matches!(result.edges[index].curve, Curve::BSpline(_))
-                        && !matches!(face.surface, crate::Surface::Plane(_))
-                    {
-                        return Err(unsupported(
-                            "the retained analytic source family requires finite lines and circular arcs",
-                        ));
-                    }
-                    let mut start = uv_at(a, dec)?;
-                    let mut end = uv_at(b, dec)?;
-                    if matches!(face.surface, crate::Surface::Torus(..)) {
-                        if let Some(previous) = trims.last() {
-                            for axis in 0..2 {
-                                start[axis] =
-                                    near(start[axis].clone(), &previous.uv[1][axis], dec)?;
+        let mut loops;
+        loop {
+            loops = Vec::new();
+            for bound in face.outer_first() {
+                if bound.vertex.is_some() {
+                    return Err(unsupported(
+                        "analytic vertex-loop faces need separate singular admission",
+                    ));
+                }
+                for chain in crate::build::chains(&face.name, bound.orientation, &bound.edges)? {
+                    let mut trims = Vec::<n::NumericalTrim>::new();
+                    for (source, forward) in chain {
+                        let ends = [
+                            add_vertex(&mut result, &mut vertices, &source.start, dec)?,
+                            add_vertex(&mut result, &mut vertices, &source.end, dec)?,
+                        ];
+                        let (curve, ts) = curve(source, family, dec)?;
+                        let index = if let Some(index) = edges.get(&source.edge) {
+                            let prior = &result.edges[*index];
+                            if prior.vertices != ends
+                                || prior.parameters != ts
+                                || source_curves.get(&source.edge) != Some(&source.curve)
+                            {
+                                return Err(unsupported(
+                                    "one shared source edge has inconsistent geometry",
+                                ));
                             }
-                        }
-                        end = toroids::unwrap_end(
-                            &result.edges[index],
-                            face,
-                            forward,
-                            &start,
-                            end,
-                            dec,
-                        )?;
-                    } else if elliptic.is_some()
-                        || matches!(
-                            face.surface,
-                            crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
-                        )
-                    {
-                        start_u(&mut start, trims.last(), dec)?;
-                        let edge = &result.edges[index];
-                        if edge.vertices[0] == edge.vertices[1] {
-                            let delta = match &elliptic {
-                                Some(elliptic) => elliptic.rim_delta(source, forward, dec)?,
-                                None => rim_delta(source, face, forward, dec)?,
-                            };
-                            end[0] = &start[0] + &delta;
+                            *index
                         } else {
-                            let t =
-                                (&edge.parameters[0] + &edge.parameters[1]) / Rational::from_i64(2);
-                            let p = edge
-                                .curve
-                                .evaluate(&Ball::from_rational(&t, BITS), dec)?
-                                .ok_or_else(|| unsupported("analytic edge has no evaluator"))?;
-                            let p = p.each_ref().map(Ball::mid);
-                            let middle = near(uv_at(&p, dec)?[0].clone(), &start[0], dec)?;
-                            end[0] = near(end[0].clone(), &middle, dec)?;
-                        }
-                    }
-                    trims.push(n::NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge: index,
-                        sense: if forward {
+                            let index = result.edges.len();
+                            result.edges.push(n::NumericalEdge {
+                                key: source.edge.clone(),
+                                curve,
+                                vertices: ends,
+                                parameters: ts,
+                            });
+                            edges.insert(source.edge.clone(), index);
+                            source_curves.insert(source.edge.clone(), source.curve.clone());
+                            index
+                        };
+                        let (a, b) = if forward {
+                            (&source.start.point, &source.end.point)
+                        } else {
+                            (&source.end.point, &source.start.point)
+                        };
+                        let sense = if forward {
                             Sense::Same
                         } else {
                             Sense::Reversed
-                        },
-                        uv: [start, end],
-                    });
+                        };
+                        if let Some(carrier) = &spline_carrier {
+                            let vertex_uv = [&source.start, &source.end]
+                                .map(|vertex| face_vertices[&vertex.name]);
+                            let fitted = carrier.trim(
+                                face,
+                                loops.len(),
+                                trims.len(),
+                                &result.edges[index],
+                                vertex_uv,
+                                sense,
+                                options,
+                                family.expect("a spline carrier has an admission family"),
+                                spline.as_ref().and_then(|(_, offsets)| {
+                                    offsets.failed_rim(&face.name, loops.len(), trims.len())
+                                }),
+                                &mut parts.native,
+                                dec,
+                            );
+                            if let Err(error) = &fitted
+                                && !extended
+                                && carrier.winds(&result.edges[index])
+                                && let Some((_, offsets)) = spline.as_mut()
+                            {
+                                offsets.record_rim(&face.name, loops.len(), trims.len(), error);
+                            }
+                            let (uv, lifted_rim) = fitted?;
+                            uses_new_writer |= lifted_rim;
+                            trims.push(n::NumericalTrim {
+                                tag: catallax_topology::numerical::CopyTag::Independent,
+                                edge: index,
+                                sense,
+                                uv,
+                            });
+                            continue;
+                        }
+                        // A spline edge on a cylinder gets a fitted u/v curve.
+                        if extended
+                            && matches!(result.edges[index].curve, Curve::BSpline(_))
+                            && let crate::Surface::Cylinder(frame, radius) = &face.surface
+                        {
+                            let mut start = parameters(a, face, dec)?;
+                            start_u(&mut start, trims.last(), dec)?;
+                            let end = parameters(b, face, dec)?;
+                            uses_new_writer = true;
+                            let uv = spline::CylinderChart::new(frame, radius)?.trim(
+                                face,
+                                loops.len(),
+                                trims.len(),
+                                &result.edges[index],
+                                [start, end],
+                                sense,
+                                options,
+                                &mut parts.native,
+                                dec,
+                            )?;
+                            trims.push(n::NumericalTrim {
+                                tag: catallax_topology::numerical::CopyTag::Independent,
+                                edge: index,
+                                sense,
+                                uv,
+                            });
+                            continue;
+                        }
+                        // Any other spline edge on a curved analytic face would
+                        // need its own u/v curve; a plane takes one by projection.
+                        if matches!(result.edges[index].curve, Curve::BSpline(_))
+                            && !matches!(face.surface, crate::Surface::Plane(_))
+                        {
+                            return Err(unsupported(
+                                "the retained analytic source family requires finite lines and circular arcs",
+                            ));
+                        }
+                        let mut start = uv_at(a, dec)?;
+                        let mut end = uv_at(b, dec)?;
+                        if matches!(face.surface, crate::Surface::Torus(..)) {
+                            if let Some(previous) = trims.last() {
+                                for axis in 0..2 {
+                                    start[axis] =
+                                        near(start[axis].clone(), &previous.uv[1][axis], dec)?;
+                                }
+                            }
+                            end = toroids::unwrap_end(
+                                &result.edges[index],
+                                face,
+                                forward,
+                                &start,
+                                end,
+                                dec,
+                            )?;
+                        } else if elliptic.is_some()
+                            || matches!(
+                                face.surface,
+                                crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
+                            )
+                        {
+                            start_u(&mut start, trims.last(), dec)?;
+                            let edge = &result.edges[index];
+                            if edge.vertices[0] == edge.vertices[1] {
+                                let delta = match &elliptic {
+                                    Some(elliptic) => elliptic.rim_delta(source, forward, dec)?,
+                                    None => rim_delta(
+                                        source,
+                                        face,
+                                        forward,
+                                        &options.tolerance_mm,
+                                        dec,
+                                    )?,
+                                };
+                                end[0] = &start[0] + &delta;
+                            } else {
+                                let t = (&edge.parameters[0] + &edge.parameters[1])
+                                    / Rational::from_i64(2);
+                                let p = edge
+                                    .curve
+                                    .evaluate(&Ball::from_rational(&t, BITS), dec)?
+                                    .ok_or_else(|| {
+                                    unsupported("analytic edge has no evaluator")
+                                })?;
+                                let p = p.each_ref().map(Ball::mid);
+                                let middle = near(uv_at(&p, dec)?[0].clone(), &start[0], dec)?;
+                                end[0] = near(end[0].clone(), &middle, dec)?;
+                            }
+                        }
+                        trims.push(n::NumericalTrim {
+                            tag: catallax_topology::numerical::CopyTag::Independent,
+                            edge: index,
+                            sense: if forward {
+                                Sense::Same
+                            } else {
+                                Sense::Reversed
+                            },
+                            uv: [start, end],
+                        });
+                    }
+                    loops.push(trims);
                 }
-                loops.push(trims);
             }
+            if !lifted.get()
+                && (elliptic.is_some()
+                    || matches!(
+                        face.surface,
+                        crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
+                    ))
+                && !loops
+                    .iter()
+                    .flatten()
+                    .flat_map(|trim: &n::NumericalTrim| &trim.uv)
+                    .any(|point| point[0].sign() == Sign::Positive)
+            {
+                lifted.set(true);
+                parts.native.truncate(natives);
+                continue;
+            }
+            break;
         }
         if elliptic.is_some()
             || matches!(
@@ -615,6 +654,7 @@ fn definition(
                 solid,
                 face,
                 elliptic.as_ref(),
+                &options.tolerance_mm,
                 repairs,
                 dec,
             )?;
@@ -672,10 +712,15 @@ fn definition(
 
 // This first periodic family has coaxial complete circles and existing anchors
 // on one cylinder generatrix. It needs neither projection nor vertex splitting.
+// Rounded decimals leave a rim coaxial and of equal radius only within a
+// small distance. A rim is taken where its radius, its centre and its tilt
+// each move it by at most `tolerance` from the wall; numerical admission
+// then measures the actual gaps.
 fn rim_delta(
     edge: &crate::OrientedEdge,
     face: &crate::Face,
     forward: bool,
+    tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Rational, ImportError> {
     use crate::planar_arithmetic as a;
@@ -692,9 +737,28 @@ fn rim_delta(
     let offset = a::sub(&circle.origin, &cylinder.origin, dec)?;
     let parallel = a::cross(&circle.axis, &cylinder.axis, dec)?;
     let centered = a::cross(&offset, &cylinder.axis, dec)?;
-    if r != radius || parallel.iter().chain(&centered).any(|q| !q.is_zero()) {
+    let square = |q: &Rational, dec: &mut Decider| a::arithmetic(q, q, '*', dec);
+    let allowed = square(tolerance, dec)?;
+    let axis = a::dot(&cylinder.axis, &cylinder.axis, dec)?;
+    let circle_axis = a::dot(&circle.axis, &circle.axis, dec)?;
+    // |r - R|, the centre's distance from the axis, and the rim's tilt
+    // times its radius, each squared against the squared tolerance.
+    let radial = square(&a::arithmetic(r, radius, '-', dec)?, dec)?;
+    let centre = a::arithmetic(&a::dot(&centered, &centered, dec)?, &axis, '/', dec)?;
+    let tilt = a::arithmetic(
+        &a::arithmetic(
+            &a::dot(&parallel, &parallel, dec)?,
+            &square(r, dec)?,
+            '*',
+            dec,
+        )?,
+        &a::arithmetic(&axis, &circle_axis, '*', dec)?,
+        '/',
+        dec,
+    )?;
+    if radial > allowed || centre > allowed || tilt > allowed {
         return Err(unsupported(
-            "periodic rims require retained coaxial equal-radius circles",
+            "periodic rims require circles coaxial with their wall and of its radius, within the tolerance",
         ));
     }
     let aligned = a::dot(&circle.axis, &cylinder.axis, dec)?.sign() == Sign::Positive;
@@ -705,12 +769,18 @@ fn rim_delta(
     })
 }
 
+/// Joins a face's two complete rims by a derived seam between their
+/// anchors. On a cylinder the anchors must lie on one generatrix: the part of
+/// the seam across the axis may be at most `tolerance`, which rounded
+/// decimals leave. Numerical admission measures the seam's actual gap.
+#[allow(clippy::too_many_arguments)]
 fn join_rims(
     definition: &mut n::NumericalDefinition,
     loops: &mut Vec<Vec<n::NumericalTrim>>,
     solid: &Solid,
     face: &crate::Face,
     elliptic: Option<&ellipses::Extrusion>,
+    tolerance: &Rational,
     repairs: &mut Vec<NumericalTopologyRepair>,
     dec: &mut Decider,
 ) -> Result<(), ImportError> {
@@ -748,9 +818,16 @@ fn join_rims(
     let delta = a::sub(end, start, dec)?;
     let same_generator = match (elliptic, &face.surface) {
         (Some(_), _) => true,
-        (_, crate::Surface::Cylinder(frame, _)) => a::cross(&delta, &frame.axis, dec)?
-            .iter()
-            .all(Rational::is_zero),
+        (_, crate::Surface::Cylinder(frame, _)) => {
+            let across = a::cross(&delta, &frame.axis, dec)?;
+            let across = a::arithmetic(
+                &a::dot(&across, &across, dec)?,
+                &a::dot(&frame.axis, &frame.axis, dec)?,
+                '/',
+                dec,
+            )?;
+            across <= a::arithmetic(tolerance, tolerance, '*', dec)?
+        }
         (_, crate::Surface::Cone(..)) => cones::same_generator(face, start, end)?,
         _ => unreachable!(),
     };
@@ -1262,42 +1339,34 @@ fn spline_face(face: &crate::Face) -> bool {
 }
 
 /// Whether `file` has a face or an edge only the spline family admits.
+/// A surface model's faces count as a solid's do.
 pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
-    file.solids
-        .iter()
-        .flat_map(|solid| &solid.faces)
-        .any(|face| {
-            spline_face(face)
-                || face
-                    .loops
-                    .iter()
-                    .flat_map(|bound| &bound.edges)
-                    .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)))
-        })
+    file.named_faces().any(|(_, face)| {
+        spline_face(face)
+            || face
+                .loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)))
+    })
 }
 
 /// Candidates that can reach the extended pass without a refused offset fit.
 /// An ellipse extrusion declaration still needs axial and trim checks.
 pub(crate) fn extended_parts(file: &crate::StepFile) -> bool {
-    file.solids
-        .iter()
-        .flat_map(|solid| &solid.faces)
-        .any(|face| {
-            matches!(&face.surface, crate::Surface::Retained(source) if source.is_ellipse_extrusion())
-                || matches!(face.surface, crate::Surface::Cylinder(..))
+    file.named_faces().any(|(_, face)| {
+        matches!(&face.surface, crate::Surface::Retained(source) if source.is_ellipse_extrusion())
+            || matches!(face.surface, crate::Surface::Cylinder(..))
                 && face
                     .loops
                     .iter()
                     .flat_map(|bound| &bound.edges)
                     .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)))
-        })
+    })
 }
 
 pub(crate) fn has_ellipse_extrusion_declaration(file: &crate::StepFile) -> bool {
-    file.solids
-        .iter()
-        .flat_map(|solid| &solid.faces)
-        .any(|face| {
+    file.named_faces().any(|(_, face)| {
             matches!(&face.surface, crate::Surface::Retained(source) if source.is_ellipse_extrusion())
         })
 }
@@ -1419,6 +1488,39 @@ pub(super) fn admit_definition(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
+    admit_definition_kind(
+        BodyKind::Solid,
+        cap,
+        file,
+        family,
+        verified_sha256,
+        refusal,
+        options,
+        permit_planar,
+        recorded,
+        dec,
+    )
+}
+
+/// [`admit_definition`] for a body of `kind`. Each solid of `file` is
+/// admitted as a body of that kind.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn admit_definition_kind(
+    kind: BodyKind,
+    cap: &mut super::EdgeCap,
+    file: &crate::StepFile,
+    family: Option<(
+        &crate::geometry_source::ParsedStep,
+        SplineFamily,
+        &mut OffsetFits,
+    )>,
+    verified_sha256: &str,
+    refusal: ImportRefusal,
+    options: &n::NumericalOptions,
+    permit_planar: bool,
+    recorded: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<StepImport, ImportError> {
     if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
         let attempt = catallax_numbers::refund_on_refusal(|| {
             match family {
@@ -1432,6 +1534,7 @@ pub(super) fn admit_definition(
             }
             let walls = outside_family(file, parsed, family, dec)?;
             admit_definition_inner(
+                kind,
                 cap,
                 file,
                 verified_sha256,
@@ -1453,6 +1556,7 @@ pub(super) fn admit_definition(
         return attempt;
     }
     admit_definition_inner(
+        kind,
         cap,
         file,
         verified_sha256,
@@ -1466,8 +1570,47 @@ pub(super) fn admit_definition(
     )
 }
 
+/// The one shell of a file that holds a single surface model and no solid,
+/// where that shell has a boundary, as a face list in the place of a
+/// solid's. Every reading takes the sheet's faces as it takes a solid's, and
+/// admission checks it as a surface body: an edge on its boundary has one
+/// use. A closed shell and any other file keep the paths they had.
+pub(super) fn surface_sheet(
+    file: &crate::StepFile,
+    dec: &mut Decider,
+) -> Result<Option<crate::StepFile>, ImportError> {
+    let ([], [model]) = (file.solids.as_slice(), file.surface_models.as_slice()) else {
+        return Ok(None);
+    };
+    let [shell] = model.shells.as_slice() else {
+        return Ok(None);
+    };
+    let mut uses = BTreeMap::<&str, usize>::new();
+    for edge in shell
+        .faces
+        .iter()
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| &bound.edges)
+    {
+        dec.charge_work(1)?;
+        *uses.entry(edge.edge.as_str()).or_default() += 1;
+    }
+    if !uses.values().any(|&count| count == 1) {
+        return Ok(None);
+    }
+    Ok(Some(crate::StepFile {
+        mm_per_unit: file.mm_per_unit.clone(),
+        solids: vec![Solid {
+            name: model.name.clone(),
+            faces: shell.faces.clone(),
+        }],
+        surface_models: Vec::new(),
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn admit_definition_inner(
+    kind: BodyKind,
     cap: &mut super::EdgeCap,
     file: &crate::StepFile,
     verified_sha256: &str,
@@ -1561,6 +1704,7 @@ fn admit_definition_inner(
         bodies.push((
             solid.name.clone(),
             super::admit(
+                kind,
                 &solid.name,
                 definition,
                 parts.native,
@@ -1663,6 +1807,7 @@ fn p22_legacy_trim_work_leaves_allowance_for_the_second_solid() {
         refund_on_refusal(|| {
             let walls = outside_family(file, &document, family, &mut dec)?;
             admit_definition_inner(
+                BodyKind::Solid,
                 &mut EdgeCap::of_the_checker(),
                 file,
                 document.source_sha256(),

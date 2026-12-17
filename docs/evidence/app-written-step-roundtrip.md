@@ -7,7 +7,7 @@ SolidDraft writes its parts with Catallax's exact STEP writer and reads them bac
 
 ## The rules
 
-A face's outer bound is its declared `FACE_OUTER_BOUND`. With none declared, a single bound is the outer bound. On a plane whose bounds are all straight polygons, the bound enclosing the largest area is the outer bound, and a tie leaves the role unknown. [`Face::outer_bound`](../../crates/catallax-import/src/recognize.rs) gives this rule. The healing check reverses only a bound whose role it knows and that runs the wrong way; a bound of unknown role keeps the file's direction. Direct-edit hole removal and numerical import read the same rule.
+A face's outer bound is its declared `FACE_OUTER_BOUND`. With none declared, a single bound is the outer bound. On a plane whose bounds are all straight polygons, the bound enclosing the largest area is the outer bound, and a tie leaves the role unknown. [`Face::outer_bound`](../../crates/catallax-import/src/recognize.rs) gives this rule, and direct-edit hole removal and numerical import read it. The healing check reverses only a bound whose role it knows and that runs the wrong way. It applies the same rule through its own helper, which landed in #890 while this change was in review.
 
 A cylinder bound that is one cycle in file order splits into chains by its edges' end points once its seams are removed. Where several kept edges start at one point, the next one in bound order continues the chain, so contiguous chains come out as before. A bound whose edges are out of order keeps the old contiguous rule, so a recorded wire repair still reorders it.
 

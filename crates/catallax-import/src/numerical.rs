@@ -9,7 +9,7 @@ use catallax_numbers::{
 };
 use catallax_recipe::StepId;
 use catallax_shapes::{Curve, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{BodyId, Model, Sense, numerical as n};
+use catallax_topology::{BodyId, BodyKind, Model, Sense, numerical as n};
 
 use crate::{ImportRefusal, RepairRecord, Solid, Vec3, geometry_source::ParsedStep};
 
@@ -484,6 +484,7 @@ fn import_document(
         bodies.push((
             solid.name.clone(),
             admit(
+                BodyKind::Solid,
                 &solid.name,
                 definition,
                 Vec::new(),
@@ -508,7 +509,10 @@ fn import_document(
 /// A measured admission gives each edge `cap.work` units. Where an edge
 /// spends them the refusal is the cap's, and `cap.refused` names `solid`, so
 /// a caller that goes on with the file's other bodies can end this one.
+/// `kind` is the body's: a surface model's sheet is admitted as a surface.
+#[allow(clippy::too_many_arguments)]
 fn admit(
+    kind: BodyKind,
     solid: &str,
     definition: n::NumericalDefinition,
     native_trims: Vec<n::NumericalNativeTrim>,
@@ -519,14 +523,15 @@ fn admit(
 ) -> Result<n::NumericalBody, Refusal> {
     match recorded {
         Some(recorded) => n::admit_recorded(
-            catallax_topology::BodyKind::Solid,
+            kind,
             definition,
             native_trims,
             options.clone(),
             recorded,
             dec,
         ),
-        None => n::admit_import_under(
+        None => n::admit_import_kind_under(
+            kind,
             n::gap::Limits { work: cap.work },
             definition,
             native_trims,
@@ -568,7 +573,14 @@ pub(crate) fn admit_retained_definition(
             "retained numerical tolerance is outside the import cap (rule T3: at most the 0.1 mm a user may opt in to)",
         ));
     }
-    analytic::admit_definition(
+    // A surface model's sheet is admitted as a surface body.
+    let sheet = analytic::surface_sheet(file, dec)?;
+    let (file, kind) = match &sheet {
+        Some(sheet) => (sheet, BodyKind::Surface),
+        None => (file, BodyKind::Solid),
+    };
+    analytic::admit_definition_kind(
+        kind,
         cap,
         file,
         family,

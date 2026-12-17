@@ -469,7 +469,7 @@ pub(super) fn faces(
             if face.loops.len() > 1 {
                 plan.unresolved(body, &face.name, "face.inter-boundary-containment-pending");
             }
-            let mut oriented: Vec<(usize, bool, Rational)> = Vec::new();
+            let outer = outer_boundary(body, &face, plane, dec)?;
             for (b, boundary) in face.loops.iter().enumerate() {
                 let mut closed = true;
                 for i in 0..boundary.edges.len() {
@@ -577,64 +577,87 @@ pub(super) fn faces(
                 }
                 let positive =
                     (area.sign() == catallax_numbers::Sign::Positive) == boundary.orientation;
-                oriented.push((b, positive, area.abs()));
-                plan.passed(
-                    body,
-                    &face.name,
-                    "face.simple-nondegenerate-oriented-planar-line-boundary",
-                );
-            }
-            // A bound runs counter-clockwise about the face's normal when it is
-            // the outer one. Catallax's own exporter, like any STEP writer may,
-            // marks no bound as FACE_OUTER_BOUND. Then a single bound is the
-            // outer one, and among polygons the outer one encloses the largest
-            // area. A bound whose role is not known keeps its direction.
-            let declared = face.loops.iter().any(|boundary| boundary.outer);
-            let outer = if declared {
-                None
-            } else if face.loops.len() == 1 {
-                Some(0)
-            } else if oriented.len() == face.loops.len() {
-                let mut largest: Option<(usize, Rational)> = None;
-                let mut tied = false;
-                for (b, _, area) in &oriented {
-                    let order = match &largest {
-                        Some((_, most)) => compare(area, most, dec)?,
-                        None => std::cmp::Ordering::Greater,
-                    };
-                    match order {
-                        std::cmp::Ordering::Equal => tied = true,
-                        std::cmp::Ordering::Less => {}
-                        std::cmp::Ordering::Greater => {
-                            largest = Some((*b, area.clone()));
-                            tied = false;
-                        }
-                    }
-                }
-                largest.filter(|_| !tied).map(|(b, _)| b)
-            } else {
-                None
-            };
-            for (b, positive, _) in oriented {
-                let is_outer = if declared {
-                    face.loops[b].outer
-                } else if let Some(outer) = outer {
-                    b == outer
-                } else {
-                    continue;
-                };
-                if positive != (is_outer == face.same_sense) {
-                    body.shells[s].faces[f].loops[b].orientation = !face.loops[b].orientation;
+                let desired = outer.map(|outer| (outer == b) == face.same_sense);
+                if desired.is_some_and(|desired| positive != desired) {
+                    body.shells[s].faces[f].loops[b].orientation = !boundary.orientation;
                     plan.changes.push(HealingChange::BoundaryReversed {
                         body: body.name.clone(),
                         face: face.name.clone(),
                         boundary: b,
                     });
                 }
+                plan.passed(
+                    body,
+                    &face.name,
+                    "face.simple-nondegenerate-oriented-planar-line-boundary",
+                );
             }
         }
     }
     Ok(())
+}
+
+/// Which bound of a planar face is its outer boundary, by index. A
+/// `FACE_OUTER_BOUND` says so. Without one, a lone `FACE_BOUND` is the outer
+/// boundary, as the reader and the strict build take it. Among several
+/// unmarked bounds, all closed polygons, the outer one encloses the others,
+/// so its projected area is the only largest. Otherwise none is known, and
+/// no bound's orientation is changed.
+fn outer_boundary(
+    body: &TolerantBody,
+    face: &super::super::TolerantFace,
+    plane: &Placement,
+    dec: &mut Decider,
+) -> Result<Option<usize>, Error> {
+    if let Some(marked) = face.loops.iter().position(|boundary| boundary.outer) {
+        return Ok(Some(marked));
+    }
+    if face.loops.len() == 1 {
+        return Ok(Some(0));
+    }
+    let mut largest: Option<(usize, Rational)> = None;
+    let mut tied = false;
+    for (b, boundary) in face.loops.iter().enumerate() {
+        let n = boundary.edges.len();
+        if n < 3
+            || !boundary
+                .edges
+                .iter()
+                .all(|u| matches!(body.edges[u.edge].curve, Curve::Line(..)))
+        {
+            return Ok(None);
+        }
+        let points: Vec<_> = boundary.edges.iter().map(|u| endpoints(body, u)).collect();
+        if (0..n).any(|i| points[i][1] != points[(i + 1) % n][0]) {
+            return Ok(None);
+        }
+        let mut area = Rational::zero();
+        for i in 0..n {
+            dec.charge_work(1)?;
+            let value = dot(
+                &cross(
+                    &body.vertices[points[i][0]].source.point,
+                    &body.vertices[points[(i + 1) % n][0]].source.point,
+                    dec,
+                )?,
+                &plane.axis,
+                dec,
+            )?;
+            area = arithmetic(&area, &value, '+', dec)?;
+        }
+        if area.sign() == catallax_numbers::Sign::Negative {
+            area = arithmetic(&Rational::zero(), &area, '-', dec)?;
+        }
+        match &largest {
+            Some((_, best)) if compare(&area, best, dec)?.is_lt() => {}
+            Some((_, best)) if compare(&area, best, dec)?.is_eq() => tied = true,
+            _ => {
+                tied = false;
+                largest = Some((b, area));
+            }
+        }
+    }
+    Ok(largest.filter(|_| !tied).map(|(b, _)| b))
 }
 
 pub(super) fn shells(

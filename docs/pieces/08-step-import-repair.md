@@ -45,6 +45,8 @@ Cone pcurves retain axial height as their STEP v coordinate, following OCCT's `G
 The writer checks the actual decimal placement and semi-angle against each emitted pcurve and edge.
 Semi-angle rounding is recorded in radians separately from length errors, with the maximum distance from both endpoints of the enclosed source angle to its written decimal.
 Cyclic ordering of a periodic loop preserves the two seam uses on reversed cone faces.
+A loop traced from a cylinder's, cone's or elliptic cylinder's seam backwards would lie wholly at u ≤ 0, where OpenCASCADE's face check rejects the face. Such a face is built again with each loop starting one turn up, so its pcurves stay in the chart's natural turn [0, 2π). Each later trim and native u/v curve follows from that start.
+Complete circular rims of a cylinder join through a derived seam. Rounded decimals leave a rim coaxial with its wall and of its radius only within a small distance. A rim is accepted where its radius difference, its centre's distance from the axis and its tilt times its radius are each at most the admission tolerance, and the seam's anchors lie on one generatrix within the same distance. Numerical admission then measures the actual gaps.
 The output remains marked approximate, with its numerical checks and `complete_body_bound=unestablished` retained.
 Retained native B-spline trims on cones refuse with `numerical.native-cone-domain-unverified` until complete positive-height and periodic-domain checks cover those finite curves.
 
@@ -95,6 +97,8 @@ The lower-level file entry keeps mixed solid and surface inputs as separate type
 A recipe that collects both kinds returns a surface boundary collection without asserting combined material; selecting a source solid still returns that solid.
 Surface models do not enter solid seam-closing or binary-noise repair.
 The numerical fallback refuses a continuation that would omit a surface model rather than return only its sibling solids.
+
+A surface model whose strict build refuses, for example on a vertex its rounded decimals put off its face, is healed as a solid is. Where healing leaves one shell whose only open issue is its boundary, the opener admits that sheet numerically as a surface body. It does so after the exact source repairs and left-out faces have had their turn, so a body either of those took keeps it. Numerical admission checks one use on each boundary edge and two opposite uses on each interior edge, so an overused edge still refuses. It measures every vertex, edge and face copy under the import caps, or keeps the tolerance the file records where healing changed nothing. The body keeps the surface tier and its source name. A sheet with spline parts the analytic family refuses goes on to the spline family. See the [interface note](../interface-changes/2026-12-17-numerical-surface-models.md).
 The geometry admission and tolerance requirements for each face remain in force.
 Acceptance entries are `catallax-import --test surfaces`, `catallax-app --test surface_import`, and the surface command case in `catallax-cli --test verification`.
 
@@ -192,6 +196,7 @@ The implemented repair family is conservative:
 - Sewing pairs mutually unique free line edges on different faces of the same shell. Both finite endpoint correspondences must fit the cap; the final source-to-retained carrier projection checks also bound slightly skew line segments. Identical circle and ellipse carriers sew only with identical endpoints and the same finite traversal, including reversed endpoint order. Complementary arcs never match. A later vertex join that changes a sewn conic's finite domain refuses the complete candidate. Other nonlinear boundaries, ambiguous matches, different shells and different bodies remain separate.
 - Wire connection first measures every declared adjacent gap and closure before applying endpoint joins. A disconnected ordering may instead use a unique walk through shared vertices, recording changed order and reversed uses. Small finite line intervals at or below the initial tolerance may be removed only when all incident supports are planar and every bound retains an edge. The measurement uses the original finite line, even after earlier joins. A closed circle is not a small line merely because its endpoints coincide.
 - Planar line boundaries receive finite segment crossing/touch and orientation checks. Shell checks find connected components and consistent opposite edge uses, reporting open, nonmanifold or nonorientable cases. A closed planar candidate may have its whole orientation reversed from its signed polyhedral volume.
+- The orientation check needs to know which bound is outer. A `FACE_OUTER_BOUND` says so. A lone `FACE_BOUND` is the outer boundary, as the reader and the strict build take it. Among several unmarked polygonal bounds the outer one is the only one of largest projected area. Where none is known, no bound is reversed.
 
 These operations retain source surfaces, line carriers, spline definitions and retained vertex coordinates.
 They change explicitly recorded topology uses and orientation, rather than refitting source geometry.

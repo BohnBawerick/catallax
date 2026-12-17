@@ -80,6 +80,17 @@ impl Fit {
         Ok(best)
     }
 
+    // The parameter along which the surface collapses at uv, such as
+    // longitude at a sphere's pole, if any.
+    fn collapsed(&self, uv: [f64; 2], dec: &mut Decider) -> Result<Option<usize>, Error> {
+        dec.charge_work(3 * self.surface_work)?;
+        Ok(collapsed_axis(
+            |uv| self.surface.evaluate(uv).0,
+            self.limits,
+            uv,
+        ))
+    }
+
     // At a closed spline boundary both limits can represent the vertex.
     // Only take the nearer branch if the endpoint check also accepts it.
     fn endpoint(&self, (t, mut uv): Station, neighbor: Station) -> Station {
@@ -221,6 +232,14 @@ impl Writer<'_> {
                 converged: 0,
             },
         };
+        // A trace through a point where the surface collapses turns there in
+        // UV and has no smooth copy. One that ends there takes the collapsed
+        // parameter from its next station, or a reader's projection would not
+        // meet it. Leave both to the reader.
+        let stations: Vec<[f64; 2]> = (0..trim.samples.len()).map(|i| station(i).1).collect();
+        if !clear_of_collapse(&stations, |uv| fit.collapsed(uv, dec))? {
+            return Ok(None);
+        }
         let mut a = fit.endpoint(station(0), station(1));
         fit.trace.controls.push(a.1);
         fit.trace.knots.extend([a.0; 4]);
@@ -243,5 +262,98 @@ impl Writer<'_> {
         let pcurve = self.reparametrised(builder, original, surface_id, trim, &fit.trace, dec)?;
         self.checks.push(fit.check);
         Ok(Some(pcurve))
+    }
+}
+
+// The parameter along which a surface collapses at uv: the one whose
+// derivative vanishes beside the other's, such as longitude at a sphere's pole.
+fn collapsed_axis(
+    evaluate: impl Fn([f64; 2]) -> [f64; 3],
+    limits: [[f64; 2]; 2],
+    uv: [f64; 2],
+) -> Option<usize> {
+    let at = evaluate(uv);
+    let mut speeds = [0.; 2];
+    for (axis, speed) in speeds.iter_mut().enumerate() {
+        let step = 1e-7 * (1. + uv[axis].abs());
+        let mut nearby = uv;
+        nearby[axis] += if uv[axis] + step > limits[axis][1] {
+            -step
+        } else {
+            step
+        };
+        nearby[axis] = nearby[axis].clamp(limits[axis][0], limits[axis][1]);
+        let h = nearby[axis] - uv[axis];
+        if h == 0. {
+            return None;
+        }
+        *speed = distance(&evaluate(nearby), &at) / h.abs();
+    }
+    (0..2).find(|&axis| speeds[axis] <= 1e-6 * speeds[1 - axis])
+}
+
+// Whether a trace through these stations has a smooth copy that meets a
+// reader's projection: no inner station where the surface collapses, and an
+// end there whose collapsed parameter is its next station's.
+fn clear_of_collapse(
+    stations: &[[f64; 2]],
+    mut collapsed: impl FnMut([f64; 2]) -> Result<Option<usize>, Error>,
+) -> Result<bool, Error> {
+    let count = stations.len();
+    for (i, &uv) in stations.iter().enumerate() {
+        let Some(axis) = collapsed(uv)? else {
+            continue;
+        };
+        let next = match i {
+            0 if count > 1 => stations[1],
+            _ if i + 1 == count && count > 1 => stations[i - 1],
+            _ => return Ok(false),
+        };
+        if (next[axis] - uv[axis]).abs() > 1e-9 * (1. + uv[axis].abs()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    fn sphere([u, v]: [f64; 2]) -> [f64; 3] {
+        [v.cos() * u.cos(), v.cos() * u.sin(), v.sin()]
+    }
+
+    // A horn torus: its tube passes through the axis at v = π.
+    fn horn([u, v]: [f64; 2]) -> [f64; 3] {
+        let r = 1. + v.cos();
+        [r * u.cos(), r * u.sin(), v.sin()]
+    }
+
+    const LIMITS: [[f64; 2]; 2] = [[0., TAU], [-PI, PI]];
+
+    #[test]
+    fn longitude_collapses_at_a_pole_and_a_horn_point_only() {
+        assert_eq!(collapsed_axis(sphere, LIMITS, [1., FRAC_PI_2]), Some(0));
+        assert_eq!(collapsed_axis(sphere, LIMITS, [1., -FRAC_PI_2]), Some(0));
+        assert_eq!(collapsed_axis(sphere, LIMITS, [1., 0.5]), None);
+        assert_eq!(collapsed_axis(horn, LIMITS, [2., PI]), Some(0));
+        assert_eq!(collapsed_axis(horn, LIMITS, [2., 1.]), None);
+    }
+
+    #[test]
+    fn a_trace_through_a_pole_or_leaving_one_on_another_meridian_is_not_fitted() {
+        let check = |stations: &[[f64; 2]]| {
+            clear_of_collapse(stations, |uv| Ok(collapsed_axis(sphere, LIMITS, uv))).unwrap()
+        };
+        // A meridian from the north pole keeps its longitude there.
+        assert!(check(&[[1., FRAC_PI_2], [1., 1.], [1., 0.5]]));
+        // A great circle through the south pole turns there in UV.
+        assert!(!check(&[[1., -1.], [1., -FRAC_PI_2], [1. + PI, -1.]]));
+        // A trace that leaves the pole on another longitude than its end's.
+        assert!(!check(&[[0.08, FRAC_PI_2], [PI, 1.], [PI, 0.5]]));
+        // A parallel never meets a pole.
+        assert!(check(&[[0., 0.5], [1., 0.5], [2., 0.5]]));
     }
 }

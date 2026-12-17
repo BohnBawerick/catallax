@@ -106,6 +106,8 @@ pub(super) struct Writer<'a> {
     checks: Vec<SampledCheck>,
     bases: BTreeMap<u64, u64>,
     bands: BTreeMap<String, band::Band>,
+    // Face, boundary and vertex of each edge use written without a trace.
+    untraced: std::collections::BTreeSet<(String, usize, usize)>,
 }
 
 impl<'a> Writer<'a> {
@@ -116,6 +118,7 @@ impl<'a> Writer<'a> {
             checks: Vec::new(),
             bases: BTreeMap::new(),
             bands: BTreeMap::new(),
+            untraced: std::collections::BTreeSet::new(),
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -780,7 +783,17 @@ impl<'a> Writer<'a> {
                 continue;
             };
             surfaces.push(surface);
-            let curve = if let Some(projected) = &trim.projected {
+            // A pole edge is written after the edges it joins. When one of
+            // them has no trace on this face, a reader projects that edge and
+            // rebuilds the pole between the ends it finds, which a written
+            // pole trace would not meet.
+            let unmatched = edge.degenerate
+                && self
+                    .untraced
+                    .contains(&(trim.face.clone(), trim.boundary, edge.vertices[0]));
+            let curve = if unmatched {
+                None
+            } else if let Some(projected) = &trim.projected {
                 Some(self.projected(builder, surface, projected)?)
             } else if let Some(copy) = &trim.reparametrised {
                 Some(self.reparametrised(builder, original, surface, trim, copy, dec)?)
@@ -801,6 +814,10 @@ impl<'a> Writer<'a> {
                     Some(curve) => curve,
                     None => {
                         all_pcurves = false;
+                        for vertex in edge.vertices {
+                            self.untraced
+                                .insert((trim.face.clone(), trim.boundary, vertex));
+                        }
                         surface
                     }
                 },

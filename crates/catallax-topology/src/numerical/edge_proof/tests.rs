@@ -234,6 +234,112 @@ fn a_carrier_end_row_is_its_own_face_copy() {
     assert!(prove(&off, 256).unwrap() > Rational::zero());
 }
 
+/// A gap of steady size proved cell by cell from a predicted depth: every
+/// leaf passes as in the plain halving, with fewer cells that only split.
+#[test]
+fn a_sectioned_proof_starts_each_cell_near_its_neighbours_depth() {
+    use catallax_shapes::{BSplineSurface, RationalPatch, SplineSupport};
+    let mut dec = Decider::default();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [[0, 0, 1, 1].map(q).to_vec(), [0, 0, 1, 1].map(q).to_vec()],
+        [2, 2],
+        vec![
+            point(0, 0, 0),
+            point(0, 1, 1),
+            point(2, 0, 1),
+            point(2, 1, 0),
+        ],
+        vec![Real::from(1); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let face = NumericalFace {
+        key: "blend".into(),
+        surface: Surface::BSpline(SplineSupport::RationalPatch(
+            RationalPatch::new(carrier, &mut dec).unwrap(),
+        )),
+        sense: Sense::Same,
+        loops: Vec::new(),
+    };
+    let pcurve = BSplineCurve::new(
+        1,
+        [0, 0, 1, 1].map(q).to_vec(),
+        vec![point(0, 0, 0), point(1, 0, 0)],
+        vec![Real::from(1); 2],
+        &mut dec,
+    )
+    .unwrap();
+    // The row (2t, 0, t) with a sine-like wave of 1/1000 in z: a cubic
+    // through the row's ends whose gap changes sign once.
+    let wave = Rational::from_ratio(1, 1000).unwrap();
+    let lifted = |x: i64, z: Rational| {
+        Point3::new(
+            Real::from_rational(Rational::from_ratio(x, 3).unwrap()),
+            Real::from(0),
+            Real::from_rational(z),
+        )
+    };
+    let curve = BSplineCurve::new(
+        3,
+        [0, 0, 0, 0, 1, 1, 1, 1].map(q).to_vec(),
+        vec![
+            point(0, 0, 0),
+            lifted(2, &Rational::from_ratio(1, 3).unwrap() + &wave),
+            lifted(4, &Rational::from_ratio(2, 3).unwrap() - &wave),
+            point(2, 0, 1),
+        ],
+        vec![Real::from(1); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let edge = NumericalEdge {
+        key: "section".into(),
+        curve: Curve::BSpline(curve),
+        vertices: [0, 1],
+        parameters: [q(0), q(1)],
+    };
+    let trim = NumericalTrim {
+        edge: 0,
+        sense: Sense::Same,
+        uv: [[q(0), q(0)], [q(1), q(0)]],
+        tag: CopyTag::Independent,
+    };
+    // Tight enough for several levels of halving.
+    let limit_sq = Rational::from_ratio(86, 1_000_000_000).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut prove = |mode| {
+        let mut work = Work {
+            left: 1_000_000,
+            cancel: &cancel,
+            charged: false,
+        };
+        let bound = prove_use_on(
+            &edge,
+            &face,
+            &trim,
+            Some(&pcurve),
+            &limit_sq,
+            &mut work,
+            &mut dec,
+            mode,
+        )
+        .unwrap();
+        (bound, 1_000_000 - work.left)
+    };
+    let (plain, plain_cells) = prove(ProofMode::Boolean);
+    let (sectioned, sectioned_cells) = prove(ProofMode::Sectioned);
+    // The largest gap, about 2.9e-4 mm, squared.
+    let gap_sq = Rational::from_ratio(8, 100_000_000).unwrap();
+    for bound in [&plain, &sectioned] {
+        assert!(&gap_sq < bound && bound <= &limit_sq, "{bound}");
+    }
+    assert!(
+        sectioned_cells < plain_cells,
+        "{sectioned_cells} cells against {plain_cells}"
+    );
+}
+
 #[test]
 fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
     use super::super::{

@@ -512,38 +512,289 @@ fn a_plain_hole_strictly_inside_a_bevel_ring_builds() {
     }
 }
 
-#[test]
-fn a_hole_meeting_a_bevel_keeps_its_typed_refusal() {
-    let mut rows = Vec::new();
-    for moved in [false, true] {
-        // Exact contact at (11, 12, 0), then a genuine crossing curve.
-        rows.push((
-            collar(moved, ["10", "12", "0"], ["0", "-1", "0"]),
-            "intersect.trace-native-window",
-        ));
-        rows.push((
-            collar(moved, ["21/2", "12", "0"], ["0", "-1", "0"]),
-            "intersect.trace-native-window",
-        ));
+/// A built body's checks, its volume against an independent value and each
+/// probe against the exact classifier and the independent field. Some probes
+/// sit on a cone's axis beyond its apex, so a classification ray from them
+/// can pass through the apex and must give way to another ray.
+fn check_built(name: &str, recipe: &Recipe, volume: &Rational, probes: &[([Rational; 3], bool)]) {
+    let (built, work) =
+        with_operation_budget(100_000_000, || evaluate(recipe, &mut Decider::default()));
+    let mut built = built.unwrap_or_else(|e| panic!("{name}: {e}: {work:?}"));
+    assert!(!work.exhausted, "{name}: {work:?}");
+    assert!(built.model.check(built.result).is_empty(), "{name}");
+    assert!(built.model.body(built.result).marks.is_empty(), "{name}");
+    let measured = catallax_measure::volume(
+        &built.model,
+        built.result,
+        &Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap()
+    .value;
+    let slack = q("1/1000000000");
+    assert!(
+        measured.lo <= volume + &slack && volume - &slack <= measured.hi,
+        "{name}: {measured:?} against {volume}"
+    );
+    assert!(measured.width() <= q("1/1000000"), "{name}: {measured:?}");
+    let field = Plan::compile(recipe).unwrap();
+    let mut workspace = Workspace::default();
+    for (point, material) in probes {
+        let [x, y, z] = point.clone();
+        let point = RPoint3::new(x, y, z);
+        let (solid, located) = if *material {
+            (Containment::Inside, Location::Inside)
+        } else {
+            (Containment::Outside, Location::Outside)
+        };
+        let classified = classify_point(
+            &mut built.model,
+            built.result,
+            &point,
+            &mut Decider::default(),
+        );
+        assert_eq!(
+            classified.proven(),
+            Some(&solid),
+            "{name}, {point:?}: {classified:?}"
+        );
+        assert_eq!(
+            field.proven(&point, &mut workspace).location,
+            located,
+            "{name}, {point:?}"
+        );
     }
-    // The skew unit axis is irrational, so exact rational source admission
-    // names its missing proof before a native window can be constructed.
-    rows.push((
-        collar(false, ["21/2", "12", "0"], ["1", "-1", "1"]),
-        "intersect.trace-native-cover",
-    ));
-    for (recipe, code) in rows {
-        let (built, work) =
-            with_operation_budget(20_000_000, || evaluate(&recipe, &mut Decider::default()));
-        assert!(!work.exhausted, "{work:?}");
-        match built {
-            Err(catallax_features::BuildError::Geometry { step, refusal }) => {
-                assert_eq!(step.as_str(), "drilled");
-                assert_eq!(refusal.code, code);
+}
+
+#[test]
+fn a_hole_meeting_a_bevel_builds() {
+    // The hole's radial extent is [a - 1, a + 1] and each bevel runs from
+    // radius 11 at the collar's end faces to 12. At a = 10 the hole touches
+    // each bevel at one point and removes a whole cylinder, 3782 pi / 3 left.
+    // At a = 21/2 it cuts both bevels. Its volume integrates the area of the
+    // hole's disc inside the outer radius over the height, with the circle
+    // intersection area in closed form, split where the disc turns tangent to
+    // the outer circle (mpmath, 50 digits).
+    let crossed = Ball::from_rational(&q("3960.762306088196772368338"), 128);
+    for moved in [false, true] {
+        for (a, volume) in [
+            ("10", Ball::from_rational(&q("3782/3"), 128) * Ball::pi(128)),
+            ("21/2", crossed.clone()),
+        ] {
+            let recipe = collar(moved, [a, "12", "0"], ["0", "-1", "0"]);
+            let mut probes = vec![
+                ([a, "6", "0"], false),
+                ([a, "6", "3/2"], true),
+                (["0", "6", "0"], false),
+            ];
+            // Just outside the hole by its upper bevel, and just beyond that bevel.
+            if a == "10" {
+                probes.extend([
+                    (["221/20", "119/10", "0"], true),
+                    (["227/20", "119/10", "0"], false),
+                ]);
+            } else {
+                probes.extend([
+                    (["58/5", "56/5", "0"], true),
+                    (["58/5", "23/2", "0"], false),
+                ]);
             }
-            other => panic!("{:?}", other.map(|_| "built")),
+            let probes: Vec<_> = probes
+                .into_iter()
+                .map(|(point, material)| (collar_point(moved, point), material))
+                .collect();
+            check_built(
+                &format!("{a}, moved {moved}"),
+                &recipe,
+                &volume.mid(),
+                &probes,
+            );
         }
     }
+}
+
+#[test]
+fn a_skew_hole_meeting_a_bevel_keeps_its_typed_refusal() {
+    // The skew unit axis is irrational, so exact rational source admission
+    // names its missing proof before a native window can be constructed.
+    let recipe = collar(false, ["21/2", "12", "0"], ["1", "-1", "1"]);
+    let (built, work) =
+        with_operation_budget(20_000_000, || evaluate(&recipe, &mut Decider::default()));
+    assert!(!work.exhausted, "{work:?}");
+    match built {
+        Err(catallax_features::BuildError::Geometry { step, refusal }) => {
+            assert_eq!(step.as_str(), "drilled");
+            assert_eq!(refusal.code, "intersect.trace-native-cover");
+        }
+        other => panic!("{:?}", other.map(|_| "built")),
+    }
+}
+
+fn countersunk(id: &str, target: &str, points: &[[&str; 3]], diameter: &str, head: &str) -> Value {
+    let at: Vec<_> = points
+        .iter()
+        .enumerate()
+        .map(|(i, point)| json!({"id":format!("h{i}"),"point":point,"direction":["0","0","-1"]}))
+        .collect();
+    json!({"id":id,"op":"hole","target":target,"at":at,"diameter":diameter,"depth":"through",
+        "tip":"flat","head":{"countersink":{"diameter":head,"angle":"90"}}})
+}
+
+fn recipe_of(steps: Vec<Value>) -> Recipe {
+    let result = steps.last().unwrap()["id"].clone();
+    Recipe::parse(
+        &json!({"format":"catallax-recipe/6","name":"countersinks","steps":steps,"result":result})
+            .to_string(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_apps_countersink_off_the_boss_axis_builds() {
+    // SolidDraft's countersink scenario: a 60 x 40 x 5 plate with two
+    // countersinks, a radius 8 boss and a third countersink, then a 90 degree
+    // countersink 6 from the boss axis on its end. Its cone meets the boss wall
+    // with parallel axes, and the earlier countersink's cone with an equal
+    // slope. The plate and boss come as SolidDraft writes them and as solids.
+    let identity = json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
+    let plane = |z: &str| json!({"rotation":["-1","0","0","0"],"translation":["0","0",z]});
+    let solids = vec![
+        json!({"id":"plate","op":"block","size":["60","40","5"],"pose":identity}),
+        json!({"id":"boss","op":"cylinder","radius":"8","height":"10",
+            "pose":{"rotation":["1","0","0","0"],"translation":["30","20","5"]}}),
+    ];
+    let sketched = vec![
+        json!({"id":"plate_sketch","op":"sketch","plane":plane("0"),"loops":[[
+            {"id":"a","kind":"line","to":["60","0"]},{"id":"b","kind":"line","to":["60","40"]},
+            {"id":"c","kind":"line","to":["0","40"]},{"id":"d","kind":"line","to":["0","0"]}]]}),
+        json!({"id":"plate","op":"extrude","profile":"plate_sketch","direction":["0","0","1"],"distance":"5"}),
+        json!({"id":"boss_sketch","op":"sketch","plane":plane("5"),"loops":[[
+            {"id":"c","kind":"circle","centre":["30","20"],"radius":"8"}]]}),
+        json!({"id":"boss","op":"extrude","profile":"boss_sketch","direction":["0","0","1"],"distance":"10"}),
+    ];
+    // The plate and boss less the four countersunk holes, the last as the
+    // boss's area integral: 12000 + 3085 pi / 6 - 225 pi / 8 - I, with I the
+    // countersink's area inside the boss from z = 12.5 to 15 (mpmath, 40 digits).
+    let volume = q("13472.321415862962433");
+    let probes = [
+        (["30", "26", "14"], false),
+        (["30", "559/20", "27/2"], false),
+        (["30", "20", "14"], true),
+        (["30", "26", "1"], false),
+        (["30", "57/2", "1"], true),
+        (["34", "20", "10"], true),
+    ]
+    .map(|(point, material)| (point.map(q), material));
+    for (name, base) in [("solids", solids), ("sketches", sketched)] {
+        let mut steps = base;
+        steps.insert(
+            steps.iter().position(|step| step["id"] == "boss").unwrap()
+                - usize::from(name == "sketches"),
+            countersunk(
+                "h1",
+                "plate",
+                &[["15", "20", "5"], ["45", "20", "5"]],
+                "5",
+                "9",
+            ),
+        );
+        steps.extend([
+            json!({"id":"u","op":"boolean","kind":"union","target":"h1","tool":"boss"}),
+            countersunk("h2", "u", &[["30", "34", "5"]], "5", "8"),
+            countersunk("h3", "h2", &[["30", "26", "15"]], "3", "8"),
+        ]);
+        check_built(name, &recipe_of(steps), &volume, &probes);
+    }
+}
+
+#[test]
+fn countersinks_of_one_angle_with_overlapping_mouths_build() {
+    // Two 90 degree countersinks, radius 4 at the face over holes of radius
+    // 1.5, through a 5 mm plate. Their cones meet in a hyperbola branch of
+    // their pencil. The volumes integrate the union of the two discs over the
+    // plate's depth (mpmath, 40 digits); mouths 8 apart only touch.
+    let plate = json!({"id":"plate","op":"block","size":["60","40","5"],
+        "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}});
+    for (name, steps, volume) in [
+        (
+            "one feature",
+            vec![
+                plate.clone(),
+                countersunk(
+                    "h",
+                    "plate",
+                    &[["20", "20", "5"], ["26", "20", "5"]],
+                    "3",
+                    "8",
+                ),
+            ],
+            "11840.505598129563267",
+        ),
+        (
+            "one after the other",
+            vec![
+                plate.clone(),
+                countersunk("h1", "plate", &[["20", "20", "5"]], "3", "8"),
+                countersunk("h2", "h1", &[["26", "20", "5"]], "3", "8"),
+            ],
+            "11840.505598129563267",
+        ),
+        (
+            "touching mouths",
+            vec![
+                plate.clone(),
+                countersunk(
+                    "h",
+                    "plate",
+                    &[["20", "20", "5"], ["28", "20", "5"]],
+                    "3",
+                    "8",
+                ),
+            ],
+            "11837.684379564527349",
+        ),
+    ] {
+        let probes = [
+            (["23", "20", "49/10"], false),
+            (["24", "20", "49/10"], name == "touching mouths"),
+            (["23", "20", "1"], true),
+            (["20", "20", "1/2"], false),
+            (["23", "57/10", "49/10"], true),
+        ]
+        .map(|(point, material)| (point.map(q), material));
+        check_built(name, &recipe_of(steps), &q(volume), &probes);
+    }
+}
+
+#[test]
+fn a_plain_hole_through_a_cone_boss_wall_builds() {
+    // A frustum boss from radius 10 to 6 over 10 mm on a 60 x 40 x 5 plate,
+    // and a hole of radius 1.5 parallel to its axis, 5 from it, that leaves
+    // the boss wall near the top. The volume integrates the hole's disc inside
+    // the boss over the height (mpmath, 40 digits).
+    let steps = vec![
+        json!({"id":"plate","op":"block","size":["60","40","5"],
+            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}}),
+        json!({"id":"boss","op":"cone","base_radius":"10","top_radius":"6","height":"10",
+            "pose":{"rotation":["1","0","0","0"],"translation":["30","20","5"]}}),
+        json!({"id":"u","op":"boolean","kind":"union","target":"plate","tool":"boss"}),
+        json!({"id":"h","op":"hole","target":"u","at":[{"id":"a","point":["30","25","15"],
+            "direction":["0","0","-1"]}],"diameter":"3","depth":"through","tip":"flat"}),
+    ];
+    let probes = [
+        (["30", "25", "10"], false),
+        (["30", "27", "10"], true),
+        (["30", "263/10", "29/2"], false),
+        (["30", "259/10", "14"], false),
+        (["30", "20", "14"], true),
+    ]
+    .map(|(point, material)| (point.map(q), material));
+    check_built(
+        "cone boss",
+        &recipe_of(steps),
+        &q("13946.919845035816156"),
+        &probes,
+    );
 }
 
 #[test]

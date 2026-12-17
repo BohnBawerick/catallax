@@ -32,6 +32,7 @@ mod rolling_saddle;
 mod rolling_sphere;
 mod rolling_torus;
 mod spline_fillet;
+mod spline_revolution;
 mod spline_surface;
 /// Exact exchange spline data and finite-domain knot operations.
 pub mod spline_tools;
@@ -93,6 +94,7 @@ pub use spline_fillet::{
     SPLINE_FILLET_IRREGULAR, SPLINE_FILLET_RAIL_DOMAIN, SPLINE_FILLET_SPINE,
     SPLINE_FILLET_SUPPORT_SPANS, SPLINE_FILLET_TARGET_NM, SplineFillet, SplineFilletDefinition,
 };
+pub use spline_revolution::{SplineRevolution, turn, turn_knots};
 pub use spline_surface::{SplinePointParameters, SplineSupport, SplineSurface};
 pub use store::{
     Apart, Arena, CurveId, GeomJournal, GeomKey, GeomReads, GeomRemap, GeomStore, Handle, PointId,

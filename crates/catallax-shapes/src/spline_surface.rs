@@ -78,6 +78,9 @@ pub enum SplineSupport {
     SplineFillet(crate::SplineFillet),
     /// A connected exact G1 face covered by joined finite rational charts.
     RationalAtlas(crate::RationalAtlas),
+    /// Exact full turn of a polynomial B-spline meridian, with a pole where
+    /// the meridian ends on the axis.
+    SplineRevolution(crate::SplineRevolution),
 }
 
 impl From<SplineSurface> for SplineSupport {
@@ -127,6 +130,12 @@ impl From<crate::RationalAtlas> for SplineSupport {
         Self::RationalAtlas(surface)
     }
 }
+
+impl From<crate::SplineRevolution> for SplineSupport {
+    fn from(surface: crate::SplineRevolution) -> Self {
+        Self::SplineRevolution(surface)
+    }
+}
 impl SplineSupport {
     pub(crate) fn proves_off_plane(
         &self,
@@ -162,6 +171,7 @@ impl SplineSupport {
             Self::LinearFillet(surface) => surface.carrier(),
             Self::RollingMitre(surface) => surface.carrier(),
             Self::BezierExtrusion(surface) => surface.carrier(),
+            Self::SplineRevolution(surface) => surface.carrier(),
         }
     }
     /// Exact rigid transport of the carrier, retained law and local proofs.
@@ -179,6 +189,7 @@ impl SplineSupport {
             Self::LinearFillet(surface) => Self::LinearFillet(surface.transformed(pose)),
             Self::RollingMitre(surface) => Self::RollingMitre(surface.transformed(pose)),
             Self::BezierExtrusion(surface) => Self::BezierExtrusion(surface.transformed(pose)),
+            Self::SplineRevolution(surface) => Self::SplineRevolution(surface.transformed(pose)),
         }
     }
     pub(crate) fn mapped(&self, pose: &Isometry) -> Self {
@@ -195,6 +206,7 @@ impl SplineSupport {
             Self::LinearFillet(surface) => Self::LinearFillet(surface.mapped(pose)),
             Self::RollingMitre(surface) => Self::RollingMitre(surface.mapped(pose)),
             Self::BezierExtrusion(surface) => Self::BezierExtrusion(surface.mapped(pose)),
+            Self::SplineRevolution(surface) => Self::SplineRevolution(surface.mapped(pose)),
         }
     }
     /// Positive expression-node identity for deterministic cache reuse.
@@ -212,6 +224,7 @@ impl SplineSupport {
             (Self::LinearFillet(a), Self::LinearFillet(b)) => a.shares_definition_nodes(b),
             (Self::RollingMitre(a), Self::RollingMitre(b)) => a.shares_definition_nodes(b),
             (Self::BezierExtrusion(a), Self::BezierExtrusion(b)) => a.shares_definition_nodes(b),
+            (Self::SplineRevolution(a), Self::SplineRevolution(b)) => a.shares_definition_nodes(b),
             _ => false,
         }
     }
@@ -233,6 +246,7 @@ impl SplineSupport {
             Self::LinearFillet(surface) => surface.parameters_of_box(point, dec),
             Self::RollingSphere(surface) => surface.parameters_of_box(point, dec),
             Self::SplineFillet(surface) => surface.parameters_of_box(point, dec),
+            Self::SplineRevolution(surface) => surface.parameters_of_box(point, dec),
             Self::RollingPipe(_) | Self::ObliqueDraft(_) | Self::RollingMitre(_) => {
                 Err(Refusal::new(
                     "shapes.parametric-query",
@@ -287,6 +301,10 @@ impl SplineSupport {
             Self::LinearFillet(surface) => surface.line_hits(origin, direction, dec).map(Some),
             Self::RollingMitre(surface) => surface.line_hits(origin, direction, dec).map(Some),
             Self::BezierExtrusion(surface) => surface.line_hits(origin, direction, dec).map(Some),
+            Self::SplineRevolution(surface) => surface
+                .query_atlas()?
+                .line_hits(origin, direction, dec)
+                .map(Some),
         }
     }
 
@@ -409,6 +427,12 @@ impl SplineSupport {
                 .into_iter()
                 .map(|(control, _)| control)
                 .collect()),
+            Self::SplineRevolution(surface) => surface
+                .carrier()
+                .controls()
+                .iter()
+                .map(|control| math::point(control, maximum.min(128), dec))
+                .collect(),
         }
     }
 
@@ -427,6 +451,7 @@ impl SplineSupport {
             Self::LinearFillet(surface) => surface.side_at(point, dec),
             Self::RollingMitre(surface) => surface.side_at(point, dec),
             Self::BezierExtrusion(surface) => surface.side_at(point, dec),
+            Self::SplineRevolution(surface) => surface.query_atlas()?.side_at(point, dec),
         }
     }
     /// Outward normal at an actual finite carrier point; no global implicit
@@ -453,6 +478,7 @@ impl SplineSupport {
             Self::LinearFillet(surface) => surface.normal_at(point, dec),
             Self::RollingMitre(surface) => surface.normal_at(point, dec),
             Self::BezierExtrusion(surface) => surface.normal_at(point, dec),
+            Self::SplineRevolution(surface) => surface.normal_at(point, dec),
         }
     }
     /// Parameter kinds: the elliptic sweep closes around its section; the
@@ -477,6 +503,9 @@ impl SplineSupport {
             | Self::RollingSaddle(_)
             | Self::RollingSphere(_)
             | Self::ObliqueDraft(_) => [crate::ParamKind::PeriodicFinite, crate::ParamKind::Finite],
+            Self::SplineRevolution(_) => {
+                [crate::ParamKind::Finite, crate::ParamKind::PeriodicFinite]
+            }
         }
     }
 }

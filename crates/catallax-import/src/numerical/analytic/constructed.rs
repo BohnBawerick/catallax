@@ -11,6 +11,7 @@ pub struct SewnSurfaceBody {
     faces: std::sync::Arc<[crate::Face]>,
     healing: HealedFile,
     pair_checks: Vec<NumericalSourcePairCheck>,
+    pair_summary: Vec<NumericalSourcePairSummary>,
     topology_repairs: Vec<NumericalTopologyRepair>,
 }
 
@@ -31,6 +32,10 @@ impl SewnSurfaceBody {
     /// Actual source-pair checks, including explicitly unresolved conditions.
     pub fn source_pair_checks(&self) -> &[NumericalSourcePairCheck] {
         &self.pair_checks
+    }
+    /// The source pairs settled without a check of their own, counted.
+    pub fn source_pair_summary(&self) -> &[NumericalSourcePairSummary] {
+        &self.pair_summary
     }
     /// Finite parameter reconstruction changes, separate from seam matching.
     pub fn topology_repairs(&self) -> &[NumericalTopologyRepair] {
@@ -129,6 +134,7 @@ pub(crate) fn sew_with_reconstruction(
         faces,
         healing: healed,
         pair_checks: source_checks.pairs,
+        pair_summary: source_checks.summary,
         topology_repairs,
     })
 }

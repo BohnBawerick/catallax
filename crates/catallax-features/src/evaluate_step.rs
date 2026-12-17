@@ -761,7 +761,20 @@ fn build(
             rails,
         } => {
             let (body, radius) = if rails.is_empty() {
-                crate::loft::build(model, recipe, sections, *shape, &step.id, profiles, dec)?
+                match crate::loft::build(model, recipe, sections, *shape, &step.id, profiles, dec) {
+                    // Without an exact certificate, the numerical entry fits
+                    // the plain loft under its stated tolerance instead
+                    // (RECIPE.md section 4.12.1).
+                    Err(refusal) if refusal.code == "loft.admissibility-unproven" => {
+                        match numerical_sweep.as_deref_mut() {
+                            Some(context) => {
+                                context.guided_loft(model, recipe, step, profiles, dec)?
+                            }
+                            None => return Err(refusal),
+                        }
+                    }
+                    built => built?,
+                }
             } else {
                 let context = numerical_sweep.as_deref_mut().ok_or_else(|| {
                     Refusal::new(

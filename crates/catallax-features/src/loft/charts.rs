@@ -24,6 +24,20 @@ fn point(segment: &Segment) -> Result<[Rational; 2], Refusal> {
 }
 
 fn world(profile: &Profile, point: [Real; 2]) -> Point3 {
+    // Charts of an ellipse profile are built on its circles; the frame's
+    // linear map takes their controls back to the ellipses, weights unchanged.
+    let point = match &profile.ellipse_frame {
+        Some(frame) => {
+            let [ax, ay] = frame.axis.clone().map(Real::from);
+            let ratio = Real::from(frame.ratio.clone());
+            let (bx, by) = (-&(&ay * &ratio), &ax * &ratio);
+            [
+                &(&ax * &point[0]) + &(&bx * &point[1]),
+                &(&ay * &point[0]) + &(&by * &point[1]),
+            ]
+        }
+        None => point,
+    };
     let at = profile.pose.rotation.apply(&Vector3::new(
         point[0].clone(),
         point[1].clone(),
@@ -128,6 +142,14 @@ pub(crate) fn build(
     start: &ElementId,
     dec: &mut Decider,
 ) -> Result<(Vec<Chart>, Vec<ElementId>, bool), Refusal> {
+    let normalized;
+    let lp = match &profile.ellipse_frame {
+        Some(frame) => {
+            normalized = crate::profile::ellipse::normalize_with(frame, std::slice::from_ref(lp))?;
+            &normalized[0]
+        }
+        None => lp,
+    };
     let first =
         lp.0.iter()
             .position(|s| s.id() == start)
@@ -207,7 +229,7 @@ pub(crate) fn build(
             }
             _ => {
                 return Err(unproven(
-                    "loft charts currently cover lines, circular arcs and polynomial splines",
+                    "loft charts currently cover lines, circular and elliptic arcs and polynomial splines",
                 ));
             }
         }

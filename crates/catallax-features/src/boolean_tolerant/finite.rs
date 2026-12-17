@@ -192,24 +192,73 @@ fn edge_events(
     Ok(events)
 }
 
+pub(crate) struct Incidence {
+    face: usize,
+    edge: EdgeId,
+    hits: Events,
+}
+
+// A transverse tool edge through an original face proves the implicit
+// walker will need a section it cannot construct. On a miss (including a
+// loop entirely inside a face) this is not a separation proof. The ordinary
+// Boolean must still get its full allowance, and may request a section later.
+pub(crate) fn incidence(
+    body: &NumericalBody,
+    source: &Provenance,
+    model: &Model,
+    tool: BodyId,
+    dec: &mut Decider,
+) -> Option<Incidence> {
+    if source.strips.is_empty() {
+        return None;
+    }
+    catallax_numbers::refund_on_refusal(|| {
+        let mut edges = None;
+        for (i, face) in body.definition().faces.iter().enumerate() {
+            let Ok(Authority::Retained(atlas)) = authority(Some(source), face) else {
+                continue;
+            };
+            let clip = clip::Clip::new(body, face);
+            for &edge in edges
+                .get_or_insert_with(|| model.edges_of_body(tool))
+                .iter()
+            {
+                dec.charge_work(1).map_err(|_| ())?;
+                let hits =
+                    edge_events(atlas, &clip, face.sense, model, edge, dec).map_err(|_| ())?;
+                if !hits.entering.is_empty() || !hits.leaving.is_empty() {
+                    return Ok(Incidence {
+                        face: i,
+                        edge,
+                        hits,
+                    });
+                }
+            }
+        }
+        Err(())
+    })
+    .ok()
+}
+
 // Keep the tool's original planes and finite edge endpoints in scope beside
 // the embedding. The implicit walker cannot consume a partial arrangement.
 pub(crate) fn prepare(
     body: &NumericalBody,
-    source: Option<&Provenance>,
+    source: &Provenance,
     model: &Model,
     tool: BodyId,
+    mut incidence: Option<Incidence>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let mut pending = Vec::new();
     let mut rolling = Vec::new();
     let mut tool_edges = None;
     let mut tool_faces = None;
-    for face in &body.definition().faces {
+    for (index, face) in body.definition().faces.iter().enumerate() {
         if !matches!(face.surface, Surface::BSpline(_)) {
             continue;
         }
-        let atlas = match authority(source, face)? {
+        let atlas = match authority(Some(source), face)? {
             Authority::Skin => {
                 return Err(refuse(
                     "boolean.tolerant-fitted-face",
@@ -252,14 +301,19 @@ pub(crate) fn prepare(
             .iter()
         {
             dec.charge_work(1)?;
-            let hits =
+            let hits = if let Some(known) =
+                incidence.take_if(|hit| hit.face == index && hit.edge == edge)
+            {
+                known.hits
+            } else {
                 edge_events(atlas, &clip, face.sense, model, edge, dec).map_err(|mut error| {
                     error.detail = format!(
                         "face {} against tool edge {edge:?}: {}",
                         face.key, error.detail
                     );
                     error
-                })?;
+                })?
+            };
             entering += hits.entering.len();
             leaving += hits.leaving.len();
         }

@@ -1059,23 +1059,7 @@ pub(super) fn branch_charts(
             let ycoord = lin(&origin, e2);
             let zcoord = lin(&origin, e3);
             if *mode == 8 {
-                for q in 0..4 {
-                    let (c, s) = trig();
-                    let (c, s) = rotated(c, s, q);
-                    let x = E::constant(real(radius)) * c;
-                    let y = E::constant(real(radius)) * s;
-                    let z = E::integer(branch)
-                        * (E::constant(k.clone())
-                            + E::constant(&Real::from_i64(2) * d) * x.clone())
-                        .sqrt();
-                    let (cos, sin, checks) = circle_inverse(&origin, e1, e2, &real(radius), q);
-                    charts.push(Chart {
-                        coords: point(&origin, e1, e2, e3, x, y, z),
-                        inverse: Inverse::Circle { cos, sin },
-                        checks,
-                        reverse: false,
-                    });
-                }
+                charts = graph_quarters(&origin, [e1, e2, e3], radius, k, d, branch);
             } else {
                 let lo = if *mode == 7 {
                     -real(radius)
@@ -1212,6 +1196,21 @@ pub(super) fn branch_charts(
             let component = frame.component(&witness, dec)?;
             return Ok(cone_torus::charts(frame, component));
         }
+        Frame::ConeCylinder {
+            origin,
+            e1,
+            e2,
+            e3,
+            radius,
+            d,
+            k,
+            sense,
+        } => {
+            // grad(cylinder) x grad(cone) is 4 s² z R² times increasing
+            // cylinder angle, and the branch has z > 0.
+            forward = -*sense;
+            charts = graph_quarters(origin, [e1, e2, e3], radius, k, d, 1);
+        }
     }
     // In the cylinder/sphere frame grad(cylinder) x grad(sphere)
     // is -4*z times increasing cylinder angle. For two cylinders its
@@ -1224,6 +1223,34 @@ pub(super) fn branch_charts(
         }
     }
     Ok(charts)
+}
+/// Four quarter charts of a branch that is a graph over the whole cylinder
+/// circle of `radius`: x = R cos, y = R sin and z = branch sqrt(k + 2 d x).
+fn graph_quarters(
+    origin: &Point3,
+    [e1, e2, e3]: [&Vector3; 3],
+    radius: &Real,
+    k: &Real,
+    d: &Real,
+    branch: i64,
+) -> Vec<Chart> {
+    (0..4)
+        .map(|q| {
+            let (c, s) = trig();
+            let (c, s) = rotated(c, s, q);
+            let x = E::constant(real(radius)) * c;
+            let y = E::constant(real(radius)) * s;
+            let z = E::integer(branch)
+                * (E::constant(k.clone()) + E::constant(&Real::from_i64(2) * d) * x.clone()).sqrt();
+            let (cos, sin, checks) = circle_inverse(origin, e1, e2, &real(radius), q);
+            Chart {
+                coords: point(origin, e1, e2, e3, x, y, z),
+                inverse: Inverse::Circle { cos, sin },
+                checks,
+                reverse: false,
+            }
+        })
+        .collect()
 }
 fn circle_inverse(
     origin: &Point3,

@@ -64,8 +64,9 @@ no fold radius, since the face curves away from that side.
 ## Limits
 
 The fold test is local. It proves that no offset folds or cusps, but two
-distant parts of one face can still offset onto each other. Solid admission
-checks that separately.
+distant parts of one face can still offset onto each other. Numerical
+admission does not check for that, so a solid built from an offset needs its
+own separation proof.
 
 The set leaves out rational bicubic sheets. A survey of 48 sheets at the same
 grid found that the fold test passes on them in 1 to 4 s. The existing offset

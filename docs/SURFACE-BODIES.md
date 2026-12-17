@@ -59,7 +59,7 @@ A certified offset bounds positions only. `numerical::surface::certify_offset_re
 
 With the first and second fundamental forms `I` and `II`, the offset is regular exactly when `I - d II` is positive definite: each principal factor `1 - d k` is then positive, and positive definite matrices form a convex cone, so every distance between 0 and `d` is covered. On a cell of a rational span `X / w`, with tangents `T_a = X_a w - X w_a` and normal `n = T_u x T_v`, the test multiplies the condition by `w^4 |n|`. It then proves `|n| [T_a . T_b] - d w^2 [(w X_ab - w_ab X) . n]` positive definite from exact Bernstein bounds on its diagonal entry and determinant. The length `|n|` lies between two rational bounds, and the matrix is affine in it, so the test proves the matrix at both bounds. A cell that does not close splits, up to 63 splits per knot span.
 
-`OffsetRegularity::fold_radius_mm` encloses the fold radius, the smallest radius of curvature towards the offset side. The proof places it strictly above `|d|`. Its upper end is the radius at the knot-span centre that curves most towards that side. The test is local: two distant parts of a face can still offset onto each other, and solid admission checks that.
+`OffsetRegularity::fold_radius_mm` encloses the fold radius, the smallest radius of curvature towards the offset side. The proof places it strictly above `|d|`. Its upper end is the radius at the knot-span centre that curves most towards that side. The test is local: two distant parts of a face can still offset onto each other. Numerical admission does not check that either, so a caller that builds a solid from an offset proves the separation itself.
 
 ## Algorithm choices
 

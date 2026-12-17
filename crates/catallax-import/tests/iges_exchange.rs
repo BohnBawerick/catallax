@@ -84,11 +84,13 @@ fn a_trimmed_sheet_with_a_hole_stays_an_open_surface() {
 
 #[test]
 fn inexact_exchange_cases_keep_named_refusals() {
-    // The dome is a surface of revolution (120), and its arcs carry binary
-    // noise (24.999999999999996 for 25); nothing is moved.
+    // The dome is a surface of revolution (120) whose generating arc carries
+    // binary noise (24.999999999999996 for 25): its ends are not equidistant
+    // from its centre, and nothing is moved.
     assert!(matches!(
         import("3806-iges-revolved-arc-spherical-cap-dome"),
-        Err(ImportRefusal::Unsupported { type_name, .. }) if type_name.contains("120")
+        Err(ImportRefusal::Unsupported { type_name, .. })
+            if type_name.contains("120") && type_name.contains("not equidistant")
     ));
     // One edge stops 0.01 mm short of its corner.
     assert!(matches!(

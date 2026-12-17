@@ -17,7 +17,7 @@ mod spline;
 pub(crate) use spline::source_error;
 #[path = "swept.rs"]
 mod swept;
-pub(crate) use swept::{AxialEllipse, Revolution};
+pub(crate) use swept::{AxialEllipse, Revolution, revolved};
 
 /// Source spline curve. STEP logical flags are declarations, not proof.
 #[derive(Clone, PartialEq, Eq, Debug)]

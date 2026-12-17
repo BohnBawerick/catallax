@@ -27,7 +27,11 @@ mod gap;
 pub mod geometry_source;
 mod hull;
 mod iges;
+/// The explicit IGES repair route: a caller's policy, the record and the derived bodies.
+pub mod iges_repair;
+mod iges_revolution;
 mod iges_sew;
+mod iges_source;
 mod incidence;
 mod incidence_arithmetic;
 mod incidence_circle;
@@ -64,6 +68,10 @@ pub use gap::{ImportOptions, propose, propose_source};
 pub use iges::{
     SourceFormat, read_iges, read_iges_assembly, read_iges_names, read_iges_styles,
     read_iges_with_decider,
+};
+pub use iges_repair::{
+    IGES_REPAIR_FORMAT, IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, OpenedIges,
+    apply_iges_repair, import_iges_repaired, open_iges, reopen_iges,
 };
 pub use incidence::measure_incidence;
 pub use intersect::check_self_intersection;

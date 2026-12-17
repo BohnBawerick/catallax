@@ -1388,6 +1388,24 @@ The new import's origin is still `{step: import_id, role: {imported: {key: new_k
 
 `import_iges` takes the same parameters as `import_step`: `file`, `pose` and `decisions`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, after applying the saved decisions, placed by `pose`, with lengths converted to millimetres exactly. Reading, repair, decisions, multiple solids and refusals are those of section 4.18; a repaired derivative is a STEP file.
 
+An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8 instead of the repair decisions, which must then be absent (`import.iges-repair-decisions`). A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is an invalid decision. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
+
+```json
+{
+  "id": "box", "op": "import_iges",
+  "file": {"name": "box.igs", "sha256": "<source SHA-256>"},
+  "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+  "repair": {
+    "format": "catallax-iges-repair-policy/1",
+    "operations": ["close_trim_gaps"],
+    "source_displacement_mm": "0.02",
+    "representation_error_mm": "0",
+    "beyond_resolution": true,
+    "approver": "reviewer"
+  }
+}
+```
+
 **Names.** `{"imported": {"key": "D17"}}`, the directory-entry sequence number of the face's type 510 entity. The hash fixes the file, so these keys are fixed too.
 
 **Impossible.** As section 4.18. Entities outside the supported IGES subset are a refusal naming the entity and type, not geometry.

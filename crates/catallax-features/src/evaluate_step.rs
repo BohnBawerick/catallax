@@ -529,22 +529,49 @@ fn build(
             file,
             pose,
             decisions,
+            ..
         } => {
             let format = if matches!(step.op, Operation::ImportIges { .. }) {
                 catallax_import::SourceFormat::Iges
             } else {
                 catallax_import::SourceFormat::Step
             };
-            let decisions = crate::import_edit::import_decisions(&file.sha256, decisions)?;
-            let mut imported = catallax_import::apply_source(
-                model,
-                format,
-                files[&file.sha256],
-                &file.name,
-                &Default::default(),
-                &decisions,
-                Some(&step.id),
-            )
+            let repair = match &step.op {
+                Operation::ImportIges {
+                    repair: Some(policy),
+                    ..
+                } if policy.repairs() => Some(policy),
+                _ => None,
+            };
+            let mut imported = match repair {
+                // RECIPE.md section 4.18.2: an explicit IGES repair policy
+                // replaces the gap decisions; the two are never combined.
+                Some(_) if !decisions.is_empty() => {
+                    return Err(Refusal::new(
+                        "import.iges-repair-decisions",
+                        "an IGES repair policy and import decisions cannot both be given",
+                    ));
+                }
+                Some(policy) => catallax_import::apply_iges_repair(
+                    model,
+                    files[&file.sha256],
+                    &file.name,
+                    policy,
+                    Some(&step.id),
+                ),
+                None => {
+                    let decisions = crate::import_edit::import_decisions(&file.sha256, decisions)?;
+                    catallax_import::apply_source(
+                        model,
+                        format,
+                        files[&file.sha256],
+                        &file.name,
+                        &Default::default(),
+                        &decisions,
+                        Some(&step.id),
+                    )
+                }
+            }
             .map_err(import_refusal)?;
             if let Some(entity) = source_solid {
                 imported.bodies.retain(|(key, _)| key == entity);

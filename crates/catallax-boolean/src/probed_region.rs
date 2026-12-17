@@ -116,6 +116,15 @@ fn winding_edge(model: &Model, edge: EdgeId) -> bool {
         })
     })
 }
+/// How a probe curve on the face's carrier is followed from the point.
+#[derive(Clone, Copy)]
+enum Follow {
+    /// A section of a probe surface, to its first crossing after the point.
+    Section(SurfaceId),
+    /// A ray on the carrier, to its nearest crossing after the point or,
+    /// followed backward, before it.
+    Ray { backward: bool },
+}
 /// What following a probe curve on the face's carrier found.
 enum Probe {
     /// The first transverse boundary crossing after the point places it.
@@ -129,12 +138,12 @@ fn first_hit(
     model: &mut Model,
     face: FaceId,
     point: PointId,
-    probe_surface: Option<SurfaceId>,
+    follow: Follow,
     curve: CurveId,
     edges: &[(EdgeId, Sense)],
-    backward: bool,
     dec: &mut Decider,
 ) -> Result<Probe, Refusal> {
+    let backward = matches!(follow, Follow::Ray { backward: true });
     // The order along an open curve of the crossings to follow: after the
     // point, or before it when following the curve backward.
     let ahead = if backward {
@@ -175,7 +184,7 @@ fn first_hit(
                 crate::curve_pair::Meetings::Points(points) => points,
             }
         } else {
-            let Some(probe_surface) = probe_surface else {
+            let Follow::Section(probe_surface) = follow else {
                 return Ok(Probe::Unsettled);
             };
             let answer = intersect_curve_surface(model.geom_mut(), edge.curve, probe_surface, dec)?;
@@ -352,8 +361,15 @@ fn try_surface(
                 on_curve(model.geom(), curve, point, dec),
                 "boolean.classify-ambiguous",
             )?
-            && let Probe::Located(location) =
-                first_hit(model, face, point, Some(surface), curve, edges, false, dec)?
+            && let Probe::Located(location) = first_hit(
+                model,
+                face,
+                point,
+                Follow::Section(surface),
+                curve,
+                edges,
+                dec,
+            )?
         {
             return Ok(Some(location));
         }
@@ -509,7 +525,15 @@ fn generator(
     // Away from the apex first, then towards it: the nearest transverse
     // crossing on either side places the point.
     for backward in [false, true] {
-        match first_hit(model, face, point, None, ray, edges, backward, dec)? {
+        match first_hit(
+            model,
+            face,
+            point,
+            Follow::Ray { backward },
+            ray,
+            edges,
+            dec,
+        )? {
             Probe::Located(location) => return Ok(Some(location)),
             Probe::Clear => return Ok(Some(Location::Outside)),
             Probe::Unsettled => {}

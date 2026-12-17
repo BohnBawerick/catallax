@@ -13,8 +13,6 @@ fn hull<const N: usize>(a: &[Ball; N], b: &[Ball; N]) -> [Ball; N] {
 pub(super) struct Motion {
     pub(super) centre: Box3,
     pub(super) velocity: Box3,
-    /// Upper bound for radius times the rate of turning of the arc plane.
-    pub(super) sweep: Rational,
 }
 
 impl Motion {
@@ -22,7 +20,6 @@ impl Motion {
         Self {
             centre: hull(&self.centre, &other.centre),
             velocity: hull(&self.velocity, &other.velocity),
-            sweep: self.sweep.clone().max(other.sweep.clone()),
         }
     }
 }
@@ -116,48 +113,6 @@ fn connected(
         }
     }
     Ok(())
-}
-
-// For s < t a point common to both arcs would satisfy
-// (C(t)-C(s)).n(s) <= r |n(t)-n(s)|. Prove the opposite by integrating
-// C'(u).n(s) > r |n'(u)|, where n is the unit centre tangent. The planes
-// agree at joins and the strictly positive projections fix the tangent sign.
-fn separated(a: &[Cell], b: &[Cell], dec: &mut Decider) -> Result<(), Refusal> {
-    dec.charge_work((a.len() + b.len()) as u64 * 4 + 180)?;
-    let bounds = |part: &[Cell]| {
-        part.iter()
-            .skip(1)
-            .fold(part[0].motion.velocity.clone(), |v, cell| {
-                hull(&v, &cell.motion.velocity)
-            })
-    };
-    let tangent = bounds(a);
-    let velocity = bounds(b);
-    let dot = (0..3).fold(ball(&Rational::zero()), |sum, i| {
-        sum + &tangent[i] * &velocity[i]
-    });
-    let sweep = b.iter().map(|c| &c.motion.sweep).max().unwrap();
-    let speed_sq = tangent
-        .iter()
-        .fold(Rational::zero(), |s, t| s + magnitude(t).pow(2).unwrap());
-    if dot.lo().sign() == Sign::Positive
-        && dot.lo().pow(2).unwrap() > speed_sq * sweep.pow(2).unwrap()
-    {
-        return Ok(());
-    }
-    if a.len() >= b.len() && a.len() > 1 {
-        let (first, last) = a.split_at(a.len() / 2);
-        separated(first, b, dec)?;
-        separated(last, b, dec)
-    } else if b.len() > 1 {
-        let (first, last) = b.split_at(b.len() / 2);
-        separated(a, first, dec)?;
-        separated(a, last, dec)
-    } else {
-        Err(unresolved(
-            "nonlocal separation of the rolling sectors is unproved",
-        ))
-    }
 }
 
 // The Hessian argument needs a C1 scalar distance across chart boundaries.
@@ -338,7 +293,6 @@ pub(super) fn check(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     connected(cells, axis, supports[0].0, dec)?;
-    separated(cells, cells, dec)?;
     for (side, (atlas, distance)) in supports.into_iter().enumerate() {
         let patches = support_cover(atlas, distance.sign(), dec)?;
         for group in cells.chunks(16) {

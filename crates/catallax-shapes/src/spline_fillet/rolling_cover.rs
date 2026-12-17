@@ -34,11 +34,71 @@ struct ArcData {
     motion: Motion,
 }
 
-fn arc(exact: &Exact, solution: &Solution, dec: &mut Decider) -> Result<ArcData, Refusal> {
+// Use one monotone spatial coordinate z of the centre as a common graph
+// parameter. At joins C_z is continuous: it is the cross of the two unit
+// normals divided by its z component. If r |C_zz| < 1 then the open ball
+// at every other station misses this arc. Indeed, for a point P on it,
+// |C(t)-P|²-r² >= (1-r sup|C_zz|) (t-z)² by Taylor and (C-P).C_z=0.
+fn graph_clear(
+    axis: usize,
+    direction: Sign,
+    radius: &Rational,
+    velocity: &Ball,
+    a: &[Jet; 3],
+    b: &[Jet; 3],
+    meter: &mut Meter,
+) -> Result<(), Refusal> {
+    let speed = if direction == Sign::Positive {
+        velocity.lo()
+    } else {
+        -velocity.hi()
+    };
+    if speed.sign() != Sign::Positive {
+        return Err(fail("centre projection is not monotone"));
+    }
+    let normal: [Jet; 3] = std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        let first = meter.mul(&a[j].truncated(1), &b[k].truncated(1));
+        let second = meter.mul(&a[k].truncated(1), &b[j].truncated(1));
+        meter.sub(&first, &second)
+    });
+    let mut turn = Rational::zero();
+    for (i, x) in normal.iter().enumerate() {
+        if i != axis {
+            let derivative = meter.div(x, &normal[axis])?;
+            turn = turn + magnitude(&derivative.0[1]).pow(2).unwrap();
+        }
+    }
+    if radius * radius * turn >= &speed * &speed {
+        return Err(fail("the normal sections may overlap"));
+    }
+    Ok(())
+}
+
+fn arc(
+    exact: &Exact,
+    solution: &Solution,
+    projection: Option<(usize, Sign)>,
+    dec: &mut Decider,
+) -> Result<ArcData, Refusal> {
     let mut meter = Meter::default();
     let rows = exact.rows(solution, &mut meter)?;
     let order = solution.tau.order();
     let [first, second] = rows.contacts;
+    if let Some((axis, direction)) = projection {
+        let clear = graph_clear(
+            axis,
+            direction,
+            &exact.radius,
+            &rows.centre[axis].0[1],
+            &first.unit,
+            &second.unit,
+            &mut meter,
+        );
+        meter.charge(dec)?;
+        clear?;
+    }
     let upper = |v: &[Jet; 3]| {
         v.iter()
             .fold(Rational::zero(), |s, x| s + magnitude(&x.0[1]))
@@ -64,7 +124,6 @@ fn arc(exact: &Exact, solution: &Solution, dec: &mut Decider) -> Result<ArcData,
     let motion = Motion {
         centre: rows.centre.each_ref().map(|c| c.0[0].clone()),
         velocity: rows.centre.each_ref().map(|c| c.0[1].clone()),
-        sweep: &exact.radius * &(&angular / &sine),
     };
     let one = Jet::constant(ball(&Rational::one()), order);
     let [x, y, z] = first.point;
@@ -105,6 +164,7 @@ struct Trial<'a> {
     stored: &'a BSplineSurface,
     span: usize,
     seed: [f64; 3],
+    projection: (usize, Sign),
 }
 
 impl Trial<'_> {
@@ -116,7 +176,7 @@ impl Trial<'_> {
         };
         let estimates = [solve(interval[0])?, solve(interval[1])?];
         let whole = self.exact.solve(interval, estimates, 4, dec)?;
-        let graph = arc(self.exact, &whole, dec)?;
+        let graph = arc(self.exact, &whole, Some(self.projection), dec)?;
         let mut endpoints = Vec::with_capacity(2);
         for (index, tau) in interval.iter().enumerate() {
             let end = self
@@ -176,8 +236,8 @@ impl Trial<'_> {
             }
         }
         let ends = [
-            arc(self.exact, &endpoints[0], dec)?,
-            arc(self.exact, &endpoints[1], dec)?,
+            arc(self.exact, &endpoints[0], None, dec)?,
+            arc(self.exact, &endpoints[1], None, dec)?,
         ];
         let net = self.stored.span_bezier_controls_on(
             [self.span, 2],
@@ -292,6 +352,10 @@ impl NumericalSplineFillet {
         }
         let mut pairs = BTreeMap::new();
         let mut cover = RollingCover::default();
+        let nodes = self.spine().nodes();
+        let displacement = |i: usize| &nodes[nodes.len() - 1].centre[i] - &nodes[0].centre[i];
+        let coordinate = (0..3).max_by_key(|&i| displacement(i).abs()).unwrap();
+        let projection = (coordinate, displacement(coordinate).sign());
         let knots = stored.knots()[0];
         let spans = knots.windows(2).enumerate().filter(|(_, k)| k[0] < k[1]);
         for (index, (span, knot)) in spans.enumerate() {
@@ -349,6 +413,7 @@ impl NumericalSplineFillet {
                         stored,
                         span,
                         seed,
+                        projection,
                     };
                     cover.attempts += 1;
                     trial.bound(interval.each_ref(), dec)

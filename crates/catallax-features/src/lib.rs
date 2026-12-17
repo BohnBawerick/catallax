@@ -120,6 +120,7 @@ pub use certified::{
     PrismTarget, SaddleRegion, SphereBandRegion, certify_junction,
 };
 pub use deform::DeformBounds;
+pub use distance_build::spline_prism::OffsetBounds;
 pub use draft_build::ConsumedFace;
 pub use evaluate::{
     BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, HoleEvaluation, HoleRetryEnd,

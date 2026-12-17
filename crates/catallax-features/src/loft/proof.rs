@@ -8,6 +8,8 @@ use catallax_shapes::{BSplineSurface, Point3, Vector3};
 const MAX_CELLS: usize = 16_384;
 const MAX_DEPTH: usize = 24;
 
+mod bernstein;
+
 pub(super) enum Proof {
     Empty,
     Solid { positive: bool, end_positive: bool },
@@ -182,6 +184,37 @@ fn prove<const N: usize>(
     Ok(())
 }
 
+/// Proves a polynomial positive on a box. The power form evaluated in balls
+/// answers most proofs on the whole box or on a few cells. Its enclosure only
+/// narrows linearly with the cell, so a polynomial whose minimum is small
+/// against its variation can exhaust any finite cover of such cells. That
+/// happens with algebraic coefficients, such as a circle split at an
+/// irrational point to meet a polygon, where every enclosure also walks the
+/// coefficients' definitions. For those, the tensor Bernstein form of the same
+/// polynomial, which narrows with the square of the cell width, runs where the
+/// whole box does not prove. Its ball arithmetic is priced as ball evaluation
+/// is: the coefficient enclosures and one unit per cell. If it does not prove
+/// the box either, the ball cover runs as before. Rational polynomials keep
+/// the ball cover alone, with its work unchanged.
+fn polynomial_positive<const N: usize>(
+    poly: &RealPoly,
+    bounds: [[Rational; 2]; N],
+    bits: u32,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let accepts = |cell: &[[Rational; 2]; N], dec: &mut Decider| {
+        Ok(poly.eval_ball(&balls(cell, bits), dec)?.lo() > Rational::zero())
+    };
+    if poly.rational().is_some() {
+        return prove(bounds, accepts, dec);
+    }
+    dec.check_deadline()?;
+    if accepts(&bounds, dec)? || bernstein::positive(poly, &bounds, bits, dec)? {
+        return Ok(());
+    }
+    prove(bounds, accepts, dec)
+}
+
 fn balls<const N: usize>(bounds: &[[Rational; 2]; N], bits: u32) -> [Ball; N] {
     bounds
         .each_ref()
@@ -220,20 +253,12 @@ fn positive(
     bits: u32,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    prove(
-        bounds,
-        |cell, dec| Ok(poly.eval_ball(&balls(cell, bits), dec)?.lo() > Rational::zero()),
-        dec,
-    )
+    polynomial_positive(poly, bounds, bits, dec)
 }
 
 fn scalar_positive(values: &[Real], bits: u32, dec: &mut Decider) -> Result<(), Refusal> {
     let poly = polynomial(values, 0, 1, 0);
-    prove(
-        [[Rational::zero(), Rational::one()]],
-        |cell, dec| Ok(poly.eval_ball(&balls(cell, bits), dec)?.lo() > Rational::zero()),
-        dec,
-    )
+    polynomial_positive(&poly, [[Rational::zero(), Rational::one()]], bits, dec)
 }
 
 fn bounds(source: &BSplineSurface, span: [usize; 2]) -> [[Rational; 2]; 2] {
@@ -622,6 +647,74 @@ pub(super) fn certify(
         positive,
         end_positive,
     })
+}
+
+/// An exact sign, or `None` where the decider proves no exact answer.
+fn exact(value: &Real, dec: &mut Decider) -> Result<Option<Sign>, Refusal> {
+    Ok(match dec.sign(value) {
+        Outcome::Proven(StrictSign::Positive) => Some(Sign::Positive),
+        Outcome::Proven(StrictSign::Negative) => Some(Sign::Negative),
+        Outcome::ProvenCoincident(proof) if proof.proof != ZeroProof::SeparationBound => {
+            Some(Sign::Zero)
+        }
+        Outcome::ProvenCoincident(_) | Outcome::NotExact(_) => None,
+        Outcome::Refused(error) => return Err(error),
+    })
+}
+
+/// The chart joins of one loop where the loft surface keeps one tangent
+/// plane and one normal orientation, proved from its sections alone.
+///
+/// The sections of a loft interval share one denominator, so the surface is
+/// `S(u, v) = sum_k N_k(v) C_k(u)` over the section curves `C_k`. Where every
+/// `N_k` is nonnegative (a ruled loft, or two sections), the u derivative of
+/// `S` on either side of a join is a nonnegative combination of the
+/// sections' one-sided derivatives there. If every section leaves and enters
+/// the join along one direction, both one-sided derivatives of `S` are
+/// positive multiples of it, and the normals on the two sides agree. The
+/// domain end, where the loop closes, also needs every section to return to
+/// its first point.
+pub(super) fn smooth_joins(
+    intervals: &[math::Interval],
+    shape: LoftShape,
+    dec: &mut Decider,
+) -> Result<Vec<Rational>, Refusal> {
+    let stations = intervals[0].sections.len();
+    if shape != LoftShape::Ruled && stations != 2 {
+        return Ok(Vec::new());
+    }
+    let mut joins = Vec::new();
+    for (index, left) in intervals.iter().enumerate() {
+        let wrap = index + 1 == intervals.len();
+        let right = &intervals[(index + 1) % intervals.len()];
+        let mut direction: Option<Vector3> = None;
+        let mut smooth = true;
+        'stations: for (l, r) in left.sections.iter().zip(&right.sections) {
+            let end = pole(&l[l.len() - 1]);
+            let start = pole(&r[0]);
+            if wrap {
+                for gap in components(&end.minus(&start)) {
+                    if exact(gap, dec)? != Some(Sign::Zero) {
+                        smooth = false;
+                        break 'stations;
+                    }
+                }
+            }
+            for tangent in [end.minus(&pole(&l[l.len() - 2])), pole(&r[1]).minus(&start)] {
+                let along = direction.get_or_insert_with(|| tangent.clone());
+                if exact(&tangent.cross(along).norm_squared(), dec)? != Some(Sign::Zero)
+                    || exact(&tangent.dot(along), dec)? != Some(Sign::Positive)
+                {
+                    smooth = false;
+                    break 'stations;
+                }
+            }
+        }
+        if smooth {
+            joins.push(left.bounds[1].clone());
+        }
+    }
+    Ok(joins)
 }
 
 /// A pointwise translated family on one straight, strictly traversed segment

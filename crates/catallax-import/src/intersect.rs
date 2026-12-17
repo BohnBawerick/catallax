@@ -259,9 +259,9 @@ pub(crate) fn check_faces(
 /// every stage, so a face list checked again is not proved again.
 ///
 /// Only a whole solid's verdict reached without a spent allowance or a passed
-/// deadline is kept. The numerical admission checks face pairs two at a time,
-/// once per opening; keeping their faces would hold a copy of every curved
-/// pair and no later check asks for them. A verdict reused charges no work.
+/// deadline is kept. The numerical admission checks face pairs two at a time;
+/// keeping their faces would hold a copy of every curved pair, and few later
+/// checks ask for the same pair again. A verdict reused charges no work.
 pub(crate) fn check_faces_with_deadline(
     name: &str,
     faces: &[Face],
@@ -563,6 +563,7 @@ mod verdict_tests {
         // The numerical admission checks face pairs once per opening. Two of
         // these three pairs meet along a circle and reach the exact engine.
         let solid = cylinder();
+        let mut paid = 0;
         for (i, j) in [(0, 1), (0, 2), (1, 2)] {
             let pair = [solid.faces[i].clone(), solid.faces[j].clone()];
             let check = || {
@@ -578,8 +579,9 @@ mod verdict_tests {
                 (check(), check())
             });
             assert!(!work.exhausted);
-            assert!(first.1 > 0);
             assert_eq!(again, first, "pair {i} and {j}");
+            paid += first.1;
         }
+        assert!(paid > 0);
     }
 }

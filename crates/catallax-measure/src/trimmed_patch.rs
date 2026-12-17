@@ -31,6 +31,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// How many times one panel may halve along its piece before the attempt
+/// asks for a finer depth.
+const MAX_SPLIT: u32 = 12;
+
 pub(crate) struct Face {
     programs: Vec<Program>,
     sources: Vec<Source>,
@@ -72,9 +76,18 @@ impl BoundaryJets for Jets<'_> {
         let zero = work.rational(&Rational::zero())?;
         let [mut u_jet, v_jet] = match self.source {
             Source::Section { piece, map } => {
-                let found = piece
-                    .section_parameters(t, order, work.dec)?
-                    .ok_or_else(|| Stop::Refusal(domain("a section piece lost its chart")))?;
+                // Over a wide range the section's transverse derivative can
+                // lose its strict sign. The panel is then split, not refused.
+                let found = match piece.section_parameters(t, order, work.dec) {
+                    Ok(Some(found)) => found,
+                    Ok(None) => {
+                        return Err(Stop::Refusal(domain("a section piece lost its chart")));
+                    }
+                    Err(refusal) if refusal.code.starts_with("intersect.") => {
+                        return Err(Stop::Split);
+                    }
+                    Err(refusal) => return Err(Stop::Refusal(refusal)),
+                };
                 let mut jets = [Vec::with_capacity(order + 1), Vec::with_capacity(order + 1)];
                 for (k, coefficients) in found.iter().enumerate() {
                     for axis in 0..2 {
@@ -428,6 +441,52 @@ impl Face {
         Ok(values)
     }
 
+    /// One panel of a term, bisected along the piece where its jets cannot
+    /// be enclosed over the whole range.
+    #[allow(clippy::too_many_arguments)]
+    fn panel(
+        &self,
+        term: &Term,
+        jets: &Jets<'_>,
+        t: [Rational; 2],
+        tau: [&Rational; 2],
+        base: &Ball,
+        rule: Option<&crate::integrate::GaussRule>,
+        split: u32,
+        work: &mut Work,
+    ) -> Result<Vec<Ball>, Stop> {
+        match self.programs[term.program].boundary_panel(
+            [&t[0], &t[1]],
+            tau,
+            base,
+            jets,
+            rule,
+            work,
+        ) {
+            Err(Stop::Split) if split < MAX_SPLIT => {
+                let [start, end] = t;
+                let middle = (&start + &end).mul_pow2(-1);
+                let left = self.panel(
+                    term,
+                    jets,
+                    [start, middle.clone()],
+                    tau,
+                    base,
+                    rule,
+                    split + 1,
+                    work,
+                )?;
+                let right =
+                    self.panel(term, jets, [middle, end], tau, base, rule, split + 1, work)?;
+                left.iter()
+                    .zip(&right)
+                    .map(|(a, b)| work.add(a, b))
+                    .collect()
+            }
+            other => other,
+        }
+    }
+
     fn panels(&self, depth: u32, gauss: bool, work: &mut Work) -> Result<Vec<Ball>, Stop> {
         let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
         let panels = count
@@ -454,12 +513,14 @@ impl Face {
             };
             for t in cuts.windows(2) {
                 for tau in cuts.windows(2) {
-                    let values = self.programs[term.program].boundary_panel(
-                        [&t[0], &t[1]],
+                    let values = self.panel(
+                        term,
+                        &jets,
+                        [t[0].clone(), t[1].clone()],
                         [&tau[0], &tau[1]],
                         &base,
-                        &jets,
                         rule.as_deref(),
+                        0,
                         work,
                     )?;
                     sums = Some(match sums {

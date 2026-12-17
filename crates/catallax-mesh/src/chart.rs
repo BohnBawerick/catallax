@@ -257,7 +257,7 @@ impl Chart {
         let spline = if let SplineSupport::RationalAtlas(atlas) = support
             && atlas.charts().len() > 1
         {
-            SplineChart::atlas(atlas, periodic, dec)?
+            SplineChart::atlas(atlas, periodic, spans == crate::Spans::LocalPatches, dec)?
         } else {
             SplineChart::new(
                 Self::carrier(support),

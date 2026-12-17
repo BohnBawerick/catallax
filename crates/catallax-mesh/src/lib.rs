@@ -202,15 +202,18 @@ pub fn mesh_body(
     dec: &mut Decider,
 ) -> Answered<Mesh> {
     // A request first meshes as it always has. Only if that spends its
-    // allowance on a body with exact rational patch faces do the charges go
-    // back, and the mesh is built again with each patch span bounded on
-    // smaller exact sub-patches. Their local derivative bounds need fewer
+    // allowance on a body with exact rational patch or atlas faces do the
+    // charges go back, and the mesh is built again with each patch span, or
+    // each atlas chart's span, bounded on smaller exact sub-patches. Their local derivative bounds need fewer
     // triangles for the same proved chord.
     if !catallax_numbers::operation_budget_active()
         || !model.faces_of_body(body).iter().any(|&face| {
             matches!(
                 model.geom().surface(model.face(face).surface),
-                catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
+                catallax_shapes::Surface::BSpline(
+                    catallax_shapes::SplineSupport::RationalPatch(_)
+                        | catallax_shapes::SplineSupport::RationalAtlas(_)
+                )
             )
         })
     {

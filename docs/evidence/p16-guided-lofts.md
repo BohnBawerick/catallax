@@ -116,6 +116,19 @@ the rational-patch area follow-up in [LOFT-CASES.md](../LOFT-CASES.md), so
 those cases check the volume of a 0.0001 mm preview mesh instead, against a
 closed form or an integral.
 
+## Display of the plain chord-to-arc loft
+
+Lofts with algebraic sections take the ball-net chart cover since #896. The
+plain chord-to-arc loft of case 12 is one: its weight `sqrt(1/2)` is
+algebraic. Its display at the default 0.01 mm chord then needed 147,717,496
+work, over the app's 100M allowance; it was 85,008,355 before. Atlas faces
+now take the retry that rational patch faces already had (see
+[P15](p15-spring-junction.md#display-of-the-thread-and-the-threaded-boss)).
+When the first mesh spends the allowance, its charges go back, and each
+chart's spans are bounded on 4 by 4 exact sub-patches. This loft then meshes
+in 39,710,714 work with 7,564 triangles. A display that fits its allowance
+is the same mesh as before, with the same work.
+
 ## Left for later
 
 - Helix rails, arcs of a half turn or more, and rails of several segments.

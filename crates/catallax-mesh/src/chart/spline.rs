@@ -782,9 +782,13 @@ impl SplineChart {
         )
     }
 
+    /// Every chart's spans bound the error; with `subdivide`, each span is
+    /// cut into 4 by 4 exact sub-patches with their own bounds, as a single
+    /// rational patch's spans are on a retry.
     pub(super) fn atlas(
         atlas: &RationalAtlas,
         periodic: [bool; 2],
+        subdivide: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let source = atlas.source();
@@ -805,7 +809,11 @@ impl SplineChart {
                 bounds[axis][0] = bounds[axis][0].min(cell[axis][0]);
                 bounds[axis][1] = bounds[axis][1].max(cell[axis][1]);
             }
-            pieces.extend(rational_spans(patch.carrier(), dec)?);
+            pieces.extend(if subdivide {
+                split_spans(patch.carrier(), dec)?
+            } else {
+                rational_spans(patch.carrier(), dec)?
+            });
         }
         // A logical face may retain only part of its source carrier. Keep
         // source coordinates for boundary hints, but check that the actual

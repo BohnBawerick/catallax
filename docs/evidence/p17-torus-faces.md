@@ -19,6 +19,12 @@ stock torus took only a coaxial annulus. Both cases now build exactly.
   too, with the same quarter charts, domains and singular points. The
   intersector builds it in its traced pass only, so a Boolean still tries
   its trimmed-pair exclusion proofs first; pairs they separate keep their
+  path and work. A Boolean takes that pass only when every face of both
+  operands lies on a plane or a torus. A section meets another plane on the
+  two planes' line, another torus through the general solver, and refuses
+  any other surface quickly: the general elimination ran for minutes on
+  these quartics against the cylinders of a filleted boss, in the clash
+  assembly's tray and boss pair. Mixed parts such as that boss keep main's
   path and work. RECIPE section 4.1.2 states the rule, and the
   [interface change](../interface-changes/2026-12-18-traced-plane-torus-sections.md)
   records the new entry point.

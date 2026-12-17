@@ -1425,6 +1425,26 @@ fn intersect_with(
     })?;
     // Framed callers opt into direct conic points; canonical callers retain
     // their original implicit witnesses and file bounds.
+    // A plane's section of a torus at an angle to its axis exists only after
+    // the traced pass, which a Boolean takes only between bodies of planes
+    // and tori. It meets a plane on the two planes' line below, and a torus
+    // through the general elimination. Any other surface would take that
+    // elimination too, which runs for minutes on these quartics, so it
+    // refuses as the untraced pair does.
+    if let Curve::Intersection(section) = geom.curve(c)
+        && let [a, b] = section.surfaces.map(|id| geom.surface(id))
+        && matches!(
+            (a, b),
+            (Surface::Plane(_), Surface::Torus(_)) | (Surface::Torus(_), Surface::Plane(_))
+        )
+        && !section.surfaces.contains(&s)
+        && !matches!(geom.surface(s), Surface::Plane(_) | Surface::Torus(_))
+    {
+        return Err(Refusal::new(
+            "intersect.traced-pair-required",
+            "a plane's section of a torus meets only planes and tori",
+        ));
+    }
     let solutions = if framed && let Some(solutions) = conic_section_plane(geom, c, s, dec)? {
         solutions
     } else if let Some(solutions) = circular_cylinder(&form, geom.surface(s), dec)? {

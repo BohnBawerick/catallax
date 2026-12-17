@@ -1450,6 +1450,12 @@ fn section_inputs(
         supports: Vec::new(),
         active: Vec::new(),
         overlapping_coincidence: false,
+        plane_torus_sections: first.iter().chain(second).all(|face| {
+            matches!(
+                model.geom().surface(model.face(*face).surface),
+                catallax_shapes::Surface::Plane(_) | catallax_shapes::Surface::Torus(_)
+            )
+        }),
     };
     let mut regions = RegionCache::for_graph(pass.filters.clone());
     let vertices = arrangement_vertices.unwrap_or_else(|| {
@@ -1952,6 +1958,10 @@ struct PairPass {
     // region, where a carrier can keep a section piece without a potentially
     // meeting generating pair.
     overlapping_coincidence: bool,
+    // Whether every face of both operands lies on a plane or a torus. Only
+    // then does a plane and a torus at an angle to its axis take the traced
+    // section: its curves meet only planes and their own torus quickly.
+    plane_torus_sections: bool,
 }
 
 /// Intersects one face pair's supports and merges what they share into `pass`.
@@ -2021,6 +2031,20 @@ fn face_pair(
                     refusal.code,
                     "intersect.traced-pair-required" | "intersect.unsupported-pair"
                 ) {
+                    return Err(named_pair(model, sa, sb, refusal));
+                }
+                if !pass.plane_torus_sections
+                    && matches!(
+                        (model.geom().surface(sa), model.geom().surface(sb)),
+                        (
+                            catallax_shapes::Surface::Plane(_),
+                            catallax_shapes::Surface::Torus(_)
+                        ) | (
+                            catallax_shapes::Surface::Torus(_),
+                            catallax_shapes::Surface::Plane(_)
+                        )
+                    )
+                {
                     return Err(named_pair(model, sa, sb, refusal));
                 }
                 match catallax_intersect::intersect_surfaces_traced(model.geom_mut(), sa, sb, dec) {

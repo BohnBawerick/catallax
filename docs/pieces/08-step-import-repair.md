@@ -40,6 +40,8 @@ Surfaces: `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`
 
 Face keys are the `ADVANCED_FACE` entity names, as in `docs/RECIPE.md` section 4.18.
 
+Exact import treats rounded coordinates as derived values. A straight edge on a curved face whose written line misses its two carriers is rebuilt as their exact intersection within 1 nm of both its ends, and its vertices likewise; see [rounded incidence on curved faces](../evidence/rounded-curved-incidence.md).
+
 Numerical bodies with plane, cylinder, cone and retained ring-torus faces and line or circle edges export through the analytic STEP writer.
 Cone pcurves retain axial height as their STEP v coordinate, following OCCT's `GeomConvert_Units::DegreeToRadian` conversion to generator distance on import.
 The writer checks the actual decimal placement and semi-angle against each emitted pcurve and edge.

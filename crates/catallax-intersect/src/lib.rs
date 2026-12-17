@@ -351,6 +351,14 @@ impl TracePiece {
         }
     }
 
+    /// The retained finite patch section this piece follows, if any.
+    pub fn section_piece(&self) -> Option<&catallax_shapes::SectionTracePiece> {
+        match &self.coords {
+            TraceCoordinates::Section(piece) => Some(piece),
+            _ => None,
+        }
+    }
+
     /// Whether this is a section piece for which [`Self::enclose`] tries
     /// an additional derivative bound over a range.
     pub fn encloses_tighter(&self) -> bool {

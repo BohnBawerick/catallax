@@ -238,7 +238,7 @@ fn casteljau(mut values: Vec<[RealPoly; 4]>, axis: usize, centered: bool) -> [Re
     values.swap_remove(0)
 }
 
-fn unit_equations(
+pub(crate) fn unit_equations(
     controls: &[[Real; 4]],
     columns: usize,
     anchor: &[Real; 3],
@@ -300,17 +300,51 @@ fn oriented_flux<'a>(
 
 fn forms(coordinates: &[RealPoly; 4], property: Property, sense: Sense) -> Program {
     let k = Builder::default();
+    let outputs = form_outputs(&k, coordinates, property, sense, polynomial);
+    k.finish(&outputs)
+}
+
+/// The forms of a trimmed patch along one boundary piece. The program reads
+/// the point `(U, V)`, the reach `P` from the base row and the rate
+/// `Q = dv/dt`, returns each form times `P Q`, and last `P Q` itself, whose
+/// integral is the loop's signed parameter area.
+pub(crate) fn boundary_forms(
+    coordinates: &[RealPoly; 4],
+    property: Property,
+    sense: Sense,
+) -> Program {
+    let k = Builder::default();
+    // Horner rows in the second parameter keep everything but the outer
+    // steps in the first independent of the reach, and keep enclosures
+    // over ranges and disks tighter than a sum of monomials.
+    let forms = form_outputs(&k, coordinates, property, sense, horner);
+    let scale = k.input(2) * k.input(3);
+    let mut outputs: Vec<_> = forms.into_iter().map(|form| form * scale).collect();
+    outputs.push(scale);
+    k.finish(&outputs)
+}
+
+/// How a form reads a polynomial in the two parameters.
+type Reader = for<'b> fn(&'b Builder, &RealPoly, [Expr<'b>; 2]) -> Expr<'b>;
+
+fn form_outputs<'a>(
+    k: &'a Builder,
+    coordinates: &[RealPoly; 4],
+    property: Property,
+    sense: Sense,
+    read: Reader,
+) -> Vec<Expr<'a>> {
     let zero = k.k(0);
     let parameters = [k.input(0), k.input(1)];
-    let weight = polynomial(&k, &coordinates[3], parameters);
+    let weight = read(k, &coordinates[3], parameters);
     let denominator = weight.square() * weight;
     let normal = normal_numerator(coordinates)
         .each_ref()
-        .map(|p| polynomial(&k, p, parameters) / denominator);
-    let position = || std::array::from_fn(|i| polynomial(&k, &coordinates[i], parameters) / weight);
-    let outputs = match property {
+        .map(|p| read(k, p, parameters) / denominator);
+    let position = || std::array::from_fn(|i| read(k, &coordinates[i], parameters) / weight);
+    match property {
         Property::Volume => {
-            vec![oriented_flux(&k, position(), normal, sense) / k.k(moment_divisor(0))]
+            vec![oriented_flux(k, position(), normal, sense) / k.k(moment_divisor(0))]
         }
         Property::Area | Property::FaceCentroid => {
             let area = normal.iter().fold(zero, |sum, x| sum + x.square()).sqrt();
@@ -330,7 +364,7 @@ fn forms(coordinates: &[RealPoly; 4], property: Property, sense: Sense) -> Progr
             let position = position();
             let orientation = k.k(if sense == Sense::Same { 1 } else { -1 });
             vec![
-                oriented_flux(&k, position, normal, sense) / k.k(moment_divisor(0)),
+                oriented_flux(k, position, normal, sense) / k.k(moment_divisor(0)),
                 position[0].square() * normal[0] * orientation / k.k(moment_divisor(1)),
                 position[1].square() * normal[1] * orientation / k.k(moment_divisor(2)),
                 position[2].square() * normal[2] * orientation / k.k(moment_divisor(3)),
@@ -338,10 +372,9 @@ fn forms(coordinates: &[RealPoly; 4], property: Property, sense: Sense) -> Progr
         }
         Property::SecondMoment(i, j) => {
             let position = position();
-            vec![position[i] * position[j] * oriented_flux(&k, position, normal, sense) / k.k(5)]
+            vec![position[i] * position[j] * oriented_flux(k, position, normal, sense) / k.k(5)]
         }
-    };
-    k.finish(&outputs)
+    }
 }
 
 fn moment_divisor(index: usize) -> i64 {

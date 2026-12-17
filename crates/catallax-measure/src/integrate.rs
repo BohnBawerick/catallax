@@ -9,10 +9,12 @@ use catallax_intersect::TracePiece;
 use catallax_numbers::{Ball, BudgetPolicy, Decider, Rational, Real, Refusal};
 
 mod analytic;
+pub(crate) mod disk;
 mod gauss;
 mod gauss_nodes;
+pub(crate) mod section;
 pub(crate) use analytic::Analytic;
-pub(crate) use gauss::{NativeArea, Rule as GaussRule};
+pub(crate) use gauss::{BoundaryJets, NativeArea, Rule as GaussRule};
 
 const ORDER: usize = 20;
 const SIZE: usize = ORDER + 1;
@@ -31,7 +33,7 @@ impl From<Refusal> for Stop {
     }
 }
 
-type Checked<T> = Result<T, Stop>;
+pub(crate) type Checked<T> = Result<T, Stop>;
 type Jet = [Ball; SIZE];
 
 pub(crate) struct Work<'a> {
@@ -49,6 +51,11 @@ pub(crate) struct Work<'a> {
     /// split: only those panels need one, whatever the other faces' depth.
     pub(crate) tensor_split: bool,
     gauss: Option<Arc<GaussRule>>,
+    wide_gauss: Option<Arc<GaussRule>>,
+    /// The request's relative and absolute accuracy, which panels along
+    /// sections aim inside.
+    pub(crate) relative: Rational,
+    pub(crate) absolute: Rational,
 }
 
 impl<'a> Work<'a> {
@@ -75,6 +82,9 @@ impl<'a> Work<'a> {
             tensor_depth: [0; 2],
             tensor_split: false,
             gauss: None,
+            wide_gauss: None,
+            relative: Rational::one().mul_pow2(-40),
+            absolute: Rational::zero(),
         })
     }
 
@@ -116,6 +126,16 @@ impl<'a> Work<'a> {
         Ok(rule)
     }
 
+    /// The sixteen-point rule of the panels along sections.
+    pub(crate) fn wide_gauss_rule(&mut self) -> Checked<Arc<GaussRule>> {
+        if let Some(rule) = &self.wide_gauss {
+            return Ok(rule.clone());
+        }
+        let rule = Arc::new(GaussRule::wide(self)?);
+        self.wide_gauss = Some(rule.clone());
+        Ok(rule)
+    }
+
     pub(crate) fn has_gauss_rule(&self) -> bool {
         self.gauss.is_some()
     }
@@ -136,6 +156,9 @@ impl<'a> Work<'a> {
             tensor_depth: self.tensor_depth,
             tensor_split: false,
             gauss: self.gauss.clone(),
+            wide_gauss: self.wide_gauss.clone(),
+            relative: self.relative.clone(),
+            absolute: self.absolute.clone(),
         }
     }
 
@@ -583,6 +606,17 @@ impl Program {
         self.exact.is_empty()
     }
 
+    pub(crate) fn outputs_len(&self) -> usize {
+        self.outputs.len()
+    }
+
+    /// Whether the program reads an angle, which has no disk bound.
+    pub(crate) fn has_angles(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| matches!(node, Node::Angle(..)))
+    }
+
     fn coefficient_plan(nodes: &[Node], outputs: &[usize], mask: u32) -> Box<[u32]> {
         let mut needed = vec![0; nodes.len()];
         for &output in outputs {
@@ -848,6 +882,123 @@ impl Program {
             values.push(value);
         }
         Ok(self.outputs.iter().map(|i| values[*i].clone()).collect())
+    }
+
+    /// The outputs at `input` with input `varying` set to each of `values`
+    /// in turn, as [`Self::evaluate`] gives them one by one. Nodes that do
+    /// not read the varying input are taken once.
+    pub(crate) fn evaluate_varying(
+        &self,
+        input: &[Ball],
+        varying: usize,
+        values: &[Ball],
+        work: &mut Work,
+    ) -> Checked<Vec<Vec<Ball>>> {
+        let mut depends = Vec::with_capacity(self.nodes.len());
+        for node in self.nodes.iter() {
+            depends.push(match node {
+                Node::Input(i) => *i == varying,
+                Node::Constant(_) | Node::Exact(_) => false,
+                Node::Add(a, b)
+                | Node::Mul(a, b)
+                | Node::Div(a, b)
+                | Node::GaugeDiv(a, b)
+                | Node::Angle(a, b) => depends[*a] || depends[*b],
+                Node::Neg(a) | Node::Sqrt(a) => depends[*a],
+            });
+        }
+        let mut fixed: Vec<Option<Ball>> = Vec::with_capacity(self.nodes.len());
+        for (index, node) in self.nodes.iter().enumerate() {
+            work.dec.check_deadline()?;
+            fixed.push(if depends[index] {
+                None
+            } else {
+                Some(self.scalar(
+                    node,
+                    input,
+                    |i| fixed[i].clone().expect("a fixed operand"),
+                    work,
+                )?)
+            });
+        }
+        let mut found = Vec::with_capacity(values.len());
+        for value in values {
+            let mut point = input.to_vec();
+            point[varying] = value.clone();
+            let mut current: Vec<Option<Ball>> = fixed.clone();
+            for (index, node) in self.nodes.iter().enumerate() {
+                if !depends[index] {
+                    continue;
+                }
+                work.dec.check_deadline()?;
+                let ball = self.scalar(
+                    node,
+                    &point,
+                    |i| current[i].clone().expect("an operand"),
+                    work,
+                )?;
+                current[index] = Some(ball);
+            }
+            found.push(
+                self.outputs
+                    .iter()
+                    .map(|output| current[*output].clone().expect("an output"))
+                    .collect(),
+            );
+        }
+        Ok(found)
+    }
+
+    /// One node at single values, as [`Self::evaluate`] computes it.
+    fn scalar(
+        &self,
+        node: &Node,
+        input: &[Ball],
+        operand: impl Fn(usize) -> Ball,
+        work: &mut Work,
+    ) -> Checked<Ball> {
+        Ok(match node {
+            Node::Constant(r) => work.rational(r)?,
+            Node::Exact(index) => self.enclosure(*index, work)?,
+            Node::Input(i) => input[*i].clone(),
+            Node::Add(a, b) => work.add(&operand(*a), &operand(*b))?,
+            Node::Neg(a) => {
+                let value = operand(*a);
+                if value.is_exact_zero() {
+                    value
+                } else {
+                    work.charge()?;
+                    -&value
+                }
+            }
+            Node::Mul(a, b) => work.mul(&operand(*a), &operand(*b))?,
+            Node::Div(a, b) | Node::GaugeDiv(a, b) => {
+                let divisor = operand(*b);
+                if divisor.contains_zero() {
+                    return Err(if matches!(node, Node::GaugeDiv(..)) {
+                        Stop::GaugeSplit
+                    } else {
+                        Stop::Split
+                    });
+                }
+                work.div(&operand(*a), &divisor)?
+            }
+            Node::Sqrt(a) => {
+                let root = work.sqrt(&operand(*a))?;
+                if root.contains_zero() {
+                    return Err(Stop::Split);
+                }
+                root
+            }
+            Node::Angle(a, b) => {
+                let sine = operand(*b);
+                let value = angle(&operand(*a), &sine, work)?;
+                if sine.contains_zero() {
+                    return Err(Stop::Split);
+                }
+                value
+            }
+        })
     }
 
     pub(crate) fn point(

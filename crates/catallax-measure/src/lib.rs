@@ -68,6 +68,7 @@ mod ring;
 mod saddle;
 mod surface;
 mod torus;
+mod trimmed_patch;
 
 pub use entity::{PairEntity, PairRequest};
 pub use offset_prism::{

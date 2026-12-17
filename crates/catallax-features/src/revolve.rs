@@ -4,7 +4,7 @@ use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal, Sign, sin_cos_
 use catallax_recipe::{Axis, Origin, Role, StepId, Turn};
 use catallax_shapes::{
     Circle, Cone, Curve, Cylinder, Line, Plane, Point3, PointDef, RPoint3, RVector3, Sphere,
-    Surface, Torus, Vector3,
+    SplineRevolution, SplineSupport, Surface, Torus, Vector3,
 };
 use catallax_topology::{Body, BodyId, BodyKind, Edge, Lump, Model, Sense, Shell, Vertex};
 
@@ -85,7 +85,63 @@ impl Frame {
     }
 }
 
-fn carrier(segment: &Arc, frame: &Frame) -> Result<Option<Surface>, Refusal> {
+/// The full turn of a Bezier span: its meridian in the axis frame, with the
+/// radial direction on the span's side of the axis.
+fn bezier_carrier(
+    controls: &[[Rational; 2]],
+    frame: &Frame,
+    dec: &mut Decider,
+) -> Result<Surface, Refusal> {
+    let length = sqrt(&frame.norm).ok_or_else(|| {
+        bad(
+            "features.bezier-profile",
+            "a Bezier profile revolves about an axis of rational length",
+        )
+    })?;
+    let signed: Vec<Rational> = controls.iter().map(|p| frame.signed(&qpoint(p))).collect();
+    let side = if signed.iter().all(|s| s.sign() != Sign::Negative) {
+        Rational::one()
+    } else if signed.iter().all(|s| s.sign() != Sign::Positive) {
+        -Rational::one()
+    } else {
+        return Err(bad(
+            "revolve.axis-interior",
+            "a Bezier span's controls lie on both sides of the revolution axis",
+        ));
+    };
+    let unit = frame.axis.scaled(&(Rational::one() / length.clone()));
+    let radial = RVector3::new(-unit.y.clone(), unit.x.clone(), Rational::zero()).scaled(&side);
+    let meridian = controls
+        .iter()
+        .zip(&signed)
+        .map(|(p, s)| {
+            [
+                &(s * &side) / &length,
+                qpoint(p).minus(&frame.origin).dot(&unit),
+            ]
+        })
+        .collect();
+    let degree = controls.len() - 1;
+    let knots = std::iter::repeat_n(Rational::zero(), degree + 1)
+        .chain(std::iter::repeat_n(Rational::one(), degree + 1))
+        .collect();
+    let surface = SplineRevolution::new(
+        degree,
+        knots,
+        meridian,
+        frame.origin.clone(),
+        unit,
+        radial,
+        dec,
+    )?
+    .with_atlas(dec)?;
+    Ok(Surface::BSpline(SplineSupport::SplineRevolution(surface)))
+}
+
+fn carrier(segment: &Arc, frame: &Frame, dec: &mut Decider) -> Result<Option<Surface>, Refusal> {
+    if let Some(controls) = &segment.bezier {
+        return bezier_carrier(controls, frame, dec).map(Some);
+    }
     let start = qpoint(&segment.start);
     let end = qpoint(&segment.end);
     let radial = start.minus(&frame.project(&start));
@@ -216,6 +272,10 @@ fn material_side(boundary: &[Arc], frame: &Frame, dec: &mut Decider) -> Result<S
             Real::from(frame.signed(&qpoint(&segment.start))),
             Real::from(frame.signed(&qpoint(&segment.end))),
         ];
+        // A Bezier span lies in the hull of its controls.
+        for p in segment.bezier.iter().flatten() {
+            values.push(Real::from(frame.signed(&qpoint(p))));
+        }
         if let Some((centre, radius_sq, _)) = &segment.circle {
             let radius = (Real::from(radius_sq.clone()) / Real::from(frame.norm.clone())).sqrt();
             for flip in [-1, 1] {
@@ -265,7 +325,14 @@ pub fn revolve(
     angle: &Rational,
     dec: &mut Decider,
 ) -> Result<BodyId, Refusal> {
-    profile.require_circular("revolve.ellipse-profile")?;
+    // A Bezier profile turns through a whole turn, where the circle has a
+    // rational form.
+    if !(profile.has_bezier()
+        && profile.ellipse_frame.is_none()
+        && *angle == Rational::from_i64(360))
+    {
+        profile.require_circular("revolve.ellipse-profile")?;
+    }
     if angle.sign() != Sign::Positive || *angle > Rational::from_i64(360) {
         return Err(bad(
             "revolve.angle",
@@ -326,6 +393,12 @@ pub(crate) fn revolve_by(
         return Ok(catallax_topology::empty(model));
     }
     let full = matches!(turning, Turning::Degrees(angle) if *angle == Rational::from_i64(360));
+    if !full && profile.has_bezier() {
+        return Err(bad(
+            "features.bezier-profile",
+            "a Bezier profile revolves only through a whole turn",
+        ));
+    }
     let outer_sides: Vec<_> = profile
         .loops
         .iter()
@@ -432,7 +505,7 @@ pub(crate) fn revolve_by(
             let mut end_path = Vec::new();
             for (i, s) in segments.iter().enumerate() {
                 let next = (i + 1) % segments.len();
-                let surface = carrier(s, &frame)?;
+                let surface = carrier(s, &frame, dec)?;
                 merge_caps |= half_turn && surface.is_none();
                 let mut profile_edges = Vec::new();
                 if !full {
@@ -509,7 +582,23 @@ pub(crate) fn revolve_by(
                     mid[1].clone(),
                     Real::zero(),
                 ));
-                let outward = if let Some((c, _, turn)) = &s.circle {
+                let outward = if let Some(controls) = &s.bezier {
+                    // The tangent halfway along, turned outwards like a line's.
+                    let mut row: Vec<RVector3> = controls
+                        .windows(2)
+                        .map(|w| qpoint(&w[1]).minus(&qpoint(&w[0])))
+                        .collect();
+                    let half = Rational::from_ratio(1, 2).expect("nonzero");
+                    while row.len() > 1 {
+                        row = row
+                            .windows(2)
+                            .map(|w| w[0].scaled(&half).plus(&w[1].scaled(&half)))
+                            .collect();
+                    }
+                    profile
+                        .pose
+                        .apply_vector(&row[0].cross(&unit_z()).to_real())
+                } else if let Some((c, _, turn)) = &s.circle {
                     let radial = Point3::new(mid[0].clone(), mid[1].clone(), Real::zero())
                         .minus(&qpoint(c).to_real());
                     profile.pose.rotation.apply_real(
@@ -586,6 +675,22 @@ pub(crate) fn revolve_by(
                         let point = model
                             .geom_mut()
                             .add_point(PointDef::Explicit(profile.pose.apply_point(&cone.apex)));
+                        Some(model.add_vertex(Vertex {
+                            point,
+                            tolerance: None,
+                        }))
+                    } else if let Surface::BSpline(SplineSupport::SplineRevolution(span)) =
+                        &local_surface
+                        && let Some(end) = span
+                            .poles()
+                            .iter()
+                            .zip([&s.start, &s.end])
+                            .find_map(|(pole, end)| pole.then_some(end))
+                    {
+                        // A span that ends on the axis has its pole there.
+                        let point = model.geom_mut().add_point(PointDef::Explicit(
+                            profile.pose.apply_point(&qpoint(end).to_real()),
+                        ));
                         Some(model.add_vertex(Vertex {
                             point,
                             tolerance: None,

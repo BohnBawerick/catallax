@@ -525,6 +525,8 @@ At 180 degrees, caps joined along an axis segment merge into one physical face c
 
 **Impossible.** `θ <= 0` or `θ > 360`. `u = 0`. An axis that does not lie in the sketch plane. An axis that meets the interior of `R`, because the solid would then pass through itself. The region may touch the axis along segments or at points.
 
+A profile with Bezier segments turns through 360 degrees only; other angles refuse `features.bezier-profile`. Each span's face is the exact turn of its meridian: the circle is four rational quadratic arcs with equal end weights, so every control and weight stays rational, and the face's parameters run along the meridian and round the turn. A span whose controls lie on both sides of the axis refuses `revolve.axis-interior`. A span may meet the axis only at an end, where its face has a pole: a cone point, or a smooth pole where the span leaves the axis at a right angle. The face keeps the pole as an apex vertex. A span away from the axis also carries a rational atlas for exact point, line and side queries; a span with a pole answers only its normal away from the axis, and other exact queries of it refuse `shapes.spline-revolution-query`. Booleans, strict STEP export and mass properties do not cover these faces yet and refuse with their own codes.
+
 ### 4.3 Hole and countersink
 
 | Parameter | Value |

@@ -193,6 +193,31 @@ fn edge_events(
     Ok(events)
 }
 
+// The closed box of the tool's vertices. A planar polyhedral tool lies in it.
+fn reach(model: &Model, tool: BodyId, dec: &mut Decider) -> Result<[[Rational; 2]; 3], Refusal> {
+    let mut region: Option<[[Rational; 2]; 3]> = None;
+    for vertex in model.vertices_of_body(tool) {
+        dec.charge_work(1)?;
+        let p = model.geom().position(model.vertex(vertex).point);
+        let mut corner = Vec::with_capacity(3);
+        for x in [&p.x, &p.y, &p.z] {
+            let b = dec.enclose_at(x, 64)?;
+            corner.push([b.lo(), b.hi()]);
+        }
+        let corner: [[Rational; 2]; 3] = corner.try_into().expect("three coordinates");
+        region = Some(match region {
+            None => corner,
+            Some(r) => std::array::from_fn(|i| {
+                [
+                    r[i][0].clone().min(corner[i][0].clone()),
+                    r[i][1].clone().max(corner[i][1].clone()),
+                ]
+            }),
+        });
+    }
+    region.ok_or_else(|| refuse("boolean.tolerant-rolling-tool", "the tool has no vertices"))
+}
+
 pub(crate) struct Incidence {
     face: usize,
     edge: EdgeId,
@@ -255,6 +280,7 @@ pub(crate) fn prepare(
     let mut rolling = Vec::new();
     let mut tool_edges = None;
     let mut tool_faces = None;
+    let mut tool_box = None;
     for (index, face) in body.definition().faces.iter().enumerate() {
         if !matches!(face.surface, Surface::BSpline(_)) {
             continue;
@@ -276,7 +302,15 @@ pub(crate) fn prepare(
                         format!("face {} needs a section proof for its own law", face.key),
                     ));
                 }
-                let proof = strip.fillet.rolling_cover(dec)?;
+                if tool_box.is_none() {
+                    tool_box = Some(reach(model, tool, dec)?);
+                }
+                let region = tool_box.as_ref().expect("the tool box was just set");
+                let proof = strip.fillet.rolling_cover_near(region, dec)?;
+                if proof.intervals().len() == 0 {
+                    // Every station is proved apart from the tool's box.
+                    continue;
+                }
                 if proof.error_mm() > &body.tolerances().cap_mm {
                     return Err(refuse(
                         "boolean.tolerant-rolling-cap",

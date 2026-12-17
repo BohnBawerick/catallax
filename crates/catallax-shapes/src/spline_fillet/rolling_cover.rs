@@ -3,7 +3,9 @@
 //! local Krawczyk graph and Hermite remainder proofs.
 use super::*;
 use jets::{Meter, Solution, ball, magnitude};
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 #[path = "rolling_clearance.rs"]
 mod global;
@@ -179,7 +181,16 @@ struct Bound {
     cell: Cell,
 }
 
+// One isolated station root and its arc, shared by the two cells it ends.
+struct End {
+    solution: Solution,
+    arc: OnceCell<ArcData>,
+}
+
+type Ends = RefCell<BTreeMap<([usize; 2], Rational), Rc<End>>>;
+
 struct Trial<'a> {
+    ends: &'a Ends,
     exact: &'a Exact,
     key: [usize; 2],
     stored: &'a BSplineSurface,
@@ -200,17 +211,39 @@ impl Trial<'_> {
         let graph = arc(self.exact, &whole, Some(self.projection), dec)?;
         let mut endpoints = Vec::with_capacity(2);
         for (index, tau) in interval.iter().enumerate() {
-            let end = self
-                .exact
-                .solve([tau, tau], [estimates[index]; 2], 1, dec)?;
-            if !whole
-                .x
-                .iter()
-                .zip(&end.x)
-                .all(|(out, inside)| enclosed(&out.0[0], &inside.0[0]))
-            {
-                return Err(fail("endpoint root is outside the uniform box"));
-            }
+            let inside = |end: &Solution| {
+                whole
+                    .x
+                    .iter()
+                    .zip(&end.x)
+                    .all(|(out, inside)| enclosed(&out.0[0], &inside.0[0]))
+            };
+            // A neighbouring cell's isolation of the same station root is
+            // reused when it lies in this cell's uniform box.
+            let key = (self.key, (*tau).clone());
+            let shared = self
+                .ends
+                .borrow()
+                .get(&key)
+                .filter(|end| inside(&end.solution))
+                .cloned();
+            let end = match shared {
+                Some(end) => end,
+                None => {
+                    let solution = self
+                        .exact
+                        .solve([tau, tau], [estimates[index]; 2], 1, dec)?;
+                    if !inside(&solution) {
+                        return Err(fail("endpoint root is outside the uniform box"));
+                    }
+                    let end = Rc::new(End {
+                        solution,
+                        arc: OnceCell::new(),
+                    });
+                    self.ends.borrow_mut().insert(key, Rc::clone(&end));
+                    end
+                }
+            };
             endpoints.push(end);
         }
         let [a, b] = &self.exact.supports;
@@ -225,7 +258,7 @@ impl Trial<'_> {
         };
         let ranges: [Ball; 3] = std::array::from_fn(|j| {
             if monotone(j) {
-                endpoints[0].x[j].0[0].hull(&endpoints[1].x[j].0[0])
+                endpoints[0].solution.x[j].0[0].hull(&endpoints[1].solution.x[j].0[0])
             } else {
                 whole.x[j].0[0].clone()
             }
@@ -241,8 +274,8 @@ impl Trial<'_> {
                 let increasing = whole.x[j].0[1].lo().sign() == Sign::Positive;
                 let coordinate = bounds[usize::from(high)].clone();
                 let low_end = usize::from(!increasing);
-                if endpoints[low_end].x[j].0[0].hi() >= coordinate
-                    || endpoints[1 - low_end].x[j].0[0].lo() <= coordinate
+                if endpoints[low_end].solution.x[j].0[0].hi() >= coordinate
+                    || endpoints[1 - low_end].solution.x[j].0[0].lo() <= coordinate
                 {
                     return Err(fail("seam not bracketed"));
                 }
@@ -256,10 +289,13 @@ impl Trial<'_> {
                 });
             }
         }
-        let ends = [
-            arc(self.exact, &endpoints[0], None, dec)?,
-            arc(self.exact, &endpoints[1], None, dec)?,
-        ];
+        for end in &endpoints {
+            if end.arc.get().is_none() {
+                let data = arc(self.exact, &end.solution, None, dec)?;
+                let _ = end.arc.set(data);
+            }
+        }
+        let ends = [&endpoints[0], &endpoints[1]].map(|end| end.arc.get().expect("arc set above"));
         let net = self.stored.span_bezier_controls_on(
             [self.span, 2],
             [interval, self.stored.domain()[1]],
@@ -318,8 +354,7 @@ impl Trial<'_> {
                     }
                 };
                 let absolute = cubic_error(
-                    ends.each_ref()
-                        .map(|end| [coordinate(end, 0), coordinate(end, 1)]),
+                    ends.map(|end| [coordinate(end, 0), coordinate(end, 1)]),
                     &handle,
                     &remainder,
                     &coordinate(&graph, 4),
@@ -341,7 +376,7 @@ impl Trial<'_> {
                 self.key,
                 interval,
                 &whole,
-                &endpoints,
+                [&endpoints[0].solution, &endpoints[1].solution],
                 graph.motion,
                 &ends[0].motion,
                 (
@@ -358,6 +393,77 @@ impl Trial<'_> {
             ),
         })
     }
+}
+
+// A ball of radius r on both supports touches the first at a point whose
+// guided coordinate is the station, and every point of its arc is within 2r
+// of that contact. So the band over [t0, t1] lies within 2r of the first
+// support restricted to those stations. Its exact Bezier pieces there have
+// positive weights, so each lies in the box of its own controls.
+fn misses(
+    atlas: &crate::RationalAtlas,
+    axis: usize,
+    interval: [&Rational; 2],
+    radius: &Rational,
+    region: &[[Rational; 2]; 3],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let source = atlas.source();
+    let domain = source.domain();
+    if interval[0] < domain[axis][0] || interval[1] > domain[axis][1] {
+        return Ok(false);
+    }
+    let reach = radius.mul_pow2(1);
+    let spans = |direction: usize| -> Vec<(usize, [Rational; 2])> {
+        let knots = source.knots()[direction];
+        knots
+            .windows(2)
+            .enumerate()
+            .filter(|(_, k)| k[0] < k[1])
+            .filter_map(|(i, k)| {
+                if direction != axis {
+                    return Some((i, [k[0].clone(), k[1].clone()]));
+                }
+                let lo = k[0].clone().max(interval[0].clone());
+                let hi = k[1].clone().min(interval[1].clone());
+                (lo < hi).then_some((i, [lo, hi]))
+            })
+            .collect()
+    };
+    for (i, u) in spans(0) {
+        for (j, v) in spans(1) {
+            dec.charge_work(64)?;
+            let net =
+                source.span_bezier_controls_on([i, j], [[&u[0], &u[1]], [&v[0], &v[1]]], dec)?;
+            let mut hull: Option<[[Rational; 2]; 3]> = None;
+            for p in &net {
+                let [Some(x), Some(y), Some(z), Some(w)] = p.each_ref().map(|c| c.as_rational())
+                else {
+                    return Ok(false);
+                };
+                let point = [&x / &w, &y / &w, &z / &w];
+                hull = Some(match hull {
+                    None => point.map(|c| [c.clone(), c]),
+                    Some(h) => std::array::from_fn(|k| {
+                        [
+                            h[k][0].clone().min(point[k].clone()),
+                            h[k][1].clone().max(point[k].clone()),
+                        ]
+                    }),
+                });
+            }
+            let Some(hull) = hull else {
+                return Ok(false);
+            };
+            let apart = (0..3).any(|k| {
+                &hull[k][0] - &reach > region[k][1] || &hull[k][1] + &reach < region[k][0]
+            });
+            if !apart {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 // On the unit interval |s²(s−1)²| <= 1/16. Jet coefficient four
@@ -388,16 +494,39 @@ impl NumericalSplineFillet {
     pub fn rolling_cover(&self, dec: &mut Decider) -> Result<Arc<RollingCover>, Refusal> {
         dec.charge_work(1)?;
         if !catallax_numbers::shared_caches() {
-            return self.prove_rolling_cover(dec).map(Arc::new);
+            return self.prove_rolling_cover(None, dec).map(Arc::new);
         }
         if let Some(proof) = self.cover.get() {
             return Ok(Arc::clone(proof));
         }
-        let cover = Arc::new(self.prove_rolling_cover(dec)?);
+        let cover = Arc::new(self.prove_rolling_cover(None, dec)?);
         Ok(Arc::clone(self.cover.get_or_init(|| cover)))
     }
 
-    fn prove_rolling_cover(&self, dec: &mut Decider) -> Result<RollingCover, Refusal> {
+    /// Certify the stations where the band may reach `region`, a closed box
+    /// in millimetres, at the same target as the whole cover. Each excluded
+    /// station is proved apart from the region, so the cover is complete for
+    /// any query inside it and claims nothing outside its window. A band that
+    /// misses the region has no cells.
+    pub fn rolling_cover_near(
+        &self,
+        region: &[[Rational; 2]; 3],
+        dec: &mut Decider,
+    ) -> Result<Arc<RollingCover>, Refusal> {
+        dec.charge_work(1)?;
+        if catallax_numbers::shared_caches()
+            && let Some(proof) = self.cover.get()
+        {
+            return Ok(Arc::clone(proof));
+        }
+        self.prove_rolling_cover(Some(region), dec).map(Arc::new)
+    }
+
+    fn prove_rolling_cover(
+        &self,
+        region: Option<&[[Rational; 2]; 3]>,
+        dec: &mut Decider,
+    ) -> Result<RollingCover, Refusal> {
         let target = self.spine().tolerance_mm();
         let (axis, supports) = self
             .spine()
@@ -408,6 +537,29 @@ impl NumericalSplineFillet {
             return Err(fail("not a circular strip"));
         }
         let [(a, da), (b, db)] = supports;
+        let knots = stored.knots()[0];
+        let spans: Vec<_> = knots
+            .windows(2)
+            .enumerate()
+            .filter(|(_, k)| k[0] < k[1])
+            .collect();
+        let mut window = 0..spans.len();
+        if let Some(region) = region {
+            let mut reached = Vec::new();
+            for (index, (_, knot)) in spans.iter().enumerate() {
+                if !misses(a, axis, [&knot[0], &knot[1]], &da.abs(), region, dec)? {
+                    reached.push(index);
+                }
+            }
+            let (Some(&first), Some(&last)) = (reached.first(), reached.last()) else {
+                return Ok(RollingCover {
+                    upper: Rational::zero(),
+                    margin: Rational::zero(),
+                    cells: Vec::new(),
+                });
+            };
+            window = first..last + 1;
+        }
         let meeting = a.offset_meeting(b, [da, db], dec)?;
         let [branch] = meeting.branches() else {
             return Err(Refusal::new(
@@ -422,6 +574,7 @@ impl NumericalSplineFillet {
             ));
         }
         let mut pairs = BTreeMap::new();
+        let ends = Ends::default();
         let mut cover = RollingCover {
             upper: Rational::zero(),
             margin: Rational::zero(),
@@ -431,14 +584,44 @@ impl NumericalSplineFillet {
         let displacement = |i: usize| &nodes[nodes.len() - 1].centre[i] - &nodes[0].centre[i];
         let coordinate = (0..3).max_by_key(|&i| displacement(i).abs()).unwrap();
         let projection = (coordinate, displacement(coordinate).sign());
-        let knots = stored.knots()[0];
-        let spans = knots.windows(2).enumerate().filter(|(_, k)| k[0] < k[1]);
-        for (index, (span, knot)) in spans.enumerate() {
+        // Neighbouring spans need similar leaves. Start each span at the
+        // coarsest width the previous span accepted, so few parents are
+        // proved only to be split and no span is split finer than that.
+        let mut leaf: Option<Rational> = None;
+        let mut coarsest: Option<Rational> = None;
+        for index in window {
+            let (span, knot) = spans[index];
             let nodes = &self.spine().nodes()[index..=index + 1];
             if nodes[0].tau != knot[0] || nodes[1].tau != knot[1] {
                 return Err(fail("station correspondence"));
             }
-            let mut stack = vec![([knot[0].clone(), knot[1].clone()], 0)];
+            let width = &knot[1] - &knot[0];
+            if coarsest.is_some() {
+                leaf = coarsest.take();
+            }
+            // One level coarser than the prediction: a span two levels
+            // easier than its neighbour is never split past its own need.
+            let mut start = 0;
+            while start < 10
+                && leaf
+                    .as_ref()
+                    .is_some_and(|w| width.mul_pow2(-start - 1) > *w)
+            {
+                start += 1;
+            }
+            let piece = width.mul_pow2(-start);
+            let mut stack: Vec<_> = (0..1i64 << start)
+                .rev()
+                .map(|k| {
+                    let lo = &knot[0] + &(&piece * &Rational::from_i64(k));
+                    let hi = if k + 1 == 1i64 << start {
+                        knot[1].clone()
+                    } else {
+                        &lo + &piece
+                    };
+                    ([lo, hi], start)
+                })
+                .collect();
             while let Some((interval, depth)) = stack.pop() {
                 let mid = (&interval[0] + &interval[1]).mul_pow2(-1);
                 let fraction = (&(&mid - &knot[0]) / &(&knot[1] - &knot[0])).to_f64_nearest();
@@ -483,6 +666,7 @@ impl NumericalSplineFillet {
                         }
                     };
                     let trial = Trial {
+                        ends: &ends,
                         exact,
                         key,
                         stored,
@@ -536,6 +720,10 @@ impl NumericalSplineFillet {
                 });
                 let reason = match answer {
                     Ok((error, margin, cell)) if &error <= target => {
+                        let accepted = &interval[1] - &interval[0];
+                        if coarsest.as_ref().is_none_or(|w| accepted > *w) {
+                            coarsest = Some(accepted);
+                        }
                         cover.upper = cover.upper.max(error);
                         cover.margin = if cover.cells.is_empty() {
                             margin
@@ -563,6 +751,9 @@ impl NumericalSplineFillet {
                 stack.push(([mid.clone(), high], depth + 1));
                 stack.push(([low, mid], depth + 1));
             }
+        }
+        if cover.cells.is_empty() {
+            return Ok(cover);
         }
         orientation::separate(&cover.cells, projection.0, &da.abs(), &cover.upper, dec)?;
         global::check(&cover.cells, axis, supports, dec)?;

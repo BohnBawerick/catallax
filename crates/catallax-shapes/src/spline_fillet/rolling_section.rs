@@ -340,6 +340,9 @@ impl RollingCover {
         clips: &[Plane],
         dec: &mut Decider,
     ) -> Result<Vec<RollingPlaneBranch>, Refusal> {
+        let (Some(first), Some(last)) = (self.cells.first(), self.cells.last()) else {
+            return Ok(Vec::new());
+        };
         let equations = partition::Planes::new(plane, clips, dec)?;
         let mut arcs = Vec::new();
         for cell in &self.cells {
@@ -353,9 +356,8 @@ impl RollingCover {
             .visit([0; 2], &mut arcs, dec)?;
             equations.partition(cell, &mut arcs[index..], dec)?;
         }
-        let start = self.cells[0].range[0].clone();
-        let end = self.cells[self.cells.len() - 1].range[1].clone();
-        stitch(arcs, [[start, end], unit()], dec)
+        let domain = [[first.range[0].clone(), last.range[1].clone()], unit()];
+        stitch(arcs, domain, dec)
     }
 }
 

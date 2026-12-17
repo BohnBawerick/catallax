@@ -754,6 +754,77 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
     catallax_numbers::set_threads(None);
 }
 
+/// The slot's tool block in `slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend`.
+fn slot_box() -> [[Rational; 2]; 3] {
+    [
+        [q("7/10"), q("9/5")],
+        [q("-3/5"), q("-1/10")],
+        [q("3/4"), q("5/4")],
+    ]
+}
+
+#[test]
+fn a_tool_local_cover_proves_only_the_stations_the_tool_reaches() {
+    use catallax_features::EvaluationOutcome;
+    let ((missed, local), work) = with_operation_budget(200_000_000, || {
+        let mut dec = Decider::default();
+        let EvaluationOutcome::Numerical(rounded) =
+            evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
+                .unwrap()
+        else {
+            panic!("expected a numerical round")
+        };
+        let body = rounded.body();
+        let strip = body
+            .definition()
+            .faces
+            .iter()
+            .find_map(|f| rounded.rolling_strip(&f.key))
+            .unwrap();
+        let used = || catallax_numbers::current_operation_work().used;
+        let start = used();
+        let far = [[q("-1"), q("1")], [q("-1"), q("1")], [q("10"), q("11")]];
+        let none = strip.rolling_cover_near(&far, &mut dec).unwrap();
+        assert_eq!(none.intervals().len(), 0);
+        let missed = used() - start;
+        let near = strip.rolling_cover_near(&slot_box(), &mut dec).unwrap();
+        let local = used() - start - missed;
+        let mut intervals = near.intervals();
+        let [first, mut last] = intervals.next().unwrap();
+        for [a, b] in intervals {
+            assert_eq!(a, last);
+            last = b;
+        }
+        let [lo, hi] = strip.surface().source().domain()[0];
+        assert!(
+            lo < first && last < hi,
+            "the window must leave stations unproved"
+        );
+        assert!(near.error_mm() <= strip.spine().tolerance_mm());
+        assert!(near.error_mm() <= &body.tolerances().cap_mm);
+        assert_eq!(
+            near.regularity_margin().sign(),
+            catallax_numbers::Sign::Positive
+        );
+        let whole = strip.rolling_cover(&mut dec).unwrap();
+        assert!(whole.intervals().len() > near.intervals().len());
+        // A later request reuses the whole cover.
+        let again = strip.rolling_cover_near(&slot_box(), &mut dec).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&whole, &again));
+        println!(
+            "tool-local cover: {} of {} intervals, {:.10e} mm, margin {:.10e}",
+            near.intervals().len(),
+            whole.intervals().len(),
+            near.error_mm().to_f64_nearest(),
+            near.regularity_margin().to_f64_nearest()
+        );
+        (missed, local)
+    });
+    assert!(!work.exhausted);
+    println!("tool-local cover work: far region {missed}, slot region {local}");
+    assert!(missed < 1_000_000, "{missed}");
+}
+
 #[test]
 fn the_rounded_slot_source_has_checked_native_edge_uses() {
     use catallax_features::EvaluationOutcome;
@@ -776,7 +847,7 @@ fn the_rounded_slot_source_has_checked_native_edge_uses() {
             .iter()
             .find_map(|f| rounded.rolling_strip(&f.key))
             .unwrap();
-        let cover = strip.rolling_cover(&mut dec).unwrap();
+        let cover = strip.rolling_cover_near(&slot_box(), &mut dec).unwrap();
         assert!(cover.error_mm() <= &body.tolerances().cap_mm);
         let proof = catallax_numbers::current_operation_work().used;
         let bounds =

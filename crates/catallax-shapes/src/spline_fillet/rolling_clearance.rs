@@ -49,7 +49,7 @@ impl Cell {
         charts: [usize; 2],
         interval: [&Rational; 2],
         span: &Solution,
-        ends: &[Solution],
+        ends: [&Solution; 2],
         mut motion: Motion,
         start: &Motion,
         (cone, sector): (orientation::Cone, section::Sector),

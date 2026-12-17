@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Refusal, operation_work_left, refund_on_refusal, shared_attempt};
+use catallax_numbers::{
+    Decider, Refusal, current_operation_work, operation_work_left, refund_on_refusal,
+    shared_attempt,
+};
 use catallax_step::numerical::{NumericalStepOptions, SelectionWriteError, build_for_selection};
 use serde::Serialize;
 
@@ -64,6 +67,22 @@ fn bad(detail: impl Into<String>) -> Refusal {
 
 fn source_error(error: impl std::fmt::Debug) -> Refusal {
     bad(format!("{error:?}"))
+}
+
+/// Whether a body whose own writer refused can still be written from the
+/// native tolerant geometry admitted for the same source body. Only a spent
+/// allowance, a deadline or an undecided question stops the whole document;
+/// any other refusal concerns this body's selected representation alone.
+fn native_backup_allowed(error: &SelectionWriteError) -> bool {
+    if error.allows_native_fallback() {
+        return true;
+    }
+    let SelectionWriteError::Refused(refusal) = error else {
+        return true;
+    };
+    !(current_operation_work().exhausted
+        || refusal.undecided().is_some()
+        || refusal.code.starts_with("numbers."))
 }
 
 fn add(
@@ -237,6 +256,14 @@ fn insert_prototype(
 }
 
 impl OpenedStep {
+    /// The native tolerant body admitted for source body `index`, if any.
+    fn native_backup(&self, index: usize) -> Option<usize> {
+        self.tolerant_admission()?
+            .bodies()
+            .iter()
+            .position(|body| body.source_index() == index)
+    }
+
     /// Export the default opening's selected bodies without another admission.
     /// Original source occurrence links and transforms are retained. Each body
     /// keeps its writer's own dimensional context through a representation map.
@@ -393,7 +420,9 @@ impl OpenedStep {
                 .source_repairs()
                 .iter()
                 .any(|repair| matches!(repair, super::SourceRepair::OpenedSheet { .. }));
-            if sheet || !separated.is_empty() {
+            // Separated surfaces and an opened sheet describe the selected
+            // representation; native backup geometry carries neither.
+            if fallback.is_none() && (sheet || !separated.is_empty()) {
                 let mut names = separated
                     .iter()
                     .map(|s| s.0.as_str())
@@ -459,7 +488,35 @@ impl OpenedStep {
                     Err(_) => {}
                 }
             }
-            bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
+            // A body that replaced its native tolerant geometry keeps that
+            // geometry as a backup: one body's writer refusal must not cost
+            // the document every other body. The refused attempt is refunded,
+            // as a declined promotion is, and leaves no records behind.
+            let backup = match body.storage {
+                Storage::Tolerant(_) => None,
+                _ => self.native_backup(index),
+            };
+            let Some(slot) = backup else {
+                bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
+                continue;
+            };
+            let start = next;
+            let written =
+                refund_on_refusal(
+                    || match write_body(index, None, &mut changes, &mut next, dec) {
+                        Err(error) if native_backup_allowed(&error) => Err(()),
+                        result => Ok(result),
+                    },
+                );
+            bodies.push(match written {
+                Ok(result) => result?,
+                Err(()) => {
+                    dec.check_deadline_if_set()?;
+                    drop(changes.split_off(&start));
+                    next = start;
+                    write_body(index, Some((slot, None)), &mut changes, &mut next, dec)?
+                }
+            });
         }
         for (&id, entity) in source.source_graph() {
             for (kind, parameters) in &entity.parts {
@@ -520,7 +577,7 @@ impl OpenedStep {
             // A declined prototype spends none of the native writer's allowance.
             // Keep all other refusals, including caller exhaustion, in their own scope.
             match refund_on_refusal(|| match write_body(index, None, changes, next, dec) {
-                Err(error) if error.allows_native_fallback() => Err(()),
+                Err(error) if native_backup_allowed(&error) => Err(()),
                 result => Ok(result),
             }) {
                 Ok(result) => result.map(Some),

@@ -1,12 +1,25 @@
 //! Exact signs in real quadratic towers. Every generator is positive and its
 //! radicand is positive and nonsquare in the preceding field. Consequently
 //! a + b*sqrt(r) is zero exactly when both coefficients are zero.
-use crate::{Ball, MPoly, Rational, Real, RealPoly, Sign, decider::Work, real::Expr};
+//!
+//! [`field_sign`] also allows one algebraic generator of any degree under the
+//! first level, so the base field is Q[t]/(P) for its defining polynomial P.
+//! A radicand there may be a square of the base field, so a nonzero pair can
+//! have zero value. Signs never assume otherwise: the sign of a + b*sqrt(r)
+//! comes from the signs of a, b and the norm a^2 - b^2 r, down to base
+//! elements, whose zero test is exact (see `Tower::base_sign`).
+use crate::{
+    Algebraic, Ball, Integer, MPoly, Rational, Real, RealPoly, Sign, StrictSign, UPoly,
+    decider::Work, real::Expr,
+};
 use std::{collections::HashMap, sync::Arc};
 
 const MAX_LEVELS: usize = 8;
 const MAX_STEPS: usize = 100_000;
 const MAX_WORK: u64 = 1_000_000;
+// The field method runs only where the other exact methods declined and an
+// annihilator of a high-degree leaf is the alternative, so it gets more room.
+const FIELD_WORK: u64 = 16_000_000;
 const LIMIT: &str = "quadratic-tower-limit";
 
 // Lower-level elements need no padding when a later generator is added. Shared
@@ -14,6 +27,9 @@ const LIMIT: &str = "quadratic-tower-limit";
 #[derive(Clone)]
 enum Element {
     Rational(Rational),
+    /// A quotient of polynomials in the base generator. Only [`field_sign`]
+    /// makes these.
+    Field(Arc<Quotient>),
     Pair {
         level: usize,
         coefficients: Arc<(Element, Element)>,
@@ -22,7 +38,7 @@ enum Element {
 impl Element {
     fn level(&self) -> usize {
         match self {
-            Self::Rational(_) => 0,
+            Self::Rational(_) | Self::Field(_) => 0,
             Self::Pair { level, .. } => *level,
         }
     }
@@ -58,6 +74,8 @@ impl Element {
         w.step()?;
         Ok(match self {
             Self::Rational(r) => MPoly::constant(nvars, r.clone()),
+            // Root systems are built without a base generator.
+            Self::Field(_) => return Err(LIMIT),
             Self::Pair {
                 level,
                 coefficients,
@@ -73,6 +91,7 @@ impl Element {
     fn enclosure(&self, generators: &[Ball], precision: u32) -> Ball {
         match self {
             Self::Rational(r) => Ball::from_rational(r, precision),
+            Self::Field(_) => unreachable!("root systems are built without a base generator"),
             Self::Pair {
                 level,
                 coefficients,
@@ -110,11 +129,273 @@ impl Cost<'_> {
     }
 }
 
+/// The one algebraic generator `g` under the first level. Base elements are
+/// polynomials in `y = scale g`, whose defining polynomial `monic` has integer
+/// coefficients and leading coefficient one, so a reduction adds no
+/// denominator.
+struct Base {
+    generator: Algebraic,
+    scale: Rational,
+    monic: UPoly,
+}
+
+/// The least scale `c`, over the small primes of the leading coefficient,
+/// for which `c x` is an algebraic integer at each root `x` of the primitive
+/// integer polynomial `p`: every `p_i c^(d-i) / p_d` is an integer. A part of
+/// the leading coefficient left after trial division keeps its whole power,
+/// which always suffices. A cosine's real cyclotomic polynomial gets 2.
+fn integral_scale(p: &[Integer], w: &mut Cost<'_>) -> Result<Integer, &'static str> {
+    let degree = p.len() - 1;
+    let leading = p[degree].abs();
+    let valuation = |n: &Integer, q: &Integer| -> Option<u64> {
+        if n.is_zero() {
+            return None;
+        }
+        let (mut n, mut k) = (n.abs(), 0);
+        loop {
+            let (quotient, remainder) = n.div_rem_floor(q)?;
+            if !remainder.is_zero() {
+                return Some(k);
+            }
+            n = quotient;
+            k += 1;
+        }
+    };
+    let one = Integer::one();
+    let mut rest = leading.clone();
+    let mut scale = Integer::one();
+    let mut q = 2i64;
+    while q <= 997 && rest != one {
+        w.step()?;
+        let prime = Integer::from_i64(q);
+        q += 1;
+        let Some(top) = valuation(&rest, &prime).filter(|v| *v > 0) else {
+            continue;
+        };
+        for _ in 0..top {
+            rest = rest.div_rem_floor(&prime).ok_or(LIMIT)?.0;
+        }
+        let mut need = 0u64;
+        for (i, coefficient) in p[..degree].iter().enumerate() {
+            if let Some(v) = valuation(coefficient, &prime).filter(|v| *v < top) {
+                need = need.max((top - v).div_ceil((degree - i) as u64));
+            }
+        }
+        scale = scale.mul(&prime.pow(u32::try_from(need).map_err(|_| LIMIT)?));
+    }
+    Ok(scale.mul(&rest))
+}
+
+/// A base element `scalar num(y) / den(y)`. `num` and `den` are primitive
+/// integer polynomials with positive leading coefficients, reduced modulo
+/// the defining polynomial and not both constant. Contents gathered into
+/// `scalar` and quotients in place of inverses keep the coefficients small.
+struct Quotient {
+    scalar: Rational,
+    num: UPoly,
+    den: UPoly,
+}
+
 struct Tower {
     radicands: Vec<Element>,
     zero: Element,
+    /// Whether an algebraic leaf of degree three or more may become the base
+    /// generator.
+    field: bool,
+    base: Option<Base>,
 }
 impl Tower {
+    fn new(field: bool) -> Self {
+        Self {
+            radicands: Vec::new(),
+            zero: Element::Rational(Rational::zero()),
+            field,
+            base: None,
+        }
+    }
+    fn base(&self) -> Result<&Base, &'static str> {
+        self.base.as_ref().ok_or(LIMIT)
+    }
+    fn base_parts(x: &Element) -> (Rational, UPoly, UPoly) {
+        let one = || UPoly::constant(Rational::one());
+        match x {
+            Element::Rational(r) => (r.clone(), one(), one()),
+            Element::Field(q) => (q.scalar.clone(), q.num.clone(), q.den.clone()),
+            Element::Pair { .. } => unreachable!("a base element has level zero"),
+        }
+    }
+    /// The content of `p` and its primitive integer part with a positive
+    /// leading coefficient.
+    fn primitive(p: &UPoly, w: &mut Cost<'_>) -> Result<(Rational, UPoly), &'static str> {
+        for c in p.coefficients() {
+            w.work.exact(c, c, false)?;
+        }
+        w.check()?;
+        let integers = p.primitive_integer_checked(&|| w.work.check_deadline())?;
+        let (index, integer) = integers
+            .iter()
+            .enumerate()
+            .find(|(_, n)| !n.is_zero())
+            .ok_or(LIMIT)?;
+        let content = &p.coefficients()[index] / &Rational::from_integer(integer.clone());
+        let primitive = UPoly::new(integers.into_iter().map(Rational::from_integer).collect());
+        Ok((content, primitive))
+    }
+    /// The base element `scalar num / den`; `den` must be nonzero at the
+    /// generator.
+    fn base_element(
+        &self,
+        scalar: Rational,
+        num: UPoly,
+        den: UPoly,
+        w: &mut Cost<'_>,
+    ) -> Result<Element, &'static str> {
+        let monic = &self.base()?.monic;
+        let num = crate::generator::remainder(num, monic, w.work)?;
+        if num.is_zero() || scalar.is_zero() {
+            return Ok(self.zero.clone());
+        }
+        let den = crate::generator::remainder(den, monic, w.work)?;
+        let (top, num) = Self::primitive(&num, w)?;
+        let (bottom, den) = Self::primitive(&den, w)?;
+        w.exact(&top, &bottom, true)?;
+        let scalar = &scalar * &(&top / &bottom);
+        Ok(if num.degree() == Some(0) && den.degree() == Some(0) {
+            Element::Rational(scalar)
+        } else {
+            Element::Field(Arc::new(Quotient { scalar, num, den }))
+        })
+    }
+    fn base_combine(
+        &self,
+        x: &Element,
+        y: &Element,
+        product: bool,
+        w: &mut Cost<'_>,
+    ) -> Result<Element, &'static str> {
+        let ((s, a, b), (t, c, d)) = (Self::base_parts(x), Self::base_parts(y));
+        if product {
+            w.work.poly(&a, &c)?;
+            w.work.poly(&b, &d)?;
+            w.exact(&s, &t, true)?;
+            return self.base_element(&s * &t, &a * &c, &b * &d, w);
+        }
+        // s a / b + t c / d = (s a d + t c b) / (b d), the scalars put on
+        // the numerator; the primitive parts take their contents back out.
+        let (ad, cb, bd) = if b == d {
+            (a, c, b)
+        } else {
+            w.work.poly(&a, &d)?;
+            w.work.poly(&c, &b)?;
+            w.work.poly(&b, &d)?;
+            (&a * &d, &c * &b, &b * &d)
+        };
+        w.work.poly(&ad, &cb)?;
+        self.base_element(Rational::one(), &ad.scale(&s) + &cb.scale(&t), bd, w)
+    }
+    /// Whether `p` vanishes at `y`. The defining polynomial is square-free,
+    /// so its divisor `gcd(p, monic)` has simple roots, and the scaled open
+    /// isolating interval of the generator holds no other root of it. So `p`
+    /// vanishes there exactly when that divisor changes sign across it.
+    fn base_zero(&self, p: &UPoly, w: &mut Cost<'_>) -> Result<bool, &'static str> {
+        if p.degree().is_none_or(|degree| degree == 0) {
+            return Ok(p.is_zero());
+        }
+        let base = self.base()?;
+        w.work.poly(p, &base.monic)?;
+        let common = p.gcd_checked(&base.monic, &|| w.work.check_deadline())?;
+        w.check()?;
+        if common.degree().is_none_or(|degree| degree == 0) {
+            return Ok(false);
+        }
+        let (lo, hi) = base.generator.isolating_interval();
+        let below = w.work.eval_poly(&common, &(&lo * &base.scale))?.sign();
+        let above = w.work.eval_poly(&common, &(&hi * &base.scale))?.sign();
+        if below == Sign::Zero || above == Sign::Zero {
+            return Err(LIMIT);
+        }
+        Ok(below != above)
+    }
+    /// The sign of `p(y)`: exact zero by [`Self::base_zero`], and a nonzero
+    /// value's sign from a fine enough enclosure of the generator.
+    fn base_sign(&self, p: &UPoly, w: &mut Cost<'_>) -> Result<Sign, &'static str> {
+        if p.degree().is_none_or(|degree| degree == 0) {
+            return Ok(p.coefficients().first().map_or(Sign::Zero, Rational::sign));
+        }
+        if self.base_zero(p, w)? {
+            return Ok(Sign::Zero);
+        }
+        let base = self.base()?;
+        let terms = p.coefficients().len() as u64;
+        let mut precision = 64u32.min(w.work.policy.max_precision_bits);
+        loop {
+            w.step()?;
+            let generator = crate::decider::enclose_algebraic(&base.generator, precision, w.work)?;
+            for _ in 0..=terms {
+                w.work.ball(precision, true)?;
+            }
+            w.check()?;
+            let y = &generator * &Ball::from_rational(&base.scale, precision);
+            match p.eval_ball(&y).sign() {
+                Some(StrictSign::Positive) => return Ok(Sign::Positive),
+                Some(StrictSign::Negative) => return Ok(Sign::Negative),
+                None => {}
+            }
+            if precision >= w.work.policy.max_precision_bits {
+                return Err(LIMIT);
+            }
+            precision = precision
+                .saturating_mul(2)
+                .min(w.work.policy.max_precision_bits);
+        }
+    }
+    /// The base element of the algebraic leaf `a`, adopting it as the base
+    /// generator when there is none yet. `None` for a second generator.
+    fn generator(
+        &mut self,
+        a: &Algebraic,
+        w: &mut Cost<'_>,
+    ) -> Result<Option<Element>, &'static str> {
+        w.step()?;
+        let polynomial = a.defining_polynomial();
+        let Some(degree) = polynomial.degree().filter(|degree| *degree >= 3) else {
+            return Ok(None);
+        };
+        if let Some(base) = &self.base {
+            if !crate::generator::same(&base.generator, a) {
+                return Ok(None);
+            }
+        } else {
+            // P(x) = sum p_i x^i: y = c x has the monic integer polynomial
+            // y^d + sum_(i<d) p_i c^(d-i) / p_d y^i.
+            let integers: Vec<Integer> = polynomial
+                .coefficients()
+                .iter()
+                .map(|c| c.numerator().clone())
+                .collect();
+            let scale = integral_scale(&integers, w)?;
+            let leading = Rational::from_integer(integers[degree].clone());
+            let mut monic = vec![Rational::zero(); degree + 1];
+            let mut factor = Rational::from_integer(scale.clone());
+            for i in (0..degree).rev() {
+                w.exact(&polynomial.coefficients()[i], &factor, true)?;
+                monic[i] = &(&polynomial.coefficients()[i] * &factor) / &leading;
+                factor = &factor * &Rational::from_integer(scale.clone());
+            }
+            monic[degree] = Rational::one();
+            self.base = Some(Base {
+                generator: a.clone(),
+                scale: Rational::from_integer(scale),
+                monic: UPoly::new(monic),
+            });
+        }
+        let scale = self.base()?.scale.clone();
+        Ok(Some(Element::Field(Arc::new(Quotient {
+            scalar: scale.recip().ok_or(LIMIT)?,
+            num: UPoly::x(),
+            den: UPoly::constant(Rational::one()),
+        }))))
+    }
     fn add(&self, x: &Element, y: &Element, w: &mut Cost<'_>) -> Result<Element, &'static str> {
         w.step()?;
         if x.is_zero() {
@@ -128,6 +409,9 @@ impl Tower {
             return Ok(Element::Rational(a + b));
         }
         let level = x.level().max(y.level());
+        if level == 0 {
+            return self.base_combine(x, y, false, w);
+        }
         let (a, b) = x.split(level, &self.zero);
         let (c, d) = y.split(level, &self.zero);
         Ok(Element::pair(level, self.add(a, c, w)?, self.add(b, d, w)?))
@@ -138,6 +422,14 @@ impl Tower {
             Element::Rational(r) => {
                 w.exact(r, r, false)?;
                 Element::Rational(-r)
+            }
+            Element::Field(q) => {
+                w.exact(&q.scalar, &q.scalar, false)?;
+                Element::Field(Arc::new(Quotient {
+                    scalar: -&q.scalar,
+                    num: q.num.clone(),
+                    den: q.den.clone(),
+                }))
             }
             Element::Pair {
                 level,
@@ -162,6 +454,9 @@ impl Tower {
             return Ok(Element::Rational(a * b));
         }
         let level = x.level().max(y.level());
+        if level == 0 {
+            return self.base_combine(x, y, true, w);
+        }
         let (a, b) = x.split(level, &self.zero);
         let (c, d) = y.split(level, &self.zero);
         let ac = self.mul(a, c, w)?;
@@ -194,6 +489,18 @@ impl Tower {
                 w.exact(r, r, true)?;
                 Ok(r.recip().map(Element::Rational))
             }
+            Element::Field(q) => {
+                if self.base_zero(&q.num, w)? {
+                    return Ok(None);
+                }
+                let scalar = q.scalar.recip().ok_or(LIMIT)?;
+                Ok(Some(self.base_element(
+                    scalar,
+                    q.den.clone(),
+                    q.num.clone(),
+                    w,
+                )?))
+            }
             Element::Pair {
                 level,
                 coefficients,
@@ -215,6 +522,21 @@ impl Tower {
         w.step()?;
         match x {
             Element::Rational(r) => Ok(r.sign()),
+            Element::Field(q) => {
+                let den = self.base_sign(&q.den, w)?;
+                if den == Sign::Zero {
+                    return Err(LIMIT);
+                }
+                let num = self.base_sign(&q.num, w)?;
+                let scalar = q.scalar.sign();
+                Ok(if num == Sign::Zero || scalar == Sign::Zero {
+                    Sign::Zero
+                } else if (num == den) == (scalar == Sign::Positive) {
+                    Sign::Positive
+                } else {
+                    Sign::Negative
+                })
+            }
             Element::Pair {
                 level,
                 coefficients,
@@ -245,8 +567,10 @@ impl Tower {
     ) -> Result<Option<Element>, &'static str> {
         w.step()?;
         if level == 0 {
+            // A square root in the base field is not searched for; the
+            // radicand then becomes a new level, which signs allow.
             let Element::Rational(r) = x else {
-                unreachable!()
+                return Ok(None);
             };
             let root = crate::quadratic::rational_sqrt(r, w.work)?;
             w.check()?;
@@ -258,7 +582,10 @@ impl Tower {
             if let Some(root) = self.sqrt_in(a, level - 1, w)? {
                 return Ok(Some(root));
             }
-            let inv = self.inv(r, w)?.expect("positive radicand");
+            // A base radicand need not be a unit of a reducible base.
+            let Some(inv) = self.inv(r, w)? else {
+                return Ok(None);
+            };
             let quotient = self.mul(a, &inv, w)?;
             return Ok(self
                 .sqrt_in(&quotient, level - 1, w)?
@@ -283,7 +610,9 @@ impl Tower {
                 continue;
             }
             let two_p = self.add(&p, &p, w)?;
-            let inv = self.inv(&two_p, w)?.expect("nonzero square root");
+            let Some(inv) = self.inv(&two_p, w)? else {
+                continue;
+            };
             let q = self.mul(b, &inv, w)?;
             let candidate = Element::pair(level, p, q);
             // Check the reconstructed square before choosing the real embedding.
@@ -485,12 +814,20 @@ impl Tower {
                 Expr::Algebraic(a) => {
                     let p = a.defining_polynomial();
                     if p.degree() == Some(4) {
-                        let result = self.quartic(a, &p, w)?;
+                        let result = match self.quartic(a, &p, w)? {
+                            None if self.field => self.generator(a, w)?,
+                            result => result,
+                        };
                         cache.insert(key, result.clone());
                         return Ok(result);
                     }
                     if p.degree() != Some(2) {
-                        return Ok(None);
+                        if !self.field {
+                            return Ok(None);
+                        }
+                        let result = self.generator(a, w)?;
+                        cache.insert(key, result.clone());
+                        return Ok(result);
                     }
                     w.work.poly(&p, &p)?;
                     w.check()?;
@@ -601,10 +938,7 @@ pub(crate) fn sign(x: &Real, work: &mut Work) -> Result<Option<Sign>, &'static s
         steps: 0,
         limit: MAX_STEPS,
     };
-    let mut tower = Tower {
-        radicands: Vec::new(),
-        zero: Element::Rational(Rational::zero()),
-    };
+    let mut tower = Tower::new(false);
     let attempt = (|| {
         // Polynomial reduction in one quartic generator avoids reconstructing
         // that generator just to evaluate its own defining identities. Pure
@@ -614,6 +948,30 @@ pub(crate) fn sign(x: &Real, work: &mut Work) -> Result<Option<Sign>, &'static s
         {
             return Ok(Some(value.sign()));
         }
+        let value = tower.visit(x, &mut cost, &mut HashMap::new())?;
+        value.map(|value| tower.sign(&value, &mut cost)).transpose()
+    })();
+    work.policy.max_work = decision_limit;
+    match attempt {
+        Err(LIMIT | "numbers.budget-exhausted") => Ok(None),
+        other => other,
+    }
+}
+
+/// [`sign`] in a tower over one algebraic generator of any degree, the base
+/// field of the module docs. The decider tries this only after its other
+/// exact methods decline.
+pub(crate) fn field_sign(x: &Real, work: &mut Work) -> Result<Option<Sign>, &'static str> {
+    let decision_limit = work.policy.max_work;
+    let allowance = FIELD_WORK.min(decision_limit.saturating_sub(work.used) / 2);
+    work.policy.max_work = work.used + allowance;
+    let mut cost = Cost {
+        work,
+        steps: 0,
+        limit: MAX_STEPS,
+    };
+    let mut tower = Tower::new(true);
+    let attempt = (|| {
         let value = tower.visit(x, &mut cost, &mut HashMap::new())?;
         value.map(|value| tower.sign(&value, &mut cost)).transpose()
     })();
@@ -634,10 +992,7 @@ pub(crate) fn rational(x: &Real, work: &mut Work) -> Result<Option<Rational>, &'
         steps: 0,
         limit: MAX_STEPS,
     };
-    let mut tower = Tower {
-        radicands: Vec::new(),
-        zero: Element::Rational(Rational::zero()),
-    };
+    let mut tower = Tower::new(false);
     let attempt = (|| {
         if has_quartic(x, &mut cost)?
             && let Some(value) = crate::generator::rational(x, cost.work)?
@@ -675,10 +1030,7 @@ pub(crate) fn root_system(
         steps: 0,
         limit: MAX_STEPS,
     };
-    let mut tower = Tower {
-        radicands: Vec::new(),
-        zero: Element::Rational(Rational::zero()),
-    };
+    let mut tower = Tower::new(false);
     let attempt = (|| {
         let mut cache = HashMap::new();
         let mut lowered = Vec::with_capacity(polynomials.len());
@@ -803,7 +1155,9 @@ impl Tower {
             poly.iter()
                 .map(|value| match value {
                     Element::Rational(r) => r.clone(),
-                    Element::Pair { .. } => unreachable!("a rational level holds rationals"),
+                    Element::Field(_) | Element::Pair { .. } => {
+                        unreachable!("a rational level holds rationals")
+                    }
                 })
                 .collect(),
         )
@@ -876,10 +1230,7 @@ pub(crate) fn poly_split(
         steps: 0,
         limit: SPLIT_STEPS,
     };
-    let mut tower = Tower {
-        radicands: Vec::new(),
-        zero: Element::Rational(Rational::zero()),
-    };
+    let mut tower = Tower::new(false);
     let attempt = (|| {
         let mut cache = HashMap::new();
         let mut poly = Vec::new();

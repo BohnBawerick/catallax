@@ -235,15 +235,17 @@ impl Net {
         self.evaluate_span_about(span, parameter, None, precision, dec, workspace)
     }
 
-    /// [`Self::evaluate_span`] of the net moved by `-offset`. Each
-    /// homogeneous control `(x, y, z, w)` is read as `(x - c w, ..., w)`
-    /// before the evaluation, so the enclosure widths follow the distance
-    /// from `offset`, not from the origin.
+    /// [`Self::evaluate_span`] of the net moved by `-c`. Each homogeneous
+    /// control `(x, y, z, w)` is read as `(x - c w, ..., w)` before the
+    /// evaluation, so the enclosure widths follow the distance from `c`,
+    /// not from the origin. An empty `centre` takes `c` from the first
+    /// control this call encloses, a point of the span's own net, and keeps
+    /// it for the calls that follow.
     fn evaluate_span_about<P: DeBoorParameter>(
         &self,
         span: [usize; 2],
         parameter: [P; 2],
-        offset: Option<&[Ball; 3]>,
+        mut centre: Option<&mut Option<[Ball; 3]>>,
         precision: u32,
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
@@ -261,9 +263,19 @@ impl Net {
                     dec.enclose_at(&point[2], precision)?,
                     dec.enclose_at(&point[3], precision)?,
                 ];
-                if let Some(offset) = offset {
+                if let Some(centre) = centre.as_deref_mut() {
+                    let centre = centre.get_or_insert_with(|| {
+                        let weight = control[3].mid();
+                        std::array::from_fn(|axis| {
+                            if weight.is_zero() {
+                                Ball::from_rational(&Rational::zero(), precision)
+                            } else {
+                                Ball::from_rational(&(control[axis].mid() / &weight), precision)
+                            }
+                        })
+                    });
                     for axis in 0..3 {
-                        control[axis] = &control[axis] - &(&offset[axis] * &control[3]);
+                        control[axis] = &control[axis] - &(&centre[axis] * &control[3]);
                     }
                 }
                 row.push(control);

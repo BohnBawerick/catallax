@@ -2293,6 +2293,7 @@ fn face_mesh(
         options,
         level,
         capture_lower,
+        ..
     } = plan;
     let face = model.face(face_id);
     let fixed = chart.fixed.as_ref();
@@ -2991,6 +2992,7 @@ struct Plan<'a> {
     options: &'a MeshOptions,
     level: FaceLevel,
     capture_lower: bool,
+    spans: crate::Spans,
 }
 
 pub(crate) fn shared_spline_preview(
@@ -3044,6 +3046,7 @@ pub(crate) fn shared_spline_preview(
                 options: &options,
                 level: FaceLevel::Preview,
                 capture_lower: false,
+                spans: crate::Spans::Whole,
             },
             None,
             dec,
@@ -3062,11 +3065,13 @@ pub(crate) fn build(
     body: BodyId,
     options: &MeshOptions,
     edit: Option<crate::reuse::Edit<'_, '_>>,
+    spans: crate::Spans,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
-    prepare(model, body, options, edit, false, None, dec)?.emit(model, FaceLevel::Proven)
+    prepare(model, body, options, edit, false, None, spans, dec)?.emit(model, FaceLevel::Proven)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare(
     model: &Model,
     body: BodyId,
@@ -3074,6 +3079,7 @@ pub(crate) fn prepare(
     edit: Option<crate::reuse::Edit<'_, '_>>,
     capture_lower: bool,
     profile: Option<&mut Vec<crate::FacePreflight>>,
+    spans: crate::Spans,
     dec: &mut Decider,
 ) -> Result<MeshSchedule, Refusal> {
     let faces = model.faces_of_body(body);
@@ -3109,6 +3115,7 @@ pub(crate) fn prepare(
             options,
             level: FaceLevel::Proven,
             capture_lower,
+            spans,
         },
         junction,
         ScheduleOutput {
@@ -3143,6 +3150,7 @@ pub(crate) fn build_position(
             options,
             level: FaceLevel::Bounded,
             capture_lower: false,
+            spans: crate::Spans::Whole,
         },
         Some(junction),
         dec,
@@ -3183,7 +3191,7 @@ fn prepare_junction(
         boundaries,
         mut charts,
         junction,
-    } = prepare_face_inputs(model, body, &faces, options, junction, dec)?;
+    } = prepare_face_inputs(model, body, &faces, options, junction, plan.spans, dec)?;
     let mut assembly = Assembly::new(&boundaries);
     let mut enclosures = BTreeMap::new();
     let mut removed = 0;
@@ -3314,6 +3322,7 @@ fn prepare_face_inputs(
     faces: &[FaceId],
     options: &MeshOptions,
     mut junction: crate::junction::Junction,
+    spans: crate::Spans,
     dec: &mut Decider,
 ) -> Result<FaceInputs, Refusal> {
     let fitted = |face: FaceId| junction.contains(face);
@@ -3322,7 +3331,7 @@ fn prepare_face_inputs(
         .filter(|&&f| !fitted(f))
         .map(|&f| {
             let chart = match spline_chart(model.geom().surface(model.face(f).surface)) {
-                Some(support) => Chart::from_spline(model, f, support, options, dec)?,
+                Some(support) => Chart::from_spline(model, f, support, options, spans, dec)?,
                 _ => regular_chart(model, f, options, dec)?,
             };
             Ok((f, chart))
@@ -3537,6 +3546,7 @@ pub(crate) fn build_preview(
                 options: &options,
                 level: FaceLevel::Preview,
                 capture_lower: false,
+                spans: crate::Spans::Whole,
             },
             junction,
             dec,

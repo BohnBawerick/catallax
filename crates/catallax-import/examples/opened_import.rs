@@ -78,7 +78,8 @@ fn diagnostics(opened: &OpenedStep) -> Vec<Value> {
         let admission = match opened.admission(index) {
             Some(StepImport::Numerical(a)) => json!({"source_record":a.record(),"source_interpretation":a.source_admission().map(|s|json!({
                 "method":s.method,"strict_refusal":s.strict_refusal,"tolerance_mm":s.tolerance_mm.to_string(),
-                "topology_repairs":s.topology_repairs,"intersection_checks":s.intersection_checks}))}),
+                "topology_repairs":s.topology_repairs,"intersection_checks":s.intersection_checks,
+                "pair_summary":s.pair_summary}))}),
             _ => Value::Null,
         };
         json!({"body":index,"admission":admission,

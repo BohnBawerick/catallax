@@ -201,7 +201,43 @@ pub fn mesh_body(
     options: &MeshOptions,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
-    mesh_body_impl(model, body, options, None, dec)
+    // A request first meshes as it always has. Only if that spends its
+    // allowance on a body with exact rational patch faces do the charges go
+    // back, and the mesh is built again with each patch span bounded on
+    // smaller exact sub-patches. Their local derivative bounds need fewer
+    // triangles for the same proved chord.
+    if !catallax_numbers::operation_budget_active()
+        || !model.faces_of_body(body).iter().any(|&face| {
+            matches!(
+                model.geom().surface(model.face(face).surface),
+                catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
+            )
+        })
+    {
+        return mesh_body_impl(model, body, options, None, Spans::Whole, dec);
+    }
+    let whole = catallax_numbers::refund_on_refusal(|| {
+        match mesh_body_impl(model, body, options, None, Spans::Whole, dec) {
+            Err(refusal) if refusal.code == OPERATION_BUDGET => Err(refusal),
+            answer => Ok(answer),
+        }
+    });
+    match whole {
+        Ok(answer) => answer,
+        Err(_) => mesh_body_impl(model, body, options, None, Spans::LocalPatches, dec),
+    }
+}
+
+const OPERATION_BUDGET: &str = "numbers.operation-budget";
+
+/// How charts bound exact rational patch spans.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Spans {
+    /// Each knot span keeps one derivative bound.
+    Whole,
+    /// Each rational patch span is cut into 4 by 4 exact sub-patches, each
+    /// with its own bound, as rolling bands always are.
+    LocalPatches,
 }
 
 /// Reuses display triangles from an unmodified previous [`mesh_body`] result.
@@ -233,7 +269,7 @@ pub fn mesh_body_reusing(
         }),
         capture: None,
     });
-    mesh_body_impl(model, body, options, edit, dec)
+    mesh_body_impl(model, body, options, edit, Spans::Whole, dec)
 }
 
 /// Builds a checked display and retains per-face provenance for the next edit.
@@ -254,7 +290,7 @@ pub fn mesh_body_cached(
         previous: previous.and_then(|(model, mesh, cache)| cache.input(model, mesh, options)),
         capture: Some(&mut capture),
     };
-    let answer = mesh_body_impl(model, body, options, Some(edit), dec)?;
+    let answer = mesh_body_impl(model, body, options, Some(edit), Spans::Whole, dec)?;
     Ok((answer, FaceCache::new(options.clone(), capture)))
 }
 
@@ -387,7 +423,16 @@ fn prepare_face_levels<'a>(
         || (model, expansion.map_or(body, |cover| cover.body())),
         |(model, body)| (model, *body),
     );
-    let schedule = triangulate::prepare(mesh_model, mesh_body, options, None, true, profile, dec)?;
+    let schedule = triangulate::prepare(
+        mesh_model,
+        mesh_body,
+        options,
+        None,
+        true,
+        profile,
+        Spans::Whole,
+        dec,
+    )?;
     let counts = FaceLevel::ALL.map(|level| {
         schedule.point_counts(level, |face| {
             expansion.map_or(face, |cover| cover.face(face))
@@ -406,11 +451,12 @@ fn mesh_body_impl(
     body: BodyId,
     options: &MeshOptions,
     edit: Option<reuse::Edit<'_, '_>>,
+    spans: Spans,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
     #[cfg(feature = "display-capture")]
     let call = capture::Call::start("mesh_body_impl", capture::carriers(model, body));
-    let result = mesh_body_checked(model, body, options, edit, dec);
+    let result = mesh_body_checked(model, body, options, edit, spans, dec);
     #[cfg(feature = "display-capture")]
     call.finish(options, &result);
     result
@@ -421,16 +467,17 @@ fn mesh_body_checked(
     body: BodyId,
     options: &MeshOptions,
     edit: Option<reuse::Edit<'_, '_>>,
+    spans: Spans,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
     if let Some(expansion) = model
         .chart_expansion(body)
         .filter(|cover| cover.needs_cells())
     {
-        return rational_atlas::build(model, body, expansion, options, edit, dec);
+        return rational_atlas::build(model, body, expansion, options, edit, spans, dec);
     }
     validate_mesh_options(options)?;
-    triangulate::build(model, body, options, edit, dec)
+    triangulate::build(model, body, options, edit, spans, dec)
 }
 
 fn validate_mesh_options(options: &MeshOptions) -> Result<(), Refusal> {

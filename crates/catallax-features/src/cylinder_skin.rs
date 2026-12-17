@@ -2,7 +2,7 @@
 
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_recipe::{EdgeName, FaceRef, Origin, Role, StepId, ThickenSide};
-use catallax_shapes::{Cylinder, Plane, Point3, Surface};
+use catallax_shapes::{Circle, Curve, Cylinder, Ellipse, Plane, Point3, Surface};
 
 use crate::profile::sign;
 
@@ -46,6 +46,41 @@ fn names(step: &StepId, originals: &[Origin], inner: bool) -> Vec<Origin> {
         })
         .collect()
 }
+/// Resolves face references against two caps and a wall, where each cap
+/// touches only the wall.
+fn select(origins: &[Vec<Origin>; 3], refs: &[FaceRef]) -> Result<[bool; 3], Refusal> {
+    let mut selected = [false; 3];
+    for reference in refs {
+        let candidates: Vec<_> = (0..3)
+            .filter(|i| {
+                reference.matches_origins(&origins[*i])
+                    && reference.touching.iter().all(|p| {
+                        (0..3).any(|j| {
+                            j != *i
+                                && (*i == 2 || j == 2)
+                                && origins[j].iter().any(|o| p.matches(o))
+                        })
+                    })
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Err(Refusal::new(
+                "reference.lost-face",
+                format!("no cylinder face resolves {reference:?}"),
+            ));
+        }
+        if reference.near.is_some() && candidates.len() > 1 {
+            return Err(bad(
+                "nearest disambiguation among cylinder trims needs exact disk and band distance",
+            ));
+        }
+        for i in candidates {
+            selected[i] = true;
+        }
+    }
+    Ok(selected)
+}
+
 impl CylinderSkin {
     /// Recognises two complete perpendicular caps and a complete cylindrical wall.
     /// Completeness of the trim inventory is a caller obligation.
@@ -122,36 +157,7 @@ impl CylinderSkin {
     }
     /// Resolves the complete caps and wall, including their circular adjacency.
     pub fn select(&self, refs: &[FaceRef]) -> Result<[bool; 3], Refusal> {
-        let mut selected = [false; 3];
-        for reference in refs {
-            let candidates: Vec<_> = (0..3)
-                .filter(|i| {
-                    reference.matches_origins(&self.origins[*i])
-                        && reference.touching.iter().all(|p| {
-                            (0..3).any(|j| {
-                                j != *i
-                                    && (*i == 2 || j == 2)
-                                    && self.origins[j].iter().any(|o| p.matches(o))
-                            })
-                        })
-                })
-                .collect();
-            if candidates.is_empty() {
-                return Err(Refusal::new(
-                    "reference.lost-face",
-                    format!("no cylinder face resolves {reference:?}"),
-                ));
-            }
-            if reference.near.is_some() && candidates.len() > 1 {
-                return Err(bad(
-                    "nearest disambiguation among cylinder trims needs exact disk and band distance",
-                ));
-            }
-            for i in candidates {
-                selected[i] = true;
-            }
-        }
-        Ok(selected)
+        select(&self.origins, refs)
     }
     /// Erodes exactly by radius and cap clearances. An overlarge erosion is empty.
     pub fn eroded(&self, distance: &Real, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
@@ -293,5 +299,259 @@ impl CylinderSkin {
                 edge: EdgeName::new(a.clone(), b.clone()).map_err(|e| bad(&e.to_string()))?,
             },
         }])
+    }
+}
+
+/// A complete cylinder between two planar caps, ordered lower cap, upper cap,
+/// wall. Each cap crosses every generator, and the caps do not meet inside
+/// the cylinder, so the solid is the inside of the cylinder between the
+/// insides of the caps. A cap need not be perpendicular to the axis; with
+/// both caps perpendicular, this is the [`CylinderSkin`] family.
+#[derive(Clone, Debug)]
+pub struct CappedCylinder {
+    /// Exact cylindrical support, with the material inside it.
+    pub cylinder: Cylinder,
+    /// Cap planes with outward normals, lower then upper along the axis.
+    pub caps: [Plane; 2],
+    /// Original cap and wall generators.
+    pub origins: [Vec<Origin>; 3],
+}
+
+/// How far apart two caps are along the generators of a cylinder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    /// Apart on every generator.
+    Apart,
+    /// Crossing inside the cylinder.
+    Crossing,
+    /// No material between them on any generator.
+    Empty,
+}
+
+impl CappedCylinder {
+    /// Recognises two complete caps and a complete cylindrical wall from
+    /// their outward supports. Completeness of the trim inventory is a caller
+    /// obligation.
+    pub fn new(
+        surfaces: &[(Surface, Vec<Origin>)],
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
+        if surfaces.len() != 3 {
+            return Ok(None);
+        }
+        let mut wall = None;
+        let mut planes = Vec::new();
+        for (i, (surface, _)) in surfaces.iter().enumerate() {
+            match surface {
+                Surface::Cylinder(c) if wall.is_none() => wall = Some((i, c)),
+                Surface::Plane(plane) => planes.push((i, plane)),
+                _ => return Ok(None),
+            }
+        }
+        let (Some((wall_id, cylinder)), [first, second]) = (wall, planes.as_slice()) else {
+            return Ok(None);
+        };
+        let mut caps = [None, None];
+        for (i, plane) in [first, second] {
+            let slot = match sign(&plane.normal.dot(&cylinder.axis), dec)? {
+                Sign::Negative => 0,
+                Sign::Positive => 1,
+                Sign::Zero => return Ok(None),
+            };
+            if caps[slot].is_some() {
+                return Ok(None);
+            }
+            caps[slot] = Some((*i, (*plane).clone()));
+        }
+        let [Some((lower, low)), Some((upper, high))] = caps else {
+            return Ok(None);
+        };
+        let skin = Self {
+            cylinder: cylinder.clone(),
+            caps: [low, high],
+            origins: [
+                surfaces[lower].1.clone(),
+                surfaces[upper].1.clone(),
+                surfaces[wall_id].1.clone(),
+            ],
+        };
+        Ok((skin.gap(dec)? == Gap::Apart).then_some(skin))
+    }
+
+    /// On the generator through `origin + r` with `r` perpendicular to the
+    /// axis `a`, cap `i` lies at the axis parameter `s_i - m_i . r`, with
+    /// `s_i = n_i . (o_i - origin) / (n_i . a)` and `m_i = n_i / (n_i . a)`.
+    /// The gap `C - m . r` between the caps, with `C = s_1 - s_0` and
+    /// `m = m_1 - m_0`, has `m . a = 0`, so over the circle `|r| = R` it
+    /// runs between `C - R |m|` and `C + R |m|`.
+    fn gap(&self, dec: &mut Decider) -> Result<Gap, Refusal> {
+        let axis = &self.cylinder.axis;
+        let crossing = |plane: &Plane| {
+            let along = plane.normal.dot(axis);
+            (
+                plane.normal.dot(&plane.origin.minus(&self.cylinder.origin)) / along.clone(),
+                plane.normal.scaled(&(Real::one() / along)),
+            )
+        };
+        let (s0, m0) = crossing(&self.caps[0]);
+        let (s1, m1) = crossing(&self.caps[1]);
+        let centre = &s1 - &s0;
+        let reach = &self.cylinder.radius_sq * &m1.minus(&m0).norm_squared();
+        let square = centre.square();
+        Ok(match sign(&centre, dec)? {
+            Sign::Positive if sign(&(&square - &reach), dec)? == Sign::Positive => Gap::Apart,
+            Sign::Positive => Gap::Crossing,
+            Sign::Zero if sign(&reach, dec)? == Sign::Zero => Gap::Empty,
+            Sign::Zero => Gap::Crossing,
+            Sign::Negative if sign(&(&square - &reach), dec)? != Sign::Negative => Gap::Empty,
+            Sign::Negative => Gap::Crossing,
+        })
+    }
+
+    fn perpendicular(&self, cap: usize, dec: &mut Decider) -> Result<bool, Refusal> {
+        Ok(sign(
+            &self.caps[cap]
+                .normal
+                .cross(&self.cylinder.axis)
+                .norm_squared(),
+            dec,
+        )? == Sign::Zero)
+    }
+
+    /// Complete outward-oriented cap and wall equations.
+    pub fn surfaces(&self) -> [Surface; 3] {
+        [
+            Surface::Plane(self.caps[0].clone()),
+            Surface::Plane(self.caps[1].clone()),
+            Surface::Cylinder(self.cylinder.clone()),
+        ]
+    }
+
+    /// Resolves the complete caps and wall, including their adjacency.
+    pub fn select(&self, refs: &[FaceRef]) -> Result<[bool; 3], Refusal> {
+        select(&self.origins, refs)
+    }
+
+    /// The closed curve where cap `cap` meets the wall, running anticlockwise
+    /// about the axis: a circle where the cap is perpendicular to the axis,
+    /// otherwise an ellipse whose major axis is the axis seen in the cap.
+    pub fn section(&self, cap: usize, dec: &mut Decider) -> Result<Curve, Refusal> {
+        let plane = &self.caps[cap];
+        let axis = &self.cylinder.axis;
+        let along = plane.normal.dot(axis);
+        let height = plane.normal.dot(&plane.origin.minus(&self.cylinder.origin)) / along.clone();
+        let center = self.cylinder.origin.plus(&axis.scaled(&height));
+        let major_dir = axis.minus(
+            &plane
+                .normal
+                .scaled(&(&along / &plane.normal.norm_squared())),
+        );
+        if sign(&major_dir.norm_squared(), dec)? == Sign::Zero {
+            return Ok(Curve::Circle(Circle {
+                center,
+                normal: axis.clone(),
+                radius_sq: self.cylinder.radius_sq.clone(),
+                ref_dir: self.cylinder.ref_dir.clone(),
+            }));
+        }
+        let normal = if sign(&along, dec)? == Sign::Negative {
+            plane.normal.scaled(&Real::from_i64(-1))
+        } else {
+            plane.normal.clone()
+        };
+        let stretch = &(axis.norm_squared() * plane.normal.norm_squared()) / &along.square();
+        Ok(Curve::Ellipse(Ellipse {
+            center,
+            normal,
+            major_dir,
+            major_sq: &self.cylinder.radius_sq * &stretch,
+            minor_sq: self.cylinder.radius_sq.clone(),
+        }))
+    }
+
+    /// Erodes exactly by the radius and both cap clearances. An overlarge
+    /// erosion is empty.
+    pub fn eroded(&self, distance: &Real, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
+        self.cavity(&[false; 3], distance, None, dec)
+    }
+
+    /// The material farther than `t` from the kept caps and wall, with open
+    /// faces left in place. From any point of the solid, the segment to its
+    /// nearest point on a kept support must not leave through an open face,
+    /// or the cavity would need a pipe about that face's rim; such openings
+    /// refuse. `None` when the cavity is empty.
+    pub fn cavity(
+        &self,
+        open: &[bool; 3],
+        t: &Real,
+        step: Option<&StepId>,
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
+        for cap in 0..2 {
+            if !open[cap] {
+                continue;
+            }
+            // The wall's nearest points lie straight out from the axis.
+            if !open[2] && !self.perpendicular(cap, dec)? {
+                return Err(bad(
+                    "an open cap at an angle to the kept wall meets it at more than a right angle on one side, where the cavity needs a pipe about the cap's rim",
+                ));
+            }
+            let other = 1 - cap;
+            if !open[other]
+                && sign(&self.caps[cap].normal.dot(&self.caps[other].normal), dec)?
+                    == Sign::Positive
+            {
+                return Err(bad(
+                    "an open cap leaning over the kept cap needs a pipe about its rim",
+                ));
+            }
+        }
+        if open[2] {
+            for cap in 0..2 {
+                if !open[cap] && !self.perpendicular(cap, dec)? {
+                    return Err(bad(
+                        "an open wall beside a kept cap at an angle to it needs a pipe about the cap's rim",
+                    ));
+                }
+            }
+        }
+        let mut result = self.clone();
+        if !open[2] {
+            let Some(Surface::Cylinder(cylinder)) =
+                Surface::Cylinder(self.cylinder.clone()).parallel_support(&(-t), dec)?
+            else {
+                return Ok(None);
+            };
+            result.cylinder = cylinder;
+        }
+        for (cap, opened) in open.iter().take(2).enumerate() {
+            if !opened {
+                let plane = &self.caps[cap];
+                let unit = Real::one() / plane.normal.norm_squared().sqrt();
+                let inward = plane
+                    .normal
+                    .scaled(&(t * &unit))
+                    .scaled(&Real::from_i64(-1));
+                result.caps[cap].origin = plane.origin.plus(&inward);
+            }
+        }
+        match result.gap(dec)? {
+            Gap::Apart => {}
+            Gap::Empty => return Ok(None),
+            Gap::Crossing => {
+                return Err(bad(
+                    "the inset caps meet inside the inset wall, so the cavity is no complete capped cylinder",
+                ));
+            }
+        }
+        if let Some(step) = step {
+            for (i, opened) in open.iter().enumerate() {
+                if !opened {
+                    result.origins[i] = names(step, &self.origins[i], true);
+                }
+            }
+        }
+        Ok(Some(result))
     }
 }

@@ -27,7 +27,7 @@ const CONVEX_DEPTH: u32 = 3;
 
 /// Proves `g` convex on a parameter box: its Hessian is positive definite
 /// at every point, proved on sub-boxes, each quartered when it fails.
-pub(super) fn convex_on(
+fn convex_on(
     support: &Support,
     centre: &[Ball; 3],
     around: &[[Rational; 2]; 2],

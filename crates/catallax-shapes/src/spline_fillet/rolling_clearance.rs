@@ -180,51 +180,15 @@ fn support_cover(
     Ok(patches)
 }
 
-fn away(
-    p: &Support,
-    centre: &Box3,
-    radius_sq: &Rational,
-    near: &Domain,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let mut stack = vec![(p.domain.clone(), 0)];
-    let mut meter = Meter::default();
-    while let Some((cell, depth)) = stack.pop() {
-        if (0..2).all(|i| cell[i][0] >= near[i][0] && cell[i][1] <= near[i][1]) {
-            continue;
-        }
-        let at = cell
-            .each_ref()
-            .map(|[a, b]| Jet::constant(ball(a).hull(&ball(b)), 0));
-        let point = p.point(&at, &mut meter)?;
-        let distance = (0..3).fold(ball(&Rational::zero()), |s, i| {
-            s + (&point[i].0[0] - &centre[i]).pow_u32(2)
-        });
-        meter.balls(9, true);
-        meter.charge(dec)?;
-        if distance.lo() > *radius_sq {
-            continue;
-        }
-        if depth == 16 {
-            return Ok(false);
-        }
-        let axis = usize::from((&cell[0][1] - &cell[0][0]) < (&cell[1][1] - &cell[1][0]));
-        let mid = (&cell[axis][0] + &cell[axis][1]).mul_pow2(-1);
-        let mut left = cell.clone();
-        let mut right = cell;
-        left[axis][1] = mid.clone();
-        right[axis][0] = mid;
-        stack.push((left, depth + 1));
-        stack.push((right, depth + 1));
-    }
-    Ok(true)
-}
+#[path = "rolling_region.rs"]
+mod region;
+use region::Region;
 
 fn closest(
     cells: &[Cell],
     side: usize,
     axis: usize,
-    patches: &[Support],
+    patches: &mut [Region],
     radius_sq: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -250,28 +214,14 @@ fn closest(
     } else {
         [x[1].clone(), x[2].clone()]
     };
-    let mut meter = Meter::default();
-    'box_size: for power in [2, 3, 4] {
+    'box_size: for power in [3, 2, 4, 5, 6] {
         let pad = Rational::one().mul_pow2(-power);
         let near = contact
             .each_ref()
             .map(|x| [x.lo() - pad.clone(), x.hi() + pad.clone()]);
-        for patch in patches {
-            let piece: Domain = std::array::from_fn(|i| {
-                [
-                    near[i][0].clone().max(patch.domain[i][0].clone()),
-                    near[i][1].clone().min(patch.domain[i][1].clone()),
-                ]
-            });
-            if piece.iter().all(|[a, b]| a < b)
-                && !clearance::convex_on(patch, &centre, &piece, &mut meter, dec)?
-            {
+        for patch in patches.iter_mut() {
+            if !patch.prove(&centre, radius_sq, &near, 0, dec)? {
                 continue 'box_size;
-            }
-        }
-        for patch in patches {
-            if !away(patch, &centre, radius_sq, &near, dec)? {
-                break 'box_size;
             }
         }
         return Ok(());
@@ -294,9 +244,14 @@ pub(super) fn check(
 ) -> Result<(), Refusal> {
     connected(cells, axis, supports[0].0, dec)?;
     for (side, (atlas, distance)) in supports.into_iter().enumerate() {
-        let patches = support_cover(atlas, distance.sign(), dec)?;
+        support_cover(atlas, distance.sign(), dec)?;
+        let mut patches = atlas
+            .charts()
+            .iter()
+            .map(|chart| Region::new(chart.patch(), dec))
+            .collect::<Result<Vec<_>, _>>()?;
         for group in cells.chunks(16) {
-            closest(group, side, axis, &patches, &(distance * distance), dec)?;
+            closest(group, side, axis, &mut patches, &(distance * distance), dec)?;
         }
     }
     Ok(())

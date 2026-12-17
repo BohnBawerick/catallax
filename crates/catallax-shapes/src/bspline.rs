@@ -768,7 +768,7 @@ impl BSplineSurface {
         Self::cartesian_jet(homogeneous, denominator, precision)
     }
 
-    fn cartesian_jet(
+    pub(crate) fn cartesian_jet(
         homogeneous: [[Ball; 4]; 6],
         denominator: Ball,
         precision: u32,

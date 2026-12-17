@@ -46,7 +46,14 @@ pub(super) fn validate(
             if !crate::supports(geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])) {
                 return Err(refused_curve());
             }
-            let p = pair::plan(geom, i.surfaces, false, dec)?;
+            let p = match pair::plan(geom, i.surfaces, false, dec) {
+                Ok(plan) => plan,
+                // A branch only the traced path builds keeps its plan there.
+                Err(refusal) if refusal.code == "intersect.traced-pair-required" => {
+                    pair::traced_branches(geom, i.surfaces, dec)?.ok_or(refusal)?
+                }
+                Err(refusal) => return Err(refusal),
+            };
             if p.shared_sphere
                 && let Some(divider) = &p.divider
                 && sign(&divider.value(&geom.position(i.witness)), dec)? != Sign::Negative

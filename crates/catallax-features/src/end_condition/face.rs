@@ -27,6 +27,20 @@ fn unsupported(detail: &str) -> Refusal {
     bad("features.unsupported-curved-limit", detail)
 }
 
+/// The refusal of a spline limit's general path, where the older paths had
+/// none to offer and refused with `old`: a missed limit and a stopped
+/// operation stand, and any other refusal leaves `old` in place.
+fn spline_refusal(refusal: Refusal, old: Refusal) -> Refusal {
+    if refusal.code == "features.limit-missed"
+        || refusal.code.starts_with("numbers.")
+        || catallax_numbers::current_operation_work().exhausted
+    {
+        refusal
+    } else {
+        old
+    }
+}
+
 pub(crate) fn select(
     model: &mut Model,
     body: BodyId,
@@ -587,11 +601,40 @@ pub(crate) fn limit(
             Surface::Plane(plane) => Some(planar(
                 model, face, plane, profile, &direction, &reach, step, dec,
             )?),
-            Surface::BSpline(SplineSupport::BezierExtrusion(support)) => Some(bezier::build(
-                model, face, support, profile, &direction, step, dec,
-            )?),
+            Surface::BSpline(SplineSupport::BezierExtrusion(support)) => {
+                match bezier::build(model, face, support, profile, &direction, step, dec) {
+                    Ok(body) => Some(body),
+                    // Profiles outside the chord chart take the general
+                    // first-hit path through the wall's line solver.
+                    Err(error) if may_retry(&error) => {
+                        let Some(support) = implicit::Support::new(&surface) else {
+                            return Err(error);
+                        };
+                        Some(
+                            implicit::build(
+                                model, face, &support, profile, &direction, &reach, step, dec,
+                            )
+                            .map_err(|refusal| spline_refusal(refusal, error))?,
+                        )
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Surface::Cylinder(_) => None,
             other => match implicit::Support::new(other) {
+                Some(support) if matches!(other, Surface::BSpline(_)) => Some(
+                    implicit::build(
+                        model, face, &support, profile, &direction, &reach, step, dec,
+                    )
+                    .map_err(|refusal| {
+                        spline_refusal(
+                            refusal,
+                            unsupported(
+                                "the evaluated limiting face has no supported first-hit proof",
+                            ),
+                        )
+                    })?,
+                ),
                 Some(support) => Some(implicit::build(
                     model, face, &support, profile, &direction, &reach, step, dec,
                 )?),

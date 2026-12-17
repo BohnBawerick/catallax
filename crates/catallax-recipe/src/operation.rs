@@ -264,20 +264,43 @@ pub enum Operation {
         /// The second body.
         tool: StepId,
     },
-    /// The target with its faces cut where a tool body's boundary meets them.
-    /// The material is the target's; the tool adds none.
+    /// The target with its faces cut where a tool body's boundary, or a
+    /// path's curves, meet them. The material is the target's; the tool
+    /// adds none. Exactly one of `tool` and `path` is given.
     Imprint {
         /// The body whose faces are cut.
         target: StepId,
-        /// The body whose boundary marks the cuts.
-        tool: StepId,
+        /// A body whose boundary marks the cuts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<StepId>,
+        /// A path whose curves mark the cuts: curves lying on the target,
+        /// or, with `direction`, curves projected along it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<StepId>,
+        /// With `path`, the direction the path's curves are projected along:
+        /// the cuts are where the sheet the curves sweep along it meets the
+        /// target.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<Vector3>,
+        /// With `direction`, the faces the projection cuts; every face it
+        /// meets when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<FaceRef>,
     },
-    /// The part of a body on one side of a plane.
+    /// The part of a body on one side of a plane, or of the sheet a path
+    /// sweeps along a direction. Exactly one of `plane` and `path` is given.
     Split {
         /// The body to split.
         target: StepId,
         /// Places the cutting plane: its local `z = 0` plane, normal local `+z`.
-        plane: Pose,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane: Option<Pose>,
+        /// A path whose curves, swept along `direction`, make the cutting sheet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<StepId>,
+        /// With `path`, the direction its curves sweep along.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<Vector3>,
         /// Which side to keep.
         keep: SplitSide,
     },
@@ -675,11 +698,17 @@ impl Operation {
             | Operation::ExtrudeNext {
                 target, profile, ..
             } => vec![(target, Body), (profile, Profile)],
-            Operation::Hole { target, .. } | Operation::Split { target, .. } => {
-                vec![(target, Body)]
-            }
+            Operation::Hole { target, .. } => vec![(target, Body)],
+            Operation::Split { target, path, .. } => std::iter::once((target, Body))
+                .chain(path.iter().map(|path| (path, Path)))
+                .collect(),
+            Operation::Imprint {
+                target, tool, path, ..
+            } => std::iter::once((target, Body))
+                .chain(tool.iter().map(|tool| (tool, Body)))
+                .chain(path.iter().map(|path| (path, Path)))
+                .collect(),
             Operation::Boolean { target, tool, .. }
-            | Operation::Imprint { target, tool }
             | Operation::MeshBoolean { target, tool, .. }
             | Operation::SmoothBlend { target, tool, .. } => {
                 vec![(target, Body), (tool, Body)]
@@ -768,11 +797,11 @@ pub struct VariableFilletEdge {
     pub radius: RadiusLaw,
 }
 
-/// The side of its plane that a split keeps.
+/// The side of its plane or sheet that a split keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitSide {
-    /// The side the plane's normal points to.
+    /// The side the plane's or the sheet's normal points to.
     Above,
     /// The other side.
     Below,

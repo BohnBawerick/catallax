@@ -157,6 +157,110 @@ fn an_open_sheet_declared_closed_stays_a_surface_and_keeps_the_source_declaratio
     );
 }
 
+/// D5: a surface model whose rounded decimals keep the strict build from
+/// proving its incidence opens as a numerical surface body. The vertex both
+/// faces share is off both planes, so leaving a face out cannot rescue the
+/// other. Both openers take the sheet, under either shell declaration, and
+/// the selected document writes it under its source name.
+#[test]
+fn a_sheet_with_a_vertex_off_its_plane_opens_as_a_numerical_surface_body() {
+    let open_sheet = include_str!("fixtures/sheet-vertex-off-its-plane.step");
+    let declared_closed = open_sheet.replace("#64=OPEN_SHELL", "#64=CLOSED_SHELL");
+    // A lone FACE_BOUND is the outer boundary; healing keeps its winding.
+    let unmarked = open_sheet.replace("FACE_OUTER_BOUND", "FACE_BOUND");
+    for source in [open_sheet.to_owned(), declared_closed, unmarked] {
+        let strict = catallax_import::read_step(source.as_bytes()).unwrap();
+        assert!(
+            catallax_import::build_file(&mut catallax_topology::Model::new(), &strict, None)
+                .is_err(),
+            "the strict build must refuse the vertex off its plane"
+        );
+        let checked = open_using(source.as_bytes(), opened::open_checked_step);
+        let file = open_bytes(source.as_bytes());
+        for file in [&checked, &file] {
+            let outcome = &file.bodies()[0];
+            assert_eq!(outcome.tier(), Tier::SurfaceBody, "{outcome:?}");
+            assert!(outcome.approximate());
+            let Some(BodyView::Numerical(body)) = file.body(0) else {
+                panic!("expected a numerical sheet, got {outcome:?}");
+            };
+            assert_eq!(body.kind(), BodyKind::Surface);
+            assert_eq!(body.counts().faces, 2);
+        }
+        let selected = file.export_step_document(&mut Decider::default()).unwrap();
+        let text = std::str::from_utf8(selected.bytes()).unwrap();
+        assert!(text.contains("SHELL_BASED_SURFACE_MODEL('#65'"), "{text}");
+        assert!(!text.contains("MANIFOLD_SOLID_BREP"));
+        // The written sheet opens again as a two-face surface body.
+        let reopened = open_bytes(selected.bytes());
+        let outcome = &reopened.bodies()[0];
+        assert_eq!(outcome.tier(), Tier::SurfaceBody, "{outcome:?}");
+        let faces = match reopened.body(0) {
+            Some(BodyView::Numerical(body)) if body.kind() == BodyKind::Surface => {
+                body.counts().faces
+            }
+            Some(BodyView::Certified { model, body })
+                if model.body(body).kind == BodyKind::Surface =>
+            {
+                model.faces_of_body(body).len()
+            }
+            _ => panic!("expected the written sheet to reopen, got {outcome:?}"),
+        };
+        assert_eq!(faces, 2);
+    }
+}
+
+/// A loop traced from the seam of a cylinder backwards lies below u = 0. The
+/// numerical sheet keeps its trims one turn up, in the chart's natural turn,
+/// where OpenCASCADE's face check accepts the written face.
+#[test]
+fn a_half_cylinder_traced_below_its_seam_keeps_its_trims_in_the_natural_turn() {
+    let source = include_str!("fixtures/half-cylinder-sheet-below-its-seam.step");
+    let file = open_bytes(source.as_bytes());
+    let outcome = &file.bodies()[0];
+    let Some(BodyView::Numerical(body)) = file.body(0) else {
+        panic!("expected a numerical sheet, got {outcome:?}");
+    };
+    assert_eq!(body.kind(), BodyKind::Surface);
+    let [face] = body.definition().faces.as_slice() else {
+        panic!("expected one face");
+    };
+    let u: Vec<_> = face
+        .loops
+        .iter()
+        .flatten()
+        .flat_map(|trim| &trim.uv)
+        .map(|point| point[0].to_f64_nearest())
+        .collect();
+    let (low, high) = u
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+    assert!(
+        (low - std::f64::consts::PI).abs() < 1e-9 && (high - std::f64::consts::TAU).abs() < 1e-9,
+        "{u:?}"
+    );
+}
+
+/// Rounded decimals leave a tube's rim coaxial with its wall only within a
+/// small distance. The band still joins its rims with a derived seam and
+/// opens as a one-face numerical surface body.
+#[test]
+fn a_tube_band_with_a_rim_just_off_its_axis_opens_as_a_numerical_sheet() {
+    let source = include_str!("fixtures/tube-band-rim-off-its-axis.step");
+    let file = open_bytes(source.as_bytes());
+    let outcome = &file.bodies()[0];
+    let Some(BodyView::Numerical(body)) = file.body(0) else {
+        panic!("expected a numerical sheet, got {outcome:?}");
+    };
+    assert_eq!(body.kind(), BodyKind::Surface);
+    assert_eq!(body.counts().faces, 1);
+    let [face] = body.definition().faces.as_slice() else {
+        panic!("expected one face");
+    };
+    // Two rims and the derived seam, used once each way.
+    assert_eq!(face.loops.iter().map(Vec::len).collect::<Vec<_>>(), [4]);
+}
+
 #[test]
 fn a_three_use_edge_keeps_the_box_and_a_named_surface_in_one_prototype() {
     let source = include_bytes!("fixtures/repairs/box-with-flange.step");

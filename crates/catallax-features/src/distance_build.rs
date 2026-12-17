@@ -21,6 +21,8 @@ mod bored;
 mod planar;
 #[path = "spline_cap_shell.rs"]
 mod spline_caps;
+#[path = "spline_prism_shell.rs"]
+pub(crate) mod spline_prism;
 
 fn bad(detail: &str) -> Refusal {
     Refusal::new("distance.unsupported-envelope", detail)
@@ -167,6 +169,114 @@ fn cylinder(model: &mut Model, skin: &crate::cylinder_skin::CylinderSkin) -> Bod
         marks: Default::default(),
     })
 }
+/// A cylinder between two planar caps at any angle to its axis. Each face
+/// must be complete: one closed vertex-free edge per loop.
+fn capped_cylinder(
+    model: &Model,
+    body: BodyId,
+    dec: &mut Decider,
+) -> Result<Option<crate::cylinder_skin::CappedCylinder>, Refusal> {
+    let faces = model.faces_of_body(body);
+    // Decide nothing for other bodies, so their charged work stays the same.
+    if faces.len() != 3
+        || !faces.iter().any(|face| {
+            matches!(
+                model.geom().surface(model.face(*face).surface),
+                Surface::Cylinder(_)
+            )
+        })
+    {
+        return Ok(None);
+    }
+    let mut surfaces = Vec::new();
+    for face in faces {
+        let f = model.face(face);
+        let Some(surface) = analytic_shell::outward(model, face) else {
+            return Ok(None);
+        };
+        for lp in &f.loops {
+            let Loop::Coedges(cs) = model.loop_(*lp) else {
+                return Ok(None);
+            };
+            let [coedge] = cs.as_slice() else {
+                return Ok(None);
+            };
+            let edge = model.edge(model.coedge(*coedge).edge);
+            if edge.start.is_some()
+                || edge.end.is_some()
+                || !matches!(
+                    model.geom().curve(edge.curve),
+                    catallax_shapes::Curve::Circle(_) | catallax_shapes::Curve::Ellipse(_)
+                )
+            {
+                return Ok(None);
+            }
+        }
+        surfaces.push((surface, model.face_origins(face).to_vec()));
+    }
+    crate::cylinder_skin::CappedCylinder::new(&surfaces, dec)
+}
+
+fn capped_cylinder_body(
+    model: &mut Model,
+    skin: &crate::cylinder_skin::CappedCylinder,
+    dec: &mut Decider,
+) -> Result<BodyId, Refusal> {
+    use catallax_topology::Edge;
+    let mut rings = Vec::with_capacity(2);
+    for cap in 0..2 {
+        let curve = skin.section(cap, dec)?;
+        let curve = model.geom_mut().add_curve(curve);
+        rings.push(model.add_edge(Edge {
+            curve,
+            sense: Sense::Same,
+            start: None,
+            end: None,
+            tolerance: None,
+        }));
+    }
+    let surfaces = skin.surfaces();
+    let faces = vec![
+        crate::extrude::face(
+            model,
+            surfaces[0].clone(),
+            Sense::Same,
+            vec![vec![(rings[0], Sense::Reversed)]],
+            None,
+            skin.origins[0].clone(),
+        ),
+        crate::extrude::face(
+            model,
+            surfaces[1].clone(),
+            Sense::Same,
+            vec![vec![(rings[1], Sense::Same)]],
+            None,
+            skin.origins[1].clone(),
+        ),
+        crate::extrude::face(
+            model,
+            surfaces[2].clone(),
+            Sense::Same,
+            vec![
+                vec![(rings[0], Sense::Same)],
+                vec![(rings[1], Sense::Reversed)],
+            ],
+            None,
+            skin.origins[2].clone(),
+        ),
+    ];
+    let shell = model.add_shell(Shell { faces });
+    let lump = model.add_lump(Lump {
+        shells: vec![shell],
+    });
+    Ok(model.add_body(Body {
+        kind: BodyKind::Solid,
+        lumps: vec![lump],
+        wires: Vec::new(),
+        marks: Default::default(),
+    }))
+}
+
 fn convex(model: &Model, body: BodyId, dec: &mut Decider) -> Result<ConvexCell, Refusal> {
     let mut planes = Vec::new();
     let mut points = Vec::new();
@@ -287,6 +397,15 @@ pub(crate) fn offset(
             None => catallax_topology::empty(model),
         });
     }
+    if direction == Sign::Negative
+        && let Some(skin) = capped_cylinder(model, body, dec)?
+    {
+        catallax_numbers::record_operation_path("distance.offset.capped-cylinder");
+        return Ok(match skin.eroded(&(-distance), dec)? {
+            Some(skin) => capped_cylinder_body(model, &skin, dec)?,
+            None => catallax_topology::empty(model),
+        });
+    }
     catallax_numbers::record_operation_path("distance.offset.planar-exact");
     let cell = match convex(model, body, dec) {
         Ok(cell) => cell,
@@ -401,6 +520,39 @@ pub(crate) fn shell(
         )
         .map_err(|e| e.refusal)?
         .body);
+    }
+    // Perpendicular caps took the branch above; the circular skins below
+    // refuse oblique caps.
+    if let Some(skin) = capped_cylinder(model, body, dec)? {
+        catallax_numbers::record_operation_path("distance.shell.capped-cylinder");
+        let selected = skin.select(open)?;
+        if selected.iter().all(|v| *v) {
+            return Ok(catallax_topology::empty(model));
+        }
+        let Some(cavity) = skin.cavity(&selected, thickness, Some(step), dec)? else {
+            return Ok(body);
+        };
+        let cavity = capped_cylinder_body(model, &cavity, dec)?;
+        if selected[2] {
+            return Ok(catallax_boolean::boolean(
+                model,
+                body,
+                cavity,
+                catallax_boolean::BoolOp::Subtract,
+                dec,
+            )
+            .map_err(|e| e.refusal)?
+            .body);
+        }
+        // The cavity is nested inside the solid and meets it only on the
+        // open caps, which it shares; the walls sew without a Boolean.
+        let openings: Vec<_> = skin
+            .surfaces()
+            .into_iter()
+            .zip(&selected)
+            .filter_map(|(surface, open)| open.then_some(surface))
+            .collect();
+        return analytic_shell::sew(model, body, cavity, &openings, dec);
     }
     if let Some(skin) = crate::cone_build::skin(model, body, dec)? {
         catallax_numbers::record_operation_path("distance.shell.cone-exact");

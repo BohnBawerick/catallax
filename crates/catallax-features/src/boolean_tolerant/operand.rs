@@ -317,6 +317,9 @@ pub(super) struct OperandFace {
     pub surface: Surface,
     /// The signed distance of the surface, where it has a closed one.
     pub implicit: Option<Implicit>,
+    /// A local reading of a spline carrier whose sections a certified
+    /// record supplies. Used only to step beside those sections.
+    pub local: Option<Implicit>,
     /// One when the material is behind the signed distance's gradient,
     /// minus one when it is in front of it.
     pub outward: f64,
@@ -602,6 +605,7 @@ impl Operand {
                 key: face.key.clone(),
                 surface: face.surface.clone(),
                 implicit,
+                local: None,
                 outward,
                 sense: face.sense,
                 loops,
@@ -1042,6 +1046,7 @@ impl Operand {
                 origin: old.origin.clone(),
                 surface: old.surface.clone(),
                 implicit: old.implicit.clone(),
+                local: old.local.clone(),
                 outward: old.outward,
                 sense: old.sense,
                 loops,
@@ -1060,9 +1065,58 @@ impl Operand {
     pub(super) fn normal(&self, face: usize, p: V) -> Option<V> {
         let face = &self.faces[face];
         face.implicit
-            .as_ref()?
+            .as_ref()
+            .or(face.local.as_ref())?
             .gradient(p)
             .map(|gradient| super::geometry::mul(gradient, face.outward))
+    }
+
+    /// The surface a face is stepped on: its closed signed distance, or its
+    /// local carrier reading.
+    pub(super) fn surface_of(&self, face: usize) -> Option<&Implicit> {
+        let face = &self.faces[face];
+        face.implicit.as_ref().or(face.local.as_ref())
+    }
+
+    /// Gives each named spline face a local carrier reading, oriented by the
+    /// face's sense against the carrier's natural normal.
+    pub(super) fn localise(
+        &mut self,
+        definition: &NumericalDefinition,
+        keys: &BTreeSet<String>,
+        radius: f64,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        for face in &definition.faces {
+            if !keys.contains(&face.key) {
+                continue;
+            }
+            let Surface::BSpline(support) = &face.surface else {
+                return Err(refuse(
+                    "boolean.tolerant-face",
+                    format!("face {} has no spline carrier to read locally", face.key),
+                ));
+            };
+            let local = Implicit::Local(std::sync::Arc::new(super::geometry::Local::of(
+                support, radius, dec,
+            )?));
+            // The reading's gradient is the carrier's natural normal, the one
+            // the face's sense is stated against.
+            let outward = if face.sense == Sense::Same { 1.0 } else { -1.0 };
+            let slot = self
+                .faces
+                .iter_mut()
+                .find(|f| f.key == face.key && f.implicit.is_none())
+                .ok_or_else(|| {
+                    refuse(
+                        "boolean.tolerant-face",
+                        format!("face {} is not a fitted face of this operand", face.key),
+                    )
+                })?;
+            slot.local = Some(local);
+            slot.outward = outward;
+        }
+        Ok(())
     }
 
     /// Which of a face's chart coordinates are periodic, and the middle of
@@ -1111,9 +1165,18 @@ impl Operand {
                 span,
                 ..
             } => {
-                let mut uv = match reading {
-                    Some(reading) => reading.parameters(p),
-                    None => {
+                let local = match &face.local {
+                    Some(Implicit::Local(local)) => local.foot(p).map(|(uv, ..)| uv),
+                    _ => None,
+                };
+                let mut uv = match (reading, local) {
+                    (Some(reading), _) => reading.parameters(p),
+                    // A face with a local reading is placed by its foot.
+                    (None, Some(uv)) => {
+                        dec.charge_work(4)?;
+                        uv
+                    }
+                    (None, None) => {
                         dec.charge_work(4)?;
                         crate::numerical_embedding::surface_parameters(
                             &face.surface,

@@ -193,11 +193,17 @@ pub(crate) fn on_surface(
     dec: &mut Decider,
     code: &'static str,
 ) -> Result<bool, Refusal> {
+    // A control net clear of the point proves it off a patch without a
+    // preimage solve. The nets are hardware intervals and charge no work, so
+    // a far point costs the same wherever a probe happened to land.
     if let Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(support)) =
         model.geom().surface(surface)
     {
         let position = model.geom().position(point);
         for chart in support.charts() {
+            if crate::carrier_bounds::point_misses_chart(chart.patch(), &position) {
+                continue;
+            }
             if chart.patch().parameters_at(&position, dec)?.is_some() {
                 return Ok(true);
             }
@@ -211,9 +217,11 @@ pub(crate) fn on_surface(
             dec.note_fact_decision();
             return Ok(true);
         }
-        return Ok(support
-            .parameters_at(&model.geom().position(point), dec)?
-            .is_some());
+        let position = model.geom().position(point);
+        if crate::carrier_bounds::point_misses_chart(support, &position) {
+            return Ok(false);
+        }
+        return Ok(support.parameters_at(&position, dec)?.is_some());
     }
     if let Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(support)) =
         model.geom().surface(surface)
@@ -578,13 +586,24 @@ pub(crate) fn perpendicular(
     dec: &mut Decider,
     code: &'static str,
 ) -> Result<Vector3, Refusal> {
+    transverse(vector, dec, code)?
+        .ok_or_else(|| refusal(code, "zero direction has no transverse axis"))
+}
+
+/// A direction perpendicular to `vector`, or `None` when `vector` is
+/// exactly zero. The decisions are those of [`perpendicular`].
+pub(crate) fn transverse(
+    vector: &Vector3,
+    dec: &mut Decider,
+    code: &'static str,
+) -> Result<Option<Vector3>, Refusal> {
     for axis in 0..3 {
         let direction = vector.cross(&unit(axis));
         if sign(&direction.norm_squared(), dec, code)? != Sign::Zero {
-            return Ok(direction);
+            return Ok(Some(direction));
         }
     }
-    Err(refusal(code, "zero direction has no transverse axis"))
+    Ok(None)
 }
 
 /// A diagonal enumeration of two signed Calkin-Wilf sequences. Its rational
@@ -786,5 +805,61 @@ mod undecided_evidence {
         .unwrap_err();
         assert_eq!(refusal.code, "boolean.merge-ambiguous");
         assert_eq!(refusal.undecided(), Some(&decision));
+    }
+}
+
+#[cfg(test)]
+mod net_exclusion_tests {
+    use super::*;
+    use catallax_numbers::{Rational, Real, with_operation_budget};
+    use catallax_shapes::{BSplineSurface, Point3, PointDef, RationalPatch};
+
+    fn q(n: i64, d: i64) -> Real {
+        Rational::from_ratio(n, d).unwrap().into()
+    }
+
+    #[test]
+    fn a_point_clear_of_a_patch_net_needs_no_preimage() {
+        // A face probe can land anywhere, such as on the axis a thread winds
+        // round. Its incidence with a patch whose net it misses is settled
+        // without a preimage solve, so it charges nothing.
+        let mut dec = Decider::default();
+        let controls = vec![
+            Point3::new(q(4, 1), q(0, 1), q(6, 1)),
+            Point3::new(q(4, 1), q(0, 1), q(8, 1)),
+            Point3::new(q(0, 1), q(4, 1), q(7, 1)),
+            Point3::new(q(0, 1), q(4, 1), q(9, 1)),
+        ];
+        let knots = || [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        let carrier = BSplineSurface::new(
+            [1, 1],
+            [knots(), knots()],
+            [2, 2],
+            controls,
+            vec![Real::one(); 4],
+            &mut dec,
+        )
+        .unwrap();
+        let patch = RationalPatch::new(carrier, &mut dec).unwrap();
+        let on = patch.point_at(&[q(1, 3), q(1, 2)], &mut dec).unwrap();
+        let mut model = Model::new();
+        let surface = model.geom_mut().add_surface(Surface::BSpline(patch.into()));
+        let axis =
+            model
+                .geom_mut()
+                .add_point(PointDef::Explicit(Point3::new(q(0, 1), q(0, 1), q(0, 1))));
+        let (clear, work) = with_operation_budget(1_000, || {
+            on_surface(
+                &model,
+                surface,
+                axis,
+                &mut Decider::default(),
+                "test.incidence",
+            )
+        });
+        assert!(!clear.unwrap());
+        assert_eq!(work.used, 0, "{work:?}");
+        let on = model.geom_mut().add_point(PointDef::Explicit(on));
+        assert!(on_surface(&model, surface, on, &mut dec, "test.incidence").unwrap());
     }
 }

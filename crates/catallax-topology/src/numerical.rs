@@ -1039,9 +1039,31 @@ pub fn admit_import_under(
     options: NumericalOptions,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
+    admit_import_kind_under(
+        BodyKind::Solid,
+        limits,
+        definition,
+        native_trims,
+        options,
+        dec,
+    )
+}
+
+/// [`admit_import_under`] for a body of `kind`. A surface definition is a
+/// sheet as [`build_surface`] takes it: a boundary edge has one use, and
+/// the edge's allowance, the gap rule and rule T3 read that one use as they
+/// read each use of a solid's edge. No material is inferred.
+pub fn admit_import_kind_under(
+    kind: BodyKind,
+    limits: gap::Limits,
+    definition: NumericalDefinition,
+    native_trims: Vec<NumericalNativeTrim>,
+    options: NumericalOptions,
+    dec: &mut Decider,
+) -> Result<NumericalBody, Refusal> {
     // One allowance per edge for the whole admission.
     let mut accounts = edge_gap::Accounts::for_definition(&definition, limits);
-    admit_import_on(definition, native_trims, options, &mut accounts, dec)
+    admit_import_on(kind, definition, native_trims, options, &mut accounts, dec)
 }
 
 /// [`admit_import`] on the accounts of its edges and edge uses. Admission's
@@ -1049,6 +1071,7 @@ pub fn admit_import_under(
 /// reading is kept. Only the tests that spend an allowance pass accounts
 /// with less than the checker's cap.
 fn admit_import_on(
+    kind: BodyKind,
     definition: NumericalDefinition,
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
@@ -1067,6 +1090,7 @@ fn admit_import_on(
     }
     let options = tolerance::import_options(options.tolerance_mm);
     let first = admit_on(
+        kind,
         definition.clone(),
         native_trims.clone(),
         options.clone(),
@@ -1085,6 +1109,7 @@ fn admit_import_on(
     } = guarded(|| import_gap::settle(&definition, &native_trims, accounts, dec))?;
     let with_new_copies = reparametrised.map(|native_trims| {
         admit_under_cap(
+            kind,
             definition.clone(),
             native_trims,
             options.clone(),
@@ -1096,7 +1121,15 @@ fn admit_import_on(
         // Rule T3 on the copies as imported. A use whose new copy was tried
         // goes back to the reading of its copy as imported.
         accounts.back_to_imported();
-        refit_under_cap(definition, native_trims, options, refusal, accounts, dec)
+        refit_under_cap(
+            kind,
+            definition,
+            native_trims,
+            options,
+            refusal,
+            accounts,
+            dec,
+        )
     });
     admitted.map(|mut body| {
         // What the whole admission counted for each use the rule read, the
@@ -1113,6 +1146,7 @@ fn admit_import_on(
 /// of an import admission: a use is read under what its edge has left of
 /// its one allowance, and a use whose reading is kept is not read again.
 fn admit_on(
+    kind: BodyKind,
     definition: NumericalDefinition,
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
@@ -1121,7 +1155,7 @@ fn admit_on(
 ) -> Result<NumericalBody, Refusal> {
     guarded(|| {
         build_inner_kind_on(
-            BodyKind::Solid,
+            kind,
             definition,
             native_trims,
             BTreeSet::new(),
@@ -1139,6 +1173,7 @@ fn admit_on(
 /// cap, on the accounts of the same import admission, with rule T3's refit
 /// where a stored tolerance is over the cap.
 fn admit_under_cap(
+    kind: BodyKind,
     definition: NumericalDefinition,
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
@@ -1146,15 +1181,22 @@ fn admit_under_cap(
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     match admit_on(
+        kind,
         definition.clone(),
         native_trims.clone(),
         options.clone(),
         accounts,
         dec,
     ) {
-        Err(refusal) if refusal.code == TOLERANCE_EXCEEDED => {
-            refit_under_cap(definition, native_trims, options, refusal, accounts, dec)
-        }
+        Err(refusal) if refusal.code == TOLERANCE_EXCEEDED => refit_under_cap(
+            kind,
+            definition,
+            native_trims,
+            options,
+            refusal,
+            accounts,
+            dec,
+        ),
         other => other,
     }
 }
@@ -1171,6 +1213,7 @@ fn admit_under_cap(
 /// has left of its one allowance, and an edge that spends it refuses with
 /// `numerical.gap-work-cap`.
 fn refit_under_cap(
+    kind: BodyKind,
     definition: NumericalDefinition,
     native_trims: Vec<NumericalNativeTrim>,
     options: NumericalOptions,
@@ -1179,6 +1222,7 @@ fn refit_under_cap(
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let probe = admit_on(
+        kind,
         definition.clone(),
         native_trims,
         tolerance::import_options(tolerance::import_opt_in_limit_mm()),
@@ -1197,7 +1241,15 @@ fn refit_under_cap(
     if rows.is_empty() {
         return Err(opt_in_refusal(refusal));
     }
-    admit_on(definition, refitted.native_trims, options, accounts, dec).map_err(|again| {
+    admit_on(
+        kind,
+        definition,
+        refitted.native_trims,
+        options,
+        accounts,
+        dec,
+    )
+    .map_err(|again| {
         if again.code == TOLERANCE_EXCEEDED {
             opt_in_refusal(again)
         } else {

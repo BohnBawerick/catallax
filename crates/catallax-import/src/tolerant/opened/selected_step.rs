@@ -339,6 +339,13 @@ impl OpenedStep {
             } else {
                 (self.body(index).unwrap(), None, self.bodies()[index].tier())
             };
+            // A numerical sheet's file names its surface model generically.
+            // The prototype takes the source body's name, as a reopened
+            // sheet does.
+            let numerical_sheet = matches!(
+                &view,
+                BodyView::Numerical(body) if body.kind() == catallax_topology::BodyKind::Surface
+            );
             let (bytes, proof, tolerance_mm, unit_factors) = match view {
                 BodyView::Certified { model, body } => {
                     let mut bytes = Vec::new();
@@ -416,10 +423,11 @@ impl OpenedStep {
             let (roots, counts) =
                 insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
             let separated = self.bodies()[index].separated_surfaces();
-            let sheet = self.bodies()[index]
-                .source_repairs()
-                .iter()
-                .any(|repair| matches!(repair, super::SourceRepair::OpenedSheet { .. }));
+            let sheet = numerical_sheet
+                || self.bodies()[index]
+                    .source_repairs()
+                    .iter()
+                    .any(|repair| matches!(repair, super::SourceRepair::OpenedSheet { .. }));
             // Separated surfaces and an opened sheet describe the selected
             // representation; native backup geometry carries neither.
             if fallback.is_none() && (sheet || !separated.is_empty()) {

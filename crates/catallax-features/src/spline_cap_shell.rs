@@ -34,7 +34,7 @@ fn outward(model: &Model, face: FaceId, plane: &Plane) -> Plane {
     plane
 }
 
-fn select(
+pub(crate) fn select(
     model: &Model,
     faces: &[FaceId],
     references: &[FaceRef],
@@ -88,7 +88,7 @@ fn select(
 
 // Complete cap loops and rectangular sewn side bands prove the same finite
 // cross-section at every axial level, including every hole in the cap domain.
-fn caps(
+pub(crate) fn caps(
     model: &Model,
     body: BodyId,
     axis: &Vector3,

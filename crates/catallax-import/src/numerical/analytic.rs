@@ -1451,6 +1451,7 @@ fn admit_definition_inner(
         face_tolerances,
         source_incidence: Vec::new(),
         cylinder_radius: Vec::new(),
+        iges_repair: None,
     };
     Ok(StepImport::Numerical(Box::new(NumericalImport {
         bodies,

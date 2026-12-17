@@ -59,11 +59,12 @@ const REVOLUTION_ROWS: usize = 9;
 // Four rational quadratic arcs sweep each profile control through one turn.
 // Axis ratios keep the resulting controls and weights rational. With s = a·a,
 // the first span turns through 2 atan(sqrt(s)); the second completes a half turn.
-fn revolved(
+pub(crate) fn revolved(
     profile: StepSplineCurve,
     origin: &Vec3,
     axis: &Vec3,
     dec: &Decider,
+    source_format: SourceFormat,
 ) -> Result<StepSplineSurface, ImportRefusal> {
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
@@ -131,7 +132,7 @@ fn revolved(
     )
     .map_err(spline::source_error)?;
     Ok(StepSplineSurface {
-        source_format: SourceFormat::Step,
+        source_format,
         geometry,
         closed: [Some(true), profile.closed],
         self_intersect: None,
@@ -147,7 +148,13 @@ pub(crate) struct Revolution {
 
 impl Revolution {
     pub(crate) fn surface(self, dec: &Decider) -> Result<StepSplineSurface, ImportRefusal> {
-        revolved(self.profile, &self.origin, &self.axis, dec)
+        revolved(
+            self.profile,
+            &self.origin,
+            &self.axis,
+            dec,
+            SourceFormat::Step,
+        )
     }
 
     pub(crate) fn sweep_shape(&self) -> ([usize; 2], [usize; 2]) {
@@ -521,14 +528,20 @@ mod tests {
         let axis = [Rational::zero(), Rational::zero(), Rational::one()];
         let profile = meridian();
         let (result, work) = catallax_numbers::with_operation_budget(1, || {
-            revolved(profile, &origin, &axis, &Decider::default())
+            revolved(
+                profile,
+                &origin,
+                &axis,
+                &Decider::default(),
+                SourceFormat::Step,
+            )
         });
         assert!(matches!(result, Err(ImportRefusal::ResourceLimit)));
         assert!(work.exhausted);
         let mut dec = Decider::default();
         dec.set_deadline(Some(Instant::now() - Duration::from_secs(1)));
         assert!(matches!(
-            revolved(meridian(), &origin, &axis, &dec),
+            revolved(meridian(), &origin, &axis, &dec, SourceFormat::Step),
             Err(ImportRefusal::ResourceLimit)
         ));
     }

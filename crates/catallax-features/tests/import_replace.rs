@@ -78,6 +78,7 @@ fn legacy_selected_solid_replacement_reproduces_the_missing_file_transaction() {
             .into_iter()
             .zip(keys(new.as_bytes()).into_iter().map(|key| vec![key]))
             .collect(),
+        repair: None,
     };
     let previous = recipe.to_text();
     assert_eq!(

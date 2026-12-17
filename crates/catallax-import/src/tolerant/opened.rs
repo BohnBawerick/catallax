@@ -1255,8 +1255,12 @@ fn repaired_retry(
         // Opening the shell changes only the declaration. Its faces and their
         // incidence have already passed the strict build. Check the complete
         // surface body just as a fresh build would, before publishing anything.
-        let built =
-            crate::build::finish_surface_model(&mut model, &repaired.surface_models[0], vec![lump]);
+        let built = crate::build::finish_surface_model(
+            &mut model,
+            &repaired.surface_models[0],
+            vec![lump],
+            &catallax_numbers::MarkLog::new(),
+        );
         dec.check_deadline()?;
         let Ok(body) = built else {
             return Ok(());

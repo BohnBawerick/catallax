@@ -628,16 +628,21 @@ impl Copies<'_> {
             return None;
         };
         let surface = surface.carrier();
-        // The slope can jump at a knot, so bound one smooth span at a time.
-        let one_span = |knots: &[Rational], [lo, hi]: [&Rational; 2]| {
-            knots
-                .get(knots.partition_point(|knot| knot <= lo))
-                .is_none_or(|knot| knot >= hi)
+        // Taylor's second-order remainder holds for a residual whose slope is
+        // continuous and whose second derivative is bounded on each piece.
+        // Jet boxes include both sides of a knot, so an interval may cross
+        // knots of multiplicity below the degree. The slope jumps at the rest.
+        let smooth = |knots: &[Rational], degree: usize, [lo, hi]: [&Rational; 2]| {
+            let start = knots.partition_point(|knot| knot <= lo);
+            let end = knots.partition_point(|knot| knot < hi).max(start);
+            knots[start..end]
+                .chunk_by(|a, b| a == b)
+                .all(|run| run.len() < degree)
         };
         let zero = || ball(&Rational::zero());
         let curve_second = match self.curve {
             Curve::Line(_) => [zero(), zero(), zero()],
-            Curve::BSpline(curve) if one_span(curve.knots(), t) => {
+            Curve::BSpline(curve) if smooth(curve.knots(), curve.degree(), t) => {
                 curve.jet_box(t, BITS, dec).ok()?.second
             }
             _ => return None,
@@ -648,7 +653,7 @@ impl Copies<'_> {
                 slope.each_ref().map(ball),
                 [zero(), zero()],
             ),
-            ParameterMap::Native(uv) if one_span(uv.knots(), t) => {
+            ParameterMap::Native(uv) if smooth(uv.knots(), uv.degree(), t) => {
                 let jet = uv.jet_box(t, BITS, dec).ok()?;
                 let [u, v, _] = jet.value;
                 let [du, dv, _] = jet.first;
@@ -659,7 +664,8 @@ impl Copies<'_> {
         };
         let [a, b] = uv.each_ref().map(|axis| axis.each_ref());
         let [ku, kv] = surface.knots();
-        if !one_span(ku, a) || !one_span(kv, b) {
+        let [du, dv] = surface.degrees();
+        if !smooth(ku, du, a) || !smooth(kv, dv, b) {
             return None;
         }
         let jet = surface.jet_box(a, b, BITS, dec).ok()?;

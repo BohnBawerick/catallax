@@ -92,6 +92,67 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
     assert!(upper <= &limit * &limit);
 }
 
+/// A cubic with a double knot keeps its slope, so the second-order bound
+/// may span the knot. A triple knot is a corner, and the bound stops there.
+#[test]
+fn the_second_order_bound_spans_only_knots_that_keep_the_slope() {
+    use catallax_shapes::{BSplineSurface, RationalPatch, SplineSupport};
+    let mut dec = Decider::default();
+    let half = || Rational::from_ratio(1, 2).unwrap();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [[0, 0, 1, 1].map(q).to_vec(), [0, 0, 1, 1].map(q).to_vec()],
+        [2, 2],
+        vec![
+            point(0, 0, 0),
+            point(0, 1, 0),
+            point(1, 0, 0),
+            point(1, 1, 0),
+        ],
+        vec![Real::from(1); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let surface = Surface::BSpline(SplineSupport::RationalPatch(
+        RationalPatch::new(carrier, &mut dec).unwrap(),
+    ));
+    let pcurve = BSplineCurve::new(
+        1,
+        [0, 0, 1, 1].map(q).to_vec(),
+        vec![point(0, 0, 0), point(1, 1, 0)],
+        vec![Real::from(1); 2],
+        &mut dec,
+    )
+    .unwrap();
+    let cubic = |inner: usize, dec: &mut Decider| {
+        let mut knots = vec![q(0); 4];
+        knots.extend(std::iter::repeat_n(half(), inner));
+        knots.extend([q(1), q(1), q(1), q(1)]);
+        let controls = (0..knots.len() - 4)
+            .map(|i| point(i as i64, i as i64, i64::from(i % 2 == 1)))
+            .collect::<Vec<_>>();
+        let weights = vec![Real::from(1); controls.len()];
+        Curve::BSpline(BSplineCurve::new(3, knots, controls, weights, dec).unwrap())
+    };
+    let acceleration = |curve: &Curve, t: [&Rational; 2], dec: &Decider| {
+        Copies {
+            curve,
+            surface: &surface,
+            map: ParameterMap::Native(&pcurve),
+            optimized: true,
+            monotone_uv: false,
+        }
+        .spline_residual_acceleration(t, dec)
+    };
+    let quarter = Rational::from_ratio(1, 4).unwrap();
+    let smooth = cubic(2, &mut dec);
+    assert!(acceleration(&smooth, [&q(0), &q(1)], &dec).is_some());
+    let corner = cubic(3, &mut dec);
+    assert!(acceleration(&corner, [&q(0), &q(1)], &dec).is_none());
+    assert!(acceleration(&corner, [&q(0), &quarter], &dec).is_some());
+    assert!(acceleration(&corner, [&half(), &q(1)], &dec).is_some());
+}
+
 #[test]
 fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
     use super::super::{

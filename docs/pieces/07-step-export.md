@@ -131,6 +131,22 @@ Full-turn spline pcurves on `RationalPatch` and unproved atlas winding refuse
 in standalone export. See [selected export](08-step-import-repair.md#per-body-opening-tiers-and-source-replay)
 for when a native prototype can still be written.
 
+A face on a turned spline span (`SplineSupport::SplineRevolution`) is written
+as its rational carrier, with every trim a parameter line: the seam at v = 0
+used at v = 0 and v = 1, and a ring at each end of the meridian. Where the
+meridian ends on the axis there is no ring. The face's loop closes along the
+carrier row that is one point, the pole, and the file has no edge there, as
+STEP has no degenerate edge; OpenCASCADE writes a cone's apex the same way.
+Admission accepts that closure only along a clamped end row whose controls
+coincide exactly, and the writer checks that rounding leaves such a row one
+point. OpenCASCADE's raw translator makes no degenerate edge at a pole, so a
+pole face reads back with an open parameter loop: BRepCheck refuses it where
+the gap falls at the loop's wrap, as for OpenCASCADE's own cone, and for these
+spline faces the raw solid's volume is wrong. Its normal translator adds the
+degenerate edges. The evidence for the
+P9 vase uses the normal read and records the raw one
+([evidence](../evidence/p9-revolved-vase-shell.md)).
+
 ## Torus band beside a cone
 
 A body whose complete rings include a torus band and a cone band has no chart

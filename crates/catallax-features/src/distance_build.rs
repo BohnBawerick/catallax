@@ -19,6 +19,8 @@ pub(crate) mod analytic_shell;
 mod bored;
 #[path = "planar_shell.rs"]
 mod planar;
+#[path = "revolution_shell.rs"]
+pub(crate) mod revolution;
 #[path = "spline_cap_shell.rs"]
 mod spline_caps;
 #[path = "spline_prism_shell.rs"]

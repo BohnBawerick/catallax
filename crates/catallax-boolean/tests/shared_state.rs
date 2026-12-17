@@ -255,6 +255,20 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "ahead",
         Kind::Guarded,
     ),
+    // A fitted strip's whole rolling cover. Proving it is charged: only the
+    // writer reads or fills it, and a worker proves its own.
+    (
+        "catallax-shapes/src/spline_fillet/numerical_carrier.rs",
+        "cover",
+        Kind::Guarded,
+    ),
+    // A station root's arc, shared by the two cover cells it ends. The map
+    // that holds it lives inside one cover proof on one thread.
+    (
+        "catallax-shapes/src/spline_fillet/rolling_cover.rs",
+        "arc",
+        Kind::PerThread,
+    ),
     // The spline pair search's equations and nets. The request's own thread
     // fills them before each level; a worker asks and leaves them alone.
     (
@@ -388,7 +402,11 @@ const MARKERS: [&str; 9] = [
 // The name a line declares: a static, a field or a tuple struct.
 fn declared(line: &str) -> Option<&str> {
     let line = line.trim_start();
-    let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
+    // Any restricted visibility, such as pub(crate) or pub(in path).
+    let line = line
+        .strip_prefix("pub(")
+        .and_then(|rest| rest.split_once(") "))
+        .map_or(line, |(_, after)| after);
     let line = line.strip_prefix("pub ").unwrap_or(line);
     let line = line.strip_prefix("static ").unwrap_or(line);
     let line = line.strip_prefix("mut ").unwrap_or(line);

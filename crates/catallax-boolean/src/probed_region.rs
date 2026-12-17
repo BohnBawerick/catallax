@@ -15,13 +15,14 @@ use catallax_numbers::{
     Decider, Fact, FactBook, FactKind, FactOrigin, Outcome, Refusal, Sign, StrictOrder, ZeroProof,
 };
 use catallax_shapes::{
-    Curve, CurveId, GeomKey, MeetOf, Plane, Point3, PointDef, PointId, RVector3, SplineSupport,
-    Surface, SurfaceId, Vector3,
+    Cone, Curve, CurveId, GeomKey, MeetOf, Plane, Point3, PointDef, PointId, RVector3, Ray,
+    SplineSupport, Surface, SurfaceId, Vector3,
 };
 use catallax_topology::{EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeMap, BTreeSet};
 
 const PROBE_CONSTRUCTION: &str = "boolean.surface-probe";
+const GENERATOR_CONSTRUCTION: &str = "boolean.cone-generator-probe";
 
 fn plane_through(
     model: &mut Model,
@@ -61,6 +62,12 @@ fn probe_plane(facts: &FactBook<GeomKey>, surface: SurfaceId) -> bool {
 }
 fn probe_section(facts: &FactBook<GeomKey>, curve: CurveId) -> bool {
     let about = facts.facts_about(GeomKey::Curve(curve));
+    if about
+        .iter()
+        .any(|fact| fact.origin == FactOrigin::Construction(GENERATOR_CONSTRUCTION))
+    {
+        return true;
+    }
     let input = about.iter().any(|fact| {
         fact.origin == FactOrigin::Construction(PROBE_CONSTRUCTION)
             && fact.a == GeomKey::Curve(curve)
@@ -109,15 +116,32 @@ fn winding_edge(model: &Model, edge: EdgeId) -> bool {
         })
     })
 }
+/// What following a probe curve on the face's carrier found.
+enum Probe {
+    /// The first transverse boundary crossing after the point places it.
+    Located(Location),
+    /// The curve meets the boundary, but not in a way that places the point.
+    Unsettled,
+    /// No point of the curve lies on a boundary arc.
+    Clear,
+}
 fn first_hit(
     model: &mut Model,
     face: FaceId,
     point: PointId,
-    probe_surface: SurfaceId,
+    probe_surface: Option<SurfaceId>,
     curve: CurveId,
     edges: &[(EdgeId, Sense)],
+    backward: bool,
     dec: &mut Decider,
-) -> Result<Option<Location>, Refusal> {
+) -> Result<Probe, Refusal> {
+    // The order along an open curve of the crossings to follow: after the
+    // point, or before it when following the curve backward.
+    let ahead = if backward {
+        StrictOrder::Greater
+    } else {
+        StrictOrder::Less
+    };
     let line = matches!(
         curve_form(model.geom(), curve, dec)?,
         CurveForm::Line { .. }
@@ -125,12 +149,14 @@ fn first_hit(
     let open = !curve_is_closed(model.geom(), curve, dec)?;
     let f = model.face(face).clone();
     let mut first: Option<(PointId, Sign)> = None;
+    // Whether any point of the curve lies on a boundary arc.
+    let mut met = false;
     for &(edge_id, use_sense) in edges {
         let edge = model.edge(edge_id).clone();
         let (from, to) = natural_ends(model, edge_id);
         // These boundaries have certified traces but no curve-pair probe solver.
         if winding_edge(model, edge_id) {
-            return Ok(None);
+            return Ok(Probe::Unsettled);
         }
         let hits = if line {
             // A generator already lies on the face. Intersect that line with
@@ -145,10 +171,13 @@ fn first_hit(
                 },
             )? {
                 crate::curve_pair::Meetings::Coincident
-                | crate::curve_pair::Meetings::Covered(_) => return Ok(None),
+                | crate::curve_pair::Meetings::Covered(_) => return Ok(Probe::Unsettled),
                 crate::curve_pair::Meetings::Points(points) => points,
             }
         } else {
+            let Some(probe_surface) = probe_surface else {
+                return Ok(Probe::Unsettled);
+            };
             let answer = intersect_curve_surface(model.geom_mut(), edge.curve, probe_surface, dec)?;
             if !answer.marks.is_empty() {
                 return Err(refusal(
@@ -158,7 +187,7 @@ fn first_hit(
             }
             match answer.value {
                 CurveSurface::Disjoint => continue,
-                CurveSurface::Contained => return Ok(None),
+                CurveSurface::Contained => return Ok(Probe::Unsettled),
                 CurveSurface::Meets(hits) => {
                     hits.into_iter().map(|candidate| candidate.point).collect()
                 }
@@ -179,11 +208,12 @@ fn first_hit(
             )? {
                 continue;
             }
+            met = true;
             if coincident(
                 model.geom().same_point(point, hit, dec),
                 "boolean.classify-ambiguous",
             )? {
-                return Ok(Some(Location::Boundary));
+                return Ok(Probe::Located(Location::Boundary));
             }
             let mut vertex = false;
             for endpoint in [from, to].into_iter().flatten() {
@@ -196,13 +226,13 @@ fn first_hit(
                 }
             }
             if vertex {
-                return Ok(None);
+                return Ok(Probe::Unsettled);
             }
             if open {
                 match order_on_curve(model.geom(), curve, point, hit, dec) {
-                    Outcome::Proven(StrictOrder::Less) => {}
+                    Outcome::Proven(order) if order == ahead => {}
                     Outcome::Proven(_) => continue,
-                    Outcome::ProvenCoincident(_) => return Ok(Some(Location::Boundary)),
+                    Outcome::ProvenCoincident(_) => return Ok(Probe::Located(Location::Boundary)),
                     Outcome::NotExact(n) => {
                         return Err(undecided("boolean.classify-ambiguous", n));
                     }
@@ -223,18 +253,23 @@ fn first_hit(
             if crossing == Sign::Zero {
                 continue;
             }
+            // Followed backward, the curve crosses the other way.
+            let crossing = match (backward, crossing) {
+                (true, Sign::Positive) => Sign::Negative,
+                (true, Sign::Negative) => Sign::Positive,
+                (_, crossing) => crossing,
+            };
             let earlier = if let Some((previous, _)) = first {
                 if coincident(
                     model.geom().same_point(previous, hit, dec),
                     "boolean.classify-ambiguous",
                 )? {
-                    return Ok(None);
+                    return Ok(Probe::Unsettled);
                 }
                 if open {
                     match order_on_curve(model.geom(), curve, hit, previous, dec) {
-                        Outcome::Proven(StrictOrder::Less) => true,
-                        Outcome::Proven(_) => false,
-                        Outcome::ProvenCoincident(_) => return Ok(None),
+                        Outcome::Proven(order) => order == ahead,
+                        Outcome::ProvenCoincident(_) => return Ok(Probe::Unsettled),
                         Outcome::NotExact(n) => {
                             return Err(undecided("boolean.classify-ambiguous", n));
                         }
@@ -244,7 +279,7 @@ fn first_hit(
                     match cyclic_order(model.geom(), curve, [point, hit, previous], dec) {
                         Outcome::Proven(Cyclic::Forward) => true,
                         Outcome::Proven(Cyclic::Backward) => false,
-                        Outcome::ProvenCoincident(_) => return Ok(None),
+                        Outcome::ProvenCoincident(_) => return Ok(Probe::Unsettled),
                         Outcome::NotExact(n) => {
                             return Err(undecided("boolean.classify-ambiguous", n));
                         }
@@ -259,13 +294,12 @@ fn first_hit(
             }
         }
     }
-    Ok(first.map(|(_, crossing)| {
-        if crossing == Sign::Negative {
-            Location::Inside
-        } else {
-            Location::Outside
-        }
-    }))
+    Ok(match first {
+        Some((_, Sign::Negative)) => Probe::Located(Location::Inside),
+        Some(_) => Probe::Located(Location::Outside),
+        None if met => Probe::Unsettled,
+        None => Probe::Clear,
+    })
 }
 fn try_surface(
     model: &mut Model,
@@ -318,7 +352,8 @@ fn try_surface(
                 on_curve(model.geom(), curve, point, dec),
                 "boolean.classify-ambiguous",
             )?
-            && let Some(location) = first_hit(model, face, point, surface, curve, edges, dec)?
+            && let Probe::Located(location) =
+                first_hit(model, face, point, Some(surface), curve, edges, false, dec)?
         {
             return Ok(Some(location));
         }
@@ -429,6 +464,60 @@ fn apex(
     Ok(None)
 }
 
+/// Locates a point of a cone face along the ray from the apex through the
+/// point, which lies on the cone. Each boundary carrier then meets a ray. A plane section through a point of a cone that has no
+/// rational definition has coefficients in the point's field, and following
+/// it costs a polynomial system with those coefficients per boundary carrier.
+/// The apex itself has no such ray; `apex` probes it.
+///
+/// A ray that meets no boundary arc places the point outside: the face is
+/// bounded, so from a point inside it the ray would leave it through the
+/// boundary.
+fn generator(
+    model: &mut Model,
+    face: FaceId,
+    point: PointId,
+    p: &Point3,
+    cone: &Cone,
+    edges: &[(EdgeId, Sense)],
+    dec: &mut Decider,
+) -> Result<Option<Location>, Refusal> {
+    let outward = p.minus(&cone.apex);
+    if sign(&outward.norm_squared(), dec, "boolean.classify-ambiguous")? == Sign::Zero {
+        return Ok(None);
+    }
+    let ray = model
+        .geom_mut()
+        .add_curve(Curve::Ray(Ray::new(cone.apex.clone(), outward, dec)?));
+    // The ray from the apex through the point lies on the cone and holds the
+    // point.
+    for (a, b) in [
+        (
+            GeomKey::Curve(ray),
+            GeomKey::Surface(model.face(face).surface),
+        ),
+        (GeomKey::Point(point), GeomKey::Curve(ray)),
+    ] {
+        model.geom_mut().record_fact(Fact {
+            kind: FactKind::Incident,
+            a,
+            b,
+            at: None,
+            origin: FactOrigin::Construction(GENERATOR_CONSTRUCTION),
+        });
+    }
+    // Away from the apex first, then towards it: the nearest transverse
+    // crossing on either side places the point.
+    for backward in [false, true] {
+        match first_hit(model, face, point, None, ray, edges, backward, dec)? {
+            Probe::Located(location) => return Ok(Some(location)),
+            Probe::Clear => return Ok(Some(Location::Outside)),
+            Probe::Unsettled => {}
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn locate(
     model: &mut Model,
     face: FaceId,
@@ -474,6 +563,17 @@ pub(crate) fn locate(
             if let Some(surface) = plane_through(model, GeomKey::Point(point), origin, normal, dec)?
                 && let Some(location) = try_surface(model, face, point, surface, &edges, dec)?
             {
+                return Ok(Some(location));
+            }
+        }
+        if let Surface::Cone(cone) = model.geom().surface(model.face(face).surface)
+            && !model
+                .geom()
+                .surface(model.face(face).surface)
+                .has_rational_definition()
+        {
+            let cone = cone.clone();
+            if let Some(location) = generator(model, face, point, &p, &cone, &edges, dec)? {
                 return Ok(Some(location));
             }
         }

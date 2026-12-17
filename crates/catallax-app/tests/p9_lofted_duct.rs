@@ -38,7 +38,7 @@ fn encloses(actual: &Enclosure, width: &Rational, expected: &str) {
 
 #[test]
 fn each_loft_builds_from_algebraic_charts() {
-    // On main both refused with loft.admissibility-unproven. The volumes are
+    // On main the outer loft refuses with loft.admissibility-unproven. The volumes are
     // the definition integrated in floating point, without Catallax, to about
     // 1e-10. A unit-wide enclosure keeps this test to seconds; at 1e-6 the
     // outer loft's enclosure also holds its witness (see

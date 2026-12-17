@@ -1,6 +1,6 @@
 # Lofted duct: lofts with algebraic chart coefficients
 
-ROADMAP 6.2 counts the phase-2 [lofted duct](../../tools/checkpoint/phase2/P9-lofted-duct.json) among its three target edit chains. Its outer loft runs from a 40 by 20 rounded rectangle at z = 0 to a radius-12 circle at z = 40; the inner loft from a 36 by 16 rounded rectangle at z = -1 to a radius-10 circle at z = 41. At the edit-chain recount on main a82cb6f23 the outer loft refuses, and the inner loft refuses the same way when built alone. This page records why, what changed and how the bodies now built were checked. The subtract that makes the duct is a separate change.
+ROADMAP 6.2 counts the phase-2 [lofted duct](../../tools/checkpoint/phase2/P9-lofted-duct.json) among its three target edit chains. Its outer loft runs from a 40 by 20 rounded rectangle at z = 0 to a radius-12 circle at z = 40; the inner loft from a 36 by 16 rounded rectangle at z = -1 to a radius-10 circle at z = 41. On main the duct's build stops at its outer loft. This page records why, what changed and how the bodies now built were checked. The subtract that makes the duct is a separate change.
 
 ## Why the carriers are algebraic
 

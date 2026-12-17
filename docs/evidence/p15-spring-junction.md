@@ -219,12 +219,51 @@ The thread's volume encloses 46.08 pi^2, the closed form for a round
 section of radius 0.6 turned 16 pi at radius 8. The threaded boss's volume
 encloses 10000 + 1282.304 pi + 23.04 pi^2.
 
+## Centroid of the threaded boss at the default accuracy
+
+At the default accuracy the centroid's x and y are close to zero, so the
+relative width of 1e-12 gives way to the absolute width of 1e-30. Their
+moments must then be enclosed to about 7.5e-27. Main refines every face to
+the same panel depth, and needs depth 5 at 128 bits for that. Measured on
+main at a 1G allowance, one thread, release build:
+
+| Round | Work | Moment width (x) |
+| --- | ---: | ---: |
+| volume and area | 12.9M | |
+| centroid, depths 0 to 3 at 64 bits | 21.8M | 2.2e-12 |
+| depth 4, 64 bits (rounding floor) | 24.0M | 2.8e-12 |
+| depth 4, 128 bits | 24.0M | 7.9e-22 |
+| depth 5, 128 bits | 48.0M | 1.9e-28 |
+
+That is 130.7M in all. A per-face trace of the depth 4 round at 128 bits
+shows where the width sits. The 18 boss cylinder faces take 42.7M of the
+48M depth 5 round, but each already contributes a moment width near 1e-32.
+The width is in the grouped screw walls and the two planar thread caps.
+
+[engine.rs](../../crates/catallax-measure/src/engine.rs) now records each
+curved face's last panel contribution. After a round that misses the
+target, a face whose contribution is within a quarter of its share of every
+component's target is marked narrow. The share is the target divided among
+the curved faces, so narrow faces together hold at most a quarter of it.
+The next round still runs as on main and refines every face. Only if that
+round spends the request's allowance do its charges go back, through
+`refund_on_refusal`, and the round runs again reusing the narrow faces.
+From then on every round reuses them. A request that fits its allowance
+keeps main's rounds, answer and work, because the bookkeeping charges
+nothing.
+
+At the 100M request allowance the threaded boss now returns its properties
+in 87,966,272 units, with 17,346,291 refunded from the depth 5 round that
+refined every face. The rerun of that round costs 5.3M. The centroid
+enclosure widths are 1.96e-32, 1.75e-32 and 2.47e-32. The enclosures
+contain the closed-form volume, `10000 + 1282.304 pi + 23.04 pi^2`, and the
+centroid height `(2 plate + 14 boss + 13 thread) / volume`.
+`threaded_boss_properties_at_default_accuracy_fit_100m` in
+[p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
+checks both and that the full round was tried first.
+
 ## What is still open
 
-- At accuracy 1e-12 the centroid of the threaded boss exhausts 100M. Its
-  volume and area fit. The boss wall is a cylinder face bounded by about
-  150 wall rows, every refinement integrates each row again, and the last
-  rounds run at 128 bits.
 - Display of the thread alone takes 143M work, as before. Display of the
   threaded boss takes 68M. Certified display of the whole part exhausts
   400M.

@@ -390,6 +390,14 @@ The current face still passes its domain checks. Reuse replays both the
 refinement allowance debit and the operation's cancellation checkpoints
 before the contribution is added to the body sum.
 
+Every refinement round first refines every curved face, as it always has.
+If that round spends the request's allowance, its charges go back and it
+runs again with the narrow faces' last contributions in place of new
+panels. A face is narrow when its contribution is within a quarter of its
+share of every component's remaining target. From then on every round
+reuses them. A request that fits its allowance keeps the same rounds,
+answer and work.
+
 No test fails for speed. A benchmark target measures and prints:
 
 1. time of each property against requested accuracy (`10^-6` to `10^-30`) for each primitive and the bodies of cases 7 to 13;

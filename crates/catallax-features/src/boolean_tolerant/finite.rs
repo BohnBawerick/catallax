@@ -23,6 +23,21 @@ pub(crate) struct Provenance {
 }
 
 impl Provenance {
+    pub(crate) fn spline(
+        model: &Model,
+        body: BodyId,
+        step: &str,
+        edge: EdgeId,
+        built: crate::fillet::numerical::NumericalFilletBuilt,
+    ) -> Result<(NumericalBody, Self), Refusal> {
+        let mut source = Self::rolling(model, body, step, Vec::new());
+        let (admitted, strip) = built.into_rolling(edge, &source.retained)?;
+        source
+            .strips
+            .insert(format!("{step}/blend/{edge:?}"), strip);
+        Ok((admitted, source))
+    }
+
     pub(crate) fn rolling(
         model: &Model,
         body: BodyId,

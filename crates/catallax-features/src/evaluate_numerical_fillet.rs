@@ -512,16 +512,15 @@ impl Context {
                         role: Role::Blend { edge: name },
                     }],
                 );
-                let body = crate::fillet::numerical::build(
+                let built = crate::fillet::numerical::build(
                     source,
                     &edge_key,
                     step.as_str(),
                     radius.clone(),
                     tolerance,
                     dec,
-                )?
-                .body()
-                .clone();
+                )?;
+                let (body, provenance) = Provenance::spline(model, target.body, step.as_str(), *edge, built)?;
                 let origins = body
                     .definition()
                     .faces
@@ -543,9 +542,10 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
-                    provenance: None,
+                    provenance: Some(Arc::new(provenance)),
                 });
             }
+
             // A corner verdict belongs to the selected edges, not to the
             // rolling ball's later contact proof or a chain's closure.
             let general_fan = matches!(rounding, Rounding::Curvature { .. });

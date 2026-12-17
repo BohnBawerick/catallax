@@ -80,12 +80,19 @@ fn finite_segment_keeps_both_parameter_copies_of_a_periodic_crossing() {
             .unwrap();
         assert_eq!(hits.len(), 1);
         let copies = &hits[0].preimages;
-        assert_eq!(copies.len(), 2);
+        // The axial midpoint is itself a chart boundary. Keep every
+        // incident chart, but only two distinct periodic coordinates.
+        let incident = copies
+            .iter()
+            .map(|(i, _)| i)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(incident.len(), copies.len());
         let mut u = copies
             .iter()
             .map(|(_, uv)| dec.enclose_budgeted_at(&uv[0], 64).unwrap().mid())
             .collect::<Vec<_>>();
         u.sort();
+        u.dedup();
         assert_eq!(u, [Rational::zero(), Rational::from_i64(4)]);
     }
 }

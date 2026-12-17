@@ -1091,6 +1091,198 @@ pub(crate) fn curve_arcs(
     ))
 }
 
+/// The section graph of a solid's boundary, or of the listed faces of it,
+/// with the faces of a surface body. The sheet has no inside, so only face
+/// pairs and their carriers decide where the two meet.
+pub(crate) fn sheet_section(
+    model: &mut Model,
+    target: BodyId,
+    sheet: BodyId,
+    faces: Option<&[FaceId]>,
+    dec: &mut Decider,
+) -> Answered<IntersectionGraph> {
+    assert_ne!(target, sheet, "a sheet section needs two bodies");
+    if model.body(target).kind != BodyKind::Solid {
+        return Err(refusal("boolean.not-solid", "the target is not solid"));
+    }
+    if model.body(sheet).kind != BodyKind::Surface {
+        return Err(refusal(
+            "boolean.imprint-tool-kind",
+            "a sheet section takes a surface body",
+        ));
+    }
+    // Every face of the target takes part: a cut leaves a face where it
+    // crosses a neighbouring face's support. Only the chosen faces keep
+    // their cuts.
+    let first = model.faces_of_body(target);
+    let second = model.faces_of_body(sheet);
+    let mut graph = section_inputs(
+        model,
+        Inputs {
+            bodies: [target, sheet],
+            first: &first,
+            second: &second,
+            arrangement_vertices: None,
+            multiway: false,
+            clip: None,
+            carrier_exclusions: true,
+        },
+        true,
+        dec,
+    )
+    .map_err(|mut refusal| {
+        if refusal.code == "boolean.classify-ambiguous" {
+            refusal.code = "boolean.imprint-ambiguous";
+        }
+        refusal
+    })?;
+    if let Some(chosen) = faces {
+        let chosen: BTreeSet<FaceId> = chosen.iter().copied().collect();
+        graph.value.edges.retain_mut(|edge| {
+            edge.faces_of_first.retain(|face| chosen.contains(face));
+            !edge.faces_of_first.is_empty()
+        });
+    }
+    Ok(graph)
+}
+
+/// How the free edges of a sheet, those that bound one sheet face, meet a
+/// solid. The section of a sheet ends a cut where it crosses a support of
+/// the target; a free edge has no neighbouring sheet face whose support
+/// would end a cut there, so a sheet is cut correctly only where its free
+/// edges stay clear of the target. This finds where they do not.
+#[derive(Default)]
+pub(crate) struct FreeEdges {
+    /// A free edge meets the target's closed material.
+    pub(crate) meets_material: bool,
+    /// Target faces whose interior a free edge crosses, ending a cut there.
+    pub(crate) inside_faces: BTreeSet<FaceId>,
+}
+
+pub(crate) fn sheet_free_edges(
+    model: &mut Model,
+    target: BodyId,
+    sheet: BodyId,
+    dec: &mut Decider,
+) -> Result<FreeEdges, Refusal> {
+    const CODE: &str = "boolean.imprint-ambiguous";
+    let mut uses: BTreeMap<catallax_topology::EdgeId, usize> = BTreeMap::new();
+    for face in model.faces_of_body(sheet) {
+        for lp in &model.face(face).loops {
+            if let Loop::Coedges(coedges) = model.loop_(*lp) {
+                for coedge in coedges {
+                    *uses.entry(model.coedge(*coedge).edge).or_default() += 1;
+                }
+            }
+        }
+    }
+    let free: Vec<catallax_topology::EdgeId> = uses
+        .into_iter()
+        .filter_map(|(edge, count)| (count == 1).then_some(edge))
+        .collect();
+    let mut found = FreeEdges::default();
+    if free.is_empty() {
+        return Ok(found);
+    }
+    let faces = model.faces_of_body(target);
+    let mut trimmed = crate::trim_bounds::TrimBounds::for_faces(model, faces.iter());
+    // An edge whose box is apart from the target's meets none of it.
+    let bounds = trimmed.solid_box(model, &faces, dec);
+    let surfaces: Vec<SurfaceId> = faces
+        .iter()
+        .map(|&face| model.face(face).surface)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut points = Vec::new();
+    for vertex in model.vertices_of_body(target) {
+        canonical_point(model, &mut points, model.vertex(vertex).point, dec, CODE)?;
+    }
+    let mut regions = RegionCache::default();
+    for edge in free {
+        dec.charge_work(1)?;
+        if let Some(bounds) = &bounds
+            && trimmed.edge_outside(model, edge, bounds, dec)
+        {
+            continue;
+        }
+        let curve = model.edge(edge).curve;
+        let (start, end) = crate::geometry::natural_ends(model, edge);
+        let start = start
+            .map(|point| canonical_point(model, &mut points, point, dec, CODE))
+            .transpose()?;
+        let end = end
+            .map(|point| canonical_point(model, &mut points, point, dec, CODE))
+            .transpose()?;
+        let (hits, _, _) = carrier_hits(
+            model,
+            curve,
+            &surfaces,
+            &mut points,
+            false,
+            &mut trimmed,
+            dec,
+        )?;
+        let mut touches = false;
+        for hit in hits {
+            let hit = canonical_point(model, &mut points, hit, dec, CODE)?;
+            let on_edge = match (start, end) {
+                (Some(from), Some(to)) if from != to => {
+                    on_arc(model, curve, Some(from), Some(to), hit, dec, CODE)?
+                }
+                _ => true,
+            };
+            if !on_edge {
+                continue;
+            }
+            let holders = containing_faces(model, &faces, hit, &mut regions, dec)?;
+            if holders.is_empty() {
+                continue;
+            }
+            touches = true;
+            // A point on one face only is inside it; on an edge or vertex it
+            // lies on two or more.
+            if let [face] = holders.as_slice() {
+                found.inside_faces.insert(*face);
+            }
+        }
+        if touches {
+            found.meets_material = true;
+            continue;
+        }
+        // Clear of the boundary, the edge is wholly inside or outside, so any
+        // of its points decides. A point the classifier cannot settle, as one
+        // whose rays run along a ruling of a face, gives way to another.
+        let middle = curve_sample(model, curve, start, end, dec)?;
+        let mut undecided = None;
+        for attempt in 0..3 {
+            let sample = match attempt {
+                0 => middle,
+                1 => curve_sample(model, curve, start, Some(middle), dec)?,
+                _ => curve_sample(model, curve, Some(middle), end, dec)?,
+            };
+            let position = model.geom().position(sample);
+            match crate::containment::classify_point(model, target, &position, dec) {
+                Outcome::Proven(crate::Containment::Outside) => {
+                    undecided = None;
+                    break;
+                }
+                Outcome::Proven(crate::Containment::Inside) | Outcome::ProvenCoincident(_) => {
+                    found.meets_material = true;
+                    undecided = None;
+                    break;
+                }
+                Outcome::NotExact(n) => undecided = Some(crate::geometry::undecided(CODE, n)),
+                Outcome::Refused(error) => undecided = Some(error),
+            }
+        }
+        if let Some(error) = undecided {
+            return Err(error);
+        }
+    }
+    Ok(found)
+}
+
 /// The section graph. `prune` enables optional finite-face exclusions.
 pub(crate) fn section(
     model: &mut Model,

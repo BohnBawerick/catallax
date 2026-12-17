@@ -487,6 +487,8 @@ In version 6, the B-rep evaluator can also resolve a single selected planar face
 
 Version 6 also resolves one selected curved face with a global equation, a cylinder, cone, sphere, torus or elliptic cylinder, on any evaluated target, once the stock and circle-cylinder paths decline it. The extrusion and a copy of the trimmed face share one arrangement. Each cell is classified from the exact real roots of the face's equation along its sweep line. A cap cell stays when no earlier root lies on the trimmed face. A wall or start cell stays when the first root on the trimmed face lies ahead of it. Bores, second sheets and the back of a round therefore resolve to the first hit on the selected face, not on its support. A profile corner whose sweep line has no positive hit on the closed trimmed face, and does not lie on it, reports `features.limit-missed`: the face is compact, so interior profile points beside that corner miss it too. A first hit that jumps across the face's trim inside the profile needs a curtain that this path does not build, and reports `features.unsupported-curved-limit`.
 
+A selected spline face, such as a rational patch of a loft or of a revolved or swept spline, takes the same arrangement and cell rule. Its roots along a sweep line come from the support's exact line intersection instead of an equation. A Bézier extrusion wall outside the chart path below takes this path too. A sweep line whose hits the support cannot settle reports `features.unsupported-curved-limit`. Where a cap is oriented, its normal is the support's normal at the cap point. When the arrangement itself refuses, as for spline pairs outside intersector coverage, the limit reports `features.unsupported-curved-limit` as before; a missed limit still reports `features.limit-missed`.
+
 Version 6 also lets a finite Bézier extrusion wall limit a rectangular profile in its chord and generator chart. The profile must project inside the selected wall's trims. Exact section parameters restrict the original control points and produce the cap and four profile walls. This path uses rational section coordinates and a sweep perpendicular to the chord and generators.
 
 Silhouettes, tangencies, other profile and target combinations, and general spline limits may still require an intersection or whole-profile proof. `features.unsupported-curved-limit` reports the missing proof. `features.limit-missed` reports a cap that cannot cover the profile. `features.limit-parallel` reports a sweep direction in a selected planar cap.
@@ -1178,7 +1180,7 @@ The guide/twist 90° → 180° and helical-twist 30° → 45° cases likewise bu
 
 **Definition.** Loops correspond by their place in each section's `start` list, which must cover every loop once. All sections have the same number of loops. Walk each loop from its designated segment in stored order. Version 4 uses the following rational charts instead of fraction of arc length.
 
-A line has its affine chart over `[0,1]`. Split a circular arc of directed angle `φ` into `ceil(|φ|/90°)` equal-angle spans, each at most 90 degrees. Each span uses a rational quadratic Bezier chart with endpoint controls `P0,P2`, middle control `P1` at the intersection of the endpoint tangents, and weights `1, cos(span_angle/2), 1`. Subdivision endpoints and weights are algebraic and retain exact branch selectors. A full circle starts at local `centre + (radius,0)`, goes counterclockwise and has four quarter-circle spans. Assign equal parameter intervals to the spans of each original segment.
+A line has its affine chart over `[0,1]`. Split a circular arc of directed angle `φ` into `ceil(|φ|/90°)` equal-angle spans, each at most 90 degrees. Each span uses a rational quadratic Bezier chart with endpoint controls `P0,P2`, middle control `P1` at the intersection of the endpoint tangents, and weights `1, cos(span_angle/2), 1`. Subdivision endpoints and weights are algebraic and retain exact branch selectors. A full circle starts at local `centre + (radius,0)`, goes counterclockwise and has four quarter-circle spans. An ellipse or elliptic arc takes the chart of the circle or arc it becomes under the profile's affine reduction (section 2.1), mapped back by that reduction's linear map with the same weights: a full ellipse starts at `centre + axis` and runs toward the second semi-axis. Assign equal parameter intervals to the spans of each original segment.
 
 For a loop with `m` original segments, assign its segment `j` the interval `[j/m,(j+1)/m]` of a common loop parameter `u`. Within that interval use the segment's chart above. Take the union of all segment and chart breakpoints from corresponding loops in all sections and refine each chart at those exact rational values. This permits unequal segment counts without changing any authored id. It makes the correspondence explicit and reproducible; it is not nearest-point matching or equal arc length.
 
@@ -1201,16 +1203,18 @@ The Rust schema retains `sections`, their ordered per-loop `start` ids and `shap
 
 #### 4.12.1 Guide rails
 
-A loft with `rails` is a different solid from the plain loft above. Its stations follow the rails. It is built only as a numerical body, by `catallax_app::numerical_sweeps::build` under the caller's stated tolerance `T`, and admitted like a numerical sweep (section 4.11.2). The exact application entry refuses it with `loft.requires-numerical-evaluation`.
+A loft with `rails` is a different solid from the plain loft above. Its stations follow the rails. It is built only as a numerical body, by `catallax_app::numerical_sweeps::build` under the caller's stated tolerance `T`, and admitted like a numerical sweep (section 4.11.2). The exact application entry refuses it with `loft.requires-numerical-evaluation`. Where the exact plain loft has no certificate and refuses with `loft.admissibility-unproven`, such as sections on planes at right angles, the numerical entry fits the plain loft the same way, with no rails and no station map.
 
-**Rails.** A rail is a path step with one segment: a line, a spline, or an arc of less than a half turn. One or two rails are built. A rail crosses the plane of every section once, in section order. Where it crosses the first section's plane it meets a point of one loop of the first section, at the common loop parameter `u*` of section 4.12. At every other section the rail must pass within `T/4` of that section's point at the same `u*`. A rail therefore never pairs points differently from the authored starts.
+**Rails.** A rail is a path step with one segment: a line, a spline, or an arc of less than a half turn. One to sixteen rails are built. A rail crosses the plane of every section once, in section order. Where it crosses the first section's plane it meets a point of one loop of the first section, at the common loop parameter `u*` of section 4.12. At every other section the rail must pass within `T/4` of that section's point at the same `u*`. A rail therefore never pairs points differently from the authored starts.
 
 **Stations.** Let the sections stand at station parameter `s = 0, 1, ..., n-1`. The plain loft at `s` is the section 4.12 interpolation of every chart control at `s`: linear for `"ruled"`, the natural cubic for `"smooth"`. At a section the station is the section itself. Between sections `i` and `i+1`, each rail's guided point `g` is the plain station's point at `u*`. Its target is where the rail crosses the plane through `g` whose normal blends the two sections' normals linearly in `s`. The station is the plain station moved by a map that puts every guided point on its target:
 
 - With one rail, let `c` be the mean of the plain station's points at the common chart breakpoints, and `d` the unit direction of the derivative of `c` in `s`. The map keeps each point's component along `d`, shifts it along `d` by the difference between the target and `g` in that direction, and turns and sizes its part across `d` about `c` so that `g` lands on its target.
 - With two rails, the map is `x -> r1 + k R (x - g1)`. `R` is the smallest rotation that takes the direction of `g2 - g1` to that of `r2 - r1`, and `k = |r2 - r1| / |g2 - g1|`.
+- Two rails can keep two planes instead. A column of charts that lies in one plane in every section lies in it at every plain station, which is an affine combination of the sections. When two such planes cross and each holds one rail, write a point as `o + a d + b e1 + c e2`, where `o` and `d` give the line the planes meet in and `e1`, `e2` lie in the first and second plane across `d`. The map is `a -> a + s1 b + s2 c`, `b -> k1 b`, `c -> k2 c`, with `k_j` and `s_j` set by the rail in plane `j` so its guided point lands on its target. Both planes and their line stay where they are, so a half body's flat sides stay flat. When a target leaves its plane or a size is not positive, the station is turned as above.
+- With three to sixteen rails, each straight chart of the common layout is first raised to a cubic, and every chart is split exactly into equal parameter pieces, eight or twice the number of rails if that is more, so a station has controls between its guided points. The sections' curves and correspondence are unchanged. The map then moves controls in two parts. The affine part keeps each control's offset along the blended normal `m` and maps its offset across `m`, about the mean `a` of the guided points, by the linear map that best takes the guided points' offsets to the targets' offsets about their mean `q`, in least squares. It is exact for three rails. What is left is taken up by the field `f(x) = sum_j w_j / sqrt(|x - g_j|^2 + c^2)`, where `c` is the mean distance from each guided point to its nearest other. A chart's point is linear in its controls for fixed weights, so the weights `w_j` solve the linear system that puts every guided point of the moved controls on its target, and every point of the station moves alike: charts that meet still meet. A control beside a tangent joint of two charts of degree two or more takes the first-order expansion of each term about the joint instead, so the joint stays tangent.
 
-These maps adapt the station maps of solidcore's guided loft ([THIRD-PARTY](THIRD-PARTY.md#solidcore-guided-lofts)). solidcore lets a rail guide a different section point at each section. Here the explicit correspondence fixes `u*`, so the guided edge is one curve of the skin.
+These maps adapt the station maps and the warp of solidcore's guided loft ([THIRD-PARTY](THIRD-PARTY.md#solidcore-guided-lofts)). solidcore lets a rail guide a different section point at each section. Here the explicit correspondence fixes `u*`, so the guided edge is one curve of the skin.
 
 **Fit and certificate.** Stations start at the sections. Each span between neighbouring stations is one cubic in `s` through the stations at its ends and its thirds, as in the numerical sweep. The edge a rail guides is the fit's curve at `u*`. Its weight does not vary along the span, so it is a polynomial cubic. The rail's parameter is carried by the cubic through the rail's parameters at the same four stations, composed exactly with the rail's Bezier form within one knot span, and linearly otherwise. The largest Bernstein coefficient of the difference, in exact rationals and divided by the rail's least composed weight, bounds the distance between the two curves both ways: every point of either lies within it of the other. A span is split at its middle while a rail's bound exceeds `T` or the fit misses its stations by more than `T/4` at seven sampled points. At 4096 spans the loft refuses with `loft.rail-station-cap` and names the largest rail bound and sampled fit error reached. No tolerance is enlarged. `SweepChecks::rail_bounds_mm` reports each rail's largest bound.
 
@@ -1218,7 +1222,7 @@ An arc rail of angle `theta` below a half turn is the exact rational quadratic f
 
 **Names.** As section 4.12: `start`, `end` and `side.segment` of the first section. Each span is a separate face with the same origin.
 
-**Refusals.** `loft.rails-unsupported` for three or more rails; a warped station map is not built. `loft.rail-kind` for a helix or an arc of a half turn or more, and `sweep.numerical-definition` for a rail of several segments. `loft.rail-crossing` when a rail does not cross each section's plane once and in order, or misses a station's plane between two sections. `loft.rail-off-section` when a rail misses a section's point at `u*`. `loft.rail-centre` when one rail passes through the loft's middle. `loft.rails-meet` when two rails start at one point or close a station to nothing. `loft.rails-empty` for empty sections. Rails in version 3 and a rail named twice are recipe errors.
+**Refusals.** `loft.rails-unsupported` for more than sixteen rails. `loft.rails-in-line` when three or more guided points of a station lie on one line, so no map across the station fits them. `loft.rails-too-close` when the field's system is singular. `loft.rail-kind` for a helix or an arc of a half turn or more, and `sweep.numerical-definition` for a rail of several segments. `loft.rail-crossing` when a rail does not cross each section's plane once and in order, or misses a station's plane between two sections. `loft.rail-off-section` when a rail misses a section's point at `u*`. `loft.rail-centre` when one rail passes through the loft's middle. `loft.rails-meet` when two rails start at one point, or two rails close a station to nothing. `loft.rails-empty` for empty sections. Rails in version 3 and a rail named twice are recipe errors.
 
 #### 4.12.2 Section matching proposal
 
@@ -1537,42 +1541,59 @@ Version 5 adds `mesh_decimate`: a closed triangle mesh with edges collapsed towa
 
 ### 4.23 Imprint
 
-Version 6 adds `imprint`: the target with its faces cut where a tool body's boundary meets them.
+Version 6 adds `imprint`: the target with its faces cut where a tool meets them.
 
 | Parameter | Value |
 |---|---|
 | `target` | body `A` |
-| `tool` | body `B` |
+| `tool` | body `B`; absent when `path` is given |
+| `path` | a path `C`, in place of `tool` |
+| `direction` | optional with `path`: a nonzero vector `d` |
+| `faces` | optional with `direction`: face references; absent or empty means every face |
 
-**Definition.** The point set is `A`. Each face of `A` is cut along the curves where the boundary of `B` meets it, and the cuts stay as edges. A tool that misses `A`, or an empty tool, leaves the faces of `A` as they are.
+**Definition.** The point set is `A`. Each face of `A` is cut along curves, and the cuts stay as edges:
+
+- With `tool`, along the curves where the boundary of `B` meets the face. A tool that misses `A`, or an empty tool, leaves the faces of `A` as they are.
+- With `path` alone, along the curves of `C` that lie on the face.
+- With `path` and `direction`, along the curves where the sheet `S` meets the face. `S` is the set of points `c + t d` for every `c` on `C` and every real `t`: the path swept along `d` both ways. Only the faces that `faces` chooses are cut.
 
 **Names.** None made. Each piece keeps the set of the face it came from (rule 3 of section 3.2), so a reference to that origin resolves to every piece. A reference with `near` (section 3.4) picks one.
 
-**Impossible.** A target or tool with no material, such as a surface body.
+**Impossible.** A target with no material, and a tool with no material, such as a surface body. A cut whose end lies inside a face, because a face holds no edge with a free end: `boolean.imprint-open-end`. One cut from rim to rim of a closed band, which leaves the band in one piece with a slit: `boolean.imprint-slit`. A path curve that lies on no face of `A`: `boolean.imprint-off-body`. A path that does not sweep a sheet along `d`: a line along `d` (`features.sheet-along-direction`) or an arc whose plane holds `d` (`features.sheet-arc-in-plane`).
 
 - **The cuts break the maximal face structure on purpose.** An imprint exists to keep edges between faces on one surface, so its own result is the second exception of section 1.4. A later step that sews faces, such as a boolean or a split, merges the pieces back. The alternative is keeping imprint edges through every later step. Each operation would then have to tell an imprint edge from a redundant one, and existing recipes would make different faces.
-- **The tool is a body.** To imprint a sketch on a face, extrude the sketch through the face and imprint with that body. Curves alone have no recipe step that makes them a body. The kernel call `catallax_boolean::imprint_body` also takes a wire body whose curves lie on the target.
+- **A path is projected along a direction, both ways.** A sweep along a direction is exact for every path the language has: a line sweeps a plane, an arc a circular or elliptic cylinder, and a spline span a ruled rational patch. OpenCASCADE's cylindrical projection (`BRepProj_Projection`) also projects both ways; `faces` chooses which faces take the cut. The alternative, a projection along face normals, gives curves of higher degree that have no exact representation here. Normal projection, wrapping and projection from a point are not covered.
+- **A tool is a body or a path.** To imprint a sketch, use a path with the same segments. The kernel call `catallax_boolean::imprint_body` also takes a wire body whose curves lie on the target, or a surface body. `imprint_faces` cuts only chosen faces.
 
 ### 4.24 Split
 
-Version 6 adds `split`: the part of a body on one side of a plane.
+Version 6 adds `split`: the part of a body on one side of a plane or a sheet.
 
 | Parameter | Value |
 |---|---|
 | `target` | body `A` |
-| `plane` | a placement; its local `z = 0` plane is the cut and its local `+z` the normal `n` |
-| `keep` | `"above"`, the side `n` points to, or `"below"` |
+| `plane` | a placement; its local `z = 0` plane is the cut and its local `+z` the normal `n`. Absent when `path` is given |
+| `path` | a path `C`, in place of `plane` |
+| `direction` | with `path`: a nonzero vector `d` |
+| `keep` | `"above"`, the side the normal points to, or `"below"` |
 
-**Definition.** With `H` the closed half-space of points `p` with `(p - o)·n >= 0`, where `o` is the plane's origin, `above` is `A ∩* H` and `below` is `A −* H`, regularised (section 1.4).
+**Definition.** With a plane, and `H` the closed half-space of points `p` with `(p - o)·n >= 0`, where `o` is the plane's origin, `above` is `A ∩* H` and `below` is `A −* H`, regularised (section 1.4).
 
-**Names.** `cut` for the faces on the plane. Every other face follows rules 2 to 4 of section 3.2.
+With a path, the sheet `S` of section 4.23 cuts `A` into pieces: the closures of the components of `A` less `S`. At a point of `S` its normal is `T × d`, with `T` the path's tangent there. `above` is the union of the pieces that the normal points into where `S` bounds them, and `below` the union of the others.
 
-**Impossible.** Only what a boolean finds impossible. A plane that misses `A` keeps all of `A` on one side and nothing on the other.
+**Names.** `cut` for the faces on the plane or the sheet. Every other face follows rules 2 to 4 of section 3.2.
 
-- **One side per step.** Two steps give both parts. The alternative is one step that returns both parts. A step makes one body, and the two parts in one body would touch along the cut.
-- **A plane, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts, from one boolean each.
+**Impossible.** With a plane, only what a boolean finds impossible. A plane that misses `A` keeps all of `A` on one side and nothing on the other. With a path:
 
-The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
+- a sheet with an edge inside `A`, which does not cut through: `boolean.split-sheet-open`;
+- a piece with `S` on both of its sides, as when one cut crosses a tube, or a piece that `S` does not bound: `boolean.split-sheet-joins` or `features.split-side`;
+- a path that does not sweep a sheet along `d`, as in section 4.23.
+
+- **One side per step.** Two steps give both parts. The alternative is one step that returns both parts. A step makes one body, and the two parts in one body would touch along the cut. The kernel call `catallax_boolean::split_by_sheet` returns every piece with its side.
+- **A plane or a sheet, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts, from one boolean each.
+- **A sheet must cut through.** A sheet that ends inside the target would leave a face inside the material, which a solid cannot hold. The alternative, extending the sheet past its edges, would make geometry the recipe did not ask for; the kernel's exact sheet extension (`SplineSurfaceBody::extend`) does that as a separate step.
+
+The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds the sheet past the same sphere along `d`, imprints it on the target, keeps the sheet's pieces inside the target and sews each cell, pairing the uses of each sheet edge from the faces' senses. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
 
 ## 5. On-disk form
 

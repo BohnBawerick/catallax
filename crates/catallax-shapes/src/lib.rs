@@ -62,7 +62,7 @@ pub use offset_sweep::{
 };
 pub use point::{Meet, MeetOf, PointDef, Position};
 pub use pose::{Pose, Rotation};
-pub use rational_atlas::{AtlasChart, AtlasSection, RationalAtlas};
+pub use rational_atlas::{AtlasChart, AtlasCrossing, AtlasSection, RationalAtlas};
 pub use rational_patch::{
     AtlasPairMeeting, OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece,
     PatchPairBranch, PatchPairCurve, PatchPairIntersection, PatchPairSearch, PatchSectionBranch,

@@ -1,6 +1,7 @@
 //! Numerical fillet retention without an exact checkpoint or model conversion.
 
 use super::*;
+use crate::boolean_tolerant::finite::{self, Provenance};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
 use catallax_topology::{
     EdgeId, FaceId,
@@ -61,6 +62,7 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
+    provenance: Option<Arc<Provenance>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -263,6 +265,7 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -316,6 +319,7 @@ impl Context {
                 body: drilled.body,
                 origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -349,7 +353,17 @@ impl Context {
             step.as_str(),
             &|face| source.origins.get(face).cloned().unwrap_or_default(),
             dec,
-        )?;
+        )
+        .or_else(|error| {
+            // A fitted face may be disjoint. Let the ordinary walker exclude
+            // it or finish the Boolean before asking for a finite section.
+            if error.code == "boolean.tolerant-fitted-face"
+                && let Some(source_geometry) = source.provenance.as_deref()
+            {
+                finite::prepare(&source.body, Some(source_geometry), model, tool, dec)?;
+            }
+            Err(error)
+        })?;
         self.bodies.insert(
             step.clone(),
             Arc::new(NumericalFilletEvaluation {
@@ -357,6 +371,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -396,6 +411,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                provenance: None,
             }),
         );
         Ok(())
@@ -505,16 +521,15 @@ impl Context {
                         role: Role::Blend { edge: name },
                     }],
                 );
-                let body = crate::fillet::numerical::build(
+                let built = crate::fillet::numerical::build(
                     source,
                     &edge_key,
                     step.as_str(),
                     radius.clone(),
                     tolerance,
                     dec,
-                )?
-                .body()
-                .clone();
+                )?;
+                let (body, provenance) = Provenance::spline(model, target.body, step.as_str(), *edge, built)?;
                 let origins = body
                     .definition()
                     .faces
@@ -536,8 +551,10 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    provenance: Some(Arc::new(provenance)),
                 });
             }
+
             // A corner verdict belongs to the selected edges, not to the
             // rolling ball's later contact proof or a chain's closure.
             let general_fan = matches!(rounding, Rounding::Curvature { .. });
@@ -588,6 +605,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    provenance: None,
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -820,11 +838,13 @@ impl Context {
                         })
                 })
                 .collect::<Result<_, _>>()?;
+            let provenance = Provenance::rolling(model, target.body, step.as_str(), chains);
             Ok(NumericalFilletEvaluation {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
                 deformation: None,
+                provenance: Some(Arc::new(provenance)),
             })
         })()
         .map_err(|refusal: Refusal| {
@@ -1009,6 +1029,7 @@ impl Context {
                 body,
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
+                provenance: None,
             }),
         );
         Ok(())

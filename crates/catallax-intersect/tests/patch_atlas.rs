@@ -14,6 +14,78 @@ use catallax_shapes::{
 mod patch_fixtures;
 use patch_fixtures::{cutter, height_patch, r};
 
+#[test]
+fn finite_segment_crossings_follow_chart_and_traversal_orientation() {
+    for split in [false, true] {
+        for reverse in [false, true] {
+            let mut dec = Decider::default();
+            let mut rows = if split { vec![0, 1, 2] } else { vec![0, 2] };
+            if reverse {
+                rows.reverse();
+            }
+            let knots = if split {
+                vec![0, 0, 1, 2, 2]
+            } else {
+                vec![0, 0, 2, 2]
+            };
+            let source = BSplineSurface::new(
+                [1, 1],
+                [
+                    knots.into_iter().map(Rational::from_i64).collect(),
+                    [0, 0, 2, 2].map(Rational::from_i64).to_vec(),
+                ],
+                [rows.len(), 2],
+                rows.iter()
+                    .flat_map(|&x| {
+                        [0, 2].map(|y| {
+                            Point3::new(Real::from_i64(x), Real::from_i64(y), Real::zero())
+                        })
+                    })
+                    .collect(),
+                vec![Real::one(); 2 * rows.len()],
+                &mut dec,
+            )
+            .unwrap();
+            let [atlas]: [RationalAtlas; 1] =
+                RationalAtlas::partition(source, [false; 2], &mut dec)
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+            let at = |z| Point3::new(Real::one(), Real::one(), Real::from_i64(z));
+            for (a, b, fraction) in [(-1, 3, 0.25_f64), (3, -1, 0.75)] {
+                let hits = atlas.segment_crossings(&at(a), &at(b), &mut dec).unwrap();
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].preimages.len(), 1 + usize::from(split));
+                assert_eq!(
+                    enclose(&hits[0].fraction, &mut dec).to_bits(),
+                    fraction.to_bits()
+                );
+                assert_eq!(
+                    enclose(&hits[0].normal.z, &mut dec).is_sign_negative(),
+                    reverse
+                );
+            }
+            assert!(
+                atlas
+                    .segment_crossings(&at(1), &at(2), &mut dec)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                atlas
+                    .segment_crossings(&at(0), &at(1), &mut dec)
+                    .unwrap_err()
+                    .code,
+                "intersect.atlas-incidence"
+            );
+            let (answer, work) =
+                with_operation_budget(1, || atlas.segment_crossings(&at(-1), &at(3), &mut dec));
+            assert!(work.exhausted);
+            assert_eq!(answer.unwrap_err().code, "numbers.operation-budget");
+        }
+    }
+}
+
 /// The bicubic hill of the plane slice, as one atlas with a chart per span.
 fn hill_atlas(dec: &mut Decider) -> RationalAtlas {
     let source = height_patch(true, dec).carrier().clone();

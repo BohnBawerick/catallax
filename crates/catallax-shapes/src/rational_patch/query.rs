@@ -815,6 +815,34 @@ impl RationalPatch {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
+        let mut hits: Vec<(Real, Point3)> = Vec::new();
+        self.visit_line_roots(origin, direction, dec, |station, point, _, _, dec| {
+            let mut index = hits.len();
+            for (i, (previous, _)) in hits.iter().enumerate() {
+                match exact_sign(&(&station - previous), dec)? {
+                    Sign::Negative => {
+                        index = i;
+                        break;
+                    }
+                    Sign::Zero => return Ok(()),
+                    Sign::Positive => (),
+                }
+            }
+            hits.insert(index, (station, point));
+            Ok(())
+        })?;
+        Ok(hits.into_iter().map(|(_, point)| point).collect())
+    }
+
+    /// Keep the source preimage and one-sided normal until the caller has
+    /// checked incidence. A root on a span boundary can be visited twice.
+    pub(crate) fn visit_line_roots(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        dec: &mut Decider,
+        mut visit: impl FnMut(Real, Point3, [Real; 2], Vector3, &mut Decider) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         let coordinates = [&direction.x, &direction.y, &direction.z];
@@ -828,7 +856,6 @@ impl RationalPatch {
         let pivot = pivot.ok_or_else(|| domain_error("a line direction must be nonzero"))?;
         let others = [[1, 2], [0, 2], [0, 1]][pivot];
         let values = [&origin.x, &origin.y, &origin.z];
-        let mut hits: Vec<(Real, Point3)> = Vec::new();
         for span in &self.data.spans {
             let residuals: [RealPoly; 3] = std::array::from_fn(|i| {
                 &span.coordinates[i] - &span.coordinates[3].scale(values[i])
@@ -840,7 +867,8 @@ impl RationalPatch {
             for at in roots(&equations, &span.domain, dec)? {
                 let point = span.point(&at);
                 let [u, v] = span.derivatives(&at);
-                if exact_sign(&u.cross(&v).dot(direction), dec)? == Sign::Zero {
+                let normal = u.cross(&v);
+                if exact_sign(&normal.dot(direction), dec)? == Sign::Zero {
                     return Err(unproven("the line is tangent to the finite rational patch"));
                 }
                 let xyz = [&point.x, &point.y, &point.z];
@@ -851,27 +879,10 @@ impl RationalPatch {
                         "a projected line root failed its original three-dimensional equations",
                     ));
                 }
-                let mut index = hits.len();
-                let mut duplicate = false;
-                for (i, (previous, _)) in hits.iter().enumerate() {
-                    match exact_sign(&(&station - previous), dec)? {
-                        Sign::Negative => {
-                            index = i;
-                            break;
-                        }
-                        Sign::Zero => {
-                            duplicate = true;
-                            break;
-                        }
-                        Sign::Positive => (),
-                    }
-                }
-                if !duplicate {
-                    hits.insert(index, (station, point));
-                }
+                visit(station, point, at, normal, dec)?;
             }
         }
-        Ok(hits.into_iter().map(|(_, point)| point).collect())
+        Ok(())
     }
 
     /// Conservative parameter cover of every preimage of a spatial box. A cover

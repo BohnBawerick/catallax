@@ -83,6 +83,55 @@ fn volume(built: &Built, expected: f64) {
     );
 }
 
+/// For faces the exact volume integrals do not cover yet, such as a trimmed
+/// piece of a joined spline face: a mesh whose every triangle is proved
+/// within the chord tolerance of its face. The solid between the mesh and the
+/// body lies within that distance of the mesh's faces, so the volumes differ
+/// by at most the tolerance times the meshed area.
+fn certified_mesh_volume(built: &Built, expected: f64) {
+    let options = catallax_mesh::MeshOptions {
+        chord_tolerance: Rational::parse("1e-4").unwrap(),
+        max_vertices: 4_000_000,
+        ..Default::default()
+    };
+    let (mesh, work) = with_operation_budget(100_000_000, || {
+        catallax_mesh::mesh_body(
+            &built.model,
+            built.result,
+            &options,
+            &mut Decider::default(),
+        )
+    });
+    let mesh = mesh.unwrap_or_else(|error| panic!("{error} ({work:?})"));
+    assert!(mesh.marks.is_empty());
+    let mesh = mesh.value;
+    let corners = |t: &catallax_mesh::Triangle| t.vertices.map(|i| mesh.positions[i]);
+    let (mut volume, mut slack) = (0.0, 0.0);
+    for face in &mesh.faces {
+        let chord = face.max_chord_error.to_f64_nearest();
+        for [a, b, c] in mesh.triangles[face.triangles.clone()].iter().map(corners) {
+            volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0;
+            let (u, v) = (
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            );
+            let normal = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            slack += chord * normal.iter().map(|x| x * x).sum::<f64>().sqrt() / 2.0;
+        }
+    }
+    eprintln!("mesh volume {volume} within {slack} of the body, against {expected}");
+    assert!(
+        (volume - expected).abs() <= slack + 1e-6 * expected,
+        "{volume} vs {expected} (slack {slack})"
+    );
+}
+
 /// Every face belongs to the extrusion, and it has a start, an end and walls.
 fn extrusion_names(built: &Built, step: &str) {
     let origins: Vec<_> = built
@@ -833,7 +882,6 @@ fn profiles_a_selected_cone_does_not_lie_over_are_refused_by_name() {
 /// at `v = z / 20` it meets the side at `x = 10 - 10 u v` with
 /// `u = (y + 10 - 10 v) / (20 - 10 v)`.
 #[test]
-#[ignore = "the arrangement refuses boolean.spline-chart: the twisted patch has no proved injective projection for face winding"]
 fn a_post_ends_on_a_twisted_loft_side() {
     let diamond = json!([[
         {"kind":"line","id":"d0","to":["10","0"]},
@@ -860,7 +908,7 @@ fn a_post_ends_on_a_twisted_loft_side() {
         let u = (y + 10.0 - 10.0 * v) / (20.0 - 10.0 * v);
         10.0 - 10.0 * u * v
     };
-    volume(
+    certified_mesh_volume(
         &built,
         simpson(|z| simpson(|y| 30.0 - hit(y, z), -2.0, 2.0), 8.0, 12.0),
     );
@@ -872,7 +920,6 @@ fn a_post_ends_on_a_twisted_loft_side() {
 /// `z = 2 - u^2 / 2` at `u = x - 2`. The unit disc about `(2, 2)` from
 /// `z = 3` holds `integral of 2 sqrt(1 - u^2) (1 + u^2 / 2) = 9 pi / 8`.
 #[test]
-#[ignore = "the arrangement refuses intersect.unsupported-pair: a cylinder against a Bezier extrusion is outside intersector coverage"]
 fn a_round_post_ends_on_a_bezier_extrusion_wall() {
     let built = build(&recipe(
         "round post to a Bezier wall",
@@ -890,5 +937,5 @@ fn a_round_post_ends_on_a_bezier_extrusion_wall() {
         "tool",
     ));
     extrusion_names(&built, "tool");
-    volume(&built, 9.0 * std::f64::consts::PI / 8.0);
+    certified_mesh_volume(&built, 9.0 * std::f64::consts::PI / 8.0);
 }

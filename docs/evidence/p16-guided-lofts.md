@@ -42,7 +42,8 @@ sections and the numerical plain loft only run where the old path refused.
 ## The case list
 
 The agreed P2 lists ([p2-case-lists.md](p2-case-lists.md)) hold no loft
-list. The proposed list takes solidcore's 17 rail tests
+list. **The owner agreed the list below as proposed on 17 December 2026.** It
+takes solidcore's 17 rail tests
 (`solidcore/tests/loft_rails.rs` at `tangency-labs/solidcraft`
 `5c447c9e`) and Catallax's own guided cases. Catallax lofts are solids, so
 open sections are closed by their radii or chords. The tests are in

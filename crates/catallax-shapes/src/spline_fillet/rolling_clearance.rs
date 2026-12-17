@@ -10,6 +10,7 @@ fn hull<const N: usize>(a: &[Ball; N], b: &[Ball; N]) -> [Ball; N] {
     std::array::from_fn(|i| a[i].hull(&b[i]))
 }
 
+#[derive(Debug)]
 pub(super) struct Motion {
     pub(super) centre: Box3,
     pub(super) velocity: Box3,
@@ -24,14 +25,16 @@ impl Motion {
     }
 }
 
+#[derive(Debug)]
 struct End {
     charts: [usize; 2],
     at: Box3,
     unique: Box3,
 }
 
+#[derive(Debug)]
 pub(super) struct Cell {
-    range: [Rational; 2],
+    pub(super) range: [Rational; 2],
     ends: [End; 2],
     motion: Motion,
     x: Box3,

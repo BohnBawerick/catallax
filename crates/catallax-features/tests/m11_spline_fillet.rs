@@ -630,15 +630,15 @@ fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend(
     };
     assert_eq!(step.as_str(), "slot");
     assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
-    println!("SLOT work={} {}", work.used, refusal.detail);
-    // The side was sectioned, but there is no whole-band proof yet.
+    // The entire rolling face is bounded. Publication still requires
+    // a complete clipped arrangement on the defining arc.
     assert!(
         refusal
             .detail
             .contains("#10 (rational atlas with 2 charts)")
             && refusal
                 .detail
-                .contains("rolling section lacks a continuous fit proof")
+                .contains("no clipped rolling section arrangement")
             && refusal.detail.contains("round/blend/"),
         "{refusal:?}"
     );
@@ -681,95 +681,80 @@ fn m11_smooth_edge_names_the_missing_cross_chart_proof() {
 }
 
 #[test]
-fn measure_rolling_cover() {
+fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
     use catallax_features::EvaluationOutcome;
-    let (result, build_work) = with_operation_budget(100_000_000, || {
-        evaluate_incremental_outcome(
-            &smooth_recipe(),
-            None,
-            &ImportFiles::default(),
-            &mut Decider::default(),
-        )
-    });
-    let EvaluationOutcome::Numerical(rounded) = result.unwrap() else {
-        panic!("expected a numerical round")
-    };
-    let strip = rounded
-        .body()
-        .definition()
-        .faces
-        .iter()
-        .find_map(|face| rounded.rolling_strip(&face.key))
-        .unwrap();
-    let tolerance = strip.spine().tolerance_mm();
-    let cap = &rounded.body().tolerances().cap_mm;
-    println!(
-        "ROLL construction={} charts={} stations={} sampled={} target={} cap={}",
-        build_work.used,
-        strip.surface().charts().len(),
-        strip.spine().nodes().len(),
-        strip.sampled_error_mm().to_f64_nearest(),
-        tolerance,
-        cap
-    );
-    let (refit, refit_work) =
-        with_operation_budget(100_000_000, || round_the_smooth_loft(&q("1/10")).0.unwrap());
-    println!(
-        "REFIT construction={} charts={} stations={} sampled={} fit_target={} proof_cap={}",
-        refit_work.used,
-        refit.fillet().surface().charts().len(),
-        refit.fillet().spine().nodes().len(),
-        refit.fillet().sampled_error_mm().to_f64_nearest(),
-        refit.fillet().spine().tolerance_mm(),
-        cap
-    );
-    let (branches, cost) = with_operation_budget(100_000_000, || {
-        let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
-            max_work: 100_000_000,
-            ..Default::default()
-        });
-        strip.offset_branches(&mut dec)
-    });
-    println!(
-        "GLOBAL work={} exhausted={} answer={:?}",
-        cost.used,
-        cost.exhausted,
-        branches.map(|meeting| meeting
-            .branches()
-            .iter()
-            .map(|b| (b.arcs().len(), b.is_closed()))
-            .collect::<Vec<_>>())
-    );
-    for (strip, tolerance) in [
-        (strip, tolerance),
-        (refit.fillet(), refit.fillet().spine().tolerance_mm()),
-    ] {
-        let (result, work) = with_operation_budget(2_000_000_000, || {
-            let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
-                max_work: 2_000_000_000,
-                ..Default::default()
-            });
-            strip.rolling_cover(tolerance, &mut dec)
-        });
-        println!("ROLL work={} exhausted={}", work.used, work.exhausted);
-        let cover = result.unwrap();
-        println!(
-            "ROLL leaves={} attempts={} worst={:.9e} regularity={:.9e} missed={}",
-            cover.leaves,
-            cover.attempts,
-            cover.upper.to_f64_nearest(),
-            cover.margin.to_f64_nearest(),
-            cover.gaps.len()
-        );
-        for (interval, problem) in &cover.gaps {
-            println!(
-                "GAP {:.14e} {:.14e} {problem}",
-                interval[0].to_f64_nearest(),
-                interval[1].to_f64_nearest()
+    let mut previous = None;
+    for workers in [1, 2, 4] {
+        catallax_numbers::set_threads(NonZeroUsize::new(workers));
+        let (result, work) = with_operation_budget(100_000_000, || {
+            let mut dec = Decider::default();
+            let EvaluationOutcome::Numerical(rounded) = evaluate_incremental_outcome(
+                &smooth_recipe(),
+                None,
+                &ImportFiles::default(),
+                &mut dec,
+            )
+            .unwrap() else {
+                panic!("expected a numerical round")
+            };
+            let body = rounded.body();
+            let (face, strip) = body
+                .definition()
+                .faces
+                .iter()
+                .find_map(|face| rounded.rolling_strip(&face.key).map(|strip| (face, strip)))
+                .unwrap();
+            let cover = strip.rolling_cover(&mut dec).unwrap();
+            let mut intervals = cover.intervals();
+            let [first, mut last] = intervals.next().unwrap();
+            for [a, b] in intervals {
+                assert_eq!(a, last);
+                last = b;
+            }
+            assert_eq!([first, last], strip.surface().source().domain()[0]);
+            assert!(cover.error_mm() <= strip.spine().tolerance_mm());
+            assert!(cover.error_mm() <= &body.tolerances().cap_mm);
+            assert_eq!(
+                cover.regularity_margin().sign(),
+                catallax_numbers::Sign::Positive
             );
+            for trim in face.loops.iter().flatten() {
+                for [tau, w] in &trim.uv {
+                    assert!(first <= tau && tau <= last);
+                    assert!((q("0")..=q("1")).contains(w));
+                }
+            }
+            let again = strip.rolling_cover(&mut dec).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&cover, &again));
+            (
+                cover.intervals().len(),
+                cover.error_mm().clone(),
+                cover.regularity_margin().clone(),
+            )
+        });
+        assert!(!work.exhausted);
+        let evidence = (result, work.used);
+        if let Some(previous) = &previous {
+            assert_eq!(&evidence, previous);
         }
-        assert!(cover.leaves > 0 && cover.margin.sign() == catallax_numbers::Sign::Positive);
+        previous = Some(evidence);
     }
+    catallax_numbers::set_threads(None);
+}
+
+#[test]
+fn tight_refit_stays_within_its_own_cap_after_a_budget_refusal() {
+    let (refit, _, limit) = round_the_smooth_loft(&q("1/10"));
+    let refit = refit.unwrap();
+    let (proof, work) =
+        with_operation_budget(1, || refit.fillet().rolling_cover(&mut Decider::default()));
+    assert!(work.exhausted);
+    assert_eq!(proof.unwrap_err().code, "numbers.operation-budget");
+    let (proof, work) = with_operation_budget(200_000_000, || {
+        refit.fillet().rolling_cover(&mut Decider::default())
+    });
+    assert!(!work.exhausted);
+    assert!(proof.unwrap().error_mm() <= &limit);
 }
 
 /// The smooth loft as a numerical body, with the edge between its two

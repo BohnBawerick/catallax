@@ -217,15 +217,28 @@ pub(crate) fn prepare(
                 ));
             }
             Authority::Rolling(strip) => {
+                if strip.law.is_some()
+                    || strip.section != catallax_shapes::NumericalFilletSection::Circular
+                    || strip.offsets.iter().any(|d| d.abs() != strip.radius)
+                {
+                    return Err(refuse(
+                        "boolean.tolerant-rolling-law",
+                        format!("face {} needs a section proof for its own law", face.key),
+                    ));
+                }
+                let proof = strip.fillet.rolling_cover(dec)?;
+                if proof.error_mm() > &body.tolerances().cap_mm {
+                    return Err(refuse(
+                        "boolean.tolerant-rolling-cap",
+                        format!("the certified carrier of {} exceeds the body cap", face.key),
+                    ));
+                }
                 rolling.push(format!(
-                    "{}: {} charts, {:?} strip on {:?}, radius {} mm, offsets {:?}, law {:?}",
+                    "{}: {} certified intervals on {:?}, radius {} mm",
                     face.key,
-                    strip.fillet.surface().charts().len(),
-                    strip.section,
+                    proof.intervals().len(),
                     strip.source.faces,
-                    strip.radius,
-                    strip.offsets,
-                    strip.law
+                    strip.radius
                 ));
                 continue;
             }
@@ -274,7 +287,7 @@ pub(crate) fn prepare(
         return Err(refuse(
             "boolean.tolerant-fitted-face",
             format!(
-                "rolling section lacks a continuous fit proof for {}; {}",
+                "no clipped rolling section arrangement for {}; {}",
                 rolling.join(", "),
                 pending.join("; ")
             ),

@@ -1,5 +1,6 @@
-//! Local rolling certificates on the actual stored cubic rows. A local fit
-//! bound alone says nothing about other offset branches or contact clearance.
+//! Constant-radius rolling certificates on the actual stored cubic rows.
+//! The global offset search and closest-point checks are independent of the
+//! local Krawczyk graph and Hermite remainder proofs.
 use super::*;
 use jets::{Meter, Solution, ball, magnitude};
 use std::collections::BTreeMap;
@@ -8,20 +9,30 @@ use std::collections::BTreeMap;
 mod global;
 use global::{Cell, Motion};
 
-/// Diagnostic cover. Only leaves counted in `leaves` have a fit and regularity bound.
-#[derive(Default)]
+/// Whole-domain certificate for a fitted rolling strip. Every cell covers
+/// both rails and the complete circular sector between them.
+#[derive(Debug)]
 pub struct RollingCover {
-    /// Number of certified station intervals, each over the entire arc.
-    pub leaves: usize,
-    /// Number of intervals tried including parents.
-    pub attempts: usize,
-    /// Largest certified position error in mm over the covered subset.
-    pub upper: Rational,
-    /// Smallest lower bound on the defining strip's area Jacobian.
-    pub margin: Rational,
-    /// Intervals that did not prove, with the local obstruction.
-    pub gaps: Vec<([Rational; 2], String)>,
+    upper: Rational,
+    margin: Rational,
     cells: Vec<Cell>,
+}
+
+impl RollingCover {
+    /// Two-sided position error in millimetres at corresponding parameters.
+    pub fn error_mm(&self) -> &Rational {
+        &self.upper
+    }
+
+    /// Lower bound on the norm of the defining strip's area Jacobian.
+    pub fn regularity_margin(&self) -> &Rational {
+        &self.margin
+    }
+
+    /// Contiguous station intervals of the certified graph.
+    pub fn intervals(&self) -> impl ExactSizeIterator<Item = [&Rational; 2]> {
+        self.cells.iter().map(|cell| cell.range.each_ref())
+    }
 }
 
 fn fail(reason: &str) -> Refusal {
@@ -326,22 +337,23 @@ impl Trial<'_> {
 }
 
 impl NumericalSplineFillet {
-    /// Search the finite complement as well as the locally fitted branch.
-    pub fn offset_branches(&self, dec: &mut Decider) -> Result<PatchPairIntersection, Refusal> {
-        let (_, [(a, da), (b, db)]) = self
-            .spine()
-            .coordinate_supports()
-            .ok_or_else(|| fail("not a coordinate-guided pair of atlases"))?;
-        a.offset_meeting(b, [da, db], dec)
+    /// Certify the full stored carrier at its construction target. Successful
+    /// proofs belong to this immutable fit, not to a face name. An aborted
+    /// attempt cannot poison a later request or warm a run-ahead writer.
+    pub fn rolling_cover(&self, dec: &mut Decider) -> Result<Arc<RollingCover>, Refusal> {
+        dec.charge_work(1)?;
+        if !catallax_numbers::shared_caches() {
+            return self.prove_rolling_cover(dec).map(Arc::new);
+        }
+        if let Some(proof) = self.cover.get() {
+            return Ok(Arc::clone(proof));
+        }
+        let cover = Arc::new(self.prove_rolling_cover(dec)?);
+        Ok(Arc::clone(self.cover.get_or_init(|| cover)))
     }
 
-    /// Measure the fit on coordinate-guided constant-radius circular strips.
-    /// The stored homogeneous Hermite data are read from the carrier itself.
-    pub fn rolling_cover(
-        &self,
-        target: &Rational,
-        dec: &mut Decider,
-    ) -> Result<RollingCover, Refusal> {
+    fn prove_rolling_cover(&self, dec: &mut Decider) -> Result<RollingCover, Refusal> {
+        let target = self.spine().tolerance_mm();
         let (axis, supports) = self
             .spine()
             .coordinate_supports()
@@ -350,8 +362,26 @@ impl NumericalSplineFillet {
         if stored.degrees() != [3, 2] || supports[0].1.abs() != supports[1].1.abs() {
             return Err(fail("not a circular strip"));
         }
+        let [(a, da), (b, db)] = supports;
+        let meeting = a.offset_meeting(b, [da, db], dec)?;
+        let [branch] = meeting.branches() else {
+            return Err(Refusal::new(
+                SPLINE_FILLET_SPINE,
+                "the finite offsets do not have a unique rolling branch",
+            ));
+        };
+        if branch.is_closed() {
+            return Err(Refusal::new(
+                SPLINE_FILLET_SPINE,
+                "a closed branch cannot select an open coordinate strip",
+            ));
+        }
         let mut pairs = BTreeMap::new();
-        let mut cover = RollingCover::default();
+        let mut cover = RollingCover {
+            upper: Rational::zero(),
+            margin: Rational::zero(),
+            cells: Vec::new(),
+        };
         let nodes = self.spine().nodes();
         let displacement = |i: usize| &nodes[nodes.len() - 1].centre[i] - &nodes[0].centre[i];
         let coordinate = (0..3).max_by_key(|&i| displacement(i).abs()).unwrap();
@@ -415,7 +445,6 @@ impl NumericalSplineFillet {
                         seed,
                         projection,
                     };
-                    cover.attempts += 1;
                     trial.bound(interval.each_ref(), dec)
                 };
                 let answer = trial(key, dec).and_then(|first| {
@@ -462,14 +491,13 @@ impl NumericalSplineFillet {
                 });
                 let reason = match answer {
                     Ok((error, margin, cell)) if &error <= target => {
-                        cover.cells.push(cell);
                         cover.upper = cover.upper.max(error);
-                        cover.margin = if cover.leaves == 0 {
+                        cover.margin = if cover.cells.is_empty() {
                             margin
                         } else {
                             cover.margin.min(margin)
                         };
-                        cover.leaves += 1;
+                        cover.cells.push(cell);
                         continue;
                     }
                     Ok((error, _, _)) => format!("fit {:.5e}", error.to_f64_nearest()),
@@ -480,18 +508,18 @@ impl NumericalSplineFillet {
                     }
                     Err(e) => return Err(e),
                 };
-                if depth == 10 || (depth >= 6 && reason.starts_with("fit ")) {
-                    cover.gaps.push((interval, reason));
-                } else {
-                    let [low, high] = interval;
-                    stack.push(([mid.clone(), high], depth + 1));
-                    stack.push(([low, mid], depth + 1));
+                if depth == 10 {
+                    return Err(fail(&format!(
+                        "uncovered rolling interval [{}, {}]: {reason}",
+                        interval[0], interval[1]
+                    )));
                 }
+                let [low, high] = interval;
+                stack.push(([mid.clone(), high], depth + 1));
+                stack.push(([low, mid], depth + 1));
             }
         }
-        if cover.gaps.is_empty() {
-            global::check(&cover.cells, axis, supports, dec)?;
-        }
+        global::check(&cover.cells, axis, supports, dec)?;
         Ok(cover)
     }
 }

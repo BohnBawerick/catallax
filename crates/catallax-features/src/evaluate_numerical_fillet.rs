@@ -351,26 +351,48 @@ impl Context {
         let source = Arc::clone(&self.bodies[target]);
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
-        if let Some(geometry) = source.provenance.as_deref()
+        let certified = if let Some(geometry) = source.provenance.as_deref()
             && let Some(hit) = finite::incidence(&source.body, geometry, model, tool, dec)
         {
-            finite::prepare(&source.body, geometry, model, tool, Some(hit), dec)?;
-        }
+            Some(finite::prepare(
+                &source.body,
+                geometry,
+                model,
+                tool,
+                Some(hit),
+                dec,
+            )?)
+        } else {
+            None
+        };
+        let origins = |face: &str| source.origins.get(face).cloned().unwrap_or_default();
         let built = crate::boolean_tolerant::boolean(
             &source.body,
             &shells,
             kind,
             step.as_str(),
-            &|face| source.origins.get(face).cloned().unwrap_or_default(),
+            &origins,
+            certified.as_ref(),
             dec,
         )
         .or_else(|error| {
             // A fitted face may be disjoint. Let the ordinary walker exclude
             // it or finish the Boolean before asking for a finite section.
             if error.code == "boolean.tolerant-fitted-face"
+                && certified.is_none()
                 && let Some(source_geometry) = source.provenance.as_deref()
             {
-                finite::prepare(&source.body, source_geometry, model, tool, None, dec)?;
+                let certified =
+                    finite::prepare(&source.body, source_geometry, model, tool, None, dec)?;
+                return crate::boolean_tolerant::boolean(
+                    &source.body,
+                    &shells,
+                    kind,
+                    step.as_str(),
+                    &origins,
+                    Some(&certified),
+                    dec,
+                );
             }
             Err(error)
         })?;

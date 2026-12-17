@@ -279,15 +279,32 @@ fn thread_properties_at_default_accuracy_fit_100m() {
     );
 }
 
+fn assert_threaded_boss(found: &VolumeAreaCentroid, accuracy: &Accuracy) {
+    let pi = std::f64::consts::PI;
+    let [plate, boss, thread] = [10_000.0, 1280.0 * pi, (2.304 + 23.04 * pi) * pi];
+    let volume = plate + boss + thread;
+    let exposed_boss = 2.0 * pi * 8.0 * (20.0 - 8.0 * 1.2);
+    let area = 5800.0 + exposed_boss + screw_area(-pi / 2.0, pi / 2.0) + 0.36 * pi;
+    assert_properties(
+        found,
+        accuracy,
+        volume,
+        area,
+        [
+            0.0,
+            0.0,
+            (2.0 * plate + 14.0 * boss + 13.0 * thread) / volume,
+        ],
+    );
+}
+
 // The plate and the boss are planar and cylindrical faces beside the grouped
 // screw walls, so this request goes through every refinement choice of the
 // area: the walls' panels, the other faces' depth and the precision. An
 // engine that kept refining the wrong one would run out of the allowance or
-// return too wide an enclosure. At the default accuracy this body still
-// exhausts 100M on its centroid.
+// return too wide an enclosure.
 #[test]
 fn threaded_boss_properties_at_1e_9_fit_100m() {
-    let pi = std::f64::consts::PI;
     let (built, work) = build(prefix("threaded"), 100_000_000);
     let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     let accuracy = Accuracy {
@@ -300,21 +317,27 @@ fn threaded_boss_properties_at_1e_9_fit_100m() {
     let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
     assert!(found.marks.is_empty(), "{:?}", found.marks);
-    let [plate, boss, thread] = [10_000.0, 1280.0 * pi, (2.304 + 23.04 * pi) * pi];
-    let volume = plate + boss + thread;
-    let exposed_boss = 2.0 * pi * 8.0 * (20.0 - 8.0 * 1.2);
-    let area = 5800.0 + exposed_boss + screw_area(-pi / 2.0, pi / 2.0) + 0.36 * pi;
-    assert_properties(
-        &found.fitted,
-        &accuracy,
-        volume,
-        area,
-        [
-            0.0,
-            0.0,
-            (2.0 * plate + 14.0 * boss + 13.0 * thread) / volume,
-        ],
-    );
+    assert_threaded_boss(&found.fitted, &accuracy);
+}
+
+// At the default accuracy the centroid's x and y are near zero, so they must
+// meet the absolute width of 1e-30. Refining every face for that round spends
+// the 100M allowance; the round runs again keeping the boss cylinders, whose
+// contributions are already far inside their share, and refines only the
+// screw walls and the caps.
+#[test]
+fn threaded_boss_properties_at_default_accuracy_fit_100m() {
+    let (built, work) = build(prefix("threaded"), 100_000_000);
+    let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let accuracy = Accuracy::default();
+    let (found, work) = with_operation_budget(100_000_000, || {
+        threaded.properties(&accuracy, &mut Decider::default())
+    });
+    let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert!(work.refunded > 0, "the full round must have been tried first: {work:?}");
+    assert!(found.marks.is_empty(), "{:?}", found.marks);
+    assert_threaded_boss(&found.fitted, &accuracy);
 }
 
 #[test]

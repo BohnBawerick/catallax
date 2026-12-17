@@ -14,6 +14,7 @@ use catallax_shapes::{
 use catallax_topology::{FaceId, numerical::NumericalFace};
 
 mod clip;
+mod polygon;
 
 #[derive(Debug)]
 pub(crate) struct Provenance {
@@ -282,6 +283,13 @@ pub(crate) fn prepare(
                         format!("the certified carrier of {} exceeds the body cap", face.key),
                     ));
                 }
+                let band = polygon::Band {
+                    body,
+                    source,
+                    face,
+                    strip,
+                    proof: &proof,
+                };
                 let mut branches = 0;
                 for &id in tool_faces
                     .get_or_insert_with(|| model.faces_of_body(tool))
@@ -293,17 +301,14 @@ pub(crate) fn prepare(
                             "a nonplanar tool requires a regular surface-pair cover",
                         ));
                     };
-                    branches += proof
-                        .plane_sections(plane, dec)
-                        .map_err(|mut error| {
-                            error.detail =
-                                format!("{} against tool face {id:?}: {}", face.key, error.detail);
-                            error
-                        })?
-                        .len();
+                    branches += band.clip(model, id, plane, dec).map_err(|mut error| {
+                        error.detail =
+                            format!("{} against tool face {id:?}: {}", face.key, error.detail);
+                        error
+                    })?;
                 }
                 rolling.push(format!(
-                    "{}: {} certified intervals on {:?}, radius {} mm, {branches} plane components",
+                    "{}: {} certified intervals on {:?}, radius {} mm, {branches} clipped plane components",
                     face.key,
                     proof.intervals().len(),
                     strip.source.faces,

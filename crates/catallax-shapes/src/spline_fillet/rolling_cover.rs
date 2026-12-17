@@ -12,7 +12,7 @@ use global::{Cell, Motion};
 mod orientation;
 #[path = "rolling_section.rs"]
 mod section;
-pub use section::{RollingPlaneBranch, RollingPlanePiece, RollingPlaneRoot};
+pub use section::{RollingPlaneBranch, RollingPlanePiece, RollingPlaneRelation, RollingPlaneRoot};
 
 /// Whole-domain certificate for a fitted rolling strip. Every cell covers
 /// both rails and the complete circular sector between them.

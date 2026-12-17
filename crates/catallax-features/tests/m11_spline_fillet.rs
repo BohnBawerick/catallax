@@ -633,6 +633,7 @@ fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend(
         refusal.code, "boolean.tolerant-fitted-face",
         "{work:?}: {refusal:?}"
     );
+    println!("bounded slot: {work:?}, {}", refusal.detail);
     // The entire rolling face is bounded. Publication still requires
     // a complete clipped arrangement on the defining arc.
     assert!(

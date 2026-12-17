@@ -5,6 +5,9 @@
 use super::*;
 use crate::Plane;
 use catallax_numbers::Real;
+#[path = "rolling_partition.rs"]
+mod partition;
+pub use partition::RollingPlaneRelation;
 
 type Range = [Rational; 2];
 type Domain = [Range; 2];
@@ -39,6 +42,10 @@ pub struct RollingPlanePiece {
     pub ends: [RollingPlaneRoot; 2],
     /// Index of a coordinate in which the equation is strictly monotone.
     pub dependent: usize,
+    /// Direction of travel in the complementary, free coordinate.
+    pub free_increasing: bool,
+    /// Relation to each clipping plane in the requested order.
+    pub relations: Vec<RollingPlaneRelation>,
 }
 
 /// Maximal connected component on the finite band, before physical trimming.
@@ -193,6 +200,8 @@ impl Rectangle<'_> {
                 domain: self.domain.clone(),
                 ends: [start, end],
                 dependent,
+                free_increasing: along.unwrap_or_else(|| !across.unwrap()),
+                relations: Vec::new(),
             })),
             _ => Proof::Bisect(dependent),
         }
@@ -320,22 +329,29 @@ impl RollingCover {
         plane: &Plane,
         dec: &mut Decider,
     ) -> Result<Vec<RollingPlaneBranch>, Refusal> {
-        let n = &plane.normal;
-        let p = &plane.origin;
-        let mut coeff = |x: &Real| dec.enclose_budgeted_at(x, jets::BITS);
-        let [a, b, c] = [coeff(&n.x)?, coeff(&n.y)?, coeff(&n.z)?];
-        let d = ball(&Rational::zero())
-            - (&a * &coeff(&p.x)? + &b * &coeff(&p.y)? + &c * &coeff(&p.z)?);
-        let normal = [a, b, c, d];
+        self.partition_plane(plane, &[], dec)
+    }
+
+    /// In addition to the complete level set, isolate crossings with each
+    /// supporting plane of the tool boundary, in the same parameter space.
+    pub fn partition_plane(
+        &self,
+        plane: &Plane,
+        clips: &[Plane],
+        dec: &mut Decider,
+    ) -> Result<Vec<RollingPlaneBranch>, Refusal> {
+        let equations = partition::Planes::new(plane, clips, dec)?;
         let mut arcs = Vec::new();
         for cell in &self.cells {
+            let index = arcs.len();
             dec.charge_work(432)?;
             Rectangle {
                 base: &cell.range[0],
                 domain: [cell.range.clone(), unit()],
-                net: cell.sector.project(&normal),
+                net: cell.sector.project(equations.primary()),
             }
             .visit([0; 2], &mut arcs, dec)?;
+            equations.partition(cell, &mut arcs[index..], dec)?;
         }
         let start = self.cells[0].range[0].clone();
         let end = self.cells[self.cells.len() - 1].range[1].clone();

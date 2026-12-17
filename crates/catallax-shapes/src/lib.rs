@@ -88,10 +88,10 @@ pub use spline_fillet::{
     NumericalCornerRun, NumericalFilletCorner, NumericalFilletCut, NumericalFilletSection,
     NumericalFilletSpine, NumericalFilletSupport, NumericalRadiusLaw, NumericalSpineNode,
     NumericalSplineFillet, NumericalSurfaceCut, RailBorder, RailSpan, RollingCover,
-    RollingPlaneBranch, RollingPlanePiece, RollingPlaneRoot, SPLINE_FILLET_CLEARANCE,
-    SPLINE_FILLET_CUT, SPLINE_FILLET_DEFINITION, SPLINE_FILLET_DEVIATION, SPLINE_FILLET_IRREGULAR,
-    SPLINE_FILLET_RAIL_DOMAIN, SPLINE_FILLET_SPINE, SPLINE_FILLET_SUPPORT_SPANS,
-    SPLINE_FILLET_TARGET_NM, SplineFillet, SplineFilletDefinition,
+    RollingPlaneBranch, RollingPlanePiece, RollingPlaneRelation, RollingPlaneRoot,
+    SPLINE_FILLET_CLEARANCE, SPLINE_FILLET_CUT, SPLINE_FILLET_DEFINITION, SPLINE_FILLET_DEVIATION,
+    SPLINE_FILLET_IRREGULAR, SPLINE_FILLET_RAIL_DOMAIN, SPLINE_FILLET_SPINE,
+    SPLINE_FILLET_SUPPORT_SPANS, SPLINE_FILLET_TARGET_NM, SplineFillet, SplineFilletDefinition,
 };
 pub use spline_surface::{SplinePointParameters, SplineSupport, SplineSurface};
 pub use store::{

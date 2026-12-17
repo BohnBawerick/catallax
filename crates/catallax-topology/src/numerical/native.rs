@@ -120,6 +120,15 @@ impl<'a> BooleanEdgeBounds<'a> {
     }
 }
 
+/// A parameter range in increasing order.
+fn ordered(range: &[Rational; 2]) -> [&Rational; 2] {
+    if range[0] <= range[1] {
+        [&range[0], &range[1]]
+    } else {
+        [&range[1], &range[0]]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct EdgeCertificates {
     /// Edges to prove: new, changed, or certified with no bound to keep.
@@ -732,11 +741,62 @@ impl NumericalBody {
             .enumerate()
             .map(|(index, edge)| (edge.key.as_str(), (index, edge)))
             .collect();
+        // A new edge that is a piece of a proved edge, on the same curve and
+        // the same native face copies, keeps that edge's use bounds. Each one
+        // bounds the gap over the whole proved range, and the piece's range
+        // lies inside it.
+        let piece_of = |index: usize, edge: &NumericalEdge| -> Option<UseBounds> {
+            let [lo, hi] = ordered(&edge.parameters);
+            self.definition
+                .edges
+                .iter()
+                .enumerate()
+                .find_map(|(old_index, old)| {
+                    let [a, b] = ordered(&old.parameters);
+                    let uses = previous.get(&old_index)?;
+                    if lo < a
+                        || hi > b
+                        || std::mem::discriminant(&old.curve) != std::mem::discriminant(&edge.curve)
+                        || self.model.edge(handles[old_index]).tolerance.is_none()
+                        || old_uses[old_index].len() != new_uses[index].len()
+                        || !uses.values().all(|bound| bound <= &options.tolerance_mm)
+                        || !old.curve.same_definition(&edge.curve)
+                    {
+                        return None;
+                    }
+                    new_uses[index]
+                        .iter()
+                        .map(|&address @ (face, boundary, slot)| {
+                            let f = &definition.faces[face];
+                            let uv = new_native.get(&(f.key.as_str(), boundary, slot))?;
+                            old_uses[old_index]
+                                .iter()
+                                .find_map(|&old_address @ (of, ob, os)| {
+                                    let before = &self.definition.faces[of];
+                                    let old_uv = old_native.get(&(before.key.as_str(), ob, os))?;
+                                    (before.surface.same_definition(&f.surface)
+                                        && old_uv.curve.same_definition(&uv.curve))
+                                    .then(|| {
+                                        uses.get(&old_address).map(|bound| (address, bound.clone()))
+                                    })
+                                    .flatten()
+                                })
+                        })
+                        .collect::<Option<UseBounds>>()
+                })
+        };
         for (index, edge) in definition.edges.iter().enumerate() {
             let certified = keys.contains(edge.key.as_str());
             let Some(&(old_index, old)) = before.get(edge.key.as_str()) else {
                 if certify_changes {
-                    result.check.insert(index);
+                    match piece_of(index, edge) {
+                        Some(reused) => {
+                            result.keep.insert(index, reused);
+                        }
+                        None => {
+                            result.check.insert(index);
+                        }
+                    }
                 }
                 continue;
             };

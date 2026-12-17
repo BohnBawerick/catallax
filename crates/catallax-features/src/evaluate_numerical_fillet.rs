@@ -77,6 +77,11 @@ impl NumericalFilletEvaluation {
     pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
         &self.origins
     }
+    /// Stored rolling construction, including its numerical spine and rails.
+    /// The fit's sampled error is not a certificate for a section.
+    pub fn rolling_strip(&self, face: &str) -> Option<&catallax_shapes::NumericalSplineFillet> {
+        self.provenance.as_ref()?.strip(face)
+    }
     /// What the refit proved, where this body is the result of a bend or a
     /// twist: for every face and edge, an upper bound on its distance from
     /// the exact warp of the source geometry.
@@ -346,6 +351,11 @@ impl Context {
         let source = Arc::clone(&self.bodies[target]);
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
+        if let Some(geometry) = source.provenance.as_deref()
+            && let Some(hit) = finite::incidence(&source.body, geometry, model, tool, dec)
+        {
+            finite::prepare(&source.body, geometry, model, tool, Some(hit), dec)?;
+        }
         let built = crate::boolean_tolerant::boolean(
             &source.body,
             &shells,
@@ -360,7 +370,7 @@ impl Context {
             if error.code == "boolean.tolerant-fitted-face"
                 && let Some(source_geometry) = source.provenance.as_deref()
             {
-                finite::prepare(&source.body, Some(source_geometry), model, tool, dec)?;
+                finite::prepare(&source.body, source_geometry, model, tool, None, dec)?;
             }
             Err(error)
         })?;

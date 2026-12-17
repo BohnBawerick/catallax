@@ -3,8 +3,8 @@
 //! shared certified operations and every candidate is checked before incidence.
 
 use catallax_intersect::{
-    Component, CurveForm, CurveSurface, SurfacePair, curve_form, intersect_curve_surface,
-    intersect_surfaces_or_traced, on_curve, same_curve,
+    Component, CurveForm, CurveSurface, SurfacePair, curve_form, intersect_branch_supports,
+    intersect_curve_surface, on_curve, same_curve,
 };
 use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, MPoly, Outcome, Real, RealPoly, Refusal, Sign,
@@ -459,7 +459,7 @@ pub(crate) fn meetings(
                 break;
             }
         }
-        let pair = intersect_surfaces_or_traced(
+        let pair = intersect_branch_supports(
             model.geom_mut(),
             branch.surfaces[0],
             branch.surfaces[1],

@@ -9,8 +9,7 @@ use crate::points::curve_sample;
 use crate::stages::{Imprinted, Selection};
 use crate::{Containment, SubtractionHistory};
 use catallax_intersect::{
-    Component, SurfacePair, intersect_surfaces, intersect_surfaces_or_traced, same_curve,
-    tangent_at,
+    Component, SurfacePair, intersect_branch_supports, same_curve, tangent_at,
 };
 use catallax_numbers::{Answer, Answered, Decider, MarkLog, Outcome, Refusal, Sign};
 use catallax_recipe::{EdgeName, Origin};
@@ -450,20 +449,11 @@ fn singular(
             return Ok(true);
         }
     }
-    // An intersection curve's own supports may be a plane and a torus that
-    // only the traced pass sections.
-    let pair = match model.geom().curve(edge.curve) {
-        Curve::Intersection(c) => {
-            let [a, b] = c.surfaces;
-            intersect_surfaces_or_traced(model.geom_mut(), a, b, dec)?
-        }
-        _ => intersect_surfaces(
-            model.geom_mut(),
-            faces[edge.faces[0]].surface,
-            faces[edge.faces[1]].surface,
-            dec,
-        )?,
+    let supports = match model.geom().curve(edge.curve) {
+        Curve::Intersection(c) => c.surfaces,
+        _ => [faces[edge.faces[0]].surface, faces[edge.faces[1]].surface],
     };
+    let pair = intersect_branch_supports(model.geom_mut(), supports[0], supports[1], dec)?;
     if let SurfacePair::Meets(parts) = pair.value {
         for part in parts {
             if let Component::Curve { singular, .. } = part {

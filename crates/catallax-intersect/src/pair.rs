@@ -144,6 +144,20 @@ pub(super) enum Frame {
         sense: i64,
     },
     ConeTorus(cone_torus::ConeTorusFrame),
+    /// A cone whose axis is parallel to a cylinder's but off it. Its one
+    /// branch is a graph over the whole cylinder circle: on the cylinder axis
+    /// at the apex height, with `e1` towards the apex and `e3` into the
+    /// nappe, the height above the apex is z = sqrt(k + 2 d x).
+    ConeCylinder {
+        origin: Point3,
+        e1: Vector3,
+        e2: Vector3,
+        e3: Vector3,
+        radius: Real,
+        d: Real,
+        k: Real,
+        sense: i64,
+    },
 }
 #[derive(Clone, Debug)]
 pub(super) struct Spec {
@@ -248,6 +262,28 @@ fn compare(a: &Real, b: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
 }
 fn vector_zero(value: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
     is_zero(&value.norm_squared(), dec)
+}
+
+/// Whether a value is zero. Outward-rounded enclosures charge nothing, so a
+/// value whose enclosure is clear of zero costs no work; only an enclosure
+/// that holds zero gets the exact decision.
+fn zero_unless_apart(value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+    if !value.approx().contains_zero() {
+        return Ok(false);
+    }
+    is_zero(value, dec)
+}
+
+/// Whether two axes are parallel, free of charge for axes visibly apart.
+fn axes_parallel(a: &Vector3, b: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
+    let cross = a.cross(b);
+    if [&cross.x, &cross.y, &cross.z]
+        .into_iter()
+        .any(|value| !value.approx().contains_zero())
+    {
+        return Ok(false);
+    }
+    vector_zero(&cross, dec)
 }
 
 fn two_lines(base: Point3, v: Vector3, h2: Real, dirs: [Vector3; 2], first_positive: bool) -> Plan {
@@ -882,6 +918,33 @@ pub(super) fn plan(
         );
     }
     Ok(plan)
+}
+/// The traced plan of a pair whose traced curves are analytic, with
+/// witnesses: a cone and a cylinder with parallel axes, two cones with
+/// parallel axes and equal slopes, or a plane and a torus. Queries on such a curve read its plan
+/// here, since the plain plan leaves the pair to tracing. Any other pair has
+/// no such curve and keeps the plain plan's refusal.
+pub(super) fn traced_branches(
+    geom: &GeomStore,
+    ids: [SurfaceId; 2],
+    dec: &mut Decider,
+) -> Result<Option<Arc<Plan>>, Refusal> {
+    let parallel = match (geom.surface(ids[0]), geom.surface(ids[1])) {
+        (Surface::Cone(c), Surface::Cylinder(y)) | (Surface::Cylinder(y), Surface::Cone(c)) => {
+            axes_parallel(&c.axis, &y.axis, dec)?
+        }
+        (Surface::Cone(a), Surface::Cone(b)) => {
+            axes_parallel(&a.axis, &b.axis, dec)? && zero_unless_apart(&(&a.slope - &b.slope), dec)?
+        }
+        // The plain plan refuses only a plane at an angle to the torus axis
+        // and off its centre, which the traced pass sections.
+        (Surface::Plane(_), Surface::Torus(_)) | (Surface::Torus(_), Surface::Plane(_)) => true,
+        _ => false,
+    };
+    if !parallel {
+        return Ok(None);
+    }
+    Ok(Some(plan(geom, ids, true, dec)?))
 }
 fn uncached_plan(
     a: &Surface,

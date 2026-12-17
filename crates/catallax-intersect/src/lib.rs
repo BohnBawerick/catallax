@@ -610,27 +610,27 @@ pub fn intersect_surfaces_traced(
     pair::construct(geom, a, b, true, dec)
 }
 
-/// The untraced answer, except where it defers a plane and a torus at an
-/// angle to its axis: there the traced answer. A caller that already holds
-/// a curve of such a pair, or that has no exclusion proof to try first,
-/// reads the pair through this.
-pub fn intersect_surfaces_or_traced(
+/// Where the two supports of an intersection curve meet, for a caller that
+/// holds the curve. A cone beside a parallel cylinder, two parallel cones
+/// of one slope, or a plane at an angle to a torus's axis, have analytic
+/// branches that only
+/// [`intersect_surfaces_traced`] builds, so their supports answer there. Any
+/// other pair answers as [`intersect_surfaces`] does.
+pub fn intersect_branch_supports(
     geom: &mut GeomStore,
     a: SurfaceId,
     b: SurfaceId,
     dec: &mut Decider,
 ) -> Answered<SurfacePair> {
-    match intersect_surfaces(geom, a, b, dec) {
-        Err(refusal)
-            if refusal.code == "intersect.traced-pair-required"
-                && matches!(
-                    (geom.surface(a), geom.surface(b)),
-                    (Surface::Plane(_), Surface::Torus(_)) | (Surface::Torus(_), Surface::Plane(_))
-                ) =>
-        {
-            intersect_surfaces_traced(geom, a, b, dec)
+    match pair::construct(geom, a, b, false, dec) {
+        Err(refusal) if refusal.code == "intersect.traced-pair-required" => {
+            if pair::traced_branches(geom, [a, b], dec)?.is_some() {
+                pair::construct(geom, a, b, true, dec)
+            } else {
+                Err(refusal)
+            }
         }
-        other => other,
+        answer => answer,
     }
 }
 
@@ -761,7 +761,7 @@ pub fn curve_form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<Cur
 ///
 /// Lines, rays, parabolas and hyperbola branches are open. Circles, ellipses and
 /// the supported cylinder/sphere, cylinder/cylinder and parallel-axis
-/// cylinder/torus and cone/torus branches are closed.
+/// cylinder/torus, cone/torus and cone/cylinder branches are closed.
 /// Unsupported curve definitions return the same refusal as [`curve_form`].
 pub fn curve_is_closed(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<bool, Refusal> {
     if fillet_cut::of_curve(geom, c, dec)?.is_some() {
@@ -793,7 +793,8 @@ pub fn curve_is_closed(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Resul
                     pair::Frame::CylinderSphere { .. }
                     | pair::Frame::Cylinders { .. }
                     | pair::Frame::CylinderTorus { .. }
-                    | pair::Frame::ConeTorus(_),
+                    | pair::Frame::ConeTorus(_)
+                    | pair::Frame::ConeCylinder { .. },
                 ) => Ok(true),
                 None => Err(math::refused_curve()),
             }

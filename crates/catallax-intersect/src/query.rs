@@ -47,19 +47,12 @@ pub(super) fn validate(
                 return Err(refused_curve());
             }
             let p = match pair::plan(geom, i.surfaces, false, dec) {
-                // Only the traced pass builds a plane's section of a torus
-                // at an angle to its axis; its curves keep that plan.
-                Err(refusal)
-                    if refusal.code == "intersect.traced-pair-required"
-                        && matches!(
-                            (geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])),
-                            (Surface::Plane(_), Surface::Torus(_))
-                                | (Surface::Torus(_), Surface::Plane(_))
-                        ) =>
-                {
-                    pair::plan(geom, i.surfaces, true, dec)?
+                Ok(plan) => plan,
+                // A branch only the traced path builds keeps its plan there.
+                Err(refusal) if refusal.code == "intersect.traced-pair-required" => {
+                    pair::traced_branches(geom, i.surfaces, dec)?.ok_or(refusal)?
                 }
-                other => other?,
+                Err(refusal) => return Err(refusal),
             };
             if p.shared_sphere
                 && let Some(divider) = &p.divider

@@ -10,7 +10,7 @@ use catallax_numbers::{Decider, Rational, Refusal};
 mod query;
 mod section;
 mod segment;
-use crate::rational_patch::{MAX_PROOF_CELLS, PolynomialBounds};
+use crate::rational_patch::{BallBounds, MAX_PROOF_CELLS, PolynomialBounds};
 use crate::{BSplineSurface, RationalPatch, RollingEnvelope, SplineBoundary};
 pub use section::AtlasSection;
 pub use segment::AtlasCrossing;
@@ -49,6 +49,7 @@ enum Bounds {
     General,
     Polynomial,
     Graph,
+    Balls,
 }
 
 /// One connected G1 logical face, covered by regular exact rational charts.
@@ -66,9 +67,23 @@ struct Band {
 
 type CertifiedCover = (Vec<Band>, Vec<Band>, Vec<RationalPatch>);
 
+const NO_JOINS: [Vec<Rational>; 2] = [Vec::new(), Vec::new()];
+
+/// What a source with algebraic coefficients brings to its join decisions.
+#[derive(Clone, Copy)]
+struct AlgebraicJoins<'a> {
+    /// Knots per axis, a periodic axis's domain end included, where the
+    /// caller has proved that the rows on either side are the same points
+    /// with one tangent plane and one normal orientation.
+    proved: &'a [Vec<Rational>; 2],
+    /// Each knot span's ball nets, which decide every other knot line once.
+    nets: &'a BTreeMap<[usize; 2], BallBounds>,
+}
+
 enum CoverProof<'a> {
     General,
     Polynomial(&'a BTreeMap<[usize; 2], PolynomialBounds>),
+    Balls(&'a BTreeMap<[usize; 2], BallBounds>),
     Graph(&'a [crate::Vector3; 2]),
     RollingEnvelope,
 }
@@ -147,6 +162,13 @@ fn cover(
                             dec,
                         )
                     }
+                    CoverProof::Balls(bounds) => RationalPatch::new_cell_with_ball_bounds(
+                        carrier,
+                        bounds
+                            .get(&[ub.source_span, vb.source_span])
+                            .expect("precomputed source span"),
+                        dec,
+                    ),
                     CoverProof::Graph(frame) => RationalPatch::graph_cell(carrier, frame, dec),
                     CoverProof::RollingEnvelope => RationalPatch::new_regular_cell(carrier, dec),
                     CoverProof::General => RationalPatch::new_cell(carrier, dec),
@@ -222,7 +244,50 @@ impl RationalAtlas {
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let cover = cover(&source, CoverProof::General, dec)?;
-        Self::joined(source, periodic, Bounds::General, false, cover, dec)
+        Self::joined(source, periodic, Bounds::General, false, None, cover, dec)
+    }
+
+    /// [`Self::partition`] for a source with algebraic coefficients. Each
+    /// knot span's tangent numerators are formed once in balls, so their exact
+    /// cancellations stay narrow (see [`BallBounds`]), and each cell's
+    /// derivatives are enclosed from them in place of the cell's interval
+    /// jets.
+    ///
+    /// `joins[axis]` lists knots of that axis, the domain end of a periodic
+    /// axis included, where the caller has proved that the rows on either side
+    /// are the same points with one tangent plane and one normal orientation.
+    /// Those joins are not decided again. Every other join between source
+    /// spans is decided once for its whole knot line, and a crease the ball
+    /// nets prove needs no exact zero proof.
+    pub fn partition_with_ball_bounds(
+        source: BSplineSurface,
+        periodic: [bool; 2],
+        joins: &[Vec<Rational>; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<Self>, Refusal> {
+        let bits = dec.policy().max_precision_bits.min(128);
+        if bits == 0 {
+            return Err(unproven(
+                "no arithmetic precision is available for the embedding proof",
+            ));
+        }
+        let mut bounds = BTreeMap::new();
+        for indices in source.span_indices() {
+            bounds.insert(indices, BallBounds::from_span(&source, indices, bits, dec)?);
+        }
+        let cover = cover(&source, CoverProof::Balls(&bounds), dec)?;
+        Self::joined(
+            source,
+            periodic,
+            Bounds::Balls,
+            false,
+            Some(AlgebraicJoins {
+                proved: joins,
+                nets: &bounds,
+            }),
+            cover,
+            dec,
+        )
     }
 
     /// Covers the unchanged carrier of a certified rolling envelope. Its
@@ -234,7 +299,15 @@ impl RationalAtlas {
     ) -> Result<Vec<Self>, Refusal> {
         let source = envelope.carrier().clone();
         let cover = cover(&source, CoverProof::RollingEnvelope, dec)?;
-        Self::joined(source, [false, false], Bounds::General, true, cover, dec)
+        Self::joined(
+            source,
+            [false, false],
+            Bounds::General,
+            true,
+            None,
+            cover,
+            dec,
+        )
     }
 
     /// Opt-in admission from exact rational homogeneous span coefficients.
@@ -251,7 +324,15 @@ impl RationalAtlas {
             bounds.insert(indices, PolynomialBounds::from_span(&source, indices, dec)?);
         }
         let cover = cover(&source, CoverProof::Polynomial(&bounds), dec)?;
-        Self::joined(source, periodic, Bounds::Polynomial, false, cover, dec)
+        Self::joined(
+            source,
+            periodic,
+            Bounds::Polynomial,
+            false,
+            None,
+            cover,
+            dec,
+        )
     }
 
     /// A single projection separates all the spans of a polynomial graph.
@@ -262,7 +343,7 @@ impl RationalAtlas {
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let cover = cover(&source, CoverProof::Graph(frame), dec)?;
-        Self::joined(source, [false; 2], Bounds::Graph, false, cover, dec)
+        Self::joined(source, [false; 2], Bounds::Graph, false, None, cover, dec)
     }
 
     /// Re-admit a rewritten source with this atlas's finite-cover method and
@@ -278,6 +359,9 @@ impl RationalAtlas {
             Bounds::Polynomial => {
                 Self::partition_with_polynomial_bounds(source, self.data.periodic, dec)
             }
+            Bounds::Balls => {
+                Self::partition_with_ball_bounds(source, self.data.periodic, &NO_JOINS, dec)
+            }
             Bounds::Graph => {
                 Self::partition_graph(source, &self.data.charts[0].patch.graph_frame(), dec)
             }
@@ -289,21 +373,24 @@ impl RationalAtlas {
         periodic: [bool; 2],
         bounds: Bounds,
         smooth_source: bool,
+        algebraic: Option<AlgebraicJoins<'_>>,
         (u, v, patches): CertifiedCover,
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let mut links = vec![[None; 4]; patches.len()];
+        let mut seams = BTreeMap::new();
         for (i, ub) in u.iter().enumerate() {
             for (j, vb) in v.iter().enumerate() {
                 let here = i * v.len() + j;
                 for axis in 0..2 {
-                    let (next, wrap, same_span, knot) = if axis == 0 {
+                    let (next, next_span, wrap, same_span, knot) = if axis == 0 {
                         if i + 1 == u.len() && !periodic[0] {
                             continue;
                         }
                         let ni = (i + 1) % u.len();
                         (
                             ni * v.len() + j,
+                            [u[ni].source_span, vb.source_span],
                             ni == 0,
                             ub.source_span == u[ni].source_span,
                             &ub.bounds[1],
@@ -315,23 +402,53 @@ impl RationalAtlas {
                         let nj = (j + 1) % v.len();
                         (
                             i * v.len() + nj,
+                            [ub.source_span, v[nj].source_span],
                             nj == 0,
                             vb.source_span == v[nj].source_span,
                             &vb.bounds[1],
                         )
                     };
                     let multiplicity = source.knots()[axis].iter().filter(|k| *k == knot).count();
-                    let smooth = if !wrap
-                        && (smooth_source || same_span || multiplicity < source.degrees()[axis])
+                    let smooth = if (!wrap
+                        && (smooth_source || same_span || multiplicity < source.degrees()[axis]))
+                        || algebraic.is_some_and(|joins| joins.proved[axis].contains(knot))
                     {
                         true
                     } else {
-                        patches[here].seam(
-                            &patches[next],
-                            axis,
-                            wrap || multiplicity > source.degrees()[axis],
-                            dec,
-                        )?
+                        let check = wrap || multiplicity > source.degrees()[axis];
+                        match algebraic {
+                            // Algebraic sources decide each knot line once,
+                            // from their source spans: every cell pair along
+                            // it between the same two spans has one answer.
+                            Some(AlgebraicJoins { nets, .. }) => {
+                                let key =
+                                    (axis, [ub.source_span, vb.source_span], next_span, check);
+                                match seams.get(&key) {
+                                    Some(smooth) => *smooth,
+                                    None => {
+                                        // Rows that continuity does not
+                                        // already make equal keep their exact
+                                        // position check.
+                                        let smooth = (check
+                                            || !nets[&key.1].proves_crease(
+                                                &nets[&key.2],
+                                                axis,
+                                                dec,
+                                            )?)
+                                            && RationalPatch::source_seam(
+                                                &source,
+                                                [key.1, key.2],
+                                                axis,
+                                                check,
+                                                dec,
+                                            )?;
+                                        seams.insert(key, smooth);
+                                        smooth
+                                    }
+                                }
+                            }
+                            None => patches[here].seam(&patches[next], axis, check, dec)?,
+                        }
                     };
                     if smooth {
                         links[here][2 * axis + 1] = Some(next);

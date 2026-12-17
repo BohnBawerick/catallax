@@ -109,53 +109,20 @@ impl Program {
         for sum in &mut sums {
             *sum = work.mul(sum, &scale)?;
         }
-        // Remainder along t: every input is a jet in t. The coefficient
-        // must hold over the whole panel, so it is the hull of its bounds
-        // on equal parts of the panel. An implicit section's jets over a
-        // range widen much faster than the range, so the parts are tighter.
-        let mut along_t: Option<Vec<(Rational, Rational)>> = None;
-        let part = &widths[0] / &Rational::from_i64(i64::from(REMAINDER_PARTS));
-        for index in 0..REMAINDER_PARTS {
-            let start = t[0] + &(&part * &Rational::from_i64(i64::from(index)));
-            let end = &start + &part;
-            let range = work.interval(&start, &end)?;
-            let [u, v] = jets(piece, &range, ORDER + 1, work)?;
-            let mut input: [[Ball; SIZE]; 4] = std::array::from_fn(|_| work.zeros());
-            for k in 0..SIZE {
-                let reach = if k == 0 {
-                    work.sub(&u[0], base)?
-                } else {
-                    u[k].clone()
-                };
-                let along = work.mul(&reach, &ranges[1])?;
-                input[0][k] = if k == 0 {
-                    work.add(base, &along)?
-                } else {
-                    along
-                };
-                input[1][k] = v[k].clone();
-                input[2][k] = reach;
-                let order = work.rational(&Rational::from_i64(k as i64 + 1))?;
-                input[3][k] = work.mul(&v[k + 1], &order)?;
-            }
-            let bounds = self.evaluate(&input, Coefficients::GaussRemainder, work)?;
-            along_t = Some(match along_t {
-                None => bounds
-                    .iter()
-                    .map(|b| (b[ORDER].lo(), b[ORDER].hi()))
-                    .collect(),
-                Some(hull) => hull
-                    .into_iter()
-                    .zip(&bounds)
-                    .map(|((lo, hi), b)| (lo.min(b[ORDER].lo()), hi.max(b[ORDER].hi())))
-                    .collect(),
-            });
+        // Remainder along t: every input is a jet in t, and the coefficient
+        // must hold over the whole panel. An implicit section's jets over a
+        // range widen much faster than the range, so where the bound over
+        // the whole panel outweighs the panel's quadrature, it is taken
+        // again as the hull of its bounds on equal parts of the panel.
+        let mut along_t = self.remainder_along(t, 1, base, &ranges[1], piece, work)?;
+        let factor = work.rational(&super::tensor::remainder_factor(&widths, 0))?;
+        let mut wide = false;
+        for (sum, remainder) in sums.iter().zip(&along_t) {
+            wide |= work.mul(remainder, &factor)?.rad() > sum.rad();
         }
-        let along_t: Vec<Ball> = along_t
-            .expect("at least one part")
-            .iter()
-            .map(|(lo, hi)| work.interval(lo, hi))
-            .collect::<Checked<_>>()?;
+        if wide {
+            along_t = self.remainder_along(t, REMAINDER_PARTS, base, &ranges[1], piece, work)?;
+        }
         // Remainder along τ: only the point moves, at rate P.
         let [u, v] = jets(piece, &ranges[0], 1, work)?;
         let reach = work.sub(&u[0], base)?;
@@ -180,5 +147,62 @@ impl Program {
             }
         }
         Ok(sums)
+    }
+}
+
+impl Program {
+    /// The whole-panel coefficient of order 16 along the piece, for each
+    /// output, as the hull of its bounds on `parts` equal parts of `t`.
+    fn remainder_along(
+        &self,
+        t: [&Rational; 2],
+        parts: u32,
+        base: &Ball,
+        tau: &Ball,
+        piece: &dyn BoundaryJets,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
+        let mut hull: Option<Vec<(Rational, Rational)>> = None;
+        let part = (t[1] - t[0]) / Rational::from_i64(i64::from(parts));
+        for index in 0..parts {
+            let start = t[0] + &(&part * &Rational::from_i64(i64::from(index)));
+            let end = &start + &part;
+            let range = work.interval(&start, &end)?;
+            let [u, v] = jets(piece, &range, ORDER + 1, work)?;
+            let mut input: [[Ball; SIZE]; 4] = std::array::from_fn(|_| work.zeros());
+            for k in 0..SIZE {
+                let reach = if k == 0 {
+                    work.sub(&u[0], base)?
+                } else {
+                    u[k].clone()
+                };
+                let along = work.mul(&reach, tau)?;
+                input[0][k] = if k == 0 {
+                    work.add(base, &along)?
+                } else {
+                    along
+                };
+                input[1][k] = v[k].clone();
+                input[2][k] = reach;
+                let order = work.rational(&Rational::from_i64(k as i64 + 1))?;
+                input[3][k] = work.mul(&v[k + 1], &order)?;
+            }
+            let bounds = self.evaluate(&input, Coefficients::GaussRemainder, work)?;
+            hull = Some(match hull {
+                None => bounds
+                    .iter()
+                    .map(|b| (b[ORDER].lo(), b[ORDER].hi()))
+                    .collect(),
+                Some(hull) => hull
+                    .into_iter()
+                    .zip(&bounds)
+                    .map(|((lo, hi), b)| (lo.min(b[ORDER].lo()), hi.max(b[ORDER].hi())))
+                    .collect(),
+            });
+        }
+        hull.expect("at least one part")
+            .iter()
+            .map(|(lo, hi)| work.interval(lo, hi))
+            .collect()
     }
 }

@@ -876,7 +876,20 @@ impl Program {
         b: &Rational,
         work: &mut Work,
     ) -> Checked<Vec<Ball>> {
-        self.panel_in_parts(piece, a, b, 1, work)
+        let midpoint = (a + b).mul_pow2(-1);
+        let center = work.rational(&midpoint)?;
+        let range = work.interval(&a.clone().min(b.clone()), &a.clone().max(b.clone()))?;
+        // Symmetric integration uses center orders 0, 2, ..., ORDER-2.
+        // Only the whole-panel remainder needs the full order.
+        let at_center = input::<{ ORDER - 1 }>(piece, &center, work)?;
+        let on_range = input::<SIZE>(piece, &range, work)?;
+        let center = self.evaluate(&at_center, Coefficients::Center, work)?;
+        let range = self.evaluate(&on_range, Coefficients::Remainder, work)?;
+        center
+            .iter()
+            .zip(&range)
+            .map(|(c, r)| integrate(c, r, a, b, &midpoint, work))
+            .collect()
     }
 
     /// [`Self::panel`], with the whole-panel remainder coefficient bounded as
@@ -898,44 +911,69 @@ impl Program {
         // Only the whole-panel remainder needs the full order.
         let at_center = input::<{ ORDER - 1 }>(piece, &center, work)?;
         let center = self.evaluate(&at_center, Coefficients::Center, work)?;
-        let range = if parts <= 1 {
-            let range = work.interval(&low, &high)?;
-            let on_range = input::<SIZE>(piece, &range, work)?;
-            self.evaluate(&on_range, Coefficients::Remainder, work)?
-        } else {
-            let step = (&high - &low) / Rational::from_i64(i64::from(parts));
-            let mut hull: Option<Vec<(Rational, Rational)>> = None;
-            for index in 0..parts {
-                let start = &low + &(&step * &Rational::from_i64(i64::from(index)));
-                let end = &start + &step;
-                let range = work.interval(&start, &end)?;
-                let on_range = input::<SIZE>(piece, &range, work)?;
-                let bounds = self.evaluate(&on_range, Coefficients::Remainder, work)?;
-                hull = Some(match hull {
-                    None => bounds
-                        .iter()
-                        .map(|b| (b[ORDER].lo(), b[ORDER].hi()))
-                        .collect(),
-                    Some(hull) => hull
-                        .into_iter()
-                        .zip(&bounds)
-                        .map(|((lo, hi), b)| (lo.min(b[ORDER].lo()), hi.max(b[ORDER].hi())))
-                        .collect(),
-                });
-            }
-            let mut range = Vec::new();
-            for (lo, hi) in hull.expect("at least one part") {
-                let mut jet: Jet = work.zeros();
-                jet[ORDER] = work.interval(&lo, &hi)?;
-                range.push(jet);
-            }
-            range
-        };
+        let range = self.remainder_in_parts(piece, &low, &high, 1, work)?;
+        let dominated = std::mem::take(&mut work.quadrature_dominates);
+        let values = center
+            .iter()
+            .zip(&range)
+            .map(|(c, r)| integrate(c, r, a, b, &midpoint, work))
+            .collect::<Checked<Vec<_>>>()?;
+        if parts <= 1 || !work.quadrature_dominates {
+            work.quadrature_dominates |= dominated;
+            return Ok(values);
+        }
+        // The remainder outweighs the panel: bound it again in parts.
+        work.quadrature_dominates = dominated;
+        let range = self.remainder_in_parts(piece, &low, &high, parts, work)?;
         center
             .iter()
             .zip(&range)
             .map(|(c, r)| integrate(c, r, a, b, &midpoint, work))
             .collect()
+    }
+
+    /// The whole-panel remainder jets, with the coefficient of `ORDER` the
+    /// hull of its bounds on `parts` equal parts of the panel.
+    fn remainder_in_parts(
+        &self,
+        piece: &TracePiece,
+        low: &Rational,
+        high: &Rational,
+        parts: u32,
+        work: &mut Work,
+    ) -> Checked<Vec<Jet>> {
+        if parts <= 1 {
+            let range = work.interval(low, high)?;
+            let on_range = input::<SIZE>(piece, &range, work)?;
+            return self.evaluate(&on_range, Coefficients::Remainder, work);
+        }
+        let step = (high - low) / Rational::from_i64(i64::from(parts));
+        let mut hull: Option<Vec<(Rational, Rational)>> = None;
+        for index in 0..parts {
+            let start = low + &(&step * &Rational::from_i64(i64::from(index)));
+            let end = &start + &step;
+            let range = work.interval(&start, &end)?;
+            let on_range = input::<SIZE>(piece, &range, work)?;
+            let bounds = self.evaluate(&on_range, Coefficients::Remainder, work)?;
+            hull = Some(match hull {
+                None => bounds
+                    .iter()
+                    .map(|b| (b[ORDER].lo(), b[ORDER].hi()))
+                    .collect(),
+                Some(hull) => hull
+                    .into_iter()
+                    .zip(&bounds)
+                    .map(|((lo, hi), b)| (lo.min(b[ORDER].lo()), hi.max(b[ORDER].hi())))
+                    .collect(),
+            });
+        }
+        let mut range = Vec::new();
+        for (lo, hi) in hull.expect("at least one part") {
+            let mut jet: Jet = work.zeros();
+            jet[ORDER] = work.interval(&lo, &hi)?;
+            range.push(jet);
+        }
+        Ok(range)
     }
 
     /// One panel of `x` from `a` to `b` of a program whose inputs are `cos t`

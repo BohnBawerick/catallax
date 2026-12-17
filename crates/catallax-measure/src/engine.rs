@@ -1185,7 +1185,7 @@ pub(crate) fn trace_panel(
 ) -> Result<Vec<Ball>, Stop> {
     let values = if rectangle {
         program.rectangle(piece, a, b, work)
-    } else if piece.encloses_tighter() {
+    } else if parts > 1 && piece.encloses_tighter() {
         program.panel_in_parts(piece, a, b, parts, work)
     } else {
         program.panel(piece, a, b, work)

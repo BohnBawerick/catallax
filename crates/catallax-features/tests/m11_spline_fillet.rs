@@ -630,6 +630,7 @@ fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend(
     };
     assert_eq!(step.as_str(), "slot");
     assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
+    println!("SLOT work={} {}", work.used, refusal.detail);
     // The side was sectioned, but there is no whole-band proof yet.
     assert!(
         refusal
@@ -722,7 +723,27 @@ fn measure_rolling_cover() {
         refit.fillet().spine().tolerance_mm(),
         cap
     );
-    for strip in [strip, refit.fillet()] {
+    let (branches, cost) = with_operation_budget(100_000_000, || {
+        let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
+            max_work: 100_000_000,
+            ..Default::default()
+        });
+        strip.offset_branches(&mut dec)
+    });
+    println!(
+        "GLOBAL work={} exhausted={} answer={:?}",
+        cost.used,
+        cost.exhausted,
+        branches.map(|meeting| meeting
+            .branches()
+            .iter()
+            .map(|b| (b.arcs().len(), b.is_closed()))
+            .collect::<Vec<_>>())
+    );
+    for (strip, tolerance) in [
+        (strip, tolerance),
+        (refit.fillet(), refit.fillet().spine().tolerance_mm()),
+    ] {
         let (result, work) = with_operation_budget(2_000_000_000, || {
             let mut dec = Decider::new(catallax_numbers::BudgetPolicy {
                 max_work: 2_000_000_000,

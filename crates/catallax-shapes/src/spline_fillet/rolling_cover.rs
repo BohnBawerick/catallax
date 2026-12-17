@@ -244,6 +244,15 @@ impl Trial<'_> {
 }
 
 impl NumericalSplineFillet {
+    /// Search the finite complement as well as the locally fitted branch.
+    pub fn offset_branches(&self, dec: &mut Decider) -> Result<PatchPairIntersection, Refusal> {
+        let (_, [(a, da), (b, db)]) = self
+            .spine()
+            .coordinate_supports()
+            .ok_or_else(|| fail("not a coordinate-guided pair of atlases"))?;
+        a.offset_meeting(b, [da, db], dec)
+    }
+
     /// Measure the fit on coordinate-guided constant-radius circular strips.
     /// The stored homogeneous Hermite data are read from the carrier itself.
     pub fn rolling_cover(

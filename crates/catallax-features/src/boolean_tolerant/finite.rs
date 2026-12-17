@@ -218,8 +218,9 @@ pub(crate) fn prepare(
             }
             Authority::Rolling(strip) => {
                 rolling.push(format!(
-                    "{}: {:?} strip on {:?}, radius {} mm, offsets {:?}, law {:?}",
+                    "{}: {} charts, {:?} strip on {:?}, radius {} mm, offsets {:?}, law {:?}",
                     face.key,
+                    strip.fillet.surface().charts().len(),
                     strip.section,
                     strip.source.faces,
                     strip.radius,

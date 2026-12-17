@@ -193,6 +193,21 @@ impl Context {
 }
 
 impl RationalAtlas {
+    /// Closed-domain meeting of two signed atlas offsets. The pair search
+    /// owns every chart boundary and checks regularity of both offsets.
+    pub fn offset_meeting(
+        &self,
+        other: &Self,
+        distances: [&Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<PatchPairIntersection, Refusal> {
+        meeting(
+            [Source::Atlas(self), Source::Atlas(other)],
+            distances.map(|distance| (!distance.is_zero()).then(|| distance.clone())),
+            dec,
+        )
+    }
+
     /// Complete meeting of two retained logical faces, with exact joins across
     /// their chart boundaries and identified periodic rows. The same per-cell
     /// field, normal-cone and root certificates as `RationalPatch::patch_meeting`

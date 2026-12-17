@@ -755,6 +755,39 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
 }
 
 #[test]
+fn the_rounded_slot_source_has_checked_native_edge_uses() {
+    use catallax_features::EvaluationOutcome;
+    let (rounded, construction) = with_operation_budget(100_000_000, || {
+        let EvaluationOutcome::Numerical(rounded) = evaluate_incremental_outcome(
+            &smooth_recipe(),
+            None,
+            &ImportFiles::default(),
+            &mut Decider::default(),
+        )
+        .unwrap() else {
+            panic!("expected a numerical round")
+        };
+        rounded
+    });
+    assert!(!construction.exhausted);
+    let body = rounded.body();
+    let (bounds, work) = with_operation_budget(100_000_000, || {
+        catallax_numbers::Ball::with_series_reciprocals(|| {
+            body.boolean_edge_bounds(&mut Decider::default())
+        })
+    });
+    println!(
+        "source edge proof: {work:?}, construction {}",
+        construction.used
+    );
+    let bounds = bounds.unwrap();
+    for edge in &body.definition().edges {
+        assert!(bounds.as_map()[&edge.key] <= body.tolerances().cap_mm);
+    }
+    assert!(!work.exhausted);
+}
+
+#[test]
 fn tight_refit_stays_within_its_own_cap_after_a_budget_refusal() {
     let ((refit, _, limit), work) =
         with_operation_budget(100_000_000, || round_the_smooth_loft(&q("1/10")));

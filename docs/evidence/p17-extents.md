@@ -82,7 +82,7 @@ The tests are in
 | `extend_to_face_on_a_rods_end_edge_ends_on_the_end_face` | builds on the rod's planar end face | 3,126 |
 | `to_on_the_edge_of_a_wall_along_the_extrusion_ends_on_the_face_that_ends_the_cut` | new: builds with the cone selected | 806,037 |
 | `a_plain_to_on_an_edge_whose_face_the_profile_never_reaches_is_refused` | `features.limit-missed` with the bore selected | tested |
-| Wedge cuts to the exit cone, 3 single cuts | new: build; each cut removes 3 times the wedge area | 287,359 to 634,308 |
+| Wedge cuts to the exit cone, 3 single cuts | new: build; each cut removes 3 times the wedge area, now tested | 9,205,918 to 14,021,320, the same on main; the 287,359 to 634,308 listed before were the extrusions alone |
 | Sector cuts to the exit cone, 2 single cuts | new: build; each cut removes 3 times the sector area | 5,239,183 and 6,398,696 |
 | Sector and wedge cuts patterned, 8 tests | new: each tool patterned four times and subtracted once builds, each copy removing 3 times its area; the 5 windows are tested single and patterned | 26,928,525 to 98,727,604 |
 | `a_pattern_builds_for_a_to_pick_anywhere_on_the_split_face` | new: picks at radii 6, 10 and 12.9 on the cone name the same face; each pattern builds | 26,928,525 each |

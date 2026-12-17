@@ -144,6 +144,20 @@ pub(super) enum Frame {
         sense: i64,
     },
     ConeTorus(cone_torus::ConeTorusFrame),
+    /// A cone whose axis is parallel to a cylinder's but off it. Its one
+    /// branch is a graph over the whole cylinder circle: on the cylinder axis
+    /// at the apex height, with `e1` towards the apex and `e3` into the
+    /// nappe, the height above the apex is z = sqrt(k + 2 d x).
+    ConeCylinder {
+        origin: Point3,
+        e1: Vector3,
+        e2: Vector3,
+        e3: Vector3,
+        radius: Real,
+        d: Real,
+        k: Real,
+        sense: i64,
+    },
 }
 #[derive(Clone, Debug)]
 pub(super) struct Spec {
@@ -882,6 +896,30 @@ pub(super) fn plan(
         );
     }
     Ok(plan)
+}
+/// The traced plan of a pair whose traced curves are analytic, with
+/// witnesses: a cone and a cylinder with parallel axes, or two cones with
+/// parallel axes and equal slopes. Queries on such a curve read its plan
+/// here, since the plain plan leaves the pair to tracing. Any other pair has
+/// no such curve and keeps the plain plan's refusal.
+pub(super) fn traced_branches(
+    geom: &GeomStore,
+    ids: [SurfaceId; 2],
+    dec: &mut Decider,
+) -> Result<Option<Arc<Plan>>, Refusal> {
+    let parallel = match (geom.surface(ids[0]), geom.surface(ids[1])) {
+        (Surface::Cone(c), Surface::Cylinder(y)) | (Surface::Cylinder(y), Surface::Cone(c)) => {
+            vector_zero(&c.axis.cross(&y.axis), dec)?
+        }
+        (Surface::Cone(a), Surface::Cone(b)) => {
+            vector_zero(&a.axis.cross(&b.axis), dec)? && is_zero(&(&a.slope - &b.slope), dec)?
+        }
+        _ => false,
+    };
+    if !parallel {
+        return Ok(None);
+    }
+    Ok(Some(plan(geom, ids, true, dec)?))
 }
 fn uncached_plan(
     a: &Surface,

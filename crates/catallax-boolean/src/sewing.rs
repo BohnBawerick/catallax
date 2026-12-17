@@ -8,7 +8,9 @@ use crate::imprinting::ImprintSources;
 use crate::points::curve_sample;
 use crate::stages::{Imprinted, Selection};
 use crate::{Containment, SubtractionHistory};
-use catallax_intersect::{Component, SurfacePair, intersect_surfaces, same_curve, tangent_at};
+use catallax_intersect::{
+    Component, SurfacePair, intersect_branch_supports, same_curve, tangent_at,
+};
 use catallax_numbers::{Answer, Answered, Decider, MarkLog, Outcome, Refusal, Sign};
 use catallax_recipe::{EdgeName, Origin};
 use catallax_shapes::{Curve, CurveId, GeomKey, PointId, SplineSupport, Surface, SurfaceId};
@@ -418,7 +420,7 @@ fn singular(
         Curve::Intersection(c) => c.surfaces,
         _ => [faces[edge.faces[0]].surface, faces[edge.faces[1]].surface],
     };
-    let pair = intersect_surfaces(model.geom_mut(), supports[0], supports[1], dec)?;
+    let pair = intersect_branch_supports(model.geom_mut(), supports[0], supports[1], dec)?;
     if let SurfacePair::Meets(parts) = pair.value {
         for part in parts {
             if let Component::Curve { singular, .. } = part {

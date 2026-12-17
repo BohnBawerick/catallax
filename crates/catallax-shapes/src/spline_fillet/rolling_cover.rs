@@ -4,6 +4,10 @@ use super::*;
 use jets::{Meter, Solution, ball, magnitude};
 use std::collections::BTreeMap;
 
+#[path = "rolling_clearance.rs"]
+mod global;
+use global::{Cell, Motion};
+
 /// Diagnostic cover. Only leaves counted in `leaves` have a fit and regularity bound.
 #[derive(Default)]
 pub struct RollingCover {
@@ -17,6 +21,7 @@ pub struct RollingCover {
     pub margin: Rational,
     /// Intervals that did not prove, with the local obstruction.
     pub gaps: Vec<([Rational; 2], String)>,
+    cells: Vec<Cell>,
 }
 
 fn fail(reason: &str) -> Refusal {
@@ -26,6 +31,7 @@ fn fail(reason: &str) -> Refusal {
 struct ArcData {
     homogeneous: [[Jet; 4]; 3],
     margin: Rational,
+    motion: Motion,
 }
 
 fn arc(exact: &Exact, solution: &Solution, dec: &mut Decider) -> Result<ArcData, Refusal> {
@@ -50,8 +56,16 @@ fn arc(exact: &Exact, solution: &Solution, dec: &mut Decider) -> Result<ArcData,
     // The centre tangent is normal to the arc plane. Its unit normal
     // turns no faster than (|a'|+|b'|)/|a x b| for contact directions a,b.
     // The sector speed is at least r |a x b| throughout the short arc.
-    let margin = &exact.radius
-        * &(&speed * &sine - &exact.radius * &(upper(&first.unit) + upper(&second.unit)));
+    let angular = upper(&first.unit) + upper(&second.unit);
+    let margin = &exact.radius * &(&speed * &sine - &exact.radius * &angular);
+    if margin.sign() != Sign::Positive {
+        return Err(fail("area"));
+    }
+    let motion = Motion {
+        centre: rows.centre.each_ref().map(|c| c.0[0].clone()),
+        velocity: rows.centre.each_ref().map(|c| c.0[1].clone()),
+        sweep: &exact.radius * &(&angular / &sine),
+    };
     let one = Jet::constant(ball(&Rational::one()), order);
     let [x, y, z] = first.point;
     let [u, v, w] = second.point;
@@ -61,6 +75,7 @@ fn arc(exact: &Exact, solution: &Solution, dec: &mut Decider) -> Result<ArcData,
     Ok(ArcData {
         homogeneous: [[x, y, z, one.clone()], [i, j, k, rows.half], [u, v, w, one]],
         margin,
+        motion,
     })
 }
 
@@ -81,10 +96,12 @@ struct Bound {
     upper: Rational,
     margin: Rational,
     seam: Option<Seam>,
+    cell: Cell,
 }
 
 struct Trial<'a> {
     exact: &'a Exact,
+    key: [usize; 2],
     stored: &'a BSplineSurface,
     span: usize,
     seed: [f64; 3],
@@ -100,9 +117,6 @@ impl Trial<'_> {
         let estimates = [solve(interval[0])?, solve(interval[1])?];
         let whole = self.exact.solve(interval, estimates, 4, dec)?;
         let graph = arc(self.exact, &whole, dec)?;
-        if graph.margin.sign() != Sign::Positive {
-            return Err(fail("area"));
-        }
         let mut endpoints = Vec::with_capacity(2);
         for (index, tau) in interval.iter().enumerate() {
             let end = self
@@ -239,6 +253,14 @@ impl Trial<'_> {
             upper: worst / weight,
             margin: graph.margin,
             seam,
+            cell: Cell::new(
+                self.key,
+                interval,
+                &whole,
+                &endpoints,
+                graph.motion,
+                &ends[0].motion,
+            ),
         })
     }
 }
@@ -273,15 +295,6 @@ impl NumericalSplineFillet {
         let knots = stored.knots()[0];
         let spans = knots.windows(2).enumerate().filter(|(_, k)| k[0] < k[1]);
         for (index, (span, knot)) in spans.enumerate() {
-            if index % 100 == 0 {
-                eprintln!(
-                    "ROLL station={index} work={} attempts={} leaves={} gaps={}",
-                    dec.stats().work,
-                    cover.attempts,
-                    cover.leaves,
-                    cover.gaps.len()
-                );
-            }
             let nodes = &self.spine().nodes()[index..=index + 1];
             if nodes[0].tau != knot[0] || nodes[1].tau != knot[1] {
                 return Err(fail("station correspondence"));
@@ -332,6 +345,7 @@ impl NumericalSplineFillet {
                     };
                     let trial = Trial {
                         exact,
+                        key,
                         stored,
                         span,
                         seed,
@@ -341,7 +355,7 @@ impl NumericalSplineFillet {
                 };
                 let answer = trial(key, dec).and_then(|first| {
                     let Some(seam) = first.seam else {
-                        return Ok((first.upper, first.margin));
+                        return Ok((first.upper, first.margin, first.cell));
                     };
                     // The crossing has a unique station by strict monotonicity.
                     // At that station the adjacent G1 row has the same point
@@ -370,13 +384,20 @@ impl NumericalSplineFillet {
                     {
                         return Err(fail("unproved seam identity"));
                     }
+                    let (left, right) = if seam.increasing == seam.high {
+                        (first.cell, second.cell)
+                    } else {
+                        (second.cell, first.cell)
+                    };
                     Ok((
                         first.upper.max(second.upper),
                         first.margin.min(second.margin),
+                        left.join(right),
                     ))
                 });
                 let reason = match answer {
-                    Ok((error, margin)) if &error <= target => {
+                    Ok((error, margin, cell)) if &error <= target => {
+                        cover.cells.push(cell);
                         cover.upper = cover.upper.max(error);
                         cover.margin = if cover.leaves == 0 {
                             margin
@@ -386,7 +407,7 @@ impl NumericalSplineFillet {
                         cover.leaves += 1;
                         continue;
                     }
-                    Ok((error, _)) => format!("fit {:.5e}", error.to_f64_nearest()),
+                    Ok((error, _, _)) => format!("fit {:.5e}", error.to_f64_nearest()),
                     Err(e)
                         if e.code == SPLINE_FILLET_SPINE || e.code == SPLINE_FILLET_DEVIATION =>
                     {
@@ -402,6 +423,9 @@ impl NumericalSplineFillet {
                     stack.push(([low, mid], depth + 1));
                 }
             }
+        }
+        if cover.gaps.is_empty() {
+            global::check(&cover.cells, axis, supports, dec)?;
         }
         Ok(cover)
     }

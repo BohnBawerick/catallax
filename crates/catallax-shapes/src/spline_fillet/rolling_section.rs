@@ -275,8 +275,8 @@ fn stitch(
     for mut hits in lines.into_values() {
         dec.charge_work(16 * hits.len() as u64)?;
         hits.sort_by_key(|hit| &hit.0.bracket);
-        let mut pairs = hits.chunks_exact(2);
-        for pair in &mut pairs {
+        let (pairs, remainder) = hits.as_chunks::<2>();
+        for pair in pairs {
             let (a, i, left) = pair[0];
             let (b, j, right) = pair[1];
             if left == right
@@ -290,7 +290,7 @@ fn stitch(
             next[before] = Some(after);
             incoming[after] = true;
         }
-        if !pairs.remainder().is_empty() {
+        if !remainder.is_empty() {
             return Err(unresolved("unpaired interior plane root"));
         }
     }

@@ -13,7 +13,7 @@ pub enum RollingPlaneRelation {
     /// `positive_after` refers to the section traversal, not the tool edge.
     Crossing {
         /// Station and sector isolator.
-        uv: Domain,
+        uv: Box<Domain>,
         /// Sign of the second equation on the outgoing arc.
         positive_after: bool,
     },
@@ -211,7 +211,7 @@ fn relation(
         }
     }
     Ok(RollingPlaneRelation::Crossing {
-        uv: domain,
+        uv: Box::new(domain),
         positive_after: after,
     })
 }

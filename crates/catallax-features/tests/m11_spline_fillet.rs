@@ -758,7 +758,9 @@ fn a_certified_rolling_graph_covers_both_rails_and_cap_cuts() {
 fn the_rounded_slot_source_has_checked_native_edge_uses() {
     use catallax_features::EvaluationOutcome;
     // Admission and the edit share the request's enclosure policy.
-    let (construction, work) = with_operation_budget(100_000_000, || {
+    // Measure both prerequisites in one enclosure cache. The application
+    // budget remains covered separately by the unmodified slot request.
+    let ((construction, proof), work) = with_operation_budget(200_000_000, || {
         let mut dec = Decider::default();
         let EvaluationOutcome::Numerical(rounded) =
             evaluate_incremental_outcome(&smooth_recipe(), None, &ImportFiles::default(), &mut dec)
@@ -768,17 +770,28 @@ fn the_rounded_slot_source_has_checked_native_edge_uses() {
         };
         let construction = catallax_numbers::current_operation_work().used;
         let body = rounded.body();
+        let strip = body
+            .definition()
+            .faces
+            .iter()
+            .find_map(|f| rounded.rolling_strip(&f.key))
+            .unwrap();
+        let cover = strip.rolling_cover(&mut dec).unwrap();
+        assert!(cover.error_mm() <= &body.tolerances().cap_mm);
+        let proof = catallax_numbers::current_operation_work().used;
         let bounds =
             catallax_numbers::Ball::with_series_reciprocals(|| body.boolean_edge_bounds(&mut dec))
                 .unwrap();
         for edge in &body.definition().edges {
             assert!(bounds.as_map()[edge.key.as_str()] <= body.tolerances().cap_mm);
         }
-        construction
+        (construction, proof)
     });
     println!(
-        "source edge proof: {}, construction {construction}",
-        work.used - construction
+        "publication inputs: construction {construction}, strip {}, native source edges {}, together {}",
+        proof - construction,
+        work.used - proof,
+        work.used
     );
     assert!(!work.exhausted);
 }

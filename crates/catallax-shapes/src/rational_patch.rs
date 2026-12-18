@@ -9,6 +9,7 @@ use catallax_numbers::{
 use crate::{BSplineCurve, BSplineSurface, Isometry, Point3, Pose, SplineBoundary, Vector3, math};
 
 mod grid;
+mod hull;
 pub use grid::{RationalGridEmbedding, RationalPatchGrid};
 mod pair;
 pub(crate) use ball_bounds::BallBounds;
@@ -26,7 +27,9 @@ mod range;
 mod ruled;
 mod section;
 mod trace_series;
-pub(crate) use section::{Cover, axis_section, boundary_rows, search_cover, vanishing_side_row};
+pub(crate) use section::{
+    Cover, axis_section, boundary_rows, interior_product_rows, search_cover, vanishing_side_row,
+};
 pub use section::{
     PatchSectionBranch, RationalPatchSection, SectionBranchApproximation, SectionCandidate,
     SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
@@ -257,9 +260,12 @@ struct Data {
     // The same spans for run-ahead workers. Filling `beziers` is charged, so a
     // worker must not fill it for the writer; it fills this cell instead.
     ahead_beziers: OnceLock<Vec<BezierSpan>>,
-    /// Points whose parameters are already known.
+    /// Points whose preimage is already known, or known to be absent.
     #[transfer(skip)]
-    placed: Placed<[Real; 2]>,
+    placed: Placed<Option<[Real; 2]>>,
+    /// The control net in hardware intervals, for exclusions.
+    #[transfer(skip)]
+    hull: OnceLock<Option<hull::Net>>,
 }
 
 /// An exact finite rational patch whose projected chart is strongly monotone.
@@ -545,6 +551,7 @@ impl RationalPatch {
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
+                hull: OnceLock::new(),
             }),
         })
     }
@@ -790,6 +797,7 @@ impl RationalPatch {
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
+                hull: OnceLock::new(),
             }),
         })
     }
@@ -841,6 +849,7 @@ impl RationalPatch {
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
+                hull: OnceLock::new(),
             }),
         })
     }
@@ -1166,8 +1175,31 @@ impl RationalPatch {
     }
 
     /// A boundary view sharing the authoritative carrier's exact control table.
+    /// Where the carrier's knot rectangle is the patch domain, the view records
+    /// that it is the patch's row on that side.
     pub fn boundary(&self, side: SplineBoundary) -> BSplineCurve {
-        BSplineCurve::boundary(self.carrier(), side)
+        let view = BSplineCurve::boundary(self.carrier(), side);
+        let knots = self.carrier().knots();
+        let domain = self.domain();
+        let whole = (0..2).all(|axis| {
+            knots[axis].first() == Some(&domain[axis][0])
+                && knots[axis].last() == Some(&domain[axis][1])
+        });
+        if !whole {
+            return view;
+        }
+        let (along, at) = match side {
+            SplineBoundary::UMin => (1, &domain[0][0]),
+            SplineBoundary::UMax => (1, &domain[0][1]),
+            SplineBoundary::VMin => (0, &domain[1][0]),
+            SplineBoundary::VMax => (0, &domain[1][1]),
+        };
+        view.with_rows(vec![crate::bspline::PatchRow::new(
+            self.clone(),
+            along,
+            Real::from_rational(at.clone()),
+            domain[along].clone(),
+        )])
     }
 
     fn span_at(&self, at: &[Real; 2], dec: &mut Decider) -> Result<&Span, Refusal> {
@@ -1253,6 +1285,7 @@ impl RationalPatch {
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
+                hull: OnceLock::new(),
             }),
         }
     }

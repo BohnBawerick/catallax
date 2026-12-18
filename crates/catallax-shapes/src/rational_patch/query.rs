@@ -358,12 +358,220 @@ pub(super) fn linear_roots(
     Ok(Some(found))
 }
 
+/// Common roots, with the index among them of a known root that was divided
+/// out exactly.
+type KnownRoots = (Vec<[Real; 2]>, Option<usize>);
+
+/// Complete roots when one equation is linear in one chart parameter. That
+/// equation is `f0 + f1 s` in the solved parameter `s`, and the other
+/// equation's numerator after putting `s = -f0 / f1` into it, `f1` to a power
+/// times the other equation, is the eliminant in the free parameter. Every
+/// common root has a free parameter among its roots: where `f1` is not zero
+/// the quotient solves the linear equation and the other one vanishes, so no
+/// gcd and no zero test of an equation at the meeting is needed. Where `f1`
+/// is zero, the linear equation holds for every `s` exactly when `f0` is
+/// zero too, and the roots there are those of the other equation along that
+/// row. A slope whose enclosure keeps one sign over the domain is preferred,
+/// since it has no such row. `None` when no equation is linear in a
+/// parameter.
+fn linear_parameter_roots(
+    equations: &[RealPoly; 2],
+    domain: &Domain,
+    enclosure: &[Ball; 2],
+    known: Option<&[Real; 2]>,
+    dec: &mut Decider,
+) -> Result<Option<KnownRoots>, Refusal> {
+    // Each linear choice: the solved parameter, the linear equation's index,
+    // its constant and slope in the free parameter, and whether the slope's
+    // enclosure keeps one sign.
+    let mut choices = Vec::new();
+    for solved in [1, 0] {
+        let free = 1 - solved;
+        for index in 0..2 {
+            let linear_terms = equations[index].terms();
+            if linear_terms
+                .iter()
+                .any(|(monomial, _)| monomial.exponents()[solved] > 1)
+            {
+                continue;
+            }
+            let (mut constant, mut slope) = (Vec::new(), Vec::new());
+            for (monomial, coefficient) in linear_terms {
+                let exponents = monomial.exponents();
+                let term = (vec![exponents[free]], coefficient);
+                if exponents[solved] == 0 {
+                    constant.push(term);
+                } else {
+                    slope.push(term);
+                }
+            }
+            if slope.is_empty() {
+                continue;
+            }
+            let slope = RealPoly::from_terms(1, slope);
+            let definite = !slope
+                .eval_ball(std::slice::from_ref(&enclosure[free]), dec)?
+                .contains_zero();
+            let lowered = RealPoly::from_terms(1, constant).scale(&Real::from_i64(-1));
+            choices.push((solved, index, lowered, slope, definite));
+        }
+    }
+    let Some(position) = choices
+        .iter()
+        .position(|choice| choice.4)
+        .or_else(|| (!choices.is_empty()).then_some(0))
+    else {
+        return Ok(None);
+    };
+    let (solved, index, lowered, slope, definite) = choices.swap_remove(position);
+    let free = 1 - solved;
+    let other = &equations[1 - index];
+    let other_terms = other.terms();
+    let degree = other_terms
+        .iter()
+        .map(|(monomial, _)| monomial.exponents()[solved])
+        .max()
+        .unwrap_or(0);
+    let mut parts = vec![Vec::new(); degree as usize + 1];
+    for (monomial, coefficient) in other_terms {
+        let exponents = monomial.exponents();
+        parts[exponents[solved] as usize].push((vec![exponents[free]], coefficient));
+    }
+    let mut eliminant = RealPoly::zero(1);
+    for (power, part) in parts.into_iter().enumerate() {
+        dec.check_deadline()?;
+        let power = power as u32;
+        eliminant = eliminant
+            + &(&RealPoly::from_terms(1, part) * &lowered.pow_u32(power))
+                * &slope.pow_u32(degree - power);
+    }
+    if eliminant.is_zero(dec)? {
+        return Err(unproven(
+            "the finite root query has a nonisolated parameter family",
+        ));
+    }
+    let mut found = Vec::new();
+    // A known common root with a rational free parameter where the slope is
+    // not zero is a simple eliminant root there, or a repeated one. A simple
+    // one is divided out exactly, so every other root differs from it.
+    let mut known_index = None;
+    if let Some(known) = known
+        && let Some(start) = known[free].rational_ref()
+    {
+        let at_free = [known[free].clone()];
+        if exact_sign(&slope.eval_real(&at_free), dec)? != Sign::Zero
+            && exact_sign(&eliminant.eval_real(&at_free), dec)? == Sign::Zero
+        {
+            let reduced = deflated(&eliminant, start);
+            if exact_sign(&reduced.eval_real(&at_free), dec)? != Sign::Zero {
+                eliminant = reduced;
+                known_index = Some(0);
+                found.push(known.clone());
+            }
+        }
+    }
+    for value in eliminant.real_roots(dec)? {
+        if !within(&value, &domain[free], dec)? {
+            continue;
+        }
+        let at_free = std::slice::from_ref(&value);
+        let rate = slope.eval_real(at_free);
+        if definite || exact_sign(&rate, dec)? != Sign::Zero {
+            let quotient = lowered.eval_real(at_free) / rate;
+            if !within(&quotient, &domain[solved], dec)? {
+                continue;
+            }
+            let mut at = [value.clone(), value];
+            at[solved] = quotient;
+            found.push(at);
+            continue;
+        }
+        // The linear equation has no solved term on this row, so it holds
+        // along the row only where its constant vanishes too.
+        if exact_sign(&lowered.eval_real(at_free), dec)? != Sign::Zero {
+            continue;
+        }
+        let row = RealPoly::from_terms(
+            1,
+            other
+                .substitute(free, &RealPoly::constant(2, value.clone()))
+                .terms()
+                .into_iter()
+                .map(|(monomial, coefficient)| (vec![monomial.exponents()[solved]], coefficient))
+                .collect(),
+        );
+        if row.is_zero(dec)? {
+            return Err(unproven(
+                "an eliminant root contains a nonisolated parameter row",
+            ));
+        }
+        let along = match row.real_roots_in_tower(dec)? {
+            Some(roots) => roots,
+            None => row.real_roots(dec)?,
+        };
+        for root in along {
+            if within(&root, &domain[solved], dec)? {
+                let mut at = [value.clone(), value.clone()];
+                at[solved] = root;
+                found.push(at);
+            }
+        }
+    }
+    Ok(Some((found, known_index)))
+}
+
+/// The quotient of a univariate polynomial by `x - root`, exactly, for a
+/// root the caller has proved.
+fn deflated(polynomial: &RealPoly, root: &Rational) -> RealPoly {
+    let mut coefficients: Vec<Real> = Vec::new();
+    for (monomial, coefficient) in polynomial.terms() {
+        let power = monomial.exponents()[0] as usize;
+        if coefficients.len() <= power {
+            coefficients.resize(power + 1, Real::zero());
+        }
+        coefficients[power] = coefficient;
+    }
+    let root = Real::from_rational(root.clone());
+    // Synthetic division from the leading coefficient down.
+    let mut quotient = vec![Real::zero(); coefficients.len().saturating_sub(1)];
+    let mut carry = Real::zero();
+    for power in (1..coefficients.len()).rev() {
+        carry = &coefficients[power] + &(&carry * &root);
+        quotient[power - 1] = carry.clone();
+    }
+    RealPoly::from_terms(
+        1,
+        quotient
+            .into_iter()
+            .enumerate()
+            .map(|(power, coefficient)| (vec![power as u32], coefficient))
+            .collect(),
+    )
+}
+
+/// Every isolated common root of two span equations in the closed domain.
+/// Each returned point is an exact common root: the linear substitution
+/// solves both by construction, and the resultant path checks both.
 #[cfg_attr(feature = "work-span", track_caller)]
 pub(super) fn roots(
     equations: &[RealPoly; 2],
     domain: &Domain,
     dec: &mut Decider,
 ) -> Result<Vec<[Real; 2]>, Refusal> {
+    roots_with(equations, domain, None, dec).map(|(found, _)| found)
+}
+
+/// As [`roots`], given `known`, a point of the domain the caller has proved
+/// to be a common root. Where the linear substitution applies, that root is
+/// returned as `known` itself, with its index, and every other root is
+/// proved different from it; otherwise no index is given.
+#[cfg_attr(feature = "work-span", track_caller)]
+pub(super) fn roots_with(
+    equations: &[RealPoly; 2],
+    domain: &Domain,
+    known: Option<&[Real; 2]>,
+    dec: &mut Decider,
+) -> Result<(Vec<[Real; 2]>, Option<usize>), Refusal> {
     dec.check_deadline()?;
     let bits = dec.policy().max_precision_bits.min(128);
     if bits == 0 {
@@ -374,11 +582,18 @@ pub(super) fn roots(
     let enclosure = box_balls(domain, bits);
     for equation in equations {
         if !equation.eval_ball(&enclosure, dec)?.contains_zero() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         if equation.total_degree(dec)? == Some(0) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
+    }
+    if equations
+        .iter()
+        .any(|equation| equation.rational().is_none())
+        && let Some(found) = linear_parameter_roots(equations, domain, &enclosure, known, dec)?
+    {
+        return Ok(found);
     }
     let [f, g] = equations;
     let degree_v = |poly: &RealPoly, dec: &mut Decider| -> Result<u32, Refusal> {
@@ -404,7 +619,7 @@ pub(super) fn roots(
                 ));
             }
         }
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let resultant = f.resultant(g, 1, dec)?;
     if resultant.is_zero(dec)? {
@@ -438,7 +653,7 @@ pub(super) fn roots(
             }
         }
     }
-    Ok(found)
+    Ok((found, None))
 }
 
 /// The roots of two equations in the span whose parameter `axis` is a root of
@@ -690,7 +905,21 @@ impl RationalPatch {
         let point = Point3::new(x.into(), y.into(), z.into());
         self.data
             .placed
-            .keep(&point, &at.clone().map(Real::from_rational), dec);
+            .keep(&point, &Some(at.clone().map(Real::from_rational)), dec);
+        Ok(point)
+    }
+
+    /// Records that `at` is the preimage of `point`, for later questions in
+    /// the same request. The caller proves it by construction.
+    pub fn keep_place(&self, point: &Point3, at: [Real; 2], dec: &Decider) {
+        self.data.placed.keep(point, &Some(at), dec);
+    }
+
+    /// The exact point at parameters `at` in the closed domain, placed so
+    /// that the request's later preimages of it need no solve.
+    pub fn point_placed(&self, at: &[Real; 2], dec: &mut Decider) -> Result<Point3, Refusal> {
+        let point = self.point_at(at, dec)?;
+        self.keep_place(&point, at.clone(), dec);
         Ok(point)
     }
 
@@ -815,9 +1044,44 @@ impl RationalPatch {
                 }
             }
         }
-        if let Some(at) = self.data.placed.get(point, dec)? {
-            return Ok(Some(at));
+        if let Some(found) = self.data.placed.get(point, dec)? {
+            return Ok(found);
         }
+        // A corner control is that corner, known by its very nodes.
+        let carrier = self.carrier();
+        let [nu, nv] = carrier.control_count();
+        let controls = carrier.controls();
+        let domain = self.domain();
+        for (index, u, v) in [
+            (0, 0, 0),
+            ((nu - 1) * nv, 1, 0),
+            (nu * nv - 1, 1, 1),
+            (nv - 1, 0, 1),
+        ] {
+            let corner = &controls[index];
+            if corner.x.same_node(&point.x)
+                && corner.y.same_node(&point.y)
+                && corner.z.same_node(&point.z)
+            {
+                return Ok(Some([
+                    Real::from_rational(domain[0][u].clone()),
+                    Real::from_rational(domain[1][v].clone()),
+                ]));
+            }
+        }
+        let found = self.solved_parameters(point, dec)?;
+        // A solved preimage or its absence is kept, so the request's later
+        // questions at the same point read it instead of solving again.
+        self.data.placed.keep(point, &found, dec);
+        Ok(found)
+    }
+
+    /// The preimage by the affine, turned or projected solve.
+    fn solved_parameters(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<[Real; 2]>, Refusal> {
         match affine::parameters(self, point, dec)? {
             affine::Preimage::Point(at) => return Ok(Some(at)),
             affine::Preimage::Absent => return Ok(None),
@@ -909,7 +1173,7 @@ impl RationalPatch {
         self.visit_line_roots(origin, direction, dec, |station, point, at, _, dec| {
             // The hit was solved in this patch's parameters: a later preimage
             // of the very point needs no solve.
-            self.data.placed.keep(&point, &at, dec);
+            self.data.placed.keep(&point, &Some(at.clone()), dec);
             let mut index = hits.len();
             for (i, (previous, _)) in hits.iter().enumerate() {
                 match exact_sign(&(&station - previous), dec)? {
@@ -949,6 +1213,10 @@ impl RationalPatch {
         let pivot = pivot.ok_or_else(|| domain_error("a line direction must be nonzero"))?;
         let others = [[1, 2], [0, 2], [0, 1]][pivot];
         let values = [&origin.x, &origin.y, &origin.z];
+        // Where the line's origin is already placed on the patch, a root at
+        // its parameters is that very point: the certified chart is
+        // injective. It is reported as the origin itself, at station zero.
+        let start = self.data.placed.get(origin, dec)?.flatten();
         for span in &self.data.spans {
             let residuals: [RealPoly; 3] = std::array::from_fn(|i| {
                 &span.coordinates[i] - &span.coordinates[3].scale(values[i])
@@ -957,21 +1225,42 @@ impl RationalPatch {
                 &residuals[others[i]].scale(coordinates[pivot])
                     - &residuals[pivot].scale(coordinates[others[i]])
             });
-            for at in roots(&equations, &span.domain, dec)? {
-                let point = span.point(&at);
+            // The origin is a common root of this span when its place lies
+            // in the span's closed domain.
+            let known = start.as_ref().filter(|placed| {
+                placed.iter().zip(&span.domain).all(|(value, [lo, hi])| {
+                    value
+                        .rational_ref()
+                        .is_some_and(|value| lo <= value && value <= hi)
+                })
+            });
+            let (found, known_index) = roots_with(&equations, &span.domain, known, dec)?;
+            for (index, at) in found.into_iter().enumerate() {
+                let at_start = known_index == Some(index);
+                let point = if at_start {
+                    origin.clone()
+                } else {
+                    span.point(&at)
+                };
                 let [u, v] = span.derivatives(&at);
                 let normal = u.cross(&v);
                 if exact_sign(&normal.dot(direction), dec)? == Sign::Zero {
                     return Err(unproven("the line is tangent to the finite rational patch"));
                 }
+                if at_start {
+                    visit(Real::zero(), point, at, normal, dec)?;
+                    continue;
+                }
+                // `roots` returns exact common roots of both equations. With
+                // the weight w and the residuals r = X - w o, they say
+                // r[k] d[p] = r[p] d[k] for both other axes k, so r is
+                // r[p] / d[p] times d. Dividing by the positive weight puts
+                // the point on the line at this station, exactly, with no
+                // further zero proof.
                 let xyz = [&point.x, &point.y, &point.z];
                 let station = &(xyz[pivot] - values[pivot]) / coordinates[pivot];
-                let expected = origin.plus(&direction.scaled(&station));
-                if exact_sign(&expected.minus(&point).norm_squared(), dec)? != Sign::Zero {
-                    return Err(unproven(
-                        "a projected line root failed its original three-dimensional equations",
-                    ));
-                }
+                // The hit is the patch's point at `at` by construction.
+                self.keep_place(&point, at.clone(), dec);
                 visit(station, point, at, normal, dec)?;
             }
         }

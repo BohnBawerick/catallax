@@ -14,6 +14,9 @@ pub(crate) type H = [Real; 4];
 pub(crate) struct Interval {
     pub bounds: [Rational; 2],
     pub sections: Vec<Vec<H>>,
+    /// Each section's own homogeneous Bezier controls on the interval, before
+    /// the common denominator multiplies in the other sections' weights.
+    pub own: Vec<Vec<H>>,
 }
 
 fn choose(n: usize) -> Vec<Rational> {
@@ -154,12 +157,14 @@ pub(super) fn common(
     let mut numerators = Vec::new();
     let mut denominators: Vec<Vec<Real>> = Vec::new();
     let mut which = Vec::new();
+    let mut own = Vec::with_capacity(inputs.len());
     for input in inputs {
         let scale = &input[0][3];
         let normalized: Vec<H> = input
             .iter()
             .map(|p| p.each_ref().map(|x| x / scale))
             .collect();
+        own.push(normalized.clone());
         let weights: Vec<_> = normalized.iter().map(|p| p[3].clone()).collect();
         if weights.iter().all(|w| w.same_definition(&weights[0]))
             || equal(&weights, &vec![Real::one(); weights.len()], dec)?
@@ -231,7 +236,11 @@ pub(super) fn common(
                 .collect()
         })
         .collect();
-    Ok(Interval { bounds, sections })
+    Ok(Interval {
+        bounds,
+        sections,
+        own,
+    })
 }
 
 /// Cubic controls at integer stations; the tridiagonal solve fixes both end
@@ -370,6 +379,31 @@ fn closing_map(
         _ => None,
     };
     Ok(lambda.filter(|lambda| lambda.sign() == Sign::Positive))
+}
+
+/// Replaces each algebraic value by its normal form in one real quadratic
+/// tower, when the decider finds one for all of them together. A loft's
+/// common denominators multiply every section's coordinates by the other
+/// sections' weights, so each coordinate is built by long chains of products;
+/// its normal form `a + b * sqrt(r)` is exact and makes every later
+/// enclosure and exact sign walk two rationals and a shared generator. A
+/// value that equals a rational becomes that rational. Values outside such a
+/// tower stay as they are.
+pub(super) fn reduce<'a>(
+    values: impl Iterator<Item = &'a mut Real>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let mut slots: Vec<&mut Real> = values.filter(|x| x.rational_ref().is_none()).collect();
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let inputs: Vec<Real> = slots.iter().map(|x| (**x).clone()).collect();
+    if let Some(forms) = dec.quadratic_normal_forms(&inputs)? {
+        for (slot, form) in slots.iter_mut().zip(forms) {
+            **slot = form;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn surface(
@@ -534,6 +568,9 @@ pub(super) fn surface(
             Rational::from_i64(station as i64),
             q + usize::from(station + 1 == n),
         ));
+    }
+    if !rational {
+        reduce(net.iter_mut().flat_map(|point| point.iter_mut()), dec)?;
     }
     BSplineSurface::from_homogeneous([p, q], [u_knots, v_knots], [nu, nv], net, dec)
 }

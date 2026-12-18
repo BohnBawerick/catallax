@@ -1,7 +1,7 @@
 //! Meetings of a section carrier with another patch of its own embedded wall.
 //!
-//! A builder that proves a wall of rational patches embedded records each
-//! shared row as lying on its patches, under
+//! A builder that proves a wall of rational patches or atlases embedded
+//! records each shared row as lying on its patches, under
 //! [`catallax_topology::EMBEDDED_PATCH_ROWS`]. Two patches of such a wall
 //! meet only along the rows and corners they share, so a carrier on one of
 //! them meets the other only there. No general curve against patch solver
@@ -123,7 +123,9 @@ impl PatchWalls {
             .filter(|face| {
                 matches!(
                     model.geom().surface(model.face(**face).surface),
-                    Surface::BSpline(SplineSupport::RationalPatch(_))
+                    Surface::BSpline(
+                        SplineSupport::RationalPatch(_) | SplineSupport::RationalAtlas(_)
+                    )
                 )
             })
             .map(|face| (model.face(*face).surface, *face))
@@ -245,11 +247,21 @@ impl PatchWalls {
             }
             dec.charge_work(1)?;
             let on = match &carrier {
-                Curve::PatchSection(branch) => matches!(
-                    model.geom().surface(other),
-                    Surface::BSpline(SplineSupport::RationalPatch(patch))
-                        if branch.charts().iter().any(|chart| chart.shares_definition_nodes(patch))
-                ),
+                Curve::PatchSection(branch) => match model.geom().surface(other) {
+                    Surface::BSpline(SplineSupport::RationalPatch(patch)) => branch
+                        .charts()
+                        .iter()
+                        .any(|chart| chart.shares_definition_nodes(patch)),
+                    Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
+                        branch.charts().iter().any(|chart| {
+                            atlas
+                                .charts()
+                                .iter()
+                                .any(|own| chart.shares_definition_nodes(own.patch()))
+                        })
+                    }
+                    _ => false,
+                },
                 Curve::BSpline(_) => model.geom().facts().holds(
                     FactKind::Incident,
                     GeomKey::Curve(curve),

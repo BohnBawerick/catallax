@@ -1297,42 +1297,44 @@ fn refine(
             intervals
                 .into_iter()
                 .flat_map(|interval| {
-                    let sections: Vec<Controls> = interval
-                        .sections
-                        .into_iter()
-                        .map(|c| match c.as_slice() {
-                            [a, b] => vec![
-                                a.clone(),
-                                std::array::from_fn(|i| &(&(&a[i] + &a[i]) + &b[i]) * &third),
-                                std::array::from_fn(|i| &(&(&b[i] + &b[i]) + &a[i]) * &third),
-                                b.clone(),
-                            ],
-                            _ => c,
-                        })
-                        .collect();
+                    let raise = |controls: Vec<Controls>| -> Vec<Controls> {
+                        controls
+                            .into_iter()
+                            .map(|c| match c.as_slice() {
+                                [a, b] => vec![
+                                    a.clone(),
+                                    std::array::from_fn(|i| &(&(&a[i] + &a[i]) + &b[i]) * &third),
+                                    std::array::from_fn(|i| &(&(&b[i] + &b[i]) + &a[i]) * &third),
+                                    b.clone(),
+                                ],
+                                _ => c,
+                            })
+                            .collect()
+                    };
+                    let sections = raise(interval.sections);
+                    let own = raise(interval.own);
                     let [lo, hi] = interval.bounds;
                     let width = &hi - &lo;
                     (0..pieces)
                         .map(|k| {
                             let a = Rational::from_ratio(k, pieces).expect("nonzero");
                             let b = Rational::from_ratio(k + 1, pieces).expect("nonzero");
+                            let piece = |c: &Controls| {
+                                let upper = if b == q(1) {
+                                    c.clone()
+                                } else {
+                                    split_controls(c, &b).0
+                                };
+                                if a.is_zero() {
+                                    upper
+                                } else {
+                                    split_controls(&upper, &(&a / &b)).1
+                                }
+                            };
                             crate::loft::math::Interval {
                                 bounds: [&lo + &(&width * &a), &lo + &(&width * &b)],
-                                sections: sections
-                                    .iter()
-                                    .map(|c| {
-                                        let upper = if b == q(1) {
-                                            c.clone()
-                                        } else {
-                                            split_controls(c, &b).0
-                                        };
-                                        if a.is_zero() {
-                                            upper
-                                        } else {
-                                            split_controls(&upper, &(&a / &b)).1
-                                        }
-                                    })
-                                    .collect(),
+                                sections: sections.iter().map(piece).collect(),
+                                own: own.iter().map(piece).collect(),
                             }
                         })
                         .collect::<Vec<_>>()

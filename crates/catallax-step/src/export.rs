@@ -109,6 +109,9 @@ pub(crate) struct Exporter<'a> {
     mitre_faces: BTreeMap<FaceId, [EdgeId; 3]>,
     rational_rows: BTreeMap<EdgeId, rational_patch::Rows>,
     rational_faces: BTreeMap<FaceId, [rational_patch::Row; 4]>,
+    /// Multi-chart atlas surfaces whose faces all run along chart rows, so
+    /// that the piecewise carrier gives each edge an exact pcurve.
+    row_atlases: std::collections::BTreeSet<SurfaceId>,
     fillet_edges: BTreeMap<EdgeId, spline_fillet::Plan>,
     trimmed_faces: std::collections::BTreeSet<FaceId>,
     /// The written `ADVANCED_FACE` entities of each model face.
@@ -146,6 +149,7 @@ impl<'a> Exporter<'a> {
             mitre_faces: BTreeMap::new(),
             rational_rows: BTreeMap::new(),
             rational_faces: BTreeMap::new(),
+            row_atlases: std::collections::BTreeSet::new(),
             fillet_edges: BTreeMap::new(),
             trimmed_faces: std::collections::BTreeSet::new(),
             written_faces: BTreeMap::new(),
@@ -1853,6 +1857,7 @@ impl<'a> Exporter<'a> {
             catallax_numbers::OperationSpan::begin("brep", &"export", "step.planning", self.dec);
         let trimmed_rows = self.plan_spline_fillets(bodies.iter().copied().chain(envelope))?;
         self.plan_rational_patches(bodies.iter().copied().chain(envelope))?;
+        self.plan_row_atlases(bodies.iter().copied().chain(envelope));
         self.register_rows(trimmed_rows)?;
         self.plan_linear_bands(bodies.iter().copied().chain(envelope))?;
         self.plan_mitre_bands(bodies.iter().copied().chain(envelope))?;

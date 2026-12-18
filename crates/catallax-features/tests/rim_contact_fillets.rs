@@ -1993,7 +1993,8 @@ fn a_truncated_envelope_face_keeps_its_trimmed_domain() {
         Ok(found) => assert!(!found),
         Err(refusal) => assert_eq!(refusal.code, "shapes.bspline-domain"),
     }
-    // A ray's recorded hit at z>0 is on the support, yet not on the half face.
+    // The half face in place of the whole one leaves the shell open, so no
+    // ray may answer for the body; containment refuses before casting one.
     let shell = model.lump(model.body(body).lumps[0]).shells[0];
     let mut faces = model.shell(shell).faces.clone();
     let at = faces.iter().position(|kept| *kept == face).unwrap();
@@ -2008,7 +2009,7 @@ fn a_truncated_envelope_face_keeps_its_trimmed_domain() {
     let point = rational_point([ratio(3347, 260), ratio(19, 4), ratio(64, 65)]);
     let answer = classify_point(model, cut, &point, &mut decider());
     match answer {
-        Outcome::Refused(refusal) => assert_eq!(refusal.code, "shapes.bspline-domain"),
+        Outcome::Refused(refusal) => assert_eq!(refusal.code, "boolean.not-solid"),
         answer => panic!("{answer:?}"),
     }
 }

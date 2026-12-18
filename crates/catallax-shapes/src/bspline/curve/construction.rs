@@ -89,12 +89,20 @@ impl BSplineCurve {
     /// Every common endpoint is proved exactly equal before sharing its node.
     pub fn joined(pieces: &[(BSplineCurve, bool)], dec: &mut Decider) -> Result<Self, Refusal> {
         let mut nets = Vec::new();
+        // Patch rows follow their spans onto the joined unit intervals.
+        let mut rows = Vec::new();
         for (curve, forward) in pieces {
-            let mut spans: Vec<_> = curve.spans().map(|(span, _)| span).collect();
+            let mut spans: Vec<_> = curve.spans().collect();
             if !forward {
                 spans.reverse();
             }
-            for span in spans {
+            for (span, interval) in spans {
+                rows.extend(
+                    curve
+                        .rows()
+                        .iter()
+                        .filter_map(|row| row.on_unit(interval, nets.len(), *forward)),
+                );
                 let mut net = curve.span_bezier_controls(span, dec)?;
                 if !forward {
                     net.reverse();
@@ -138,6 +146,6 @@ impl BSplineCurve {
         if closed {
             controls[last] = controls[0].clone();
         }
-        Self::from_homogeneous(degree, knots, controls, dec)
+        Ok(Self::from_homogeneous(degree, knots, controls, dec)?.with_rows(rows))
     }
 }

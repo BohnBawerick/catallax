@@ -282,6 +282,42 @@ impl RealPoly {
         self.real_roots_with_brackets(dec, false)
     }
 
+    /// Every real root, where the coefficients are rational or all lie in
+    /// one quadratic tower; `None` where a coefficient leaves every such
+    /// tower, and no general eliminant is built. A tower's rational norm
+    /// `(A + sqrt(r) B)(A - sqrt(r) B)` has every root of the polynomial among
+    /// its own, and the exact sign tree keeps exactly those, so the list is
+    /// complete.
+    #[cfg_attr(feature = "work-span", track_caller)]
+    pub fn real_roots_in_tower(&self, dec: &mut Decider) -> Result<Option<Vec<Real>>, Refusal> {
+        assert_eq!(self.nvars(), 1);
+        if let Some(p) = self.rational() {
+            return root_values(dec.real_roots(&p.to_upoly(0).unwrap())).map(Some);
+        }
+        match self.total_degree(dec)? {
+            None => {
+                return Err(Refusal::new(
+                    "numbers.zero-polynomial",
+                    "every real number is a root",
+                ));
+            }
+            // Closed forms keep each root in the coefficients' tower, one
+            // square root higher at most, instead of a root of the norm.
+            Some(degree) if degree <= 2 => return self.real_roots(dec).map(Some),
+            Some(_) => {}
+        }
+        let Some(split) = dec.real_poly_tower_split(self)? else {
+            return Ok(None);
+        };
+        let mut roots = Vec::new();
+        for candidate in root_values(dec.real_roots(&split.norm))? {
+            if norm_root_sign(&split, &candidate, dec)? == Sign::Zero {
+                roots.push(candidate);
+            }
+        }
+        Ok(Some(roots))
+    }
+
     /// As [`Self::real_roots`], allowing wider isolating brackets after exact
     /// modular rational-root exclusion. This also applies to norm eliminants.
     #[cfg_attr(feature = "work-span", track_caller)]
@@ -362,7 +398,7 @@ impl RealPoly {
         if let Some(split) = dec.real_poly_tower_split(self)? {
             let mut roots = Vec::new();
             for candidate in root_values(isolate(dec, &split.norm))? {
-                if tree_sign(&split.sign, &candidate, dec)? == Sign::Zero {
+                if norm_root_sign(&split, &candidate, dec)? == Sign::Zero {
                     roots.push(candidate);
                 }
             }
@@ -821,16 +857,40 @@ impl RealPoly {
 
 type Univariate = BTreeMap<u32, Real>;
 
+/// Rewrites algebraic coefficients in one quadratic tower as normal forms,
+/// so the zero tests of a remainder sequence walk small expressions instead
+/// of the definitions that built them. Others are kept as they are.
+fn reduced(coefficients: &mut Univariate, dec: &mut Decider) -> Result<(), Refusal> {
+    if coefficients
+        .values()
+        .all(|value| value.rational_ref().is_some())
+    {
+        return Ok(());
+    }
+    let values: Vec<Real> = coefficients.values().cloned().collect();
+    if let Some(forms) = dec.quadratic_normal_forms(&values)? {
+        for (value, form) in coefficients.values_mut().zip(forms) {
+            *value = form;
+        }
+    }
+    Ok(())
+}
+
 fn univariate_coefficients(
     polynomial: &RealPoly,
     dec: &mut Decider,
 ) -> Result<Univariate, Refusal> {
-    let mut result = BTreeMap::new();
+    let mut all = BTreeMap::new();
     for (monomial, coefficient) in polynomial.terms() {
+        all.insert(monomial.exponents()[0], coefficient);
+    }
+    reduced(&mut all, dec)?;
+    let mut result = BTreeMap::new();
+    for (power, coefficient) in all {
         dec.check_deadline()?;
         // Validate every coefficient before a constant gcd could short-circuit.
         if nonzero(&coefficient, dec)? {
-            result.insert(monomial.exponents()[0], coefficient);
+            result.insert(power, coefficient);
         }
     }
     Ok(result)
@@ -859,6 +919,7 @@ fn univariate_remainder(
                 .and_modify(|old| *old = &*old - &term)
                 .or_insert_with(|| -term);
         }
+        reduced(&mut a, dec)?;
         while let Some((_, coefficient)) = a.last_key_value() {
             if nonzero(coefficient, dec)? {
                 break;
@@ -867,6 +928,30 @@ fn univariate_remainder(
         }
     }
     Ok(a)
+}
+
+// The sign at `at`, a root of the split's rational norm, of the polynomial
+// it splits. Over one generator the tree's norm is that rational norm, so its
+// sign there is zero without a proof: the polynomial vanishes exactly when
+// its two parts differ in sign. Deeper towers take the full tree.
+fn norm_root_sign(
+    split: &crate::tower::PolySplit,
+    at: &Real,
+    dec: &mut Decider,
+) -> Result<Sign, Refusal> {
+    if let crate::tower::SignTree::Pair(parts) = &split.sign
+        && let [a, b, crate::tower::SignTree::Rational(norm)] = &**parts
+        && *norm == split.norm
+    {
+        let a = tree_sign(a, at, dec)?;
+        let b = tree_sign(b, at, dec)?;
+        return Ok(if a == Sign::Zero || a == b {
+            b
+        } else {
+            Sign::Zero
+        });
+    }
+    tree_sign(&split.sign, at, dec)
 }
 
 // The sign at `at` of a polynomial over a quadratic tower.

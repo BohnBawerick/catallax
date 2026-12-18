@@ -42,6 +42,13 @@ pub(super) fn disjoint(
     surface: SurfaceId,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
+    if let (Curve::PatchSection(branch), Surface::BSpline(SplineSupport::RationalAtlas(atlas))) =
+        (geom.curve(curve), geom.surface(surface))
+    {
+        // No exact solver meets a section branch with an atlas; a proved
+        // separation of the branch's cells from the atlas's charts settles it.
+        return branch.proves_apart_from_atlas(atlas, dec);
+    }
     let (Curve::BSpline(curve), Surface::BSpline(support)) =
         (geom.curve(curve), geom.surface(surface))
     else {

@@ -52,9 +52,26 @@ pub struct PatchSectionBranch {
 /// chart parameters: what [`PatchSectionBranch::locate`] finds.
 type Place = (usize, Real, Option<[Real; 2]>);
 
+/// A Bezier net's degrees and homogeneous controls.
+pub(crate) type CellNet = ([usize; 2], Vec<[Real; 4]>);
+
 impl PatchSectionBranch {
     pub(crate) fn same_definition(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.cells, &other.cells)
+    }
+    /// Each cell's homogeneous Bezier net, its chart restricted to the cell,
+    /// with the net's degrees. The branch lies in the union of these patches.
+    pub(crate) fn cell_nets(&self, dec: &mut Decider) -> Result<Vec<CellNet>, Refusal> {
+        self.cells
+            .iter()
+            .map(|cell| {
+                let carrier = self.charts[cell.chart].carrier();
+                let bounds = cell.domain.each_ref().map(|[lo, hi]| [lo, hi]);
+                carrier
+                    .span_bezier_controls_on(self.span(cell).indices, bounds, dec)
+                    .map(|controls| (carrier.degrees(), controls))
+            })
+            .collect()
     }
     /// The chart holding a point of the branch and the point's parameters
     /// there. `None` for a point off the branch.
@@ -308,7 +325,10 @@ impl PatchSectionBranch {
         let point = span.point(&at);
         let fraction =
             (&at[axis] - &cell.ends[0][axis]) / (&cell.ends[1][axis] - &cell.ends[0][axis]);
-        self.charts[cell.chart].data.placed.keep(&point, &at, dec);
+        self.charts[cell.chart]
+            .data
+            .placed
+            .keep(&point, &Some(at.clone()), dec);
         self.placed.keep(&point, &(index, fraction, Some(at)), dec);
         Ok(Some(point))
     }

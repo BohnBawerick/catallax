@@ -57,6 +57,19 @@ impl Net {
         Self::of_patch(patch)
     }
 
+    /// The nets of every chart of a rational atlas support, when each chart
+    /// has one.
+    pub(crate) fn of_atlas(surface: &Surface) -> Option<Vec<Self>> {
+        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface else {
+            return None;
+        };
+        atlas
+            .charts()
+            .iter()
+            .map(|chart| Self::of_patch(chart.patch()))
+            .collect()
+    }
+
     /// The nets that hold a support: a rational patch's, every chart's of an
     /// atlas, or a Bezier extrusion's one span, under the conditions of
     /// [`Net::of`].
@@ -65,11 +78,7 @@ impl Net {
             Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
                 Some(vec![Self::of_patch(patch)?])
             }
-            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => atlas
-                .charts()
-                .iter()
-                .map(|chart| Self::of_patch(chart.patch()))
-                .collect(),
+            Surface::BSpline(SplineSupport::RationalAtlas(_)) => Self::of_atlas(surface),
             Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) => {
                 Some(vec![Self::of_carrier(extrusion.carrier())?])
             }
@@ -225,6 +234,7 @@ fn unit(axis: usize) -> Box3 {
 /// Whether a point is proved off a rational patch support.
 pub(crate) fn point_misses_patch(surface: &Surface, query: &Point3) -> bool {
     Net::of(surface).is_some_and(|net| net.misses_point(query))
+        || Net::of_atlas(surface).is_some_and(|nets| nets.iter().all(|net| net.misses_point(query)))
 }
 
 /// Whether a point is proved off one rational patch, such as an atlas chart.
@@ -234,6 +244,11 @@ pub(crate) fn point_misses_chart(patch: &RationalPatch, query: &Point3) -> bool 
 
 impl Net {
     pub(crate) fn misses_point(&self, query: &Point3) -> bool {
+        self.misses_box(&point(query))
+    }
+
+    /// Whether the patch is proved clear of every point of `target`.
+    pub(crate) fn misses_box(&self, target: &Box3) -> bool {
         fn misses(net: &Net, target: &Box3, depth: u32) -> bool {
             (0..3).any(|axis| net.beside(target, &unit(axis)))
                 || net
@@ -245,7 +260,7 @@ impl Net {
                         .iter()
                         .all(|part| misses(part, target, depth - 1)))
         }
-        misses(self, &point(query), POINT_DEPTH)
+        misses(self, target, POINT_DEPTH)
     }
 }
 

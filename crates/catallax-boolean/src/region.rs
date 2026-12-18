@@ -976,6 +976,14 @@ impl RegionCache {
         if let Some(location) = whole_chart(model, face, point, dec)? {
             return Ok(location);
         }
+        // A planar face with spline edges places the point from control hulls
+        // of its boundary, with no decision. Native line and circle loops
+        // keep their closed forms below.
+        if let Some(location) =
+            crate::carrier_bounds::planar_location(model, face, &model.geom().position(point))
+        {
+            return Ok(location);
+        }
         if let Some(location) = crate::fast_region::locate(model, face, point, dec)? {
             return Ok(location);
         }
@@ -1222,7 +1230,7 @@ fn whole_chart(
         GeomKey::Point(point),
         GeomKey::Surface(surface),
     ) || crate::geometry::defined_on_pair_curve(model, surface, point);
-    if !recorded {
+    if !recorded && !defined_on_atlas(model, surface, point) {
         return Ok(None);
     }
     chart_location(model, face, point, dec)
@@ -1239,6 +1247,18 @@ fn chart_location(
     let surface = model.face(face).surface;
     let position = model.geom().position(point);
     let on_boundary = match model.geom().surface(surface) {
+        Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
+            // A face built from one complete patch face per chart, none
+            // trimmed, keeps the whole atlas: its edges are the atlas's free
+            // rows, so any other point of the atlas is inside it.
+            if model
+                .face_chart_cover(face)
+                .is_none_or(|cover| cover.len() != atlas.charts().len())
+            {
+                return Ok(None);
+            }
+            on_face_edge(model, face, point, &position, dec)?
+        }
         Surface::BSpline(SplineSupport::RationalPatch(_)) => {
             if crate::spline_fillet::borders_fillet(model, face) {
                 return Ok(None);
@@ -1313,6 +1333,62 @@ fn chart_location(
     } else {
         Location::Inside
     }))
+}
+
+// A point whose definition puts it on this atlas. Exact rows are its edges.
+fn defined_on_atlas(model: &Model, surface: catallax_shapes::SurfaceId, point: PointId) -> bool {
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = model.geom().surface(surface)
+    else {
+        return false;
+    };
+    let patches: Vec<_> = atlas.charts().iter().map(|chart| chart.patch()).collect();
+    crate::geometry::defined_on_patches(model, surface, &patches, point)
+}
+
+// Whether the point lies on an edge or vertex loop of the face. An edge whose
+// control hull misses the point is skipped without exact work.
+fn on_face_edge(
+    model: &Model,
+    face: FaceId,
+    point: PointId,
+    position: &Point3,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for &l in &model.face(face).loops {
+        match model.loop_(l) {
+            Loop::Vertex(v) => {
+                if crate::geometry::coincident(
+                    model.geom().same_point(model.vertex(*v).point, point, dec),
+                    "boolean.classify-ambiguous",
+                )? {
+                    return Ok(true);
+                }
+            }
+            Loop::Coedges(coedges) => {
+                for &c in coedges {
+                    let e = model.coedge(c).edge;
+                    if crate::carrier_bounds::edge_enclosure(model, e).is_some_and(|bounds| {
+                        crate::carrier_bounds::excludes_point(&bounds, position)
+                    }) {
+                        continue;
+                    }
+                    let (a, b) = natural_ends(model, e);
+                    if on_arc(
+                        model,
+                        model.edge(e).curve,
+                        a,
+                        b,
+                        point,
+                        dec,
+                        "boolean.classify-ambiguous",
+                    )? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 // A complete checked prism bounds each face by its shared rings alone, so the

@@ -49,8 +49,8 @@ mod work_test;
 
 pub use bezier_extrusion::BezierExtrusion;
 pub use bspline::{
-    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, OffsetFit, SpanPolynomialEvaluator,
-    SplineBoundary, SplineCurveParameter,
+    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, OffsetFit, PatchRow,
+    SpanPolynomialEvaluator, SplineBoundary, SplineCurveParameter,
 };
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use isometry::Isometry;
@@ -63,7 +63,9 @@ pub use offset_sweep::{
 };
 pub use point::{Meet, MeetOf, PointDef, Position};
 pub use pose::{Pose, Rotation};
-pub use rational_atlas::{AtlasChart, AtlasCrossing, AtlasSection, RationalAtlas, RevolutionChart};
+pub use rational_atlas::{
+    AtlasChart, AtlasCrossing, AtlasSection, EnclosedCarrier, RationalAtlas, RevolutionChart,
+};
 pub use rational_patch::{
     AtlasPairMeeting, OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece,
     PatchPairBranch, PatchPairCurve, PatchPairIntersection, PatchPairSearch, PatchSectionBranch,

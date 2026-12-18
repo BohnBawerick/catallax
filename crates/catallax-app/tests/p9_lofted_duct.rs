@@ -70,3 +70,44 @@ fn each_loft_builds_from_algebraic_charts() {
         encloses(&measured.value, &accuracy.absolute, volume);
     }
 }
+
+#[test]
+fn the_duct_and_its_edit_build_and_export_inside_one_allowance() {
+    // The original duct and the scoreboard's edit, whose inner outlet radius
+    // is 10.5. Both lofts and the subtract share one 100M allowance, as one
+    // scoreboard phase does. OCCT's volumes of these exports agree with
+    // tools/checks/loft_volume.py to about 2e-12 relative; see
+    // docs/evidence/edit-chain-lofted-duct-subtract.md.
+    let original: Value = serde_json::from_str(P9).unwrap();
+    let mut edited = original.clone();
+    edited["steps"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|step| step["id"] == "inner_outlet")
+        .unwrap()["loops"][0][0]["radius"] = "10.5".into();
+    for (label, input) in [("original", original), ("edited", edited)] {
+        let recipe = Recipe::parse(&input.to_string()).unwrap();
+        let (built, work) = with_operation_budget(100_000_000, || {
+            catallax_features::evaluate(&recipe, &mut Decider::default())
+        });
+        let built = built.unwrap_or_else(|error| panic!("{label}: {work:?}: {error}"));
+        assert!(!work.exhausted, "{label}: {work:?}");
+        // Four outer side faces, the four inner side faces between the caps
+        // and two annular caps.
+        assert_eq!(built.model.faces_of_body(built.result).len(), 10, "{label}");
+        assert!(built.model.check(built.result).is_empty(), "{label}");
+        let mut step = Vec::new();
+        let report = catallax_step::write_step(
+            &built.model,
+            &[built.result],
+            &Default::default(),
+            &mut Decider::default(),
+            &mut step,
+        )
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert!(report.marks.is_empty(), "{label}");
+        let text = String::from_utf8(step).unwrap();
+        assert_eq!(text.matches("ADVANCED_FACE(").count(), 10, "{label}");
+    }
+}

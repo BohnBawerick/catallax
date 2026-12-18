@@ -18,7 +18,9 @@ fn reversed(curve: &BSplineCurve, dec: &mut Decider) -> Result<BSplineCurve, Ref
     let [lo, hi] = curve.domain();
     let sum = lo + hi;
     let knots = curve.knots().iter().rev().map(|knot| &sum - knot).collect();
-    BSplineCurve::new(curve.degree(), knots, controls, weights, dec)
+    // The reversed curve is the same patch rows, met in the other direction.
+    let rows = curve.rows().iter().map(|row| row.reflected(&sum)).collect();
+    Ok(BSplineCurve::new(curve.degree(), knots, controls, weights, dec)?.with_rows(rows))
 }
 
 /// Sections by a plane, cylinder or sphere. With `swap` false the analytic
@@ -43,41 +45,48 @@ pub(super) fn section(
     let mut plan = Plan::empty();
     plan.points.extend_from_slice(section.points());
     push_branches(&mut plan, section.branches(), swap, dec)?;
+    let known: Vec<_> = section
+        .curve_middles()
+        .iter()
+        .map(|middle| middle.clone().map(|at| (patch, at, None)))
+        .collect();
     rational_curves(
         plan,
         surface,
         &Surface::BSpline(patch.clone().into()),
         section.curves(),
-        Some((patch, section.curve_middles())),
+        &known,
         swap,
         dec,
     )
 }
+
+/// Where a section curve's chart parameters are known: the chart, its
+/// parameters, and the curve parameter there, or the curve's middle.
+type Known<'a> = Option<(&'a RationalPatch, [Real; 2], Option<Real>)>;
 
 fn rational_curves<'a>(
     mut plan: Plan,
     surface: &SectionSurface,
     patch: &Surface,
     curves: impl Iterator<Item = (&'a BSplineCurve, bool)>,
-    // The chart and, per curve, the chart parameters of its middle point
-    // where the section knows them: its normal then needs no point inverse.
-    known: Option<(&RationalPatch, &[Option<[Real; 2]>])>,
+    // Per curve, a chart point the section knows on it: its normal then
+    // needs no point inverse.
+    known: &[Known<'_>],
     swap: bool,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     let carrier = surface.surface();
     for (index, (curve, crossing)) in curves.enumerate() {
         let [lo, hi] = curve.domain();
-        let middle = Real::from_rational((lo + hi).mul_pow2(-1));
+        let hint = known.get(index).and_then(Option::as_ref);
+        let middle = hint
+            .and_then(|(_, _, parameter)| parameter.clone())
+            .unwrap_or_else(|| Real::from_rational((lo + hi).mul_pow2(-1)));
         let reverse = if crossing {
             let point = curve.point_at(&middle, dec)?;
-            let normal = match known.and_then(|(chart, middles)| {
-                middles
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .map(|at| (chart, at))
-            }) {
-                Some((chart, at)) => chart.normal_at_parameters(at, dec)?,
+            let normal = match hint {
+                Some((chart, at, _)) => chart.normal_at_parameters(at, dec)?,
                 None => patch.normal_at(&point, dec)?,
             };
             let analytic = carrier.normal_at(&point, dec)?;
@@ -158,12 +167,23 @@ pub(super) fn atlas(
     let mut plan = Plan::empty();
     plan.points.extend_from_slice(section.points());
     push_branches(&mut plan, section.branches(), swap, dec)?;
+    // A curve found as chart rows is at a known chart point at parameter 1/2.
+    let half = Real::from_rational(catallax_numbers::Rational::from_ratio(1, 2).expect("nonzero"));
+    let known: Vec<_> = section
+        .curve_middles()
+        .iter()
+        .map(|middle| {
+            middle
+                .clone()
+                .map(|(chart, at)| (atlas.charts()[chart].patch(), at, Some(half.clone())))
+        })
+        .collect();
     rational_curves(
         plan,
         surface,
         &Surface::BSpline(atlas.clone().into()),
         section.curves(),
-        None,
+        &known,
         swap,
         dec,
     )
@@ -190,12 +210,22 @@ pub(super) fn atlas_pair(
     second: &RationalAtlas,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
-    let meeting = match first.patch_meeting_with_border(second, dec)? {
-        AtlasPairMeeting::Cells(meeting) => meeting,
-        AtlasPairMeeting::StraightBorder(curve) => {
+    let meeting = match first.patch_meeting_with_border(second, dec) {
+        Ok(AtlasPairMeeting::Cells(meeting)) => meeting,
+        Ok(AtlasPairMeeting::StraightBorder(curve)) => {
             return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
         }
-        AtlasPairMeeting::Touch { point, .. } => return Ok(Plan::point(point)),
+        Ok(AtlasPairMeeting::Touch { point, .. }) => return Ok(Plan::point(point)),
+        // The exact pair search needs rational coefficients. Atlases with
+        // algebraic ones can still be proved apart by their chart hulls.
+        Err(refusal) if refusal.code == "intersect.spline-pair-irrational" => {
+            return if first.proves_apart_from(second, dec)? {
+                Ok(Plan::disjoint())
+            } else {
+                Err(refusal)
+            };
+        }
+        Err(refusal) => return Err(refusal),
     };
     meeting_plan(&meeting, false, dec)
 }

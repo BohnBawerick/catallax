@@ -3,10 +3,12 @@
 use crate::Containment;
 use crate::geometry::{r, refusal, sign, undecided};
 use crate::region::{Location, locate};
-use catallax_intersect::{Contact, CurveSurface, intersect_curve_surface};
+use catallax_intersect::{
+    Contact, CurveSurface, intersect_curve_surface, intersect_curve_surface_with_line_parameter,
+};
 use catallax_numbers::{Coincidence, Decider, Outcome, Refusal, Sign, ZeroProof};
 use catallax_shapes::{Curve, Line, Point3, PointDef, RVector3, SplineSupport, Surface, Vector3};
-use catallax_topology::{BodyId, BodyKind, FaceId, Model, SplinePrism};
+use catallax_topology::{BodyId, BodyKind, FaceId, Loop, Model, Sense, SplinePrism};
 
 pub(crate) fn faces(
     model: &mut Model,
@@ -100,6 +102,7 @@ fn classify(
     if let Some(found) = wall_parity(model, faces, point, dec)? {
         return Ok(Some(found));
     }
+    let substitute = faces.iter().any(|&face| algebraic_spline(model, face));
     // An exact cap normal avoids unnecessary high-height side intersections.
     let normal = faces.iter().find_map(|&face| {
         let surface = model.face(face).surface;
@@ -108,6 +111,15 @@ fn classify(
             _ => None,
         }
     });
+    if let Some(found) = clear_parity(
+        model,
+        faces,
+        point,
+        normal.as_ref().map(|(_, direction)| direction),
+        dec,
+    )? {
+        return Ok(Some(found));
+    }
     let mut rejected_direction = None;
     if let Some((surface, direction)) = normal {
         // A ray that crosses plane faces alone needs no exact meeting with a
@@ -115,7 +127,7 @@ fn classify(
         // clear of every curved face, a ray aimed at a plane's origin that
         // they do prove clear is counted first.
         if let Some(aimed) = aimed_past_curved(model, faces, point, &direction)
-            && let Some(inside) = ray_parity_owned(model, faces, point, aimed, dec)?
+            && let Some(inside) = ray_parity_owned(model, faces, point, aimed, substitute, dec)?
         {
             return Ok(Some(if inside {
                 Containment::Inside
@@ -123,7 +135,7 @@ fn classify(
                 Containment::Outside
             }));
         }
-        if let Some(inside) = ray_parity_owned(model, faces, point, direction, dec)? {
+        if let Some(inside) = ray_parity_owned(model, faces, point, direction, substitute, dec)? {
             return Ok(Some(if inside {
                 Containment::Inside
             } else {
@@ -150,7 +162,7 @@ fn classify(
             continue;
         }
         let direction = RVector3::new(r(1), a, b).to_real();
-        if let Some(inside) = ray_parity_owned(model, faces, point, direction, dec)? {
+        if let Some(inside) = ray_parity_owned(model, faces, point, direction, substitute, dec)? {
             return Ok(Some(if inside {
                 Containment::Inside
             } else {
@@ -281,7 +293,7 @@ fn wall_parity(
         })
     };
     let ray = |model: &mut Model, direction, dec: &mut Decider| match ray_parity_owned(
-        model, &others, point, direction, dec,
+        model, &others, point, direction, false, dec,
     ) {
         Err(refusal) if !refusal.code.starts_with("numbers.") => Ok(None),
         result => result,
@@ -349,12 +361,80 @@ fn wall_parity(
     Ok(None)
 }
 
+/// Small whole directions tried for a ray clear of every spline face.
+const CLEAR_DIRECTIONS: usize = 26;
+
+/// Whether a face is a rational patch or atlas with algebraic coefficients.
+/// Exact rays meet faces with rational coefficients cheaply; algebraic ones
+/// make each exact hit a search in their field.
+fn algebraic_spline(model: &Model, face: FaceId) -> bool {
+    let surface = model.geom().surface(model.face(face).surface);
+    matches!(
+        surface,
+        Surface::BSpline(SplineSupport::RationalPatch(_) | SplineSupport::RationalAtlas(_))
+    ) && !surface.has_rational_definition()
+}
+
+/// Containment by a ray that control nets prove clear of every rational
+/// patch and atlas face with algebraic coefficients, so that only the other
+/// faces are met exactly. `None` when the body has no such face, when
+/// `preferred` (the cap normal tried next) is already clear, or when no
+/// small direction is.
+fn clear_parity(
+    model: &mut Model,
+    faces: &[FaceId],
+    point: &Point3,
+    preferred: Option<&Vector3>,
+    dec: &mut Decider,
+) -> Result<Option<Containment>, Refusal> {
+    let (nets, others): (Vec<FaceId>, Vec<FaceId>) = faces
+        .iter()
+        .copied()
+        .partition(|&face| algebraic_spline(model, face));
+    if nets.is_empty() {
+        return Ok(None);
+    }
+    let clears = |model: &Model, direction: &Vector3| {
+        nets.iter().all(|&face| {
+            crate::carrier_bounds::ray_misses_patch(
+                model.geom().surface(model.face(face).surface),
+                point,
+                direction,
+            )
+        })
+    };
+    if preferred.is_some_and(|direction| clears(model, direction)) {
+        return Ok(None);
+    }
+    for direction in clear_directions().into_iter().take(CLEAR_DIRECTIONS) {
+        let direction = direction.to_real();
+        if !clears(model, &direction) {
+            continue;
+        }
+        dec.charge_work(1)?;
+        match ray_parity_owned(model, &others, point, direction, true, dec) {
+            Ok(Some(inside)) => {
+                return Ok(Some(if inside {
+                    Containment::Inside
+                } else {
+                    Containment::Outside
+                }));
+            }
+            Ok(None) => {}
+            Err(refusal) if !refusal.code.starts_with("numbers.") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 /// How many times the ray on line `curve` crosses the inside of `face`, or
 /// `None` when the ray lies in the face's surface or meets its boundary.
 fn ray_crossings(
     model: &mut Model,
     curve: catallax_shapes::CurveId,
     face: FaceId,
+    substitute: bool,
     dec: &mut Decider,
 ) -> Result<Option<usize>, Refusal> {
     let surface = model.face(face).surface;
@@ -368,7 +448,12 @@ fn ray_crossings(
     {
         return Ok(Some(0));
     }
-    let answer = match intersect_curve_surface(model.geom_mut(), curve, surface, dec) {
+    let answer = if substitute && matches!(model.geom().surface(surface), Surface::Plane(_)) {
+        intersect_curve_surface_with_line_parameter(model.geom_mut(), curve, surface, dec)
+    } else {
+        intersect_curve_surface(model.geom_mut(), curve, surface, dec)
+    };
+    let answer = match answer {
         Ok(answer) => answer,
         // A ray tangent to a patch settles no crossing count; another
         // direction may.
@@ -453,13 +538,19 @@ pub(crate) fn ray_parity(
     direction: &Vector3,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
-    ray_parity_owned(model, faces, point, direction.clone(), dec)
+    ray_parity_owned(model, faces, point, direction.clone(), false, dec)
 }
+/// As [`ray_parity`]. With `substitute`, for a body with algebraic spline
+/// faces, the ray meets planes by substitution: its origin is then often an
+/// algebraic point of those faces, and a plane gives the ray's own parameter
+/// in closed form where eliminating the origin's coordinates would search
+/// their field for every coefficient.
 fn ray_parity_owned(
     model: &mut Model,
     faces: &[FaceId],
     point: &Point3,
     direction: Vector3,
+    substitute: bool,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
     let curve = model
@@ -477,10 +568,10 @@ fn ray_parity_owned(
         ahead.at(index, || {
             let (model, faces) = (model.clone(), faces.to_vec());
             move |index: usize, dec: &mut Decider| {
-                let _ = ray_crossings(&mut model.clone(), curve, faces[index], dec);
+                let _ = ray_crossings(&mut model.clone(), curve, faces[index], substitute, dec);
             }
         });
-        let Some(found) = ray_crossings(model, curve, face, dec)? else {
+        let Some(found) = ray_crossings(model, curve, face, substitute, dec)? else {
             return Ok(None);
         };
         crossings += found;
@@ -490,6 +581,31 @@ fn ray_parity_owned(
     drop(span_tasks);
     Ok(Some(crossings % 2 == 1))
 }
+/// Whether every edge of each shell has as many same as reversed uses. A
+/// ray's crossing parity is the same for every ray only then. A checked
+/// solid has one use of each kind; a shell short of a face does not.
+fn shells_closed(model: &Model, body: BodyId) -> bool {
+    model.body(body).lumps.iter().all(|&lump| {
+        model.lump(lump).shells.iter().all(|&shell| {
+            let mut uses = std::collections::BTreeMap::new();
+            for &face in &model.shell(shell).faces {
+                for &lp in &model.face(face).loops {
+                    if let Loop::Coedges(coedges) = model.loop_(lp) {
+                        for &coedge in coedges {
+                            let coedge = model.coedge(coedge);
+                            *uses.entry(coedge.edge).or_insert(0_i64) += match coedge.sense {
+                                Sense::Same => 1,
+                                Sense::Reversed => -1,
+                            };
+                        }
+                    }
+                }
+            }
+            uses.values().all(|&count| count == 0)
+        })
+    })
+}
+
 // A complete checked prism has an exact closed form, with no ray to choose.
 fn prism(
     model: &Model,
@@ -527,6 +643,10 @@ pub(crate) fn classify_point(
         BodyKind::Empty => Outcome::Proven(Containment::Outside),
         BodyKind::Solid => match prism(model, body, point, dec) {
             Ok(Some(answer)) => answer,
+            Ok(None) if !shells_closed(model, body) => Outcome::Refused(refusal(
+                "boolean.not-solid",
+                "point containment requires closed shells",
+            )),
             Ok(None) => faces(model, &model.faces_of_body(body), point, dec),
             Err(error) => Outcome::Refused(error),
         },

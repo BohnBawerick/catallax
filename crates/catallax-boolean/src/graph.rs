@@ -721,6 +721,7 @@ enum Filter {
     /// A box around a plane, cone or cylinder face.
     Box(Option<HardwareBox>),
     Patch(crate::carrier_bounds::Net),
+    Atlas(Vec<crate::carrier_bounds::Net>),
     Unknown,
 }
 
@@ -739,7 +740,11 @@ impl FaceFilters {
                 catallax_shapes::Surface::Cone(_) | catallax_shapes::Surface::Cylinder(_) => {
                     Filter::Box(catallax_numbers::uncounted_memo(|| ruled_box(model, face)))
                 }
-                _ => crate::carrier_bounds::Net::of(surface).map_or(Filter::Unknown, Filter::Patch),
+                _ => match crate::carrier_bounds::Net::of(surface) {
+                    Some(net) => Filter::Patch(net),
+                    None => crate::carrier_bounds::Net::of_atlas(surface)
+                        .map_or(Filter::Unknown, Filter::Atlas),
+                },
             }
         })
     }
@@ -761,6 +766,7 @@ impl FaceFilters {
         match self.get(model, face) {
             Filter::Box(Some(bounds)) => crate::carrier_bounds::excludes_point(bounds, position),
             Filter::Patch(net) => net.misses_point(position),
+            Filter::Atlas(nets) => nets.iter().all(|net| net.misses_point(position)),
             _ => false,
         }
     }
@@ -2460,9 +2466,13 @@ fn carrier_sections(
         .then(|| order.trimmed.carrier_box(model, curve))
         .flatten();
     for &point in points {
-        if bounds.as_ref().is_some_and(|bounds| {
-            crate::carrier_bounds::excludes_point(bounds, &model.geom().position(point))
-        }) {
+        let position = model.geom().position(point);
+        if bounds
+            .as_ref()
+            .is_some_and(|bounds| crate::carrier_bounds::excludes_point(bounds, &position))
+            || (order.carrier_exclusions
+                && crate::geometry::section_excludes(model, curve, point, dec)?)
+        {
             continue;
         }
         if coincident(

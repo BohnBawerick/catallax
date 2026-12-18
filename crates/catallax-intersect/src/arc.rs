@@ -167,9 +167,10 @@ pub(super) fn point(
                 "spline arc has no positive parameter span",
             )
         })?;
-        return Ok(Answer::exact(
-            curve.point_at(&((a + b) / Real::from_i64(2)), dec)?,
-        ));
+        let middle = (a + b) / Real::from_i64(2);
+        let point = curve.point_at(&middle, dec)?;
+        curve.place_on_rows(&point, &middle, dec);
+        return Ok(Answer::exact(point));
     }
     if let CurveForm::PatchPair(branch) = &form {
         let from = from.map(|point| geom.position(point));

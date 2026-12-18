@@ -196,11 +196,21 @@ pub(crate) fn build(
     let Sections::Corresponding(Correspondence {
         validated,
         infos,
-        common,
+        mut common,
     }) = correspond(recipe, sections, profiles, dec)?
     else {
         return Ok((catallax_topology::empty(model), Rational::zero()));
     };
+    math::reduce(
+        common.iter_mut().flatten().flat_map(|part| {
+            part.sections
+                .iter_mut()
+                .chain(part.own.iter_mut())
+                .flatten()
+                .flatten()
+        }),
+        dec,
+    )?;
     if let Some(vector) = proof::prism(&common, validated[0], shape, dec)? {
         let bits = dec.policy().max_precision_bits.min(128);
         let mut radius = Rational::zero();
@@ -251,6 +261,13 @@ pub(crate) fn build(
             radius = radius.max(extent);
         }
     }
+    // A loft with algebraic sections records its embedded side rows; rational
+    // lofts keep their previous construction.
+    let rational = common
+        .iter()
+        .flatten()
+        .flat_map(|part| part.sections.iter().flatten().flatten())
+        .all(|x| x.rational_ref().is_some());
     let atlases = sources
         .into_iter()
         .zip(&common)
@@ -282,6 +299,7 @@ pub(crate) fn build(
         &validated,
         [positive, end_positive],
         step,
+        (!rational).then_some(common.as_slice()),
         dec,
     )?;
     Ok((body, radius))

@@ -2100,6 +2100,87 @@ mod tests {
         );
     }
 
+    // A target off the surface by more than the stopping width has no sample
+    // within that width of it. Seeded a span away, the projection follows
+    // Newton's steps into the span that holds the target's foot and stops
+    // there: the part of the target's offset along the surface is within the
+    // stopping width, and the scan of every chart from no seed finds no
+    // sample nearer by more than that width, at a higher price.
+    #[test]
+    fn a_seeded_projection_stops_at_the_foot_of_a_target_off_the_surface() {
+        use catallax_numbers::with_operation_budget;
+
+        let parsed = spans();
+        for entity in [1, 2, 11] {
+            let surface = surface(&parsed, entity);
+            let carrier = &surface.0;
+            let every = every_chart(carrier);
+            for (place, seed) in [
+                ([0.3, 0.5], [0.2, 0.45]),
+                ([0.6, 0.2], [0.45, 0.3]),
+                ([0.85, 0.75], [0.7, 0.8]),
+            ] {
+                let mut dec = Decider::default();
+                let location = carrier.location(place).unwrap();
+                let on = carrier.sample(location, &mut dec).unwrap().point_mm;
+                let normal = surface.sampled_normal(location, &mut dec).unwrap().unwrap();
+                let length = hypot(hypot(normal[0], normal[1]), normal[2]);
+                let seed = carrier.location(seed).unwrap();
+                assert_ne!(seed.chart, location.chart);
+                for lift in [1e-5, 0.3] {
+                    let target: [f64; 3] =
+                        std::array::from_fn(|axis| on[axis] + lift * normal[axis] / length);
+                    let stopping = projection_stopping(target);
+                    let (seeded, seeded_work) = with_operation_budget(u64::MAX, || {
+                        carrier.project(target, Some(seed), None, None, &mut Decider::default())
+                    });
+                    let seeded = seeded.unwrap();
+                    let (scanned, scan_work) = with_operation_budget(u64::MAX, || {
+                        every.scan(target, None, &mut Decider::default())
+                    });
+                    let scanned = scanned.unwrap().unwrap();
+                    let name = format!("entity {entity} at {place:?} lifted {lift}");
+                    assert!(!seeded.converged, "{name}");
+                    assert_eq!(seeded.location.chart, location.chart, "{name}");
+                    let [u, v] = carrier
+                        .jacobian(seeded.location, &mut Decider::default())
+                        .unwrap()
+                        .unwrap();
+                    let offset = difference(target, seeded.sample.point_mm);
+                    let (a, b, d) = (dot(u, u), dot(u, v), dot(v, v));
+                    let (first, second) = (dot(u, offset), dot(v, offset));
+                    let determinant = a * d - b * b;
+                    let step = [
+                        (d * first - b * second) / determinant,
+                        (a * second - b * first) / determinant,
+                    ];
+                    let along: [f64; 3] =
+                        std::array::from_fn(|axis| u[axis] * step[0] + v[axis] * step[1]);
+                    assert!(
+                        hypot(hypot(along[0], along[1]), along[2]) <= stopping,
+                        "{name}"
+                    );
+                    assert!(
+                        seeded.residual_mm <= scanned.residual_mm + stopping,
+                        "{name}: {} against {}",
+                        seeded.residual_mm,
+                        scanned.residual_mm
+                    );
+                    assert!(
+                        distance(seeded.sample.point_mm, scanned.sample.point_mm) <= 4.0 * stopping,
+                        "{name}"
+                    );
+                    assert!(
+                        seeded_work.used < scan_work.used,
+                        "{name}: {} against {}",
+                        seeded_work.used,
+                        scan_work.used
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_filtered_curve_scan_returns_what_the_scan_of_every_chart_returns() {
         let parsed = spans();

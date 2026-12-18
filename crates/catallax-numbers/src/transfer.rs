@@ -935,10 +935,13 @@ mod tests {
                 cached: 0,
             }
         );
-        // A version 4 record of the same type has no such field: the last
-        // eight payload bytes are `added`.
+        // A version 4 record of the same type has no such field. The record
+        // ends with the root's length and its bytes, `kept` then `added`.
         let end = bytes.len() - 32;
+        let length = end - 16 - 8;
+        assert_eq!(&bytes[length..end - 16], &16_u64.to_le_bytes());
         let mut old = bytes[..end - 8].to_vec();
+        old[length..length + 8].copy_from_slice(&8_u64.to_le_bytes());
         old[8..12].copy_from_slice(&4_u32.to_le_bytes());
         let digest = Sha256::digest(&old);
         old.extend_from_slice(&digest);

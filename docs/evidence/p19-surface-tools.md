@@ -54,6 +54,10 @@ The check is `tools/step-regressions/check_surface_tools.py`. It takes the folde
 
 The STEP writer covers a spline face as a whole chart, or trimmed beside a spline fillet. A spline face that a cut trims (C2, C4, B5) is refused with `numbers.geometric-gap-unproven` ("a physical edge does not cover a complete rational patch row"); the tests pin that refusal so a writer for trimmed charts updates them.
 
+### Display
+
+Keeping C3's lower side built, but its display refused with `mesh.precision-or-budget` ("periodic or trimmed triangulation did not close consistently"). That side's piece of the bar's cylinder crosses the cylinder's seam inside the face, and its one loop is the curve where the two cylinders meet, so no boundary sample lies on the seam. The display mesher triangulates a periodic face over shifted copies of its parameter domain and keeps one copy of each triangle. It chose the copy by the triangle's centroid, so the two halves of a lattice cell across the seam came from two copies, and those copies had broken the tie of the cell's Delaunay diagonal differently: the halves overlapped. The mesher now keeps the copy whose lowest vertex parameter lies in the first period, which takes both halves of a cell from one copy. Both sides of C3 display at both arc heights, and their mesh volumes add up to the bar's within the chord tolerance times the mesh area (`crates/catallax-mesh/tests/periodic_seam.rs`).
+
 ## Amendments to the proposed list
 
 - **B4.** A line off the axis cuts the torus band in a spiric curve, which the exact section refuses (`intersect.traced-pair-required`). A line through the axis cuts it along two meridian circles.

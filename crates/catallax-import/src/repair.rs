@@ -82,6 +82,11 @@ pub fn apply(
 /// Both the exact attempt and the cleaned retry build into a scratch copy of
 /// the caller's model. A failed attempt is discarded whole, so it commits
 /// nothing; only a successful candidate is copied back into `model`.
+///
+/// Where a curved face meets another at points no decimal can hold, every
+/// attempt rebuilds the file's rounded edges and vertices there on the faces'
+/// exact carriers, within 1 nm of the written ones. The carriers are the file's
+/// own, so this changes nothing the file defines and adds nothing to the record.
 pub fn apply_source(
     model: &mut Model,
     format: SourceFormat,
@@ -91,6 +96,9 @@ pub fn apply_source(
     decisions: &[Decision],
     step: Option<&StepId>,
 ) -> Result<Imported, ImportRefusal> {
+    // Every attempt below may rebuild rounded vertices and edges on their
+    // exact carriers; see `build::derived`.
+    let _rebuild = crate::build::derived::scope();
     let sha = sha256_hex(source);
     let mut candidate = model.clone();
     let exact = format.read(source).and_then(|file| {

@@ -8,6 +8,7 @@ pub(super) fn unchanged(a: &[Ball; 4], b: &[Ball; 4]) -> bool {
         .all(|(a, b)| a.lo() == b.lo() && a.hi() == b.hi())
 }
 
+/// One coordinate Newton step. False when it proves the box holds no root.
 pub(super) fn coordinate(
     equation: &RealPoly,
     derivative: &RealPoly,
@@ -15,7 +16,7 @@ pub(super) fn coordinate(
     at: &mut [Ball; 4],
     parameter: &Ball,
     dec: &Decider,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     dec.check_deadline()?;
     let mut values: [Ball; 5] = std::array::from_fn(|i| {
         if i < 4 {
@@ -26,13 +27,13 @@ pub(super) fn coordinate(
     });
     let slope = derivative.eval_ball(&values, dec)?;
     if slope.contains_zero() {
-        return Ok(());
+        return Ok(true);
     }
     let middle = Ball::from_rational(&at[axis].mid(), parameter.precision());
     values[axis] = middle.clone();
     let residual = equation.eval_ball(&values, dec)?;
     let Some(delta) = residual.checked_div(&slope) else {
-        return Ok(());
+        return Ok(true);
     };
     // Holding the other coordinates in their complete intervals makes this
     // image contain every root in the current box, including its boundary.
@@ -40,13 +41,11 @@ pub(super) fn coordinate(
     let lo = at[axis].lo().max(image.lo());
     let hi = at[axis].hi().min(image.hi());
     if lo > hi {
-        return Err(failure(
-            "coordinate Newton contraction lost its certified graph",
-        ));
+        return Ok(false);
     }
     at[axis] = Ball::from_rational(&lo, parameter.precision())
         .hull(&Ball::from_rational(&hi, parameter.precision()));
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -89,15 +88,17 @@ mod tests {
         assert!(Factor::new(jacobian, &dec).unwrap().is_none());
         for row in [3, 0, 1, 2] {
             for axis in 0..4 {
-                coordinate(
-                    &equations[row],
-                    &derivative[row][axis],
-                    axis,
-                    &mut at,
-                    &parameter,
-                    &dec,
-                )
-                .unwrap();
+                assert!(
+                    coordinate(
+                        &equations[row],
+                        &derivative[row][axis],
+                        axis,
+                        &mut at,
+                        &parameter,
+                        &dec,
+                    )
+                    .unwrap()
+                );
             }
         }
         for (axis, expected) in [

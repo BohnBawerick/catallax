@@ -68,6 +68,10 @@ impl RationalAtlas {
     pub fn normal_at(&self, point: &Point3, dec: &mut Decider) -> Result<Vector3, Refusal> {
         let mut normal: Option<Vector3> = None;
         for chart in self.charts() {
+            // A chart whose controls miss the point does not hold it.
+            if chart.patch().controls_miss(point) {
+                continue;
+            }
             if let Some(at) = chart.patch().parameters_at(point, dec)? {
                 let [u, v] = chart.patch().derivatives_at(&at, dec)?;
                 let next = u.cross(&v);
@@ -114,6 +118,11 @@ impl RationalAtlas {
     ) -> Result<Vec<Point3>, Refusal> {
         let mut hits: Vec<Point3> = Vec::new();
         for chart in self.charts() {
+            // A chart whose controls lie to one side of a plane through the
+            // line holds none of its points.
+            if chart.patch().controls_miss_line(origin, direction) {
+                continue;
+            }
             for point in chart.patch().line_hits(origin, direction, dec)? {
                 let mut position = hits.len();
                 let mut duplicate = false;
@@ -182,6 +191,7 @@ impl RationalAtlas {
                     .collect(),
                 periodic: [self.periodic_u(), self.periodic_v()],
                 bounds: self.data.bounds,
+                revolution: std::sync::OnceLock::new(),
             }),
         }
     }

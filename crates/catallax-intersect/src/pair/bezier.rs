@@ -1,7 +1,8 @@
-//! Exact normal-plane sections of finite polynomial extrusion carriers.
+//! Exact sections of finite polynomial extrusion carriers by planes normal
+//! to their generators, and by planes that hold the generator direction.
 
-use super::{Contact, CurveForm, Plan};
-use catallax_numbers::{Decider, Outcome, Real, Refusal, Sign, StrictSign, ZeroProof};
+use super::{Contact, CurveForm, Plan, Spec};
+use catallax_numbers::{Decider, Outcome, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof};
 use catallax_shapes::{BSplineCurve, BezierExtrusion, Plane};
 
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
@@ -137,6 +138,11 @@ pub(super) fn plane(
         if subdivided_separation(plane, support, dec)? {
             return Ok(Plan::disjoint());
         }
+        // Only where the separation proof above does not settle the pair, so
+        // that every pair it settled keeps its answer and its work.
+        if sign(&plane.normal.dot(direction), dec)? == Sign::Zero {
+            return generators(plane, support, swap, dec);
+        }
         return Err(Refusal::new(
             "intersect.bezier-plane-oblique",
             "Bezier extrusion sections currently require a plane normal to the generators",
@@ -167,4 +173,66 @@ pub(super) fn plane(
         dec,
     )?;
     Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing))
+}
+
+/// The section by a plane that holds the generator direction `d`: the
+/// generators through the profile points `C(s)`, `s` in `[0, 1]`, where the
+/// profile's signed distance `f(s) = (C(s) - O) . n` to the plane vanishes.
+/// A simple root is a crossing. Along it the first normal crossed with the
+/// second is `-f'(s) d` with the plane first, since the extrusion's natural
+/// normal is `C'(s) x d` and `n . d = 0`; a multiple root is a tangent
+/// contact along the whole generator.
+fn generators(
+    plane: &Plane,
+    support: &BezierExtrusion,
+    swap: bool,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let lower = support.lower_edge();
+    let coordinates = lower.query_span_polynomials(lower.degree(), dec)?;
+    let origin = [&plane.origin.x, &plane.origin.y, &plane.origin.z];
+    let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z];
+    let mut distance = RealPoly::zero(1);
+    for axis in 0..3 {
+        distance = distance
+            + (&coordinates[axis] - &coordinates[3].scale(origin[axis])).scale(normal[axis]);
+    }
+    if distance.total_degree(dec)?.is_none() {
+        return Err(Refusal::new(
+            "intersect.bezier-plane-coincident",
+            "a straight extrusion profile in the plane makes the surfaces coincide",
+        ));
+    }
+    let slope = distance.partial(0);
+    let mut plan = Plan::empty();
+    for root in distance.real_roots(dec)? {
+        if sign(&root, dec)? == Sign::Negative
+            || sign(&(&Real::one() - &root), dec)? == Sign::Negative
+        {
+            continue;
+        }
+        let (contact, forward) = match sign(&slope.eval_real(std::slice::from_ref(&root)), dec)? {
+            Sign::Zero => (Contact::Tangent, true),
+            side => (Contact::Crossing, (side == Sign::Positive) == swap),
+        };
+        let dir = if forward {
+            support.direction().clone()
+        } else {
+            support.direction().scaled(&Real::from_i64(-1))
+        };
+        plan.curves.push(Spec {
+            form: CurveForm::Line {
+                origin: lower.point_at(&root, dec)?,
+                dir,
+            },
+            witness: None,
+            contact,
+            singular: Vec::new(),
+        });
+    }
+    Ok(if plan.curves.is_empty() {
+        Plan::disjoint()
+    } else {
+        plan
+    })
 }

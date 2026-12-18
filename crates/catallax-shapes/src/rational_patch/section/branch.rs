@@ -197,6 +197,10 @@ impl PatchSectionBranch {
             if self.cells.iter().all(|cell| cell.chart != chart) {
                 continue;
             }
+            // A chart whose control box misses the point does not hold it.
+            if patch.controls_miss(point) {
+                continue;
+            }
             let Some(at) = patch.parameters_at(point, dec)? else {
                 continue;
             };

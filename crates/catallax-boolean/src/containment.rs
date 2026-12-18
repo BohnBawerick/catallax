@@ -320,7 +320,18 @@ fn ray_crossings(
     {
         return Ok(Some(0));
     }
-    let answer = intersect_curve_surface(model.geom_mut(), curve, surface, dec)?;
+    let answer = match intersect_curve_surface(model.geom_mut(), curve, surface, dec) {
+        Ok(answer) => answer,
+        // A ray tangent to a patch settles no crossing count; another
+        // direction may.
+        Err(error)
+            if error.code == "shapes.rational-patch-unproven"
+                && error.detail == "the line is tangent to the finite rational patch" =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     if !answer.marks.is_empty() {
         return Err(refusal(
             "boolean.classify-ambiguous",

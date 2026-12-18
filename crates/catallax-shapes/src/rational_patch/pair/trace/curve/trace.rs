@@ -91,6 +91,11 @@ impl PatchPairCurve {
                     parameter,
                     parameter_jacobian,
                     clipped_ends: Some(Arc::new([first, last])),
+                    tube: piece.clipped_tube(&from, &to, dec)?,
+                    // The compiled graph row belongs to the unclipped parameter.
+                    compiled: Arc::default(),
+                    side_boxes: Arc::default(),
+                    intervals: Arc::default(),
                     ..piece.clone()
                 });
             }

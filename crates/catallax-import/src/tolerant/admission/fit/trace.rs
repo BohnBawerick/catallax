@@ -38,6 +38,7 @@ impl Fit<'_> {
         let projection = self.surface.project_for_trim(
             target.point_mm,
             Some(chord_location),
+            Some(chord),
             self.closed,
             dec,
         )?;

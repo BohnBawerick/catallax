@@ -112,6 +112,18 @@ impl EnclosingChart {
             }
             boxes[axis] = read;
         }
+        gap(&self.coordinates(&boxes), target)
+    }
+
+    /// The chart's point at `parameters`, which the caller keeps inside the
+    /// chart's limits: an enclosure of each coordinate.
+    pub(crate) fn point_at(&self, parameters: [f64; 2]) -> [Interval; 3] {
+        self.coordinates(&parameters.map(point))
+    }
+
+    /// The coordinates over a box of parameters, from the chart's
+    /// expressions and, where it has them, its span's own polynomials.
+    fn coordinates(&self, boxes: &[Interval; 2]) -> [Interval; 3] {
         let mut values = self.program.over(&boxes[..self.dimension.min(2)]);
         if let Some(local) = &self.local {
             // The same point from the span's own polynomials, which binary64
@@ -135,7 +147,7 @@ impl EnclosingChart {
                 *value = both(placed, *value);
             }
         }
-        gap(&values, target)
+        values
     }
 
     /// Where every sample of the chart can be.

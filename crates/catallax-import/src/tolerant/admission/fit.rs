@@ -1338,9 +1338,13 @@ fn check_body_under(
                             _ if plane.is_some() => {
                                 plane.as_ref().expect("plane").project(fit_target)
                             }
-                            (Some(surface), _) => {
-                                surface.project_for_trim(fit_target.point_mm, seed, closed, dec)?
-                            }
+                            (Some(surface), _) => surface.project_for_trim(
+                                fit_target.point_mm,
+                                seed,
+                                None,
+                                closed,
+                                dec,
+                            )?,
                             _ => unreachable!("face carrier established"),
                         };
                         if let Some(surface) = &surface

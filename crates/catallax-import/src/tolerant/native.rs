@@ -4,7 +4,7 @@ mod family_seeds;
 
 use family_seeds::FamilySeeds;
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Interval, Rational, Refusal};
 use libm::hypot;
 use serde::Serialize;
 
@@ -515,6 +515,26 @@ impl Carrier {
         location
     }
 
+    /// The two samples the frame differences along `axis`, and the parameter
+    /// span between them, or `None` where the chart leaves no span.
+    fn frame_points(
+        &self,
+        location: NativeLocation,
+        axis: usize,
+    ) -> Option<(NativeLocation, NativeLocation, f64)> {
+        let width = self.limits[location.chart].widths[axis]
+            .unwrap_or(1.0 + location.parameters[axis].abs());
+        let step = (width * 1e-5).max(1e-8 * (1.0 + location.parameters[axis].abs()));
+        let mut left = location;
+        let mut right = location;
+        left.parameters[axis] -= step;
+        right.parameters[axis] += step;
+        left = self.clamp(left);
+        right = self.clamp(right);
+        let span = right.parameters[axis] - left.parameters[axis];
+        (span != 0.0 && span.is_finite()).then_some((left, right, span))
+    }
+
     fn jacobian(
         &self,
         location: NativeLocation,
@@ -522,19 +542,9 @@ impl Carrier {
     ) -> Result<Option<[[f64; 3]; 2]>, Error> {
         let mut derivatives = [[0.0; 3]; 2];
         for (axis, derivative) in derivatives.iter_mut().enumerate().take(self.dimension) {
-            let width = self.limits[location.chart].widths[axis]
-                .unwrap_or(1.0 + location.parameters[axis].abs());
-            let step = (width * 1e-5).max(1e-8 * (1.0 + location.parameters[axis].abs()));
-            let mut left = location;
-            let mut right = location;
-            left.parameters[axis] -= step;
-            right.parameters[axis] += step;
-            left = self.clamp(left);
-            right = self.clamp(right);
-            let span = right.parameters[axis] - left.parameters[axis];
-            if span == 0.0 || !span.is_finite() {
+            let Some((left, right, span)) = self.frame_points(location, axis) else {
                 return Ok(None);
-            }
+            };
             let (Some(a), Some(b)) = (self.try_sample(left, dec)?, self.try_sample(right, dec)?)
             else {
                 return Ok(None);
@@ -550,11 +560,16 @@ impl Carrier {
         &self,
         target: [f64; 3],
         location: NativeLocation,
+        known: Option<(NativeLocation, NativeSample)>,
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         let location = self.clamp(location);
-        let Some(sample) = self.try_sample(location, dec)? else {
-            return Ok(None);
+        let sample = match known.filter(|(at, _)| same_location(at, &location)) {
+            Some((_, sample)) => sample,
+            None => match self.try_sample(location, dec)? {
+                Some(sample) => sample,
+                None => return Ok(None),
+            },
         };
         let residual_mm = distance(sample.point_mm, target) + sample.uncertainty_mm;
         Ok(Some(NativeProjection {
@@ -572,7 +587,7 @@ impl Carrier {
         location: NativeLocation,
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
-        self.initial_projection(target, location, dec)?
+        self.initial_projection(target, location, None, dec)?
             .map(|initial| Ok(self.refine_from(target, initial, dec)?.projection))
             .transpose()
     }
@@ -598,6 +613,63 @@ impl Carrier {
             .unwrap_or_else(|_| self.clamp(inside))
     }
 
+    /// The foot test of [`Self::refine_from`], read from the chart's binary64
+    /// enclosure at the points the sampled frame takes. Where every frame the
+    /// enclosure allows moves the sample by at most `stopping`, the sample is
+    /// a foot point and the frame need not be sampled. Where the enclosure
+    /// cannot show that, the sampled frame decides, so this only saves the
+    /// frame's samples where they would find a foot point too.
+    fn enclosed_foot(
+        &self,
+        best: &NativeProjection,
+        target: [f64; 3],
+        stopping: f64,
+        dec: &mut Decider,
+    ) -> Result<bool, Error> {
+        if self.display.is_some() {
+            return Ok(false);
+        }
+        let mut ends = Vec::with_capacity(self.dimension);
+        for axis in 0..self.dimension {
+            let Some(points) = self.frame_points(best.location, axis) else {
+                return Ok(false);
+            };
+            ends.push(points);
+        }
+        let enclosing = self.enclosing(best.location.chart, dec)?;
+        dec.charge_work(2 * self.dimension as u64 * enclosing.work())?;
+        let point = |value: f64| Interval::point(value).unwrap_or(Interval::entire());
+        let dot = |a: &[Interval; 3], b: &[Interval; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut columns = [[point(0.0); 3]; 2];
+        for (axis, (left, right, span)) in ends.into_iter().enumerate() {
+            let [a, b] = [left, right].map(|end| enclosing.point_at(end.parameters));
+            columns[axis] = std::array::from_fn(|c| (b[c] - a[c]) / point(span));
+        }
+        let offset = difference(target, best.sample.point_mm).map(point);
+        let [u, v] = &columns;
+        let along: [Interval; 3] = if self.dimension == 1 {
+            let step = dot(u, &offset) / dot(u, u);
+            u.map(|value| value * step)
+        } else {
+            let (a, b, d) = (dot(u, u), dot(u, v), dot(v, v));
+            let determinant = a * d - b * b;
+            // Near a singular frame the sampled frame takes one parameter
+            // alone; leave that to it.
+            if !determinant.is_finite() || determinant.lo() <= 1e-24 * (a + d).square().hi() {
+                return Ok(false);
+            }
+            let (first, second) = (dot(u, &offset), dot(v, &offset));
+            let step = [
+                (d * first - b * second) / determinant,
+                (a * second - b * first) / determinant,
+            ];
+            std::array::from_fn(|c| u[c] * step[0] + v[c] * step[1])
+        };
+        Ok((along[0].square() + along[1].square() + along[2].square())
+            .sqrt()
+            .is_some_and(|length| length.is_finite() && length.hi() <= stopping))
+    }
+
     /// Newton's method from `best`, which stops at a foot point.
     ///
     /// A sample is a foot point when the sampled frame's first-order move
@@ -616,7 +688,8 @@ impl Carrier {
         let stopping = projection_stopping(target);
         let mut foot = best.converged;
         for iteration in 0..NEWTON_STEPS {
-            if foot {
+            if foot || self.enclosed_foot(&best, target, stopping, dec)? {
+                foot = true;
                 break;
             }
             let Some(jacobian) = self.jacobian(best.location, dec)? else {
@@ -710,11 +783,26 @@ impl Carrier {
         analytic: Option<&AnalyticProjection>,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
+        self.project_known(target, seed, None, family, analytic, dec)
+    }
+
+    /// [`Self::project`] given the sample the caller already took at
+    /// `known`'s location, which the seed's own sample reuses when it is
+    /// that location.
+    fn project_known(
+        &self,
+        target: [f64; 3],
+        seed: Option<NativeLocation>,
+        known: Option<(NativeLocation, NativeSample)>,
+        family: Option<&FamilySeeds>,
+        analytic: Option<&AnalyticProjection>,
+        dec: &mut Decider,
+    ) -> Result<NativeProjection, Error> {
         if target.iter().any(|value| !value.is_finite()) {
             return Err(broken("projection target is not finite"));
         }
         let initial = match seed.filter(|seed| seed.chart < self.charts.len()) {
-            Some(seed) => self.initial_projection(target, seed, dec)?,
+            Some(seed) => self.initial_projection(target, seed, known, dec)?,
             None => None,
         };
         if let Some(initial) = initial
@@ -727,7 +815,7 @@ impl Carrier {
         if let Some(parameters) = analytic.and_then(|chart| chart.parameters(target, self.period))
             && let Ok(location) = self.location(parameters)
             && initial.is_none_or(|old| !same_location(&old.location, &location))
-            && let Some(candidate) = self.initial_projection(target, location, dec)?
+            && let Some(candidate) = self.initial_projection(target, location, None, dec)?
             && candidate.converged
         {
             return Ok(candidate);
@@ -1111,13 +1199,16 @@ impl NativeSurface {
         seed: Option<NativeLocation>,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
-        self.project_with(point_mm, seed, self.3.as_deref(), dec)
+        self.project_with(point_mm, seed, None, self.3.as_deref(), dec)
     }
 
+    /// [`Self::project`] for a trim station. `seed_sample` is the caller's
+    /// sample at `seed`, if it took one.
     pub(super) fn project_for_trim(
         &self,
         point_mm: [f64; 3],
         seed: Option<NativeLocation>,
+        seed_sample: Option<NativeSample>,
         closed: bool,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
@@ -1128,13 +1219,14 @@ impl NativeSurface {
             .3
             .as_deref()
             .filter(|_| !closed || self.1.iter().all(Option::is_none));
-        self.project_with(point_mm, seed, direct, dec)
+        self.project_with(point_mm, seed, seed_sample, direct, dec)
     }
 
     fn project_with(
         &self,
         point_mm: [f64; 3],
         seed: Option<NativeLocation>,
+        seed_sample: Option<NativeSample>,
         direct: Option<&AnalyticProjection>,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
@@ -1148,9 +1240,16 @@ impl NativeSurface {
                 self.0.location(parameters)
             })
             .transpose()?;
-        let mut projection = self
-            .0
-            .project(point_mm, canonical, self.2.as_ref(), direct, dec)?;
+        // A sample taken at the seed is the seed's own where the seed is
+        // the chart that holds its parameters, as [`Self::sample`] reads it.
+        let known = seed.zip(seed_sample).filter(|(seed, _)| {
+            self.0
+                .location(seed.parameters)
+                .is_ok_and(|holding| same_location(&holding, seed))
+        });
+        let mut projection =
+            self.0
+                .project_known(point_mm, canonical, known, self.2.as_ref(), direct, dec)?;
         if let Some(seed) = seed {
             let parameters =
                 self.align_parameters(projection.location.parameters, Some(seed.parameters));

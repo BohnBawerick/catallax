@@ -1169,7 +1169,7 @@ impl RationalPatch {
         self.visit_line_roots(origin, direction, dec, |station, point, at, _, dec| {
             // The hit was solved in this patch's parameters: a later preimage
             // of the very point needs no solve.
-            self.data.placed.keep(&point, &at, dec);
+            self.data.placed.keep(&point, &Some(at.clone()), dec);
             let mut index = hits.len();
             for (i, (previous, _)) in hits.iter().enumerate() {
                 match exact_sign(&(&station - previous), dec)? {

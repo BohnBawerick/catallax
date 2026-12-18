@@ -877,7 +877,7 @@ impl PairTracePiece {
                     patch
                         .data
                         .placed
-                        .keep(point, &[place[0].clone(), place[1].clone()], dec);
+                        .keep(point, &Some([place[0].clone(), place[1].clone()]), dec);
                 }
             }
         }

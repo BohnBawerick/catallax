@@ -140,6 +140,35 @@ fn separated_facet([a, b, c]: [[f64; 3]; 3]) -> bool {
     })
 }
 
+/// The lattice of a face tiled in both or one of its periodic directions,
+/// while only a margin of each neighbouring tile holds lattice seeds.
+#[derive(Clone, Copy)]
+struct Seeds {
+    counts: [usize; 2],
+    /// Cells of each neighbouring tile, next to the central one, that hold
+    /// seeds; a full tile when equal to the count.
+    margin: [i64; 2],
+}
+
+impl Seeds {
+    /// Where the copies of the lattice, the trims and every refinement
+    /// point are all present, in triangulation coordinates.
+    fn region(&self, bounds: [[f64; 2]; 2], stretch: f64) -> [[f64; 2]; 2] {
+        std::array::from_fn(|i| {
+            if self.margin[i] >= self.counts[i] as i64 {
+                return [f64::NEG_INFINITY, f64::INFINITY];
+            }
+            let width = bounds[i][1] - bounds[i][0];
+            let reach = width * self.margin[i] as f64 / self.counts[i] as f64;
+            let scale = if i == 1 { stretch } else { 1.0 };
+            [
+                (bounds[i][0] - reach) * scale,
+                (bounds[i][1] + reach) * scale,
+            ]
+        })
+    }
+}
+
 struct FaceBuilder<'a, 'p> {
     chart: &'a Chart,
     options: &'a MeshOptions,
@@ -164,6 +193,7 @@ struct FaceBuilder<'a, 'p> {
     bounds: [[f64; 2]; 2],
     hessian: [Rational; 3],
     filtered_hessian: [Interval; 3],
+    seeds: Option<Seeds>,
     dec: &'a mut Decider,
 }
 
@@ -1367,9 +1397,32 @@ impl FaceBuilder<'_, '_> {
                 .collect();
             self.bulk_load(nodes)?;
         }
+        // A tiled face needs copies of its lattice only where a kept facet's
+        // empty circle can reach. Seed a margin of each neighbouring tile;
+        // `finish` widens it wherever a kept facet's circle leaves it.
+        // Only a face tiled both ways pays nine copies; the preview keeps
+        // whole tiles, since it does not check kept facets.
+        let partial = self.tiled() == [true, true]
+            && !self.unproved
+            && !align_rails
+            && !ruled
+            && self.band.is_none()
+            && self.collapsed_station.is_none()
+            && !self.chart.great_circle_sector;
+        let margin: [i64; 2] = std::array::from_fn(|i| {
+            let full = counts[i] as i64;
+            if partial {
+                (full / 16).max(2).min(full)
+            } else {
+                full
+            }
+        });
+        if (0..2).any(|i| self.tiled()[i] && margin[i] < counts[i] as i64) {
+            self.seeds = Some(Seeds { counts, margin });
+        }
         let ranges: [(i64, i64); 2] = std::array::from_fn(|i| {
             if self.tiled()[i] {
-                (-(counts[i] as i64), 2 * counts[i] as i64)
+                (-margin[i], counts[i] as i64 + margin[i])
             } else {
                 (0, counts[i] as i64)
             }
@@ -1454,6 +1507,59 @@ impl FaceBuilder<'_, '_> {
         } else {
             Ok(())
         }
+    }
+
+    /// Doubles the seeded margin of each neighbouring tile, up to the whole
+    /// tile, and seeds the new rows and columns as `grid` does. False when
+    /// every tile is already whole.
+    fn widen_seeds(&mut self) -> Result<bool, Refusal> {
+        let Some(seeds) = self.seeds else {
+            return Ok(false);
+        };
+        let tiled = self.tiled();
+        let wider: [i64; 2] = std::array::from_fn(|i| {
+            if tiled[i] {
+                (seeds.margin[i] * 2).min(seeds.counts[i] as i64)
+            } else {
+                0
+            }
+        });
+        let span = |margin: [i64; 2], i: usize| {
+            if tiled[i] {
+                (-margin[i], seeds.counts[i] as i64 + margin[i])
+            } else {
+                (0, seeds.counts[i] as i64)
+            }
+        };
+        let (old, new) = (
+            [span(seeds.margin, 0), span(seeds.margin, 1)],
+            [span(wider, 0), span(wider, 1)],
+        );
+        let bounds = self.bounds;
+        let parameter = |dimension: usize, index: i64| {
+            bounds[dimension][0]
+                + (bounds[dimension][1] - bounds[dimension][0]) * index as f64
+                    / seeds.counts[dimension] as f64
+        };
+        for i in new[0].0..=new[0].1 {
+            for j in new[1].0..=new[1].1 {
+                if (old[0].0..=old[0].1).contains(&i) && (old[1].0..=old[1].1).contains(&j) {
+                    continue;
+                }
+                self.dec.check_deadline()?;
+                let uv = [parameter(0, i), parameter(1, j)];
+                if self.chart.outside_corner(uv, self.dec)? {
+                    continue;
+                }
+                self.free_point(uv)?;
+            }
+        }
+        let whole = (0..2).all(|i| !tiled[i] || wider[i] >= seeds.counts[i] as i64);
+        self.seeds = (!whole).then_some(Seeds {
+            margin: wider,
+            ..seeds
+        });
+        Ok(true)
     }
 
     fn labels(&self) -> Result<Vec<bool>, Refusal> {
@@ -1735,10 +1841,22 @@ impl FaceBuilder<'_, '_> {
             }
         };
         let round = |uv| refinement_uv(chart, finite_band, uv, true);
+        let mut widen = false;
         for _ in 0..48 {
             self.dec.check_deadline()?;
+            if widen {
+                widen = false;
+                self.widen_seeds()?;
+            }
             let labels = self.labels()?;
             let trim = self.protected_band.as_ref();
+            // Where only a margin of the neighbouring tiles is seeded, a kept
+            // facet is the facet full tiling would give when its empty
+            // circle stays inside that margin.
+            let seeded = self
+                .seeds
+                .map(|seeds| seeds.region(self.bounds, self.stretch));
+            let mut unfaithful = false;
             let mut pending = BTreeMap::new();
             let mut angular_rows = BTreeSet::new();
             let mut triangles = Vec::new();
@@ -1751,6 +1869,24 @@ impl FaceBuilder<'_, '_> {
             for f in self.cdt.inner_faces() {
                 if protect_band {
                     self.dec.charge_traversal(1)?;
+                }
+                if let Some(region) = seeded
+                    && !unfaithful
+                {
+                    let uv = f.vertices().map(|v| v.data().uv);
+                    let center = [
+                        (uv[0].x + uv[1].x + uv[2].x) / 3.0,
+                        (uv[0].y + uv[1].y + uv[2].y) / 3.0,
+                    ];
+                    if self.central(center) {
+                        let (middle, radius_sq) = f.circumcircle();
+                        let radius = radius_sq.sqrt();
+                        unfaithful = !(radius.is_finite()
+                            && middle.x - radius >= region[0][0]
+                            && middle.x + radius <= region[0][1]
+                            && middle.y - radius >= region[1][0]
+                            && middle.y + radius <= region[1][1]);
+                    }
                 }
                 if !labels[f.index()] {
                     continue;
@@ -2126,6 +2262,11 @@ impl FaceBuilder<'_, '_> {
                 let min = (0..3).min_by_key(|&i| vertices[i]).unwrap();
                 vertices.rotate_left(min);
                 triangles.push(Triangle { vertices, face });
+            }
+            if unfaithful && self.seeds.is_some() {
+                // Widen the copies, then classify and certify the facets again.
+                widen = true;
+                continue;
             }
             if !angular_rows.is_empty()
                 && let Some(spline) = spline
@@ -2517,6 +2658,7 @@ fn face_mesh(
         bounds,
         filtered_hessian: hessian.each_ref().map(Interval::from_rational),
         hessian,
+        seeds: None,
         dec,
     };
     builder.boundary(&segments, sense)?;
@@ -3673,6 +3815,7 @@ pub(crate) fn build_preview(
             bounds,
             filtered_hessian: hessian.each_ref().map(Interval::from_rational),
             hessian: hessian.into_owned(),
+            seeds: None,
             dec,
         };
         builder.boundary(&segments, definition.sense)?;

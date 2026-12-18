@@ -9,7 +9,12 @@ use catallax_numbers::{
 use catallax_step::numerical::{NumericalStepOptions, SelectionWriteError, build_for_selection};
 use serde::Serialize;
 
-use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
+use std::sync::Arc;
+
+use super::{
+    BodyView, OpenedStep, Storage, Tier, admission,
+    admission::{NativeBodyFrame, TolerantImport},
+};
 use crate::geometry_source::{ParsedStep, StepGraphKind, product_representations, step_reachable};
 use crate::part21::{Entity, Graph, Param};
 
@@ -264,6 +269,32 @@ impl OpenedStep {
             .position(|body| body.source_index() == index)
     }
 
+    /// A native tolerant admission of source body `index` alone, for a body
+    /// the opening admitted before any native admission ran, and its slot
+    /// there. `None` when that admission refuses the body.
+    fn late_native_backup(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<Option<(TolerantImport, usize)>, Refusal> {
+        let parsed = self
+            .source_graph
+            .clone()
+            .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
+        let mut only = vec![false; self.source.bodies.len()];
+        only[index] = true;
+        let native = match admission::admit_again(parsed, Arc::clone(&self.source), &only, dec) {
+            Ok(native) => native,
+            Err(error) if super::control_refusal(&error) => return Err(source_error(error)),
+            Err(_) => return Ok(None),
+        };
+        let slot = native
+            .bodies()
+            .iter()
+            .position(|body| body.source_index() == index);
+        Ok(slot.map(|slot| (native, slot)))
+    }
+
     /// Export the default opening's selected bodies without another admission.
     /// Original source occurrence links and transforms are retained. Each body
     /// keeps its writer's own dimensional context through a representation map.
@@ -324,13 +355,12 @@ impl OpenedStep {
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
         let write_body = |index: usize,
-                          fallback: Option<(usize, Option<&NativeBodyFrame>)>,
+                          fallback: Option<(&TolerantImport, usize, Option<&NativeBodyFrame>)>,
                           changes: &mut Graph,
                           next: &mut u64,
                           dec: &mut Decider| {
             let source_entity = source_entities[index];
-            let (view, frame, tier) = if let Some((body, frame)) = fallback {
-                let import = self.tolerant_admission().expect("promoted native body");
+            let (view, frame, tier) = if let Some((import, body, frame)) = fallback {
                 (
                     BodyView::Tolerant { import, body },
                     frame,
@@ -500,29 +530,45 @@ impl OpenedStep {
             // geometry as a backup: one body's writer refusal must not cost
             // the document every other body. The refused attempt is refunded,
             // as a declined promotion is, and leaves no records behind.
-            let backup = match body.storage {
-                Storage::Tolerant(_) => None,
-                _ => self.native_backup(index),
-            };
-            let Some(slot) = backup else {
+            if matches!(body.storage, Storage::Tolerant(_)) {
                 bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
                 continue;
-            };
+            }
             let start = next;
             let written =
                 refund_on_refusal(
                     || match write_body(index, None, &mut changes, &mut next, dec) {
-                        Err(error) if native_backup_allowed(&error) => Err(()),
+                        Err(error) if native_backup_allowed(&error) => Err(error),
                         result => Ok(result),
                     },
                 );
             bodies.push(match written {
                 Ok(result) => result?,
-                Err(()) => {
+                Err(error) => {
                     dec.check_deadline_if_set()?;
                     drop(changes.split_off(&start));
                     next = start;
-                    write_body(index, Some((slot, None)), &mut changes, &mut next, dec)?
+                    // A body the opening admitted before any native admission
+                    // ran has no backup yet. Only now, where the document
+                    // would otherwise refuse, is it admitted natively alone.
+                    let late;
+                    let (import, slot) = match self.native_backup(index) {
+                        Some(slot) => (self.tolerant_admission().expect("native backup"), slot),
+                        None => match self.late_native_backup(index, dec)? {
+                            Some(found) => {
+                                late = found;
+                                (&late.0, late.1)
+                            }
+                            None => return Err(error.into()),
+                        },
+                    };
+                    write_body(
+                        index,
+                        Some((import, slot, None)),
+                        &mut changes,
+                        &mut next,
+                        dec,
+                    )?
                 }
             });
         }
@@ -572,11 +618,18 @@ impl OpenedStep {
                       next: &mut u64,
                       dec: &mut Decider|
          -> Result<SelectedStepBody, Refusal> {
+            let import = self.tolerant_admission().expect("promoted native body");
             if let Some((range, frame)) = reserved {
                 let mut cursor = range.start;
-                write_body(index, Some((slot, Some(frame))), changes, &mut cursor, dec)
+                write_body(
+                    index,
+                    Some((import, slot, Some(frame))),
+                    changes,
+                    &mut cursor,
+                    dec,
+                )
             } else {
-                write_body(index, Some((slot, None)), changes, next, dec)
+                write_body(index, Some((import, slot, None)), changes, next, dec)
             }
             .map_err(Into::into)
         };

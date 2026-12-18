@@ -224,6 +224,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "PENDING",
         Kind::PerThread,
     ),
+    // A spline's derivative nets, made from its value net on first use by
+    // exact arithmetic run uncounted, with no decision.
+    (
+        "catallax-shapes/src/bspline.rs",
+        "derivatives",
+        Kind::Uncharged,
+    ),
     (
         "catallax-shapes/src/rational_patch.rs",
         "normal",

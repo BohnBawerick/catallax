@@ -3,7 +3,7 @@
 //! Controls remain exact definitions. A represented face additionally needs
 //! regularity, joins, finite trims and its correspondence certificate.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 
@@ -417,7 +417,75 @@ struct Data {
     weight_lower: Rational,
     constant_weight: bool,
     // Value, u, v, uu, uv and vv homogeneous derivative nets.
-    jets: [Option<Net>; 6],
+    jets: Jets,
+}
+
+/// A surface's homogeneous value net and its u, v, uu, uv and vv derivative
+/// nets. The derivative nets are made on first use, so a chart that is only
+/// ever placed or evaluated for position does not hold them: the exact atlas
+/// of a degree-five face keeps one carrier per cell, often hundreds of them.
+/// Each net is exact, so when it is made changes no value, and they are
+/// written and read as all six.
+#[derive(Debug)]
+struct Jets {
+    value: Net,
+    derivatives: OnceLock<[Option<Net>; 5]>,
+}
+
+impl Jets {
+    fn new(value: Net) -> Self {
+        Self {
+            value,
+            derivatives: OnceLock::new(),
+        }
+    }
+
+    /// Net `index` in value, u, v, uu, uv and vv order, or `None` where a
+    /// derivative of degree zero vanishes.
+    fn get(&self, index: usize) -> Option<&Net> {
+        match index {
+            0 => Some(&self.value),
+            _ => self.derivatives()[index - 1].as_ref(),
+        }
+    }
+
+    fn all(&self) -> [Option<&Net>; 6] {
+        std::array::from_fn(|index| self.get(index))
+    }
+
+    fn derivatives(&self) -> &[Option<Net>; 5] {
+        // An uncharged memo on a shared surface: its fill is not counted.
+        self.derivatives.get_or_init(|| {
+            catallax_numbers::uncounted_memo(|| {
+                let u = self.value.derivative(0);
+                let v = self.value.derivative(1);
+                let uu = u.as_ref().and_then(|n| n.derivative(0));
+                let uv = u.as_ref().and_then(|n| n.derivative(1));
+                let vv = v.as_ref().and_then(|n| n.derivative(1));
+                [u, v, uu, uv, vv]
+            })
+        })
+    }
+}
+
+impl catallax_numbers::transfer::Codec for Jets {
+    fn write(&self, writer: &mut catallax_numbers::transfer::Writer) -> Result<(), Refusal> {
+        self.all().map(|net| net.cloned()).write(writer)
+    }
+
+    fn read(reader: &mut catallax_numbers::transfer::Reader<'_>) -> Result<Self, Refusal> {
+        let [value, u, v, uu, uv, vv] = <[Option<Net>; 6]>::read(reader)?;
+        let value =
+            value.ok_or_else(|| catallax_numbers::transfer::invalid("spline value net missing"))?;
+        Ok(Self {
+            value,
+            derivatives: OnceLock::from([u, v, uu, uv, vv]),
+        })
+    }
+
+    fn register(registry: &mut catallax_numbers::transfer::Registry) {
+        <[Option<Net>; 6]>::register(registry);
+    }
 }
 
 /// Clamped unit-weight value net prepared for offset position proofs.
@@ -556,11 +624,6 @@ impl BSplineSurface {
         let degrees = net.degrees;
         let knots = net.knots.clone();
         let count = net.count;
-        let u = net.derivative(0);
-        let v = net.derivative(1);
-        let uu = u.as_ref().and_then(|n| n.derivative(0));
-        let uv = u.as_ref().and_then(|n| n.derivative(1));
-        let vv = v.as_ref().and_then(|n| n.derivative(1));
         Self {
             data: Arc::new(Data {
                 degrees,
@@ -570,13 +633,13 @@ impl BSplineSurface {
                 weights,
                 weight_lower,
                 constant_weight,
-                jets: [Some(net), u, v, uu, uv, vv],
+                jets: Jets::new(net),
             }),
         }
     }
 
     pub(crate) fn value_net(&self) -> &Net {
-        self.data.jets[0].as_ref().expect("surface value net")
+        &self.data.jets.value
     }
 
     /// Tensor degrees, with no inference from control-point count.
@@ -636,9 +699,9 @@ impl BSplineSurface {
     }
     /// Ordered nonzero span intervals in the selected parameter direction.
     pub fn spans(&self, axis: usize) -> impl Iterator<Item = [&Rational; 2]> {
-        self.data.jets[0]
-            .as_ref()
-            .unwrap()
+        self.data
+            .jets
+            .value
             .spans(axis)
             .map(move |i| [&self.data.knots[axis][i], &self.data.knots[axis][i + 1]])
     }
@@ -646,7 +709,7 @@ impl BSplineSurface {
     /// Control indices of each nonzero tensor span, each in u-major order.
     /// Positive weights keep a span inside the convex hull of its own controls.
     pub(crate) fn span_controls(&self) -> impl Iterator<Item = Vec<usize>> + '_ {
-        let net = self.data.jets[0].as_ref().unwrap();
+        let net = &self.data.jets.value;
         let [p, q] = self.data.degrees;
         let columns = self.data.count[1];
         net.spans(0).flat_map(move |u| {
@@ -854,8 +917,8 @@ impl BSplineSurface {
             .data
             .degrees
             .map(|degree| Vec::with_capacity(degree + 1));
-        for (output, net) in values.iter_mut().zip(&self.data.jets) {
-            *output = Some(match net {
+        for (index, output) in values.iter_mut().enumerate() {
+            *output = Some(match self.data.jets.get(index) {
                 Some(net) => net.enclose([u, v], precision, dec, &mut workspace)?,
                 None => std::array::from_fn(|_| zero(precision)),
             });
@@ -902,4 +965,74 @@ fn quotient_first(
             .ok_or_else(|| invalid("positive chart denominator was not separated"))
     };
     Ok([component(0)?, component(1)?, component(2)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(n: i64) -> Rational {
+        Rational::from_ratio(n, 1).unwrap()
+    }
+
+    // A biquadratic patch over the unit square with a raised middle weight.
+    fn patch(dec: &mut Decider) -> BSplineSurface {
+        let knots: Vec<Rational> = [0, 0, 0, 1, 1, 1].map(q).to_vec();
+        let mut controls = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                controls.push(Point3::new(
+                    Real::from_rational(q(i)),
+                    Real::from_rational(q(j)),
+                    Real::from_rational(q(i * j % 2)),
+                ));
+                weights.push(Real::from_rational(q(if i == 1 && j == 1 { 2 } else { 1 })));
+            }
+        }
+        BSplineSurface::new(
+            [2, 2],
+            [knots.clone(), knots],
+            [3, 3],
+            controls,
+            weights,
+            dec,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_spline_evaluated_for_position_makes_no_derivative_nets() {
+        let mut dec = Decider::default();
+        let surface = patch(&mut dec);
+        let half = Ball::from_rational(&Rational::from_ratio(1, 2).unwrap(), 64);
+        surface.evaluate(&half, &half, &dec).unwrap();
+        assert!(surface.data.jets.derivatives.get().is_none());
+        let late = surface.derivatives(&half, &half, &dec).unwrap();
+        assert!(surface.data.jets.derivatives.get().is_some());
+        // Nets made before any evaluation give the same enclosures.
+        let early = patch(&mut dec);
+        early.data.jets.derivatives();
+        let early = early.derivatives(&half, &half, &dec).unwrap();
+        assert_eq!(format!("{early:?}"), format!("{late:?}"));
+    }
+
+    #[test]
+    fn a_spline_writes_all_six_nets_whether_or_not_it_has_made_them() {
+        let mut dec = Decider::default();
+        let surface = patch(&mut dec);
+        let unmade = catallax_numbers::transfer::encode(&surface, &mut dec).unwrap();
+        let made = patch(&mut dec);
+        made.data.jets.derivatives();
+        assert_eq!(
+            catallax_numbers::transfer::encode(&made, &mut dec).unwrap(),
+            unmade
+        );
+        let read: BSplineSurface = catallax_numbers::transfer::decode(&unmade, &mut dec).unwrap();
+        assert!(read.data.jets.derivatives.get().is_some());
+        assert_eq!(
+            catallax_numbers::transfer::encode(&read, &mut dec).unwrap(),
+            unmade
+        );
+    }
 }

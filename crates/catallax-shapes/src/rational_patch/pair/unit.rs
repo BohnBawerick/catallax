@@ -64,8 +64,10 @@ pub(super) enum Step {
     Settled(Vec<Unit>),
     /// These cells cover it.
     Split(Vec<Node>),
-    /// Still unsettled at the split limit, or holding an exact tangent contact.
+    /// Still unsettled at the split limit.
     Unresolved(Refusal),
+    /// Holding an exact tangent contact.
+    Contact(Box<face::Contact>),
 }
 
 /// A cell's result, the cover cells it kept and its face systems.
@@ -315,9 +317,9 @@ fn split(
     ];
     let spans = [alpha.span, failing[0].span];
     if alpha.depth >= 1
-        && let Some(refusal) = contact(ctx, spans, &rect, &node.describe(failing), dec)?
+        && let Some(contact) = contact(ctx, spans, &rect, &node.describe(failing), dec)?
     {
-        return Ok(Step::Unresolved(refusal));
+        return Ok(Step::Contact(Box::new(contact)));
     }
     if alpha.depth >= MAX_DEPTH {
         return Ok(Step::Unresolved(Refusal::new(

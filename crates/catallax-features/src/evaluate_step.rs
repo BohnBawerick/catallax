@@ -705,14 +705,32 @@ fn build(
             distance,
             angle,
         } => {
-            let (body, radius) = crate::tapered_extrude::with_radius(
+            let built = crate::tapered_extrude::with_radius(
                 model,
                 &profiles[profile],
                 &step.id,
                 distance.value(),
                 angle.value(),
                 dec,
-            )?;
+            );
+            let (body, radius) = match (built, numerical_sweep.as_deref_mut()) {
+                // An ellipse or a Bezier curve has no exact tapered wall; the
+                // numerical evaluator fits one under its stated tolerance.
+                (Err(_), Some(context))
+                    if crate::tapered_fit::applies(&profiles[profile])
+                        && !angle.value().is_zero() =>
+                {
+                    context.tapered(
+                        model,
+                        &profiles[profile],
+                        &step.id,
+                        distance.value(),
+                        angle.value(),
+                        dec,
+                    )?
+                }
+                (built, _) => built?,
+            };
             BodyValue { body, radius }
         }
         Operation::ExtrudeOnFace {

@@ -62,6 +62,7 @@ mod edge_blend;
 pub mod end_condition;
 mod evaluate;
 mod extrude;
+mod fill;
 /// Exact elementary rolling-ball definitions retained beside their topology.
 pub mod fillet;
 mod fillet_build;

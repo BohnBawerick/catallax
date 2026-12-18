@@ -435,6 +435,20 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<Number>,
     },
+    /// A sheet of exact rational Coons patches spanning a closed boundary of
+    /// lines and arcs, or a body with one face left out and filled again from
+    /// its edges.
+    Fill {
+        /// A closed path of lines and arcs: the sheet's boundary, in order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boundary: Option<StepId>,
+        /// A body whose face `face` is left out and filled from its edges.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<StepId>,
+        /// With `body`: the face to fill again; it must match exactly one face.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<OriginPattern>,
+    },
     /// A solid through a sequence of profiles.
     Loft {
         /// The profiles, at least two, in order.
@@ -654,6 +668,8 @@ impl Operation {
             Operation::Loft { .. } => "loft",
             Operation::Wrap { .. } => "wrap",
             Operation::Pattern { .. } => "pattern",
+            Operation::Fill { .. } => "fill",
+            Operation::Pattern { .. } => "pattern",
             Operation::Mirror { .. } => "mirror",
             Operation::Lattice { .. } => "lattice",
             Operation::Gyroid { .. } => "gyroid",
@@ -766,6 +782,11 @@ impl Operation {
                 .iter()
                 .map(|s| (&s.profile, Profile))
                 .chain(rails.iter().map(|rail| (rail, Path)))
+                .collect(),
+            Operation::Fill { boundary, body, .. } => boundary
+                .iter()
+                .map(|path| (path, Path))
+                .chain(body.iter().map(|body| (body, Body)))
                 .collect(),
             Operation::Lattice { region, .. } | Operation::Gyroid { region, .. } => {
                 vec![(region, Body)]

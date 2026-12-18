@@ -9,8 +9,8 @@ use crate::names::{
     EdgeName, EdgeRef, EdgeSelection, FaceRef, HolePart, Origin, OriginPattern, Role, VertexName,
 };
 use crate::operation::{
-    FilletOverflow, Grade, HoleDepth, HoleHead, HoleTip, Operation, RadiusLaw, SweepOrientation,
-    ValueKind,
+    FilletOverflow, Grade, HoleDepth, HoleHead, HoleTip, Operation, PathSegment, RadiusLaw,
+    SweepOrientation, ValueKind,
 };
 use crate::recipe::{FORMAT, FORMAT_V4, FORMAT_V5, FORMAT_V6, Recipe, RecipeError};
 
@@ -502,6 +502,46 @@ impl Ctx<'_> {
                     )),
                 }
             }
+            Operation::Fill {
+                boundary,
+                body,
+                face,
+            } => {
+                let bad = |message: &str| RecipeError::Parse {
+                    message: format!("step {}: {message}", self.step),
+                };
+                match (boundary, body, face) {
+                    (Some(boundary), None, None) => {
+                        let Operation::Path { start, segments } = self.op(boundary) else {
+                            unreachable!("inputs() checked the boundary is a path");
+                        };
+                        if segments.len() < 3 {
+                            return Err(bad("a fill boundary needs at least three segments"));
+                        }
+                        let end = match segments.last().expect("three segments") {
+                            PathSegment::Line { to, .. } | PathSegment::Arc { to, .. } => to,
+                            _ => {
+                                return Err(bad(
+                                    "a fill boundary is made of line and arc segments",
+                                ));
+                            }
+                        };
+                        if segments.iter().any(|s| {
+                            !matches!(s, PathSegment::Line { .. } | PathSegment::Arc { .. })
+                        }) {
+                            return Err(bad("a fill boundary is made of line and arc segments"));
+                        }
+                        if end != start {
+                            return Err(bad("a fill boundary must end where it starts"));
+                        }
+                        Ok(())
+                    }
+                    (None, Some(_), Some(_)) => Ok(()),
+                    _ => Err(bad(
+                        "a fill takes either a boundary path, or a body and one of its faces",
+                    )),
+                }
+            }
             Operation::Loft {
                 sections, rails, ..
             } => {
@@ -833,6 +873,16 @@ impl Ctx<'_> {
                     path: None,
                 },
             ) => self.element(&sections[0].profile, segment),
+            (
+                O::Fill {
+                    boundary: Some(path),
+                    ..
+                },
+                Role::Fill {
+                    segment: Some(segment),
+                },
+            ) => self.element(path, segment),
+            (O::Fill { body: Some(_), .. }, Role::Fill { segment: None }) => Ok(()),
             (
                 O::Hole {
                     at,

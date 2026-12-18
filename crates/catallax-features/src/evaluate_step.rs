@@ -799,6 +799,30 @@ fn build(
                         .fold(Rational::zero(), |sum, n| sum + n.value().abs()),
             }
         }
+        Operation::Fill {
+            boundary,
+            body,
+            face,
+        } => {
+            let (body, radius) = match (boundary, body, face) {
+                (Some(path), None, None) => {
+                    let Some(Operation::Path { start, segments }) =
+                        recipe.steps.iter().find(|s| &s.id == path).map(|s| &s.op)
+                    else {
+                        unreachable!("the structural check found the boundary path");
+                    };
+                    crate::fill::boundary(model, start, segments, &step.id, dec)?
+                }
+                (None, Some(target), Some(face)) => {
+                    let target = &bodies[target];
+                    let (body, reach) =
+                        crate::fill::face_of(model, target.body, face, &step.id, dec)?;
+                    (body, reach.max(target.radius.clone()))
+                }
+                _ => unreachable!("the structural check takes one form of fill"),
+            };
+            BodyValue { body, radius }
+        }
         Operation::Loft {
             sections,
             shape,

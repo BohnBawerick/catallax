@@ -80,12 +80,13 @@ The base is the number-field branch at `8229d093d`.
 
 The join test checks each joined body's volume against the frustum's closed
 form plus the post's. The same work comes out with one kernel thread and with
-the default thread count, and after merging main at `db6acb1d5`.
+the default thread count, and after merging main at `db6acb1d5` and at
+`7ce79e9f4`.
 
 ## Measurements
 
-The base `8229d093d2dd2fea1f71e1391c09098cc99d15c8` against this branch at
-`3c1c1783b`, before the merge of main, on a shared build host, by the
+The base `8229d093d2dd2fea1f71e1391c09098cc99d15c8` against this change at
+`3c1c1783b`, before it was rebased onto main, on a shared build host, by the
 procedure of [the number-field page](number-field-zero-tests.md#rerun).
 
 **Census controls.** All 822 published Phase 6 passes, opening and export, at

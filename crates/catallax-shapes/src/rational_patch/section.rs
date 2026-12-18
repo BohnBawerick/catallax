@@ -26,6 +26,9 @@ pub struct RationalPatchSection {
     curves: Vec<(BSplineCurve, bool)>,
     /// Patch parameters of a curve's middle point, where the section knows them.
     middles: Vec<Option<[Real; 2]>>,
+    /// Patch parameters of a curve's first and last points, where the section
+    /// knows them.
+    ends: Vec<Option<[[Real; 2]; 2]>>,
     points: Vec<Point3>,
     branches: Vec<PatchSectionBranch>,
     search: Option<SectionSearch>,
@@ -60,6 +63,13 @@ impl RationalPatchSection {
     /// point when the section found the curve as a parameter row.
     pub fn curve_middles(&self) -> &[Option<[Real; 2]>] {
         &self.middles
+    }
+    /// For each curve of [`Self::curves`], the patch parameters of its first
+    /// and last points when the section found the curve as a parameter row.
+    /// A row's ends need no point inverse, which for an algebraic row can
+    /// cost far more than the section itself.
+    pub fn curve_ends(&self) -> &[Option<[[Real; 2]; 2]>] {
+        &self.ends
     }
     /// Isolated contacts not covered by the returned curve pieces.
     pub fn points(&self) -> &[Point3] {
@@ -254,6 +264,18 @@ fn parameter_curve(
     ))
 }
 
+/// The span parameters of the first point, the middle and the last point of
+/// the row at `value` of `axis`, in the order [`iso`] runs it: the other
+/// parameter from its low bound to its high one.
+fn row_parameters(span: &Span, axis: usize, value: &Real) -> [[Real; 2]; 3] {
+    let [lo, hi] = &span.domain[1 - axis];
+    [lo.clone(), (lo + hi).mul_pow2(-1), hi.clone()].map(|other| {
+        let mut at = [value.clone(), value.clone()];
+        at[1 - axis] = Real::from_rational(other);
+        at
+    })
+}
+
 fn iso(span: &Span, axis: usize, value: &Real, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
     let coordinates = span
         .coordinates
@@ -404,8 +426,9 @@ fn same_curve(a: &BSplineCurve, b: &BSplineCurve, dec: &mut Decider) -> Result<b
 }
 
 /// A whole row of a span that a product-form cut equation selects: its curve,
-/// whether the section crosses there, and the span parameters of its middle.
-type SideRow = (BSplineCurve, bool, [Real; 2]);
+/// whether the section crosses there, and the span parameters of its first
+/// point, its middle and its last point.
+type SideRow = (BSplineCurve, bool, [[Real; 2]; 3]);
 
 /// The single-parameter factors a(u) and b(v) of a cut equation that is their
 /// product, when it depends on both parameters.
@@ -524,11 +547,10 @@ impl RationalPatch {
                 surface.regular_contact_code(),
                 dec,
             )?;
-            // The row runs the whole other parameter, so its middle is there.
-            let [lo, hi] = &span.domain[1 - axis];
-            let mut middle = [root.clone(), root.clone()];
-            middle[1 - axis] = Real::from_rational((lo + hi).mul_pow2(-1));
-            rows.push((iso(span, axis, &root, dec)?, crossing, middle));
+            // The row runs the whole other parameter, so its ends and middle
+            // are there.
+            let row = row_parameters(span, axis, &root);
+            rows.push((iso(span, axis, &root, dec)?, crossing, row));
         }
         Ok(Some(rows))
     }
@@ -548,6 +570,7 @@ impl RationalPatch {
             surface: surface.clone(),
             curves: Vec::new(),
             middles: Vec::new(),
+            ends: Vec::new(),
             points: Vec::new(),
             branches: Vec::new(),
             search: None,
@@ -577,7 +600,8 @@ impl RationalPatch {
             }
             let degree = degrees(&equation, dec)?;
             let mut curves = Vec::new();
-            let mut middles: Vec<[Real; 2]> = Vec::new();
+            // The parameters of each row's first point, middle and last point.
+            let mut rows: Vec<[[Real; 2]; 3]> = Vec::new();
             let mut points = Vec::new();
             if degree[0] == 0 || degree[1] == 0 {
                 let axis = usize::from(degree[0] == 0);
@@ -593,15 +617,16 @@ impl RationalPatch {
                             dec,
                         )?;
                         curves.push((iso(span, axis, &root, dec)?, crossing));
+                        rows.push(row_parameters(span, axis, &root));
                     }
                 }
             } else if degree[0] != 1
                 && degree[1] != 1
-                && let Some(rows) = self.side_rows(span, &equation, surface, dec)?
+                && let Some(side) = self.side_rows(span, &equation, surface, dec)?
             {
-                for (curve, crossing, middle) in rows {
+                for (curve, crossing, row) in side {
                     curves.push((curve, crossing));
-                    middles.push(middle);
+                    rows.push(row);
                 }
             } else {
                 let axis = if degree[1] == 1 {
@@ -637,8 +662,12 @@ impl RationalPatch {
                     }
                 }
                 if !duplicate {
+                    let row = rows.get(index);
                     section.curves.push((curve, crossing));
-                    section.middles.push(middles.get(index).cloned());
+                    section.middles.push(row.map(|row| row[1].clone()));
+                    section
+                        .ends
+                        .push(row.map(|row| [row[0].clone(), row[2].clone()]));
                 }
             }
             for point in points {

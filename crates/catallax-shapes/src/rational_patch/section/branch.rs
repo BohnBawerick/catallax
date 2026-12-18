@@ -645,6 +645,7 @@ pub(super) fn search(
         surface: surface.clone(),
         curves: Vec::new(),
         middles: Vec::new(),
+        ends: Vec::new(),
         points: section.points,
         branches: section.branches,
         search: Some(section.search),

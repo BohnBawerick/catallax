@@ -15,7 +15,14 @@ struct Piece {
     crossing: bool,
     inward: Option<Sign>,
     germs: usize,
+    /// The chart holding the piece and its parameters at the piece's middle
+    /// point, where the chart's section knows them.
+    middle: Option<(usize, [Real; 2])>,
 }
+
+/// One component of an atlas section: its curve, whether it crosses, and the
+/// chart and chart parameters of its middle point where they are known.
+pub(super) type Component = (BSplineCurve, bool, Option<(usize, [Real; 2])>);
 
 fn unavailable<T>(rows: bool, detail: &str) -> Result<Option<T>, Refusal> {
     if rows {
@@ -118,7 +125,7 @@ fn components(
     ends: &[End],
     join_rows: bool,
     dec: &mut Decider,
-) -> Result<Option<Vec<(BSplineCurve, bool)>>, Refusal> {
+) -> Result<Option<Vec<Component>>, Refusal> {
     let mut incident = vec![Vec::new(); ends.len()];
     for (index, piece) in pieces.iter().enumerate() {
         for (side, &end) in piece.ends.iter().enumerate() {
@@ -166,6 +173,7 @@ fn components(
         }
         let crossing = pieces[first].crossing;
         let mut chain = Vec::new();
+        let mut members = Vec::new();
         let mut at = start;
         while let Some(&(index, side)) = incident[at].iter().find(|&&(index, _)| !used[index]) {
             let piece = &pieces[index];
@@ -176,6 +184,7 @@ fn components(
                 );
             }
             used[index] = true;
+            members.push(index);
             chain.push((piece.curve.clone(), side == 0));
             at = piece.ends[1 - side];
         }
@@ -186,10 +195,15 @@ fn components(
                 "joined higher-order row germs need a two-sided contact check",
             );
         }
-        let curve = if chain.len() == 1 && chain[0].1 {
-            chain.pop().expect("one complete piece").0
+        // A single piece run forward is the chart's own curve, so its middle
+        // point is the piece's.
+        let (curve, middle) = if chain.len() == 1 && chain[0].1 {
+            (
+                chain.pop().expect("one complete piece").0,
+                pieces[members[0]].middle.clone(),
+            )
         } else {
-            BSplineCurve::joined(&chain, dec)?
+            (BSplineCurve::joined(&chain, dec)?, None)
         };
         if at != start {
             let [lo, hi] = curve.domain();
@@ -202,7 +216,7 @@ fn components(
                 );
             }
         }
-        result.push((curve, crossing));
+        result.push((curve, crossing, middle));
     }
     Ok(Some(result))
 }
@@ -212,10 +226,10 @@ pub(super) fn section(
     surface: &SectionSurface,
     join_rows: bool,
     dec: &mut Decider,
-) -> Result<Option<Vec<(BSplineCurve, bool)>>, Refusal> {
+) -> Result<Option<Vec<Component>>, Refusal> {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut ends = Vec::new();
-    for chart in atlas.charts() {
+    for (chart_index, chart) in atlas.charts().iter().enumerate() {
         let Some(section) = axis_section(chart.patch(), surface, join_rows, dec)? else {
             return unavailable(
                 join_rows,
@@ -232,16 +246,24 @@ pub(super) fn section(
         if !join_rows && !curves.is_empty() && !pieces.is_empty() {
             return Ok(None);
         }
-        for (curve, crossing) in curves {
+        for (index, (curve, crossing)) in curves.into_iter().enumerate() {
+            // A parameter row knows its own ends; only other curves need a
+            // point inverse.
+            let known = section.curve_ends().get(index).and_then(Option::as_ref);
             let mut nodes = [0; 2];
             let mut parameters = std::array::from_fn(|_| std::array::from_fn(|_| Real::zero()));
             for (side, bound) in curve.domain().into_iter().enumerate() {
-                let point = curve.point_at(&Real::from_rational(bound.clone()), dec)?;
-                let Some(at) = chart.patch().parameters_at(&point, dec)? else {
-                    return unavailable(
-                        join_rows,
-                        "a boundary-row endpoint has no proved source parameter owner",
-                    );
+                let at = if let Some(known) = known {
+                    known[side].clone()
+                } else {
+                    let point = curve.point_at(&Real::from_rational(bound.clone()), dec)?;
+                    let Some(at) = chart.patch().parameters_at(&point, dec)? else {
+                        return unavailable(
+                            join_rows,
+                            "a boundary-row endpoint has no proved source parameter owner",
+                        );
+                    };
+                    at
                 };
                 parameters[side] = at.clone();
                 nodes[side] = endpoint(atlas, chart, at, &mut ends, dec)?;
@@ -285,12 +307,14 @@ pub(super) fn section(
                 }
             }
             if !duplicate {
+                let middle = section.curve_middles().get(index).cloned().flatten();
                 pieces.push(Piece {
                     curve: curve.clone(),
                     ends: nodes,
                     crossing,
                     inward,
                     germs: 1,
+                    middle: middle.map(|at| (chart_index, at)),
                 });
             }
         }

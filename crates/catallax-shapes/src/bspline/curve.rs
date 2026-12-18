@@ -488,7 +488,7 @@ impl BSplineCurve {
                 } else {
                     [0, 2, 5]
                 };
-                surface.data.jets[index[order]].as_ref()
+                surface.data.jets.get(index[order])
             }
         }
     }

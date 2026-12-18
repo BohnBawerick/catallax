@@ -115,7 +115,7 @@ impl SpanPolynomialEvaluator<'_> {
 impl BSplineSurface {
     /// Expanded-knot indices of every nonzero tensor span, in u-major order.
     pub fn span_indices(&self) -> impl Iterator<Item = [usize; 2]> + '_ {
-        let net = self.data.jets[0].as_ref().expect("surface value net");
+        let net = &self.data.jets.value;
         net.spans(0)
             .flat_map(move |u| net.spans(1).map(move |v| [u, v]))
     }
@@ -186,7 +186,7 @@ impl BSplineSurface {
     ) -> Result<[MPoly; 4], Refusal> {
         self.span_domain_budgeted(span, dec)?;
         Self::evaluate_rational_span(
-            self.data.jets[0].as_ref().unwrap(),
+            &self.data.jets.value,
             span,
             dec,
             |point| point.map(|c| MPoly::constant(2, c)),
@@ -375,7 +375,7 @@ impl BSplineSurface {
                 return Err(invalid("parameter leaves its owned knot rectangle"));
             }
         }
-        Self::rational_homogeneous_point(self.data.jets[0].as_ref().unwrap(), span, uv, dec)
+        Self::rational_homogeneous_point(&self.data.jets.value, span, uv, dec)
     }
 
     /// Evaluates position and the u and v derivatives in the selected closed
@@ -396,8 +396,10 @@ impl BSplineSurface {
         for (axis, tangent) in first.iter_mut().enumerate() {
             let mut derivative_span = span;
             derivative_span[axis] -= 1;
-            let net = self.data.jets[axis + 1]
-                .as_ref()
+            let net = self
+                .data
+                .jets
+                .get(axis + 1)
                 .expect("positive surface degrees");
             let d = Self::rational_homogeneous_point(net, derivative_span, uv, dec)?;
             for (i, value) in tangent.iter_mut().enumerate() {
@@ -605,7 +607,7 @@ impl BSplineSurface {
     ) -> Result<Vec<[Real; 4]>, Refusal> {
         dec.check_deadline()?;
         let count = self.data.degrees.map(|degree| degree + 1);
-        let source = self.data.jets[0].as_ref().expect("surface value net");
+        let source = &self.data.jets.value;
         let mut net = Vec::with_capacity(count[0] * count[1]);
         for u in span[0] - self.data.degrees[0]..=span[0] {
             for v in span[1] - self.data.degrees[1]..=span[1] {
@@ -663,7 +665,7 @@ impl BSplineSurface {
         let orders = [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]];
         let mut values: [Option<[Ball; 4]>; N] = [const { None }; N];
         for (i, output) in values.iter_mut().enumerate() {
-            *output = Some(match &self.data.jets[i] {
+            *output = Some(match self.data.jets.get(i) {
                 Some(net) => net.evaluate_span_about(
                     [span[0] - orders[i][0], span[1] - orders[i][1]],
                     domain.each_ref().map(|bounds| bounds.each_ref()),

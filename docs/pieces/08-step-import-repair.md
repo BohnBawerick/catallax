@@ -40,7 +40,9 @@ Surfaces: `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`
 
 Face keys are the `ADVANCED_FACE` entity names, as in `docs/RECIPE.md` section 4.18.
 
-Exact import treats rounded coordinates as derived values. A straight edge on a curved face whose written line misses its two carriers is rebuilt as their exact intersection within 1 nm of both its ends, and its vertices likewise; see [rounded incidence on curved faces](../evidence/rounded-curved-incidence.md).
+Exact import treats rounded coordinates as derived values. A straight edge on a curved face whose written line misses its two carriers, or an elliptic arc on a curved face, is rebuilt as their exact intersection within 1 nm of both its ends, and its vertices likewise. `open_step` takes the rebuild when its strict build of a single solid refuses; see [rounded incidence on curved faces](../evidence/rounded-curved-incidence.md).
+
+Numerical admission takes an elliptic arc on a plane or a circular cylinder, such as the mitre where two rounds meet; its use on a cylinder carries a fitted u/v curve. See [app-written rounded top](../evidence/app-written-rounded-top.md).
 
 Numerical admission takes an elliptic arc on a plane or a circular cylinder, such as the mitre where two rounds meet; its use on a cylinder carries a fitted u/v curve. See [app-written rounded top](../evidence/app-written-rounded-top.md).
 

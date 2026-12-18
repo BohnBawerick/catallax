@@ -61,7 +61,7 @@ Twenty-nine files read in the published comparison and failed after `df0b39e15` 
 The last of the 29, 00009392, still fails, for two separate reasons:
 
 - In one solid a plane's hole is a single closed circle that touches the outer loop at its own vertex. With the band cut, OpenCASCADE no longer splits that circle into two edges as it does for the source. Leaving the band open there fixes this plane but costs four files their strict raw check.
-- In another solid a cylinder face's closed circle has a trace whose two ends are 2e-14 apart in v, and the two fitted traces of its V-shaped boundary meet it at the seam. Writing the circle's trace with equal ends makes that face valid. The file still fails on the first solid.
+- In another solid a cylinder face's closed circle has a trace whose two ends are 2e-14 apart in v, and the two fitted traces of its V-shaped boundary meet it at the seam. Writing the circle's trace with equal ends makes that face valid, which #929 does. The file still fails on the first solid.
 
 00008058 reached the 6,144 MiB guard while opening. #887 kept a copy of the faces of every exact two-face check for the rest of the opening, which raised its peak from 4.14 GB to 11.07 GB. #909 keeps only whole-solid verdicts and brings it to 2.56 GB.
 
@@ -73,21 +73,48 @@ The last of the 29, 00009392, still fails, for two separate reasons:
 
 Against the previous census on `bfa0dd893`, total open work over the 3,000 files moved by less than 0.01% and total export work fell by 0.4%. Seventeen file and stage pairs rose by more than 10%. Runs of main and of each change alone put seven of them on main. #907 raises export work on seven files, by up to 2.44 times on 00000406. #909 raises open work on 00009709 by 54%, and on 00001844 by 9.9% over main, where an opening checks a face pair again. #914 adds a native admission to the export of 00004710: 15,792,637 against 11,857,792, while its open work fell from 47,477,071 to 12,508,749 with #890. The pull requests list each file.
 
-## Remaining misses on the reference set
+## After #929 and #932
 
-18 reference files miss:
+#929 writes a closed whole-turn trace with both ends on one latitude. That makes 00009392's two cylinder faces valid, and no census result changes. #932 makes a spline surface's derivative nets on first use. That brings 00004485's peak from 6,284 MiB to 5,977 MiB, under the guard.
 
-- **Open or export timeouts, 14:** 00000118, 00000604, 00001054, 00002042, 00002176, 00002446, 00002784, 00005235, 00005427, 00005604, 00007846, 00008265, 00009442, 00009757. Profiles put the time in exact work that ends without an answer:
-  - pair proofs that stop unverified, for example `intersect.traced-pair-required` on skew cylinder and torus pairs;
+A full census of `b567000ca` with #932's change gave these results:
+
+- Normal read: 2,689 of the 2,706 reference files, against 2,688 for OpenCASCADE.
+- All 3,000 files: 2,698, against 2,694.
+- Strict raw stays at 1,124, and no control loses its check.
+- Every file that finishes on both sides does the same work.
+
+#932 has the comparison.
+
+## Remaining misses: phase 7 items
+
+17 reference files miss. A diagnostic run of main at `2d453f918`, with a 3,600 s deadline and a 16 GiB guard, sorted them.
+
+- **Slow exact work, 9.** Eight read valid given more time:
+
+  | File | Time |
+  | --- | ---: |
+  | 00002176 | 773 s |
+  | 00002042 | 775 s |
+  | 00009757 | 788 s |
+  | 00005235 | 1,020 s |
+  | 00000118 | 1,552 s |
+  | 00002784 | 1,602 s |
+  | 00000604 | 1,603 s |
+  | 00009442 | 1,923 s |
+
+  00001054 reads valid too, but its raw check then runs to the hour.
+
+  A profile of 00002042 puts 57% of its time in compiling exact surface charts for the native fit check. That is symbolic de Boor spans over rational coefficients, where reducing each sum by its gcd costs the most. Earlier profiles of other files put the time in exact work that ends without an answer:
+  - pair proofs that stop unverified, such as `intersect.traced-pair-required` on skew cylinder and torus pairs;
   - region builds and phase boxes;
-  - Groebner bases;
-  - resultant separation bounds (00008265);
-  - symbolic de Boor spans in the native fit check (00002042, 00002176).
+  - Groebner bases.
 
-  Each needs a faster exact algorithm, not a limit.
-- **Memory stops, 2:** 00004485, 00009272. 00004485 holds 5.0 GB of numerical atlas patches after opening and reaches the guard in export. 00009272 (329 MB source) takes 2.5 GB to parse and exceeds the guard while opening.
+  The phase 7 item is faster exact chart compilation and pair work, so these files finish inside 600 s.
+- **One-hour timeouts, 5:** 00002446, 00005427, 00005604, 00007846, 00008265. Their opening does not finish in 3,600 s. 00008265 spends its time on resultant separation bounds.
+- **Memory, 1:** 00009272 (329 MB source) takes 2.5 GB to parse and exceeds the 6,144 MiB guard while opening. With 16 GiB it opens and then reaches that guard in export.
 - **00007177:** stays a surface model. Spline support admission cannot prove a positive projected Jacobian bound over one rational patch.
-- **00009392:** one band-related face in each of two solids, described above.
+- **00009392:** the plane face of its first solid, described above. OpenCASCADE reads the source face only because its healing splits the hole's circle into two edges. Leaving the band open there fixes the face but costs four files their strict raw check. The phase 7 item is to split the circle only where the source loop needs it.
 
 ## Files
 

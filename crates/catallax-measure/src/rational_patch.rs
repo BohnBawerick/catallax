@@ -391,6 +391,39 @@ fn over_weight<'a>(
     if index == 0 { form } else { form * inverse }
 }
 
+/// A marginal moment over its power of the weight: the flux over the
+/// fourth, the centroid moments over the fifth, a second moment over the
+/// sixth.
+fn moment_over_weight<'a>(
+    numerator: Expr<'a>,
+    index: usize,
+    second: bool,
+    inv4: Expr<'a>,
+    inverse: Expr<'a>,
+) -> Expr<'a> {
+    if second {
+        numerator * inv4 * inverse.square()
+    } else {
+        over_weight(numerator, index, inv4, inverse)
+    }
+}
+
+/// Whether a weight takes the marginal programs: rational, and either free
+/// of the travel or a product of a profile and a travel factor.
+fn reduced_weight(weight: &RealPoly) -> bool {
+    weight.rational().is_some_and(|weight| {
+        weight_factors(weight).is_some()
+            || weight
+                .terms()
+                .into_iter()
+                .all(|(power, _)| power.exponents()[1] == 0)
+    })
+}
+
+fn marginal_divisor(index: usize, second: bool) -> i64 {
+    if second { 5 } else { moment_divisor(index) }
+}
+
 fn horner<'a>(k: &'a Builder, p: &RealPoly, parameters: [Expr<'a>; 2]) -> Expr<'a> {
     let mut rows = BTreeMap::<u32, Vec<(u32, Real)>>::new();
     for (power, value) in p.terms() {
@@ -447,6 +480,9 @@ pub(crate) struct Marginals(
     /// A rigid motion keeps both polynomials, so the congruent spans of a
     /// screw sweep are integrated once.
     BTreeMap<[Terms; 2], (u64, bool)>,
+    /// Whether the moments are a second moment's, over the sixth power of
+    /// the weight, rather than flux and centroid moments.
+    bool,
 );
 
 /// Rational coefficients of a polynomial in both parameters, by powers.
@@ -531,10 +567,15 @@ impl Marginals {
             return false;
         };
         let orientation = Real::from_i64(if sense == Sense::Same { 1 } else { -1 });
+        self.3 = matches!(property, Property::SecondMoment(..));
         let moments = || {
             let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
                 sum + &coordinates[i] * &normal[i]
             });
+            // x_i x_j (x . n) is h_i h_j (h . N) over the weight's sixth power.
+            if let Property::SecondMoment(i, j) = property {
+                return vec![&(&coordinates[i] * &coordinates[j]) * &flux];
+            }
             let mut moments = vec![flux];
             if property == Property::Centroid {
                 for i in 0..3 {
@@ -568,6 +609,7 @@ impl Marginals {
     }
 
     pub(crate) fn finish(self) -> Vec<Band> {
+        let second = self.3;
         let mut bands = Vec::new();
         if !self.2.is_empty() {
             let mut spans = Vec::with_capacity(self.2.len());
@@ -614,7 +656,8 @@ impl Marginals {
                     .enumerate()
                     .map(|(i, numerator)| {
                         let numerator = horner(&k, numerator, parameters);
-                        over_weight(numerator, i, inv4, inverse) / k.k(moment_divisor(i))
+                        moment_over_weight(numerator, i, second, inv4, inverse)
+                            / k.k(marginal_divisor(i, second))
                     })
                     .collect();
                 PatchProgram::Marginal(k.finish(&outputs))
@@ -640,7 +683,10 @@ impl Marginals {
                 }
                 for terms in by_power.values() {
                     let numerator = horner(&k, &RealPoly::from_terms(2, terms.clone()), parameters);
-                    outputs.push(over_weight(numerator, i, inv4, inverse) / k.k(moment_divisor(i)));
+                    outputs.push(
+                        moment_over_weight(numerator, i, second, inv4, inverse)
+                            / k.k(marginal_divisor(i, second)),
+                    );
                 }
                 powers.push(by_power.into_keys().collect::<Vec<_>>());
             }
@@ -654,7 +700,7 @@ impl Marginals {
             for (i, powers) in powers.iter().enumerate() {
                 for &exponent in powers {
                     let numerator = power(travel, exponent, k.k(1));
-                    outputs.push(over_weight(numerator, i, inv4, inverse));
+                    outputs.push(moment_over_weight(numerator, i, second, inv4, inverse));
                 }
             }
             let across = k.finish(&outputs);
@@ -708,6 +754,70 @@ fn fitted_forms(
     Some(area_program(&square, weight_poly, native_supported))
 }
 
+/// A span's controls rescaled to rational values, when that is possible.
+///
+/// Scaling the homogeneous control in row `i` and column `j` by `a^i b^j`,
+/// for positive `a` and `b`, keeps the span's surface: the scaled span at
+/// `(s, t)` is the original at `u = a s / (1 - s + a s)`, and likewise in
+/// `t`, which maps the unit interval onto itself in order. Integrals over the
+/// whole span are therefore unchanged. A circle or ellipse arc carries the
+/// middle weight `sqrt(1/2)`, which makes every quadrature coefficient
+/// algebraic; with `a = sqrt(2)` its weights are `1, 1, 2`. The ratios `a`
+/// and `b` are those of the first two weights in each direction.
+///
+/// `None` leaves the span as it is: already rational, or not made rational
+/// by these ratios.
+fn rational_span(
+    controls: &[[Real; 4]],
+    columns: usize,
+    dec: &mut Decider,
+) -> Result<Option<Vec<[Real; 4]>>, Refusal> {
+    if controls
+        .iter()
+        .flatten()
+        .all(|value| value.rational_ref().is_some())
+    {
+        return Ok(None);
+    }
+    let rows = controls.len() / columns;
+    let weight = |row: usize, column: usize| &controls[row * columns + column][3];
+    let across = if rows > 1 {
+        weight(0, 0) / weight(1, 0)
+    } else {
+        Real::one()
+    };
+    let along = if columns > 1 {
+        weight(0, 0) / weight(0, 1)
+    } else {
+        Real::one()
+    };
+    let mut scaled = Vec::with_capacity(controls.len());
+    let mut row_scale = Real::one();
+    for row in 0..rows {
+        let mut scale = row_scale.clone();
+        for column in 0..columns {
+            let mut control = std::array::from_fn(|_| Real::zero());
+            for (target, value) in control.iter_mut().zip(&controls[row * columns + column]) {
+                let Some(value) = dec.rational_value(&(&scale * value))? else {
+                    return Ok(None);
+                };
+                *target = Real::from_rational(value);
+            }
+            // A positive weight keeps the parameter map increasing.
+            if control[3]
+                .rational_ref()
+                .is_none_or(|w| w.sign() != catallax_numbers::Sign::Positive)
+            {
+                return Ok(None);
+            }
+            scaled.push(control);
+            scale = &scale * &along;
+        }
+        row_scale = &row_scale * &across;
+    }
+    Ok(Some(scaled))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare(
     model: &Model,
@@ -733,7 +843,35 @@ pub(crate) fn prepare(
     // Check the complete face domain even when a contribution is cached.
     let coordinates = [&anchor.x, &anchor.y, &anchor.z].map(|r| Real::from_rational(r.clone()));
     let mut compile = |controls: &[[Real; 4]]| {
+        // An exact face whose rational weight does not vary along the travel,
+        // or is a product of a profile and a travel factor, takes the same
+        // marginal programs as a fitted sweep: the travel integral of each
+        // moment is exact, so only the profile direction needs quadrature.
+        if !fitted
+            && matches!(
+                property,
+                Property::Volume | Property::Centroid | Property::SecondMoment(..)
+            )
+        {
+            let centered = unit_equations(controls, columns, &coordinates, true);
+            let normal = normal_numerator(&centered);
+            if marginals.add(&centered[3], &centered, &normal, property, sense) {
+                return None;
+            }
+        }
         let coordinates = unit_equations(controls, columns, &coordinates, fitted);
+        // The same faces read their area from binary64 interval panels, as a
+        // fitted sweep's do, when the degrees allow it.
+        if !fitted
+            && property == Property::Area
+            && native_supported
+            && reduced_weight(&coordinates[3])
+        {
+            let square = normal_numerator(&coordinates)
+                .iter()
+                .fold(RealPoly::constant(2, Real::zero()), |sum, n| sum + n * n);
+            return Some(area_program(&square, &coordinates[3], true));
+        }
         if fitted {
             fitted_forms(&coordinates, property, sense, marginals, native_supported)
         } else {
@@ -744,11 +882,14 @@ pub(crate) fn prepare(
         }
     };
     let spans: Vec<_> = if reuse_contributions {
-        checked
-            .support()
-            .bezier_spans(dec)?
-            .filter_map(|(_, controls)| compile(controls))
-            .collect()
+        let mut programs = Vec::new();
+        for (_, controls) in checked.support().bezier_spans(dec)? {
+            let rational = rational_span(controls, columns, dec)?;
+            if let Some(program) = compile(rational.as_deref().unwrap_or(controls)) {
+                programs.push(program);
+            }
+        }
+        programs
     } else {
         // A full face-area request can be recorded only if it makes no
         // charged cache reads. Extract the same exact spans on every thread.
@@ -756,7 +897,9 @@ pub(crate) fn prepare(
         let mut programs = Vec::new();
         for span in carrier.span_indices() {
             dec.check_deadline()?;
-            if let Some(program) = compile(&carrier.span_bezier_controls(span, dec)?) {
+            let controls = carrier.span_bezier_controls(span, dec)?;
+            let rational = rational_span(&controls, columns, dec)?;
+            if let Some(program) = compile(rational.as_deref().unwrap_or(&controls)) {
                 programs.push(program);
             }
         }

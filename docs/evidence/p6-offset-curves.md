@@ -61,7 +61,16 @@ The curve-pair rule changes a boolean path, so all 822 published Phase 6 census 
 
 No control lost anything, and no work rose.
 
-At that revision `cargo clippy --workspace --all-targets -- -D warnings` is clean. The release suites of `catallax-recipe`, `catallax-shapes`, `catallax-intersect` and `catallax-boolean` pass. So do these `catallax-features` tests: `offset_curves`, `surface_tools`, `imprint_split`, `fill`, `incremental`, `recipes`, `straight_sweeps`, `line_arc_sweeps`, `curved_line_arc_sweeps`, `spline_offset_refusal` and both mesh Boolean suites.
+The split changes, which keep the parameters a plane section finds and add the swept-sheet meeting rule, change sections on main paths too, so the controls ran again the same way on base `6732589b9db25495d12945b0b909e5c8a000b492`, this change's earlier head, and on `62d827fb1d29004603d08ed759e7ae5803a87fe9`:
+
+| Work allowance | Identical responses | Controls with different total work | Charged work, open | Charged work, export |
+| --- | ---: | ---: | ---: | ---: |
+| Default (20 million) | 822 / 822 | 0 | 2,396,372,816 on both | 358,633,136 on both |
+| Uncapped | 822 / 822 | 0 | 1,537,845,145,687 on both | 532,324,308 on both |
+
+At `62d827fb1d29004603d08ed759e7ae5803a87fe9` the release suites of `catallax-shapes`, `catallax-intersect`, `catallax-boolean`, `catallax-topology` and `catallax-recipe` pass, and so do the `catallax-features` tests `offset_curves`, `surface_tools`, `imprint_split`, `fill`, `incremental`, `spline_offset_refusal` and `mesh_boolean_general`. So do the tests that pin main's work and bytes: `catallax-features` `end_condition_baseline`, `m10_box_loft`, `partial_oblique` and `g2_fillets`, `catallax-app` `clash_assembly` and `spherical_corner_mesh`, `catallax-cli` `numerical_step` and `catallax-step` `pmi`. Clippy is clean there.
+
+At the first revision `cargo clippy --workspace --all-targets -- -D warnings` is clean. The release suites of `catallax-recipe`, `catallax-shapes`, `catallax-intersect` and `catallax-boolean` pass. So do these `catallax-features` tests: `offset_curves`, `surface_tools`, `imprint_split`, `fill`, `incremental`, `recipes`, `straight_sweeps`, `line_arc_sweeps`, `curved_line_arc_sweeps`, `spline_offset_refusal` and both mesh Boolean suites.
 
 ## Rerun
 

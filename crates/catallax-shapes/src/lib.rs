@@ -9,6 +9,8 @@
 mod bezier_extrusion;
 mod bspline;
 mod curve;
+/// Certified offsets of curves along a direction.
+pub mod curve_offset;
 /// Certified minimum-distance bounds on trimmed analytic carriers.
 pub mod distance;
 mod intent;

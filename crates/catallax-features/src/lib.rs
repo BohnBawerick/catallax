@@ -90,6 +90,7 @@ pub mod numerical;
 /// Approximate embedding of retained topology and carriers for numerical admission.
 pub mod numerical_embedding;
 mod offset_fit;
+mod offset_path;
 mod placement;
 mod planar_distance;
 mod planar_face;
@@ -136,6 +137,9 @@ pub use evaluate::{
 };
 pub use extrude::extrude;
 pub use offset_fit::{EllipticOffsetFit, OffsetSpanBound, fit_elliptic_offset};
+pub use offset_path::{
+    OffsetChecks, OffsetPath, default_tolerance as default_offset_tolerance, offset_recipe_path,
+};
 pub use placement::{
     check_face_profile, copy_origin, face_placement, mirror_placement, pattern_placement,
 };

@@ -141,6 +141,21 @@ pub enum Operation {
         /// The segments, each starting where the previous one ends.
         segments: Vec<PathSegment>,
     },
+    /// A path offset square to a direction by a signed distance, fitted within
+    /// a tolerance (RECIPE.md section 4.27).
+    OffsetPath {
+        /// The path step to offset.
+        path: StepId,
+        /// Nonzero; the offset moves each point along its tangent crossed with
+        /// this direction.
+        direction: Vector3,
+        /// Signed, nonzero distance in millimetres.
+        distance: Number,
+        /// Positive bound on the distance from the true offset, less than the
+        /// distance; one thousandth of a millimetre when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<Number>,
+    },
     /// A profile swept along a straight line.
     Extrude {
         /// The sketch step.
@@ -642,6 +657,7 @@ impl Operation {
             Operation::Torus { .. } => "torus",
             Operation::Sketch { .. } => "sketch",
             Operation::Path { .. } => "path",
+            Operation::OffsetPath { .. } => "offset_path",
             Operation::Extrude { .. } => "extrude",
             Operation::ExtrudeTapered { .. } => "extrude_tapered",
             Operation::ExtrudeOnFace { .. } => "extrude_on_face",
@@ -688,7 +704,7 @@ impl Operation {
     pub fn kind(&self) -> ValueKind {
         match self {
             Operation::Sketch { .. } => ValueKind::Profile,
-            Operation::Path { .. } => ValueKind::Path,
+            Operation::Path { .. } | Operation::OffsetPath { .. } => ValueKind::Path,
             Operation::ScanImport { .. } => ValueKind::Scan,
             _ => ValueKind::Body,
         }
@@ -731,6 +747,7 @@ impl Operation {
                 target, profile, ..
             } => vec![(target, Body), (profile, Profile)],
             Operation::Hole { target, .. } => vec![(target, Body)],
+            Operation::OffsetPath { path, .. } => vec![(path, Path)],
             Operation::Split { target, path, .. } => std::iter::once((target, Body))
                 .chain(path.iter().map(|path| (path, Path)))
                 .collect(),

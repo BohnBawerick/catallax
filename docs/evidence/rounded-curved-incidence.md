@@ -11,6 +11,7 @@ The faces' carriers define a solid. An edge is where its two faces meet and a ve
 While `apply_source` runs, [`build::derived`](../../crates/catallax-import/src/build/derived.rs) rebuilds such a solid on its carriers.
 
 - A straight edge whose written line misses one of its two faces becomes the one component of the faces' carrier intersection that passes within 1 nm of both written ends. Each other component must be proven farther than 1 nm from an end. The rebuilt line runs the way the written one runs.
+- An elliptic arc on a curved face, such as the mitre where two rounds meet, becomes the one ellipse of its faces' carrier intersection that passes within 1 nm of both written ends, with the same proof for the other components. It turns about its plane's normal the way the written ellipse does. Its semi-axes need not be decimals: two rounds of radius r meet in a mitre with the semi-axis r√2.
 - Each vertex on a rebuilt edge, or off one of its written edges, becomes the one point within 1 nm of the written vertex where an incident edge meets an incident face that does not hold that edge.
 - Every rebuilt vertex is then proved, exactly, to lie on all its edges and all its faces.
 - 1 nm is the architecture's near-coincidence limit. Distances are decided on 128-bit enclosures, and a distance the enclosure cannot place on one side of 1 nm leaves the solid as written.
@@ -20,11 +21,11 @@ The pair check and the builder both read the rebuilt geometry. A face with a reb
 Only what no recorded repair reads is rebuilt.
 
 - Every rebuilt edge and vertex touches a curved face. Planar misses keep the planar incidence repair, which records its change.
-- Only straight edges are rebuilt. A rounded circle, such as a rim that the cylinder radius refit reads, is left as written.
+- Only straight edges and elliptic arcs are rebuilt. A rounded circle, such as a rim that the cylinder radius refit reads, is left as written.
 - A solid that the binary-noise cleanup alone would bring onto its carriers is left to that cleanup, which records its change. Its retry rebuilds any miss the cleanup leaves.
-- A solid with spline or ellipse edges, spline faces, vertex loops, or a miss on a seam is left as written.
+- A solid with spline edges, a closed ellipse on a curved face, spline faces, vertex loops, or a miss on a seam is left as written. A closed ellipse has one vertex, which cannot choose between two components that cross near it.
 
-Rebuilding changes nothing the file defines, so the import record gains nothing and the result is exact. The tolerant opening, `open_step`, does not rebuild.
+Rebuilding changes nothing the file defines, so the import record gains nothing and the result is exact. The tolerant opening, `open_step`, rebuilds only when its strict build of a single solid refuses. It then builds that solid once more with the rebuild, before it turns to tolerant admission; see [app-written rounded top](app-written-rounded-top.md).
 
 ## Tests
 
@@ -36,8 +37,9 @@ Rebuilding changes nothing the file defines, so the import record gains nothing 
 | The same recess along the whole bar | x = ±√51 | 1,269,430 | 4 |
 | Keyway 6 mm wide, floor 8 mm from the axis | y = √91 on the walls; the floor meets the bar at rational points | 4,757,482 | 8 |
 | Plate with a radius 10 boss and a side pocket 7 mm from the boss's axis | x = 20 ± √51 | 3,470,588 | 11 |
+| 35 x 25 x 25 block with rounds of radius 2 on its four top edges | elliptic mitres with the semi-axis 2√2 | 613,253 | 10 |
 
-Unit tests in `build::derived` cover the rebuilt points and lines of the first part's file, that nothing is rebuilt outside a scope, and that a bar whose rational floor corners are written with binary noise is left to the cleanup.
+Unit tests in `build::derived` cover the rebuilt points and lines of the first part's file, that nothing is rebuilt outside a scope, that a bar whose rational floor corners are written with binary noise is left to the cleanup, and where written points lie against an exact mitre.
 
 ## Independent check
 
@@ -49,10 +51,11 @@ OpenCASCADE 8.0.1 (cadquery-ocp 8.0.1.1) read each written file, with `BRepCheck
 | Bar, floor 7 mm from the axis, whole length | yes | 4 | 11,384.375 | 11,384.375 |
 | Bar with a keyway | yes | 8 | 12,344.622 | 12,344.622 |
 | Plate and boss with a side pocket | yes | 11 | 21,987.686 | 21,987.686 |
+| Block with mitred top rounds | yes | 10 | 21,775.059 | 21,775.059 |
 
 Each OpenCASCADE volume lies within Catallax's enclosure of the reopened body's exact volume, which is also the original part's.
 
-Main refuses all four files under the same 100 million allowance with `SelfIntersectionNotVerified`, its allowance exhausted in the pair check.
+Main refuses the first four files under the same 100 million allowance with `SelfIntersectionNotVerified`, its allowance exhausted in the pair check.
 
 ## Census controls
 
@@ -67,8 +70,10 @@ All 822 published Phase 6 passes ran through the census observer on main `1e65ba
 
 The rerun follows the [circular hole nesting procedure](numerical-circular-hole-nesting.md#rerun-procedure); the observer now takes `--work-limit=N`, so it needs no patch.
 
+The later rebuild in `open_step` changes five of these controls, which open uncapped as certified solids; see [app-written rounded top](app-written-rounded-top.md#certified-reopening).
+
 ## Not covered
 
-- The tolerant opening still reads these files as surface bodies, so direct face edits on them still refuse.
-- An oblique cut writes its section of a cylinder as an ellipse, and a rounded ellipse is not rebuilt.
+- `open_step` still reads the first four parts as surface bodies. Under 100 million work, its file admission spends the allowance in the pair check before the strict build and its rebuild run, so direct face edits on them still refuse.
+- An oblique cut through a whole cylinder writes its section as a closed ellipse, which is not rebuilt.
 - A recess whose hole crosses the cylinder's seam also needs the seam chain rule of #899.

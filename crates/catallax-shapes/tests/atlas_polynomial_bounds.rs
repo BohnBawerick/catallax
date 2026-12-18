@@ -218,3 +218,48 @@ fn nonrational_coefficients_refuse_only_the_opt_in_constructor() {
     assert!(!work.exhausted);
     result.unwrap();
 }
+
+/// A doubly curved rational patch: a quarter arc swept along a quarter arc,
+/// every control moved by `(shift, shift, shift)`.
+fn swept_arc(shift: i64, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
+    let arc = [(1, 0), (1, 1), (0, 1)];
+    let arc_weights = [q(1, 1), q(7, 10), q(1, 1)];
+    let shift = Real::from_i64(shift);
+    let mut controls = Vec::with_capacity(9);
+    let mut weights = Vec::with_capacity(9);
+    for (i, &(x, y)) in arc.iter().enumerate() {
+        for (j, &(a, b)) in arc.iter().enumerate() {
+            // The profile (x, y) at a third of its size, around the path point (3a, 3b).
+            let profile = &Real::from_i64(x) * &q(1, 3);
+            controls.push(Point3::new(
+                &(&Real::from_i64(3 * a) + &(&profile * &Real::from_i64(a))) + &shift,
+                &(&Real::from_i64(3 * b) + &(&profile * &Real::from_i64(b))) + &shift,
+                &(&Real::from_i64(y) * &q(1, 3)) + &shift,
+            ));
+            weights.push(&arc_weights[i] * &arc_weights[j]);
+        }
+    }
+    let knots = || [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
+    BSplineSurface::new([2, 2], [knots(), knots()], [3, 3], controls, weights, dec)
+}
+
+#[test]
+fn a_moved_rational_patch_keeps_its_chart_cover() {
+    // The derivative bound measures positions from a point near each cell,
+    // so the cover and its admission work do not grow with the distance
+    // from the origin.
+    let covers = [0, 10, 1_000, 100_000].map(|shift| {
+        let (atlases, work) = with_operation_budget(100_000_000, || {
+            let mut dec = Decider::default();
+            let source = swept_arc(shift, &mut dec)?;
+            RationalAtlas::partition(source, [false, false], &mut dec)
+        });
+        let charts: Vec<_> = atlases
+            .unwrap()
+            .iter()
+            .map(|atlas| atlas.charts().len())
+            .collect();
+        (charts, work.used)
+    });
+    assert!(covers.iter().all(|cover| cover == &covers[0]), "{covers:?}");
+}

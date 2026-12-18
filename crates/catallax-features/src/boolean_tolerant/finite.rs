@@ -133,6 +133,10 @@ fn section(atlas: &RationalAtlas, tool: &Surface, dec: &mut Decider) -> Result<S
     }
     if let Surface::BSpline(SplineSupport::RationalAtlas(second)) = tool {
         let found = atlas.patch_meeting_with_border(second, dec)?;
+        if let AtlasPairMeeting::Touch { refusal, .. } = found {
+            // A touching tool has no stepped reading either.
+            return Err(refusal);
+        }
         if matches!(&found, AtlasPairMeeting::Cells(cells) if cells.branches().is_empty()) {
             return Ok(Section::Apart);
         }

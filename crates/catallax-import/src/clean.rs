@@ -75,6 +75,17 @@ fn simplest(x: &Rational, tolerance: &Rational) -> Rational {
     }
 }
 
+/// The simplest rational within a relative `1e-12` of `value`, when it is not
+/// `value` and its denominator is at most 10,000: what the cleanup writes for
+/// a decimal of at least ten significant digits.
+pub(crate) fn replacement(value: &Rational) -> Option<Rational> {
+    let tolerance = &value.abs().max(Rational::one())
+        * &Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero");
+    let candidate = simplest(value, &tolerance);
+    (candidate != *value && candidate.denominator() <= &Integer::from_i64(10_000))
+        .then_some(candidate)
+}
+
 /// Applies the active cleanup, if any, to one decimal read from `text`.
 pub(crate) fn adjust(text: &str, value: Rational) -> Rational {
     ACTIVE.with(|active| {
@@ -86,12 +97,9 @@ pub(crate) fn adjust(text: &str, value: Rational) -> Rational {
         if significant(text) < 10 {
             return value;
         }
-        let tolerance = &value.abs().max(Rational::one())
-            * &Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero");
-        let candidate = simplest(&value, &tolerance);
-        if candidate == value || candidate.denominator() > &Integer::from_i64(10_000) {
+        let Some(candidate) = replacement(&value) else {
             return value;
-        }
+        };
         stats.max_change = stats.max_change.clone().max((&candidate - &value).abs());
         stats.changed += 1;
         candidate

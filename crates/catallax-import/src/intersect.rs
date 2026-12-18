@@ -295,8 +295,9 @@ mod verdicts {
     /// A kept verdict: the refusal and its face, or none for a solid that
     /// passed.
     type Verdict = Option<(ImportRefusal, Option<Box<str>>)>;
-    /// Solid name, whether the caller built the faces, and the face names.
-    type Key = (String, bool, Vec<String>);
+    /// Solid name, whether the caller built the faces, whether rounded
+    /// incidence is rebuilt, and the face names.
+    type Key = (String, bool, bool, Vec<String>);
 
     struct Kept {
         faces: Vec<Face>,
@@ -333,6 +334,7 @@ mod verdicts {
         (
             name.to_owned(),
             built,
+            crate::build::derived::active(),
             faces.iter().map(|face| face.name.clone()).collect(),
         )
     }
@@ -395,9 +397,22 @@ fn check_pairs(
     for face in faces {
         crate::cone::rim_cone(face).map_err(|error| BuildRefusal::at_face(error, face))?;
     }
+    // A face with rebuilt vertices or edges is checked on its built geometry:
+    // its written polygon is off by up to 1 nm, and its box is grown by that.
+    let derived = crate::build::derived::for_faces(faces, deadline);
+    let rebuilt = |face: &Face| {
+        derived
+            .as_ref()
+            .is_some_and(|derived| derived.faces.contains(&face.name))
+    };
     let polys: Vec<Option<Poly>> = faces
         .iter()
-        .map(|face| poly(face).map_err(|error| BuildRefusal::at_face(error, face)))
+        .map(|face| {
+            if rebuilt(face) {
+                return Ok(None);
+            }
+            poly(face).map_err(|error| BuildRefusal::at_face(error, face))
+        })
         .collect::<Result<_, _>>()?;
     for i in 0..polys.len() {
         for j in i + 1..polys.len() {
@@ -412,7 +427,17 @@ fn check_pairs(
             }
         }
     }
-    let bounds: Vec<_> = faces.iter().map(crate::curved::face_bounds).collect();
+    let bounds: Vec<_> = faces
+        .iter()
+        .map(|face| {
+            let bounds = crate::curved::face_bounds(face);
+            if rebuilt(face) {
+                bounds.map(crate::build::derived::widen)
+            } else {
+                bounds
+            }
+        })
+        .collect();
     let mut scratch = prepared.map(Ok);
     let mut dec = catallax_numbers::Decider::default();
     dec.set_deadline(deadline);

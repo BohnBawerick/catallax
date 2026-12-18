@@ -428,19 +428,45 @@ fn build(
             // Certify a clear through-bore before paying for whole-edge
             // intersection. A miss, a partial cut or an inconclusive proof
             // leaves the original Boolean its full allowance and deadline.
+            // The bore is a stock cylinder or a normal extrusion of one
+            // circle, which is the same solid (RECIPE.md section 4.0).
             if *kind == BooleanKind::Subtract
                 && context.has_fitted_corner(target)
-                && let Some(Operation::Cylinder { height, .. }) =
-                    recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
+                && let Some(bore) = recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
+                && (matches!(bore, Operation::Cylinder { .. })
+                    || crate::stock::circle_extrusion(recipe, bore))
             {
                 let cylinder = bodies[tool].body;
                 require_material(model, &[cylinder])?;
                 match catallax_numbers::refund_on_refusal(|| {
+                    // A stock cylinder's own wall is its frame. An extrusion's
+                    // frame is its stock cylinder's wall: on the axis at the
+                    // lower end, whichever way the extrusion runs.
+                    let (frame, height) = match bore {
+                        Operation::Cylinder { height, .. } => (None, height.value().clone()),
+                        _ => {
+                            let stock = crate::stock::circle_cylinder(recipe, tool, dec)?
+                                .ok_or_else(|| {
+                                    Refusal::new(
+                                        "hole.numerical-frame",
+                                        "the extrusion leaves its circle's normal",
+                                    )
+                                })?;
+                            let Operation::Cylinder { height, .. } = &stock else {
+                                unreachable!("a circle extrusion's stock solid is a cylinder")
+                            };
+                            (
+                                crate::stock::cylinder_wall(&stock, dec)?,
+                                height.value().clone(),
+                            )
+                        }
+                    };
                     context.cut_corner_cylinder(
                         model,
                         target,
                         cylinder,
-                        height.value(),
+                        frame.as_ref(),
+                        &height,
                         &step.id,
                         recipe,
                         dec,

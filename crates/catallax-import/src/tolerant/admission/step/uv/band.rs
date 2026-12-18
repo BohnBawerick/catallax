@@ -14,6 +14,9 @@ pub(super) struct Band {
     offsets: [f64; 2],
     pub(super) bounded_u: Option<[[f64; 2]; 2]>,
     controls: Vec<Point>,
+    // A single-edge rim's trace ends as written, in the edge's sample order,
+    // where the band moved them onto the latitude of the foot point.
+    corners: [Option<[Uv; 2]>; 2],
 }
 
 fn align_rim(pair: &mut [Uv; 2], low: &mut f64, period: f64) -> f64 {
@@ -29,6 +32,11 @@ fn align_rim(pair: &mut [Uv; 2], low: &mut f64, period: f64) -> f64 {
 impl Band {
     pub(super) fn offset(&self, boundary: usize) -> f64 {
         self.offsets[boundary]
+    }
+
+    /// The ends a single-edge rim's trace must take so the cut meets it.
+    pub(super) fn corner(&self, boundary: usize) -> Option<[Uv; 2]> {
+        self.corners.get(boundary).copied().flatten()
     }
 }
 
@@ -153,6 +161,8 @@ impl Writer<'_> {
         let mut vertices = [0; 2];
         let mut ends = [[[0.; 2]; 2]; 2];
         let mut offsets = [0.; 2];
+        let mut corners = [None; 2];
+        let mut reversed = [false; 2];
         let mut tolerance = 5e-8_f64;
         for (i, boundary) in face.loops.iter().enumerate() {
             if let Some(index) = boundary.vertex {
@@ -270,6 +280,12 @@ impl Writer<'_> {
                 self.whole_turn_end(edge, curve, id, trim, dec)?
                     .unwrap_or(samples.last().expect("rim").surface.parameters),
             ];
+            if bounded_u.is_none()
+                && let Some(corner) = self.rim_corner(surface, curve, trim, pair, period, dec)?
+            {
+                pair = corner;
+                corners[i] = Some(corner);
+            }
             if let Some(limits) = &mut bounded_u {
                 if trim.reconstructed || samples.len() < 4 {
                     return Ok(());
@@ -292,6 +308,7 @@ impl Writer<'_> {
             }
             if !boundary.orientation {
                 pair.reverse();
+                reversed[i] = true;
             }
             let span = pair[1][0] - pair[0][0];
             if (span.abs() / period - 1.).abs() > 1e-8
@@ -306,6 +323,31 @@ impl Writer<'_> {
             vertices[i] = edge.vertices[0];
             rims[i].push((usage.edge, usage.forward == boundary.orientation));
             tolerance = tolerance.min(edge.tolerance_mm().to_f64_nearest());
+        }
+        // Start the band at or above zero longitude, where a reader projects
+        // a rim's circle again. Below zero it moves traces up one turn edge by
+        // edge, can leave a pole or a slanted cut behind and open the wire.
+        // Only a pole or a slanted cut needs it, when every rim starts below
+        // zero; a straight cut, or a rim already at zero, reads either way.
+        let below = (0..2)
+            .filter(|&i| !rims[i].is_empty())
+            .all(|i| ends[i][0][0].min(ends[i][1][0]) < -1e-6 * period);
+        let pole = rims.iter().any(Vec::is_empty);
+        let slanted = !pole && (ends[0][1][0] - ends[1][0][0]).abs() > 1e-9 * period;
+        if bounded_u.is_none() && below && (pole || slanted) {
+            low += period;
+            for i in (0..2).filter(|&i| !rims[i].is_empty()) {
+                offsets[i] += period;
+                for uv in &mut ends[i] {
+                    uv[0] += period;
+                }
+            }
+        }
+        // A whole sphere's cut can be any meridian. On the parameter seam a
+        // reader that projects the cut again can put it on either side of the
+        // period, and its healing then opens the wire. Cut a quarter turn on.
+        if rims.iter().all(Vec::is_empty) {
+            low = period / 4.;
         }
         for i in 0..2 {
             if rims[i].is_empty() {
@@ -324,6 +366,16 @@ impl Writer<'_> {
             return Ok(());
         }
         let sides = [[b, c], [a, d]];
+        // A moved rim's trace ends exactly where the cut does.
+        for i in 0..2 {
+            if corners[i].is_some() {
+                let mut pair = ends[i];
+                if reversed[i] {
+                    pair.reverse();
+                }
+                corners[i] = Some(pair);
+            }
+        }
         let mut check = SampledCheck {
             body: body.name.clone(),
             scope: face.name.clone(),
@@ -347,9 +399,105 @@ impl Writer<'_> {
                 offsets,
                 bounded_u,
                 controls,
+                corners,
             },
         );
         Ok(())
+    }
+
+    /// A closed rim's trace ends, both moved onto the latitude of the surface
+    /// foot point of its 3D curve's start. A closed trace's ends come from an
+    /// inverse that stops once the 3D residual is small, which can leave the
+    /// latitude about 1e-8 off. A reader that projects the rim's curve again
+    /// puts the rim on the foot point's latitude, off the ends the cut was
+    /// given, and the band's wire then crosses itself beside the vertex.
+    /// Newton steps on the sampled surface stop on the step size instead.
+    /// `None` keeps the sampled ends.
+    fn rim_corner(
+        &self,
+        surface: &NativeSurface,
+        curve: u64,
+        trim: &NativeTrim,
+        pair: [Uv; 2],
+        period: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<[Uv; 2]>, Error> {
+        let Some(native) = self.import.native_curve(curve) else {
+            return Ok(None);
+        };
+        let target = native.sample(trim.samples[0].curve, dec)?.point_mm;
+        let at = |uv: Uv, dec: &mut Decider| -> Result<Option<Point>, Error> {
+            match surface
+                .location(uv)
+                .and_then(|location| surface.sample(location, dec))
+            {
+                Ok(sample) => Ok(Some(sample.point_mm)),
+                Err(error) if crate::tolerant::native::control(&error) => Err(error),
+                Err(_) => Ok(None),
+            }
+        };
+        let mut uv = pair[0];
+        let mut settled = false;
+        let mut speeds = [0.; 2];
+        let scale = target
+            .iter()
+            .fold(1_f64, |scale, value| scale.max(value.abs()));
+        let dot = |a: &Point, b: &Point| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+        for _ in 0..8 {
+            let Some(point) = at(uv, dec)? else {
+                return Ok(None);
+            };
+            let residual: Point = std::array::from_fn(|axis| point[axis] - target[axis]);
+            let mut jacobian = [[0.; 3]; 2];
+            for (axis, column) in jacobian.iter_mut().enumerate() {
+                let step = 1e-6 * uv[axis].abs().max(1.);
+                let mut ahead = uv;
+                let mut behind = uv;
+                ahead[axis] += step;
+                behind[axis] -= step;
+                let (Some(a), Some(b)) = (at(ahead, dec)?, at(behind, dec)?) else {
+                    return Ok(None);
+                };
+                *column = std::array::from_fn(|k| (a[k] - b[k]) / (2. * step));
+            }
+            let [su, sv] = &jacobian;
+            let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
+            let (g, h) = (dot(su, &residual), dot(sv, &residual));
+            let determinant = a * c - b * b;
+            if !(determinant.is_finite() && determinant > 1e-12 * a * c) {
+                return Ok(None);
+            }
+            speeds = [a.sqrt(), c.sqrt()];
+            let delta = [(b * h - c * g) / determinant, (b * g - a * h) / determinant];
+            uv = [uv[0] + delta[0], uv[1] + delta[1]];
+            // Stop on the step's size in space: a parameter step alone never
+            // settles where the surface moves little along that parameter.
+            let moved: Point = std::array::from_fn(|k| delta[0] * su[k] + delta[1] * sv[k]);
+            if dot(&moved, &moved).sqrt() <= 1e-12 * scale {
+                settled = true;
+                break;
+            }
+        }
+        let near = uv
+            .iter()
+            .zip(pair[0])
+            .all(|(a, b)| (a - b).abs() <= 1e-6 * period.max(b.abs()).max(1.));
+        if !settled || !near || !uv.iter().all(|value| value.is_finite()) {
+            return Ok(None);
+        }
+        // Only the latitude crosses the cut: a reader's rim runs along the
+        // sampled longitudes either way. Keep a sampled latitude that is
+        // already the foot point's to rounding.
+        let latitude = if (uv[1] - pair[0][1]).abs() * speeds[1] <= 1e-12 * scale {
+            pair[0][1]
+        } else {
+            uv[1]
+        };
+        // Ends that already agree with it to rounding stay as sampled.
+        let moved = pair
+            .iter()
+            .any(|end| (end[1] - latitude).abs() * speeds[1] > 1e-12 * scale);
+        Ok(moved.then(|| pair.map(|end| [end[0], latitude])))
     }
 
     pub(in super::super) fn band_bound(

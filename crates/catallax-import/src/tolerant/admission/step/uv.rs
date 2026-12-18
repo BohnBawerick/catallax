@@ -106,6 +106,8 @@ pub(super) struct Writer<'a> {
     checks: Vec<SampledCheck>,
     bases: BTreeMap<u64, u64>,
     bands: BTreeMap<String, band::Band>,
+    // Face, boundary and vertex of each edge use written without a trace.
+    untraced: std::collections::BTreeSet<(String, usize, usize)>,
 }
 
 impl<'a> Writer<'a> {
@@ -116,6 +118,7 @@ impl<'a> Writer<'a> {
             checks: Vec::new(),
             bases: BTreeMap::new(),
             bands: BTreeMap::new(),
+            untraced: std::collections::BTreeSet::new(),
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -560,20 +563,32 @@ impl<'a> Writer<'a> {
             .get(&trim.face)
             .map_or(0., |band| band.offset(trim.boundary));
         let count = trim.samples.len();
+        let corner = self.band_corner(trim);
         let points = (0..count)
             .map(|index| {
                 let index = if reverse { count - 1 - index } else { index };
                 let sample = &trim.samples[index];
-                let uv = match end {
-                    Some(end) if index + 1 == count => end,
-                    _ => sample.surface.parameters,
+                let shifted = |uv: [f64; 2]| [uv[0] + offset, uv[1]];
+                let uv = match (corner, end) {
+                    (Some([first, _]), _) if index == 0 => first,
+                    (Some([_, last]), _) if index + 1 == count => last,
+                    (None, Some(end)) if index + 1 == count => shifted(end),
+                    _ => shifted(sample.surface.parameters),
                 };
-                ([uv[0] + offset, uv[1]], sample.curve.parameters[0] * scale)
+                (uv, sample.curve.parameters[0] * scale)
             })
             .collect();
         let period = self.written_period(builder, original, scale, dec)?;
         let points = on_reader_branch(points, period);
         self.spline(builder, surface_id, points.into_iter())
+    }
+
+    /// A band rim's trace ends as written, where the band moved them onto the
+    /// latitude of the foot point its cut starts from.
+    fn band_corner(&self, trim: &NativeTrim) -> Option<[[f64; 2]; 2]> {
+        self.bands
+            .get(&trim.face)
+            .and_then(|band| band.corner(trim.boundary))
     }
 
     fn basis_curve(
@@ -682,6 +697,14 @@ impl<'a> Writer<'a> {
         if let Some(limits) = self.bands.get(&trim.face).and_then(|band| band.bounded_u) {
             [start_uv[0], end_uv[0]] = limits[trim.boundary];
         }
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
+        let corner = self.band_corner(trim);
+        if let Some(corner) = corner {
+            [start_uv, end_uv] = corner.map(|uv| [uv[0] - offset, uv[1]]);
+        }
         let t0 = first.curve.parameters[0];
         let t1 = last.curve.parameters[0];
         let width = t1 - t0;
@@ -729,13 +752,13 @@ impl<'a> Writer<'a> {
                 return Ok(None);
             }
         }
-        let offset = self
-            .bands
-            .get(&trim.face)
-            .map_or(0., |band| band.offset(trim.boundary));
         let mut endpoints = vec![(start_uv, t0 * scale), (end_uv, t1 * scale)];
         for (uv, _) in &mut endpoints {
             uv[0] += offset;
+        }
+        if let Some(corner) = corner {
+            endpoints[0].0 = corner[0];
+            endpoints[1].0 = corner[1];
         }
         if t1 < t0 {
             endpoints.reverse();
@@ -780,7 +803,17 @@ impl<'a> Writer<'a> {
                 continue;
             };
             surfaces.push(surface);
-            let curve = if let Some(projected) = &trim.projected {
+            // A pole edge is written after the edges it joins. When one of
+            // them has no trace on this face, a reader projects that edge and
+            // rebuilds the pole between the ends it finds, which a written
+            // pole trace would not meet.
+            let unmatched = edge.degenerate
+                && self
+                    .untraced
+                    .contains(&(trim.face.clone(), trim.boundary, edge.vertices[0]));
+            let curve = if unmatched {
+                None
+            } else if let Some(projected) = &trim.projected {
                 Some(self.projected(builder, surface, projected)?)
             } else if let Some(copy) = &trim.reparametrised {
                 Some(self.reparametrised(builder, original, surface, trim, copy, dec)?)
@@ -801,6 +834,10 @@ impl<'a> Writer<'a> {
                     Some(curve) => curve,
                     None => {
                         all_pcurves = false;
+                        for vertex in edge.vertices {
+                            self.untraced
+                                .insert((trim.face.clone(), trim.boundary, vertex));
+                        }
                         surface
                     }
                 },

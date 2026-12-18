@@ -367,61 +367,6 @@ fn planar(
     Ok(answer.body)
 }
 
-// A normal extrusion of a single circle is exactly the stock-cylinder scene.
-fn circle_cylinder(
-    recipe: &Recipe,
-    target: &StepId,
-    dec: &mut Decider,
-) -> Result<Option<Operation>, Refusal> {
-    let Some(Operation::Extrude {
-        profile,
-        distance,
-        direction,
-    }) = recipe.step(target).map(|step| &step.op)
-    else {
-        return Ok(None);
-    };
-    let Some(Operation::Sketch { plane, loops }) = recipe.step(profile).map(|step| &step.op) else {
-        return Ok(None);
-    };
-    let [boundary] = loops.as_slice() else {
-        return Ok(None);
-    };
-    let [catallax_recipe::Segment::Circle { centre, radius, .. }] = boundary.0.as_slice() else {
-        return Ok(None);
-    };
-    let frame = crate::profile::placement(plane, dec)?;
-    let axis = crate::profile::rational_vector(
-        &frame,
-        &RVector3::new(Rational::zero(), Rational::zero(), Rational::one()),
-    );
-    let direction = direction
-        .as_ref()
-        .map(vector)
-        .unwrap_or_else(|| axis.clone());
-    if !direction.cross(&axis).is_zero() {
-        return Ok(None);
-    }
-    let backwards = direction.dot(&axis).sign() != distance.value().sign();
-    let local = RPoint3::new(
-        centre.0[0].value().clone(),
-        centre.0[1].value().clone(),
-        if backwards {
-            -distance.value().abs()
-        } else {
-            Rational::zero()
-        },
-    );
-    let RPoint3 { x, y, z } = crate::profile::rational_point(&frame, &local);
-    let mut pose = plane.clone();
-    pose.translation = catallax_recipe::Vector3([x.into(), y.into(), z.into()]);
-    Ok(Some(Operation::Cylinder {
-        radius: radius.clone(),
-        height: distance.value().abs().into(),
-        pose,
-    }))
-}
-
 fn footprint_bounds(profile: &Profile) -> [[Rational; 2]; 2] {
     std::array::from_fn(|axis| {
         let mut range: Option<[Rational; 2]> = None;
@@ -655,7 +600,7 @@ pub(crate) fn limit(
     let stock = 'stock: {
         let cylinder = match recipe.step(target_id).map(|step| &step.op) {
             Some(op @ Operation::Cylinder { .. }) => op.clone(),
-            _ => match circle_cylinder(recipe, target_id, dec)? {
+            _ => match crate::stock::circle_cylinder(recipe, target_id, dec)? {
                 Some(op) => op,
                 None => {
                     break 'stock Err(unsupported(

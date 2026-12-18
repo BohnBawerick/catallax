@@ -1066,9 +1066,13 @@ fn check_body_under(
             carried(&context.edge_spent, &context.sewn, &edge.name),
         );
     }
+    // A face whose surface cannot be read refuses the body, so every face's
+    // surface is read before any face is fitted: a body is not fitted face
+    // by face up to the surface that refuses it.
+    context.stage = super::NativeStage::SurfaceFit;
+    let mut read = Vec::new();
     for shell in &body.shells {
         for face in &shell.faces {
-            context.stage = super::NativeStage::SurfaceFit;
             dec.check_deadline()?;
             let surface_entity = match id(&face.name) {
                 Some(entity) => match context.parsed.topology(entity, dec)? {
@@ -1077,6 +1081,18 @@ fn check_body_under(
                 },
                 None => None,
             };
+            if let Some(entity) = surface_entity {
+                context.surface(entity, dec)?;
+            }
+            read.push(surface_entity);
+        }
+    }
+    let mut read = read.into_iter();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            context.stage = super::NativeStage::SurfaceFit;
+            dec.check_deadline()?;
+            let surface_entity = read.next().expect("one surface read for each face");
             let surface = surface_entity
                 .map(|entity| context.surface(entity, dec))
                 .transpose()?;
@@ -1338,9 +1354,13 @@ fn check_body_under(
                             _ if plane.is_some() => {
                                 plane.as_ref().expect("plane").project(fit_target)
                             }
-                            (Some(surface), _) => {
-                                surface.project_for_trim(fit_target.point_mm, seed, closed, dec)?
-                            }
+                            (Some(surface), _) => surface.project_for_trim(
+                                fit_target.point_mm,
+                                seed,
+                                None,
+                                closed,
+                                dec,
+                            )?,
                             _ => unreachable!("face carrier established"),
                         };
                         if let Some(surface) = &surface
@@ -1352,8 +1372,12 @@ fn check_body_under(
                                 previous.map(|value: NativeLocation| value.parameters),
                             );
                             if let Ok(location) = surface.location(parameters) {
-                                projection.location = location;
-                                projection.sample = surface.sample(location, dec)?;
+                                // The projection's own sample where it
+                                // already sits there.
+                                if !location.same(&projection.location) {
+                                    projection.location = location;
+                                    projection.sample = surface.sample(location, dec)?;
+                                }
                                 projection.residual_mm =
                                     norm(subtract(projection.sample.point_mm, fit_target.point_mm))
                                         + projection.sample.uncertainty_mm;

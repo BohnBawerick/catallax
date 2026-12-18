@@ -173,6 +173,57 @@ fn path_curve(path: &Path, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
     BSplineCurve::new(degree, knots, controls, weights, dec)
 }
 
+/// Whether a chart's carrier has a control or weight that is not rational.
+fn algebraic(patch: &RationalPatch) -> bool {
+    let carrier = patch.carrier();
+    carrier
+        .controls()
+        .iter()
+        .any(|control| control.as_rational().is_none())
+        || carrier
+            .weights()
+            .iter()
+            .any(|weight: &Real| weight.rational_ref().is_none())
+}
+
+/// A dyadic point within a sixty-fourth of the step's reach of `to`, the end
+/// of a step `velocity` times `step`. `None` when no grid within the
+/// working precision is fine enough, or the step has no reach.
+fn dyadic_end(
+    to: &[Real; 2],
+    velocity: &[Real; 2],
+    step: &Real,
+    dec: &mut Decider,
+) -> Result<Option<[Real; 2]>, Refusal> {
+    let bits = dec.policy().max_precision_bits.min(128);
+    if bits == 0 {
+        return Ok(None);
+    }
+    let mut reach = Rational::zero();
+    for rate in velocity {
+        let moved = dec.enclose_budgeted_at(&(rate * step), bits)?.mid().abs();
+        reach = reach.max(moved);
+    }
+    if reach.is_zero() {
+        return Ok(None);
+    }
+    let mut digits = 8_i64;
+    while Rational::one().mul_pow2(-digits) > reach.mul_pow2(-6) {
+        digits += 4;
+        if digits > i64::from(bits) {
+            return Ok(None);
+        }
+    }
+    let mut end = [Real::zero(), Real::zero()];
+    for (value, target) in end.iter_mut().zip(to) {
+        let middle = dec.enclose_budgeted_at(target, bits)?.mid();
+        *value = Real::from_rational(
+            Rational::from_integer(middle.mul_pow2(digits).floor()).mul_pow2(-digits),
+        );
+    }
+    Ok(Some(end))
+}
+
 fn on_patch(
     model: &Model,
     (patch, physical): (&RationalPatch, [bool; 4]),
@@ -211,6 +262,14 @@ fn on_patch(
         for value in &mut to {
             *value = Real::from(dec.enclose_at(value, bits)?.mid());
         }
+    } else if algebraic(patch)
+        // On a chart with algebraic coefficients, a dyadic end near the
+        // step's own keeps the witness's parameters rational, and the
+        // arithmetic on its point small. The path to it is checked as for
+        // any end.
+        && let Some(end) = dyadic_end(&to, &velocity, step, dec)?
+    {
+        to = end;
     }
     // The segment stays in one closed chart and knot span. Only a certified
     // atlas join may hold an interior witness on a chart's boundary.
@@ -244,7 +303,9 @@ fn on_patch(
         if !leaves_left(&path, left, dec)? {
             continue;
         }
-        let q = patch.point_at(&to, dec)?;
+        // The end is the patch's point at `to`, kept so its later preimages
+        // and normals need no solve.
+        let q = patch.point_placed(&to, dec)?;
         let mut blocked = None;
         for (index, &edge) in barriers.iter().enumerate() {
             // A straight parameter path that ends strictly inside the domain

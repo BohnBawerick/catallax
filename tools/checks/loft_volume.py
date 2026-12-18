@@ -1,6 +1,6 @@
 """Volume of a two-section recipe loft from its definition, without Catallax.
 
-Usage: python3 loft_volume.py RECIPE LOFT_STEP_ID
+Usage: python3 loft_volume.py RECIPE LOFT_STEP_ID [--between Z0 Z1]
 
 The loft must have two sections of one loop each, on planes parallel to z = 0,
 with line, arc and circle segments. RECIPE 4.12 gives the correspondence: each
@@ -11,6 +11,11 @@ four quarter spans. The side is S(u, v) = (1 - v) C0(u) + v C1(u). By the
 divergence theorem with F = (x, y, 0) / 2 the caps contribute nothing, so
 
     V = (h1 - h0) / 2 * | int_0^1 int_0^1 (x y_u - y x_u) du dv |.
+
+With --between, only the slab of the loft between the planes z = Z0 and
+z = Z1 is measured. Its caps are horizontal too, so the same integral over the
+matching range of v gives its volume. A subtraction of one loft from another
+that cuts through both caps of the tool is the difference of such volumes.
 
 Every chart is smooth between the union of both loops' breakpoints, so
 Gauss-Legendre quadrature on each such interval converges geometrically. The
@@ -130,7 +135,7 @@ def breaks(segments):
     return {(j + k / len(charts)) / m for j, charts in enumerate(segments) for k in range(len(charts) + 1)}
 
 
-def volume(recipe, loft_id, order):
+def volume(recipe, loft_id, order, between=None):
     steps = {step["id"]: step for step in recipe["steps"]}
     sections = []
     for section in steps[loft_id]["sections"]:
@@ -143,6 +148,9 @@ def volume(recipe, loft_id, order):
     if len(sections) != 2:
         raise SystemExit("two sections only")
     (c0, h0), (c1, h1) = sections
+    v0, v1 = (0.0, 1.0) if between is None else ((z - h0) / (h1 - h0) for z in between)
+    if not 0.0 <= v0 <= v1 <= 1.0:
+        raise SystemExit("the slab must lie between the loft's sections")
     cuts = sorted(breaks(c0) | breaks(c1))
     nodes, weights = gauss(order)
     total = 0.0
@@ -151,20 +159,24 @@ def volume(recipe, loft_id, order):
             u = lo + (hi - lo) * (x + 1) / 2
             q0, d0 = evaluate(c0, u)
             q1, d1 = evaluate(c1, u)
-            # The integrand is quadratic in v; integrate it exactly at v = 0, 1/2, 1.
-            for v, wv in ((0.0, 1 / 6), (0.5, 4 / 6), (1.0, 1 / 6)):
+            # The integrand is quadratic in v; Simpson's rule on [v0, v1] is exact.
+            for v, wv in ((v0, 1 / 6), ((v0 + v1) / 2, 4 / 6), (v1, 1 / 6)):
                 x_ = (1 - v) * q0[0] + v * q1[0]
                 y_ = (1 - v) * q0[1] + v * q1[1]
                 dx = (1 - v) * d0[0] + v * d1[0]
                 dy = (1 - v) * d0[1] + v * d1[1]
-                total += wx * (hi - lo) / 2 * wv * (x_ * dy - y_ * dx)
+                total += wx * (hi - lo) / 2 * wv * (v1 - v0) * (x_ * dy - y_ * dx)
     return abs(total) * (h1 - h0) / 2
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) == 6 and sys.argv[3] == "--between":
+        between = (float(sys.argv[4]), float(sys.argv[5]))
+    elif len(sys.argv) == 3:
+        between = None
+    else:
         raise SystemExit(__doc__)
     with open(sys.argv[1]) as handle:
         recipe = json.load(handle)
     for order in (20, 40, 80):
-        print(f"order {order}: {volume(recipe, sys.argv[2], order):.12f}")
+        print(f"order {order}: {volume(recipe, sys.argv[2], order, between):.12f}")

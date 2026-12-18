@@ -57,6 +57,19 @@ impl Net {
         Self::of_patch(patch)
     }
 
+    /// The nets of every chart of a rational atlas support, when each chart
+    /// has one.
+    pub(crate) fn of_atlas(surface: &Surface) -> Option<Vec<Self>> {
+        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface else {
+            return None;
+        };
+        atlas
+            .charts()
+            .iter()
+            .map(|chart| Self::of_patch(chart.patch()))
+            .collect()
+    }
+
     /// The net of one rational patch, such as a chart of an atlas, under the
     /// same conditions as [`Net::of`].
     pub(crate) fn of_patch(patch: &RationalPatch) -> Option<Self> {
@@ -200,6 +213,7 @@ fn unit(axis: usize) -> Box3 {
 /// Whether a point is proved off a rational patch support.
 pub(crate) fn point_misses_patch(surface: &Surface, query: &Point3) -> bool {
     Net::of(surface).is_some_and(|net| net.misses_point(query))
+        || Net::of_atlas(surface).is_some_and(|nets| nets.iter().all(|net| net.misses_point(query)))
 }
 
 /// Whether a point is proved off one rational patch, such as an atlas chart.
@@ -209,6 +223,11 @@ pub(crate) fn point_misses_chart(patch: &RationalPatch, query: &Point3) -> bool 
 
 impl Net {
     pub(crate) fn misses_point(&self, query: &Point3) -> bool {
+        self.misses_box(&point(query))
+    }
+
+    /// Whether the patch is proved clear of every point of `target`.
+    pub(crate) fn misses_box(&self, target: &Box3) -> bool {
         fn misses(net: &Net, target: &Box3, depth: u32) -> bool {
             (0..3).any(|axis| net.beside(target, &unit(axis)))
                 || net
@@ -220,13 +239,14 @@ impl Net {
                         .iter()
                         .all(|part| misses(part, target, depth - 1)))
         }
-        misses(self, &point(query), POINT_DEPTH)
+        misses(self, target, POINT_DEPTH)
     }
 }
 
 /// Whether the ray from `origin` along `direction` is proved clear of a
-/// rational patch support: a net wholly to one side of a plane through the
-/// ray's line, or wholly behind its origin, holds no point of the ray.
+/// rational patch support, or of every chart of a rational atlas: a net
+/// wholly to one side of a plane through the ray's line, or wholly behind its
+/// origin, holds no point of the ray.
 pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &Vector3) -> bool {
     fn clear(net: &Net, from: &Box3, along: &Box3, normals: &[Box3], depth: u32) -> bool {
         // The plane through the line that most nearly hugs the net: the
@@ -253,7 +273,10 @@ pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &V
                     .iter()
                     .all(|part| clear(part, from, along, normals, depth - 1)))
     }
-    let Some(net) = Net::of(surface) else {
+    let Some(nets) = Net::of(surface)
+        .map(|net| vec![net])
+        .or_else(|| Net::of_atlas(surface))
+    else {
         return false;
     };
     let along = vector(direction);
@@ -262,7 +285,11 @@ pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &V
         .map(|axis| cross(along, unit(axis)))
         .filter(|normal| normal.iter().any(|x| !x.contains_zero()))
         .collect();
-    normals.len() >= 2 && clear(&net, &point(origin), &along, &normals, POINT_DEPTH)
+    let from = point(origin);
+    normals.len() >= 2
+        && nets
+            .iter()
+            .all(|net| clear(net, &from, &along, &normals, POINT_DEPTH))
 }
 
 /// A parameter of a span as a fraction of its width, with an odd denominator

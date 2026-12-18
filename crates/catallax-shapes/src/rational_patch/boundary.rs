@@ -172,6 +172,13 @@ impl RationalPatch {
         curve: &Curve,
         dec: &mut Decider,
     ) -> Result<Option<bool>, Refusal> {
+        // A curve its builder recorded as this whole side follows it by
+        // construction, with no proof of equal polynomials.
+        if let Curve::BSpline(spline) = curve
+            && let Some(forward) = spline.follows_side(self, side)
+        {
+            return Ok(Some(forward));
+        }
         self.carrier().boundary_orientation(side, curve, dec)
     }
 }

@@ -138,23 +138,31 @@ pub(super) fn hits(
             match equation.total_degree(dec)? {
                 None => true,
                 Some(0) => continue,
-                Some(1 | 2) => false,
-                _ => {
-                    return Err(unresolved(
-                        "higher-degree finite spline/cutter meetings need rational homogeneous cut coefficients",
-                    ));
-                }
+                Some(_) => false,
             }
         };
         if zero {
             contained += 1;
             continue;
         }
-        for parameter in equation.real_roots(dec)? {
+        // Coefficients in one quadratic tower have complete roots through
+        // their rational norm; closed forms keep degrees one and two.
+        let roots = if equation.rational().is_some() {
+            equation.real_roots(dec)?
+        } else {
+            equation.real_roots_in_tower(dec)?.ok_or_else(|| {
+                unresolved(
+                    "higher-degree finite spline/cutter meetings need cut coefficients in one quadratic tower",
+                )
+            })?
+        };
+        for parameter in roots {
             if nonnegative(&(&parameter - &Real::from_rational(lo.clone())), dec)?
                 && nonnegative(&(&Real::from_rational(hi.clone()) - &parameter), dec)?
             {
-                points.push(curve.point_at(&parameter, dec)?);
+                let point = curve.point_at(&parameter, dec)?;
+                curve.place_on_rows(&point, &parameter, dec);
+                points.push(point);
             }
         }
     }

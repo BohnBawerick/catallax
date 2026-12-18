@@ -17,6 +17,8 @@ use catallax_topology::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod atlas_rows;
+pub(crate) use atlas_rows::interior as row_interior;
 mod bezier;
 
 #[derive(Default)]
@@ -616,63 +618,73 @@ fn pieces(
     )? {
         return Ok(pieces);
     }
-    let groups: Vec<_> = loops.iter().map(|&l| vec![l]).collect();
-    let barriers: Vec<_> = halfedges
-        .iter()
-        .map(|x| x.0)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
     let mut cells: BTreeMap<Vec<i64>, Vec<LoopId>> = BTreeMap::new();
-    let mut regions = RegionCache::default();
-    // Each walk's cell is found on its own. Other threads find later cells
-    // whole, each on a copy of the model and with the region cache as they
-    // were when the loop was handed over. This thread takes such a result
-    // when the cell would have been found the same on the model as it is
-    // now, and the other thread's copy of the cache held all the cell asked
-    // for. This thread's cache holds that too, so the cell costs the same.
-    #[cfg(feature = "work-span")]
-    let span_tasks = catallax_numbers::work_span::parallel("face cells");
-    let mut ahead = catallax_numbers::values_ahead!(dec, loops.len());
-    for (index, &l) in loops.iter().enumerate() {
+    // Walks along recorded rows of an atlas find their cells in its own
+    // parameters, with no surface witness.
+    if let Some(found) = atlas_rows::cells(model, face, &loops, dec)? {
+        for (&l, (inside, signature)) in loops.iter().zip(found) {
+            if inside {
+                cells.entry(signature).or_default().push(l);
+            }
+        }
+    } else {
+        let groups: Vec<_> = loops.iter().map(|&l| vec![l]).collect();
+        let barriers: Vec<_> = halfedges
+            .iter()
+            .map(|x| x.0)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut regions = RegionCache::default();
+        // Each walk's cell is found on its own. Other threads find later cells
+        // whole, each on a copy of the model and with the region cache as they
+        // were when the loop was handed over. This thread takes such a result
+        // when the cell would have been found the same on the model as it is
+        // now, and the other thread's copy of the cache held all the cell asked
+        // for. This thread's cache holds that too, so the cell costs the same.
         #[cfg(feature = "work-span")]
-        let _span_task = span_tasks.task();
-        let planned = ahead.take_if(
-            index,
-            dec,
-            || {
-                let (base, f, loops, barriers, groups, regions) = (
-                    std::sync::Arc::new(model.clone()),
-                    f.clone(),
-                    loops.clone(),
-                    barriers.clone(),
-                    groups.clone(),
-                    regions.clone(),
-                );
-                move |index: usize, dec: &mut Decider| {
-                    regions.ahead(&base, |model, regions| {
-                        cell(
-                            model,
-                            (face, &f),
-                            loops[index],
-                            &barriers,
-                            &groups,
-                            regions,
-                            dec,
-                        )
-                    })
-                }
-            },
-            |ahead| ahead.holds(model),
-        );
-        let (inside, signature) = match planned {
-            Some(ahead) => ahead.commit(model),
-            None => crate::geometry::on_a_copy(model, |model| {
-                cell(model, (face, &f), l, &barriers, &groups, &mut regions, dec)
-            }),
-        }?;
-        if inside {
-            cells.entry(signature).or_default().push(l);
+        let span_tasks = catallax_numbers::work_span::parallel("face cells");
+        let mut ahead = catallax_numbers::values_ahead!(dec, loops.len());
+        for (index, &l) in loops.iter().enumerate() {
+            #[cfg(feature = "work-span")]
+            let _span_task = span_tasks.task();
+            let planned = ahead.take_if(
+                index,
+                dec,
+                || {
+                    let (base, f, loops, barriers, groups, regions) = (
+                        std::sync::Arc::new(model.clone()),
+                        f.clone(),
+                        loops.clone(),
+                        barriers.clone(),
+                        groups.clone(),
+                        regions.clone(),
+                    );
+                    move |index: usize, dec: &mut Decider| {
+                        regions.ahead(&base, |model, regions| {
+                            cell(
+                                model,
+                                (face, &f),
+                                loops[index],
+                                &barriers,
+                                &groups,
+                                regions,
+                                dec,
+                            )
+                        })
+                    }
+                },
+                |ahead| ahead.holds(model),
+            );
+            let (inside, signature) = match planned {
+                Some(ahead) => ahead.commit(model),
+                None => crate::geometry::on_a_copy(model, |model| {
+                    cell(model, (face, &f), l, &barriers, &groups, &mut regions, dec)
+                }),
+            }?;
+            if inside {
+                cells.entry(signature).or_default().push(l);
+            }
         }
     }
     let origins = model.face_origins(face).to_vec();

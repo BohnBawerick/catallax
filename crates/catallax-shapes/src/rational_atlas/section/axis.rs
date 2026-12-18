@@ -1,7 +1,7 @@
 //! Complete univariate pieces joined through owned source parameter ends.
 
 use super::*;
-use crate::rational_patch::{axis_section, exact_sign};
+use crate::rational_patch::{axis_section, exact_sign, interior_product_rows};
 use catallax_numbers::{Real, RealPoly, Sign};
 
 struct End {
@@ -113,12 +113,18 @@ fn same_piece(
     Ok(true)
 }
 
+/// Section curves joined from chart pieces, each with whether it crosses the
+/// surface and a tag of its first piece.
+type Joined<T> = Vec<(BSplineCurve, bool, T)>;
+
+/// Maximal chains of `pieces` joined at shared ends. Each curve comes with the
+/// index of its first piece, which spans the curve's parameters 0 to 1.
 fn components(
     pieces: &[Piece],
     ends: &[End],
     join_rows: bool,
     dec: &mut Decider,
-) -> Result<Option<Vec<(BSplineCurve, bool)>>, Refusal> {
+) -> Result<Option<Joined<usize>>, Refusal> {
     let mut incident = vec![Vec::new(); ends.len()];
     for (index, piece) in pieces.iter().enumerate() {
         for (side, &end) in piece.ends.iter().enumerate() {
@@ -166,8 +172,10 @@ fn components(
         }
         let crossing = pieces[first].crossing;
         let mut chain = Vec::new();
+        let mut leading = None;
         let mut at = start;
         while let Some(&(index, side)) = incident[at].iter().find(|&&(index, _)| !used[index]) {
+            leading.get_or_insert(index);
             let piece = &pieces[index];
             if piece.crossing != crossing {
                 return unavailable(
@@ -202,7 +210,7 @@ fn components(
                 );
             }
         }
-        result.push((curve, crossing));
+        result.push((curve, crossing, leading.expect("a nonempty chain")));
     }
     Ok(Some(result))
 }
@@ -295,5 +303,100 @@ pub(super) fn section(
             }
         }
     }
-    components(&pieces, &ends, join_rows, dec)
+    Ok(components(&pieces, &ends, join_rows, dec)?.map(|curves| {
+        curves
+            .into_iter()
+            .map(|(curve, crossing, _)| (curve, crossing))
+            .collect()
+    }))
+}
+
+/// The section of an atlas with algebraic coefficients by a plane whose cut
+/// equation on every chart is a product with one factor free of roots there,
+/// as for a loft between parallel stations cut by a parallel plane. Each
+/// chart holds whole rows at the other factor's roots, so the section is
+/// those rows joined across chart seams, with no root-defined branch points.
+/// `None` when a chart's equation has another form or a row meets a chart
+/// border; the cell search then keeps the case.
+pub(super) fn product_section(
+    atlas: &RationalAtlas,
+    surface: &SectionSurface,
+    apart: &[bool],
+    dec: &mut Decider,
+) -> Result<Option<Joined<ChartPoint>>, Refusal> {
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut middles = Vec::new();
+    let mut ends = Vec::new();
+    for (index, chart) in atlas.charts().iter().enumerate() {
+        // A chart proved clear of the plane holds no row of the section.
+        if apart[index] {
+            continue;
+        }
+        let Some(rows) = interior_product_rows(chart.patch(), surface, dec)? else {
+            return Ok(None);
+        };
+        for (curve, crossing, parameters) in rows {
+            let middle: [Real; 2] = std::array::from_fn(|axis| {
+                (&parameters[0][axis] + &parameters[1][axis]) / Real::from_i64(2)
+            });
+            middles.push((index, middle));
+            let [first, last] = parameters;
+            let nodes = [
+                endpoint(atlas, chart, first, &mut ends, dec)?,
+                endpoint(atlas, chart, last, &mut ends, dec)?,
+            ];
+            pieces.push(Piece {
+                curve,
+                ends: nodes,
+                crossing,
+                inward: None,
+                germs: 1,
+            });
+        }
+    }
+    let Some(curves) = components(&pieces, &ends, false, dec)? else {
+        return Ok(None);
+    };
+    let mut result = Vec::with_capacity(curves.len());
+    for (curve, crossing, leading) in curves {
+        result.push((normal_form(curve, dec)?, crossing, middles[leading].clone()));
+    }
+    Ok(Some(result))
+}
+
+/// The same curve with homogeneous controls in one quadratic tower rewritten
+/// as normal forms, so points and cut equations built from it stay small.
+/// A curve whose controls leave every such tower is returned unchanged.
+fn normal_form(curve: BSplineCurve, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+    let homogeneous: Vec<[Real; 4]> = curve
+        .controls()
+        .zip(curve.weights())
+        .map(|(point, weight)| {
+            [
+                &point.x * weight,
+                &point.y * weight,
+                &point.z * weight,
+                weight.clone(),
+            ]
+        })
+        .collect();
+    if homogeneous
+        .iter()
+        .flatten()
+        .all(|value| value.rational_ref().is_some())
+    {
+        return Ok(curve);
+    }
+    let flat: Vec<Real> = homogeneous.iter().flatten().cloned().collect();
+    let Some(forms) = dec.quadratic_normal_forms(&flat)? else {
+        return Ok(curve);
+    };
+    let controls = forms
+        .chunks(4)
+        .map(|c| [c[0].clone(), c[1].clone(), c[2].clone(), c[3].clone()])
+        .collect();
+    Ok(
+        BSplineCurve::from_homogeneous(curve.degree(), curve.knots().to_vec(), controls, dec)?
+            .with_rows(curve.rows().to_vec()),
+    )
 }

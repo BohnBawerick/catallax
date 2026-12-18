@@ -403,7 +403,16 @@ mod tests {
                 origin: Point3::new(Real::zero(), height.clone(), Real::zero()),
                 dir: Vector3::new(Real::from_i64(2).sqrt(), Real::zero(), Real::zero()),
             }));
-            assert!(super::super::native_spline_line_points(&geom, curve, line, &mut dec).is_err());
+            // The exact path solves this line's coefficients in their one
+            // quadratic tower; the numerical meeting below must agree with it.
+            let exact = super::super::native_spline_line_points(&geom, curve, line, &mut dec)
+                .unwrap()
+                .unwrap();
+            assert_eq!(exact.len(), 1);
+            let gap = dec
+                .enclose_at(&(&exact[0].x - &(height.clone() * Real::from_i64(2))), BITS)
+                .unwrap();
+            assert!(upper(&gap) < Rational::parse("1/10000000").unwrap());
             for (a, b) in [(curve, line), (line, curve)] {
                 let result = numerical_spline_line_points(&geom, a, b, &mut dec)
                     .unwrap()

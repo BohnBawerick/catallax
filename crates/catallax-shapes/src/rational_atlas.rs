@@ -11,8 +11,10 @@ mod query;
 mod revolution;
 mod section;
 mod segment;
+mod separation;
 use crate::rational_patch::{BallBounds, MAX_PROOF_CELLS, PolynomialBounds};
 use crate::{BSplineSurface, RationalPatch, RollingEnvelope, SplineBoundary};
+pub use query::EnclosedCarrier;
 pub use revolution::RevolutionChart;
 pub use section::AtlasSection;
 pub use segment::AtlasCrossing;
@@ -133,6 +135,38 @@ fn split_band(bands: &mut Vec<Band>, index: usize) {
     bands.insert(index + 1, high);
 }
 
+/// A chart carrier with algebraic coefficients, its homogeneous net replaced
+/// by normal forms in one real quadratic tower where the decider finds them.
+/// Subdividing a source span combines many of its coefficients, and every
+/// later question about the chart (its cover proof, its boundary rows as
+/// edges, sections and point location) would otherwise walk those sums.
+fn reduced(carrier: BSplineSurface, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
+    let degrees = carrier.degrees();
+    let mut net = carrier.span_bezier_controls(degrees, dec)?;
+    let mut slots: Vec<&mut catallax_numbers::Real> = net
+        .iter_mut()
+        .flat_map(|point| point.iter_mut())
+        .filter(|value| value.rational_ref().is_none())
+        .collect();
+    if slots.is_empty() {
+        return Ok(carrier);
+    }
+    let inputs: Vec<_> = slots.iter().map(|value| (**value).clone()).collect();
+    let Some(forms) = dec.quadratic_normal_forms(&inputs)? else {
+        return Ok(carrier);
+    };
+    for (slot, form) in slots.iter_mut().zip(forms) {
+        **slot = form;
+    }
+    BSplineSurface::from_homogeneous(
+        degrees,
+        carrier.knots().map(|knots| knots.to_vec()),
+        carrier.control_count(),
+        net,
+        dec,
+    )
+}
+
 fn cover(
     source: &BSplineSurface,
     proof: CoverProof<'_>,
@@ -157,6 +191,10 @@ fn cover(
                     bounds.each_ref().map(|x| x.each_ref()),
                     dec,
                 )?;
+                let carrier = match proof {
+                    CoverProof::Balls(_) => reduced(carrier, dec)?,
+                    _ => carrier,
+                };
                 let result = match proof {
                     CoverProof::Polynomial(bounds) => {
                         RationalPatch::new_cell_with_polynomial_bounds(
@@ -538,7 +576,9 @@ impl RationalAtlas {
             .as_ref()
     }
 
-    pub(crate) fn has_periodic_join(&self, axis: usize) -> bool {
+    /// Whether this atlas joins its charts across the source's periodic end
+    /// rows on `axis`, so that it wraps round that parameter.
+    pub fn has_periodic_join(&self, axis: usize) -> bool {
         let first = self.source().domain()[axis][0];
         let side = [SplineBoundary::UMin, SplineBoundary::VMin][axis];
         self.data.periodic[axis]

@@ -400,6 +400,15 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
         return None;
     };
     let query = point(at);
+    // The argument holds in the face's plane. A curve in the plane has every
+    // control there, so a control or point proved off it marks a face whose
+    // boundary leaves its plane; the exact tests decide that.
+    let origin = point(&plane.origin);
+    let normal = vector(&plane.normal);
+    let off = |at: &Box3| !dot(std::array::from_fn(|k| at[k] - origin[k]), normal).contains_zero();
+    if off(&query) {
+        return None;
+    }
     let mut pieces = Vec::new();
     let mut spline = false;
     for &l in &f.loops {
@@ -414,6 +423,12 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
                     let (Some(from), Some(to)) = ends else {
                         return None;
                     };
+                    if [from, to]
+                        .iter()
+                        .any(|&end| off(&point(&model.geom().position(end))))
+                    {
+                        return None;
+                    }
                     let [from, to] = [from, to].map(|end| homogeneous(&model.geom().position(end)));
                     let arc = Arc::new(vec![from, to])?;
                     let mut arcs = Vec::new();
@@ -426,6 +441,9 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
                     }
                 }
                 Curve::BSpline(curve) => {
+                    if curve.controls().any(|control| off(&point(control))) {
+                        return None;
+                    }
                     spline = true;
                     spline_pieces(model, curve, ends, &query, &mut pieces)?;
                 }
@@ -436,7 +454,6 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
     if !spline {
         return None;
     }
-    let normal = vector(&plane.normal);
     // In-plane directions: the normal crossed with each axis, then sums.
     let axes: Vec<Box3> = (0..3)
         .map(|axis| {

@@ -48,6 +48,10 @@ pub(crate) struct Work<'a> {
     /// Whether a binary64 panel of grouped wall areas asked for a finer
     /// split: only those panels need one, whatever the other faces' depth.
     pub(crate) tensor_split: bool,
+    /// How many times a rectangle panel of a rational patch may halve both
+    /// ways when its integrand has no enclosure. Zero outside the one round
+    /// that looks for a first enclosure; see `engine::refine`.
+    pub(crate) local_splits: u32,
     gauss: Option<Arc<GaussRule>>,
 }
 
@@ -74,6 +78,7 @@ impl<'a> Work<'a> {
             native_area: false,
             tensor_depth: [0; 2],
             tensor_split: false,
+            local_splits: 0,
             gauss: None,
         })
     }
@@ -135,6 +140,7 @@ impl<'a> Work<'a> {
             native_area: self.native_area,
             tensor_depth: self.tensor_depth,
             tensor_split: false,
+            local_splits: self.local_splits,
             gauss: self.gauss.clone(),
         }
     }

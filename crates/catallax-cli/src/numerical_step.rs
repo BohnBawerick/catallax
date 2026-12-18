@@ -40,9 +40,10 @@ enum Route {
     Hole,
 }
 
-const SWEEP_REFUSALS: [&str; 2] = [
+const SWEEP_REFUSALS: [&str; 3] = [
     "sweep.requires-numerical-evaluation",
     "loft.requires-numerical-evaluation",
+    "wrap.requires-numerical-evaluation",
 ];
 
 /// The one decision every request form shares. A numerical evaluator runs

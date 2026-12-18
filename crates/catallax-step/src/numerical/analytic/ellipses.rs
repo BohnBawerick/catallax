@@ -127,6 +127,11 @@ pub(in crate::numerical) fn rounded_ellipse(
         minor_sq,
     };
     let axes = radii(&output.major_sq, &output.minor_sq)?;
+    if edge.vertices[0] != edge.vertices[1] {
+        let (parameters, shift) =
+            arc_interval(w, source, &output, &axes, edge, vertices, originals)?;
+        return Ok((id, output, parameters, shift));
+    }
     let reverse = edge.parameters[1] < edge.parameters[0];
     let old = &edge.parameters[usize::from(reverse)];
     let at = |ellipse: &Ellipse, axes: &[Rational; 2], p, dec: &mut Decider| {
@@ -159,4 +164,63 @@ pub(in crate::numerical) fn rounded_ellipse(
         if reverse { [end, start] } else { [start, end] },
         shift,
     ))
+}
+
+/// The written interval of an elliptic arc, such as the mitre where two
+/// rounds meet: each written end's phase on the written ellipse next to the
+/// arc's parameter there, and the larger of the two phase shifts. The arc
+/// keeps its direction and stays below one turn.
+fn arc_interval(
+    w: &mut Writer<'_>,
+    source: &Ellipse,
+    output: &Ellipse,
+    axes: &[Rational; 2],
+    edge: &n::NumericalEdge,
+    vertices: &[n::NumericalVertex],
+    originals: &[n::NumericalVertex],
+) -> Result<([Rational; 2], Rational), Refusal> {
+    let at = |ellipse: &Ellipse,
+              axes: &[Rational; 2],
+              p: &[Rational; 3],
+              old: &Rational,
+              dec: &mut Decider| {
+        let [x, y, _] = local(&ellipse.center, &ellipse.normal, &ellipse.major_dir, p)?;
+        phase([&x, &y], axes, old, dec)
+    };
+    let mut parameters = [Rational::zero(), Rational::zero()];
+    let mut shift = Rational::zero();
+    for (end, parameter) in parameters.iter_mut().enumerate() {
+        let old = &edge.parameters[end];
+        let vertex = edge.vertices[end];
+        *parameter = w.mode.checked_form(
+            at(output, axes, &vertices[vertex].position, old, w.dec),
+            inverse_refusal,
+            || {
+                at(
+                    source,
+                    &radii(&source.major_sq, &source.minor_sq)?,
+                    &originals[vertex].position,
+                    old,
+                    w.dec,
+                )
+                .map(|_| true)
+            },
+        )?;
+        shift = shift.max((&*parameter - old).abs());
+    }
+    let period = Ball::pi(BITS).mid() * Rational::from_i64(2);
+    let extent = &parameters[1] - &parameters[0];
+    let ascending = edge.parameters[0] < edge.parameters[1];
+    let sense = if ascending {
+        Sign::Positive
+    } else {
+        Sign::Negative
+    };
+    if extent.sign() != sense || extent.abs() >= period {
+        return Err(bad(
+            "rounding-topology",
+            "written distinct endpoints do not select an elliptic arc below one turn",
+        ));
+    }
+    Ok((parameters, shift))
 }

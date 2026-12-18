@@ -469,6 +469,56 @@ impl<'a> Writer<'a> {
         Ok((measured <= *edge.tolerance_mm()).then_some(end))
     }
 
+    /// Both ends of a closed edge's trace that goes once round in the first
+    /// parameter, on one latitude. They come from the one vertex but are
+    /// projected separately, and where they differ by as little as 1e-14 a
+    /// reader can find the face's wire crossing itself where other traces
+    /// meet the vertex. Of the two sampled latitudes, the one nearer the
+    /// surface foot point of the curve's start is kept. A band's rims are
+    /// left to the band.
+    fn level_whole_turn(
+        &self,
+        edge: &super::super::super::TolerantEdge,
+        original: u64,
+        surface_id: u64,
+        trim: &NativeTrim,
+        end: Option<[f64; 2]>,
+        dec: &mut Decider,
+    ) -> Result<Option<[[f64; 2]; 2]>, Error> {
+        if edge.vertices[0] != edge.vertices[1]
+            || edge.degenerate
+            || trim.samples.len() < 2
+            || self.bands.contains_key(&trim.face)
+        {
+            return Ok(None);
+        }
+        let first = trim.samples[0].surface.parameters;
+        let last = end.unwrap_or(
+            trim.samples
+                .last()
+                .expect("closed trace")
+                .surface
+                .parameters,
+        );
+        if kept_latitude(first[1], last[1], first[1]).is_none() {
+            return Ok(None);
+        }
+        let Some(surface) = self.import.native_surface(surface_id) else {
+            return Ok(None);
+        };
+        let Some(period) = surface.periods()[0] else {
+            return Ok(None);
+        };
+        if ((last[0] - first[0]).abs() / period - 1.).abs() > 1e-8 {
+            return Ok(None);
+        }
+        let Some((foot, _, _)) = self.rim_foot(surface, original, trim, first, period, dec)? else {
+            return Ok(None);
+        };
+        Ok(kept_latitude(first[1], last[1], foot[1])
+            .map(|latitude| [[first[0], latitude], [last[0], latitude]]))
+    }
+
     /// The source PCURVE at the parameter of its 3D curve, as the gap rule
     /// for imports made it (decision Q9): a B-spline with its knots in the
     /// written 3D curve's parameter units.
@@ -550,7 +600,7 @@ impl<'a> Writer<'a> {
         original: u64,
         surface_id: u64,
         trim: &NativeTrim,
-        end: Option<[f64; 2]>,
+        ends: [Option<[f64; 2]>; 2],
         dec: &mut Decider,
     ) -> Result<u64, Error> {
         let first = trim.samples.first().expect("finite trace");
@@ -569,10 +619,11 @@ impl<'a> Writer<'a> {
                 let index = if reverse { count - 1 - index } else { index };
                 let sample = &trim.samples[index];
                 let shifted = |uv: [f64; 2]| [uv[0] + offset, uv[1]];
-                let uv = match (corner, end) {
+                let uv = match (corner, ends) {
                     (Some([first, _]), _) if index == 0 => first,
                     (Some([_, last]), _) if index + 1 == count => last,
-                    (None, Some(end)) if index + 1 == count => shifted(end),
+                    (None, [Some(first), _]) if index == 0 => shifted(first),
+                    (None, [_, Some(end)]) if index + 1 == count => shifted(end),
                     _ => shifted(sample.surface.parameters),
                 };
                 (uv, sample.curve.parameters[0] * scale)
@@ -694,6 +745,9 @@ impl<'a> Writer<'a> {
         let last = trim.samples.last().expect("admitted native trim");
         let mut start_uv = first.surface.parameters;
         let mut end_uv = end.unwrap_or(last.surface.parameters);
+        if let Some([a, b]) = self.level_whole_turn(edge, original, surface_id, trim, end, dec)? {
+            [start_uv, end_uv] = [a, b];
+        }
         if let Some(limits) = self.bands.get(&trim.face).and_then(|band| band.bounded_u) {
             [start_uv[0], end_uv[0]] = limits[trim.boundary];
         }
@@ -819,7 +873,11 @@ impl<'a> Writer<'a> {
                 Some(self.reparametrised(builder, original, surface, trim, copy, dec)?)
             } else if trim.reconstructed {
                 let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
-                Some(self.reconstructed(builder, original, surface, trim, end, dec)?)
+                let ends = match self.level_whole_turn(edge, original, surface, trim, end, dec)? {
+                    Some([first, last]) => [Some(first), Some(last)],
+                    None => [None, end],
+                };
+                Some(self.reconstructed(builder, original, surface, trim, ends, dec)?)
             } else {
                 match self.affine(builder, edge, original, surface, trim, dec)? {
                     None if trim.source_pcurve.is_none() => {
@@ -864,10 +922,38 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// The latitude both ends of a closed whole-turn trace take: of the two
+/// sampled ones, the one nearer `foot`. `None` where they already agree, or
+/// lie too far apart to be one vertex's.
+fn kept_latitude(first: f64, last: f64, foot: f64) -> Option<f64> {
+    if first.to_bits() == last.to_bits() || (last - first).abs() > 1e-8 * first.abs().max(1.) {
+        return None;
+    }
+    Some(if (first - foot).abs() <= (last - foot).abs() {
+        first
+    } else {
+        last
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn a_whole_turn_keeps_the_sampled_latitude_nearer_its_foot_point() {
+        // ABC 00009392: a closed circle's trace on a cylinder began at
+        // v = -0.02214213562375166 and ended at -0.022142135623731546, and the
+        // traces meeting its vertex ended at the second.
+        let (first, last) = (-0.022_142_135_623_751_66, -0.022_142_135_623_731_546);
+        let foot = -0.022_142_135_623_731_5;
+        assert_eq!(kept_latitude(first, last, foot), Some(last));
+        assert_eq!(kept_latitude(last, first, foot), Some(last));
+        assert_eq!(kept_latitude(first, first, foot), None);
+        // Ends a millimetre apart are not one vertex's latitude.
+        assert_eq!(kept_latitude(1., 1.001, 1.), None);
+    }
 
     #[test]
     fn sampled_knots_start_on_the_readers_branch_of_the_period() {

@@ -799,6 +799,30 @@ fn build(
                         .fold(Rational::zero(), |sum, n| sum + n.value().abs()),
             }
         }
+        Operation::Fill {
+            boundary,
+            body,
+            face,
+        } => {
+            let (body, radius) = match (boundary, body, face) {
+                (Some(path), None, None) => {
+                    let Some(Operation::Path { start, segments }) =
+                        recipe.steps.iter().find(|s| &s.id == path).map(|s| &s.op)
+                    else {
+                        unreachable!("the structural check found the boundary path");
+                    };
+                    crate::fill::boundary(model, start, segments, &step.id, dec)?
+                }
+                (None, Some(target), Some(face)) => {
+                    let target = &bodies[target];
+                    let (body, reach) =
+                        crate::fill::face_of(model, target.body, face, &step.id, dec)?;
+                    (body, reach.max(target.radius.clone()))
+                }
+                _ => unreachable!("the structural check takes one form of fill"),
+            };
+            BodyValue { body, radius }
+        }
         Operation::Loft {
             sections,
             shape,
@@ -829,6 +853,59 @@ fn build(
                 context.guided_loft(model, recipe, step, profiles, dec)?
             };
             BodyValue { body, radius }
+        }
+        Operation::Wrap {
+            profile,
+            body,
+            face,
+            mode,
+            height,
+        } => {
+            let source = &bodies[body];
+            require_material(model, &[source.body])?;
+            let target = crate::wrap::target(model, source.body, face)?;
+            let height = height.as_ref().map(|h| h.value().clone());
+            let surface = model.geom().surface(model.face(target).surface).clone();
+            let built = match surface {
+                catallax_shapes::Surface::Plane(_) => crate::wrap::planar(
+                    model,
+                    &profiles[profile],
+                    source.body,
+                    target,
+                    *mode,
+                    height.as_ref(),
+                    &step.id,
+                    dec,
+                )?,
+                catallax_shapes::Surface::Cylinder(_) => {
+                    let context = numerical_sweep.as_deref_mut().ok_or_else(|| {
+                        Refusal::new(
+                            "wrap.requires-numerical-evaluation",
+                            "a wrap onto a cylinder turns arc length into an angle in radians, so it builds only under a stated tolerance",
+                        )
+                    })?;
+                    context.wrap(
+                        model,
+                        &profiles[profile],
+                        source.body,
+                        target,
+                        *mode,
+                        height.as_ref(),
+                        &step.id,
+                        dec,
+                    )?
+                }
+                _ => {
+                    return Err(Refusal::new(
+                        "wrap.face",
+                        "a wrap needs a plane or cylinder face",
+                    ));
+                }
+            };
+            BodyValue {
+                body: built,
+                radius: &source.radius + &height.unwrap_or_else(Rational::zero),
+            }
         }
         Operation::Sweep {
             profile,

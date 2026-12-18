@@ -213,6 +213,7 @@ Each operation's section lists the roles it makes. All of them:
 | `imported` | STEP import | `key` |
 | `mesh` | mesh import | none |
 | `cut` | split | none |
+| `fill` | fill | `segment`, absent for a face filled again in a body |
 
 Sketches, paths, booleans, imprints and drafts make no origins.
 
@@ -1600,6 +1601,51 @@ With a path, the sheet `S` of section 4.23 cuts `A` into pieces: the closures of
 - **A sheet must cut through.** A sheet that ends inside the target would leave a face inside the material, which a solid cannot hold. The alternative, extending the sheet past its edges, would make geometry the recipe did not ask for; the kernel's exact sheet extension (`SplineSurfaceBody::extend`) does that as a separate step.
 
 The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds the sheet past the same sphere along `d`, imprints it on the target, keeps the sheet's pieces inside the target and sews each cell, pairing the uses of each sheet edge from the faces' senses. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
+
+### 4.25 Fill
+
+Version 6 adds `fill`: a sheet spanning a closed chain of curves, or a body with one face left out and filled again.
+
+| Parameter | Value |
+|---|---|
+| `boundary` | a path `C` of three or more line and arc segments that ends where it starts |
+| `body` | in place of `boundary`: a body `A` |
+| `face` | with `body`: an origin pattern matching exactly one face `F` of `A` |
+
+**Definition.** Each segment of `C` is a rational Bezier curve with rational controls and weights: a line of degree 1, and an arc of degree 2 whose middle control is where its end tangents meet, with weights 1, 1 and 2 / (1 + cos t) for an arc that turns by `t`. With four segments the sheet is the bilinearly blended Coons patch of the four curves, the first and third as opposite sides. With any other count each segment splits at its parameter middle, and one four-sided Coons patch fills each corner of `C`: its sides are the two half segments at the corner and the two straight lines from their split points to the centre, the mean of all split points. Before blending, each curve's weights are scaled, and one straight side is reparametrised, so that neighbouring curves share their corner weights. Each patch is then an exact rational patch whose four rows are its boundary curves.
+
+With `body`, `F` must have one loop of four line or arc edges. The result is `A` with `F` replaced by the Coons patch of those edges, sewn to the same edges.
+
+**Names.** `fill` with `segment`, the boundary segment a patch starts at, for each patch of a sheet; with four segments the one patch takes the first segment's id. With `body`, the filled face is `fill` with no segment, and every other face of `A` keeps its origins.
+
+**Impossible.** Fewer than three segments, a path that does not end where it starts, or a helix or spline segment. The B-rep refuses with `fill.unsupported-boundary`: an arc of half a turn or more, which can be split into two path segments; a face with other than one loop of four line or arc edges; four arcs and no line, whose corner weights the fill cannot match without a degree change; and blended weights that are not all positive. A face pattern that matches no face, or several, refuses `fill.face`.
+
+- **Position continuity only.** The sheet meets its boundary curves exactly but takes no tangent from neighbouring faces. A tangent (G1) fill would need the neighbours' cross-boundary derivatives and is a separate operation.
+- **A centre at the mean of the split points.** The alternative, a centre chosen to minimise area or bending, is not rational in general.
+
+The fill follows S. A. Coons, *Surfaces for computer-aided design of space forms* (MIT, 1967). The field kernel refuses `fill` with `field.unsupported-operation`.
+
+### 4.26 Wrap
+
+`wrap` lays a sketch's loops onto one face of a body by arc length.
+
+| Parameter | Value |
+|---|---|
+| `profile` | the sketch |
+| `body` | the body |
+| `face` | an origin pattern that names exactly one face of the body: a plane, or a whole band of a cylinder between two circles round its axis |
+| `mode` | `scribe`, `emboss` or `deboss` |
+| `height` | with `emboss` and `deboss`, the positive height; absent for `scribe` |
+
+**Definition.** On a cylinder of radius `R` about the axis `a`, the sketch plane is parallel to `a`. Let `m` be the unit direction from the axis to the sketch plane, or the sketch normal when the plane holds the axis. A sketch point at distance `u` along `a × m` from the plane's line nearest the axis, and at `w` along `a`, goes to the point of the cylinder at arc length `u` round the axis from `m`, at the same `w`. On a plane face, the sketch plane is parallel to the face and the sketch moves along the normal onto it. A scribe splits the face along the wrapped outline. An emboss raises the wrapped region off the face by `height`, along the face's outward normal, and a deboss sinks it into the body by `height`. On a cylinder the walls run square to the axis and the cap is the coaxial cylinder at `R` plus or minus `height`.
+
+**Exact and numerical.** A wrap onto a plane is exact: an emboss is the union with the outline extruded off the face, a deboss the difference with the outline extruded into the body, and a scribe imprints the outline's extrusion. A wrap onto a cylinder is numerical. The angle `u / R` is in radians, so at any rational `u` other than zero the wrapped point is not a rational point, and a rational-length wrap cannot be exact. The exact evaluator refuses it with `wrap.requires-numerical-evaluation`, and the numerical evaluator builds it within its stated tolerance. Every wrapped curve still lies exactly on its cylinder: its points are `O + w a + R ((1 − t²) r + 2 t b) / (1 + t²)`, with `t` the tangent of the half angle and `r`, `b` a rational frame square to the axis. A line along the axis wraps to a line and a line square to it to an arc of a circle, with each corner's `t` and `w` rounded once to a multiple of 2⁻³². Any other curve is fitted: `t` is a cubic of the curve's parameter, and the weighted height is a sextic over the same weight `1 + t²`. Each piece is checked at 17 points against the true wrapped point and halved until every checked point is within a quarter of the tolerance. A raised or sunk wall over a fitted curve is the ruled rational patch from the curve to its copy at the cap's radius, split until its one-to-one projection is proved. The face's band is cut along two meridians clear of the outline, so that each piece of it spans less than a turn.
+
+**Names.** An emboss or a deboss names each wall `side` with its sketch segment, and its cap `end`. On a cylinder, a scribe names the wrapped region `start` and keeps the face's names on it; the rest of the face keeps the face's names. On a plane, both pieces of a scribed face keep the face's names.
+
+**Impossible.** `wrap.face`: the pattern names no face or several, the face is neither a plane nor a cylinder, or the cylinder's origin or radius is not rational, or its axis is not a rational direction of rational length. The seam direction may have any length: an extruded circle's is as long as its radius, and one of irrational length gives way to another rational direction square to the axis. `wrap.face-shape`: a cylinder face that is not a whole band between two circles round its axis. `wrap.sketch-plane`: the sketch plane is not parallel to the axis, or to the plane face. `wrap.height`: a height missing for an emboss or deboss, given for a scribe, or one that reaches the axis. `wrap.overlap`: the outline goes all the way round the cylinder, or leaves no room to cut the band. `wrap.outside-face`: the wrapped outline leaves the face. `wrap.unsupported-outline`: loops nested more than one deep. `wrap.clearance-unproven`: an emboss or deboss on a body with a face other than coaxial cylinders, planes square to the axis and planes along it, or with one of those that the raised or sunk region would reach. `wrap.fit` and `wrap.precision`: a curve not fitted within the tolerance, or corners of lines along and across the axis that disagree.
+
+- **Projection instead of arc length.** Projecting the sketch along its normal onto the cylinder keeps lines along the axis exact but stretches every length round it, and cannot reach past a quarter turn. Arc length keeps the sketch's lengths, which is what a label or a band of knurling needs.
 
 ## 5. On-disk form
 

@@ -582,7 +582,26 @@ fn maximal_edges(
 }
 
 fn orient_shell(model: &mut Model, faces: &[FaceId], dec: &mut Decider) -> Result<bool, Refusal> {
-    let face = faces[0];
+    // Faces a refined pair curve trims have algebraic witnesses that are
+    // costly to send rays from; a planar face of the shell gives a rational
+    // witness and normal.
+    let face = if faces
+        .iter()
+        .any(|&face| crate::geometry::trimmed_by_refined_pair_curve(model, face))
+    {
+        faces
+            .iter()
+            .copied()
+            .find(|&face| {
+                matches!(
+                    model.geom().surface(model.face(face).surface),
+                    Surface::Plane(_)
+                )
+            })
+            .unwrap_or(faces[0])
+    } else {
+        faces[0]
+    };
     let f = model.face(face).clone();
     crate::points::find(model, face, dec, |model, point, p, dec| {
         for &other in faces {

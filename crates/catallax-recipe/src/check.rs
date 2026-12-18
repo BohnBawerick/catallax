@@ -9,8 +9,8 @@ use crate::names::{
     EdgeName, EdgeRef, EdgeSelection, FaceRef, HolePart, Origin, OriginPattern, Role, VertexName,
 };
 use crate::operation::{
-    FilletOverflow, Grade, HoleDepth, HoleHead, HoleTip, Operation, RadiusLaw, SweepOrientation,
-    ValueKind,
+    FilletOverflow, Grade, HoleDepth, HoleHead, HoleTip, Operation, PathSegment, RadiusLaw,
+    SweepOrientation, ValueKind,
 };
 use crate::recipe::{FORMAT, FORMAT_V4, FORMAT_V5, FORMAT_V6, Recipe, RecipeError};
 
@@ -276,7 +276,7 @@ fn patterns(op: &Operation) -> Vec<&OriginPattern> {
         Operation::ExtrudeTo { limit, .. } | Operation::ExtrudeFrom { start: limit, .. } => {
             face(limit).collect()
         }
-        Operation::ExtrudeOnFace { face, .. } => vec![face],
+        Operation::ExtrudeOnFace { face, .. } | Operation::Wrap { face, .. } => vec![face],
         Operation::Fillet {
             edges, overflow, ..
         } => {
@@ -486,6 +486,61 @@ impl Ctx<'_> {
                     ));
                 }
                 Ok(())
+            }
+            Operation::Wrap { mode, height, .. } => {
+                let invalid = |detail: &str| RecipeError::Parse {
+                    message: format!("step {}: {detail}", self.step),
+                };
+                match (mode, height) {
+                    (crate::operation::WrapMode::Scribe, None) => Ok(()),
+                    (crate::operation::WrapMode::Scribe, Some(_)) => {
+                        Err(invalid("a scribed wrap takes no height"))
+                    }
+                    (_, Some(height)) if height.value().sign() == Sign::Positive => Ok(()),
+                    _ => Err(invalid(
+                        "an embossed or debossed wrap needs a positive height",
+                    )),
+                }
+            }
+            Operation::Fill {
+                boundary,
+                body,
+                face,
+            } => {
+                let bad = |message: &str| RecipeError::Parse {
+                    message: format!("step {}: {message}", self.step),
+                };
+                match (boundary, body, face) {
+                    (Some(boundary), None, None) => {
+                        let Operation::Path { start, segments } = self.op(boundary) else {
+                            unreachable!("inputs() checked the boundary is a path");
+                        };
+                        if segments.len() < 3 {
+                            return Err(bad("a fill boundary needs at least three segments"));
+                        }
+                        let end = match segments.last().expect("three segments") {
+                            PathSegment::Line { to, .. } | PathSegment::Arc { to, .. } => to,
+                            _ => {
+                                return Err(bad(
+                                    "a fill boundary is made of line and arc segments",
+                                ));
+                            }
+                        };
+                        if segments.iter().any(|s| {
+                            !matches!(s, PathSegment::Line { .. } | PathSegment::Arc { .. })
+                        }) {
+                            return Err(bad("a fill boundary is made of line and arc segments"));
+                        }
+                        if end != start {
+                            return Err(bad("a fill boundary must end where it starts"));
+                        }
+                        Ok(())
+                    }
+                    (None, Some(_), Some(_)) => Ok(()),
+                    _ => Err(bad(
+                        "a fill takes either a boundary path, or a body and one of its faces",
+                    )),
+                }
             }
             Operation::Loft {
                 sections, rails, ..
@@ -761,6 +816,13 @@ impl Ctx<'_> {
                 | O::Loft { .. },
                 Role::Start | Role::End,
             ) => Ok(()),
+            // A wrap's scribed region and its raised or sunk cap.
+            (O::Wrap { mode, .. }, Role::Start) if *mode == crate::operation::WrapMode::Scribe => {
+                Ok(())
+            }
+            (O::Wrap { mode, .. }, Role::End) if *mode != crate::operation::WrapMode::Scribe => {
+                Ok(())
+            }
             (
                 O::ExtrudeThrough {
                     side:
@@ -787,6 +849,13 @@ impl Ctx<'_> {
                 },
             ) => self.element(profile, segment),
             (
+                O::Wrap { profile, mode, .. },
+                Role::Side {
+                    segment,
+                    path: None,
+                },
+            ) if *mode != crate::operation::WrapMode::Scribe => self.element(profile, segment),
+            (
                 O::Sweep { profile, path, .. },
                 Role::Side {
                     segment,
@@ -804,6 +873,16 @@ impl Ctx<'_> {
                     path: None,
                 },
             ) => self.element(&sections[0].profile, segment),
+            (
+                O::Fill {
+                    boundary: Some(path),
+                    ..
+                },
+                Role::Fill {
+                    segment: Some(segment),
+                },
+            ) => self.element(path, segment),
+            (O::Fill { body: Some(_), .. }, Role::Fill { segment: None }) => Ok(()),
             (
                 O::Hole {
                     at,

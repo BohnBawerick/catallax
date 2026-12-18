@@ -26,7 +26,7 @@ pub(crate) const MODEL_ORDER: usize = 24;
 /// How many times a panel may halve along a section.
 const SPLITS: u32 = 40;
 /// The largest Bernstein ellipse a panel tries.
-const LARGEST_ELLIPSE: i64 = 1 << 12;
+pub(crate) const LARGEST_ELLIPSE: i64 = 1 << 12;
 
 impl Program {
     /// This program's outputs with its inputs replaced by expressions.
@@ -173,7 +173,7 @@ pub(crate) fn precise(
 }
 
 /// Turns a refused enclosure into a request for a shorter panel.
-fn shorter_on_split<T>(found: Checked<T>) -> Checked<Option<T>> {
+pub(crate) fn shorter_on_split<T>(found: Checked<T>) -> Checked<Option<T>> {
     match found {
         Ok(value) => Ok(Some(value)),
         Err(Stop::Split | Stop::GaugeSplit) => Ok(None),
@@ -279,7 +279,17 @@ impl Along {
 
     /// The models on the disk of the ellipse `rho` round the panel, or
     /// `None` where the section's model does not close on that disk.
-    fn disk(&mut self, rho: i64, work: &mut Work) -> Checked<Option<&OnDisk>> {
+    /// The panel's half-width in the path parameter.
+    pub(crate) fn half(&self) -> &Rational {
+        &self.half
+    }
+
+    /// The inputs `(a0, a1, a2)` at the panel's Gauss nodes.
+    pub(crate) fn nodes(&self) -> &[[Ball; 3]] {
+        &self.nodes
+    }
+
+    pub(crate) fn disk(&mut self, rho: i64, work: &mut Work) -> Checked<Option<&OnDisk>> {
         if let Some(index) = self.disks.iter().position(|(at, _)| *at == rho) {
             return Ok(self.disks[index].1.as_ref());
         }
@@ -313,7 +323,7 @@ impl Along {
 }
 
 /// What a panel's error bound came to.
-enum Settled {
+pub(crate) enum Settled {
     /// Within what the panel allows.
     Within(Vec<Rational>),
     /// Closed, but larger than the panel allows.
@@ -419,7 +429,12 @@ fn settle(
 /// absolute share, and a floor from the working precision. The width counts
 /// the quadrature's own radius too: the nodes read the section's model,
 /// whose rest shrinks only on a shorter panel.
-fn allowed(sizes: &[Rational], area: &Rational, level: u32, work: &Work) -> Vec<Rational> {
+pub(crate) fn allowed(
+    sizes: &[Rational],
+    area: &Rational,
+    level: u32,
+    work: &Work,
+) -> Vec<Rational> {
     let [relative, absolute] = tolerance(level, work);
     let largest = sizes.iter().max().cloned().unwrap_or_else(Rational::zero);
     let floor = largest.mul_pow2(-24);
@@ -434,7 +449,7 @@ fn allowed(sizes: &[Rational], area: &Rational, level: u32, work: &Work) -> Vec<
 }
 
 /// Whether each error, with its quadrature's radius, is within its share.
-fn fits(errors: &[Rational], quadratures: &[Ball], allowed: &[Rational]) -> bool {
+pub(crate) fn fits(errors: &[Rational], quadratures: &[Ball], allowed: &[Rational]) -> bool {
     errors
         .iter()
         .zip(quadratures)
@@ -442,13 +457,13 @@ fn fits(errors: &[Rational], quadratures: &[Ball], allowed: &[Rational]) -> bool
         .all(|((error, quadrature), allowed)| &(error + &quadrature.rad()) <= allowed)
 }
 
-fn size(value: &Ball) -> Rational {
+pub(crate) fn size(value: &Ball) -> Rational {
     value.lo().abs().max(value.hi().abs())
 }
 
 /// A quadrature with its error added, marking a panel whose error, not its
 /// rounding, sets its width.
-fn with_error(quadrature: &Ball, error: &Rational, work: &mut Work) -> Checked<Ball> {
+pub(crate) fn with_error(quadrature: &Ball, error: &Rational, work: &mut Work) -> Checked<Ball> {
     let error = work.interval(&-error.clone(), error)?;
     if error.rad() > quadrature.rad() {
         work.quadrature_dominates = true;

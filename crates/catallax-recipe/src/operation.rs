@@ -419,6 +419,36 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         twist: Option<Number>,
     },
+    /// A sketch wrapped onto a face of a body by arc length: drawn on the
+    /// face (scribe), raised off it (emboss) or sunk into it (deboss).
+    Wrap {
+        /// The sketch. Its plane is parallel to a cylinder's axis, or to a
+        /// plane face.
+        profile: StepId,
+        /// The body.
+        body: StepId,
+        /// The face to wrap onto; it must match exactly one face of the body.
+        face: OriginPattern,
+        /// Scribe, emboss or deboss.
+        mode: WrapMode,
+        /// With emboss and deboss: the positive height.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<Number>,
+    },
+    /// A sheet of exact rational Coons patches spanning a closed boundary of
+    /// lines and arcs, or a body with one face left out and filled again from
+    /// its edges.
+    Fill {
+        /// A closed path of lines and arcs: the sheet's boundary, in order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boundary: Option<StepId>,
+        /// A body whose face `face` is left out and filled from its edges.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<StepId>,
+        /// With `body`: the face to fill again; it must match exactly one face.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<OriginPattern>,
+    },
     /// A solid through a sequence of profiles.
     Loft {
         /// The profiles, at least two, in order.
@@ -636,6 +666,8 @@ impl Operation {
             Operation::Draft { .. } => "draft",
             Operation::Sweep { .. } => "sweep",
             Operation::Loft { .. } => "loft",
+            Operation::Wrap { .. } => "wrap",
+            Operation::Fill { .. } => "fill",
             Operation::Pattern { .. } => "pattern",
             Operation::Mirror { .. } => "mirror",
             Operation::Lattice { .. } => "lattice",
@@ -728,6 +760,7 @@ impl Operation {
             | Operation::Twist { body, .. }
             | Operation::Bend { body, .. }
             | Operation::MeshDecimate { body, .. } => vec![(body, Body)],
+            Operation::Wrap { profile, body, .. } => vec![(profile, Profile), (body, Body)],
             Operation::Sweep {
                 profile,
                 path,
@@ -748,6 +781,11 @@ impl Operation {
                 .iter()
                 .map(|s| (&s.profile, Profile))
                 .chain(rails.iter().map(|rail| (rail, Path)))
+                .collect(),
+            Operation::Fill { boundary, body, .. } => boundary
+                .iter()
+                .map(|path| (path, Path))
+                .chain(body.iter().map(|body| (body, Body)))
                 .collect(),
             Operation::Lattice { region, .. } | Operation::Gyroid { region, .. } => {
                 vec![(region, Body)]
@@ -1075,6 +1113,18 @@ pub enum ThickenSide {
     Front,
     /// Against them, into the body.
     Back,
+}
+
+/// What a wrap does to its face.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapMode {
+    /// Splits the face along the wrapped outline.
+    Scribe,
+    /// Raises the wrapped region off the face by the height.
+    Emboss,
+    /// Sinks the wrapped region into the body by the height.
+    Deboss,
 }
 
 /// How a sweep's profile turns along the path.

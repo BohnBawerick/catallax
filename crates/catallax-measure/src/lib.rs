@@ -539,9 +539,9 @@ fn centroidal(
     center: &[Enclosure; 3],
     raw: impl FnOnce(&catallax_shapes::RPoint3) -> Result<InertiaTensor, Refusal>,
 ) -> Answered<Option<InertiaTensor>> {
-    let midpoint = center
-        .each_ref()
-        .map(|c| (&c.lo + &c.hi) / Rational::from_i64(2));
+    // Any point inside the centre's enclosure serves; the shortest one keeps
+    // the raw moments' polynomial coefficients small.
+    let midpoint = center.each_ref().map(|c| short_dyadic(&c.lo, &c.hi));
     let anchor = catallax_shapes::RPoint3::new(
         midpoint[0].clone(),
         midpoint[1].clone(),
@@ -588,6 +588,22 @@ fn centroidal(
         "inertia",
     );
     Ok(Answer::with_marks(Some(tensor), marks))
+}
+
+/// The point of `[lo, hi]` with the fewest binary fraction digits: zero
+/// when the interval holds it, else its first multiple of `2^-k` for the
+/// least `k`.
+fn short_dyadic(lo: &Rational, hi: &Rational) -> Rational {
+    if lo <= &Rational::zero() && &Rational::zero() <= hi {
+        return Rational::zero();
+    }
+    for k in 0..=1024 {
+        let candidate = Rational::from_integer(lo.mul_pow2(k).ceil()).mul_pow2(-k);
+        if &candidate <= hi {
+            return candidate;
+        }
+    }
+    (lo + hi) / Rational::from_i64(2)
 }
 
 fn product(a: &Enclosure, b: &Enclosure) -> Enclosure {

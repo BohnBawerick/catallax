@@ -108,20 +108,18 @@ pub(crate) fn sew_with_reconstruction(
     reconstruct(&mut file.solids[0].faces, dec)?;
     let source_checks = intersection_checks(&file, OPTIONAL_EXACT_WORK, dec)?;
     let mut topology_repairs = Vec::new();
-    let body = n::admit_import(
-        definition(
-            &file.solids[0],
-            Default::default(),
-            &mut topology_repairs,
-            &mut SplineParts::default(),
-            &options,
-            None,
-            dec,
-        )?,
-        Vec::new(),
-        options,
+    // The fitted u/v curves of elliptic arcs on cylinders go with the body.
+    let mut parts = SplineParts::default();
+    let definition = definition(
+        &file.solids[0],
+        Default::default(),
+        &mut topology_repairs,
+        &mut parts,
+        &options,
+        None,
         dec,
     )?;
+    let body = n::admit_import(definition, parts.native, options, dec)?;
     dec.check_deadline()?;
     let faces = file
         .solids

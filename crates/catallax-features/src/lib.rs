@@ -62,6 +62,7 @@ mod edge_blend;
 pub mod end_condition;
 mod evaluate;
 mod extrude;
+mod fill;
 /// Exact elementary rolling-ball definitions retained beside their topology.
 pub mod fillet;
 mod fillet_build;
@@ -116,6 +117,7 @@ mod surface_tools;
 mod sweep;
 mod tapered_extrude;
 mod tapered_fit;
+mod wrap;
 
 pub use certified::{
     BodyCertificate, CertificateKey, CertifiedBuilt, EnvelopeRegion, JunctionCertificate,

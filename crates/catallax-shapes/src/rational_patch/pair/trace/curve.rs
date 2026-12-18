@@ -25,7 +25,21 @@ impl PatchPairIntersection {
         dec: &mut Decider,
     ) -> Result<PatchPairCurve, Refusal> {
         Ok(PatchPairCurve {
-            pieces: self.trace_branch_inner(branch, true, dec)?.into(),
+            pieces: self.trace_branch_inner(branch, (true, false), dec)?.into(),
+        })
+    }
+
+    /// As [`Self::curve_branch`], on whole source spans too wide for one
+    /// contraction: each piece is refined once into a parameter tube, its
+    /// queries search boxes round its points, and its roots carry both
+    /// sources' parameters.
+    pub fn refined_curve_branch(
+        &self,
+        branch: usize,
+        dec: &mut Decider,
+    ) -> Result<PatchPairCurve, Refusal> {
+        Ok(PatchPairCurve {
+            pieces: self.trace_branch_inner(branch, (true, true), dec)?.into(),
         })
     }
 }
@@ -33,6 +47,62 @@ impl PatchPairIntersection {
 impl PatchPairCurve {
     pub(crate) fn same_definition(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pieces, &other.pieces)
+    }
+
+    /// The natural normal of the source whose atlas is `atlas` at a point of
+    /// this refined curve, from the source span at the point's own
+    /// parameters, which the curve placed when it made the point. `None` for
+    /// an unrefined curve, a surface that is neither source, or a point the
+    /// curve does not hold.
+    pub fn source_normal(
+        &self,
+        atlas: &RationalAtlas,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::Vector3>, Refusal> {
+        if !self.is_refined() {
+            return Ok(None);
+        }
+        let holds = |source: &RetainedSource| matches!(source, RetainedSource::Original(original) if original.atlas.shares_definition_nodes(atlas));
+        let piece = &self.pieces[0];
+        let side = if holds(&piece.definition.first) {
+            0
+        } else if holds(&piece.definition.second) {
+            1
+        } else {
+            return Ok(None);
+        };
+        let Some((index, _, at)) = self.locate(point, dec)? else {
+            return Ok(None);
+        };
+        let span = self.pieces[index].side_span(side);
+        let [u, v] = span.derivatives(&[at[2 * side].clone(), at[2 * side + 1].clone()]);
+        Ok(Some(u.cross(&v)))
+    }
+
+    /// Whether the curve was refined on whole source spans; see
+    /// [`PatchPairIntersection::refined_curve_branch`].
+    pub fn is_refined(&self) -> bool {
+        self.pieces.iter().all(|piece| piece.refined)
+    }
+
+    /// The atlas of original spans this curve was traced on whose source is
+    /// `carrier`, when one of its sources is. Probes on a face of that
+    /// carrier run on these charts, so the curve's clearance can work in
+    /// their parameters.
+    pub fn source_atlas_of(&self, carrier: &crate::BSplineSurface) -> Option<RationalAtlas> {
+        self.pieces.iter().find_map(|piece| {
+            [&piece.definition.first, &piece.definition.second]
+                .into_iter()
+                .find_map(|source| match source {
+                    RetainedSource::Original(original)
+                        if original.atlas.source().same_definition(carrier) =>
+                    {
+                        Some(original.atlas.clone())
+                    }
+                    _ => None,
+                })
+        })
     }
 
     /// Exact graph pieces in first-normal cross second-normal traversal order.
@@ -159,7 +229,17 @@ impl PatchPairCurve {
         let mut preimages = BTreeMap::new();
         for (index, piece) in self.pieces.iter().enumerate() {
             let arc = piece.arc();
-            for (first_chart, first_patch) in piece.definition.first.query_charts(arc.first_chart) {
+            let charts = likely_charts(
+                piece,
+                piece
+                    .definition
+                    .first
+                    .query_charts(arc.first_chart)
+                    .collect(),
+                point,
+                dec,
+            )?;
+            for (first_chart, first_patch) in charts {
                 let Some(first) =
                     preimage(&mut preimages, (0, first_chart), first_patch, point, dec)?
                 else {
@@ -168,9 +248,17 @@ impl PatchPairCurve {
                 if !contains(&arc.first_cell, &first, dec)? {
                     continue;
                 }
-                for (second_chart, second_patch) in
-                    piece.definition.second.query_charts(arc.second_chart)
-                {
+                let seconds = likely_charts(
+                    piece,
+                    piece
+                        .definition
+                        .second
+                        .query_charts(arc.second_chart)
+                        .collect(),
+                    point,
+                    dec,
+                )?;
+                for (second_chart, second_patch) in seconds {
                     let Some(second) =
                         preimage(&mut preimages, (1, second_chart), second_patch, point, dec)?
                     else {
@@ -256,6 +344,36 @@ fn tangent(piece: &PairTracePiece, at: &[Real; 4], dec: &mut Decider) -> Result<
 }
 
 type Preimages = BTreeMap<(usize, usize), Option<[Real; 2]>>;
+
+/// The charts to try for a point's preimage, in order. A whole source span
+/// has many charts and a solve on one that misses the point is costly: there,
+/// charts that already hold the point's parameters come first, and a chart
+/// whose control box misses the point, which its positive weights keep it
+/// inside, is left out. A chart's piece keeps its charts as they are.
+fn likely_charts<'a>(
+    piece: &PairTracePiece,
+    charts: Vec<(usize, &'a RationalPatch)>,
+    point: &Point3,
+    dec: &mut Decider,
+) -> Result<Vec<(usize, &'a RationalPatch)>, Refusal> {
+    if !piece.refined {
+        return Ok(charts);
+    }
+    let mut placed = Vec::new();
+    let mut rest = Vec::new();
+    for (chart, patch) in charts {
+        if patch.data.placed.get(point, dec)?.is_some() {
+            placed.push((chart, patch));
+            continue;
+        }
+        let misses = patch.controls_miss(point);
+        if !misses {
+            rest.push((chart, patch));
+        }
+    }
+    placed.extend(rest);
+    Ok(placed)
+}
 
 fn preimage(
     cache: &mut Preimages,

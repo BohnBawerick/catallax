@@ -694,6 +694,91 @@ impl RationalPatch {
         Ok(point)
     }
 
+    /// Whether the point's parameters on this patch are already known: the
+    /// construction that made the point placed it here.
+    pub fn holds_placed(&self, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+        Ok(self.data.placed.get(point, dec)?.is_some())
+    }
+
+    /// Whether the line through `origin` along `direction` misses this
+    /// patch: of the three planes through the line normal to the direction
+    /// crossed with an axis, one has every control strictly on one side.
+    /// With every weight positive the patch lies in the hull of its controls.
+    /// `false` claims nothing. The test reads floating enclosures and decides
+    /// nothing.
+    pub fn controls_miss_line(&self, origin: &Point3, direction: &Vector3) -> bool {
+        use catallax_numbers::Interval;
+        let carrier = self.carrier();
+        if !carrier
+            .weights()
+            .iter()
+            .all(|weight| weight.approx().lo() > 0.0)
+        {
+            return false;
+        }
+        let o = [origin.x.approx(), origin.y.approx(), origin.z.approx()];
+        let d = [
+            direction.x.approx(),
+            direction.y.approx(),
+            direction.z.approx(),
+        ];
+        if !o.iter().chain(&d).all(Interval::is_finite) {
+            return false;
+        }
+        let zero = Interval::point(0.0).expect("finite");
+        let normals = [
+            [zero, d[2], -d[1]],
+            [-d[2], zero, d[0]],
+            [d[1], -d[0], zero],
+        ];
+        let offsets: Vec<[Interval; 3]> = carrier
+            .controls()
+            .iter()
+            .map(|control| {
+                [
+                    control.x.approx() - o[0],
+                    control.y.approx() - o[1],
+                    control.z.approx() - o[2],
+                ]
+            })
+            .collect();
+        normals.iter().any(|normal| {
+            let (mut above, mut below) = (true, true);
+            for offset in &offsets {
+                let side = offset[0] * normal[0] + offset[1] * normal[1] + offset[2] * normal[2];
+                above &= side.lo() > 0.0;
+                below &= side.hi() < 0.0;
+            }
+            above || below
+        })
+    }
+
+    /// Whether the point lies outside the box of this patch's controls in
+    /// some coordinate. With every weight positive the patch lies in the hull
+    /// of its controls, so the point is then off the patch. `false` claims
+    /// nothing. The test reads floating enclosures and decides nothing.
+    pub fn controls_miss(&self, point: &Point3) -> bool {
+        let carrier = self.carrier();
+        if !carrier
+            .weights()
+            .iter()
+            .all(|weight| weight.approx().lo() > 0.0)
+        {
+            return false;
+        }
+        let at = [point.x.approx(), point.y.approx(), point.z.approx()];
+        (0..3).any(|axis| {
+            let (lo, hi) = carrier.controls().iter().fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(lo, hi), control| {
+                    let value = [&control.x, &control.y, &control.z][axis].approx();
+                    (lo.min(value.lo()), hi.max(value.hi()))
+                },
+            );
+            at[axis].hi() < lo || hi < at[axis].lo()
+        })
+    }
+
     /// The unique exact finite preimage, or proven absence. Projection roots are
     /// checked against all three world coordinates, never accepted by distance.
     #[cfg_attr(feature = "work-span", track_caller)]
@@ -817,7 +902,10 @@ impl RationalPatch {
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
         let mut hits: Vec<(Real, Point3)> = Vec::new();
-        self.visit_line_roots(origin, direction, dec, |station, point, _, _, dec| {
+        self.visit_line_roots(origin, direction, dec, |station, point, at, _, dec| {
+            // The hit was solved in this patch's parameters: a later preimage
+            // of the very point needs no solve.
+            self.data.placed.keep(&point, &at, dec);
             let mut index = hits.len();
             for (i, (previous, _)) in hits.iter().enumerate() {
                 match exact_sign(&(&station - previous), dec)? {

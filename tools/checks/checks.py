@@ -250,7 +250,7 @@ def select(paths, rules, graph, build_graph, event='pull_request', ref='', chang
         jobs['build'] = 1
         for name in STEP_JOBS:
             if name in rules['jobs']:
-                jobs[name] = 1
+                jobs[name] = rules['jobs'][name]
     if replay:
         jobs['replay'] = rules['jobs']['replay']
     if scoreboard:
@@ -274,7 +274,8 @@ def union_selection(base, candidate):
         if 'tests' in jobs:
             jobs['test-build'] = 1
         if 'build' in jobs:
-            jobs.update(dict.fromkeys(STEP_JOBS, 1))
+            for name in STEP_JOBS:
+                jobs[name] = max(jobs.get(name, 0), 1)
     return {'packages': sorted(set(base['packages']) | set(candidate['packages'])),
             'jobs': jobs,
             'ci_only': ci_only,

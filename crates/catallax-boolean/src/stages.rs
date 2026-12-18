@@ -210,6 +210,10 @@ fn excludes_finite_point(
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
             for chart in atlas.charts() {
                 dec.charge_work(1)?;
+                // A chart whose control box misses the point does not hold it.
+                if chart.patch().controls_miss(point) {
+                    continue;
+                }
                 if chart.patch().parameters_at(point, dec)?.is_some() {
                     return Ok(false);
                 }

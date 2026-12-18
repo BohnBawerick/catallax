@@ -84,6 +84,7 @@ fn cap_path(mut rows: Vec<CapRow>) -> Result<Vec<(EdgeId, Sense)>, Refusal> {
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble(
     model: &mut Model,
     atlases: Vec<Vec<RationalAtlas>>,

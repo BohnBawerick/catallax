@@ -6,6 +6,7 @@
 use super::jets::{Jet, Meter, Support, ball};
 use crate::{BSplineCurve, Point3, RationalAtlas};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[path = "numerical_analytic.rs"]
@@ -139,7 +140,15 @@ struct Problem {
     /// value of the first support's other coordinate that the spine runs
     /// towards from there.
     touching: Option<Rational>,
+    /// Stations already solved for this problem, by station and seed: a
+    /// solve is a function of both, and the refinement rounds and the
+    /// carrier's fit ask for the same quarter points again. One map for the
+    /// request's own thread and one for run-ahead workers, so that a worker's
+    /// solve never spares the request its own charges.
+    solved: [std::sync::Mutex<BTreeMap<SolveKey, NumericalSpineNode>>; 2],
 }
+
+type SolveKey = (Rational, [u64; 4]);
 impl Problem {
     /// The station's offsets over the supports' signed distances.
     fn scale(&self, tau: &Rational, dec: &mut Decider) -> Result<Option<(f64, Rational)>, Refusal> {
@@ -249,13 +258,40 @@ impl Problem {
         };
         [first, [x[1].clone(), x[2].clone()]]
     }
-    fn residual(&self, tau: f64, x: [f64; 3], dec: &mut Decider) -> Result<[f64; 3], Refusal> {
+    /// The two contact centres' difference at station `tau`, taking each
+    /// support's centre from `recent` where it was evaluated at the same
+    /// parameters.
+    fn residual_recent(
+        &self,
+        tau: f64,
+        x: [f64; 3],
+        recent: &mut [Recent; 2],
+        dec: &mut Decider,
+    ) -> Result<[f64; 3], Refusal> {
         let at = self.params(self.across64(tau), &x);
-        let a = self.supports[0].centre(at[0], dec)?;
-        let b = self.supports[1].centre(at[1], dec)?;
+        let a = recent[0].centre(&self.supports[0], at[0], None, dec)?;
+        let b = recent[1].centre(&self.supports[1], at[1], None, dec)?;
         Ok(std::array::from_fn(|i| a[i] - b[i]))
     }
     fn solve(
+        &self,
+        tau: &Rational,
+        seed: [f64; 4],
+        dec: &mut Decider,
+    ) -> Result<NumericalSpineNode, Refusal> {
+        let key = (tau.clone(), seed.map(f64::to_bits));
+        let cell = &self.solved[usize::from(!catallax_numbers::shared_caches())];
+        if let Some(node) = cell.lock().expect("solved stations").get(&key) {
+            return Ok(node.clone());
+        }
+        let node = self.solve_anew(tau, seed, dec)?;
+        cell.lock()
+            .expect("solved stations")
+            .insert(key, node.clone());
+        Ok(node)
+    }
+
+    fn solve_anew(
         &self,
         tau: &Rational,
         seed: [f64; 4],
@@ -282,9 +318,10 @@ impl Problem {
         // helps, so that neighbouring stations agree.
         let polish = self.touching.is_some();
         let mut polished = 0;
+        let mut recent = <[Recent; 2]>::default();
         for _ in 0..40 {
             dec.check_deadline()?;
-            let residual = self.residual(t, x, dec)?;
+            let residual = self.residual_recent(t, x, &mut recent, dec)?;
             let error = norm(residual);
             let met = error <= self.tolerance / 64.0;
             if met {
@@ -300,8 +337,8 @@ impl Problem {
                 let mut down = x;
                 up[j] += h;
                 down[j] -= h;
-                let plus = self.residual(t, up, dec);
-                let minus = self.residual(t, down, dec);
+                let plus = self.residual_recent(t, up, &mut recent, dec);
+                let minus = self.residual_recent(t, down, &mut recent, dec);
                 let (difference, width): ([f64; 3], f64) = match (plus, minus) {
                     (Ok(a), Ok(b)) => (std::array::from_fn(|i| a[i] - b[i]), 2.0 * h),
                     (Ok(a), Err(e)) if e.code == "fillet.numerical-spine" => {
@@ -330,7 +367,7 @@ impl Problem {
             for power in 0..16 {
                 let share = 2.0f64.powi(-power);
                 let next = std::array::from_fn(|i| x[i] - share * step[i]);
-                match self.residual(t, next, dec) {
+                match self.residual_recent(t, next, &mut recent, dec) {
                     Ok(value) if norm(value) < error => {
                         accepted = Some(next);
                         break;
@@ -618,6 +655,45 @@ fn offset_error(centre: &[Rational; 3], offsets: [&[Ball; 3]; 2]) -> Rational {
         .expect("two offsets")
 }
 
+/// A support's last few binary64 centres, by their parameters' bits: a
+/// finite difference in the other support's parameters, or a Newton step
+/// back to a point already met, takes the value evaluated before, bit for
+/// bit, without evaluating the support again.
+#[derive(Default)]
+pub(super) struct Recent {
+    entries: Vec<([u64; 3], [f64; 3])>,
+}
+
+impl Recent {
+    const ENTRIES: usize = 8;
+
+    pub(super) fn centre(
+        &mut self,
+        support: &NumericalFilletSupport,
+        at: [f64; 2],
+        scale: Option<f64>,
+        dec: &mut Decider,
+    ) -> Result<[f64; 3], Refusal> {
+        let key = [
+            at[0].to_bits(),
+            at[1].to_bits(),
+            scale.map_or(0, f64::to_bits),
+        ];
+        if let Some((_, value)) = self.entries.iter().find(|(entry, _)| *entry == key) {
+            return Ok(*value);
+        }
+        let value = match scale {
+            None => support.centre(at, dec)?,
+            Some(scale) => support.centre_scaled(at, scale, dec)?,
+        };
+        if self.entries.len() == Self::ENTRIES {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, value));
+        Ok(value)
+    }
+}
+
 fn centre_fit(nodes: &[NumericalSpineNode], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
     let (knots, controls) = carrier::hermite(nodes, |i| &nodes[i].centre, &[]);
     let weights = vec![Real::one(); controls.len()];
@@ -664,6 +740,7 @@ impl NumericalFilletSpine {
             law: None,
             flip: None,
             touching: None,
+            solved: Default::default(),
         };
         let parameters = problem.params(range[0].clone(), &seed);
         Self::trace_problem(
@@ -712,6 +789,7 @@ impl NumericalFilletSpine {
             law: None,
             flip: from_end.then(|| &range[0] + &range[1]),
             touching: Some(toward),
+            solved: Default::default(),
         };
         let parameters = problem.params(problem.across(&range[0]), &seed);
         Self::trace_problem(
@@ -754,6 +832,7 @@ impl NumericalFilletSpine {
                 law: None,
                 flip: None,
                 touching: None,
+                solved: Default::default(),
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
@@ -803,6 +882,7 @@ impl NumericalFilletSpine {
                 law: Some(law),
                 flip: None,
                 touching: None,
+                solved: Default::default(),
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),

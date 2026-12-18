@@ -236,6 +236,14 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "normal",
         Kind::Uncharged,
     ),
+    // A one-span patch's control-net hull in hardware intervals, from each
+    // value's cached enclosure: no decision and no ball or rational
+    // arithmetic.
+    (
+        "catallax-shapes/src/rational_patch.rs",
+        "hull",
+        Kind::Uncharged,
+    ),
     // An exact check of the atlas's own source with a fresh decider, run in
     // `uncounted_memo`; it reads no request state.
     (

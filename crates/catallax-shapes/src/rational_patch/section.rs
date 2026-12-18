@@ -494,15 +494,201 @@ pub(crate) fn vanishing_side_row(
         let equation = surface.equation(span);
         for side in 0..4 {
             let bound = Real::from_rational(span.domain[side / 2][side % 2].clone());
-            if equation
-                .substitute(side / 2, &RealPoly::constant(2, bound))
-                .is_zero(dec)?
+            let restricted = equation.substitute(side / 2, &RealPoly::constant(2, bound));
+            // A coefficient whose cached enclosure excludes zero settles a
+            // side that does not vanish without a decision.
+            if restricted
+                .terms()
+                .iter()
+                .any(|(_, coefficient)| !coefficient.approx().contains_zero())
             {
+                continue;
+            }
+            if restricted.is_zero(dec)? {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+/// Halvings of a parameter interval tried before a one-parameter factor is
+/// left as possibly vanishing.
+const SIGN_DEPTH: u32 = 6;
+
+/// Whether a one-parameter polynomial keeps one strict sign on `interval`:
+/// its Bernstein coefficients there, in balls, all share that sign, on the
+/// whole interval or on de Casteljau halves. Power-form enclosures in the
+/// global parameter cancel badly on a short interval; the Bernstein form of
+/// a positive weight is positive.
+fn keeps_sign(
+    polynomial: &RealPoly,
+    interval: &[Rational; 2],
+    bits: u32,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let [lo, hi] = interval;
+    let map = RealPoly::var(1, 0).scale(&Real::from_rational(hi - lo))
+        + RealPoly::constant(1, Real::from_rational(lo.clone()));
+    let local = polynomial.substitute(0, &map);
+    let terms = local.terms();
+    let degree = terms
+        .iter()
+        .map(|(monomial, _)| monomial.exponents()[0] as usize)
+        .max()
+        .unwrap_or(0);
+    let zero = Ball::from_rational(&Rational::zero(), bits);
+    let mut power = vec![zero.clone(); degree + 1];
+    for (monomial, coefficient) in terms {
+        power[monomial.exponents()[0] as usize] = dec.enclose_budgeted_at(&coefficient, bits)?;
+    }
+    let choose = |n: usize, k: usize| {
+        (0..k).fold(Rational::one(), |product, i| {
+            product * Rational::from_ratio((n - i) as i64, (i + 1) as i64).expect("nonzero")
+        })
+    };
+    let mut bernstein = Vec::with_capacity(degree + 1);
+    for k in 0..=degree {
+        let mut value = zero.clone();
+        for (i, coefficient) in power.iter().enumerate().take(k + 1) {
+            let factor = Ball::from_rational(&(choose(k, i) / choose(degree, i)), bits);
+            value = &value + &(coefficient * &factor);
+        }
+        bernstein.push(value);
+    }
+    let half = Ball::from_rational(&Rational::from_ratio(1, 2).expect("nonzero"), bits);
+    let mut pending = vec![(bernstein, 0u32)];
+    let mut sign = None;
+    while let Some((net, depth)) = pending.pop() {
+        dec.check_deadline()?;
+        let signs: Vec<_> = net.iter().map(Ball::sign).collect();
+        if let Some(Some(first)) = signs.first()
+            && signs.iter().all(|s| *s == Some(*first))
+        {
+            if sign.is_some_and(|old| old != *first) {
+                return Ok(false);
+            }
+            sign = Some(*first);
+            continue;
+        }
+        if depth == SIGN_DEPTH {
+            return Ok(false);
+        }
+        let mut row = net;
+        let (mut low, mut high) = (Vec::with_capacity(row.len()), Vec::with_capacity(row.len()));
+        for level in 0..row.len() {
+            low.push(row[0].clone());
+            high.push(row[row.len() - 1 - level].clone());
+            for i in 0..row.len() - 1 - level {
+                row[i] = &(&row[i] + &row[i + 1]) * &half;
+            }
+        }
+        high.reverse();
+        pending.push((high, depth + 1));
+        pending.push((low, depth + 1));
+    }
+    Ok(sign.is_some())
+}
+
+/// One whole row of a chart that a product-form cut equation selects: its
+/// curve, whether the section crosses there, and its chart parameters at the
+/// curve's two ends.
+pub(crate) type ProductRow = (BSplineCurve, bool, [[Real; 2]; 2]);
+
+/// The complete section of a one-span patch whose cut equation is a product
+/// a(u) b(v) where one factor has no root on the span: the rows at the other
+/// factor's roots. `None` when the equation has another form, both factors
+/// may vanish there, or a row lies on a span side, which the existing paths
+/// own.
+pub(crate) fn interior_product_rows(
+    patch: &RationalPatch,
+    surface: &SectionSurface,
+    dec: &mut Decider,
+) -> Result<Option<Vec<ProductRow>>, Refusal> {
+    let [span] = patch.data.spans.as_slice() else {
+        return Ok(None);
+    };
+    let mut equation = surface.equation(span);
+    // Normal forms keep the rank-one zero tests on small expressions.
+    if equation.rational().is_none() {
+        let terms = equation.terms();
+        let values: Vec<Real> = terms.iter().map(|(_, value)| value.clone()).collect();
+        if let Some(forms) = dec.quadratic_normal_forms(&values)? {
+            equation = RealPoly::from_terms(
+                2,
+                terms
+                    .into_iter()
+                    .zip(forms)
+                    .map(|((monomial, _), form)| (monomial.exponents().to_vec(), form))
+                    .collect(),
+            );
+        }
+    }
+    let Some(factors) = product_factors(&equation, dec)? else {
+        return Ok(None);
+    };
+    let bits = dec.policy().max_precision_bits.min(128);
+    if bits == 0 {
+        return Ok(None);
+    }
+    let mut rootless = [false; 2];
+    for (axis, factor) in factors.iter().enumerate() {
+        rootless[axis] = keeps_sign(factor, &span.domain[axis], bits, dec)?;
+    }
+    let axis = match rootless {
+        [true, true] => return Ok(Some(Vec::new())),
+        [true, false] => 1,
+        [false, true] => 0,
+        [false, false] => return Ok(None),
+    };
+    let mut rows = Vec::new();
+    for root in factors[axis].real_roots(dec)? {
+        if !in_range(&root, &span.domain[axis], dec)? {
+            continue;
+        }
+        for bound in &span.domain[axis] {
+            if exact_sign(&(&root - &Real::from_rational(bound.clone())), dec)? == Sign::Zero {
+                return Ok(None);
+            }
+        }
+        let crossing = crossing(
+            &factors[axis],
+            &root,
+            &span.domain[axis],
+            &patch.data.domain[axis],
+            surface.regular_contact_code(),
+            dec,
+        )?;
+        let ends = span.domain[1 - axis].clone().map(|along| {
+            let mut at = [root.clone(), root.clone()];
+            at[1 - axis] = Real::from_rational(along);
+            at
+        });
+        rows.push((row_of(patch, span, axis, &root, dec)?, crossing, ends));
+    }
+    Ok(Some(rows))
+}
+
+/// The row of one span of `patch` where the parameter on `axis` is
+/// `value`, recording that it is that row.
+fn row_of(
+    patch: &RationalPatch,
+    span: &Span,
+    axis: usize,
+    value: &Real,
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
+    // The row's parameter t runs over [0, 1] for lo + (hi - lo) t.
+    let [lo, hi] = &span.domain[1 - axis];
+    Ok(
+        iso(span, axis, value, dec)?.with_rows(vec![crate::bspline::PatchRow::mapped(
+            patch.clone(),
+            1 - axis,
+            value.clone(),
+            [Rational::zero(), Rational::one()],
+            [hi - lo, lo.clone()],
+        )]),
+    )
 }
 
 impl RationalPatch {
@@ -550,7 +736,7 @@ impl RationalPatch {
             // The row runs the whole other parameter, so its ends and middle
             // are there.
             let row = row_parameters(span, axis, &root);
-            rows.push((iso(span, axis, &root, dec)?, crossing, row));
+            rows.push((row_of(self, span, axis, &root, dec)?, crossing, row));
         }
         Ok(Some(rows))
     }

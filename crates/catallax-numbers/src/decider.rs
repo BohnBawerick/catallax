@@ -686,6 +686,35 @@ impl Decider {
             }
         }
     }
+    /// Exact normal forms of `values` in one real quadratic tower, each a
+    /// small expression `a + b * g` over generators the results share, or
+    /// `None` when a value leaves every such tower or the reduction meets its
+    /// limits. Each result equals its input. A caller that keeps the results
+    /// in place of values built by long chains of products and sums makes
+    /// every later enclosure and exact sign of them walk the normal form.
+    #[cfg_attr(feature = "work-profile", track_caller)]
+    pub fn quadratic_normal_forms(
+        &mut self,
+        values: &[Real],
+    ) -> Result<Option<Vec<Real>>, Refusal> {
+        #[cfg(feature = "work-profile")]
+        let _span = crate::profile::Span::enter("quadratic_normal_forms");
+        self.stats.decisions += 1;
+        let mut work = Work::new(self.policy, self.deadline);
+        let result = crate::tower::normal_forms(values, &mut work);
+        self.account(&work);
+        self.check_deadline()?;
+        match result {
+            Ok(forms) => {
+                self.stats.exact += 1;
+                Ok(forms)
+            }
+            Err(code) => {
+                self.stats.refused += 1;
+                Err(Refusal::new(code, "quadratic normal forms stopped"))
+            }
+        }
+    }
     /// A univariate polynomial over one real quadratic tower as its rational
     /// norm and exact sign tree, or `None` when its coefficients leave every
     /// such tower.

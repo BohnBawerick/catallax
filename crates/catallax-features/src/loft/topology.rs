@@ -84,6 +84,7 @@ fn cap_path(mut rows: Vec<CapRow>) -> Result<Vec<(EdgeId, Sense)>, Refusal> {
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble(
     model: &mut Model,
     atlases: Vec<Vec<RationalAtlas>>,
@@ -91,8 +92,10 @@ pub(crate) fn assemble(
     profiles: &[&Profile],
     orientation: [bool; 2],
     step: &StepId,
+    caps: Option<&[Vec<math::Interval>]>,
     dec: &mut Decider,
 ) -> Result<BodyId, Refusal> {
+    let embedded_rows = caps.is_some();
     let [positive, end_positive] = orientation;
     let mut vertices = BTreeMap::new();
     let mut rows: BTreeMap<RowKey, EdgeId> = BTreeMap::new();
@@ -101,6 +104,7 @@ pub(crate) fn assemble(
     let mut cap_rows: Vec<[Vec<CapRow>; 2]> =
         (0..infos.len()).map(|_| [Vec::new(), Vec::new()]).collect();
     let end_station = Rational::from_i64((profiles.len() - 1) as i64);
+    let mut shared = shared_rows(&atlases);
     for (loop_index, (components, info)) in atlases.into_iter().zip(infos).enumerate() {
         let sense = if info.material_forward == positive {
             Sense::Same
@@ -197,10 +201,36 @@ pub(crate) fn assemble(
                 ];
                 let mut path = Vec::new();
                 for (side, key, ends, direction) in descriptions {
-                    let edge = *rows.entry(key).or_insert_with(|| {
-                        let curve = model
-                            .geom_mut()
-                            .add_curve(Curve::BSpline(patch.boundary(side)));
+                    // A cap row of an algebraic loft is its section's own
+                    // chart: the common carrier's row is the same curve with
+                    // the other sections' weights multiplied in.
+                    let station = match side {
+                        SplineBoundary::VMin if bounds[1][0] == Rational::zero() => Some(0),
+                        SplineBoundary::VMax if bounds[1][1] == end_station => {
+                            Some(profiles.len() - 1)
+                        }
+                        _ => None,
+                    };
+                    let own = match (caps, station) {
+                        (Some(caps), Some(station)) if !rows.contains_key(&key) => {
+                            cap_row(&caps[loop_index], station, &bounds[0], dec)?
+                        }
+                        _ => None,
+                    };
+                    let edge = *rows.entry(key.clone()).or_insert_with(|| {
+                        // Every chart with this row records it, so a point
+                        // placed on the curve is placed on each of them.
+                        let curve = own.unwrap_or_else(|| patch.boundary(side));
+                        let curve = match shared.remove(&key) {
+                            Some(rows)
+                                if curve.domain()
+                                    == [&rows[0].interval()[0], &rows[0].interval()[1]] =>
+                            {
+                                curve.with_rows(rows)
+                            }
+                            _ => curve,
+                        };
+                        let curve = model.geom_mut().add_curve(Curve::BSpline(curve));
                         model.add_edge(Edge {
                             curve,
                             sense: Sense::Same,
@@ -310,5 +340,150 @@ pub(crate) fn assemble(
         wires: Vec::new(),
         marks: MarkLog::new(),
     });
-    catallax_topology::coalesce_rational_charts(model, cells, groups, dec)
+    let body = catallax_topology::coalesce_rational_charts(model, cells, groups, dec)?;
+    if embedded_rows {
+        record_embedded_rows(model, body);
+    }
+    Ok(body)
+}
+
+/// The rows of every chart on each chart side, by the key its edge has. All
+/// charts of one loop restrict the same common carrier, so charts that share
+/// a key have the same points at the same parameters along it.
+fn shared_rows(atlases: &[Vec<RationalAtlas>]) -> BTreeMap<RowKey, Vec<catallax_shapes::PatchRow>> {
+    let mut shared: BTreeMap<RowKey, Vec<catallax_shapes::PatchRow>> = BTreeMap::new();
+    for (loop_index, components) in atlases.iter().enumerate() {
+        for atlas in components {
+            for chart in atlas.charts() {
+                let patch = chart.patch();
+                let bounds = patch.domain();
+                for (axis, side) in [(1, 0), (1, 1), (0, 0), (0, 1)] {
+                    // A row with v fixed runs along u, and the other way round.
+                    let along = 1 - axis;
+                    let at = &bounds[axis][side];
+                    let fixed = if axis == 0 {
+                        normalized_u(at)
+                    } else {
+                        at.clone()
+                    };
+                    let key = (
+                        loop_index,
+                        along,
+                        fixed,
+                        bounds[along][0].clone(),
+                        bounds[along][1].clone(),
+                    );
+                    shared
+                        .entry(key)
+                        .or_default()
+                        .push(catallax_shapes::PatchRow::new(
+                            patch.clone(),
+                            along,
+                            catallax_numbers::Real::from_rational(at.clone()),
+                            bounds[along].clone(),
+                        ));
+                }
+            }
+        }
+    }
+    shared
+}
+
+/// One cap row of a loop: `station`'s own chart on the u-range `along` of
+/// one cell, in normal forms where its coefficients lie in one quadratic
+/// tower. `None` when no common interval holds the range.
+fn cap_row(
+    intervals: &[math::Interval],
+    station: usize,
+    along: &[Rational; 2],
+    dec: &mut Decider,
+) -> Result<Option<catallax_shapes::BSplineCurve>, Refusal> {
+    let Some(part) = intervals
+        .iter()
+        .find(|part| part.bounds[0] <= along[0] && part.bounds[1] >= along[1])
+    else {
+        return Ok(None);
+    };
+    let clamped = |bounds: [&Rational; 2], degree: usize| {
+        std::iter::repeat_n(bounds[0].clone(), degree + 1)
+            .chain(std::iter::repeat_n(bounds[1].clone(), degree + 1))
+            .collect::<Vec<_>>()
+    };
+    let own = &part.own[station];
+    let degree = own.len() - 1;
+    let whole = catallax_shapes::BSplineCurve::from_homogeneous(
+        degree,
+        clamped([&part.bounds[0], &part.bounds[1]], degree),
+        own.clone(),
+        dec,
+    )?;
+    let mut controls = whole.span_bezier_controls_on(degree, [&along[0], &along[1]], dec)?;
+    math::reduce(controls.iter_mut().flatten(), dec)?;
+    catallax_shapes::BSplineCurve::from_homogeneous(
+        degree,
+        clamped([&along[0], &along[1]], degree),
+        controls,
+        dec,
+    )
+    .map(Some)
+}
+
+/// The construction that places a loft vertex: it is a corner control of an
+/// atlas chart, and so a point of that atlas.
+const CHART_CORNER: &str = "loft.chart-corner";
+
+/// Records every row of the body's side faces under
+/// [`catallax_topology::EMBEDDED_PATCH_ROWS`]. The admissibility proof makes
+/// each loop's side one embedded sheet, so two of its faces meet only along
+/// the rows and corners they share; a query that meets a curve on one side
+/// face with another may use that instead of a general solver.
+///
+/// Each vertex of those rows is a chart corner control, which a Bezier patch
+/// interpolates, so it is recorded on its face's atlas too.
+fn record_embedded_rows(model: &mut Model, body: BodyId) {
+    for face in model.faces_of_body(body) {
+        let surface = model.face(face).surface;
+        if !matches!(
+            model.geom().surface(surface),
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_))
+        ) {
+            continue;
+        }
+        let mut rows = Vec::new();
+        let mut corners = Vec::new();
+        for lp in &model.face(face).loops {
+            if let catallax_topology::Loop::Coedges(coedges) = model.loop_(*lp) {
+                for coedge in coedges {
+                    let edge = model.edge(model.coedge(*coedge).edge);
+                    rows.push(edge.curve);
+                    corners.extend(
+                        [edge.start, edge.end]
+                            .into_iter()
+                            .flatten()
+                            .map(|vertex| model.vertex(vertex).point),
+                    );
+                }
+            }
+        }
+        for corner in corners {
+            model.geom_mut().record_fact(catallax_numbers::Fact {
+                kind: catallax_numbers::FactKind::Incident,
+                a: catallax_shapes::GeomKey::Point(corner),
+                b: catallax_shapes::GeomKey::Surface(surface),
+                at: Some(catallax_shapes::GeomKey::Point(corner)),
+                origin: catallax_numbers::FactOrigin::Construction(CHART_CORNER),
+            });
+        }
+        for row in rows {
+            model.geom_mut().record_fact(catallax_numbers::Fact {
+                kind: catallax_numbers::FactKind::Incident,
+                a: catallax_shapes::GeomKey::Curve(row),
+                b: catallax_shapes::GeomKey::Surface(surface),
+                at: Some(catallax_shapes::GeomKey::Curve(row)),
+                origin: catallax_numbers::FactOrigin::Construction(
+                    catallax_topology::EMBEDDED_PATCH_ROWS,
+                ),
+            });
+        }
+    }
 }

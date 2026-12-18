@@ -213,18 +213,31 @@ pub(crate) fn spline_points(
     let SplineParameterHits::Points(parameters) = answer else {
         return Ok(Some(SectionHits::Contained));
     };
-    let mut points: Vec<Point3> = Vec::new();
+    // Each point with the parameter that gave it, and whether no other
+    // parameter of the complete list reaches it.
+    let mut points: Vec<(Point3, Real, bool)> = Vec::new();
     for parameter in parameters {
         let point = spline.point_at(&parameter, dec)?;
+        spline.place_on_rows(&point, &parameter, dec);
         let mut duplicate = false;
-        for previous in &points {
-            duplicate |= exact_sign(&point.minus(previous).norm_squared(), dec)? == Sign::Zero;
+        for previous in &mut points {
+            if exact_sign(&point.minus(&previous.0).norm_squared(), dec)? == Sign::Zero {
+                duplicate = true;
+                previous.2 = false;
+            }
         }
         if !duplicate {
-            points.push(point)
+            points.push((point, parameter, true))
         }
     }
-    Ok(Some(SectionHits::Points(points)))
+    for (point, parameter, unique) in &points {
+        if *unique {
+            spline.keep_unique_point(point, parameter, dec);
+        }
+    }
+    Ok(Some(SectionHits::Points(
+        points.into_iter().map(|(point, _, _)| point).collect(),
+    )))
 }
 
 /// One knot span of a patch along a curve: see

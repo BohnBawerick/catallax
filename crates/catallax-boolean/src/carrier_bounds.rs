@@ -5,12 +5,14 @@ use catallax_shapes::{Curve, CurveId, GeomStore, Point3, SplineSupport, Surface,
 use catallax_topology::{EdgeId, Model};
 
 mod patch_net;
+mod plane_region;
 pub(crate) use patch_net::{
     Fraction, Net, line_crosses_patch_once, patch_centre, point_misses_chart, point_misses_patch,
     ray_misses_patch,
 };
+pub(crate) use plane_region::{planar_location, spline_clears_path};
 
-type Box3 = [Interval; 3];
+pub(crate) type Box3 = [Interval; 3];
 fn zero() -> Interval {
     Interval::point(0.0).expect("finite")
 }

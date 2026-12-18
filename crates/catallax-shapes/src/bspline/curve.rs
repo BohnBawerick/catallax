@@ -53,6 +53,9 @@ struct Owned {
     constant: bool,
     nets: [Option<Net>; 3],
     transport: Option<CurveTransport>,
+    /// Points whose only parameter on this curve a solver already found.
+    #[transfer(skip)]
+    placed: crate::rational_patch::Placed<(usize, Real)>,
 }
 #[derive(Debug, catallax_numbers::Transfer)]
 struct CurveTransport {
@@ -71,10 +74,167 @@ enum Definition {
 
 /// Finite positive-weight B-spline curve. A surface-boundary view does not fit,
 /// copy or independently move an edge. Regularity and closure are separate proofs.
-#[derive(Clone, Debug, catallax_numbers::Transfer)]
+#[derive(Clone, catallax_numbers::Transfer)]
 pub struct BSplineCurve {
     definition: Definition,
     query_curve: Option<Arc<BSplineCurve>>,
+    /// Rows of rational patches that this curve is by construction.
+    #[transfer(skip)]
+    rows: Option<Arc<[PatchRow]>>,
+}
+
+impl std::fmt::Debug for BSplineCurve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BSplineCurve")
+            .field("definition", &self.definition)
+            .field("query_curve", &self.query_curve)
+            .finish()
+    }
+}
+
+/// A stretch of a curve that runs along one row of a rational patch. On the
+/// curve's parameters `interval`, the curve's point at `t` is the patch's
+/// point whose parameter on axis `along` is `scale * t + shift` and whose
+/// other parameter is `at`. A builder records it only where the curve is
+/// that row by construction, so a point placed on the curve is placed on the
+/// patch without a solve.
+#[derive(Clone, Debug)]
+pub struct PatchRow {
+    patch: crate::RationalPatch,
+    interval: [Rational; 2],
+    along: usize,
+    at: Real,
+    scale: Rational,
+    shift: Rational,
+}
+
+impl PatchRow {
+    /// The row of `patch` where its parameter on the axis other than
+    /// `along` is `at`, for a curve whose parameter over `interval` is
+    /// the patch's own parameter on `along`.
+    pub fn new(
+        patch: crate::RationalPatch,
+        along: usize,
+        at: Real,
+        interval: [Rational; 2],
+    ) -> Self {
+        Self::mapped(
+            patch,
+            along,
+            at,
+            interval,
+            [Rational::one(), Rational::zero()],
+        )
+    }
+
+    /// As [`Self::new`], for a curve whose parameter `t` over `interval`
+    /// is the patch parameter `scale * t + shift`, with `map` that pair.
+    pub(crate) fn mapped(
+        patch: crate::RationalPatch,
+        along: usize,
+        at: Real,
+        interval: [Rational; 2],
+        [scale, shift]: [Rational; 2],
+    ) -> Self {
+        Self {
+            patch,
+            interval,
+            along,
+            at,
+            scale,
+            shift,
+        }
+    }
+
+    /// The same row for the reversed curve, whose parameter `t` is this
+    /// curve's `sum - t`.
+    pub fn reflected(&self, sum: &Rational) -> Self {
+        Self::mapped(
+            self.patch.clone(),
+            self.along,
+            self.at.clone(),
+            [sum - &self.interval[1], sum - &self.interval[0]],
+            [-&self.scale, &(&self.scale * sum) + &self.shift],
+        )
+    }
+
+    /// The patch this is a row of.
+    pub fn patch(&self) -> &crate::RationalPatch {
+        &self.patch
+    }
+
+    /// The curve parameters over which the curve is this row.
+    pub fn interval(&self) -> &[Rational; 2] {
+        &self.interval
+    }
+
+    /// The patch parameter axis that varies along the row.
+    pub fn along(&self) -> usize {
+        self.along
+    }
+
+    /// The patch parameter on the other axis, fixed along the row.
+    pub fn at(&self) -> &Real {
+        &self.at
+    }
+
+    /// The patch parameter on [`Self::along`] at curve parameter `t`.
+    pub fn along_at(&self, t: &Real) -> Real {
+        if self.scale == Rational::one() && self.shift.is_zero() {
+            t.clone()
+        } else {
+            &(t * &Real::from_rational(self.scale.clone()))
+                + &Real::from_rational(self.shift.clone())
+        }
+    }
+
+    /// The same row for a curve that gives the span `[lo, hi]` of this
+    /// row's curve the unit interval from `index`, in the same direction or
+    /// reversed. `None` when the span leaves the row.
+    fn on_unit(&self, [lo, hi]: [&Rational; 2], index: usize, forward: bool) -> Option<Self> {
+        if lo < &self.interval[0] || hi > &self.interval[1] {
+            return None;
+        }
+        let width = hi - lo;
+        let start = Rational::from_i64(index as i64);
+        // Forward the old parameter is lo + width (t - index); reversed it is
+        // hi - width (t - index).
+        let (slope, base) = if forward {
+            (width.clone(), lo - &(&width * &start))
+        } else {
+            (-&width, hi + &(&width * &start))
+        };
+        Some(Self::mapped(
+            self.patch.clone(),
+            self.along,
+            self.at.clone(),
+            [start.clone(), &start + &Rational::one()],
+            [&self.scale * &slope, &(&self.scale * &base) + &self.shift],
+        ))
+    }
+
+    /// The patch parameters of the curve's point at `t`, when `t` lies in
+    /// this row's interval by exact rational comparison or by a hardware
+    /// enclosure strictly inside it.
+    fn parameters(&self, t: &Real) -> Option<[Real; 2]> {
+        let inside = match t.rational_ref() {
+            Some(value) => &self.interval[0] <= value && value <= &self.interval[1],
+            None => {
+                let value = t.approx();
+                let [lo, hi] = self
+                    .interval
+                    .each_ref()
+                    .map(|bound| Real::from_rational(bound.clone()).approx());
+                lo.hi() < value.lo() && value.hi() < hi.lo()
+            }
+        };
+        if !inside {
+            return None;
+        }
+        let mut at = [self.at.clone(), self.at.clone()];
+        at[self.along] = self.along_at(t);
+        Some(at)
+    }
 }
 
 /// Position and first/second parameter derivatives, including knot-side hulls.
@@ -157,8 +317,10 @@ impl BSplineCurve {
                 constant,
                 nets: [Some(net), first, second],
                 transport,
+                placed: crate::rational_patch::Placed::default(),
             })),
             query_curve: None,
+            rows: None,
         }
     }
     /// Exact boundary view of an existing clamped surface. No controls are copied.
@@ -169,6 +331,31 @@ impl BSplineCurve {
                 side,
             },
             query_curve: None,
+            rows: None,
+        }
+    }
+
+    /// The same curve, recording that it is these patch rows by construction.
+    /// The caller proves each identity; nothing here checks it.
+    pub fn with_rows(mut self, rows: Vec<PatchRow>) -> Self {
+        self.rows = (!rows.is_empty()).then(|| rows.into());
+        self
+    }
+
+    /// The patch rows this curve is by construction.
+    pub fn rows(&self) -> &[PatchRow] {
+        self.rows.as_deref().unwrap_or_default()
+    }
+
+    /// Records the patch parameters of `point`, this curve's point at `t`,
+    /// on every recorded row that holds `t`, for preimages later in the same
+    /// request. The caller proves that `point` is the point at `t`. Nothing
+    /// is solved or charged.
+    pub fn place_on_rows(&self, point: &Point3, t: &Real, dec: &Decider) {
+        for row in self.rows() {
+            if let Some(at) = row.parameters(t) {
+                row.patch.keep_place(point, at, dec);
+            }
         }
     }
     /// Keeps the authoritative definition, but removes artificial common factors
@@ -233,6 +420,40 @@ impl BSplineCurve {
             .as_ref()
             .map(|query| Arc::new(query.mapped(pose)));
         boundary
+    }
+
+    /// Whether a recorded row makes this curve the whole side `side` of
+    /// `patch` by construction, and if so whether it runs with the side's
+    /// parameter. `None` is no geometric inequality.
+    pub fn follows_side(&self, patch: &crate::RationalPatch, side: SplineBoundary) -> Option<bool> {
+        let domain = patch.domain();
+        let (along, at) = match side {
+            SplineBoundary::UMin => (1, &domain[0][0]),
+            SplineBoundary::UMax => (1, &domain[0][1]),
+            SplineBoundary::VMin => (0, &domain[1][0]),
+            SplineBoundary::VMax => (0, &domain[1][1]),
+        };
+        let [lo, hi] = self.domain();
+        let [first, last] = &domain[along];
+        self.rows().iter().find_map(|row| {
+            if row.along != along
+                || row.at.rational_ref() != Some(at)
+                || &row.interval[0] != lo
+                || &row.interval[1] != hi
+                || !row.patch.shares_definition_nodes(patch)
+            {
+                return None;
+            }
+            let start = &(&row.scale * lo) + &row.shift;
+            let end = &(&row.scale * hi) + &row.shift;
+            if &start == first && &end == last {
+                Some(true)
+            } else if &start == last && &end == first {
+                Some(false)
+            } else {
+                None
+            }
+        })
     }
 
     /// Whether this is the named shared data view; false is not geometric inequality.
@@ -958,6 +1179,36 @@ impl BSplineCurve {
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
         self.preimage(point, dec, false)
     }
+    /// As [`Self::keep_unique_parameter`] when one span holds `value` by an
+    /// exact rational comparison or a hardware enclosure strictly inside it;
+    /// otherwise only the patch rows are kept.
+    pub fn keep_unique_point(&self, point: &Point3, value: &Real, dec: &Decider) {
+        let span = self.spans().find_map(|(span, [lo, hi])| {
+            let inside = match value.rational_ref() {
+                Some(value) => lo <= value && value <= hi,
+                None => {
+                    let at = value.approx();
+                    Real::from_rational(lo.clone()).approx().hi() < at.lo()
+                        && at.hi() < Real::from_rational(hi.clone()).approx().lo()
+                }
+            };
+            inside.then_some(span)
+        });
+        match span {
+            Some(span) => self.keep_unique_parameter(point, span, value, dec),
+            None => self.place_on_rows(point, value, dec),
+        }
+    }
+    /// Records that `value` in `span` is this curve's only parameter at
+    /// `point`, for inverses later in the same request. The caller proves it
+    /// is the only one: a solver that found every parameter where the curve
+    /// meets a surface through the point, and no other at that position.
+    pub fn keep_unique_parameter(&self, point: &Point3, span: usize, value: &Real, dec: &Decider) {
+        if let Definition::Owned(owned) = &self.definition {
+            owned.placed.keep(point, &(span, value.clone()), dec);
+        }
+        self.place_on_rows(point, value, dec);
+    }
     /// Finds a unique preimage, identifying structurally shared closed endpoints.
     /// Other multiple preimages refuse; ordering never selects an arbitrary branch.
     pub fn unique_parameter_of<'a>(
@@ -974,6 +1225,15 @@ impl BSplineCurve {
         unique: bool,
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
         dec.check_deadline()?;
+        if let Definition::Owned(owned) = &self.definition
+            && let Some((span, value)) = owned.placed.get(point, dec)?
+        {
+            return Ok(Some(SplineCurveParameter {
+                curve: self,
+                span,
+                value,
+            }));
+        }
         if let Some(transport) = self.transport() {
             return Ok(transport
                 .source
@@ -1089,6 +1349,11 @@ impl BSplineCurve {
                     }
                 }
             }
+        }
+        // A proved unique preimage is kept for the request's later questions,
+        // on this curve and on the patch rows it records.
+        if unique && let Some(parameter) = &found {
+            self.keep_unique_parameter(point, parameter.span, &parameter.value, dec);
         }
         Ok(found)
     }

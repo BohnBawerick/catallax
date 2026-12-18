@@ -756,9 +756,22 @@ fn search<T>(
             "no whole-face probe settled the query",
         ));
     }
+    // A point anywhere inside the face serves only when no barrier besides
+    // the face's own edges divides it. Other barriers ask for the cell left
+    // of a walk, which a witness of the whole face may miss.
+    let own_edges: std::collections::BTreeSet<_> = f
+        .loops
+        .iter()
+        .filter_map(|&loop_id| match model.loop_(loop_id) {
+            Loop::Coedges(coedges) => Some(coedges.iter().map(|c| model.coedge(*c).edge)),
+            Loop::Vertex(_) => None,
+        })
+        .flatten()
+        .collect();
+    let whole_face = barriers.iter().all(|edge| own_edges.contains(edge));
     // A wall patch its builder proved embedded, still bounded by its four
     // rows, holds the middle of its parameters strictly inside.
-    if let Some(middle) = whole_patch_middle(model, face, dec)? {
+    if whole_face && let Some(middle) = whole_patch_middle(model, face, dec)? {
         let point = model
             .geom_mut()
             .add_point(PointDef::Explicit(middle.clone()));
@@ -770,6 +783,27 @@ fn search<T>(
             origin: FactOrigin::Construction("boolean.patch-interior"),
         });
         if let Some(value) = accept(model, point, &middle, dec)? {
+            return Ok(value);
+        }
+    }
+    // A face whose loops run along rows its atlas's charts record holds a
+    // rational parameter point that its walks put strictly inside.
+    if whole_face && let Some((charts, at)) = crate::imprinting::row_interior(model, face, dec)? {
+        let position = charts[0].point_placed(&at, dec)?;
+        for chart in &charts[1..] {
+            chart.keep_place(&position, at.clone(), dec);
+        }
+        let point = model
+            .geom_mut()
+            .add_point(PointDef::Explicit(position.clone()));
+        model.geom_mut().record_fact(Fact {
+            kind: FactKind::Incident,
+            a: GeomKey::Point(point),
+            b: GeomKey::Surface(f.surface),
+            at: None,
+            origin: FactOrigin::Construction("boolean.atlas-row-interior"),
+        });
+        if let Some(value) = accept(model, point, &position, dec)? {
             return Ok(value);
         }
     }

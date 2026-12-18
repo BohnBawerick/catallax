@@ -4,7 +4,7 @@ ROADMAP 6.2 counts the phase-2 [lofted duct](../../tools/checkpoint/phase2/P9-lo
 
 ## Where main stops
 
-On main at `4a001bd8`, both lofts build and the subtract refuses after 51.4M work, for the original and the edit alike:
+On main at `24317ca2`, both lofts build and the subtract refuses after 51.4M work, for the original and the edit alike:
 
 ```
 intersect.spline-pair-irrational: rational atlas with rational atlas: the spline pair search needs rational patch coefficients
@@ -29,18 +29,18 @@ Both lofts have side carriers with coefficients in √2, so every exact question
 
 ## Results
 
-Release builds on a shared build station, through the head-to-head driver and the OCCT 8.0.1.1 check of the edit-chain scoreboard, at the scoreboard's 100M allowance per phase, at `90ff6415`.
+Release builds on a shared build station, through the head-to-head driver and the OCCT 8.0.1.1 check of the edit-chain scoreboard, at the scoreboard's 100M allowance per phase, at `34e005c2`.
 
 | Variant | Build work | Display work | STEP work | OCCT check of the export |
 | --- | ---: | ---: | ---: | --- |
-| original | 79,061,473 | 38,542,697 | 19,928,973 | valid closed solid, 10 faces as the kernel reports |
-| edited, inner outlet radius 10.5 | 78,949,169 | 38,334,691 | 19,928,223 | valid closed solid, 10 faces as the kernel reports |
+| original | 79,263,621 | 38,542,697 | 19,928,973 | valid closed solid, 10 faces as the kernel reports |
+| edited, inner outlet radius 10.5 | 79,150,396 | 38,334,691 | 19,928,223 | valid closed solid, 10 faces as the kernel reports |
 
 The scoreboard records the duct as done for Catallax, OpenCASCADE (CadQuery 2.6.1) and SMLib (smlibpy 0.4.0):
 
 | Target | Catallax | OpenCASCADE (CadQuery 2.6.1) | SMLib (smlibpy 0.4.0) | Catallax work (build, edit) | Catallax names |
 | --- | --- | --- | --- | ---: | --- |
-| phase2/P9-lofted-duct | done | done | done | 79,061,473, 78,949,169 | passed |
+| phase2/P9-lofted-duct | done | done | done | 79,263,621, 79,150,396 | passed |
 
 Measurement still refuses on the duct (`measure.unsupported-surface`): there is no measurement definition for atlas faces yet. The scoreboard does not count measurement.
 
@@ -57,7 +57,7 @@ OCCT's volumes are `BRepGProp::VolumeProperties` at a tolerance of 1e-9; both ag
 
 ## Census controls
 
-The 822 Phase 6 census controls ([results](../research/step-census-phase-6/results.csv)) were opened and exported by main at `4a001bd8` and by this change at `90ff6415`, at the default 20M allowance and uncapped. All 822 responses are identical at both allowances, and no control's total work changed:
+The 822 Phase 6 census controls ([results](../research/step-census-phase-6/results.csv)) were opened and exported by main at `24317ca2` and by this change at `34e005c2`, at the default 20M allowance and uncapped. All 822 responses are identical at both allowances, and no control's total work changed:
 
 | Allowance | Identical responses | Controls with other work | Open work charged | Export work charged |
 | --- | ---: | ---: | ---: | ---: |

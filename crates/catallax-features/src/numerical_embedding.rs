@@ -1895,10 +1895,26 @@ pub(crate) fn fillet_guide(
             index
         }]
     };
-    let point = |piece: &catallax_intersect::TracePiece, share: f64, dec: &Decider| {
-        let parameter = exact(if reversed { 1.0 - share } else { share })?;
-        piece.evaluate(&Ball::from_rational(&parameter, BITS), dec)
-    };
+    // The fit meets the same trace points again: each density's checks
+    // include the next density's stations, the quintic attempt repeats the
+    // cubic's, and the written guide is checked where its pieces were. Each
+    // point is evaluated once, by piece and piece-local parameter.
+    let mut traced: BTreeMap<(usize, Rational), [Ball; 3]> = BTreeMap::new();
+    let mut trace_at =
+        |index: usize, local: &Rational, dec: &Decider| -> Result<[Ball; 3], Refusal> {
+            let key = (index, local.clone());
+            if let Some(value) = traced.get(&key) {
+                return Ok(value.clone());
+            }
+            let native = if reversed {
+                &Rational::one() - local
+            } else {
+                local.clone()
+            };
+            let value = at(index).evaluate(&Ball::from_rational(&native, BITS), dec)?;
+            traced.insert(key, value.clone());
+            Ok(value)
+        };
     let first = at(0).evaluate_exact(
         &if reversed {
             Rational::one()
@@ -1931,7 +1947,6 @@ pub(crate) fn fillet_guide(
         fits.clear();
         samples.clear();
         'pieces: for index in 0..pieces.len() {
-            let piece = at(index);
             let mut fitted = None;
             for density in DENSITIES {
                 if density * pieces.len() > MAX_SPANS {
@@ -1947,7 +1962,7 @@ pub(crate) fn fillet_guide(
                     let share = j as f64 / density as f64;
                     parameters.push((index as f64 + share) / pieces.len() as f64);
                     points.push(
-                        point(piece, share, dec)?
+                        trace_at(index, &exact(share)?, dec)?
                             .each_ref()
                             .map(|v| v.mid().to_f64_nearest()),
                     );
@@ -1963,7 +1978,7 @@ pub(crate) fn fillet_guide(
                         dec.charge_work(1)?;
                         let local = (j as f64 + share) / density as f64;
                         let parameter = (index as f64 + local) / pieces.len() as f64;
-                        let reference = point(piece, local, dec)?
+                        let reference = trace_at(index, &exact(local)?, dec)?
                             .each_ref()
                             .map(|v| v.mid().to_f64_nearest());
                         if distance(nurbs::evaluate(&knots, &controls, parameter), reference)
@@ -2017,12 +2032,7 @@ pub(crate) fn fillet_guide(
         dec.charge_work(1)?;
         let width = &clock[index + 1] - &clock[index];
         let parameter = &clock[index] + &(&width * &local);
-        let native = if reversed {
-            &Rational::one() - &local
-        } else {
-            local
-        };
-        let reference = at(index).evaluate(&Ball::from_rational(&native, BITS), dec)?;
+        let reference = trace_at(index, &local, dec)?;
         let actual = curve.evaluate_box([&parameter, &parameter], BITS, dec)?;
         let delta: [Ball; 3] = std::array::from_fn(|axis| &actual[axis] - &reference[axis]);
         let error = (delta[0].square() + delta[1].square() + delta[2].square())

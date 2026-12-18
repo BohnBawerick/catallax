@@ -117,6 +117,7 @@ mod surface_tools;
 mod sweep;
 mod tapered_extrude;
 mod tapered_fit;
+mod wrap;
 
 pub use certified::{
     BodyCertificate, CertificateKey, CertifiedBuilt, EnvelopeRegion, JunctionCertificate,

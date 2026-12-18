@@ -854,6 +854,59 @@ fn build(
             };
             BodyValue { body, radius }
         }
+        Operation::Wrap {
+            profile,
+            body,
+            face,
+            mode,
+            height,
+        } => {
+            let source = &bodies[body];
+            require_material(model, &[source.body])?;
+            let target = crate::wrap::target(model, source.body, face)?;
+            let height = height.as_ref().map(|h| h.value().clone());
+            let surface = model.geom().surface(model.face(target).surface).clone();
+            let built = match surface {
+                catallax_shapes::Surface::Plane(_) => crate::wrap::planar(
+                    model,
+                    &profiles[profile],
+                    source.body,
+                    target,
+                    *mode,
+                    height.as_ref(),
+                    &step.id,
+                    dec,
+                )?,
+                catallax_shapes::Surface::Cylinder(_) => {
+                    let context = numerical_sweep.as_deref_mut().ok_or_else(|| {
+                        Refusal::new(
+                            "wrap.requires-numerical-evaluation",
+                            "a wrap onto a cylinder turns arc length into an angle in radians, so it builds only under a stated tolerance",
+                        )
+                    })?;
+                    context.wrap(
+                        model,
+                        &profiles[profile],
+                        source.body,
+                        target,
+                        *mode,
+                        height.as_ref(),
+                        &step.id,
+                        dec,
+                    )?
+                }
+                _ => {
+                    return Err(Refusal::new(
+                        "wrap.face",
+                        "a wrap needs a plane or cylinder face",
+                    ));
+                }
+            };
+            BodyValue {
+                body: built,
+                radius: &source.radius + &height.unwrap_or_else(Rational::zero),
+            }
+        }
         Operation::Sweep {
             profile,
             path,

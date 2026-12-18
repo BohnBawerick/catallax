@@ -60,7 +60,7 @@ pub use operation::{
     BooleanKind, FileRef, FilletCorner, FilletFit, FilletOverflow, FilletSetback, Grade,
     GyroidKind, HoleDepth, HoleHead, HolePlacement, HoleTip, LatticeCell, LoftSection, LoftShape,
     Loop, Operation, PathSegment, PatternLayout, RadiusLaw, Segment, SplitSide, SweepOrientation,
-    ThickenSide, ThroughSide, Turn, ValueKind, VariableFilletEdge,
+    ThickenSide, ThroughSide, Turn, ValueKind, VariableFilletEdge, WrapMode,
 };
 pub use recipe::{
     FORMAT, FORMAT_V4, FORMAT_V5, FORMAT_V6, LoftParameterization, MaterialRegion, Recipe,

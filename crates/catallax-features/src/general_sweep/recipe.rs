@@ -237,6 +237,35 @@ impl Context {
         Ok((body, radius))
     }
 
+    /// A wrap onto a cylinder face (RECIPE.md section 4.26), fitted under
+    /// the context's tolerance.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wrap(
+        &mut self,
+        model: &mut Model,
+        profile: &crate::Profile,
+        body: BodyId,
+        face: catallax_topology::FaceId,
+        mode: catallax_recipe::WrapMode,
+        height: Option<&Rational>,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<BodyId, Refusal> {
+        let (body, checks) = crate::wrap::cylinder(
+            model,
+            profile,
+            body,
+            face,
+            mode,
+            height,
+            step,
+            &self.tolerance,
+            dec,
+        )?;
+        self.checks.insert(step.clone(), checks);
+        Ok(body)
+    }
+
     /// A tapered extrusion of an outline with ellipses or Bezier curves
     /// (RECIPE.md section 4.1.3), fitted under the context's tolerance.
     pub fn tapered(

@@ -1654,11 +1654,11 @@ fn numerical_hole_fallback_reuses_the_prefix() {
         json!({"format":"catallax-numerical-step/1","tolerance_mm":"1e-7",
             "recipe":{"format":"catallax-import-recipe/1","recipe":recipe,"files":{(hash):source}}}),
         &attached_dir,
-        23_070,
+        23_058,
     );
     assert_eq!(attached["manifest"]["status"], "answered", "{attached}");
     assert_eq!(attached["manifest"]["result"]["faces"], 6);
-    assert_eq!(attached["work"]["used"], 23_070);
+    assert_eq!(attached["work"]["used"], 23_058);
     assert!(
         catallax_step::check_seams(&fs::read(attached_dir.join("answer.step")).unwrap()).is_ok()
     );

@@ -114,17 +114,19 @@ fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
 }
 
 // The work the base revision fec6609e0 charged each valid fixture, measured
-// there with the uncapped allowance. There is one figure for each hole order.
-const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [7_724, 7_724];
-const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 9_728;
-const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [22_074, 22_074];
-const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [16_828, 16_828];
-const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
-const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
-const LEANING_ARC_WIDE_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
-const LINE_END_CHORD_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
+// there with the uncapped allowance, less what the polygon check's sweep in
+// u saves: the arc decision itself charges nothing. There is one figure for
+// each hole order.
+const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [7_548, 7_548];
+const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 9_200;
+const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [21_518, 21_518];
+const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [14_796, 14_796];
+const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [7_624, 7_624];
+const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [7_636, 7_636];
+const LEANING_ARC_WIDE_RECORDED_MAIN_WORK: [u64; 2] = [7_636, 7_636];
+const LINE_END_CHORD_RECORDED_MAIN_WORK: [u64; 2] = [7_658, 7_658];
 // Without and with whole turns added to the arcs' parameters.
-const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_730, 13_730]];
+const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_174, 13_174], [13_162, 13_162]];
 
 // The split circular hole of `split_annulus("1", false)` and a complete rim
 // 199/200 of the way from (1, 0) to (8/5, 4/5). That is outside the hole's
@@ -1103,7 +1105,7 @@ fn two_line_and_arc_holes_use_the_projected_arcs_in_either_order() {
                 assert_eq!(error.code, "numerical.invalid-trim");
                 assert!(error.to_string().contains("interior holes overlap or nest"));
             } else {
-                admits_within(14_784, admit);
+                admits_within(14_072, admit);
             }
             face.loops.swap(1, 2);
         }
@@ -1316,7 +1318,7 @@ fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
         ..Default::default()
     });
     wind.check(&mut dec).unwrap();
-    admits_within(17_987, || {
+    admits_within(16_183, || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1571,7 +1573,7 @@ fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
     hole[1].uv[1] = declared;
     // The curve and vertex stay at radius 1.0001; only the UV end moves.
     // The whole physical half-disk remains outside the unit-radius bay.
-    admits_within(11_830, || {
+    admits_within(11_144, || {
         admit_recorded(
             BodyKind::Surface,
             def,

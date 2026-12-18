@@ -142,6 +142,7 @@ impl EnclosingChart {
     pub(crate) fn patch(&self) -> Patch {
         Patch {
             models: self.models,
+            ranges: self.models.each_ref().map(Model::range),
             split: self.split,
             ruling: self.ruling.map(|(_, vector)| vector),
         }
@@ -156,6 +157,8 @@ impl EnclosingChart {
 #[derive(Clone, Debug)]
 pub(crate) struct Patch {
     models: [Model; 3],
+    /// The models' ranges over the whole domain, which every scan reads.
+    ranges: [Interval; 3],
     /// The parameters a piece can be halved along.
     split: [bool; 2],
     ruling: Option<[Interval; 3]>,
@@ -164,14 +167,17 @@ pub(crate) struct Patch {
 impl Patch {
     /// At least how far every sample of the chart is from `target`.
     pub(crate) fn floor(&self, target: [f64; 3]) -> f64 {
-        self.piece_floor(&self.models, target)
+        self.floor_from(&self.models, &self.ranges, target)
     }
 
     fn piece_floor(&self, models: &[Model; 3], target: [f64; 3]) -> f64 {
-        let ranges = models.each_ref().map(Model::range);
+        self.floor_from(models, &models.each_ref().map(Model::range), target)
+    }
+
+    fn floor_from(&self, models: &[Model; 3], ranges: &[Interval; 3], target: [f64; 3]) -> f64 {
         match &self.ruling {
-            None => gap(&ranges, target),
-            Some(vector) => ruled_gap(models, &ranges, vector, target),
+            None => gap(ranges, target),
+            Some(vector) => ruled_gap(models, ranges, vector, target),
         }
     }
 

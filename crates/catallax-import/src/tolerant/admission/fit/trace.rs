@@ -45,7 +45,12 @@ impl Fit<'_> {
             .surface
             .align_parameters(projection.location.parameters, Some(uv));
         let surface_location = self.surface.location(uv)?;
-        let projected = self.surface.sample(surface_location, dec)?;
+        // The projection's own sample where it already sits there.
+        let projected = if surface_location.same(&projection.location) {
+            projection.sample
+        } else {
+            self.surface.sample(surface_location, dec)?
+        };
         let error = norm(subtract(chord.point_mm, projected.point_mm))
             + chord.uncertainty_mm
             + projected.uncertainty_mm;

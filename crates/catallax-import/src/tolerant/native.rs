@@ -61,11 +61,40 @@ pub struct NativeProjection {
 struct Carrier {
     source: EntityId,
     charts: Vec<ParameterChart>,
+    /// Each chart's limits as the doubles the fit compares parameters with.
+    limits: Vec<Limits>,
     dimension: usize,
     period: f64,
     /// The charts compiled for binary64, in a carrier made for display.
     display: Option<Vec<Binary64Chart>>,
     filters: Filters,
+}
+
+/// A chart's exact limits read once as binary64: the nearest double to each
+/// limit, to the middle of a range with both limits and to its width. A fit
+/// reads these for every sample, and the reading is the same each time.
+#[derive(Clone, Copy, Debug, Default)]
+struct Limits {
+    bounds: [[Option<f64>; 2]; 2],
+    middles: [Option<f64>; 2],
+    widths: [Option<f64>; 2],
+}
+
+impl Limits {
+    fn of(chart: &ParameterChart) -> Self {
+        let mut limits = Self::default();
+        for (axis, [low, high]) in chart.domain().iter().enumerate() {
+            limits.bounds[axis] = [
+                low.as_ref().map(Rational::to_f64_nearest),
+                high.as_ref().map(Rational::to_f64_nearest),
+            ];
+            if let (Some(low), Some(high)) = (low, high) {
+                limits.middles[axis] = Some((low + high).mul_pow2(-1).to_f64_nearest());
+                limits.widths[axis] = Some((high - low).to_f64_nearest().abs());
+            }
+        }
+        limits
+    }
 }
 
 /// What lets a projection's scan leave out charts and samples that cannot be
@@ -175,6 +204,7 @@ impl Carrier {
                 charts: charts.iter().map(|_| OnceLock::new()).collect(),
                 ..Filters::default()
             },
+            limits: charts.iter().map(Limits::of).collect(),
             charts,
             dimension,
             period,
@@ -236,6 +266,7 @@ impl Carrier {
                 .iter()
                 .map(ParameterChart::for_display)
                 .collect(),
+            limits: self.limits.clone(),
             dimension: self.dimension,
             period: self.period,
             filters: Filters::default(),
@@ -250,17 +281,13 @@ impl Carrier {
             return Err(broken("native parameters are not finite"));
         }
         let chart = self
-            .charts
+            .limits
             .iter()
-            .position(|chart| {
+            .position(|limits| {
                 (0..self.dimension).all(|axis| {
-                    let bounds = &chart.domain()[axis];
-                    bounds[0]
-                        .as_ref()
-                        .is_none_or(|low| parameters[axis] >= low.to_f64_nearest())
-                        && bounds[1]
-                            .as_ref()
-                            .is_none_or(|high| parameters[axis] <= high.to_f64_nearest())
+                    let [low, high] = limits.bounds[axis];
+                    low.is_none_or(|low| parameters[axis] >= low)
+                        && high.is_none_or(|high| parameters[axis] <= high)
                 })
             })
             .ok_or_else(|| broken("parameters are outside every native source chart"))?;
@@ -471,12 +498,12 @@ impl Carrier {
 
     fn clamp(&self, mut location: NativeLocation) -> NativeLocation {
         for axis in 0..self.dimension {
-            let limits = &self.charts[location.chart].domain()[axis];
-            if let Some(low) = &limits[0] {
-                location.parameters[axis] = location.parameters[axis].max(low.to_f64_nearest());
+            let [low, high] = self.limits[location.chart].bounds[axis];
+            if let Some(low) = low {
+                location.parameters[axis] = location.parameters[axis].max(low);
             }
-            if let Some(high) = &limits[1] {
-                location.parameters[axis] = location.parameters[axis].min(high.to_f64_nearest());
+            if let Some(high) = high {
+                location.parameters[axis] = location.parameters[axis].min(high);
             }
         }
         location
@@ -489,11 +516,8 @@ impl Carrier {
     ) -> Result<Option<[[f64; 3]; 2]>, Error> {
         let mut derivatives = [[0.0; 3]; 2];
         for (axis, derivative) in derivatives.iter_mut().enumerate().take(self.dimension) {
-            let limits = &self.charts[location.chart].domain()[axis];
-            let width = match (&limits[0], &limits[1]) {
-                (Some(low), Some(high)) => (high - low).to_f64_nearest().abs(),
-                _ => 1.0 + location.parameters[axis].abs(),
-            };
+            let width = self.limits[location.chart].widths[axis]
+                .unwrap_or(1.0 + location.parameters[axis].abs());
             let step = (width * 1e-5).max(1e-8 * (1.0 + location.parameters[axis].abs()));
             let mut left = location;
             let mut right = location;
@@ -797,13 +821,8 @@ impl Carrier {
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         let data = &self.charts[chart];
-        let center =
-            std::array::from_fn(
-                |axis| match (&data.domain()[axis][0], &data.domain()[axis][1]) {
-                    (Some(low), Some(high)) => ((low + high).mul_pow2(-1)).to_f64_nearest(),
-                    _ => 0.0,
-                },
-            );
+        let limits = &self.limits[chart];
+        let center = limits.middles.map(|middle| middle.unwrap_or(0.0));
         // Finite limits already determine the scan ranges. Origin samples
         // and derivatives contribute only to an unbounded search envelope.
         let (base, derivatives) = if data
@@ -822,8 +841,8 @@ impl Carrier {
         };
         let mut ranges = [[0.0; 2]; 2];
         for axis in 0..self.dimension {
-            ranges[axis] = match (&data.domain()[axis][0], &data.domain()[axis][1]) {
-                (Some(low), Some(high)) => [low.to_f64_nearest(), high.to_f64_nearest()],
+            ranges[axis] = match limits.bounds[axis] {
+                [Some(low), Some(high)] => [low, high],
                 _ => {
                     let physical = base.map_or(1.0, |sample| distance(sample.point_mm, target));
                     let speed =
@@ -909,6 +928,14 @@ pub struct NativeSurface(
     Option<FamilySeeds>,
     Option<Box<AnalyticProjection>>,
 );
+impl NativeLocation {
+    /// Whether both name the same chart and the same parameter bits, so a
+    /// sample at either is the same sample.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        same_location(self, other)
+    }
+}
+
 impl NativeSurface {
     /// Compile source charts without any whole-domain topology admission.
     pub fn from_source(
@@ -1075,10 +1102,18 @@ impl NativeSurface {
         if let Some(seed) = seed {
             let parameters =
                 self.align_parameters(projection.location.parameters, Some(seed.parameters));
-            projection.location = self.location(parameters)?;
-            projection.sample = self.sample(projection.location, dec)?;
-            projection.residual_mm =
-                distance(projection.sample.point_mm, point_mm) + projection.sample.uncertainty_mm;
+            // A sample at the location the fit already sampled, read the same
+            // way, is the one it holds.
+            if !self
+                .0
+                .location(parameters)
+                .is_ok_and(|direct| same_location(&direct, &projection.location))
+            {
+                projection.location = self.location(parameters)?;
+                projection.sample = self.sample(projection.location, dec)?;
+                projection.residual_mm = distance(projection.sample.point_mm, point_mm)
+                    + projection.sample.uncertainty_mm;
+            }
         }
         Ok(projection)
     }

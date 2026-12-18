@@ -1352,8 +1352,12 @@ fn check_body_under(
                                 previous.map(|value: NativeLocation| value.parameters),
                             );
                             if let Ok(location) = surface.location(parameters) {
-                                projection.location = location;
-                                projection.sample = surface.sample(location, dec)?;
+                                // The projection's own sample where it
+                                // already sits there.
+                                if !location.same(&projection.location) {
+                                    projection.location = location;
+                                    projection.sample = surface.sample(location, dec)?;
+                                }
                                 projection.residual_mm =
                                     norm(subtract(projection.sample.point_mm, fit_target.point_mm))
                                         + projection.sample.uncertainty_mm;

@@ -358,7 +358,7 @@ fn feature(
                 feature = minimum(feature, ring(&rings[i], frame, &heights[i], dec)?, dec)?;
             }
         } else {
-            if face.loops.len() != 1 || !face.loops[0].outer {
+            if face.loops.len() != 1 || face.outer_bound() != Some(0) {
                 return Err(
                     "curved feature certificate: cap must have one outer ring and no holes".into(),
                 );

@@ -610,6 +610,52 @@ fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
     after
 }
 
+/// Catallax's own exporter, like any STEP writer may, marks no bound as
+/// `FACE_OUTER_BOUND`. The same parts written with plain `FACE_BOUND`s, the
+/// outer bound first, take the same edits.
+#[test]
+fn plain_face_bounds_take_the_same_edits() {
+    let plain = |text: String| text.replace("FACE_OUTER_BOUND", "FACE_BOUND");
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let block = plain(box_step(BoxFixture::new(["2", "3", "4"])));
+        assert!(!block.contains("FACE_OUTER_BOUND"));
+        let before = imported(&block);
+        for edit in [
+            Edit::OffsetFace {
+                face: positive_x(&before),
+                distance_mm: r("1"),
+            },
+            Edit::MoveFace {
+                face: positive_x(&before),
+                translation_mm: [r("1"), r("0"), r("0")],
+                turn: None,
+            },
+        ] {
+            let after = before
+                .apply(
+                    edit,
+                    Default::default(),
+                    Default::default(),
+                    &mut Decider::default(),
+                )
+                .unwrap();
+            assert_eq!(max_x(&after), "3");
+        }
+
+        // The boss sits in a hole of the block's top face: that face's outer
+        // bound is the one that encloses the larger area.
+        let boss = imported(&plain(box_with_boss()));
+        let facet = planar_face(&boss, ["-1", "-1", "1"], ["10", "10", "14"]);
+        let cornered = delete(&boss, &facet);
+        assert!(corners(&cornered).contains(&["10", "10", "16"].map(r)));
+        assert_eq!(cornered.faces().len() + 1, boss.faces().len());
+        let chamfer = planar_face(&boss, ["0", "1", "1"], ["20", "19", "15"]);
+        let sharp = delete(&boss, &chamfer);
+        assert!(corners(&sharp).contains(&["10", "20", "16"].map(r)));
+    });
+    assert!(!work.exhausted);
+}
+
 #[test]
 fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
     use catallax_import::direct::Construction;

@@ -16,7 +16,7 @@ pub(super) fn face(
     let removed = &faces[selected];
     let three = !fillet && removed.loops.first().is_some_and(|b| b.edges.len() == 3);
     if removed.loops.len() != 1
-        || !removed.loops[0].outer
+        || removed.outer_bound() != Some(0)
         || removed.loops[0].vertex.is_some()
         || (removed.loops[0].edges.len() != 4 && !three)
     {
@@ -764,24 +764,36 @@ pub(super) fn hole(
         if removed.contains(&i) {
             continue;
         }
+        let outer = face.outer_bound();
         let mut keep = Vec::with_capacity(face.loops.len());
-        for boundary in face.loops.drain(..) {
+        let mut opened = false;
+        for (index, boundary) in face.loops.drain(..).enumerate() {
             let touches: Vec<_> = boundary
                 .edges
                 .iter()
                 .map(|e| ownership[&e.edge].iter().any(|j| removed.contains(j)))
                 .collect();
             if touches.iter().any(|v| *v) {
-                if boundary.outer || boundary.vertex.is_some() || touches.iter().any(|v| !*v) {
+                if Some(index) == outer || boundary.vertex.is_some() || touches.iter().any(|v| !*v)
+                {
                     return Err(bad(
                         "direct.hole-mouth",
                         "hole removal requires complete inner loops, not an outside wall or a partial slot",
                     ));
                 }
                 mouths += 1;
+                opened = true;
             } else {
                 keep.push(boundary);
             }
+        }
+        // A face whose every bound borders the cavity has no outer wall left,
+        // whether or not the file marked one.
+        if opened && keep.is_empty() {
+            return Err(bad(
+                "direct.hole-mouth",
+                "hole removal requires complete inner loops, not an outside wall or a partial slot",
+            ));
         }
         face.loops = keep;
     }

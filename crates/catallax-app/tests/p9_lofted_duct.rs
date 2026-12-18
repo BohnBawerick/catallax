@@ -76,7 +76,7 @@ fn the_duct_and_its_edit_build_and_export_inside_one_allowance() {
     // The original duct and the scoreboard's edit, whose inner outlet radius
     // is 10.5. Both lofts and the subtract share one 100M allowance, as one
     // scoreboard phase does. OCCT's volumes of these exports agree with
-    // tools/checks/loft_volume.py to about 1e-11 relative; see
+    // tools/checks/loft_volume.py to about 2e-12 relative; see
     // docs/evidence/edit-chain-lofted-duct-subtract.md.
     let original: Value = serde_json::from_str(P9).unwrap();
     let mut edited = original.clone();

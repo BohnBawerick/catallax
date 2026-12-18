@@ -1573,16 +1573,11 @@ impl FaceBuilder<'_, '_> {
         let triangle_key = |points: [Point2<f64>; 3]| {
             // Preserve the relative lifts of all three vertices. Reducing each
             // vertex modulo one aliases triangles on opposite sides of a seam.
-            let center = [
-                (points[0].x + points[1].x + points[2].x) / 3.0,
-                (points[0].y + points[1].y + points[2].y) / 3.0,
-            ];
+            let shift = self.period_shift(points.map(|p| [p.x, p.y]));
             let mut keys = points.map(|p| {
                 let mut uv = [p.x, p.y];
                 for i in 0..2 {
-                    if self.tiled()[i] {
-                        uv[i] -= libm::floor(center[i]);
-                    }
+                    uv[i] -= shift[i];
                     if uv[i] == 0.0 {
                         uv[i] = 0.0;
                     }
@@ -1595,11 +1590,7 @@ impl FaceBuilder<'_, '_> {
         let mut central = BTreeMap::new();
         for f in self.cdt.inner_faces() {
             let points = f.vertices().map(|vertex| vertex.data().uv);
-            let center = [
-                (points[0].x + points[1].x + points[2].x) / 3.0,
-                (points[0].y + points[1].y + points[2].y) / 3.0,
-            ];
-            if self.central(center) {
+            if self.central(points.map(|p| [p.x, p.y])) {
                 central.insert(triangle_key(points), f.fix());
             }
         }
@@ -1649,8 +1640,31 @@ impl FaceBuilder<'_, '_> {
         Ok(labels.into_iter().map(|v| v.unwrap_or(false)).collect())
     }
 
-    fn central(&self, uv: Uv) -> bool {
-        (0..2).all(|i| !self.tiled()[i] || (0.0..1.0).contains(&uv[i]))
+    /// The whole periods that take a facet to the copy the mesh keeps: the
+    /// one whose least vertex parameter in each tiled direction lies in the
+    /// first period. Each facet of a periodic triangulation has exactly one
+    /// such copy.
+    ///
+    /// The copies of the tiled triangulation are exact shifts, but where
+    /// Delaunay has a tie, such as the diagonal of a rectangular lattice cell,
+    /// insertion order breaks it, and two copies can break it differently.
+    /// Both facets of a lattice cell share the cell's least column and row,
+    /// so they come from one copy. Choosing by centroid instead takes the two
+    /// halves of a cell that straddles the seam from two copies, and where
+    /// those copies chose different diagonals the halves overlap.
+    fn period_shift(&self, uvs: [Uv; 3]) -> Uv {
+        std::array::from_fn(|i| {
+            if self.tiled()[i] {
+                libm::floor(uvs[0][i].min(uvs[1][i]).min(uvs[2][i]))
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// Whether the mesh keeps this copy of a facet. See `period_shift`.
+    fn central(&self, uvs: [Uv; 3]) -> bool {
+        self.period_shift(uvs) == [0.0, 0.0]
     }
 
     fn ear_point(&self, uvs: &[Uv; 3], center: Uv) -> Result<Uv, Refusal> {
@@ -1698,7 +1712,7 @@ impl FaceBuilder<'_, '_> {
                 }
                 let uv = triangle.vertices().map(|v| [v.data().uv.x, v.data().uv.y]);
                 let center = std::array::from_fn(|i| (uv[0][i] + uv[1][i] + uv[2][i]) / 3.0);
-                if !self.central(center) {
+                if !self.central(uv) {
                     continue;
                 }
                 let mut vertices = triangle.vertices().map(|vertex| vertex.data().mesh);
@@ -1879,11 +1893,7 @@ impl FaceBuilder<'_, '_> {
                     && !unfaithful
                 {
                     let uv = f.vertices().map(|v| v.data().uv);
-                    let center = [
-                        (uv[0].x + uv[1].x + uv[2].x) / 3.0,
-                        (uv[0].y + uv[1].y + uv[2].y) / 3.0,
-                    ];
-                    if self.central(center) {
+                    if self.central(uv.map(|p| [p.x, p.y])) {
                         let (middle, radius_sq) = f.circumcircle();
                         let radius = radius_sq.sqrt();
                         unfaithful = !(radius.is_finite()
@@ -1906,7 +1916,7 @@ impl FaceBuilder<'_, '_> {
                 } else {
                     average(uvs)
                 };
-                if !self.central(center) {
+                if !self.central(uvs) {
                     continue;
                 }
                 let mut vertices = nodes.map(|n| n.mesh);

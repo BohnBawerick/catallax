@@ -117,14 +117,14 @@ ENDSEC;END-ISO-10303-21;";
         .unwrap()
         .point_mm;
     let first = surface
-        .project_for_trim(first_point, hint(start), true, &mut dec)
+        .project_for_trim(first_point, hint(start), None, true, &mut dec)
         .unwrap();
     let continuation = hint(end - 0.0002);
     let last = surface
-        .project_for_trim(last_point, continuation, true, &mut dec)
+        .project_for_trim(last_point, continuation, None, true, &mut dec)
         .unwrap();
     let inverse = surface
-        .project_for_trim(last_point, continuation, false, &mut dec)
+        .project_for_trim(last_point, continuation, None, false, &mut dec)
         .unwrap();
     assert!(first.converged && last.converged && inverse.converged);
     let span = |fit: NativeProjection| fit.location.parameters[0] - first.location.parameters[0];

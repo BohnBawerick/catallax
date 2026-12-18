@@ -4,7 +4,7 @@ mod family_seeds;
 
 use family_seeds::FamilySeeds;
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Interval, Rational, Refusal};
 use libm::hypot;
 use serde::Serialize;
 
@@ -57,15 +57,50 @@ pub struct NativeProjection {
     pub converged: bool,
 }
 
+/// The end of a Newton run, and whether it stopped at a foot point.
+struct Refined {
+    projection: NativeProjection,
+    foot: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Carrier {
     source: EntityId,
     charts: Vec<ParameterChart>,
+    /// Each chart's limits as the doubles the fit compares parameters with.
+    limits: Vec<Limits>,
     dimension: usize,
     period: f64,
     /// The charts compiled for binary64, in a carrier made for display.
     display: Option<Vec<Binary64Chart>>,
     filters: Filters,
+}
+
+/// A chart's exact limits read once as binary64: the nearest double to each
+/// limit, to the middle of a range with both limits and to its width. A fit
+/// reads these for every sample, and the reading is the same each time.
+#[derive(Clone, Copy, Debug, Default)]
+struct Limits {
+    bounds: [[Option<f64>; 2]; 2],
+    middles: [Option<f64>; 2],
+    widths: [Option<f64>; 2],
+}
+
+impl Limits {
+    fn of(chart: &ParameterChart) -> Self {
+        let mut limits = Self::default();
+        for (axis, [low, high]) in chart.domain().iter().enumerate() {
+            limits.bounds[axis] = [
+                low.as_ref().map(Rational::to_f64_nearest),
+                high.as_ref().map(Rational::to_f64_nearest),
+            ];
+            if let (Some(low), Some(high)) = (low, high) {
+                limits.middles[axis] = Some((low + high).mul_pow2(-1).to_f64_nearest());
+                limits.widths[axis] = Some((high - low).to_f64_nearest().abs());
+            }
+        }
+        limits
+    }
 }
 
 /// What lets a projection's scan leave out charts and samples that cannot be
@@ -175,6 +210,7 @@ impl Carrier {
                 charts: charts.iter().map(|_| OnceLock::new()).collect(),
                 ..Filters::default()
             },
+            limits: charts.iter().map(Limits::of).collect(),
             charts,
             dimension,
             period,
@@ -236,6 +272,7 @@ impl Carrier {
                 .iter()
                 .map(ParameterChart::for_display)
                 .collect(),
+            limits: self.limits.clone(),
             dimension: self.dimension,
             period: self.period,
             filters: Filters::default(),
@@ -250,17 +287,13 @@ impl Carrier {
             return Err(broken("native parameters are not finite"));
         }
         let chart = self
-            .charts
+            .limits
             .iter()
-            .position(|chart| {
+            .position(|limits| {
                 (0..self.dimension).all(|axis| {
-                    let bounds = &chart.domain()[axis];
-                    bounds[0]
-                        .as_ref()
-                        .is_none_or(|low| parameters[axis] >= low.to_f64_nearest())
-                        && bounds[1]
-                            .as_ref()
-                            .is_none_or(|high| parameters[axis] <= high.to_f64_nearest())
+                    let [low, high] = limits.bounds[axis];
+                    low.is_none_or(|low| parameters[axis] >= low)
+                        && high.is_none_or(|high| parameters[axis] <= high)
                 })
             })
             .ok_or_else(|| broken("parameters are outside every native source chart"))?;
@@ -471,15 +504,35 @@ impl Carrier {
 
     fn clamp(&self, mut location: NativeLocation) -> NativeLocation {
         for axis in 0..self.dimension {
-            let limits = &self.charts[location.chart].domain()[axis];
-            if let Some(low) = &limits[0] {
-                location.parameters[axis] = location.parameters[axis].max(low.to_f64_nearest());
+            let [low, high] = self.limits[location.chart].bounds[axis];
+            if let Some(low) = low {
+                location.parameters[axis] = location.parameters[axis].max(low);
             }
-            if let Some(high) = &limits[1] {
-                location.parameters[axis] = location.parameters[axis].min(high.to_f64_nearest());
+            if let Some(high) = high {
+                location.parameters[axis] = location.parameters[axis].min(high);
             }
         }
         location
+    }
+
+    /// The two samples the frame differences along `axis`, and the parameter
+    /// span between them, or `None` where the chart leaves no span.
+    fn frame_points(
+        &self,
+        location: NativeLocation,
+        axis: usize,
+    ) -> Option<(NativeLocation, NativeLocation, f64)> {
+        let width = self.limits[location.chart].widths[axis]
+            .unwrap_or(1.0 + location.parameters[axis].abs());
+        let step = (width * 1e-5).max(1e-8 * (1.0 + location.parameters[axis].abs()));
+        let mut left = location;
+        let mut right = location;
+        left.parameters[axis] -= step;
+        right.parameters[axis] += step;
+        left = self.clamp(left);
+        right = self.clamp(right);
+        let span = right.parameters[axis] - left.parameters[axis];
+        (span != 0.0 && span.is_finite()).then_some((left, right, span))
     }
 
     fn jacobian(
@@ -489,22 +542,9 @@ impl Carrier {
     ) -> Result<Option<[[f64; 3]; 2]>, Error> {
         let mut derivatives = [[0.0; 3]; 2];
         for (axis, derivative) in derivatives.iter_mut().enumerate().take(self.dimension) {
-            let limits = &self.charts[location.chart].domain()[axis];
-            let width = match (&limits[0], &limits[1]) {
-                (Some(low), Some(high)) => (high - low).to_f64_nearest().abs(),
-                _ => 1.0 + location.parameters[axis].abs(),
-            };
-            let step = (width * 1e-5).max(1e-8 * (1.0 + location.parameters[axis].abs()));
-            let mut left = location;
-            let mut right = location;
-            left.parameters[axis] -= step;
-            right.parameters[axis] += step;
-            left = self.clamp(left);
-            right = self.clamp(right);
-            let span = right.parameters[axis] - left.parameters[axis];
-            if span == 0.0 || !span.is_finite() {
+            let Some((left, right, span)) = self.frame_points(location, axis) else {
                 return Ok(None);
-            }
+            };
             let (Some(a), Some(b)) = (self.try_sample(left, dec)?, self.try_sample(right, dec)?)
             else {
                 return Ok(None);
@@ -520,11 +560,16 @@ impl Carrier {
         &self,
         target: [f64; 3],
         location: NativeLocation,
+        known: Option<(NativeLocation, NativeSample)>,
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         let location = self.clamp(location);
-        let Some(sample) = self.try_sample(location, dec)? else {
-            return Ok(None);
+        let sample = match known.filter(|(at, _)| same_location(at, &location)) {
+            Some((_, sample)) => sample,
+            None => match self.try_sample(location, dec)? {
+                Some(sample) => sample,
+                None => return Ok(None),
+            },
         };
         let residual_mm = distance(sample.point_mm, target) + sample.uncertainty_mm;
         Ok(Some(NativeProjection {
@@ -542,20 +587,113 @@ impl Carrier {
         location: NativeLocation,
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
-        self.initial_projection(target, location, dec)?
-            .map(|initial| self.refine_from(target, initial, dec))
+        self.initial_projection(target, location, None, dec)?
+            .map(|initial| Ok(self.refine_from(target, initial, false, dec)?.projection))
             .transpose()
     }
 
+    /// Where a Newton step from `from` to `parameters` lands: in `from`'s
+    /// chart while that holds the parameters, else in the first chart that
+    /// does, as [`Self::location`] reads it. Where no chart holds them the
+    /// step stops on the nearest limit of `from`'s chart.
+    fn stepped(&self, from: NativeLocation, parameters: [f64; 2]) -> NativeLocation {
+        let inside = NativeLocation {
+            chart: from.chart,
+            parameters,
+        };
+        let held = (0..self.dimension).all(|axis| {
+            let [low, high] = self.limits[from.chart].bounds[axis];
+            low.is_none_or(|low| parameters[axis] >= low)
+                && high.is_none_or(|high| parameters[axis] <= high)
+        });
+        if held {
+            return inside;
+        }
+        self.location(parameters)
+            .unwrap_or_else(|_| self.clamp(inside))
+    }
+
+    /// The foot test of [`Self::refine_from`], read from the chart's binary64
+    /// enclosure at the points the sampled frame takes. Where every frame the
+    /// enclosure allows moves the sample by at most `stopping`, the sample is
+    /// a foot point and the frame need not be sampled. Where the enclosure
+    /// cannot show that, the sampled frame decides, so this only saves the
+    /// frame's samples where they would find a foot point too.
+    fn enclosed_foot(
+        &self,
+        best: &NativeProjection,
+        target: [f64; 3],
+        stopping: f64,
+        dec: &mut Decider,
+    ) -> Result<bool, Error> {
+        if self.display.is_some() {
+            return Ok(false);
+        }
+        let mut ends = Vec::with_capacity(self.dimension);
+        for axis in 0..self.dimension {
+            let Some(points) = self.frame_points(best.location, axis) else {
+                return Ok(false);
+            };
+            ends.push(points);
+        }
+        let enclosing = self.enclosing(best.location.chart, dec)?;
+        dec.charge_work(2 * self.dimension as u64 * enclosing.work())?;
+        let point = |value: f64| Interval::point(value).unwrap_or(Interval::entire());
+        let dot = |a: &[Interval; 3], b: &[Interval; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut columns = [[point(0.0); 3]; 2];
+        for (axis, (left, right, span)) in ends.into_iter().enumerate() {
+            let [a, b] = [left, right].map(|end| enclosing.point_at(end.parameters));
+            columns[axis] = std::array::from_fn(|c| (b[c] - a[c]) / point(span));
+        }
+        let offset = difference(target, best.sample.point_mm).map(point);
+        let [u, v] = &columns;
+        let along: [Interval; 3] = if self.dimension == 1 {
+            let step = dot(u, &offset) / dot(u, u);
+            u.map(|value| value * step)
+        } else {
+            let (a, b, d) = (dot(u, u), dot(u, v), dot(v, v));
+            let determinant = a * d - b * b;
+            // Near a singular frame the sampled frame takes one parameter
+            // alone; leave that to it.
+            if !determinant.is_finite() || determinant.lo() <= 1e-24 * (a + d).square().hi() {
+                return Ok(false);
+            }
+            let (first, second) = (dot(u, &offset), dot(v, &offset));
+            let step = [
+                (d * first - b * second) / determinant,
+                (a * second - b * first) / determinant,
+            ];
+            std::array::from_fn(|c| u[c] * step[0] + v[c] * step[1])
+        };
+        Ok((along[0].square() + along[1].square() + along[2].square())
+            .sqrt()
+            .is_some_and(|length| length.is_finite() && length.hi() <= stopping))
+    }
+
+    /// Newton's method from `best`, which stops at a foot point. With
+    /// `across`, a step that leaves its chart continues in the chart that
+    /// holds it ([`Self::stepped`]); without, it stops on the chart's limit,
+    /// so that what a chart's scan offers lies in that chart.
+    ///
+    /// A sample is a foot point when the sampled frame's first-order move
+    /// toward the target, the part of the target's offset that lies along the
+    /// surface, is no longer than the stopping width: the sample is then that
+    /// close to a point where the offset is square to the surface. A sample
+    /// within the stopping width of the target is one, and so is the nearest
+    /// sample to a target that lies off the surface. Past it, a smaller
+    /// residual is only rounding.
     fn refine_from(
         &self,
         target: [f64; 3],
         mut best: NativeProjection,
+        across: bool,
         dec: &mut Decider,
-    ) -> Result<NativeProjection, Error> {
+    ) -> Result<Refined, Error> {
         let stopping = projection_stopping(target);
+        let mut foot = best.converged;
         for iteration in 0..NEWTON_STEPS {
-            if best.converged {
+            if foot || self.enclosed_foot(&best, target, stopping, dec)? {
+                foot = true;
                 break;
             }
             let Some(jacobian) = self.jacobian(best.location, dec)? else {
@@ -592,14 +730,30 @@ impl Carrier {
                     ];
                 }
             }
+            let along: [f64; 3] = std::array::from_fn(|coordinate| {
+                (0..self.dimension)
+                    .map(|axis| jacobian[axis][coordinate] * delta[axis])
+                    .sum()
+            });
+            if hypot(hypot(along[0], along[1]), along[2]) <= stopping {
+                foot = true;
+                break;
+            }
             let mut improved = false;
             for reduction in 0..8 {
                 let scale = 2.0f64.powi(-reduction);
-                let mut location = best.location;
+                let mut parameters = best.location.parameters;
                 for axis in 0..self.dimension {
-                    location.parameters[axis] += scale * delta[axis];
+                    parameters[axis] += scale * delta[axis];
                 }
-                location = self.clamp(location);
+                let location = if across {
+                    self.stepped(best.location, parameters)
+                } else {
+                    self.clamp(NativeLocation {
+                        chart: best.location.chart,
+                        parameters,
+                    })
+                };
                 // The retained best sample already evaluates these exact bits;
                 // evaluating it again cannot satisfy the strict improvement test.
                 if same_location(&location, &best.location) {
@@ -616,6 +770,7 @@ impl Carrier {
                             iterations: iteration + 1,
                             converged: residual_mm <= stopping,
                         };
+                        foot = best.converged;
                         improved = true;
                         break;
                     }
@@ -625,7 +780,10 @@ impl Carrier {
                 break;
             }
         }
-        Ok(best)
+        Ok(Refined {
+            projection: best,
+            foot,
+        })
     }
 
     fn project(
@@ -636,11 +794,26 @@ impl Carrier {
         analytic: Option<&AnalyticProjection>,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
+        self.project_known(target, seed, None, family, analytic, dec)
+    }
+
+    /// [`Self::project`] given the sample the caller already took at
+    /// `known`'s location, which the seed's own sample reuses when it is
+    /// that location.
+    fn project_known(
+        &self,
+        target: [f64; 3],
+        seed: Option<NativeLocation>,
+        known: Option<(NativeLocation, NativeSample)>,
+        family: Option<&FamilySeeds>,
+        analytic: Option<&AnalyticProjection>,
+        dec: &mut Decider,
+    ) -> Result<NativeProjection, Error> {
         if target.iter().any(|value| !value.is_finite()) {
             return Err(broken("projection target is not finite"));
         }
         let initial = match seed.filter(|seed| seed.chart < self.charts.len()) {
-            Some(seed) => self.initial_projection(target, seed, dec)?,
+            Some(seed) => self.initial_projection(target, seed, known, dec)?,
             None => None,
         };
         if let Some(initial) = initial
@@ -653,18 +826,20 @@ impl Carrier {
         if let Some(parameters) = analytic.and_then(|chart| chart.parameters(target, self.period))
             && let Ok(location) = self.location(parameters)
             && initial.is_none_or(|old| !same_location(&old.location, &location))
-            && let Some(candidate) = self.initial_projection(target, location, dec)?
+            && let Some(candidate) = self.initial_projection(target, location, None, dec)?
             && candidate.converged
         {
             return Ok(candidate);
         }
         let mut best = None;
         if let Some(initial) = initial {
-            let candidate = self.refine_from(target, initial, dec)?;
-            if candidate.converged {
-                return Ok(candidate);
+            // The seed's own foot point answers: a target off the surface is
+            // not scanned for another sample a rounding nearer.
+            let refined = self.refine_from(target, initial, true, dec)?;
+            if refined.foot {
+                return Ok(refined.projection);
             }
-            best = Some(candidate);
+            best = Some(refined.projection);
         }
         if let Some(family) = family {
             let point = target.map(Rational::from_f64_exact);
@@ -797,13 +972,8 @@ impl Carrier {
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         let data = &self.charts[chart];
-        let center =
-            std::array::from_fn(
-                |axis| match (&data.domain()[axis][0], &data.domain()[axis][1]) {
-                    (Some(low), Some(high)) => ((low + high).mul_pow2(-1)).to_f64_nearest(),
-                    _ => 0.0,
-                },
-            );
+        let limits = &self.limits[chart];
+        let center = limits.middles.map(|middle| middle.unwrap_or(0.0));
         // Finite limits already determine the scan ranges. Origin samples
         // and derivatives contribute only to an unbounded search envelope.
         let (base, derivatives) = if data
@@ -822,8 +992,8 @@ impl Carrier {
         };
         let mut ranges = [[0.0; 2]; 2];
         for axis in 0..self.dimension {
-            ranges[axis] = match (&data.domain()[axis][0], &data.domain()[axis][1]) {
-                (Some(low), Some(high)) => [low.to_f64_nearest(), high.to_f64_nearest()],
+            ranges[axis] = match limits.bounds[axis] {
+                [Some(low), Some(high)] => [low, high],
                 _ => {
                     let physical = base.map_or(1.0, |sample| distance(sample.point_mm, target));
                     let speed =
@@ -909,6 +1079,14 @@ pub struct NativeSurface(
     Option<FamilySeeds>,
     Option<Box<AnalyticProjection>>,
 );
+impl NativeLocation {
+    /// Whether both name the same chart and the same parameter bits, so a
+    /// sample at either is the same sample.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        same_location(self, other)
+    }
+}
+
 impl NativeSurface {
     /// Compile source charts without any whole-domain topology admission.
     pub fn from_source(
@@ -1032,13 +1210,16 @@ impl NativeSurface {
         seed: Option<NativeLocation>,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
-        self.project_with(point_mm, seed, self.3.as_deref(), dec)
+        self.project_with(point_mm, seed, None, self.3.as_deref(), dec)
     }
 
+    /// [`Self::project`] for a trim station. `seed_sample` is the caller's
+    /// sample at `seed`, if it took one.
     pub(super) fn project_for_trim(
         &self,
         point_mm: [f64; 3],
         seed: Option<NativeLocation>,
+        seed_sample: Option<NativeSample>,
         closed: bool,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
@@ -1049,13 +1230,14 @@ impl NativeSurface {
             .3
             .as_deref()
             .filter(|_| !closed || self.1.iter().all(Option::is_none));
-        self.project_with(point_mm, seed, direct, dec)
+        self.project_with(point_mm, seed, seed_sample, direct, dec)
     }
 
     fn project_with(
         &self,
         point_mm: [f64; 3],
         seed: Option<NativeLocation>,
+        seed_sample: Option<NativeSample>,
         direct: Option<&AnalyticProjection>,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
@@ -1069,16 +1251,31 @@ impl NativeSurface {
                 self.0.location(parameters)
             })
             .transpose()?;
-        let mut projection = self
-            .0
-            .project(point_mm, canonical, self.2.as_ref(), direct, dec)?;
+        // A sample taken at the seed is the seed's own where the seed is
+        // the chart that holds its parameters, as [`Self::sample`] reads it.
+        let known = seed.zip(seed_sample).filter(|(seed, _)| {
+            self.0
+                .location(seed.parameters)
+                .is_ok_and(|holding| same_location(&holding, seed))
+        });
+        let mut projection =
+            self.0
+                .project_known(point_mm, canonical, known, self.2.as_ref(), direct, dec)?;
         if let Some(seed) = seed {
             let parameters =
                 self.align_parameters(projection.location.parameters, Some(seed.parameters));
-            projection.location = self.location(parameters)?;
-            projection.sample = self.sample(projection.location, dec)?;
-            projection.residual_mm =
-                distance(projection.sample.point_mm, point_mm) + projection.sample.uncertainty_mm;
+            // A sample at the location the fit already sampled, read the same
+            // way, is the one it holds.
+            if !self
+                .0
+                .location(parameters)
+                .is_ok_and(|direct| same_location(&direct, &projection.location))
+            {
+                projection.location = self.location(parameters)?;
+                projection.sample = self.sample(projection.location, dec)?;
+                projection.residual_mm = distance(projection.sample.point_mm, point_mm)
+                    + projection.sample.uncertainty_mm;
+            }
         }
         Ok(projection)
     }
@@ -2011,6 +2208,87 @@ mod tests {
             &[1e-5],
             [0.6, 0.5],
         );
+    }
+
+    // A target off the surface by more than the stopping width has no sample
+    // within that width of it. Seeded a span away, the projection follows
+    // Newton's steps into the span that holds the target's foot and stops
+    // there: the part of the target's offset along the surface is within the
+    // stopping width, and the scan of every chart from no seed finds no
+    // sample nearer by more than that width, at a higher price.
+    #[test]
+    fn a_seeded_projection_stops_at_the_foot_of_a_target_off_the_surface() {
+        use catallax_numbers::with_operation_budget;
+
+        let parsed = spans();
+        for entity in [1, 2, 11] {
+            let surface = surface(&parsed, entity);
+            let carrier = &surface.0;
+            let every = every_chart(carrier);
+            for (place, seed) in [
+                ([0.3, 0.5], [0.2, 0.45]),
+                ([0.6, 0.2], [0.45, 0.3]),
+                ([0.85, 0.75], [0.7, 0.8]),
+            ] {
+                let mut dec = Decider::default();
+                let location = carrier.location(place).unwrap();
+                let on = carrier.sample(location, &mut dec).unwrap().point_mm;
+                let normal = surface.sampled_normal(location, &mut dec).unwrap().unwrap();
+                let length = hypot(hypot(normal[0], normal[1]), normal[2]);
+                let seed = carrier.location(seed).unwrap();
+                assert_ne!(seed.chart, location.chart);
+                for lift in [1e-5, 0.3] {
+                    let target: [f64; 3] =
+                        std::array::from_fn(|axis| on[axis] + lift * normal[axis] / length);
+                    let stopping = projection_stopping(target);
+                    let (seeded, seeded_work) = with_operation_budget(u64::MAX, || {
+                        carrier.project(target, Some(seed), None, None, &mut Decider::default())
+                    });
+                    let seeded = seeded.unwrap();
+                    let (scanned, scan_work) = with_operation_budget(u64::MAX, || {
+                        every.scan(target, None, &mut Decider::default())
+                    });
+                    let scanned = scanned.unwrap().unwrap();
+                    let name = format!("entity {entity} at {place:?} lifted {lift}");
+                    assert!(!seeded.converged, "{name}");
+                    assert_eq!(seeded.location.chart, location.chart, "{name}");
+                    let [u, v] = carrier
+                        .jacobian(seeded.location, &mut Decider::default())
+                        .unwrap()
+                        .unwrap();
+                    let offset = difference(target, seeded.sample.point_mm);
+                    let (a, b, d) = (dot(u, u), dot(u, v), dot(v, v));
+                    let (first, second) = (dot(u, offset), dot(v, offset));
+                    let determinant = a * d - b * b;
+                    let step = [
+                        (d * first - b * second) / determinant,
+                        (a * second - b * first) / determinant,
+                    ];
+                    let along: [f64; 3] =
+                        std::array::from_fn(|axis| u[axis] * step[0] + v[axis] * step[1]);
+                    assert!(
+                        hypot(hypot(along[0], along[1]), along[2]) <= stopping,
+                        "{name}"
+                    );
+                    assert!(
+                        seeded.residual_mm <= scanned.residual_mm + stopping,
+                        "{name}: {} against {}",
+                        seeded.residual_mm,
+                        scanned.residual_mm
+                    );
+                    assert!(
+                        distance(seeded.sample.point_mm, scanned.sample.point_mm) <= 4.0 * stopping,
+                        "{name}"
+                    );
+                    assert!(
+                        seeded_work.used < scan_work.used,
+                        "{name}: {} against {}",
+                        seeded_work.used,
+                        scan_work.used
+                    );
+                }
+            }
+        }
     }
 
     #[test]

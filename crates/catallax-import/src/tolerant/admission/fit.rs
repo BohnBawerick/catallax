@@ -1066,9 +1066,13 @@ fn check_body_under(
             carried(&context.edge_spent, &context.sewn, &edge.name),
         );
     }
+    // A face whose surface cannot be read refuses the body, so every face's
+    // surface is read before any face is fitted: a body is not fitted face
+    // by face up to the surface that refuses it.
+    context.stage = super::NativeStage::SurfaceFit;
+    let mut read = Vec::new();
     for shell in &body.shells {
         for face in &shell.faces {
-            context.stage = super::NativeStage::SurfaceFit;
             dec.check_deadline()?;
             let surface_entity = match id(&face.name) {
                 Some(entity) => match context.parsed.topology(entity, dec)? {
@@ -1077,6 +1081,18 @@ fn check_body_under(
                 },
                 None => None,
             };
+            if let Some(entity) = surface_entity {
+                context.surface(entity, dec)?;
+            }
+            read.push(surface_entity);
+        }
+    }
+    let mut read = read.into_iter();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            context.stage = super::NativeStage::SurfaceFit;
+            dec.check_deadline()?;
+            let surface_entity = read.next().expect("one surface read for each face");
             let surface = surface_entity
                 .map(|entity| context.surface(entity, dec))
                 .transpose()?;

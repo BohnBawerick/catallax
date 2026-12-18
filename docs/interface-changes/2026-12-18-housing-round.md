@@ -6,4 +6,4 @@ Change: the numerical rolling ball rounds a closed edge between a rational atlas
 
 Why: the curved housing edit chain rounds its cut within the 100M allowance (ROADMAP 6.2). See [the round's evidence](../evidence/edit-chain-curved-housing-fillet.md).
 
-Migration: callers that matched `fillet.unsupported-topology` for such rings get a numerical body now. Parameters of points on a loft through closed circles, and the bytes such a loft writes, change; its points, volumes and intersections do not. Containment, loop checks and guides give the same answers for less charged work.
+Migration: callers that matched `fillet.unsupported-topology` for such rings get a numerical body now. Parameters of points on a loft through closed circles or ellipses, and the bytes such a loft writes, change; its points, volumes and intersections do not. Its display meshes change too: 17 digests of the `rational_lofts` display captures (listed in `tools/display-diff/exceptions.jsonl`), with the mesher's work up to 53% higher on those lofts (see the evidence's display table). Containment, loop checks and guides give the same answers for less charged work.

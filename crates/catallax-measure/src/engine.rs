@@ -123,12 +123,18 @@ struct Curved<'a> {
     /// A panel contribution already within the face's share of the target.
     /// Only a round that reuses narrow faces reads it.
     kept: Option<Vec<Ball>>,
+    /// Whether panels along finite patch sections take the disk-bounded
+    /// Gauss rule and halve where their jets refuse. Only a body with a
+    /// trimmed patch face does, so every body measured before keeps its
+    /// panels and its work.
+    sections: bool,
 }
 
 enum Prepared<'a> {
     Curved(Curved<'a>),
     Band(crate::pipe::Band),
     RationalPatch(crate::rational_patch::Band),
+    TrimmedPatch(crate::trimmed_patch::Face),
     PlanarArea {
         area_numerator: Rational,
         normal_squared: Rational,
@@ -373,7 +379,7 @@ pub(crate) fn measure_with_work(
         let face = model.face(id);
         let surface = model.geom().surface(face.surface);
         if matches!(surface, Surface::BSpline(SplineSupport::RationalPatch(_))) {
-            if let Some(band) = crate::rational_patch::prepare(
+            match crate::rational_patch::prepare(
                 model,
                 id,
                 anchor,
@@ -382,8 +388,27 @@ pub(crate) fn measure_with_work(
                 &mut marginals,
                 !traces.independent_area,
                 dec,
-            )? {
-                prepared.push(Prepared::RationalPatch(band));
+            ) {
+                Ok(Some(band)) => prepared.push(Prepared::RationalPatch(band)),
+                Ok(None) => {}
+                // Only a face the complete patch refuses is tried as a
+                // trimmed one; any other face keeps that refusal.
+                Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => {
+                    let Some(face) = crate::trimmed_patch::prepare(
+                        model,
+                        id,
+                        anchor,
+                        property,
+                        traces.fitted_patches,
+                        &mut traces.curves,
+                        dec,
+                    )?
+                    else {
+                        return Err(refusal);
+                    };
+                    prepared.push(Prepared::TrimmedPatch(face));
+                }
+                Err(refusal) => return Err(refusal),
             }
             continue;
         }
@@ -648,13 +673,29 @@ pub(crate) fn measure_with_work(
             analytic_only,
             last: None,
             kept: None,
+            sections: false,
         }));
     }
     for band in marginals.finish() {
         prepared.push(Prepared::RationalPatch(band));
     }
+    if prepared
+        .iter()
+        .any(|face| matches!(face, Prepared::TrimmedPatch(_)))
+    {
+        for face in &mut prepared {
+            if let Prepared::Curved(face) = face {
+                face.sections = true;
+            }
+        }
+    }
     // A band sets its effort by what the other faces leave, so it comes last.
-    prepared.sort_by_key(|face| matches!(face, Prepared::Band(_) | Prepared::RationalPatch(_)));
+    prepared.sort_by_key(|face| {
+        matches!(
+            face,
+            Prepared::Band(_) | Prepared::RationalPatch(_) | Prepared::TrimmedPatch(_)
+        )
+    });
     refine(
         prepared, anchor, accuracy, property, &exact, &indices, work, traces, dec,
     )
@@ -712,6 +753,8 @@ fn refine(
         };
         work.native_area = native_area;
         work.tensor_depth = tensor_depth;
+        work.relative = accuracy.relative.clone();
+        work.absolute = accuracy.absolute.clone();
         if rectangle && local_rectangle {
             work.local_splits = LOCAL_RECTANGLE_SPLITS;
         }
@@ -756,6 +799,8 @@ fn refine(
                     };
                     work.native_area = native_area;
                     work.tensor_depth = tensor_depth;
+                    work.relative = accuracy.relative.clone();
+                    work.absolute = accuracy.absolute.clone();
                     evaluate(
                         &mut prepared,
                         anchor,
@@ -1193,6 +1238,7 @@ fn evaluate(
                 vec![work.div(&numerator, &norm)?]
             }
             Prepared::Band(band) => band.integrate(&sums, depth, rectangle, work)?,
+            Prepared::TrimmedPatch(face) => face.integrate(&sums, depth, rectangle, work)?,
             Prepared::RationalPatch(_) => unreachable!(),
             Prepared::Curved(face) if reuse_narrow && !rectangle && face.kept.is_some() => {
                 face.kept.clone().expect("kept panel contribution")
@@ -1338,6 +1384,71 @@ fn integrate_patch_batch(
     Ok(())
 }
 
+/// The refusal of a finite patch section's jets over a range.
+pub(crate) const SECTION_JETS: &str = "intersect.rational-patch-section";
+
+/// One panel along a trace piece. Over a wide range a finite section's
+/// transverse derivative can lose its strict sign, though it keeps it at
+/// every point. Where `halve` allows, such a panel is halved where it
+/// refuses, while the jets still hold at its midpoint; any other refusal
+/// stands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_panel(
+    program: &crate::integrate::Program,
+    piece: &catallax_intersect::TracePiece,
+    a: &Rational,
+    b: &Rational,
+    rectangle: bool,
+    halve: bool,
+    split: u32,
+    work: &mut Work,
+) -> Result<Vec<Ball>, Stop> {
+    let values = if rectangle {
+        program.rectangle(piece, a, b, work)
+    } else {
+        program.panel(piece, a, b, work)
+    };
+    match values {
+        Err(Stop::Refusal(refusal))
+            if halve && refusal.code == SECTION_JETS && split < SECTION_SPLITS =>
+        {
+            let middle = (a + b).mul_pow2(-1);
+            let point = work.rational(&middle)?;
+            if piece.taylor(&point, 1, work.dec).is_err() {
+                return Err(Stop::Refusal(refusal));
+            }
+            let left = trace_panel(
+                program,
+                piece,
+                a,
+                &middle,
+                rectangle,
+                halve,
+                split + 1,
+                work,
+            )?;
+            let right = trace_panel(
+                program,
+                piece,
+                &middle,
+                b,
+                rectangle,
+                halve,
+                split + 1,
+                work,
+            )?;
+            left.iter()
+                .zip(&right)
+                .map(|(l, r)| work.add(l, r))
+                .collect()
+        }
+        other => other,
+    }
+}
+
+/// How many times a trace panel may halve where its section jets refuse.
+pub(crate) const SECTION_SPLITS: u32 = 16;
+
 fn integrate_face(
     face: &Curved<'_>,
     compiled: &Compiled,
@@ -1436,6 +1547,26 @@ fn integrate_face(
                     continue;
                 }
                 for piece in arc.trace.as_ref().unwrap().pieces() {
+                    // Along a finite patch section, Gauss panels whose error
+                    // follows from the integrand on a disk round each panel.
+                    if face.sections
+                        && !rectangle
+                        && let Some(section) = piece.section_piece()
+                        && !compiled.boundary.has_angles()
+                    {
+                        let program =
+                            crate::integrate::section::arc_program(&compiled.boundary, section);
+                        let values =
+                            crate::integrate::section::arc(&program, section, depth, work)?;
+                        for (sum, value) in sums.iter_mut().zip(values) {
+                            *sum = if arc.reversed {
+                                work.sub(sum, &value)?
+                            } else {
+                                work.add(sum, &value)?
+                            };
+                        }
+                        continue;
+                    }
                     let (lo, hi) = piece.range();
                     let step = (&hi - &lo)
                         / Rational::from_integer(catallax_numbers::Integer::from_u64(count));
@@ -1444,11 +1575,16 @@ fn integrate_face(
                             + &(&step
                                 * &Rational::from_integer(catallax_numbers::Integer::from_u64(i)));
                         let b = &a + &step;
-                        let values = if rectangle {
-                            compiled.boundary.rectangle(piece, &a, &b, work)?
-                        } else {
-                            compiled.boundary.panel(piece, &a, &b, work)?
-                        };
+                        let values = trace_panel(
+                            &compiled.boundary,
+                            piece,
+                            &a,
+                            &b,
+                            rectangle,
+                            face.sections,
+                            0,
+                            work,
+                        )?;
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?

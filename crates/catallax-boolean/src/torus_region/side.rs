@@ -150,113 +150,181 @@ pub(crate) fn target(
             _ => (s, -c),
         };
         let direction = u.scaled(&Real::from(c)).plus(&v.scaled(&Real::from(s)));
-        let mut meridian = Plane {
-            origin: torus.center.clone(),
-            normal: axis.cross(&direction),
-            ref_dir: axis.clone(),
-        };
-        for coordinate in [
-            &mut meridian.origin.x,
-            &mut meridian.origin.y,
-            &mut meridian.origin.z,
-            &mut meridian.normal.x,
-            &mut meridian.normal.y,
-            &mut meridian.normal.z,
-            &mut meridian.ref_dir.x,
-            &mut meridian.ref_dir.y,
-            &mut meridian.ref_dir.z,
-        ] {
-            if coordinate.rational_ref().is_none()
-                && let Some(value) = dec.rational_value(coordinate)?
-            {
-                *coordinate = value.into();
-            }
+        if let Some(winding) = meridian(model, &mut fork, face, chart, &direction, dec)? {
+            return Ok(winding);
         }
-        let plane = fork.geom_mut().add_surface(Surface::Plane(meridian));
-        let mut lowest: Option<(Real, Sign)> = None;
-        let mut transverse = true;
-        'boundary: for lp in &f.loops {
-            let Loop::Coedges(coedges) = model.loop_(*lp) else {
-                continue;
-            };
-            for coedge in coedges {
-                let coedge = model.coedge(*coedge);
-                let edge = model.edge(coedge.edge).clone();
-                let (from, to) = natural_ends(model, coedge.edge);
-                let hits = match meridian_hits(&mut fork, edge.curve, plane, dec)? {
-                    None => {
-                        transverse = false;
-                        break 'boundary;
-                    }
-                    Some(hits) => hits,
-                };
-                for (point, tangent) in hits {
-                    let position = fork.geom().position(point);
-                    if sign(
-                        &position.minus(&torus.center).dot(&direction),
-                        dec,
-                        "boolean.classify-ambiguous",
-                    )? != Sign::Positive
-                        || !on_arc(
-                            &fork,
-                            edge.curve,
-                            from,
-                            to,
-                            point,
-                            dec,
-                            "boolean.classify-ambiguous",
-                        )?
-                    {
-                        continue;
-                    }
-                    for endpoint in [from, to].into_iter().flatten() {
-                        if coincident(
-                            fork.geom().same_point(endpoint, point, dec),
-                            "boolean.classify-ambiguous",
-                        )? {
-                            transverse = false;
-                            break 'boundary;
-                        }
-                    }
-                    let tangent = oriented(&tangent, product(edge.sense, coedge.sense));
-                    let crossing = sign(
-                        &axis.dot(&position.minus(&torus.center).cross(&tangent)),
-                        dec,
-                        "boolean.classify-ambiguous",
-                    )?;
-                    if crossing == Sign::Zero {
-                        transverse = false;
-                        break 'boundary;
-                    }
-                    let height = chart.torus_coordinate(&position);
-                    match &lowest {
-                        None => lowest = Some((height, crossing)),
-                        Some((previous, _)) => {
-                            match sign(&(&height - previous), dec, "boolean.classify-ambiguous")? {
-                                Sign::Negative => lowest = Some((height, crossing)),
-                                Sign::Zero => {
-                                    transverse = false;
-                                    break 'boundary;
-                                }
-                                Sign::Positive => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if transverse && let Some((_, crossing)) = lowest {
-            // The tube stereographic coordinate reverses orientation.
-            // Winding jumps by sign(d azimuth/d edge) on crossing upward.
-            return Ok(match (f.sense, crossing) {
-                (Sense::Same, Sign::Negative) => -1,
-                (Sense::Reversed, Sign::Positive) => 1,
-                _ => 0,
-            });
+    }
+    // The fan leaves gaps of tens of degrees about the axis, so a boundary
+    // that spans a small angle, such as a post's footprint, can lie in one.
+    // Aim at the face's own boundary instead: the middle of each loop's
+    // vertices, then of each edge's two ends, as seen from the axis.
+    for [c, s] in aimed(model, face, &torus.center, &u, &v, dec)? {
+        dec.check_deadline()?;
+        let direction = u.scaled(&Real::from(c)).plus(&v.scaled(&Real::from(s)));
+        if let Some(winding) = meridian(model, &mut fork, face, chart, &direction, dec)? {
+            return Ok(winding);
         }
     }
     Err(refusal(
         "boolean.torus-chart-required",
         "no complete transverse meridian selected a torus face side",
     ))
+}
+
+/// Directions about the axis, in the frame `u`, `v`, toward the middle of
+/// each loop's vertices and of each edge's two ends. Each sums the vertices'
+/// offsets from the centre, read to 64 bits: a sum of directions within less
+/// than a half turn lies between them, and the meridian it picks is checked
+/// exactly like any other.
+fn aimed(
+    model: &Model,
+    face: FaceId,
+    center: &catallax_shapes::Point3,
+    u: &Vector3,
+    v: &Vector3,
+    dec: &mut Decider,
+) -> Result<Vec<[Rational; 2]>, Refusal> {
+    let mut loops = Vec::new();
+    let mut edges = Vec::new();
+    for lp in &model.face(face).loops {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            continue;
+        };
+        let mut sum = [Rational::zero(), Rational::zero()];
+        for coedge in coedges {
+            let (from, to) = natural_ends(model, model.coedge(*coedge).edge);
+            let mut pair = [Rational::zero(), Rational::zero()];
+            let mut ends = 0;
+            for point in [from, to].into_iter().flatten() {
+                let offset = model.geom().position(point).minus(center);
+                for (total, along) in pair.iter_mut().zip([u, v]) {
+                    *total = &*total + &dec.enclose_at(&offset.dot(along), 64)?.mid();
+                }
+                ends += 1;
+            }
+            for (total, part) in sum.iter_mut().zip(&pair) {
+                *total = &*total + part;
+            }
+            if ends == 2 {
+                edges.push(pair);
+            }
+        }
+        loops.push(sum);
+    }
+    loops.extend(edges);
+    loops.retain(|[c, s]| !c.is_zero() || !s.is_zero());
+    Ok(loops)
+}
+
+/// The face's winding target from the meridian half-plane through the axis
+/// toward `direction`, or `None` where that meridian meets no boundary or
+/// meets it at a vertex, tangentially or at two equal heights.
+fn meridian(
+    model: &Model,
+    fork: &mut Model,
+    face: FaceId,
+    chart: &Projection,
+    direction: &Vector3,
+    dec: &mut Decider,
+) -> Result<Option<i64>, Refusal> {
+    let f = model.face(face);
+    let surface = crate::geometry::chart(model.geom().surface(f.surface));
+    let Surface::Torus(torus) = surface.as_ref() else {
+        unreachable!("torus face");
+    };
+    let axis = torus.axis.clone();
+    let mut plane_definition = Plane {
+        origin: torus.center.clone(),
+        normal: axis.cross(direction),
+        ref_dir: axis.clone(),
+    };
+    for coordinate in [
+        &mut plane_definition.origin.x,
+        &mut plane_definition.origin.y,
+        &mut plane_definition.origin.z,
+        &mut plane_definition.normal.x,
+        &mut plane_definition.normal.y,
+        &mut plane_definition.normal.z,
+        &mut plane_definition.ref_dir.x,
+        &mut plane_definition.ref_dir.y,
+        &mut plane_definition.ref_dir.z,
+    ] {
+        if coordinate.rational_ref().is_none()
+            && let Some(value) = dec.rational_value(coordinate)?
+        {
+            *coordinate = value.into();
+        }
+    }
+    let plane = fork
+        .geom_mut()
+        .add_surface(Surface::Plane(plane_definition));
+    let mut lowest: Option<(Real, Sign)> = None;
+    for lp in &f.loops {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            continue;
+        };
+        for coedge in coedges {
+            let coedge = model.coedge(*coedge);
+            let edge = model.edge(coedge.edge).clone();
+            let (from, to) = natural_ends(model, coedge.edge);
+            let Some(hits) = meridian_hits(fork, edge.curve, plane, dec)? else {
+                return Ok(None);
+            };
+            for (point, tangent) in hits {
+                let position = fork.geom().position(point);
+                if sign(
+                    &position.minus(&torus.center).dot(direction),
+                    dec,
+                    "boolean.classify-ambiguous",
+                )? != Sign::Positive
+                    || !on_arc(
+                        fork,
+                        edge.curve,
+                        from,
+                        to,
+                        point,
+                        dec,
+                        "boolean.classify-ambiguous",
+                    )?
+                {
+                    continue;
+                }
+                for endpoint in [from, to].into_iter().flatten() {
+                    if coincident(
+                        fork.geom().same_point(endpoint, point, dec),
+                        "boolean.classify-ambiguous",
+                    )? {
+                        return Ok(None);
+                    }
+                }
+                let tangent = oriented(&tangent, product(edge.sense, coedge.sense));
+                let crossing = sign(
+                    &axis.dot(&position.minus(&torus.center).cross(&tangent)),
+                    dec,
+                    "boolean.classify-ambiguous",
+                )?;
+                if crossing == Sign::Zero {
+                    return Ok(None);
+                }
+                let height = chart.torus_coordinate(&position);
+                match &lowest {
+                    None => lowest = Some((height, crossing)),
+                    Some((previous, _)) => {
+                        match sign(&(&height - previous), dec, "boolean.classify-ambiguous")? {
+                            Sign::Negative => lowest = Some((height, crossing)),
+                            Sign::Zero => return Ok(None),
+                            Sign::Positive => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The tube stereographic coordinate reverses orientation. Winding jumps
+    // by sign(d azimuth/d edge) on crossing upward.
+    Ok(lowest.map(|(_, crossing)| match (f.sense, crossing) {
+        (Sense::Same, Sign::Negative) => -1,
+        (Sense::Reversed, Sign::Positive) => 1,
+        _ => 0,
+    }))
 }

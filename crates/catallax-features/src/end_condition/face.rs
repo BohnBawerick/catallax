@@ -680,17 +680,32 @@ pub(crate) fn start(
     let shifted_profile = shifted(profile, &offset);
     let target_step = behind.step(target_id).expect("checked target");
     let column = match &target_step.op {
-        Operation::Torus { .. } => {
-            let cap = toroidal::AnnularCap::compile(
-                &behind,
-                target_id,
-                profile_id,
-                authored,
-                Some(reference),
-                dec,
-            )?;
-            cap.build(model, target_body, &shifted_profile, step, dec)?
-        }
+        Operation::Torus { .. } => match toroidal::AnnularCap::compile(
+            &behind,
+            target_id,
+            profile_id,
+            authored,
+            Some(reference),
+            dec,
+        ) {
+            Ok(cap) => cap.build(model, target_body, &shifted_profile, step, dec)?,
+            // Other profiles start on the torus's trimmed face through the
+            // general first-hit path, as on any evaluated torus.
+            Err(error) if may_retry(&error) => {
+                limit(
+                    model,
+                    &behind,
+                    target,
+                    (profile_id, &shifted_profile),
+                    authored,
+                    Some(face),
+                    step,
+                    dec,
+                )?
+                .0
+            }
+            Err(error) => return Err(error),
+        },
         Operation::Sphere { .. } | Operation::Cylinder { .. } | Operation::Cone { .. }
             if !matches!(
                 model.geom().surface(model.face(face).surface),

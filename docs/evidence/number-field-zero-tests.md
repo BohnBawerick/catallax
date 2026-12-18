@@ -92,30 +92,13 @@ from the slot's plane across the bore, as in its stock-frustum sibling
 `a_slot_past_a_bore_ends_on_the_outside_face`, so the expected volume is the
 integral of the full chord band. The build gives 86.876, which matches it.
 
-## Known limit: joining the posts
+## Joining the posts
 
-Each post builds, but the union of a post with its frustum still runs out of
-work at 100M. Its sign decisions come from one path. The Boolean probes the
-shared cone face (`probed_region::locate`), intersects the probe curve with
-the cone (`intersect_curve_surface`), and reduces the polynomial system with
-exact coefficients (`algebraic_solve.rs`). Each step of that reduction proves
-a coefficient zero. The coefficients hold the probe point's nested square
-roots, and many of their zeros hold only at the real square roots, because
-`sqrt 6` and `sin 5` both lie in `Q(cos 5)`. Each such proof needs the norms
-of up to four levels, about 1,500 bits of height bound and 50 to 170 primes:
-0.5M to 4M of work. At a 2,000M allowance the widening join proved 1,608 such
-zeros with 1,008M of work, spent 775M on one more that no exact method
-settled, and still ran out.
-
-Three changes could close it, none in this change:
-
-- detect a radicand that is a square in the base field and replace its square
-  root by that element, so the zeros above become zeros of the base field with
-  no norms;
-- keep the program and its residues across the decisions of one request, as
-  the decider already keeps root enclosures, so each step of the reduction pays
-  only for its new terms;
-- probe the shared face from points with rational coordinates.
+Each post builds, but on this change alone the union of a post with its
+frustum still runs out of work at 100M. Its locates of shared-carrier samples
+on the cone faces spent the allowance. [Shared-face probes on 5 degree
+cones](shared-face-probes.md) gives the cause and the changes that build both
+joins within 100M.
 
 ## Measurements
 

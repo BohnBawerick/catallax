@@ -238,6 +238,77 @@ fn w4_a_rectangle_debosses_inside_a_bore() {
     assert!(roles.contains(&Role::End), "{roles:?}");
 }
 
+/// SolidDraft's rod: a sketch circle of radius 20 extruded 40. Its wall's
+/// seam direction is as long as its radius. W1's rectangle, sketched on a
+/// plane turned to stand on x = 20, embossed by 1.
+#[test]
+fn a_wrap_onto_an_extruded_circle_builds() {
+    let rectangle = json!([[
+        {"kind":"line","id":"a","to":["5","17"]},
+        {"kind":"line","id":"b","to":["5","23"]},
+        {"kind":"line","id":"c","to":["-5","23"]},
+        {"kind":"line","id":"d","to":["-5","17"]}
+    ]]);
+    let recipe = recipe(
+        "extruded rod",
+        vec![
+            json!({"id":"circle","op":"sketch","plane":pose(["1","0","0","0"],["0","0","0"]),
+                "loops":[[{"kind":"circle","id":"rim","centre":["0","0"],"radius":"20"}]]}),
+            json!({"id":"rod","op":"extrude","profile":"circle","distance":"40"}),
+        ],
+        pose(["-1", "-1", "-1", "-1"], ["20", "0", "0"]),
+        rectangle,
+        wrap(
+            "rod",
+            json!({"step":"rod","role":{"side":{"segment":"rim"}}}),
+            "emboss",
+            Some("1"),
+        ),
+    );
+    let (volume, roles) = wrapped(&recipe);
+    near(
+        "extruded rod",
+        volume,
+        PI * 400.0 * 40.0 + 61.5,
+        2.0 * 60.0 + 32.0,
+    );
+    assert!(roles.contains(&Role::End), "{roles:?}");
+}
+
+/// A bore cut through a block by an extruded sketch circle of radius 15,
+/// with W4's rectangle debossed by 1 into its wall. The block's sides run
+/// along the axis, farther from it than the deboss reaches.
+#[test]
+fn a_wrap_into_a_cut_bore_builds() {
+    let recipe = recipe(
+        "cut bore",
+        vec![
+            json!({"id":"block","op":"block","size":["60","60","40"],
+                "pose":pose(["1","0","0","0"],["0","0","0"])}),
+            json!({"id":"circle","op":"sketch","plane":pose(["1","0","0","0"],["0","0","-1"]),
+                "loops":[[{"kind":"circle","id":"hole","centre":["30","30"],"radius":"15"}]]}),
+            json!({"id":"bore","op":"extrude","profile":"circle","distance":"42"}),
+            json!({"id":"plate","op":"boolean","kind":"subtract","target":"block","tool":"bore"}),
+        ],
+        pose(["1", "0", "1", "0"], ["45", "30", "20"]),
+        rectangle(),
+        wrap(
+            "plate",
+            json!({"step":"bore","role":{"side":{"segment":"hole"}}}),
+            "deboss",
+            Some("1"),
+        ),
+    );
+    let (volume, roles) = wrapped(&recipe);
+    near(
+        "cut bore",
+        volume,
+        144_000.0 - PI * 225.0 * 40.0 - 60.0 * (1.0 + 1.0 / 30.0),
+        2.0 * 60.0 + 32.0,
+    );
+    assert!(roles.contains(&Role::End), "{roles:?}");
+}
+
 /// On a plane the wrap is exact: the exact evaluator builds it, and the
 /// raised volume is exactly the area times the height.
 #[test]

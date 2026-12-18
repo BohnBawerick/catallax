@@ -64,6 +64,10 @@ A h (1 - h / 2R), or A h (1 + h / 2R) when it sinks outward from a bore.
 | W3 parallelogram with helical sides, scribe | 4 | 7.6e-8 mm | 161,718 | 50265.482457 | 50265.482457 |
 | W3 emboss 1 | 4 | 8.0e-8 mm | 316,061 | 50314.682457 | 50314.682457 |
 | W4 rectangle in a 30 mm bore, deboss 1 | 4 | 6.9e-10 mm | 285,693 | 50203.482457 | 50203.482457 |
+| W1 on a rod extruded from a sketch circle, emboss 1 | 4 | 1.6e-9 mm | 193,854 | 50326.982457 | 50326.982457 |
+| W4 in a bore cut through a block by an extruded circle, deboss 1 | 4 | 6.9e-10 mm | 222,812 | 115663.666118 | 115663.666118 |
+
+The last two rows are SolidDraft's own constructions: a cylinder made by extruding a sketch circle keeps a seam direction as long as its radius, and a cut bore sits among block faces that run along the axis.
 
 Every volume is within 2e-4 mm^3 of the ideal; the test allows the tolerance
 times the area of the walls and cap. On the rectangle cases the largest

@@ -667,7 +667,6 @@ impl Operation {
             Operation::Sweep { .. } => "sweep",
             Operation::Loft { .. } => "loft",
             Operation::Wrap { .. } => "wrap",
-            Operation::Pattern { .. } => "pattern",
             Operation::Fill { .. } => "fill",
             Operation::Pattern { .. } => "pattern",
             Operation::Mirror { .. } => "mirror",

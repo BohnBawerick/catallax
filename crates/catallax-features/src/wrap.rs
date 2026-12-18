@@ -281,22 +281,27 @@ struct Frame {
 }
 
 impl Frame {
+    /// The cylinder's frame in rational unit vectors. Its axis and seam
+    /// direction may have any length: an extruded circle's seam direction
+    /// is as long as its radius. A seam whose length is not rational gives
+    /// way to another rational unit direction square to the axis.
     fn of(cylinder: &Cylinder) -> Result<Self, Refusal> {
         let bad = || {
             refused(
                 "wrap.face",
-                "a wrap onto a cylinder needs a rational axis, seam direction and radius",
+                "a wrap onto a cylinder needs a rational origin and radius, and an axis of rational direction and length",
             )
         };
         let origin = cylinder.origin.as_rational().ok_or_else(bad)?;
-        let axis = cylinder.axis.as_rational().ok_or_else(bad)?;
-        let seam = cylinder.ref_dir.as_rational().ok_or_else(bad)?;
+        let axis = unit(&cylinder.axis.as_rational().ok_or_else(bad)?).ok_or_else(bad)?;
         let radius_sq = cylinder.radius_sq.rational_ref().cloned().ok_or_else(bad)?;
         let radius = crate::extrude::sqrt(&radius_sq).ok_or_else(bad)?;
-        if axis.norm_squared() != q(1) || seam.norm_squared() != q(1) || !axis.dot(&seam).is_zero()
-        {
-            return Err(bad());
-        }
+        let seam = cylinder
+            .ref_dir
+            .as_rational()
+            .map(|r| r.minus(&axis.scaled(&r.dot(&axis))))
+            .and_then(|r| unit(&r))
+            .unwrap_or_else(|| square_to(&axis));
         let third = axis.cross(&seam);
         Ok(Self {
             origin,
@@ -311,6 +316,30 @@ impl Frame {
     fn height(&self, p: &RPoint3) -> Rational {
         p.minus(&self.origin).dot(&self.axis)
     }
+}
+
+/// The vector scaled to unit length, when its length is rational.
+fn unit(v: &RVector3) -> Option<RVector3> {
+    let length = crate::extrude::sqrt(&v.norm_squared())?;
+    (!length.is_zero()).then(|| v.scaled(&(&q(1) / &length)))
+}
+
+/// A rational unit vector square to the rational unit vector a: the image
+/// of a coordinate axis under the reflection that takes another coordinate
+/// axis e to a, which keeps lengths and right angles.
+fn square_to(a: &RVector3) -> RVector3 {
+    let parts = [&a.x, &a.y, &a.z];
+    let k = (0..3).min_by_key(|i| parts[*i].abs()).expect("three parts");
+    let e = |i: usize| {
+        let mut c = [q(0), q(0), q(0)];
+        c[i] = q(1);
+        RVector3::new(c[0].clone(), c[1].clone(), c[2].clone())
+    };
+    // u = e_k - a is not zero: a has a part larger than its smallest.
+    let u = e(k).minus(a);
+    let j = (k + 1) % 3;
+    let uj = [&u.x, &u.y, &u.z][j].clone();
+    e(j).minus(&u.scaled(&(&(&q(2) * &uj) / &u.norm_squared())))
 }
 
 /// The local frame the wrapped outline is centred in: its seam and third
@@ -1074,7 +1103,7 @@ fn plan(
         let unproven = || {
             refused(
                 "wrap.clearance-unproven",
-                "a raised or sunk wrap is checked only against coaxial cylinders and planes square to the axis",
+                "a raised or sunk wrap is checked only against coaxial cylinders and planes square to or along the axis",
             )
         };
         for other in model.faces_of_body(body) {
@@ -1104,9 +1133,20 @@ fn plan(
                     else {
                         return Err(unproven());
                     };
-                    let level = frame.height(&origin);
-                    if !normal.cross(&frame.axis).is_zero() || (level >= lowest && level <= highest)
-                    {
+                    if normal.cross(&frame.axis).is_zero() {
+                        // Square to the axis: clear above or below the region.
+                        let level = frame.height(&origin);
+                        if level >= lowest && level <= highest {
+                            return Err(unproven());
+                        }
+                    } else if normal.dot(&frame.axis).is_zero() {
+                        // Along the axis: clear when farther from it than the
+                        // outer radius.
+                        let reach = origin.minus(&frame.origin).dot(&normal);
+                        if &reach * &reach <= &(&outer * &outer) * &normal.norm_squared() {
+                            return Err(unproven());
+                        }
+                    } else {
                         return Err(unproven());
                     }
                 }

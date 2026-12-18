@@ -57,10 +57,35 @@ impl Net {
         Self::of_patch(patch)
     }
 
+    /// The nets that hold a support: a rational patch's, every chart's of an
+    /// atlas, or a Bezier extrusion's one span, under the conditions of
+    /// [`Net::of`].
+    pub(crate) fn all_of(surface: &Surface) -> Option<Vec<Self>> {
+        match surface {
+            Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
+                Some(vec![Self::of_patch(patch)?])
+            }
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => atlas
+                .charts()
+                .iter()
+                .map(|chart| Self::of_patch(chart.patch()))
+                .collect(),
+            Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) => {
+                Some(vec![Self::of_carrier(extrusion.carrier())?])
+            }
+            _ => None,
+        }
+    }
+
     /// The net of one rational patch, such as a chart of an atlas, under the
     /// same conditions as [`Net::of`].
     pub(crate) fn of_patch(patch: &RationalPatch) -> Option<Self> {
-        let carrier = patch.carrier();
+        Self::of_carrier(patch.carrier())
+    }
+
+    /// The net of a one-span carrier with finite controls and strictly
+    /// positive weights.
+    fn of_carrier(carrier: &catallax_shapes::BSplineSurface) -> Option<Self> {
         let count = carrier.control_count();
         let degrees = carrier.degrees();
         if count[0] != degrees[0] + 1 || count[1] != degrees[1] + 1 {
@@ -225,8 +250,9 @@ impl Net {
 }
 
 /// Whether the ray from `origin` along `direction` is proved clear of a
-/// rational patch support: a net wholly to one side of a plane through the
-/// ray's line, or wholly behind its origin, holds no point of the ray.
+/// rational patch support, of every chart of an atlas or of a Bezier
+/// extrusion's patch: a net wholly to one side of a plane through the ray's
+/// line, or wholly behind its origin, holds no point of the ray.
 pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &Vector3) -> bool {
     fn clear(net: &Net, from: &Box3, along: &Box3, normals: &[Box3], depth: u32) -> bool {
         // The plane through the line that most nearly hugs the net: the
@@ -253,7 +279,7 @@ pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &V
                     .iter()
                     .all(|part| clear(part, from, along, normals, depth - 1)))
     }
-    let Some(net) = Net::of(surface) else {
+    let Some(nets) = Net::all_of(surface) else {
         return false;
     };
     let along = vector(direction);
@@ -262,7 +288,11 @@ pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &V
         .map(|axis| cross(along, unit(axis)))
         .filter(|normal| normal.iter().any(|x| !x.contains_zero()))
         .collect();
-    normals.len() >= 2 && clear(&net, &point(origin), &along, &normals, POINT_DEPTH)
+    let from = point(origin);
+    normals.len() >= 2
+        && nets
+            .iter()
+            .all(|net| clear(net, &from, &along, &normals, POINT_DEPTH))
 }
 
 /// A parameter of a span as a fraction of its width, with an odd denominator

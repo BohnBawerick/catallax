@@ -110,6 +110,19 @@ fn classify(
     });
     let mut rejected_direction = None;
     if let Some((surface, direction)) = normal {
+        // A ray that crosses plane faces alone needs no exact meeting with a
+        // curved support. When control nets do not prove the cap normal's ray
+        // clear of every curved face, a ray aimed at a plane's origin that
+        // they do prove clear is counted first.
+        if let Some(aimed) = aimed_past_curved(model, faces, point, &direction)
+            && let Some(inside) = ray_parity_owned(model, faces, point, aimed, dec)?
+        {
+            return Ok(Some(if inside {
+                Containment::Inside
+            } else {
+                Containment::Outside
+            }));
+        }
         if let Some(inside) = ray_parity_owned(model, faces, point, direction, dec)? {
             return Ok(Some(if inside {
                 Containment::Inside
@@ -150,6 +163,41 @@ fn classify(
         "no rational ray avoided the face boundaries",
     ))
 }
+/// A direction from `point` to the origin of one of the plane faces whose
+/// ray control nets prove clear of every other face, when they do not prove
+/// the ray along `normal` clear. `None` when every other face is a plane,
+/// when the ray along `normal` is already clear, or when no aimed ray is.
+/// Only supports with control nets are ever proved clear.
+fn aimed_past_curved(
+    model: &Model,
+    faces: &[FaceId],
+    point: &Point3,
+    normal: &Vector3,
+) -> Option<Vector3> {
+    let surface = |face: FaceId| model.geom().surface(model.face(face).surface);
+    let curved: Vec<&Surface> = faces
+        .iter()
+        .map(|&face| surface(face))
+        .filter(|support| !matches!(support, Surface::Plane(_)))
+        .collect();
+    let clear = |direction: &Vector3| {
+        curved
+            .iter()
+            .all(|support| crate::carrier_bounds::ray_misses_patch(support, point, direction))
+    };
+    if curved.is_empty() || clear(normal) {
+        return None;
+    }
+    faces.iter().find_map(|&face| {
+        let Surface::Plane(plane) = surface(face) else {
+            return None;
+        };
+        let direction = plane.origin.minus(point);
+        // A direction whose length is not proved positive is passed over.
+        (direction.norm_squared().approx().lo() > 0.0 && clear(&direction)).then_some(direction)
+    })
+}
+
 /// Whole wall patches tried, nearest first, for an aimed ray.
 const AIMED_PATCHES: usize = 8;
 /// Where on a wall patch an aimed ray is sent, as fractions of its span. The

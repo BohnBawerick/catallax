@@ -1672,13 +1672,13 @@ fn build_inner_kind_on(
                 dec,
             )?,
             Curve::Ellipse(ellipse) => {
-                analytic::validate_ellipse(
-                    ellipse,
-                    &edge.parameters,
-                    edge.vertices[0] == edge.vertices[1],
-                    dec,
-                )?;
-                elliptic_rims.insert(edge_index);
+                let closed = edge.vertices[0] == edge.vertices[1];
+                analytic::validate_ellipse(ellipse, &edge.parameters, closed, dec)?;
+                // A complete rim bounds an elliptic wall. An arc, such as the
+                // mitre where two rounds meet, lies on planes and cylinders.
+                if closed {
+                    elliptic_rims.insert(edge_index);
+                }
             }
             _ => {
                 return Err(bad(
@@ -1756,24 +1756,35 @@ fn build_inner_kind_on(
             )?;
             check_distinct_boundary_vertices(face, &definition.edges, dec)?;
         }
-        for trim in face.loops.iter().flatten() {
-            dec.charge_work(1)?;
-            if trim.edge >= curves.len() {
-                return Err(bad("definition", "trim names an invalid edge index"));
-            }
-            if matches!(face.surface, Surface::EllipticCylinder(_)) {
-                elliptic_rims.remove(&trim.edge);
-            }
-            if matches!(definition.edges[trim.edge].curve, Curve::Ellipse(_))
-                && !matches!(
-                    face.surface,
-                    Surface::Plane(_) | Surface::EllipticCylinder(_)
-                )
-            {
-                return Err(bad(
-                    "trim",
-                    "elliptic rims need a plane or elliptic cylinder",
-                ));
+        for (row, boundary) in face.loops.iter().enumerate() {
+            for (use_index, trim) in boundary.iter().enumerate() {
+                dec.charge_work(1)?;
+                if trim.edge >= curves.len() {
+                    return Err(bad("definition", "trim names an invalid edge index"));
+                }
+                if matches!(face.surface, Surface::EllipticCylinder(_)) {
+                    elliptic_rims.remove(&trim.edge);
+                }
+                let edge = &definition.edges[trim.edge];
+                if !matches!(edge.curve, Curve::Ellipse(_)) {
+                    continue;
+                }
+                // An elliptic arc on a circular cylinder is not straight in
+                // its chart, so its use there needs a fitted u/v curve.
+                let fitted_arc = edge.vertices[0] != edge.vertices[1]
+                    && matches!(face.surface, Surface::Cylinder(_))
+                    && native.get(face_index, row, use_index).is_some();
+                if !fitted_arc
+                    && !matches!(
+                        face.surface,
+                        Surface::Plane(_) | Surface::EllipticCylinder(_)
+                    )
+                {
+                    return Err(bad(
+                        "trim",
+                        "an ellipse edge needs a plane, an elliptic cylinder, or a circular cylinder with a fitted u/v curve",
+                    ));
+                }
             }
         }
         surfaces.push(geometry.geom_mut().add_surface(face.surface.clone()));

@@ -67,6 +67,22 @@ fn bar_with_recess(x: [&str; 2], y: [&str; 2], z0: &str, length: &str) -> Recipe
     ])
 }
 
+/// SolidDraft's rounded top: a 35 x 25 x 25 block whose four top edges have
+/// rounds of radius 2. The rounds meet in elliptic mitres, and the writer gives
+/// their u/v curves as splines over the mitres' angles, in decimals.
+fn rounded_top() -> Recipe {
+    let side = |segment: &str| {
+        json!({"between": [{"step": "block", "role": "end"},
+            {"step": "block", "role": {"side": {"segment": segment}}}]})
+    };
+    recipe(vec![
+        sketch("base", "0", rectangle(["0", "35"], ["0", "25"])),
+        extrude("block", "base", "25"),
+        json!({"id": "round", "op": "fillet", "body": "block", "radius": "2",
+            "edges": [side("a"), side("b"), side("c"), side("d")]}),
+    ])
+}
+
 /// SolidDraft's P13 pocket part: a 30 x 24 x 12 block with pockets 6 and 4 deep.
 fn pockets() -> Recipe {
     recipe(vec![
@@ -234,6 +250,77 @@ fn recesses_across_the_cylinder_seam_reopen_exactly() {
         // Away from the seam, and along the whole bar, as before.
         reopens_exactly(&bar_with_recess(["-15", "15"], ["6", "16"], "10", "20"));
         reopens_exactly(&bar_with_recess(["-6", "6"], ["6", "16"], "-5", "50"));
+    });
+    assert!(!work.exhausted);
+}
+
+#[test]
+fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
+    let ((), work) = with_operation_budget(400_000_000, || {
+        let (_, _, bytes) = written(&rounded_top());
+        let sha = sha256_hex(&bytes);
+        // The tolerant reader alone admits the block. Its mitres' u/v splines
+        // start at the decimal 1.5707963267948966, whose nearest binary64
+        // value lies below the spline's interval.
+        let native = catallax_import::tolerant::admission::import_step(
+            &bytes,
+            &sha,
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert_eq!(native.bodies().len(), 1);
+        assert_eq!(native.body_failures().count(), 0);
+        // The default opening admits it numerically, mitres and all.
+        let opened = opened::open_step(
+            &bytes,
+            &sha,
+            &StepId::new("part").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert_eq!(opened.bodies()[0].tier(), Tier::RepairedSolid);
+        assert!(opened.bodies()[0].refusal().is_none());
+        let part = DirectSolid::from_opened(Arc::new(opened), 0, &mut Decider::default()).unwrap();
+        // The top rises with its rounds, and the walls grow under them.
+        let (_, raised) = edit(
+            &part,
+            Edit::OffsetFace {
+                face: plane(&part, 2, "25"),
+                distance_mm: r("1"),
+            },
+        );
+        assert_eq!(largest(&raised, 2), r("26"));
+        // A wall moves out with its round, and the rounds along the top stretch.
+        let (_, moved) = edit(
+            &part,
+            Edit::MoveFace {
+                face: plane(&part, 0, "35"),
+                translation_mm: [r("1"), r("0"), r("0")],
+                turn: None,
+            },
+        );
+        assert_eq!(largest(&moved, 0), r("36"));
+        let (_, offset) = edit(
+            &part,
+            Edit::OffsetFace {
+                face: plane(&part, 1, "0"),
+                distance_mm: r("1"),
+            },
+        );
+        assert_eq!(offset.iter().map(|p| p[1].clone()).min().unwrap(), r("-1"));
+        // Deleting a round removes the chain and restores the sharp block.
+        let round = part
+            .faces()
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Cylinder(..)))
+            .unwrap()
+            .name
+            .clone();
+        let (sharp, corners) = edit(&part, Edit::DeleteFillet { face: round });
+        assert_eq!(sharp.faces().len(), 6);
+        assert!(corners.contains(&["35", "25", "25"].map(r)));
     });
     assert!(!work.exhausted);
 }

@@ -161,3 +161,26 @@ pub(super) fn curve(
     };
     Ok((profile.curve(), [start, end]))
 }
+
+/// An elliptic arc between two distinct vertices, such as the mitre where
+/// two rounds meet. Its parameter is the eccentric angle from the major axis,
+/// as the kernel's ellipse has it, and it runs the way the file's curve runs.
+pub(super) fn arc(
+    edge: &crate::OrientedEdge,
+    dec: &mut Decider,
+) -> Result<(Curve, [Rational; 2]), ImportError> {
+    let crate::Curve::Ellipse(frame, first, second) = &edge.curve else {
+        unreachable!("only ellipse edges use this parameterization");
+    };
+    let profile = Profile::new(frame.clone(), [first.clone(), second.clone()], dec)?;
+    let [start, _] = profile.parameters(&edge.start.point, dec)?;
+    let [mut end, _] = profile.parameters(&edge.end.point, dec)?;
+    if edge.curve_same_sense {
+        if end <= start {
+            end = &end + &turn();
+        }
+    } else if end >= start {
+        end = &end - &turn();
+    }
+    Ok((profile.curve(), [start, end]))
+}

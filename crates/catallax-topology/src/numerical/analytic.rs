@@ -35,9 +35,6 @@ pub(super) fn validate_ellipse(
     closed: bool,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    if !closed {
-        return Err(bad("trim", "an ellipse edge must be a complete rim"));
-    }
     catallax_shapes::Ellipse::new(
         ellipse.center.clone(),
         ellipse.normal.clone(),

@@ -32,6 +32,8 @@ Every result is a rational construction, apart from the rounded 30 degree turn, 
 
 Two agreed cases already build with unchanged paths. Two sequential `OffsetFace` edits move two adjacent walls of a box out (`14412-offset-face-adjacent-walls-out`). `ReplaceFace` with the plane z = 15 replaces a block's top (`cov-replace-face-top-onto-a-plane`).
 
+The four-round `4492` block, whose rounds meet in elliptical mitres, takes offsets and moves through numerical admission; see [app-written rounded top](app-written-rounded-top.md). The import's exact self-intersection check still refuses the source block, whose mitres have the decimal semi-axis r times the square root of 2, so it opens as a numerical solid.
+
 ## No changed answer
 
 Each new rule runs only where main's rule refuses with a `direct.` refusal. Main's rule then runs first on a copy of the faces, which charges no work, so every edit that built on main takes the same path and charges the same work. The turn is a new request. The cone rim replaces a refusal of `plane_vertices`, and the conical hole walls widen a refusal of `hole`. A countersink whose rim on the cylinder is an inner bound keeps main's answer when the cylinder is picked: only the cylinder goes, and the cone left with one rim refuses admission. The tangency test of `DeleteFillet` moved into a function that makes the same calls in the same order.
@@ -39,7 +41,6 @@ Each new rule runs only where main's rule refuses with a `direct.` refusal. Main
 ## Still refused
 
 - Sphere offsets (`2939-offset-face-sphere`). Numerical admission of an edited body has no sphere family, so any edit of a body with a spherical face refuses at admission.
-- Rounds that meet in elliptical mitres and move with a face (the four-round `4492` block). Numerical admission writes lines, circles and B-splines only, and the import's exact self-intersection check also refuses the source block, whose mitres have the decimal semi-axis r times the square root of 2. Deleting the whole chain works, because the mitres go with it.
 - Changes of topology. A probe gave `direct.intersection` for one piece of a split face (`12-offset-one-split-face-piece`) and `direct.topology-change` for a lower top raised to a higher one (`cov-replace-face-step-onto-the-higher-face`). This batch did not try faces parting at a shared corner (`26124`, `26328`) or moves past pins, notches or a hole (`24992`, `26099`, `18301`).
 - `745-offset-face-on-body-with-distant-freeform-boss` and `3283-offset-face-cylinder-wall` were not tried here.
 - Cone offsets, turns of curved supports, and Delete Face with curved neighbours other than blend chains. Curved neighbours need surface extension, which P19 owns.

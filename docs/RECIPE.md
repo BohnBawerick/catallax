@@ -213,6 +213,7 @@ Each operation's section lists the roles it makes. All of them:
 | `imported` | STEP import | `key` |
 | `mesh` | mesh import | none |
 | `cut` | split | none |
+| `fill` | fill | `segment`, absent for a face filled again in a body |
 
 Sketches, paths, booleans, imprints and drafts make no origins.
 
@@ -510,6 +511,8 @@ The implementation composes the existing exact extrusion and draft arrangements.
 Where the draft arrangement refuses an outline made only of lines and circular arcs, such as a slot, a D shape or a rounded rectangle, the B-rep builds the prism face by face. Each line wall is the drafted plane through its line and each arc wall the cone of the draft angle through its arc, the same supports the draft arrangement uses. The top outline moves each line into the material by the depth times the angle's tangent and changes each arc's radius by the same amount, so holes widen as the outside narrows. Neighbours that meet tangentially share a straight generator. At a sharp corner the seam is the two supports' exact intersection curve: a parabola where a line wall meets an arc wall, and a planar conic where two arc walls meet. Every outline the draft arrangement already answers keeps that answer. The build refuses `draft.unsupported-arrangement` when the taper would close a line, an arc or a circle of the outline, turn an arc round, or make the moved outline meet itself; the last check compares the top outline in binary64 with a margin of one part in 10^9 of the profile size. Outlines with ellipses or Bezier curves still refuse.
 
 Drafting narrows the material, so each hole of the profile widens by the same angle. Where the draft arrangement refuses a hole, the B-rep builds the same set as the tapered outer loops less the hole regions tapered by the opposite angle. This covers profiles whose loops nest at most one deep. The hole walls keep their `side.segment` origins from this step.
+
+An outline with an ellipse or a Bezier curve has no exact tapered wall, because its offset is not a rational curve. The exact build refuses it as before, and `requires_numerical` reports the step. The numerical evaluator, under its stated tolerance as for helical sweeps, fits each wall to the true draft surface instead: its segment moved into the material by the height times the angle's tangent. Each wall is a bicubic patch over its own face. Its side rows are the seams with its neighbours: a shared straight generator at a tangent junction, and at a sharp corner the curve where the two drafted walls meet, solved at each height. Neighbours share these rows and the caps share the bottom and top rows, so the walls close exactly. A curved wall is split so that each piece turns through at most an eighth of a turn, and into bands up the wall where the offset nears a centre of curvature, so that every patch keeps a proved one-to-one projection. Each fit is checked at 32 points per cell against the true draft surface and must lie within a quarter of the tolerance. The fitted build refuses `draft.unsupported-arrangement` when the taper would move a curved wall past its centre of curvature or a sharp corner off its segments.
 
 This uses the support-replacement construction of [OpenCASCADE DraftAngle](https://dev.opencascade.org/doc/refman/html/class_b_rep_offset_a_p_i___draft_angle.html) and SMLib's [draft sweep API](https://github.com/tangency-labs/smlib/blob/main/.agents/operations/sweeps.md#draft_sweep), through Catallax's existing draft checks. Existing draft coverage limits remain visible.
 
@@ -1598,6 +1601,29 @@ With a path, the sheet `S` of section 4.23 cuts `A` into pieces: the closures of
 - **A sheet must cut through.** A sheet that ends inside the target would leave a face inside the material, which a solid cannot hold. The alternative, extending the sheet past its edges, would make geometry the recipe did not ask for; the kernel's exact sheet extension (`SplineSurfaceBody::extend`) does that as a separate step.
 
 The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds the sheet past the same sphere along `d`, imprints it on the target, keeps the sheet's pieces inside the target and sews each cell, pairing the uses of each sheet edge from the faces' senses. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
+
+### 4.25 Fill
+
+Version 6 adds `fill`: a sheet spanning a closed chain of curves, or a body with one face left out and filled again.
+
+| Parameter | Value |
+|---|---|
+| `boundary` | a path `C` of three or more line and arc segments that ends where it starts |
+| `body` | in place of `boundary`: a body `A` |
+| `face` | with `body`: an origin pattern matching exactly one face `F` of `A` |
+
+**Definition.** Each segment of `C` is a rational Bezier curve with rational controls and weights: a line of degree 1, and an arc of degree 2 whose middle control is where its end tangents meet, with weights 1, 1 and 2 / (1 + cos t) for an arc that turns by `t`. With four segments the sheet is the bilinearly blended Coons patch of the four curves, the first and third as opposite sides. With any other count each segment splits at its parameter middle, and one four-sided Coons patch fills each corner of `C`: its sides are the two half segments at the corner and the two straight lines from their split points to the centre, the mean of all split points. Before blending, each curve's weights are scaled, and one straight side is reparametrised, so that neighbouring curves share their corner weights. Each patch is then an exact rational patch whose four rows are its boundary curves.
+
+With `body`, `F` must have one loop of four line or arc edges. The result is `A` with `F` replaced by the Coons patch of those edges, sewn to the same edges.
+
+**Names.** `fill` with `segment`, the boundary segment a patch starts at, for each patch of a sheet; with four segments the one patch takes the first segment's id. With `body`, the filled face is `fill` with no segment, and every other face of `A` keeps its origins.
+
+**Impossible.** Fewer than three segments, a path that does not end where it starts, or a helix or spline segment. The B-rep refuses with `fill.unsupported-boundary`: an arc of half a turn or more, which can be split into two path segments; a face with other than one loop of four line or arc edges; four arcs and no line, whose corner weights the fill cannot match without a degree change; and blended weights that are not all positive. A face pattern that matches no face, or several, refuses `fill.face`.
+
+- **Position continuity only.** The sheet meets its boundary curves exactly but takes no tangent from neighbouring faces. A tangent (G1) fill would need the neighbours' cross-boundary derivatives and is a separate operation.
+- **A centre at the mean of the split points.** The alternative, a centre chosen to minimise area or bending, is not rational in general.
+
+The fill follows S. A. Coons, *Surfaces for computer-aided design of space forms* (MIT, 1967). The field kernel refuses `fill` with `field.unsupported-operation`.
 
 ## 5. On-disk form
 

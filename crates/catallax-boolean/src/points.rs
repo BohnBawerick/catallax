@@ -981,7 +981,21 @@ fn probe_start(
     let p = model.geom().position(point);
     let tangent = tangent_at(model.geom(), edge.curve, point, dec)?[1].clone();
     let tangent = oriented(&tangent, product(edge.sense, coedge.sense));
-    let inward = oriented(&surface.normal_at(&p, dec)?, f.sense).cross(&tangent);
+    // A start on a refined pair curve takes the normal from the curve's own
+    // source span at the parameters it placed: the start's enclosure can be
+    // too wide to rule out the charts that do not hold it.
+    let normal = match (model.geom().curve(edge.curve), surface) {
+        (
+            catallax_shapes::Curve::PatchPair(branch),
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)),
+        ) => branch.source_normal(atlas, &p, dec)?,
+        _ => None,
+    };
+    let normal = match normal {
+        Some(normal) => normal,
+        None => surface.normal_at(&p, dec)?,
+    };
+    let inward = oriented(&normal, f.sense).cross(&tangent);
     let scale = match surface {
         Surface::Cylinder(s) => size_upper(&s.radius(), dec)?,
         Surface::Sphere(s) => size_upper(&s.radius, dec)?,
@@ -1158,9 +1172,14 @@ pub(crate) fn find<T>(
     dec: &mut Decider,
     mut accept: impl FnMut(&mut Model, PointId, &Point3, &mut Decider) -> Result<Option<T>, Refusal>,
 ) -> Result<T, Refusal> {
-    let interior = catallax_topology::BezierExtrusionBand::of_face(model, face, dec)?
-        .map(|band| band.interior_point(dec))
-        .transpose()?;
+    // A face a pair curve trims is no band; its probes find the witness.
+    let interior = if crate::geometry::trimmed_by_pair_curve(model, face) {
+        None
+    } else {
+        catallax_topology::BezierExtrusionBand::of_face(model, face, dec)?
+            .map(|band| band.interior_point(dec))
+            .transpose()?
+    };
     if let Some(position) = interior {
         let point = model
             .geom_mut()

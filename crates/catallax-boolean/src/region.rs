@@ -1030,9 +1030,23 @@ impl RegionCache {
                 model.geom().surface(f.surface),
                 Surface::Torus(_) | Surface::TorusSheet(_)
             )
-            && let Some(location) = crate::probed_region::locate(model, face, point, dec)?
         {
-            return Ok(location);
+            match crate::probed_region::locate(model, face, point, dec) {
+                Ok(Some(location)) => return Ok(location),
+                Ok(None) => {}
+                // Where the probe cannot follow its section, a point defined
+                // on a curve that lies on the surface is located by the face's
+                // own complete chart, when the face is one.
+                Err(error) => {
+                    if crate::geometry::defined_on_incident_curve(model, f.surface, point)
+                        && let Some(location) = chart_location(model, face, point, dec)?
+                    {
+                        dec.note_fact_decision();
+                        return Ok(location);
+                    }
+                    return Err(error);
+                }
+            }
         }
         let mut surface = crate::geometry::chart(model.geom().surface(f.surface)).into_owned();
         if crate::spline_fillet::borders_fillet(model, face)
@@ -1044,6 +1058,21 @@ impl RegionCache {
             surface = Surface::BSpline(SplineSupport::RationalPatch(
                 atlas.charts()[0].patch().clone(),
             ));
+        }
+        // An atlas with no injective projection has no winding chart. A
+        // complete logical atlas face holds every point of its surface off
+        // its boundary, which the loops above have just ruled out.
+        if !projected_spline
+            && complete_atlas_face(model, face)
+            && Projection::spline(&surface, dec)?.is_none()
+            && (model.geom().facts().holds(
+                FactKind::Incident,
+                GeomKey::Point(point),
+                GeomKey::Surface(f.surface),
+            ) || crate::geometry::defined_on_pair_curve(model, f.surface, point))
+        {
+            dec.note_fact_decision();
+            return Ok(Location::Inside);
         }
         let groups = vec![f.loops.clone()];
         let value = if PROBE {
@@ -1175,6 +1204,20 @@ fn band_caps(
 // A point recorded on a finite envelope lies in its closed chart. Only a face
 // that keeps that whole chart turns this into membership; any other face stays
 // on its trimmed-domain path, so support incidence never decides it.
+/// Whether `face` is a complete logical atlas face: its chart cover holds
+/// one complete patch face per chart, so its loops are the atlas's whole
+/// physical border.
+fn complete_atlas_face(model: &Model, face: FaceId) -> bool {
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+        model.geom().surface(model.face(face).surface)
+    else {
+        return false;
+    };
+    model
+        .face_chart_cover(face)
+        .is_some_and(|cover| cover.len() == atlas.charts().len())
+}
+
 fn whole_chart(
     model: &Model,
     face: FaceId,
@@ -1186,10 +1229,22 @@ fn whole_chart(
         FactKind::Incident,
         GeomKey::Point(point),
         GeomKey::Surface(surface),
-    );
+    ) || crate::geometry::defined_on_pair_curve(model, surface, point);
     if !recorded && !defined_on_atlas(model, surface, point) {
         return Ok(None);
     }
+    chart_location(model, face, point, dec)
+}
+
+/// Where a point known to lie on the face's surface is, from the face's own
+/// complete chart, when the face is one.
+fn chart_location(
+    model: &Model,
+    face: FaceId,
+    point: PointId,
+    dec: &mut Decider,
+) -> Result<Option<Location>, Refusal> {
+    let surface = model.face(face).surface;
     let position = model.geom().position(point);
     let on_boundary = match model.geom().surface(surface) {
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
@@ -1219,6 +1274,12 @@ fn whole_chart(
             }));
         }
         Surface::BSpline(SplineSupport::BezierExtrusion(_)) => {
+            // A pair curve trims across the band's strips: the face is no
+            // band, and its winding chart locates the point.
+            let trimmed_by_pair = crate::geometry::trimmed_by_pair_curve(model, face);
+            if trimmed_by_pair {
+                return Ok(None);
+            }
             let Some(band) = catallax_topology::BezierExtrusionBand::of_face(model, face, dec)?
             else {
                 return Ok(None);

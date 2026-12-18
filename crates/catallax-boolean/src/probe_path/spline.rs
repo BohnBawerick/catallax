@@ -228,11 +228,10 @@ fn on_patch(
     model: &Model,
     (patch, physical): (&RationalPatch, [bool; 4]),
     p: &Point3,
-    left: &Vector3,
-    step: &Real,
+    (left, step, round): (&Vector3, &Real, bool),
     barriers: &mut [EdgeId],
     dec: &mut Decider,
-) -> Result<Option<Point3>, Refusal> {
+) -> Result<Option<(Point3, [Real; 2])>, Refusal> {
     let Some(at) = patch.parameters_at(p, dec)? else {
         return Ok(None);
     };
@@ -250,15 +249,28 @@ fn on_patch(
         &(&c * &u - &b * &v) / &determinant,
         &(&a * &v - &b * &u) / &determinant,
     ];
-    let exact: [Real; 2] = std::array::from_fn(|axis| &at[axis] + &(&velocity[axis] * step));
-    // On a chart with algebraic coefficients, a dyadic end near the step's
-    // own keeps the witness's parameters rational, and the arithmetic on its
-    // point small. The path to it is checked as for any end.
-    let to = if algebraic(patch) {
-        dyadic_end(&exact, &velocity, step, dec)?.unwrap_or(exact)
-    } else {
-        exact
-    };
+    let mut to: [Real; 2] = std::array::from_fn(|axis| &at[axis] + &(&velocity[axis] * step));
+    // A rounded end is a dyadic rational near the stepped one, fine enough
+    // for the step: the checks below prove the path it ends, and a rational
+    // end makes a witness whose later queries are cheap.
+    if round {
+        let size = step.approx().hi().abs();
+        if !size.is_normal() {
+            return Ok(None);
+        }
+        let bits = (24.0 - size.log2()).ceil().clamp(64.0, 512.0) as u32;
+        for value in &mut to {
+            *value = Real::from(dec.enclose_at(value, bits)?.mid());
+        }
+    } else if algebraic(patch)
+        // On a chart with algebraic coefficients, a dyadic end near the
+        // step's own keeps the witness's parameters rational, and the
+        // arithmetic on its point small. The path to it is checked as for
+        // any end.
+        && let Some(end) = dyadic_end(&to, &velocity, step, dec)?
+    {
+        to = end;
+    }
     // The segment stays in one closed chart and knot span. Only a certified
     // atlas join may hold an interior witness on a chart's boundary.
     if !inside(&to, patch.domain(), physical, dec)? {
@@ -312,13 +324,20 @@ fn on_patch(
             {
                 continue;
             }
+            // A path leaving a pair-curve edge is cleared in the parameters
+            // of the chart it runs on.
+            if let Curve::PatchPair(branch) = model.geom().curve(model.edge(edge).curve)
+                && branch.clears_chart_segment(patch, p, &at, &to, dec)?
+            {
+                continue;
+            }
             if !clears(model, &path, &q, edge, dec)? {
                 blocked = Some(index);
                 break;
             }
         }
         match blocked {
-            None => return Ok(Some(q)),
+            None => return Ok(Some((q, to))),
             Some(index) => barriers[..=index].rotate_right(1),
         }
     }
@@ -338,37 +357,51 @@ pub(crate) fn probe(
 ) -> Result<Option<Point3>, Refusal> {
     let before_separation = dec.stats().coincident_separation;
     let result = match surface {
-        Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
-            on_patch(model, (patch, [true; 4]), p, left, step, barriers, dec)?
-        }
+        Surface::BSpline(SplineSupport::RationalPatch(patch)) => on_patch(
+            model,
+            (patch, [true; 4]),
+            p,
+            (left, step, false),
+            barriers,
+            dec,
+        )?
+        .map(|(q, _)| q),
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
-            let mut found = None;
-            for chart in atlas.charts() {
-                // A chart whose net misses the start holds no path from it.
-                if crate::carrier_bounds::point_misses_chart(chart.patch(), p) {
-                    continue;
+            // A start on a refined pair curve has its parameters placed on
+            // the charts that hold it; its enclosure can be too wide to rule
+            // out the others, so the probe tries the placed charts alone.
+            let placed = refined_pair_barrier(model, barriers);
+            on_atlas(
+                model,
+                atlas,
+                p,
+                (left, step, false),
+                (barriers, placed),
+                dec,
+            )?
+            .map(|(q, _)| q)
+        }
+        // A face of an extrusion cut by a pair curve probes on the atlas the
+        // curve was traced on: the curve's clearance works in its charts'
+        // parameters, and the atlas covers the extrusion's whole carrier.
+        Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) => {
+            let atlas = barriers.iter().find_map(|&edge| {
+                match model.geom().curve(model.edge(edge).curve) {
+                    Curve::PatchPair(branch) => branch.source_atlas_of(extrusion.carrier()),
+                    _ => None,
                 }
-                let physical = [
-                    SplineBoundary::UMin,
-                    SplineBoundary::UMax,
-                    SplineBoundary::VMin,
-                    SplineBoundary::VMax,
-                ]
-                .map(|side| chart.neighbor(side).is_none());
-                if let Some(candidate) = on_patch(
-                    model,
-                    (chart.patch(), physical),
-                    p,
-                    left,
-                    step,
-                    barriers,
-                    dec,
-                )? {
-                    found = Some(candidate);
-                    break;
+            });
+            // The witness is the extrusion's own point at the parameters the
+            // path ends at, which it keeps for later queries.
+            match atlas {
+                Some(atlas) => {
+                    match on_atlas(model, &atlas, p, (left, step, true), (barriers, true), dec)? {
+                        Some((_, to)) => Some(extrusion.point_at_parameters(&to, dec)?),
+                        None => None,
+                    }
                 }
+                None => None,
             }
-            found
         }
         _ => None,
     };
@@ -379,6 +412,59 @@ pub(crate) fn probe(
         ));
     }
     Ok(result)
+}
+
+/// Whether a barrier is a pair curve refined on whole source spans.
+fn refined_pair_barrier(model: &Model, barriers: &[EdgeId]) -> bool {
+    barriers.iter().any(|&edge| {
+        matches!(
+            model.geom().curve(model.edge(edge).curve),
+            Curve::PatchPair(branch) if branch.is_refined()
+        )
+    })
+}
+
+/// A probe on the first chart of an atlas that certifies one, with the
+/// parameters its path ends at.
+fn on_atlas(
+    model: &Model,
+    atlas: &catallax_shapes::RationalAtlas,
+    p: &Point3,
+    path: (&Vector3, &Real, bool),
+    (barriers, placed_only): (&mut [EdgeId], bool),
+    dec: &mut Decider,
+) -> Result<Option<(Point3, [Real; 2])>, Refusal> {
+    let mut placed = Vec::new();
+    if placed_only {
+        for (index, chart) in atlas.charts().iter().enumerate() {
+            if chart.patch().holds_placed(p, dec)? {
+                placed.push(index);
+            }
+        }
+    }
+    let mut found = None;
+    for (index, chart) in atlas.charts().iter().enumerate() {
+        if !placed.is_empty() && !placed.contains(&index) {
+            continue;
+        }
+        // A control net clear of the start proves it off this chart.
+        if crate::carrier_bounds::point_misses_chart(chart.patch(), p) {
+            continue;
+        }
+        let physical = [
+            SplineBoundary::UMin,
+            SplineBoundary::UMax,
+            SplineBoundary::VMin,
+            SplineBoundary::VMax,
+        ]
+        .map(|side| chart.neighbor(side).is_none());
+        if let Some(candidate) = on_patch(model, (chart.patch(), physical), p, path, barriers, dec)?
+        {
+            found = Some(candidate);
+            break;
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

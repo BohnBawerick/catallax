@@ -138,6 +138,13 @@ pub enum Role {
     Mesh,
     /// The face a split leaves on its plane.
     Cut,
+    /// A patch of a fill: the patch at the start of a boundary segment, or,
+    /// with no segment, the one patch that fills a face left out of a body.
+    Fill {
+        /// The boundary segment the patch starts at.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segment: Option<ElementId>,
+    },
 }
 
 impl Role {
@@ -164,6 +171,7 @@ impl Role {
             Role::Imported { .. } => "imported",
             Role::Mesh => "mesh",
             Role::Cut => "cut",
+            Role::Fill { .. } => "fill",
         }
     }
 }

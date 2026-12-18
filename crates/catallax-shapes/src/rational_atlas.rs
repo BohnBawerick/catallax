@@ -8,12 +8,14 @@ use std::{
 use catallax_numbers::{Decider, Rational, Refusal};
 
 mod query;
+mod revolution;
 mod section;
 mod segment;
 mod separation;
 use crate::rational_patch::{BallBounds, MAX_PROOF_CELLS, PolynomialBounds};
 use crate::{BSplineSurface, RationalPatch, RollingEnvelope, SplineBoundary};
 pub use query::EnclosedCarrier;
+pub use revolution::RevolutionChart;
 pub use section::AtlasSection;
 pub use segment::AtlasCrossing;
 
@@ -44,6 +46,9 @@ struct Data {
     charts: Vec<AtlasChart>,
     periodic: [bool; 2],
     bounds: Bounds,
+    /// The source's revolution chart, when it has one.
+    #[transfer(skip)]
+    revolution: std::sync::OnceLock<Option<RevolutionChart>>,
 }
 
 #[derive(Clone, Copy, Debug, catallax_numbers::Transfer)]
@@ -531,6 +536,7 @@ impl RationalAtlas {
                     charts,
                     periodic,
                     bounds,
+                    revolution: std::sync::OnceLock::new(),
                 }),
             });
         }
@@ -553,6 +559,21 @@ impl RationalAtlas {
     /// Whether the source's v end rows are identified by an exact position proof.
     pub fn periodic_v(&self) -> bool {
         self.data.periodic[1]
+    }
+
+    /// The axis about which the source is a surface of revolution whose
+    /// height is strictly monotone, when the exact checks of
+    /// [`RevolutionChart`] prove one. Its turn and height then chart the
+    /// whole source one to one.
+    pub fn revolution(&self) -> Option<&RevolutionChart> {
+        self.data
+            .revolution
+            .get_or_init(|| {
+                catallax_numbers::uncounted_memo(|| {
+                    revolution::chart(self.source(), self.data.periodic)
+                })
+            })
+            .as_ref()
     }
 
     /// Whether this atlas joins its charts across the source's periodic end

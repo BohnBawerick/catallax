@@ -30,6 +30,51 @@ pub(crate) fn chart(surface: &Surface) -> std::borrow::Cow<'_, Surface> {
     }
 }
 
+/// Whether a pair curve trims the face. Such a curve crosses a Bezier band's
+/// strips, so the face is no band and the band's own queries do not apply.
+pub(crate) fn trimmed_by_pair_curve(
+    model: &catallax_topology::Model,
+    face: catallax_topology::FaceId,
+) -> bool {
+    model
+        .face(face)
+        .loops
+        .iter()
+        .any(|&lp| match model.loop_(lp) {
+            catallax_topology::Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
+                matches!(
+                    model
+                        .geom()
+                        .curve(model.edge(model.coedge(coedge).edge).curve),
+                    catallax_shapes::Curve::PatchPair(_)
+                )
+            }),
+            catallax_topology::Loop::Vertex(_) => false,
+        })
+}
+
+/// Whether a pair curve refined on whole source spans trims the face.
+pub(crate) fn trimmed_by_refined_pair_curve(
+    model: &catallax_topology::Model,
+    face: catallax_topology::FaceId,
+) -> bool {
+    model
+        .face(face)
+        .loops
+        .iter()
+        .any(|&lp| match model.loop_(lp) {
+            catallax_topology::Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
+                matches!(
+                    model
+                        .geom()
+                        .curve(model.edge(model.coedge(coedge).edge).curve),
+                    catallax_shapes::Curve::PatchPair(curve) if curve.is_refined()
+                )
+            }),
+            catallax_topology::Loop::Vertex(_) => false,
+        })
+}
+
 pub(crate) fn refusal(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
 }
@@ -148,7 +193,7 @@ pub(crate) fn defined_on_patches(
     patches: &[&catallax_shapes::RationalPatch],
     point: PointId,
 ) -> bool {
-    use catallax_shapes::{Curve, GeomKey, Meet, MeetOf, PointDef};
+    use catallax_shapes::{Curve, GeomKey};
     let lies = |curve: CurveId| {
         model.geom().facts().holds(
             FactKind::Incident,
@@ -162,11 +207,62 @@ pub(crate) fn defined_on_patches(
                 })
         )
     };
+    defined_on(model, surface, point, true, lies)
+}
+
+/// Whether `point` is defined on a patch-pair curve that lies on `surface`:
+/// the complete pair search proved the curve a component of the meeting of
+/// its two supports, so its points are on both without a preimage solve.
+pub(crate) fn defined_on_pair_curve(
+    model: &Model,
+    surface: catallax_shapes::SurfaceId,
+    point: PointId,
+) -> bool {
+    use catallax_shapes::{Curve, GeomKey};
+    let lies = |curve: CurveId| {
+        matches!(model.geom().curve(curve), Curve::PatchPair(_))
+            && model.geom().facts().holds(
+                FactKind::Incident,
+                GeomKey::Curve(curve),
+                GeomKey::Surface(surface),
+            )
+    };
+    defined_on(model, surface, point, false, lies)
+}
+
+/// Whether `point` is defined on a curve with a recorded incidence on
+/// `surface`, or as a curve's meeting with `surface` itself.
+pub(crate) fn defined_on_incident_curve(
+    model: &Model,
+    surface: catallax_shapes::SurfaceId,
+    point: PointId,
+) -> bool {
+    use catallax_shapes::GeomKey;
+    defined_on(model, surface, point, true, |curve| {
+        model.geom().facts().holds(
+            FactKind::Incident,
+            GeomKey::Curve(curve),
+            GeomKey::Surface(surface),
+        )
+    })
+}
+
+/// Whether `point` is defined as a meeting on a curve that `lies` on
+/// `surface`, or with `own_meetings` as a curve's meeting with `surface`
+/// itself, directly or through a coincident point.
+fn defined_on(
+    model: &Model,
+    surface: catallax_shapes::SurfaceId,
+    point: PointId,
+    own_meetings: bool,
+    lies: impl Fn(CurveId) -> bool,
+) -> bool {
+    use catallax_shapes::{GeomKey, Meet, MeetOf, PointDef};
     let defined = |id: PointId| match model.geom().point(id) {
         PointDef::Meet(Meet {
             of: MeetOf::CurveSurface(curve, on),
             ..
-        }) => *on == surface || lies(*curve),
+        }) => (own_meetings && *on == surface) || lies(*curve),
         PointDef::Meet(Meet {
             of: MeetOf::Curves(a, b),
             ..
@@ -257,7 +353,9 @@ pub(crate) fn on_surface(
         model.geom().surface(surface)
     {
         let patches: Vec<_> = support.charts().iter().map(|chart| chart.patch()).collect();
-        if defined_on_patches(model, surface, &patches, point) {
+        if defined_on_patches(model, surface, &patches, point)
+            || defined_on_pair_curve(model, surface, point)
+        {
             dec.note_fact_decision();
             return Ok(true);
         }
@@ -285,6 +383,10 @@ pub(crate) fn on_surface(
     if let Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(support)) =
         model.geom().surface(surface)
     {
+        if defined_on_pair_curve(model, surface, point) {
+            dec.note_fact_decision();
+            return Ok(true);
+        }
         return Ok(support
             .parameters_at(&model.geom().position(point), dec)?
             .is_some());

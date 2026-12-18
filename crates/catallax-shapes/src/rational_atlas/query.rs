@@ -71,7 +71,9 @@ impl RationalAtlas {
     pub fn normal_at(&self, point: &Point3, dec: &mut Decider) -> Result<Vector3, Refusal> {
         let mut normal: Option<Vector3> = None;
         for chart in self.charts() {
-            if chart.patch().excludes_point(point) {
+            // A chart whose control box or net hull misses the point does
+            // not hold it.
+            if chart.patch().controls_miss(point) || chart.patch().excludes_point(point) {
                 continue;
             }
             if let Some(at) = chart.patch().parameters_at(point, dec)? {
@@ -123,8 +125,11 @@ impl RationalAtlas {
     ) -> Result<Vec<Point3>, Refusal> {
         let mut hits: Vec<Point3> = Vec::new();
         for chart in self.charts() {
-            // A chart whose net hulls the line misses holds no hit.
-            if chart.patch().excludes_line(origin, direction) {
+            // A chart whose controls lie to one side of a plane through the
+            // line, or whose net hulls the line misses, holds no hit.
+            if chart.patch().controls_miss_line(origin, direction)
+                || chart.patch().excludes_line(origin, direction)
+            {
                 continue;
             }
             for point in chart.patch().line_hits(origin, direction, dec)? {
@@ -195,6 +200,7 @@ impl RationalAtlas {
                     .collect(),
                 periodic: [self.periodic_u(), self.periodic_v()],
                 bounds: self.data.bounds,
+                revolution: std::sync::OnceLock::new(),
             }),
         }
     }

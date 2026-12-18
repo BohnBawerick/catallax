@@ -705,14 +705,32 @@ fn build(
             distance,
             angle,
         } => {
-            let (body, radius) = crate::tapered_extrude::with_radius(
+            let built = crate::tapered_extrude::with_radius(
                 model,
                 &profiles[profile],
                 &step.id,
                 distance.value(),
                 angle.value(),
                 dec,
-            )?;
+            );
+            let (body, radius) = match (built, numerical_sweep.as_deref_mut()) {
+                // An ellipse or a Bezier curve has no exact tapered wall; the
+                // numerical evaluator fits one under its stated tolerance.
+                (Err(_), Some(context))
+                    if crate::tapered_fit::applies(&profiles[profile])
+                        && !angle.value().is_zero() =>
+                {
+                    context.tapered(
+                        model,
+                        &profiles[profile],
+                        &step.id,
+                        distance.value(),
+                        angle.value(),
+                        dec,
+                    )?
+                }
+                (built, _) => built?,
+            };
             BodyValue { body, radius }
         }
         Operation::ExtrudeOnFace {
@@ -780,6 +798,30 @@ fn build(
                         .iter()
                         .fold(Rational::zero(), |sum, n| sum + n.value().abs()),
             }
+        }
+        Operation::Fill {
+            boundary,
+            body,
+            face,
+        } => {
+            let (body, radius) = match (boundary, body, face) {
+                (Some(path), None, None) => {
+                    let Some(Operation::Path { start, segments }) =
+                        recipe.steps.iter().find(|s| &s.id == path).map(|s| &s.op)
+                    else {
+                        unreachable!("the structural check found the boundary path");
+                    };
+                    crate::fill::boundary(model, start, segments, &step.id, dec)?
+                }
+                (None, Some(target), Some(face)) => {
+                    let target = &bodies[target];
+                    let (body, reach) =
+                        crate::fill::face_of(model, target.body, face, &step.id, dec)?;
+                    (body, reach.max(target.radius.clone()))
+                }
+                _ => unreachable!("the structural check takes one form of fill"),
+            };
+            BodyValue { body, radius }
         }
         Operation::Loft {
             sections,

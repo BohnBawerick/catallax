@@ -15,9 +15,10 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"CXBODY\0\0";
-// Version 2 added free wires, version 3 added entity tolerances, and
-// version 4 added shared-sphere ellipse proofs to the geometry store.
-const VERSION: u32 = 4;
+// Version 2 added free wires, version 3 added entity tolerances,
+// version 4 added shared-sphere ellipse proofs to the geometry store, and
+// version 5 added the parameter tubes of pair trace pieces.
+const VERSION: u32 = 5;
 const OLDEST_VERSION: u32 = 1;
 
 mod json;
@@ -905,6 +906,54 @@ impl Codec for &'static str {
 mod tests {
     use super::*;
     use crate::{Rational, Real};
+
+    #[derive(crate::Transfer, Debug, PartialEq)]
+    struct Versioned {
+        kept: u64,
+        #[transfer(since = 5)]
+        added: u64,
+        #[transfer(skip)]
+        cached: u64,
+    }
+
+    #[test]
+    fn a_field_since_a_version_reads_as_default_from_older_records() {
+        let value = Versioned {
+            kept: 11,
+            added: 12,
+            cached: 13,
+        };
+        let bytes = encode(&value, &mut Decider::default()).unwrap();
+        assert_eq!(&bytes[8..12], &VERSION.to_le_bytes());
+        // Written and read back now: the field since version 5 travels, the
+        // skipped cache does not.
+        assert_eq!(
+            decode::<Versioned>(&bytes, &mut Decider::default()).unwrap(),
+            Versioned {
+                kept: 11,
+                added: 12,
+                cached: 0,
+            }
+        );
+        // A version 4 record of the same type has no such field. The record
+        // ends with the root's length and its bytes, `kept` then `added`.
+        let end = bytes.len() - 32;
+        let length = end - 16 - 8;
+        assert_eq!(&bytes[length..end - 16], &16_u64.to_le_bytes());
+        let mut old = bytes[..end - 8].to_vec();
+        old[length..length + 8].copy_from_slice(&8_u64.to_le_bytes());
+        old[8..12].copy_from_slice(&4_u32.to_le_bytes());
+        let digest = Sha256::digest(&old);
+        old.extend_from_slice(&digest);
+        assert_eq!(
+            decode::<Versioned>(&old, &mut Decider::default()).unwrap(),
+            Versioned {
+                kept: 11,
+                added: 0,
+                cached: 0,
+            }
+        );
+    }
 
     #[test]
     fn fixed_arrays_decode_empty_values_and_refuse_invalid_elements() {

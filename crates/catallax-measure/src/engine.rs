@@ -722,8 +722,9 @@ fn refine(
         if traces.fitted_patches { 64u32 } else { 128u32 }.min(policy.max_precision_bits);
     let mut split_precision = false;
     let mut tensor_depth = [0; 2];
-    let mut native_area = traces.fitted_patches
-        && property == Property::Area
+    // Only fitted bands and exact bands with marginal weights carry
+    // binary64 area panels.
+    let mut native_area = property == Property::Area
         && policy.max_precision_bits >= f64::MANTISSA_DIGITS
         && prepared
             .iter()
@@ -941,6 +942,20 @@ fn refine(
                         Next::Precision => break,
                     }
                 }
+                // Fitted bodies start their Gauss rounds at 64 bits. A target
+                // far below what 64 bits resolve at the body's scale, as the
+                // absolute width of a coordinate that is 0, is never met
+                // there, so later rounds run where it can be. The allowance
+                // counts operations, not bits.
+                if !rectangle
+                    && traces.fitted_patches
+                    && let Some(answer) = &best
+                    && let Some(needed) =
+                        precision_for_targets(&raw, &answer.value, accuracy, property)
+                {
+                    working_precision =
+                        working_precision.max(needed).min(policy.max_precision_bits);
+                }
             }
             Err(Stop::Budget) => break,
             Err(Stop::Refusal(refusal)) => return Err(refusal),
@@ -1053,6 +1068,35 @@ const OPERATION_BUDGET: &str = "numbers.operation-budget";
 
 /// How many times the local rectangle round may halve a split panel.
 const LOCAL_RECTANGLE_SPLITS: u32 = 4;
+
+/// The bits a Gauss round needs to resolve each raw component's target at
+/// the body's scale, the largest component's size: eight more than that
+/// size over the target, in whole 64-bit limbs. `None` until every
+/// component is narrower than the largest one's size, since a wider round
+/// says nothing of the scale.
+fn precision_for_targets(
+    raw: &[Enclosure],
+    answer: &[Enclosure],
+    accuracy: &Accuracy,
+    property: Property,
+) -> Option<u32> {
+    let size = |value: &Enclosure| value.lo.abs().max(value.hi.abs());
+    let scale = raw.iter().map(size).max()?;
+    if scale.is_zero() || raw.iter().any(|value| value.width() >= scale) {
+        return None;
+    }
+    let targets = component_targets(raw, answer, accuracy, property);
+    let mut bits = 64;
+    for target in &targets {
+        if target.sign() != catallax_numbers::Sign::Positive {
+            continue;
+        }
+        let ratio = (&scale / target).to_f64_nearest();
+        let needed = ratio.log2().ceil().max(0.) as u32 + 8;
+        bits = bits.max(needed.div_ceil(64) * 64);
+    }
+    Some(bits)
+}
 
 /// The width each raw component may still have when the answer reaches the
 /// requested accuracy. A centroid coordinate is a moment over the volume

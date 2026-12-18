@@ -401,9 +401,21 @@ fn ray_crossings(
         return Ok(Some(0));
     }
     let answer = if substitute && matches!(model.geom().surface(surface), Surface::Plane(_)) {
-        intersect_curve_surface_with_line_parameter(model.geom_mut(), curve, surface, dec)?
+        intersect_curve_surface_with_line_parameter(model.geom_mut(), curve, surface, dec)
     } else {
-        intersect_curve_surface(model.geom_mut(), curve, surface, dec)?
+        intersect_curve_surface(model.geom_mut(), curve, surface, dec)
+    };
+    let answer = match answer {
+        Ok(answer) => answer,
+        // A ray tangent to a patch settles no crossing count; another
+        // direction may.
+        Err(error)
+            if error.code == "shapes.rational-patch-unproven"
+                && error.detail == "the line is tangent to the finite rational patch" =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
     };
     if !answer.marks.is_empty() {
         return Err(refusal(

@@ -39,6 +39,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+mod separable;
+
 /// How many times a panel may halve both ways where wide enclosures leave a
 /// division or square root undecided.
 const WIDE_SPLITS: u32 = 6;
@@ -49,7 +51,10 @@ pub(crate) struct Face {
     terms: Vec<Term>,
     base: Rational,
     same: bool,
-    /// Each term's program over its path and reach, built on first use.
+    /// Each span's forms where its weight separates, by program.
+    separable: Vec<Option<separable::SpanForms>>,
+    /// Each term's program over its path and reach, or over its path alone
+    /// where its span's weight separates, built on first use.
     composites: Vec<Program>,
     /// The latest contribution, with the level of tolerance its panels ran
     /// at.
@@ -127,6 +132,22 @@ impl BoundaryJets for Jets<'_> {
         }
         Ok([u_jet, v_jet])
     }
+}
+
+/// The factors `a(u)` and `b(v)` of a weight that is their product,
+/// `b = 1` for a weight in `u` alone.
+fn separated(weight: &catallax_numbers::MPoly) -> Option<[Vec<(u32, Rational)>; 2]> {
+    let terms: Vec<(u32, u32, Rational)> = weight
+        .terms()
+        .into_iter()
+        .filter(|(_, coefficient)| !coefficient.is_zero())
+        .map(|(power, coefficient)| (power.exponents()[0], power.exponents()[1], coefficient))
+        .collect();
+    if terms.iter().all(|(_, v, _)| *v == 0) {
+        let a = terms.into_iter().map(|(u, _, value)| (u, value)).collect();
+        return Some([a, vec![(0, Rational::one())]]);
+    }
+    crate::rational_patch::weight_factors(weight)
 }
 
 fn domain(detail: &str) -> Refusal {
@@ -380,6 +401,7 @@ pub(crate) fn prepare(
     let coordinates = [&anchor.x, &anchor.y, &anchor.z].map(|r| Real::from_rational(r.clone()));
     let degrees = patch.carrier().degrees();
     let mut programs = Vec::new();
+    let mut separable = Vec::new();
     let mut index = BTreeMap::new();
     for span in needed.keys() {
         let bounds = [
@@ -396,6 +418,14 @@ pub(crate) fn prepare(
         let equations =
             crate::rational_patch::unit_equations(controls, degrees[1] + 1, &coordinates, fitted);
         index.insert(*span, programs.len());
+        separable.push(
+            equations[3]
+                .rational()
+                .and_then(separated)
+                .and_then(|factors| {
+                    separable::SpanForms::new(&equations, factors, property, definition.sense)
+                }),
+        );
         programs.push(crate::rational_patch::boundary_forms(
             &equations,
             property,
@@ -417,6 +447,7 @@ pub(crate) fn prepare(
         terms,
         base,
         same: definition.sense == Sense::Same,
+        separable,
         composites: Vec::new(),
         best: None,
     }))
@@ -447,12 +478,38 @@ impl Face {
             level = at + 1;
         }
         if self.composites.is_empty() {
-            self.composites = self.terms.iter().map(|term| self.composite(term)).collect();
+            self.composites = self
+                .terms
+                .iter()
+                .map(|term| match &self.separable[term.program] {
+                    Some(forms) => forms.term_program(self, term),
+                    None => self.composite(term),
+                })
+                .collect();
         }
+        let mut separable = std::mem::take(&mut self.separable);
+        let found = self.term_sums(&mut separable, level, work);
+        self.separable = separable;
+        let sums = found?;
+        let values = self.oriented(sums.ok_or(Stop::Budget)?, work)?;
+        self.best = Some((level, values.clone()));
+        Ok(values)
+    }
+
+    /// The sum of every term's integral, signed by its direction.
+    fn term_sums(
+        &self,
+        separable: &mut [Option<separable::SpanForms>],
+        level: u32,
+        work: &mut Work,
+    ) -> Result<Option<Vec<Ball>>, Stop> {
         let mut sums: Option<Vec<Ball>> = None;
         for (term, program) in self.terms.iter().zip(&self.composites) {
             let values = crate::integrate::section::precise(work, |work| {
-                self.term_integral(term, program, level, work)
+                match &mut separable[term.program] {
+                    Some(forms) => self.separable_term(forms, term, program, level, work),
+                    None => self.term_integral(term, program, level, work),
+                }
             })?;
             sums = Some(match sums {
                 None if term.reversed => values.iter().map(|value| -value).collect(),
@@ -470,9 +527,7 @@ impl Face {
                     .collect::<Result<_, _>>()?,
             });
         }
-        let values = self.oriented(sums.ok_or(Stop::Budget)?, work)?;
-        self.best = Some((level, values.clone()));
-        Ok(values)
+        Ok(sums)
     }
 
     /// The face's values from the loop sums, after the signed parameter
@@ -505,21 +560,7 @@ impl Face {
         let forms = &self.programs[term.program];
         let tau = k.input(3);
         let base = k.r(self.base.clone());
-        let (u, v, rate) = match &self.sources[term.source] {
-            Source::Section(section) => {
-                let Section { piece, map } = &**section;
-                let section = piece.section_piece().expect("a section source");
-                let (at, rates) = crate::integrate::section::chart(&k, section);
-                let local =
-                    |axis: usize| at[axis] * k.r(map[axis][0].clone()) + k.r(map[axis][1].clone());
-                (local(0), local(1), rates[1] * k.r(map[1][0].clone()))
-            }
-            Source::Line { v } => {
-                let start = k.exact(&v[0]);
-                let rate = k.exact(&(&v[1] - &v[0]));
-                (base, start + rate * k.input(0), rate)
-            }
-        };
+        let (u, v, rate) = self.chart(&k, &self.sources[term.source]);
         let u = match &term.u {
             Some(far) => k.r(far.clone()),
             None => u,
@@ -528,6 +569,36 @@ impl Face {
         let point = base + reach * tau;
         let outputs = forms.inline(&k, &[point, v, reach, rate]);
         k.finish(&outputs)
+    }
+
+    /// A source's point `(u, v)` in its span's parameters and the rate of
+    /// `v`, from `(a0, a1, a2)`: along a section its free and solved chart
+    /// coordinates and the free one's rate, along a row the row's own
+    /// parameter.
+    fn chart<'a>(
+        &self,
+        k: &'a Builder,
+        source: &Source,
+    ) -> (
+        crate::integrate::Expr<'a>,
+        crate::integrate::Expr<'a>,
+        crate::integrate::Expr<'a>,
+    ) {
+        match source {
+            Source::Section(section) => {
+                let Section { piece, map } = &**section;
+                let section = piece.section_piece().expect("a section source");
+                let (at, rates) = crate::integrate::section::chart(k, section);
+                let local =
+                    |axis: usize| at[axis] * k.r(map[axis][0].clone()) + k.r(map[axis][1].clone());
+                (local(0), local(1), rates[1] * k.r(map[1][0].clone()))
+            }
+            Source::Line { v } => {
+                let start = k.exact(&v[0]);
+                let rate = k.exact(&(&v[1] - &v[0]));
+                (k.r(self.base.clone()), start + rate * k.input(0), rate)
+            }
+        }
     }
 
     /// One term over its whole piece and reach. A panel whose error is too

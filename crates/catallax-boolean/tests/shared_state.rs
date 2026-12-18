@@ -237,6 +237,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "hull",
         Kind::Uncharged,
     ),
+    // An exact check of the atlas's own source with a fresh decider, run in
+    // `uncounted_memo`; it reads no request state.
+    (
+        "catallax-shapes/src/rational_atlas.rs",
+        "revolution",
+        Kind::Uncharged,
+    ),
     // Filling the spans is charged: the writer fills one cell, workers the other.
     (
         "catallax-shapes/src/rational_patch.rs",
@@ -247,6 +254,27 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "catallax-shapes/src/rational_patch.rs",
         "ahead_beziers",
         Kind::Guarded,
+    ),
+    // A refined pair trace piece's polynomials in double intervals. The
+    // fill only converts rationals, in uncounted_memo.
+    (
+        "catallax-shapes/src/rational_patch/pair/trace.rs",
+        "intervals",
+        Kind::Uncharged,
+    ),
+    // Space boxes round a pair trace piece's tube panels. The fill only
+    // encloses, in uncounted_memo.
+    (
+        "catallax-shapes/src/rational_patch/pair/trace.rs",
+        "side_boxes",
+        Kind::Uncharged,
+    ),
+    // Coefficient balls of a pair trace piece's polynomials, per precision.
+    // The fill only converts rationals to balls, in uncounted_memo.
+    (
+        "catallax-shapes/src/rational_patch/pair/trace.rs",
+        "compiled",
+        Kind::Uncharged,
     ),
     // Points a patch or a section branch has placed in its parameters.
     // Placing one is charged: only the writer keeps and reads the list.

@@ -592,12 +592,16 @@ fn maximal_edges(
 }
 
 fn orient_shell(model: &mut Model, faces: &[FaceId], dec: &mut Decider) -> Result<bool, Refusal> {
-    // A spline face with algebraic coefficients has an algebraic witness and
-    // normal, which make every ray from it costly; a plane gives an exact
-    // normal instead.
+    // A spline face with algebraic coefficients, or one a refined pair curve
+    // trims, has an algebraic witness and normal, which make every ray from
+    // it costly; a planar face of the shell gives a rational witness and an
+    // exact normal instead.
     let surface_of = |face: FaceId| model.geom().surface(model.face(face).surface);
-    let face = if matches!(surface_of(faces[0]), Surface::BSpline(_))
-        && !surface_of(faces[0]).has_rational_definition()
+    let face = if (matches!(surface_of(faces[0]), Surface::BSpline(_))
+        && !surface_of(faces[0]).has_rational_definition())
+        || faces
+            .iter()
+            .any(|&face| crate::geometry::trimmed_by_refined_pair_curve(model, face))
     {
         faces
             .iter()

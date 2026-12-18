@@ -271,7 +271,7 @@ impl TracePiece {
         match &self.coords {
             TraceCoordinates::Explicit(definition) => definition.enclose_jets(t, order, dec),
             TraceCoordinates::Section(piece) => piece.taylor(t, order, dec),
-            TraceCoordinates::PatchPair(piece) => piece.taylor(t, order, dec),
+            TraceCoordinates::PatchPair(piece) => piece.taylor_narrowing(t, order, dec),
             TraceCoordinates::FilletCut(cut, forward) => {
                 dec.check_deadline()?;
                 let reversed;

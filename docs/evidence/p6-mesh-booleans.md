@@ -15,7 +15,7 @@ The result still passes the full closed-mesh check of section 4.19. A result tha
 
 ## Agreed cases
 
-The case list is proposed and waits for the owner. The ids below are those of the proposal.
+The owner agreed the cases M1 to M10 below on 18 Dec 2026.
 
 Tests: `catallax-features` [tests/mesh_boolean_general.rs](../../crates/catallax-features/tests/mesh_boolean_general.rs). Each case builds the union, the difference and the intersection under the application's 100M allowance. Every built triple is checked against the two exact volume identities V(A u B) + V(A n B) = V(A) + V(B) and V(A - B) + V(A n B) = V(A).
 
@@ -68,4 +68,4 @@ On the same station, main (`2dc0757de`) and this change ran `mesh_boolean_decima
 
 ## Status against the done-when line
 
-The kernel half meets the proposed list: M1 to M10 build, or refuse only where no manifold solid exists, and the generated sets back them with independent witnesses. The list itself needs the owner's agreement. The app half, the SolidDraft command, is separate. COVERAGE Q8 also covers decimation, which this change does not touch.
+The kernel half meets the agreed list: M1 to M10 build, or refuse only where no manifold solid exists, and the generated sets back them with independent witnesses. The app half, the SolidDraft command, is separate. COVERAGE Q8 also covers decimation, which this change does not touch.

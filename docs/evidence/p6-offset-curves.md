@@ -2,7 +2,7 @@
 
 Roadmap item 6.10 lists "offset spline curves" among the surface tools. Done when: "Each tool builds and edits the agreed surface examples." Projection, wrapping, fill, point fitting, imprint and split have their evidence in [P19](p19-surface-tools.md). This page covers the offset.
 
-Status: built and tested. The example list below was proposed by this lane and is waiting for the owner's agreement.
+Status: built and tested. The owner agreed the examples O1 to O7 and the 200-curve generated set below on 18 Dec 2026.
 
 ## What was built
 
@@ -67,6 +67,8 @@ The split changes, which keep the parameters a plane section finds and add the s
 | --- | ---: | ---: | ---: | ---: |
 | Default (20 million) | 822 / 822 | 0 | 2,396,372,816 on both | 358,633,136 on both |
 | Uncapped | 822 / 822 | 0 | 1,537,845,145,687 on both | 532,324,308 on both |
+
+After main `9d988c04179a2977284ec9da655ffc1321bcfd07` (#903) reshaped the same section code, the controls ran again on that main and on `f22e7fd05a1c400a4ef35f26df5f801fe9c248fa`, this change merged with it: 822 of 822 identical responses at both allowances, and no control's total work changed.
 
 At `62d827fb1d29004603d08ed759e7ae5803a87fe9` the release suites of `catallax-shapes`, `catallax-intersect`, `catallax-boolean`, `catallax-topology` and `catallax-recipe` pass, and so do the `catallax-features` tests `offset_curves`, `surface_tools`, `imprint_split`, `fill`, `incremental`, `spline_offset_refusal` and `mesh_boolean_general`. So do the tests that pin main's work and bytes: `catallax-features` `end_condition_baseline`, `m10_box_loft`, `partial_oblique` and `g2_fillets`, `catallax-app` `clash_assembly` and `spherical_corner_mesh`, `catallax-cli` `numerical_step` and `catallax-step` `pmi`. Clippy is clean there.
 

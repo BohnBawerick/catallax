@@ -78,8 +78,9 @@ support.
 
 A plane section of a rational patch or atlas that is a parameter row reports
 the parameters of the row's ends and middle with the curve
-(`RationalPatchSection::curve_ends` and `curve_middles`, and
-`AtlasSection::curve_middles` for an atlas of one chart). Joining rows across
+(`RationalPatchSection::curve_ends` and `curve_middles`;
+`AtlasSection::curve_middles` gives the middles for an atlas of one chart, and
+for any atlas whose section is a product of one-parameter factors). Joining rows across
 charts and orienting a crossing then need no point inverse. An inverse at a
 row end where the row's parameter is a root of a cubic needs a zero proof
 that can use up any work allowance.

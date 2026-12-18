@@ -1017,22 +1017,50 @@ mod tests {
         assert_eq!(format!("{early:?}"), format!("{late:?}"));
     }
 
+    /// A net's degrees and its exact homogeneous controls.
+    type ExactNet = (Vec<usize>, Vec<[Rational; 4]>);
+
+    /// The six nets by their exact values, `None` where a net vanishes.
+    fn exact_nets(surface: &BSplineSurface) -> Vec<Option<ExactNet>> {
+        surface
+            .data
+            .jets
+            .all()
+            .map(|net| {
+                net.map(|net| {
+                    let controls = net
+                        .controls
+                        .iter()
+                        .map(|c| {
+                            c.each_ref()
+                                .map(|r| r.as_rational().expect("rational patch"))
+                        })
+                        .collect();
+                    (net.degrees.to_vec(), controls)
+                })
+            })
+            .to_vec()
+    }
+
     #[test]
     fn a_spline_writes_all_six_nets_whether_or_not_it_has_made_them() {
+        // The bytes keep each shared `Real`'s caches, which other tests in
+        // the same process fill, so two records are compared by the exact
+        // nets they read back as, not byte for byte.
         let mut dec = Decider::default();
         let surface = patch(&mut dec);
         let unmade = catallax_numbers::transfer::encode(&surface, &mut dec).unwrap();
         let made = patch(&mut dec);
         made.data.jets.derivatives();
-        assert_eq!(
-            catallax_numbers::transfer::encode(&made, &mut dec).unwrap(),
-            unmade
-        );
+        let written = catallax_numbers::transfer::encode(&made, &mut dec).unwrap();
         let read: BSplineSurface = catallax_numbers::transfer::decode(&unmade, &mut dec).unwrap();
         assert!(read.data.jets.derivatives.get().is_some());
-        assert_eq!(
-            catallax_numbers::transfer::encode(&read, &mut dec).unwrap(),
-            unmade
-        );
+        let reread: BSplineSurface =
+            catallax_numbers::transfer::decode(&written, &mut dec).unwrap();
+        assert_eq!(exact_nets(&read), exact_nets(&made));
+        assert_eq!(exact_nets(&reread), exact_nets(&made));
+        let again = catallax_numbers::transfer::encode(&read, &mut dec).unwrap();
+        let back: BSplineSurface = catallax_numbers::transfer::decode(&again, &mut dec).unwrap();
+        assert_eq!(exact_nets(&back), exact_nets(&made));
     }
 }

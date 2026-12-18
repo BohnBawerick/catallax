@@ -184,20 +184,16 @@ impl Problem {
     ) -> Result<NumericalSpineNode, Refusal> {
         let plane = SectionPlane::new(guide, tau, dec)?;
         let scale = self.scale(tau, dec)?;
+        // A finite difference in one support's parameters leaves the other
+        // support's centre as it was: `recent` keeps it.
+        let mut recent = <[super::Recent; 2]>::default();
+        let scale64 = scale.as_ref().map(|(scale, _)| *scale);
         let x = newton(
             seed,
             self.tolerance,
             |x, dec| {
-                let (a, b) = match &scale {
-                    None => (
-                        self.supports[0].centre([x[0], x[1]], dec)?,
-                        self.supports[1].centre([x[2], x[3]], dec)?,
-                    ),
-                    Some((scale, _)) => (
-                        self.supports[0].centre_scaled([x[0], x[1]], *scale, dec)?,
-                        self.supports[1].centre_scaled([x[2], x[3]], *scale, dec)?,
-                    ),
-                };
+                let a = recent[0].centre(&self.supports[0], [x[0], x[1]], scale64, dec)?;
+                let b = recent[1].centre(&self.supports[1], [x[2], x[3]], scale64, dec)?;
                 Ok([a[0] - b[0], a[1] - b[1], a[2] - b[2], plane.residual(a)])
             },
             dec,

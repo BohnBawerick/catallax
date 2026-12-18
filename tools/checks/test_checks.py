@@ -175,7 +175,8 @@ class GateTests(unittest.TestCase):
                     reported[name]['result'] = result
                     self.assertIn(f'{name}: {result}', self.errors(reported=reported))
                 records = [record for record in self.records if record['job'] != name]
-                self.assertIn(f'{name}: partition 1/1 missing', self.errors(records=records))
+                count = self.plan['selection']['jobs'][name]
+                self.assertIn(f'{name}: partition 1/{count} missing', self.errors(records=records))
         for name in checks.STEP_JOBS:
             records = copy.deepcopy(self.records)
             next(record for record in records if record['job'] == name)['binary_sha256'] = 'stale'

@@ -4,7 +4,7 @@ ROADMAP 6.2 counts the phase-2 [lofted duct](../../tools/checkpoint/phase2/P9-lo
 
 ## Where main stops
 
-On main at `24317ca2`, both lofts build and the subtract refuses after 51.4M work, for the original and the edit alike:
+On main at `2dc0757d`, both lofts build and the subtract refuses after 51.4M work, for the original and the edit alike:
 
 ```
 intersect.spline-pair-irrational: rational atlas with rational atlas: the spline pair search needs rational patch coefficients
@@ -29,7 +29,7 @@ Both lofts have side carriers with coefficients in √2, so every exact question
 
 ## Results
 
-Release builds on a shared build station, through the head-to-head driver and the OCCT 8.0.1.1 check of the edit-chain scoreboard, at the scoreboard's 100M allowance per phase, at `34e005c2`.
+Release builds on a shared build station, through the head-to-head driver and the OCCT 8.0.1.1 check of the edit-chain scoreboard, at the scoreboard's 100M allowance per phase, at `e5897cdd`.
 
 | Variant | Build work | Display work | STEP work | OCCT check of the export |
 | --- | ---: | ---: | ---: | --- |
@@ -57,12 +57,12 @@ OCCT's volumes are `BRepGProp::VolumeProperties` at a tolerance of 1e-9; both ag
 
 ## Census controls
 
-The 822 Phase 6 census controls ([results](../research/step-census-phase-6/results.csv)) were opened and exported by main at `24317ca2` and by this change at `34e005c2`, at the default 20M allowance and uncapped. All 822 responses are identical at both allowances, and no control's total work changed:
+The 822 Phase 6 census controls ([results](../research/step-census-phase-6/results.csv)) were opened and exported by main at `2dc0757d` and by this change at `e5897cdd`, at the default 20M allowance and uncapped. All 822 responses are identical at both allowances, and no control's total work changed:
 
 | Allowance | Identical responses | Controls with other work | Open work charged | Export work charged |
 | --- | ---: | ---: | ---: | ---: |
-| 20M | 822 of 822 | 0 | 2,396,368,970 on both | 358,633,136 on both |
-| uncapped | 822 of 822 | 0 | 1,537,763,874,246 on both | 532,094,708 on both |
+| 20M | 822 of 822 | 0 | 2,396,372,816 on both | 358,633,136 on both |
+| uncapped | 822 of 822 | 0 | 1,537,845,145,687 on both | 532,324,308 on both |
 
 ## Tests
 

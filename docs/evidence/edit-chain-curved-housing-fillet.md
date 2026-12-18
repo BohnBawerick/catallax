@@ -72,6 +72,8 @@ Release builds on a shared build host, run-ahead threads on, four build jobs.
 
 Both phases stay within the 100M allowance and the 120 s limit.
 
+After merging main with #903 (the lofted duct), whose containment and atlas queries the cut also uses, the build takes 88,989,880 work in 14.0 s at radius 14 and 94,776,497 in 15.1 s at radius 15. STEP work and bytes do not change: both files have the same SHA-256 as those OpenCASCADE checked below. The stage table above is from before that merge.
+
 ## Witness
 
 - `crates/catallax-features/tests/edit_chain_curved_housing.rs` builds the round for both radii within 100M and writes checked STEP within 100M. At 96 points of the round, a ball of radius 2 centred along the round's own normal touches the loft and the arch within 1e-6 mm, each distance found by a Gauss-Newton inverse of that surface that shares nothing with the walk.

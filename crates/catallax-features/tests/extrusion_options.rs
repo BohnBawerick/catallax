@@ -581,6 +581,16 @@ fn post_to_frustum(angle: &str, join: bool) -> Recipe {
     )
 }
 
+/// The volume of the post from `y = -30` up to a 5 degree tapered frustum
+/// of radius `r = 10 + s z tan 5`, for `z` from 8 to 12.
+fn post_volume(s: f64) -> f64 {
+    let section = |z: f64| {
+        let r = 10.0 + s * z * TAN_5;
+        120.0 - 2.0 * (r * r - 4.0).sqrt() - r * r * (2.0 / r).asin()
+    };
+    simpson(section, 8.0, 12.0)
+}
+
 /// SolidCraft `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between`,
 /// on 5 degree tapered frustums both ways: the post that runs up to the
 /// frustum.
@@ -589,20 +599,18 @@ fn posts_run_up_to_five_degree_frustums_that_widen_or_narrow() {
     for (angle, s) in [("-5", 1.0), ("5", -1.0)] {
         let built = build(&post_to_frustum(angle, false));
         extrusion_names(&built, "post");
-        let section = |z: f64| {
-            let r = 10.0 + s * z * TAN_5;
-            120.0 - 2.0 * (r * r - 4.0).sqrt() - r * r * (2.0 / r).asin()
-        };
-        volume(&built, simpson(section, 8.0, 12.0));
+        volume(&built, post_volume(s));
     }
 }
 
-/// The same posts joined to their frustums.
+/// The same posts joined to their frustums hold both volumes.
 #[test]
-#[ignore = "the union's shared-face probes still run out of work; docs/evidence/number-field-zero-tests.md"]
 fn posts_join_up_to_five_degree_frustums_that_widen_or_narrow() {
-    for angle in ["-5", "5"] {
-        build(&post_to_frustum(angle, true));
+    for (angle, s) in [("-5", 1.0), ("5", -1.0)] {
+        let built = build(&post_to_frustum(angle, true));
+        let top = 10.0 + s * 20.0 * TAN_5;
+        let frustum = std::f64::consts::PI * 20.0 * (100.0 + 10.0 * top + top * top) / 3.0;
+        volume(&built, frustum + post_volume(s));
     }
 }
 

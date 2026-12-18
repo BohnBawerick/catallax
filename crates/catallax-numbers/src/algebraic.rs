@@ -158,7 +158,11 @@ impl Algebraic {
         self.refined_checked(max_width, &mut work)
             .expect("unbounded algebraic refinement")
     }
-    fn refined_checked(&self, max_width: &Rational, work: &mut Work) -> Result<Self, &'static str> {
+    pub(crate) fn refined_checked(
+        &self,
+        max_width: &Rational,
+        work: &mut Work,
+    ) -> Result<Self, &'static str> {
         work.check_deadline()?;
         assert!(max_width.sign() == Sign::Positive);
         let AlgebraicRepr::Root(root) = &self.repr else {

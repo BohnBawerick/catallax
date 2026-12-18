@@ -1,13 +1,13 @@
 //! Parts whose faces meet at points no decimal can hold, built as SolidDraft
 //! builds them, written by the exact STEP writer with SolidDraft's options and
 //! read back exactly. The writer rounds such vertices and edges, so they miss
-//! the cylinder; the reader rebuilds them on the exact carriers.
+//! their curved faces; the reader rebuilds them on the exact carriers.
 use catallax_import::ImportOptions;
 use catallax_intersect::CurveForm;
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
-use catallax_shapes::{Circle, Curve, Line, PointDef};
+use catallax_shapes::{Circle, Curve, Ellipse, Line, PointDef};
 use catallax_step::{StepOptions, write_step};
 use catallax_topology::Model;
 use serde_json::{Value, json};
@@ -72,6 +72,22 @@ fn boss_with_side_pocket() -> Recipe {
         sketch("outline", "15", rectangle(["0", "40"], ["27", "40"])),
         extrude("tool", "outline", "10"),
         boolean("pocket", "subtract", "joined", "tool"),
+    ])
+}
+
+/// A 35 x 25 x 25 block whose four top edges have rounds of radius 2. Each
+/// pair of rounds meets in an elliptic mitre with semi-axes 2 and 2√2, which
+/// the writer writes in decimals.
+fn rounded_top() -> Recipe {
+    let side = |segment: &str| {
+        json!({"between": [{"step": "block", "role": "end"},
+            {"step": "block", "role": {"side": {"segment": segment}}}]})
+    };
+    recipe(vec![
+        sketch("base", "0", rectangle(["0", "35"], ["0", "25"])),
+        extrude("block", "base", "25"),
+        json!({"id": "round", "op": "fillet", "body": "block", "radius": "2",
+            "edges": [side("a"), side("b"), side("c"), side("d")]}),
     ])
 }
 
@@ -159,7 +175,20 @@ fn reopens_exactly(recipe: &Recipe) {
                 radius_sq,
                 ref_dir,
             }),
-            other => panic!("an edge of these parts is a line or a circle: {other:?}"),
+            CurveForm::Ellipse {
+                center,
+                normal,
+                major_dir,
+                major_sq,
+                minor_sq,
+            } => Curve::Ellipse(Ellipse {
+                center,
+                normal,
+                major_dir,
+                major_sq,
+                minor_sq,
+            }),
+            other => panic!("an edge of these parts is a line, circle or ellipse: {other:?}"),
         });
         assert!(model.edges_of_body(reopened).into_iter().any(|e| {
             matches!(
@@ -212,5 +241,34 @@ fn recesses_that_meet_a_bar_at_irrational_points_reopen_exactly() {
 fn a_boss_with_a_side_pocket_reopens_exactly() {
     let ((), work) =
         with_operation_budget(100_000_000, || reopens_exactly(&boss_with_side_pocket()));
+    assert!(!work.exhausted);
+}
+
+#[test]
+fn a_block_with_mitred_rounds_reopens_exactly() {
+    let ((), work) = with_operation_budget(100_000_000, || reopens_exactly(&rounded_top()));
+    assert!(!work.exhausted);
+}
+
+/// `open_step` takes the same rebuild when its strict build refuses, so the
+/// block opens as a certified solid.
+#[test]
+fn a_block_with_mitred_rounds_opens_as_a_valid_solid() {
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let (_, _, bytes) = written(&rounded_top());
+        let opened = catallax_import::tolerant::opened::open_step(
+            &bytes,
+            &catallax_import::sha256_hex(&bytes),
+            &StepId::new("part").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            opened.bodies()[0].tier(),
+            catallax_import::tolerant::opened::Tier::ValidSolid
+        );
+        assert!(opened.bodies()[0].refusal().is_none());
+    });
     assert!(!work.exhausted);
 }

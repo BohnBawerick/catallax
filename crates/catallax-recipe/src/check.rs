@@ -276,7 +276,7 @@ fn patterns(op: &Operation) -> Vec<&OriginPattern> {
         Operation::ExtrudeTo { limit, .. } | Operation::ExtrudeFrom { start: limit, .. } => {
             face(limit).collect()
         }
-        Operation::ExtrudeOnFace { face, .. } => vec![face],
+        Operation::ExtrudeOnFace { face, .. } | Operation::Wrap { face, .. } => vec![face],
         Operation::Fillet {
             edges, overflow, ..
         } => {
@@ -486,6 +486,21 @@ impl Ctx<'_> {
                     ));
                 }
                 Ok(())
+            }
+            Operation::Wrap { mode, height, .. } => {
+                let invalid = |detail: &str| RecipeError::Parse {
+                    message: format!("step {}: {detail}", self.step),
+                };
+                match (mode, height) {
+                    (crate::operation::WrapMode::Scribe, None) => Ok(()),
+                    (crate::operation::WrapMode::Scribe, Some(_)) => {
+                        Err(invalid("a scribed wrap takes no height"))
+                    }
+                    (_, Some(height)) if height.value().sign() == Sign::Positive => Ok(()),
+                    _ => Err(invalid(
+                        "an embossed or debossed wrap needs a positive height",
+                    )),
+                }
             }
             Operation::Fill {
                 boundary,
@@ -801,6 +816,13 @@ impl Ctx<'_> {
                 | O::Loft { .. },
                 Role::Start | Role::End,
             ) => Ok(()),
+            // A wrap's scribed region and its raised or sunk cap.
+            (O::Wrap { mode, .. }, Role::Start) if *mode == crate::operation::WrapMode::Scribe => {
+                Ok(())
+            }
+            (O::Wrap { mode, .. }, Role::End) if *mode != crate::operation::WrapMode::Scribe => {
+                Ok(())
+            }
             (
                 O::ExtrudeThrough {
                     side:
@@ -826,6 +848,13 @@ impl Ctx<'_> {
                     path: None,
                 },
             ) => self.element(profile, segment),
+            (
+                O::Wrap { profile, mode, .. },
+                Role::Side {
+                    segment,
+                    path: None,
+                },
+            ) if *mode != crate::operation::WrapMode::Scribe => self.element(profile, segment),
             (
                 O::Sweep { profile, path, .. },
                 Role::Side {

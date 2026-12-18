@@ -32,7 +32,7 @@ Every result is a rational construction, apart from the rounded 30 degree turn, 
 
 Two agreed cases already build with unchanged paths. Two sequential `OffsetFace` edits move two adjacent walls of a box out (`14412-offset-face-adjacent-walls-out`). `ReplaceFace` with the plane z = 15 replaces a block's top (`cov-replace-face-top-onto-a-plane`).
 
-The four-round `4492` block, whose rounds meet in elliptical mitres, takes offsets and moves through numerical admission; see [app-written rounded top](app-written-rounded-top.md). The import's exact self-intersection check still refuses the source block, whose mitres have the decimal semi-axis r times the square root of 2, so it opens as a numerical solid.
+The four-round `4492` block, whose rounds meet in elliptical mitres, reopens as a certified solid with its mitres rebuilt on the rounds' exact carriers, and takes offsets and moves through numerical admission; see [app-written rounded top](app-written-rounded-top.md).
 
 ## No changed answer
 

@@ -1625,6 +1625,28 @@ With `body`, `F` must have one loop of four line or arc edges. The result is `A`
 
 The fill follows S. A. Coons, *Surfaces for computer-aided design of space forms* (MIT, 1967). The field kernel refuses `fill` with `field.unsupported-operation`.
 
+### 4.26 Wrap
+
+`wrap` lays a sketch's loops onto one face of a body by arc length.
+
+| Parameter | Value |
+|---|---|
+| `profile` | the sketch |
+| `body` | the body |
+| `face` | an origin pattern that names exactly one face of the body: a plane, or a whole band of a cylinder between two circles round its axis |
+| `mode` | `scribe`, `emboss` or `deboss` |
+| `height` | with `emboss` and `deboss`, the positive height; absent for `scribe` |
+
+**Definition.** On a cylinder of radius `R` about the axis `a`, the sketch plane is parallel to `a`. Let `m` be the unit direction from the axis to the sketch plane, or the sketch normal when the plane holds the axis. A sketch point at distance `u` along `a × m` from the plane's line nearest the axis, and at `w` along `a`, goes to the point of the cylinder at arc length `u` round the axis from `m`, at the same `w`. On a plane face, the sketch plane is parallel to the face and the sketch moves along the normal onto it. A scribe splits the face along the wrapped outline. An emboss raises the wrapped region off the face by `height`, along the face's outward normal, and a deboss sinks it into the body by `height`. On a cylinder the walls run square to the axis and the cap is the coaxial cylinder at `R` plus or minus `height`.
+
+**Exact and numerical.** A wrap onto a plane is exact: an emboss is the union with the outline extruded off the face, a deboss the difference with the outline extruded into the body, and a scribe imprints the outline's extrusion. A wrap onto a cylinder is numerical. The angle `u / R` is in radians, so at any rational `u` other than zero the wrapped point is not a rational point, and a rational-length wrap cannot be exact. The exact evaluator refuses it with `wrap.requires-numerical-evaluation`, and the numerical evaluator builds it within its stated tolerance. Every wrapped curve still lies exactly on its cylinder: its points are `O + w a + R ((1 − t²) r + 2 t b) / (1 + t²)`, with `t` the tangent of the half angle and `r`, `b` a rational frame square to the axis. A line along the axis wraps to a line and a line square to it to an arc of a circle, with each corner's `t` and `w` rounded once to a multiple of 2⁻³². Any other curve is fitted: `t` is a cubic of the curve's parameter, and the weighted height is a sextic over the same weight `1 + t²`. Each piece is checked at 17 points against the true wrapped point and halved until every checked point is within a quarter of the tolerance. A raised or sunk wall over a fitted curve is the ruled rational patch from the curve to its copy at the cap's radius, split until its one-to-one projection is proved. The face's band is cut along two meridians clear of the outline, so that each piece of it spans less than a turn.
+
+**Names.** An emboss or a deboss names each wall `side` with its sketch segment, and its cap `end`. On a cylinder, a scribe names the wrapped region `start` and keeps the face's names on it; the rest of the face keeps the face's names. On a plane, both pieces of a scribed face keep the face's names.
+
+**Impossible.** `wrap.face`: the pattern names no face or several, the face is neither a plane nor a cylinder, or the cylinder's origin or radius is not rational, or its axis is not a rational direction of rational length. The seam direction may have any length: an extruded circle's is as long as its radius, and one of irrational length gives way to another rational direction square to the axis. `wrap.face-shape`: a cylinder face that is not a whole band between two circles round its axis. `wrap.sketch-plane`: the sketch plane is not parallel to the axis, or to the plane face. `wrap.height`: a height missing for an emboss or deboss, given for a scribe, or one that reaches the axis. `wrap.overlap`: the outline goes all the way round the cylinder, or leaves no room to cut the band. `wrap.outside-face`: the wrapped outline leaves the face. `wrap.unsupported-outline`: loops nested more than one deep. `wrap.clearance-unproven`: an emboss or deboss on a body with a face other than coaxial cylinders, planes square to the axis and planes along it, or with one of those that the raised or sunk region would reach. `wrap.fit` and `wrap.precision`: a curve not fitted within the tolerance, or corners of lines along and across the axis that disagree.
+
+- **Projection instead of arc length.** Projecting the sketch along its normal onto the cylinder keeps lines along the axis exact but stretches every length round it, and cannot reach past a quarter turn. Arc length keeps the sketch's lengths, which is what a label or a band of knurling needs.
+
 ## 5. On-disk form
 
 A recipe is a JSON text, RFC 8259, in UTF-8:

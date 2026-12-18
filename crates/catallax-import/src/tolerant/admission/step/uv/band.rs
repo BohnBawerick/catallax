@@ -422,6 +422,39 @@ impl Writer<'_> {
         period: f64,
         dec: &mut Decider,
     ) -> Result<Option<[Uv; 2]>, Error> {
+        let Some((uv, speeds, scale)) =
+            self.rim_foot(surface, curve, trim, pair[0], period, dec)?
+        else {
+            return Ok(None);
+        };
+        // Only the latitude crosses the cut: a reader's rim runs along the
+        // sampled longitudes either way. Keep a sampled latitude that is
+        // already the foot point's to rounding.
+        let latitude = if (uv[1] - pair[0][1]).abs() * speeds[1] <= 1e-12 * scale {
+            pair[0][1]
+        } else {
+            uv[1]
+        };
+        // Ends that already agree with it to rounding stay as sampled.
+        let moved = pair
+            .iter()
+            .any(|end| (end[1] - latitude).abs() * speeds[1] > 1e-12 * scale);
+        Ok(moved.then(|| pair.map(|end| [end[0], latitude])))
+    }
+
+    /// The surface foot point of the start of a closed rim's 3D curve, found
+    /// by Newton steps on the sampled surface from `start`, with the surface
+    /// speeds there and the length scale of the point. `None` where the steps
+    /// do not settle near `start`.
+    pub(super) fn rim_foot(
+        &self,
+        surface: &NativeSurface,
+        curve: u64,
+        trim: &NativeTrim,
+        start: Uv,
+        period: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<(Uv, [f64; 2], f64)>, Error> {
         let Some(native) = self.import.native_curve(curve) else {
             return Ok(None);
         };
@@ -436,7 +469,7 @@ impl Writer<'_> {
                 Err(_) => Ok(None),
             }
         };
-        let mut uv = pair[0];
+        let mut uv = start;
         let mut settled = false;
         let mut speeds = [0.; 2];
         let scale = target
@@ -480,24 +513,12 @@ impl Writer<'_> {
         }
         let near = uv
             .iter()
-            .zip(pair[0])
+            .zip(start)
             .all(|(a, b)| (a - b).abs() <= 1e-6 * period.max(b.abs()).max(1.));
         if !settled || !near || !uv.iter().all(|value| value.is_finite()) {
             return Ok(None);
         }
-        // Only the latitude crosses the cut: a reader's rim runs along the
-        // sampled longitudes either way. Keep a sampled latitude that is
-        // already the foot point's to rounding.
-        let latitude = if (uv[1] - pair[0][1]).abs() * speeds[1] <= 1e-12 * scale {
-            pair[0][1]
-        } else {
-            uv[1]
-        };
-        // Ends that already agree with it to rounding stay as sampled.
-        let moved = pair
-            .iter()
-            .any(|end| (end[1] - latitude).abs() * speeds[1] > 1e-12 * scale);
-        Ok(moved.then(|| pair.map(|end| [end[0], latitude])))
+        Ok(Some((uv, speeds, scale)))
     }
 
     pub(in super::super) fn band_bound(

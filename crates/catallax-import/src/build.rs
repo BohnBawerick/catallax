@@ -645,10 +645,20 @@ impl Builder<'_> {
                     })
                 }
             }
-            Curve::Ellipse(..) => return Err(unsupported(&e.edge, "ELLIPSE")),
+            // An ellipse rebuilt on its faces' carriers, such as a mitre where
+            // two rounds meet, is built; a written one only in scratch.
+            Curve::Ellipse(..) => match self
+                .derived
+                .as_ref()
+                .and_then(|derived| derived.curves.get(&e.edge))
+            {
+                Some(rebuilt) => rebuilt.clone(),
+                None => return Err(unsupported(&e.edge, "ELLIPSE")),
+            },
             Curve::BSpline(_) => crate::spline_build::curve(e, &mut self.dec)?,
         };
-        // A line rebuilt on its faces' carriers replaces the rounded one.
+        // A line or ellipse rebuilt on its faces' carriers replaces the
+        // rounded one.
         let curve = self
             .derived
             .as_ref()
@@ -769,7 +779,7 @@ impl Builder<'_> {
                                 }
                                 incidence == crate::spline_build::Incidence::WholeCurve
                             } else {
-                                // A rebuilt line is where this face's carrier
+                                // A rebuilt curve is where this face's carrier
                                 // meets its neighbour's, so it lies on both.
                                 if !rebuilt_curve {
                                     check_on_surface(face, e).map_err(at_face)?;

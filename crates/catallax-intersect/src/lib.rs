@@ -351,6 +351,14 @@ impl TracePiece {
         }
     }
 
+    /// The retained finite patch section this piece follows, if any.
+    pub fn section_piece(&self) -> Option<&catallax_shapes::SectionTracePiece> {
+        match &self.coords {
+            TraceCoordinates::Section(piece) => Some(piece),
+            _ => None,
+        }
+    }
+
     /// Whether this is a section piece for which [`Self::enclose`] tries
     /// an additional derivative bound over a range.
     pub fn encloses_tighter(&self) -> bool {
@@ -611,8 +619,9 @@ pub fn intersect_surfaces_traced(
 }
 
 /// Where the two supports of an intersection curve meet, for a caller that
-/// holds the curve. A cone beside a parallel cylinder, or two parallel cones
-/// of one slope, have analytic branches that only
+/// holds the curve. A cone beside a parallel cylinder, two parallel cones
+/// of one slope, or a plane at an angle to a torus's axis, have analytic
+/// branches that only
 /// [`intersect_surfaces_traced`] builds, so their supports answer there. Any
 /// other pair answers as [`intersect_surfaces`] does.
 pub fn intersect_branch_supports(

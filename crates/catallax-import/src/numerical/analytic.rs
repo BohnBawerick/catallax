@@ -321,6 +321,7 @@ fn curve(
                 ts.try_into().unwrap(),
             ))
         }
+        crate::Curve::Ellipse(..) if edge.start.point != edge.end.point => ellipses::arc(edge, dec),
         crate::Curve::Ellipse(..) if spline == Some(SplineFamily::Extended) => {
             ellipses::curve(edge, dec)
         }
@@ -400,13 +401,15 @@ fn definition(
             Some(elliptic) => elliptic.parameters(p, dec),
             None => parameters(p, face, dec),
         };
-        let fitted_cylinder = extended
-            && matches!(face.surface, crate::Surface::Cylinder(..))
+        let fitted_cylinder = matches!(face.surface, crate::Surface::Cylinder(..))
             && face
                 .loops
                 .iter()
                 .flat_map(|bound| &bound.edges)
-                .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)));
+                .any(|edge| {
+                    (extended && matches!(edge.curve, crate::Curve::BSpline(_)))
+                        || elliptic_arc(edge)
+                });
         // STEP's elementary cylinder pcurves are recovered on [0, 2π).
         // Start the independent splines on that same sheet. Following uses
         // stay next to their predecessor, including when a loop crosses 0.
@@ -549,6 +552,44 @@ fn definition(
                                 uv,
                             });
                             continue;
+                        }
+                        // An elliptic arc on a cylinder, such as the mitre where
+                        // two rounds meet, gets a fitted u/v curve: its copy in
+                        // the cylinder's chart is not straight. A plane takes
+                        // its straight ends, as it does a circle's.
+                        if elliptic_arc(source) {
+                            match &face.surface {
+                                crate::Surface::Cylinder(frame, radius) if elliptic.is_none() => {
+                                    let mut start = parameters(a, face, dec)?;
+                                    start_u(&mut start, trims.last(), dec)?;
+                                    let end = parameters(b, face, dec)?;
+                                    uses_new_writer = true;
+                                    let uv = spline::CylinderChart::new(frame, radius)?.trim(
+                                        face,
+                                        loops.len(),
+                                        trims.len(),
+                                        &result.edges[index],
+                                        [start, end],
+                                        sense,
+                                        options,
+                                        &mut parts.native,
+                                        dec,
+                                    )?;
+                                    trims.push(n::NumericalTrim {
+                                        tag: catallax_topology::numerical::CopyTag::Independent,
+                                        edge: index,
+                                        sense,
+                                        uv,
+                                    });
+                                    continue;
+                                }
+                                crate::Surface::Plane(_) if elliptic.is_none() => {}
+                                _ => {
+                                    return Err(unsupported(
+                                        "an elliptic arc needs a plane or a circular cylinder",
+                                    ));
+                                }
+                            }
                         }
                         // Any other spline edge on a curved analytic face would
                         // need its own u/v curve; a plane takes one by projection.
@@ -1330,6 +1371,12 @@ pub(super) fn import(
     )
 }
 
+/// Whether an edge is an arc of an ellipse between two distinct vertices,
+/// which the analytic family takes on a plane or a circular cylinder.
+fn elliptic_arc(edge: &crate::OrientedEdge) -> bool {
+    matches!(edge.curve, crate::Curve::Ellipse(..)) && edge.start.point != edge.end.point
+}
+
 /// Whether a face goes to the spline family rather than the analytic one.
 fn spline_face(face: &crate::Face) -> bool {
     matches!(
@@ -1421,6 +1468,17 @@ fn outside_family(
             && !spline_face(face)
             && !(extended && matches!(face.surface, crate::Surface::Cylinder(..)));
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
+            if elliptic_arc(edge) {
+                if matches!(
+                    face.surface,
+                    crate::Surface::Plane(_) | crate::Surface::Cylinder(..)
+                ) {
+                    continue;
+                }
+                return Err(unsupported(
+                    "an elliptic arc needs a plane or a circular cylinder",
+                ));
+            }
             if extended && matches!(edge.curve, crate::Curve::Ellipse(..)) {
                 if edge.start.name != edge.end.name || edge.start.point != edge.end.point {
                     return Err(unsupported(&format!(

@@ -254,6 +254,19 @@ fn file_copy(
 /// native samples are (`SAMPLE_BITS` of the native carriers).
 const UV_BITS: u32 = 96;
 
+/// The widest binary64 interval inside a spline's exact parameter interval,
+/// or `None` when no binary64 value lies inside it.
+fn inner_domain([low, high]: [&Rational; 2]) -> Option<[f64; 2]> {
+    let mut inner = [low.to_f64_nearest(), high.to_f64_nearest()];
+    if Rational::from_f64_exact(inner[0]).is_some_and(|value| &value < low) {
+        inner[0] = inner[0].next_up();
+    }
+    if Rational::from_f64_exact(inner[1]).is_some_and(|value| &value > high) {
+        inner[1] = inner[1].next_down();
+    }
+    (inner[0] <= inner[1]).then_some(inner)
+}
+
 /// A u/v value of a spline as binary64.
 fn rounded(value: &Real, dec: &mut Decider) -> Result<f64, Error> {
     Ok(match value.rational_ref() {
@@ -503,8 +516,16 @@ pub(super) fn sampled_use(
         // The spline as read here against this reader's own evaluation of
         // the u/v curve, at the ends and the middle of the edge. They are the
         // same curve where both read the file's values in the same units.
+        // Both read it inside the spline's own interval, whose ends are
+        // rounded inwards here: the nearest binary64 value of an end the file
+        // writes, such as 1.5707963267948966, can lie just outside it.
+        let Some([inner_low, inner_high]) = inner_domain(spline.domain()) else {
+            return Ok(Err(
+                "the interval of its u/v curve holds no binary64 parameter",
+            ));
+        };
         for share in [0.0, 0.5, 1.0] {
-            let parameter = (range[0] + share * (range[1] - range[0])).clamp(low, high);
+            let parameter = (range[0] + share * (range[1] - range[0])).clamp(inner_low, inner_high);
             let (native, uncertainty) = match pcurve.sample(
                 NativeLocation {
                     chart: 0,
@@ -611,5 +632,35 @@ impl SampledUse {
             }
         };
         Ok(Ok(UseReading { rule, copy }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exact(value: f64) -> Rational {
+        Rational::from_f64_exact(value).unwrap()
+    }
+
+    /// A spline interval as a file writes it, in decimals. The nearest
+    /// binary64 value of each end lies outside it: 1.5707963267948966 rounds
+    /// down and 3.1415926535897931 rounds up. Reading the spline exactly at
+    /// either refused the whole body with shapes.bspline-domain.
+    #[test]
+    fn a_spline_interval_rounds_inwards() {
+        let low = Rational::parse("1.5707963267948966").unwrap();
+        let high = Rational::parse("3.1415926535897931").unwrap();
+        assert!(exact(low.to_f64_nearest()) < low);
+        assert!(exact(high.to_f64_nearest()) > high);
+        let [inner_low, inner_high] = inner_domain([&low, &high]).unwrap();
+        assert!(exact(inner_low) >= low && exact(inner_low.next_down()) < low);
+        assert!(exact(inner_high) <= high && exact(inner_high.next_up()) > high);
+        // Ends that binary64 holds stay as they are.
+        let [zero, one] = inner_domain([&Rational::zero(), &Rational::one()]).unwrap();
+        assert_eq!((zero, one), (0.0, 1.0));
+        // An interval between two neighbouring binary64 values holds none.
+        let narrow = Rational::parse("1.5707963267948967").unwrap();
+        assert_eq!(inner_domain([&low, &narrow]), None);
     }
 }

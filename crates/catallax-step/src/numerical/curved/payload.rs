@@ -295,6 +295,11 @@ pub(super) fn build(
                 &body.definition().vertices,
             )?;
             edge.parameters = parameters;
+            if edge.vertices[0] != edge.vertices[1] {
+                for value in &mut edge.parameters {
+                    *value = parameter(value, &mut errors, options, w.dec)?;
+                }
+            }
             ellipse_phase_error = ellipse_phase_error.max(shift);
             edge.curve = Curve::Ellipse(written);
             curves.push(CurveValues::Native(entity));

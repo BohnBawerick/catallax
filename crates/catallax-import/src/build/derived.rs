@@ -294,8 +294,8 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
             return Ok(None);
         };
         let ellipse = matches!(edge.curve, Curve::Ellipse(..));
-        // A closed ellipse meets both components of two crossing carriers at
-        // its one vertex, so its ends cannot choose between them.
+        // A closed ellipse has one vertex, which cannot choose between two
+        // components that cross near it, so it is left as written.
         if users.len() != 2
             || !(curved(&a) || curved(&b))
             || !(matches!(edge.curve, Curve::Line(..)) || ellipse)

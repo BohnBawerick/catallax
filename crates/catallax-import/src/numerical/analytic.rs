@@ -440,9 +440,7 @@ fn definition(
         let mut loops;
         loop {
             loops = Vec::new();
-            let mut bounds: Vec<_> = face.loops.iter().collect();
-            bounds.sort_by_key(|bound| !bound.outer);
-            for bound in bounds {
+            for bound in face.outer_first() {
                 if bound.vertex.is_some() {
                     return Err(unsupported(
                         "analytic vertex-loop faces need separate singular admission",
@@ -787,25 +785,33 @@ fn join_rims(
     dec: &mut Decider,
 ) -> Result<(), ImportError> {
     use crate::planar_arithmetic as a;
-    if loops.len() != 2 || loops.iter().any(|boundary| boundary.len() != 1) {
+    // A band's two complete rims, each a whole bound of one closed conic. Any
+    // other bound is a hole in the band, such as a recess cut into a bar.
+    let rim = |boundary: &Vec<n::NumericalTrim>| {
+        let [trim] = boundary.as_slice() else {
+            return false;
+        };
+        let e = &definition.edges[trim.edge];
+        e.vertices[0] == e.vertices[1]
+            && match elliptic {
+                Some(_) => matches!(e.curve, Curve::Ellipse(_)),
+                None => matches!(e.curve, Curve::Circle(_)),
+            }
+    };
+    let found: Vec<usize> = (0..loops.len()).filter(|&i| rim(&loops[i])).collect();
+    let [lower, upper] = found[..] else {
+        return Ok(());
+    };
+    if loops.len() == 2 && loops.iter().any(|boundary| boundary.len() != 1) {
         return Ok(());
     }
     dec.charge_work(1)?;
-    let first = loops[0][0].clone();
-    let mut second = loops[1][0].clone();
+    let first = loops[lower][0].clone();
+    let mut second = loops[upper][0].clone();
     let rims = [
         &definition.edges[first.edge],
         &definition.edges[second.edge],
     ];
-    if rims.iter().any(|e| {
-        e.vertices[0] != e.vertices[1]
-            || match elliptic {
-                Some(_) => !matches!(e.curve, Curve::Ellipse(_)),
-                None => !matches!(e.curve, Curve::Circle(_)),
-            }
-    }) {
-        return Ok(());
-    }
     let vertices = [rims[0].vertices[0], rims[1].vertices[0]];
     let start = &definition.vertices[vertices[0]].position;
     let end = &definition.vertices[vertices[1]].position;
@@ -863,6 +869,39 @@ fn join_rims(
         parameters: [Rational::zero(), Rational::one()],
         vertices,
     });
+    // Each hole moves by whole turns to lie strictly inside the cell between
+    // the seam's two uses. A hole the seam crosses stays where it is, and the
+    // admitted cell refuses it.
+    let ends = [&first.uv[0][0], &first.uv[1][0]];
+    let (low, high) = if ends[0] < ends[1] {
+        (ends[0].clone(), ends[1].clone())
+    } else {
+        (ends[1].clone(), ends[0].clone())
+    };
+    let mut holes = Vec::new();
+    for (index, mut boundary) in loops.drain(..).enumerate() {
+        if index == lower || index == upper {
+            continue;
+        }
+        let mut span: Option<(Rational, Rational)> = None;
+        for uv in boundary.iter().flat_map(|trim| &trim.uv) {
+            dec.charge_work(1)?;
+            span = Some(match span {
+                None => (uv[0].clone(), uv[0].clone()),
+                Some((lo, hi)) => (lo.min(uv[0].clone()), hi.max(uv[0].clone())),
+            });
+        }
+        if let Some((lo, hi)) = span
+            && let Some(shift) = (-2..=2)
+                .map(|turns| turn() * Rational::from_i64(turns))
+                .find(|shift| &lo + shift > low && &hi + shift < high)
+        {
+            for uv in boundary.iter_mut().flat_map(|trim| &mut trim.uv) {
+                uv[0] = &uv[0] + &shift;
+            }
+        }
+        holes.push(boundary);
+    }
     *loops = vec![vec![
         first.clone(),
         n::NumericalTrim {
@@ -879,6 +918,7 @@ fn join_rims(
             uv: [second.uv[1].clone(), first.uv[0].clone()],
         },
     ]];
+    loops.extend(holes);
     Ok(())
 }
 

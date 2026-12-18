@@ -254,6 +254,15 @@ pub enum AtlasPairMeeting {
     /// The faces cross along one shared straight border and meet nowhere
     /// else. The segment runs along the first normal cross the second.
     StraightBorder(BSplineCurve),
+    /// The faces meet only at one point, where their normals are parallel
+    /// and neither crosses the other. `refusal` is the tangent-contact
+    /// refusal, for a caller that needs every meeting as curves.
+    Touch {
+        /// The exact point, with rational coordinates.
+        point: Point3,
+        /// `intersect.spline-pair-tangent`, naming the point.
+        refusal: Refusal,
+    },
 }
 
 /// The complete checked meeting of two rational patches, or of their exact
@@ -888,9 +897,23 @@ fn finish(
     distances: [Option<Rational>; 2],
     sides: [Side; 2],
     rotation: [[Rational; 3]; 3],
-    (budget, start): (bool, u64),
+    work: (bool, u64),
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
+    finish_or_touch(patches, distances, sides, rotation, work, dec)?
+        .map_err(|contact| contact.refusal)
+}
+
+/// [`finish`], keeping a proved isolated touch apart from the refusal it
+/// replaces.
+fn finish_or_touch(
+    patches: [Source<'_>; 2],
+    distances: [Option<Rational>; 2],
+    sides: [Side; 2],
+    rotation: [[Rational; 3]; 3],
+    (budget, start): (bool, u64),
+    dec: &mut Decider,
+) -> Result<Result<PatchPairIntersection, Box<face::Contact>>, Refusal> {
     let pairs = sides[0].spans.len() * sides[1].spans.len();
     let context = Context {
         sides,
@@ -901,14 +924,17 @@ fn finish(
     let reuse = patches
         .iter()
         .any(|source| matches!(source, Source::Original(_)));
-    let (arcs, mut search) = run::search(&context, reuse, dec)?;
+    let (arcs, mut search, touch) = run::search(&context, reuse, dec)?;
+    if let Some(contact) = touch {
+        return Ok(Err(contact));
+    }
     let branches = join::branches(&context, arcs, dec)?;
     search.work = if budget {
         catallax_numbers::current_operation_work().used
     } else {
         dec.stats().work
     } - start;
-    Ok(PatchPairIntersection {
+    Ok(Ok(PatchPairIntersection {
         first: patches[0].retained(),
         distance: distances[0].clone(),
         second: patches[1].retained(),
@@ -916,5 +942,5 @@ fn finish(
         rotation: context.rotation,
         branches,
         search,
-    })
+    }))
 }

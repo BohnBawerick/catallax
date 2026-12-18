@@ -82,6 +82,10 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "enclosures",
         Kind::Guarded,
     ),
+    // The primes just below 2^62 that modular zero tests use, a fixed table.
+    // Its fill is machine-word arithmetic that charges nothing, so who fills
+    // it changes no charge and no uncharged count.
+    ("catallax-numbers/src/modular.rs", "PRIMES", Kind::Uncharged),
     // The test clock; a thread that has one never uses workers.
     ("catallax-numbers/src/decider.rs", "CLOCK", Kind::Setting),
     // The request's counter and proof caches. A worker's are its own.

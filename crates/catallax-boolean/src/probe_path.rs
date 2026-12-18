@@ -577,6 +577,55 @@ fn paths(
     Ok(result)
 }
 
+/// Whether a closed parameter rectangle holds the parameters.
+fn holds(domain: &[[Rational; 2]; 2], at: &[Real; 2], dec: &mut Decider) -> Result<bool, Refusal> {
+    for (value, [lo, hi]) in at.iter().zip(domain) {
+        for margin in [
+            value - &Real::from(lo.clone()),
+            &Real::from(hi.clone()) - value,
+        ] {
+            if sign(&margin, dec, "boolean.imprint-ambiguous")? == Sign::Negative {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// A path coordinate as a polynomial in the path parameter.
+fn univariate(polynomial: &P) -> RealPoly {
+    RealPoly::from_terms(
+        1,
+        polynomial
+            .0
+            .iter()
+            .enumerate()
+            .map(|(power, coefficient)| {
+                (
+                    vec![u32::try_from(power).expect("a path has a small degree")],
+                    coefficient.clone(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Power coefficients of a polynomial in the path parameter.
+fn power(polynomial: &RealPoly) -> P {
+    let mut coefficients = Vec::new();
+    for (monomial, coefficient) in polynomial.terms() {
+        let index = usize::try_from(monomial.exponents()[0]).expect("a path has a small degree");
+        if coefficients.len() <= index {
+            coefficients.resize(index + 1, Real::zero());
+        }
+        coefficients[index] = &coefficients[index] + &coefficient;
+    }
+    if coefficients.is_empty() {
+        coefficients.push(Real::zero());
+    }
+    P(coefficients)
+}
+
 fn numerator(equation: &RealPoly, path: &Path, dec: &mut Decider) -> Result<P, Refusal> {
     let degree = equation.total_degree(dec)?.unwrap_or(0);
     let mut sum = P::constant(Real::zero());
@@ -640,6 +689,19 @@ fn straight_circles(
     BarrierPolynomial::Bernstein([start, middle, end])
 }
 
+/// The source curve's stored equations. A patch section has none; a barrier
+/// check against it uses its patches.
+fn source_curve_equations(model: &Model, source_curve: CurveId) -> Result<&[RealPoly], Refusal> {
+    match model.geom().curve_equations(source_curve) {
+        Some(equations) => Ok(equations),
+        None if matches!(model.geom().curve(source_curve), Curve::PatchSection(_)) => Ok(&[]),
+        None => Err(catallax_numbers::Refusal::new(
+            "boolean.parametric-query",
+            "curve equation unavailable; this boolean path needs a finite parametric solver",
+        )),
+    }
+}
+
 /// The source position is an exact arc probe on the supplied source curve.
 pub(crate) fn adjacent(
     model: &Model,
@@ -662,12 +724,7 @@ pub(crate) fn adjacent(
         )
     })?;
     let opposite_carrier = -&carrier;
-    let source_equations = model.geom().curve_equations(source_curve).ok_or_else(|| {
-        catallax_numbers::Refusal::new(
-            "boolean.parametric-query",
-            "curve equation unavailable; this boolean path needs a finite parametric solver",
-        )
-    })?;
+    let source_equations = source_curve_equations(model, source_curve)?;
     // A plane's chart interpolation is the straight segment exactly when
     // both endpoints lie on the carrier. The source arc supplies its proof.
     let straight = matches!(surface, Surface::Plane(_))
@@ -732,13 +789,7 @@ pub(crate) fn adjacent(
                 let (p, q, path, barriers) =
                     (p.clone(), q.clone(), path.clone(), barriers.to_vec());
                 move |index: usize, dec: &mut Decider| -> Result<bool, Refusal> {
-                    let source_equations =
-                        model.geom().curve_equations(source_curve).ok_or_else(|| {
-                            catallax_numbers::Refusal::new(
-                                "boolean.parametric-query",
-                                "curve equation unavailable; this boolean path needs a finite parametric solver",
-                            )
-                        })?;
+                    let source_equations = source_curve_equations(&model, source_curve)?;
                     let clearance = Clearance {
                         model: &model,
                         surface_id,
@@ -850,6 +901,50 @@ impl Clearance<'_> {
                 dec.note_fact_decision();
                 return Ok(true);
             }
+        }
+        // A section of finite patches lies on its patches, which have no
+        // equation. A path that meets no span's surface, continued over its
+        // whole parameter plane, after its start meets no part of the
+        // section. A path from the section itself starts on the spans whose
+        // closed rectangles hold the source's parameters.
+        if let Curve::PatchSection(branch) = curve {
+            let start = if edge.curve == source_curve
+                || curve.same_definition(model.geom().curve(source_curve))
+            {
+                let Some(found) = branch.parameters_of(p, dec)? else {
+                    return Ok(false);
+                };
+                Some(found)
+            } else {
+                None
+            };
+            let homogeneous = [
+                univariate(&path.numerators[0]),
+                univariate(&path.numerators[1]),
+                univariate(&path.numerators[2]),
+                univariate(&path.denominator),
+            ];
+            for (index, chart) in branch.charts().iter().enumerate() {
+                let Some(spans) = chart.span_equations_along(&homogeneous, dec)? else {
+                    return Err(catallax_numbers::Refusal::new(
+                        "boolean.parametric-query",
+                        "curve equation unavailable; this boolean path needs a finite parametric solver",
+                    ));
+                };
+                for span in &spans {
+                    let mut polynomial = power(&span.equation);
+                    if let Some((chart, at)) = &start
+                        && *chart == index
+                        && holds(&span.domain, at, dec)?
+                    {
+                        polynomial.0[0] = Real::zero();
+                    }
+                    if !polynomial.excludes_zero(dec)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            return Ok(true);
         }
         let conic_contact = model.geom().has_conic_incidence(edge.curve, source);
         // A spline edge that is one rational conic has a plane and a quadric

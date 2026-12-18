@@ -213,7 +213,17 @@ pub(super) fn build(
         None,
         dec,
     )?;
-    let target = model.face(selected).clone();
+    let mut target = model.face(selected).clone();
+    // Analytic tool walls meet a Bezier extrusion wall through its exact
+    // rational patch form: the same points at the same parameters.
+    if let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) =
+        model.geom().surface(target.surface).clone()
+    {
+        let patch = catallax_shapes::RationalPatch::new(wall.carrier().clone(), dec)?;
+        target.surface = model
+            .geom_mut()
+            .add_surface(Surface::BSpline(SplineSupport::RationalPatch(patch)));
+    }
     let sense = target.sense;
     let cap = model.add_named_face(target, vec![origin(step, Role::End)]);
     let answer = arrange(

@@ -286,12 +286,17 @@ impl Context {
 
     /// A fitted corner alone admits only this finite through cut. The
     /// general intersector still requires a rolling-fillet ancestor.
+    ///
+    /// The tool's cylindrical wall names the bore's walls. Its own surface is
+    /// the bore's frame unless `frame` gives one: the wall of the stock
+    /// cylinder that the tool's extrusion makes, on the axis at its lower end.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cut_corner_cylinder(
         &mut self,
         model: &Model,
         target: &StepId,
         tool: BodyId,
+        frame: Option<&catallax_shapes::Cylinder>,
         height: &Rational,
         step: &StepId,
         recipe: &Recipe,
@@ -307,11 +312,11 @@ impl Context {
                     _ => None,
                 },
             )
-            .expect("a primitive cylinder has a cylindrical wall");
+            .expect("a circular bore tool has a cylindrical wall");
         let drilled = crate::hole::through_tolerant::subtract_cylinder(
             &source.body,
             step.as_str(),
-            cylinder,
+            frame.unwrap_or(cylinder),
             height,
             dec,
         )?;
@@ -1094,6 +1099,79 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
+                deformation: None,
+                provenance: None,
+                offset: Some(Arc::new(bounds)),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Builds the fitted shell of a solid of revolution with spline
+    /// meridians (`distance_build::revolution`) and stores it under
+    /// `step`. The cavity is fitted to rule T2's target and the result is
+    /// admitted under its cap, over rule T1's floor in the frame of the
+    /// exact body's vertices. Where the body is not such a solid, the exact
+    /// refusal stands.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn revolution_shell(
+        &mut self,
+        model: &Model,
+        target: &BodyValue,
+        open: &[catallax_recipe::FaceRef],
+        thickness: &Rational,
+        step: &StepId,
+        recipe: &Recipe,
+        exact_refusal: Refusal,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        if !model.check(target.body).is_empty() {
+            return Err(exact_refusal);
+        }
+        let built = (|| {
+            let eps = exact_floor(model, target.body, dec)?;
+            let fitted = tolerance::own_fitted(&eps, None);
+            let Some(built) = crate::distance_build::revolution::fitted(
+                model,
+                target.body,
+                open,
+                step,
+                thickness,
+                &fitted.target_mm,
+                dec,
+            )?
+            else {
+                return Ok(None);
+            };
+            let definition = crate::revolution_body::definition(
+                recipe.name.clone(),
+                &built.pieces,
+                catallax_topology::Sense::Reversed,
+                dec,
+            )?;
+            let body = catallax_topology::numerical::build(
+                definition,
+                NumericalOptions {
+                    tolerance_mm: fitted.cap_mm.clone(),
+                    vertex_tolerance_mm: None,
+                },
+                dec,
+            )?;
+            Ok(Some((built, body)))
+        })()
+        .map_err(|refusal: Refusal| both_refusals(exact_refusal.clone(), refusal))?;
+        let Some((built, body)) = built else {
+            return Err(exact_refusal);
+        };
+        let bounds = crate::OffsetBounds {
+            faces: built.bounds,
+        };
+        self.bodies.insert(
+            step.clone(),
+            Arc::new(NumericalFilletEvaluation {
+                recipe: Arc::new(recipe.clone()),
+                body,
+                origins: built.origins,
                 deformation: None,
                 provenance: None,
                 offset: Some(Arc::new(bounds)),

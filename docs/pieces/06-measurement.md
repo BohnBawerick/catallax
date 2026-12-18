@@ -398,6 +398,15 @@ share of every component's remaining target. From then on every round
 reuses them. A request that fits its allowance keeps the same rounds,
 answer and work.
 
+Rectangle rounds go up to depth 2. When that round splits, no round has
+an enclosure yet and some face is a rational patch, one more rectangle
+round runs at depth 2 in which a rational patch panel whose integrand
+splits halves both ways, at most four times. Panels that do not split
+cost what they did. A round that still splits returns its charges, and the
+rounds after it are the ones that followed the split before. A large chart
+face whose area integrand is not separated from zero over a whole panel
+then still gets a first enclosure.
+
 No test fails for speed. A benchmark target measures and prints:
 
 1. time of each property against requested accuracy (`10^-6` to `10^-30`) for each primitive and the bodies of cases 7 to 13;

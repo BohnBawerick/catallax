@@ -201,6 +201,7 @@ pub(super) fn atlas_pair(
         AtlasPairMeeting::StraightBorder(curve) => {
             return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
         }
+        AtlasPairMeeting::Touch { point, .. } => return Ok(Plan::point(point)),
     };
     meeting_plan(&meeting, false, dec)
 }

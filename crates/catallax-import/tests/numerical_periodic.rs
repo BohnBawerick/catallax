@@ -762,3 +762,103 @@ fn a_circular_wall_crossing_stock_between_samples_is_refused() {
         Ok(_) => panic!("crossing circle was admitted"),
     }
 }
+
+#[test]
+fn a_sphere_band_cut_meets_its_rims_on_their_latitudes() {
+    use catallax_import::tolerant::admission;
+    // A closed rim's sampled trace can end about 1e-8 off its latitude. A
+    // reader projects the rim's circle again onto the latitude itself, so the
+    // cut must end there too, or the band's wire crosses itself at the vertex.
+    // The flats at heights 3 and -4 leave rims on latitudes atan(3/4) and
+    // -atan(4/3) of the sphere of radius 5.
+    let mut soup = common::Soup::new();
+    soup.sphere_with_flats(
+        ["0", "0", "0"],
+        "5",
+        [
+            (["0", "0", "1"], "3", "4", ["1", "0", "0"]),
+            (["0", "0", "-1"], "4", "3", ["1", "0", "0"]),
+        ],
+    );
+    let input = soup.finish_product();
+    let mut dec = Decider::default();
+    let native = admission::import_step(
+        input.as_bytes(),
+        &sha256_hex(input.as_bytes()),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let file = native.export_body(0, &mut dec).unwrap();
+    let output = std::str::from_utf8(file.bytes()).unwrap();
+    let line = |id: u64| {
+        output
+            .lines()
+            .find(|s| s.starts_with(&format!("#{id}=")))
+            .unwrap()
+    };
+    let wall = output
+        .lines()
+        .find(|s| {
+            s.contains("=ADVANCED_FACE(")
+                && line(*refs(s).last().unwrap()).contains("=SPHERICAL_SURFACE(")
+        })
+        .unwrap();
+    let [bound, surface] = refs(wall)[..] else {
+        panic!("expected one bound")
+    };
+    let uses = refs(line(refs(line(bound))[0]));
+    let [a, b, c, d] = uses[..] else {
+        panic!("expected two rims and a repeated cut")
+    };
+    let edges = [a, b, c, d].map(|id| refs(line(id))[0]);
+    let cut = if edges[0] == edges[2] {
+        edges[0]
+    } else {
+        edges[1]
+    };
+    let ends = |pcurve: u64| -> [[f64; 2]; 2] {
+        let spline = refs(line(refs(line(pcurve))[1]))[0];
+        let controls: Vec<[f64; 2]> = refs(line(spline))
+            .into_iter()
+            .filter(|&id| line(id).contains("=CARTESIAN_POINT("))
+            .map(|id| {
+                let (_, list) = line(id).split_once("',(").unwrap();
+                let (list, _) = list.split_once(')').unwrap();
+                let values: Vec<f64> = list.split(',').map(|v| v.parse().unwrap()).collect();
+                [values[0], values[1]]
+            })
+            .collect();
+        [controls[0], *controls.last().unwrap()]
+    };
+    let traces = |edge: u64| -> Vec<u64> {
+        refs(line(refs(line(edge))[2]))[1..]
+            .iter()
+            .copied()
+            .filter(|&pcurve| line(pcurve).contains("=PCURVE(") && refs(line(pcurve))[0] == surface)
+            .collect()
+    };
+    let mut seam: Vec<[f64; 2]> = traces(cut).into_iter().flat_map(ends).collect();
+    let mut rims = Vec::new();
+    for edge in edges.into_iter().filter(|&edge| edge != cut) {
+        let [trace] = traces(edge)[..] else {
+            panic!("expected one trace of rim #{edge} on the wall")
+        };
+        let [start, end] = ends(trace);
+        let latitude = if start[1] > 0. {
+            3_f64.atan2(4.)
+        } else {
+            -4_f64.atan2(3.)
+        };
+        assert!(
+            (start[1] - latitude).abs() <= 1e-14 && start[1].to_bits() == end[1].to_bits(),
+            "rim #{edge} runs from {start:?} to {end:?}, off latitude {latitude}"
+        );
+        rims.extend([start, end]);
+    }
+    assert_eq!(seam.len(), 4);
+    let key = |p: &[f64; 2]| p.map(f64::to_bits);
+    seam.sort_by_key(key);
+    rims.sort_by_key(key);
+    assert_eq!(seam, rims);
+}

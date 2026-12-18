@@ -162,6 +162,9 @@ pub(super) fn build(
                 Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
                     native::surface(&mut w, atlas.source())?
                 }
+                Surface::BSpline(SplineSupport::SplineRevolution(revolution)) => {
+                    native::surface(&mut w, revolution.carrier())?
+                }
                 _ => return Err(bad("unsupported", "unprepared numerical STEP surface")),
             },
         });

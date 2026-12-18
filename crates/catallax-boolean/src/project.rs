@@ -172,7 +172,15 @@ impl Projection {
                 Some(patch.embedding_projection().clone())
             }
             Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
-                atlas.affine_projection(dec)?
+                match atlas.affine_projection(dec)? {
+                    Some(axes) => Some(axes),
+                    // One chart is one rational patch, whose admission proved
+                    // its embedding projection, as for a patch face.
+                    None => match atlas.charts() {
+                        [chart] => Some(chart.patch().embedding_projection().clone()),
+                        _ => None,
+                    },
+                }
             }
             _ => None,
         };

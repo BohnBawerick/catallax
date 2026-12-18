@@ -2463,6 +2463,41 @@ fn in_segment_box(a: &[Rational; 2], b: &[Rational; 2], p: &[Rational; 2]) -> bo
 fn on_segment(a: &[Rational; 2], b: &[Rational; 2], p: &[Rational; 2]) -> bool {
     in_segment_box(a, b, p) && orient(a, b, p).is_zero()
 }
+/// The first segment, in polygon order and before `limit`, of a pair of
+/// segments that cross or touch, leaving out neighbours in the polygon.
+/// Segments whose closed u ranges are disjoint have no common point, so a
+/// sweep in u meets only the pairs whose ranges overlap, and only those are
+/// charged. The answer is the one the check of every pair gives.
+fn first_crossing(
+    segments: &[[&[Rational; 2]; 2]],
+    limit: usize,
+    dec: &mut Decider,
+) -> Result<Option<usize>, Refusal> {
+    let n = segments.len();
+    let low = |k: usize| (&segments[k][0][0]).min(&segments[k][1][0]);
+    let high = |k: usize| (&segments[k][0][0]).max(&segments[k][1][0]);
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&p, &q| low(p).cmp(low(q)).then(p.cmp(&q)));
+    let mut first: Option<usize> = None;
+    let mut active: Vec<usize> = Vec::new();
+    for k in order {
+        active.retain(|&m| high(m) >= low(k));
+        for &m in &active {
+            let (i, j) = (m.min(k), m.max(k));
+            if j == i + 1 || (i == 0 && j == n - 1) || i >= first.unwrap_or(limit) {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let ([a, b], [c, d]) = (segments[i], segments[j]);
+            if intersects(a, b, c, d) {
+                first = Some(i);
+            }
+        }
+        active.push(k);
+    }
+    Ok(first)
+}
+
 fn intersects(a: &[Rational; 2], b: &[Rational; 2], c: &[Rational; 2], d: &[Rational; 2]) -> bool {
     // Disjoint exact boxes certify separation without reducing any determinant
     // fractions. Native pcurve samples can have large unrelated denominators.
@@ -2621,22 +2656,24 @@ fn check_loop(
         ));
     }
     let mut area = Rational::zero();
-    // Each trim was charged above; only the pairs are charged here.
+    // The first segment whose next one overlaps or reverses it.
+    let mut reversed = None;
     for (i, [a, b]) in segments.iter().enumerate() {
         area = area + (&a[0] * &b[1] - &a[1] * &b[0]);
         let next = segments[(i + 1) % n][1];
         if on_segment(a, b, next) || on_segment(b, next, a) {
-            return Err(bad("trim", "adjacent parameter edges overlap or reverse"));
+            reversed = Some(i);
+            break;
         }
-        for (j, [c, d]) in segments.iter().enumerate().skip(i + 1) {
-            if j == i + 1 || (i == 0 && j == n - 1) {
-                continue;
-            }
-            dec.charge_work(1)?;
-            if intersects(a, b, c, d) {
-                return Err(bad("trim", "parameter loop crosses or touches itself"));
-            }
-        }
+    }
+    // Each trim was charged above; only the pairs are charged here. Segment
+    // by segment, the adjacent check comes before the pairs that start at the
+    // same segment, so pairs from the reversed segment on decide nothing.
+    if first_crossing(&segments, reversed.unwrap_or(n), dec)?.is_some() {
+        return Err(bad("trim", "parameter loop crosses or touches itself"));
+    }
+    if reversed.is_some() {
+        return Err(bad("trim", "adjacent parameter edges overlap or reverse"));
     }
     let wanted = if (face.sense == Sense::Same) != hole {
         Sign::Positive

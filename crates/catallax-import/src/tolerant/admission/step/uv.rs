@@ -560,20 +560,32 @@ impl<'a> Writer<'a> {
             .get(&trim.face)
             .map_or(0., |band| band.offset(trim.boundary));
         let count = trim.samples.len();
+        let corner = self.band_corner(trim);
         let points = (0..count)
             .map(|index| {
                 let index = if reverse { count - 1 - index } else { index };
                 let sample = &trim.samples[index];
-                let uv = match end {
-                    Some(end) if index + 1 == count => end,
-                    _ => sample.surface.parameters,
+                let shifted = |uv: [f64; 2]| [uv[0] + offset, uv[1]];
+                let uv = match (corner, end) {
+                    (Some([first, _]), _) if index == 0 => first,
+                    (Some([_, last]), _) if index + 1 == count => last,
+                    (None, Some(end)) if index + 1 == count => shifted(end),
+                    _ => shifted(sample.surface.parameters),
                 };
-                ([uv[0] + offset, uv[1]], sample.curve.parameters[0] * scale)
+                (uv, sample.curve.parameters[0] * scale)
             })
             .collect();
         let period = self.written_period(builder, original, scale, dec)?;
         let points = on_reader_branch(points, period);
         self.spline(builder, surface_id, points.into_iter())
+    }
+
+    /// A band rim's trace ends as written, where the band moved them onto the
+    /// latitude of the foot point its cut starts from.
+    fn band_corner(&self, trim: &NativeTrim) -> Option<[[f64; 2]; 2]> {
+        self.bands
+            .get(&trim.face)
+            .and_then(|band| band.corner(trim.boundary))
     }
 
     fn basis_curve(
@@ -682,6 +694,14 @@ impl<'a> Writer<'a> {
         if let Some(limits) = self.bands.get(&trim.face).and_then(|band| band.bounded_u) {
             [start_uv[0], end_uv[0]] = limits[trim.boundary];
         }
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
+        let corner = self.band_corner(trim);
+        if let Some(corner) = corner {
+            [start_uv, end_uv] = corner.map(|uv| [uv[0] - offset, uv[1]]);
+        }
         let t0 = first.curve.parameters[0];
         let t1 = last.curve.parameters[0];
         let width = t1 - t0;
@@ -729,13 +749,13 @@ impl<'a> Writer<'a> {
                 return Ok(None);
             }
         }
-        let offset = self
-            .bands
-            .get(&trim.face)
-            .map_or(0., |band| band.offset(trim.boundary));
         let mut endpoints = vec![(start_uv, t0 * scale), (end_uv, t1 * scale)];
         for (uv, _) in &mut endpoints {
             uv[0] += offset;
+        }
+        if let Some(corner) = corner {
+            endpoints[0].0 = corner[0];
+            endpoints[1].0 = corner[1];
         }
         if t1 < t0 {
             endpoints.reverse();

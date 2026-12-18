@@ -182,7 +182,7 @@ fn algebraic(patch: &RationalPatch) -> bool {
         .any(|control| control.as_rational().is_none())
         || carrier
             .weights()
-            .into_iter()
+            .iter()
             .any(|weight: &Real| weight.rational_ref().is_none())
 }
 

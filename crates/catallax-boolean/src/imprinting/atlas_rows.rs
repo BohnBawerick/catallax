@@ -59,6 +59,14 @@ fn between(low: &Real, high: &Real, dec: &mut Decider) -> Result<Rational, Refus
     }
 }
 
+/// The charts whose closed domains hold a face's interior witness, and the
+/// witness's source parameters.
+pub(crate) type Interior = (Vec<catallax_shapes::RationalPatch>, [Real; 2]);
+
+/// Whether the cell left of a walk lies in the face, and its winding number
+/// about every walk.
+type Cell = (bool, Vec<i64>);
+
 /// One axis-parallel piece of a walk in the source domain: the parameter on
 /// `along` runs from `from` to `to` while the other stays at `fixed`.
 struct Segment {
@@ -343,7 +351,7 @@ pub(crate) fn interior(
     model: &Model,
     face: FaceId,
     dec: &mut Decider,
-) -> Result<Option<(Vec<catallax_shapes::RationalPatch>, [Real; 2])>, Refusal> {
+) -> Result<Option<Interior>, Refusal> {
     let f = model.face(face);
     let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = model.geom().surface(f.surface)
     else {
@@ -405,7 +413,7 @@ pub(super) fn cells(
     face: FaceId,
     loops: &[LoopId],
     dec: &mut Decider,
-) -> Result<Option<Vec<(bool, Vec<i64>)>>, Refusal> {
+) -> Result<Option<Vec<Cell>>, Refusal> {
     let f = model.face(face);
     let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = model.geom().surface(f.surface)
     else {

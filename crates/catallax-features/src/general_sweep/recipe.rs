@@ -79,7 +79,23 @@ pub fn requires_numerical(recipe: &Recipe) -> bool {
     recipe
         .steps
         .iter()
-        .any(|step| step_requires_numerical(&step.op))
+        .any(|step| step_requires_numerical(&step.op) || tapered_spline(recipe, &step.op))
+}
+
+/// Whether a tapered extrusion drafts an ellipse or a Bezier curve, whose
+/// walls only the fitted construction builds.
+fn tapered_spline(recipe: &Recipe, op: &Operation) -> bool {
+    let Operation::ExtrudeTapered { profile, angle, .. } = op else {
+        return false;
+    };
+    !angle.value().is_zero()
+        && recipe.step(profile).is_some_and(|sketch| {
+            matches!(&sketch.op, Operation::Sketch { loops, .. }
+                if loops.iter().flat_map(|l| &l.0).any(|s| matches!(s,
+                    catallax_recipe::Segment::Bezier { .. }
+                        | catallax_recipe::Segment::Ellipse { .. }
+                        | catallax_recipe::Segment::EllipticArc { .. })))
+        })
 }
 
 /// Whether the exact evaluator stops ahead of `step` where sweep
@@ -96,7 +112,7 @@ pub fn exact_stops_before(recipe: &Recipe, step: &StepId) -> bool {
                 path_needs_numerical(recipe, &entry.id)
                     && crate::sweep::Path::new(start, segments).is_err()
             }
-            op => step_requires_numerical(op),
+            op => step_requires_numerical(op) || tapered_spline(recipe, op),
         })
 }
 
@@ -218,6 +234,29 @@ impl Context {
         let (definition, checks, roles) = super::definition(&definition, dec)?;
         let (body, radius) = insert(model, definition, roles, &step.id, Some(&id), dec)?;
         self.checks.insert(step.id.clone(), checks);
+        Ok((body, radius))
+    }
+
+    /// A tapered extrusion of an outline with ellipses or Bezier curves
+    /// (RECIPE.md section 4.1.3), fitted under the context's tolerance.
+    pub fn tapered(
+        &mut self,
+        model: &mut Model,
+        profile: &crate::Profile,
+        step: &StepId,
+        distance: &Rational,
+        angle: &Rational,
+        dec: &mut Decider,
+    ) -> Result<(BodyId, Rational), Refusal> {
+        let [sine, cosine] = catallax_numbers::sin_cos_degrees(angle, dec)?;
+        // Real::to_f64 reads a coarse stored interval; enclose the tangent.
+        let slope = dec
+            .enclose_at(&(&sine / &cosine), 128)?
+            .mid()
+            .to_f64_nearest();
+        let (body, radius, checks) =
+            crate::tapered_fit::build(model, profile, step, distance, slope, &self.tolerance, dec)?;
+        self.checks.insert(step.clone(), checks);
         Ok((body, radius))
     }
 

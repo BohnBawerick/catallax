@@ -588,7 +588,7 @@ impl Carrier {
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         self.initial_projection(target, location, None, dec)?
-            .map(|initial| Ok(self.refine_from(target, initial, dec)?.projection))
+            .map(|initial| Ok(self.refine_from(target, initial, false, dec)?.projection))
             .transpose()
     }
 
@@ -670,7 +670,10 @@ impl Carrier {
             .is_some_and(|length| length.is_finite() && length.hi() <= stopping))
     }
 
-    /// Newton's method from `best`, which stops at a foot point.
+    /// Newton's method from `best`, which stops at a foot point. With
+    /// `across`, a step that leaves its chart continues in the chart that
+    /// holds it ([`Self::stepped`]); without, it stops on the chart's limit,
+    /// so that what a chart's scan offers lies in that chart.
     ///
     /// A sample is a foot point when the sampled frame's first-order move
     /// toward the target, the part of the target's offset that lies along the
@@ -683,6 +686,7 @@ impl Carrier {
         &self,
         target: [f64; 3],
         mut best: NativeProjection,
+        across: bool,
         dec: &mut Decider,
     ) -> Result<Refined, Error> {
         let stopping = projection_stopping(target);
@@ -742,7 +746,14 @@ impl Carrier {
                 for axis in 0..self.dimension {
                     parameters[axis] += scale * delta[axis];
                 }
-                let location = self.stepped(best.location, parameters);
+                let location = if across {
+                    self.stepped(best.location, parameters)
+                } else {
+                    self.clamp(NativeLocation {
+                        chart: best.location.chart,
+                        parameters,
+                    })
+                };
                 // The retained best sample already evaluates these exact bits;
                 // evaluating it again cannot satisfy the strict improvement test.
                 if same_location(&location, &best.location) {
@@ -824,7 +835,7 @@ impl Carrier {
         if let Some(initial) = initial {
             // The seed's own foot point answers: a target off the surface is
             // not scanned for another sample a rounding nearer.
-            let refined = self.refine_from(target, initial, dec)?;
+            let refined = self.refine_from(target, initial, true, dec)?;
             if refined.foot {
                 return Ok(refined.projection);
             }

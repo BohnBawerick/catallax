@@ -39,7 +39,7 @@ Each new rule runs only where main's rule refuses with a `direct.` refusal. Main
 ## Still refused
 
 - Sphere offsets (`2939-offset-face-sphere`). Numerical admission of an edited body has no sphere family, so any edit of a body with a spherical face refuses at admission.
-- Rounds that meet in elliptical mitres and move with a face (the four-round `4492` block). Numerical admission writes lines, circles and B-splines only, and the import's exact self-intersection check also refuses the source block, whose mitres have the decimal semi-axis r times the square root of 2. Deleting the whole chain works, because the mitres go with it.
+- Rounds that meet in elliptical mitres and move with a face (the four-round `4492` block) now take offsets and moves through numerical admission; see [app-written rounded top](app-written-rounded-top.md). The import's exact self-intersection check still refuses the source block, whose mitres have the decimal semi-axis r times the square root of 2, so it opens as a numerical solid.
 - Changes of topology. A probe gave `direct.intersection` for one piece of a split face (`12-offset-one-split-face-piece`) and `direct.topology-change` for a lower top raised to a higher one (`cov-replace-face-step-onto-the-higher-face`). This batch did not try faces parting at a shared corner (`26124`, `26328`) or moves past pins, notches or a hole (`24992`, `26099`, `18301`).
 - `745-offset-face-on-body-with-distant-freeform-boss` and `3283-offset-face-cylinder-wall` were not tried here.
 - Cone offsets, turns of curved supports, and Delete Face with curved neighbours other than blend chains. Curved neighbours need surface extension, which P19 owns.

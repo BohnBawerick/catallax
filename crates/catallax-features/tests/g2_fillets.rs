@@ -1911,6 +1911,101 @@ fn rolling_bar_cut_outside_the_setback() {
     exported_case(bar_corner(true, false, true), "rolling-bar-cut", 1);
 }
 
+/// SolidDraft cuts a sketched circle as an extrusion. Along its circle's
+/// normal that extrusion is the stock cylinder (RECIPE.md section 4.0), so it
+/// takes the certified fitted-corner bore and drills the same body, whichever
+/// way it runs. The bore's walls carry the extrusion's segment.
+#[test]
+fn an_extruded_circle_bores_the_rolling_bar_as_its_cylinder_does() {
+    let drill = |tool: Vec<Value>| {
+        let mut doc = bar_corner(true, false, true);
+        let steps = doc["steps"].as_array_mut().unwrap();
+        let drilled = steps.pop().unwrap();
+        assert_eq!(steps.pop().unwrap()["op"], "cylinder");
+        steps.extend(tool);
+        steps.push(drilled);
+        let recipe = parse(&doc).unwrap();
+        let ((outcome, work), log) = catallax_numbers::with_operation_log(|| build(&recipe));
+        let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
+        assert_eq!(bore.path, Some("boolean.fitted-corner-bore"));
+        assert!(!work.exhausted, "{work:?}");
+        let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+            panic!("a bored fitted corner is a numerical body");
+        };
+        let (step, export) = with_operation_budget(100_000_000, || {
+            catallax_step::numerical::build(
+                result.body(),
+                &Default::default(),
+                &mut Decider::default(),
+            )
+        });
+        assert!(!export.exhausted, "{export:?}");
+        let walls: Vec<_> = result
+            .face_origins()
+            .iter()
+            .filter(|(_, uses)| uses.iter().any(|origin| origin.step.as_str() == "bore"))
+            .map(|(key, uses)| (key.clone(), uses.clone()))
+            .collect();
+        (step.unwrap().bytes().to_vec(), walls, work)
+    };
+    let (bytes, walls, base) = drill(vec![json!({"id":"bore","op":"cylinder","radius":"2",
+        "height":"12","pose":{"rotation":["1","0","0","0"],"translation":["20","8","-1"]}})]);
+    assert!(!walls.is_empty());
+    let circle = |z: &str| {
+        json!({"id":"circle","op":"sketch",
+               "plane":{"rotation":["1","0","0","0"],"translation":["0","0",z]},
+               "loops":[[{"kind":"circle","id":"rim","centre":["20","8"],"radius":"2"}]]})
+    };
+    for (name, tool) in [
+        (
+            "up from below",
+            vec![
+                circle("-1"),
+                json!({"id":"bore","op":"extrude","profile":"circle","distance":"12"}),
+            ],
+        ),
+        (
+            "down from above",
+            vec![
+                circle("11"),
+                json!({"id":"bore","op":"extrude","profile":"circle","distance":"-12"}),
+            ],
+        ),
+        (
+            "along a reversed direction",
+            vec![
+                circle("11"),
+                json!({"id":"bore","op":"extrude","profile":"circle","distance":"12",
+                       "direction":["0","0","-3"]}),
+            ],
+        ),
+    ] {
+        let (extruded, extruded_walls, work) = drill(tool);
+        assert!(extruded == bytes, "{name}: the same drilled body");
+        let keys = |walls: &[(String, Vec<catallax_recipe::Origin>)]| {
+            walls.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&extruded_walls), keys(&walls), "{name}");
+        for (_, uses) in &extruded_walls {
+            assert_eq!(
+                uses,
+                &[catallax_recipe::Origin {
+                    step: catallax_recipe::StepId::new("bore").unwrap(),
+                    role: Role::Side {
+                        segment: catallax_recipe::ElementId::new("rim").unwrap(),
+                        path: None,
+                    },
+                }],
+                "{name}"
+            );
+        }
+        println!(
+            "extruded circle {name}: build work {}, the stock cylinder's {}",
+            work.used, base.used
+        );
+    }
+}
+
 #[test]
 fn curvature_box_bore_certifies_four_wall_charts() {
     let mut doc = corner_rounds(

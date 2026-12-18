@@ -258,11 +258,10 @@ pub(crate) fn check_faces(
 /// the retry after native admission. Each pair's exact proof is the same in
 /// every stage, so a face list checked again is not proved again.
 ///
-/// Only a verdict reached without a spent allowance or a passed deadline is
-/// kept: a whole solid's, or a two-face check that reached the exact engine.
-/// The numerical admission checks polygon pairs two faces at a time; those
-/// are cheap and many, so keeping them would cost more than repeating them.
-/// A verdict reused charges no work.
+/// Only a whole solid's verdict reached without a spent allowance or a passed
+/// deadline is kept. The numerical admission checks face pairs two at a time;
+/// keeping their faces would hold a copy of every curved pair, and few later
+/// checks ask for the same pair again. A verdict reused charges no work.
 pub(crate) fn check_faces_with_deadline(
     name: &str,
     faces: &[Face],
@@ -273,9 +272,8 @@ pub(crate) fn check_faces_with_deadline(
     if let Some(verdict) = verdicts::find(name, built, faces) {
         return verdict;
     }
-    let mut exact = false;
-    let verdict = check_pairs(name, faces, prepared, deadline, &mut exact);
-    if (exact || faces.len() > 2)
+    let verdict = check_pairs(name, faces, prepared, deadline);
+    if faces.len() > 2
         && !catallax_numbers::current_operation_work().exhausted
         && deadline.is_none_or(|limit| std::time::Instant::now() < limit)
     {
@@ -286,7 +284,7 @@ pub(crate) fn check_faces_with_deadline(
 
 pub(crate) use verdicts::scope as verdict_scope;
 
-/// Exact pair verdicts kept for the length of one opening.
+/// Whole solids' exact verdicts kept for the length of one opening.
 mod verdicts {
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -297,8 +295,9 @@ mod verdicts {
     /// A kept verdict: the refusal and its face, or none for a solid that
     /// passed.
     type Verdict = Option<(ImportRefusal, Option<Box<str>>)>;
-    /// Solid name, whether the caller built the faces, and the face names.
-    type Key = (String, bool, Vec<String>);
+    /// Solid name, whether the caller built the faces, whether rounded
+    /// incidence is rebuilt, and the face names.
+    type Key = (String, bool, bool, Vec<String>);
 
     struct Kept {
         faces: Vec<Face>,
@@ -335,6 +334,7 @@ mod verdicts {
         (
             name.to_owned(),
             built,
+            crate::build::derived::active(),
             faces.iter().map(|face| face.name.clone()).collect(),
         )
     }
@@ -391,16 +391,28 @@ fn check_pairs(
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
     deadline: Option<std::time::Instant>,
-    exact: &mut bool,
 ) -> Result<(), BuildRefusal> {
     // A rim-defined cone beyond the automatic cap is refused with its numbers
     // before any pair is examined.
     for face in faces {
         crate::cone::rim_cone(face).map_err(|error| BuildRefusal::at_face(error, face))?;
     }
+    // A face with rebuilt vertices or edges is checked on its built geometry:
+    // its written polygon is off by up to 1 nm, and its box is grown by that.
+    let derived = crate::build::derived::for_faces(faces, deadline);
+    let rebuilt = |face: &Face| {
+        derived
+            .as_ref()
+            .is_some_and(|derived| derived.faces.contains(&face.name))
+    };
     let polys: Vec<Option<Poly>> = faces
         .iter()
-        .map(|face| poly(face).map_err(|error| BuildRefusal::at_face(error, face)))
+        .map(|face| {
+            if rebuilt(face) {
+                return Ok(None);
+            }
+            poly(face).map_err(|error| BuildRefusal::at_face(error, face))
+        })
         .collect::<Result<_, _>>()?;
     for i in 0..polys.len() {
         for j in i + 1..polys.len() {
@@ -415,7 +427,17 @@ fn check_pairs(
             }
         }
     }
-    let bounds: Vec<_> = faces.iter().map(crate::curved::face_bounds).collect();
+    let bounds: Vec<_> = faces
+        .iter()
+        .map(|face| {
+            let bounds = crate::curved::face_bounds(face);
+            if rebuilt(face) {
+                bounds.map(crate::build::derived::widen)
+            } else {
+                bounds
+            }
+        })
+        .collect();
     let mut scratch = prepared.map(Ok);
     let mut dec = catallax_numbers::Decider::default();
     dec.set_deadline(deadline);
@@ -430,7 +452,6 @@ fn check_pairs(
             {
                 continue;
             }
-            *exact = true;
             match crate::hull::apart(&faces[i], &faces[j], &mut dec) {
                 Ok(true) => continue,
                 Ok(false) => {}
@@ -560,5 +581,32 @@ mod verdict_tests {
             current_operation_work().used - before
         });
         assert!(fresh > 0);
+    }
+
+    #[test]
+    fn a_face_pair_is_proved_again() {
+        // The numerical admission checks face pairs once per opening. Two of
+        // these three pairs meet along a circle and reach the exact engine.
+        let solid = cylinder();
+        let mut paid = 0;
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            let pair = [solid.faces[i].clone(), solid.faces[j].clone()];
+            let check = || {
+                let before = current_operation_work().used;
+                let verdict = check_faces(&solid.name, &pair, None);
+                (
+                    format!("{verdict:?}"),
+                    current_operation_work().used - before,
+                )
+            };
+            let ((first, again), work) = with_operation_budget(20_000_000, || {
+                let _verdicts = verdict_scope();
+                (check(), check())
+            });
+            assert!(!work.exhausted);
+            assert_eq!(again, first, "pair {i} and {j}");
+            paid += first.1;
+        }
+        assert!(paid > 0);
     }
 }

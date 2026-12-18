@@ -174,6 +174,13 @@ pub(super) fn meeting_cached(
     patches: [Source<'_>; 2],
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
+    meeting_cached_or_touch(patches, dec)?.map_err(|contact| contact.refusal)
+}
+
+fn meeting_cached_or_touch(
+    patches: [Source<'_>; 2],
+    dec: &mut Decider,
+) -> Result<Result<PatchPairIntersection, Box<face::Contact>>, Refusal> {
     let [this, other] = patches;
     let budget = catallax_numbers::operation_budget_active();
     let start = if budget {
@@ -188,7 +195,7 @@ pub(super) fn meeting_cached(
         Side::cached(this, first, &rotation, dec)?,
         Side::cached(other, second, &rotation, dec)?,
     ];
-    finish(patches, [None, None], sides, rotation, (budget, start), dec)
+    finish_or_touch(patches, [None, None], sides, rotation, (budget, start), dec)
 }
 
 /// The straight border proof first, on the faces' original tensor spans.
@@ -201,5 +208,17 @@ pub(super) fn meeting_with_border(
     if let Some(curve) = border::prove([first, second], dec) {
         return Ok(AtlasPairMeeting::StraightBorder(curve));
     }
-    meeting_cached([Source::Atlas(first), Source::Atlas(second)], dec).map(AtlasPairMeeting::Cells)
+    Ok(
+        match meeting_cached_or_touch([Source::Atlas(first), Source::Atlas(second)], dec)? {
+            Ok(cells) => AtlasPairMeeting::Cells(cells),
+            Err(contact) => AtlasPairMeeting::Touch {
+                point: Point3::new(
+                    Real::from_rational(contact.point[0].clone()),
+                    Real::from_rational(contact.point[1].clone()),
+                    Real::from_rational(contact.point[2].clone()),
+                ),
+                refusal: contact.refusal,
+            },
+        },
+    )
 }

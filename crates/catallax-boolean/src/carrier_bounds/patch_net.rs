@@ -70,10 +70,31 @@ impl Net {
             .collect()
     }
 
+    /// The nets that hold a support: a rational patch's, every chart's of an
+    /// atlas, or a Bezier extrusion's one span, under the conditions of
+    /// [`Net::of`].
+    pub(crate) fn all_of(surface: &Surface) -> Option<Vec<Self>> {
+        match surface {
+            Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
+                Some(vec![Self::of_patch(patch)?])
+            }
+            Surface::BSpline(SplineSupport::RationalAtlas(_)) => Self::of_atlas(surface),
+            Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) => {
+                Some(vec![Self::of_carrier(extrusion.carrier())?])
+            }
+            _ => None,
+        }
+    }
+
     /// The net of one rational patch, such as a chart of an atlas, under the
     /// same conditions as [`Net::of`].
     pub(crate) fn of_patch(patch: &RationalPatch) -> Option<Self> {
-        let carrier = patch.carrier();
+        Self::of_carrier(patch.carrier())
+    }
+
+    /// The net of a one-span carrier with finite controls and strictly
+    /// positive weights.
+    fn of_carrier(carrier: &catallax_shapes::BSplineSurface) -> Option<Self> {
         let count = carrier.control_count();
         let degrees = carrier.degrees();
         if count[0] != degrees[0] + 1 || count[1] != degrees[1] + 1 {
@@ -244,9 +265,9 @@ impl Net {
 }
 
 /// Whether the ray from `origin` along `direction` is proved clear of a
-/// rational patch support, or of every chart of a rational atlas: a net
-/// wholly to one side of a plane through the ray's line, or wholly behind its
-/// origin, holds no point of the ray.
+/// rational patch support, of every chart of an atlas or of a Bezier
+/// extrusion's patch: a net wholly to one side of a plane through the ray's
+/// line, or wholly behind its origin, holds no point of the ray.
 pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &Vector3) -> bool {
     fn clear(net: &Net, from: &Box3, along: &Box3, normals: &[Box3], depth: u32) -> bool {
         // The plane through the line that most nearly hugs the net: the
@@ -273,10 +294,7 @@ pub(crate) fn ray_misses_patch(surface: &Surface, origin: &Point3, direction: &V
                     .iter()
                     .all(|part| clear(part, from, along, normals, depth - 1)))
     }
-    let Some(nets) = Net::of(surface)
-        .map(|net| vec![net])
-        .or_else(|| Net::of_atlas(surface))
-    else {
+    let Some(nets) = Net::all_of(surface) else {
         return false;
     };
     let along = vector(direction);

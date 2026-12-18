@@ -3,7 +3,7 @@
 //! rounded along the cut. The cut's one new edge is where the loft meets the
 //! arch's extrusion: a closed curve that winds once round the loft's axis.
 
-use catallax_features::BuildError;
+use catallax_features::EvaluationOutcome;
 use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{BSplineSurface, Curve, Point3, SplineSupport, Surface};
@@ -201,22 +201,227 @@ fn the_cut_builds_for_both_middle_radii_on_both_surfaces() {
     }
 }
 
+/// The distance from `target` to a surface of revolution about the z axis,
+/// measured in the half-plane through `target` against the surface's
+/// meridian at its first `u`: Gauss-Newton on the meridian's jets from the
+/// nearest of 256 samples. A closed loft's seam does not enter it.
+fn distance_to_revolution(surface: &BSplineSurface, target: [f64; 3], dec: &Decider) -> f64 {
+    let domain = surface.domain();
+    let u = domain[0][0];
+    let [lo, hi] = [domain[1][0].to_f64_nearest(), domain[1][1].to_f64_nearest()];
+    let meridian = |v: f64| {
+        let v = rational(v);
+        let jet = surface.jet_box([u, u], [&v, &v], 64, dec).unwrap();
+        let [x, y, z] = jet.value.each_ref().map(|b| b.mid().to_f64_nearest());
+        let [dx, dy, dz] = jet.first[1].each_ref().map(|b| b.mid().to_f64_nearest());
+        let radius = (x * x + y * y).sqrt();
+        ([radius, z], [(x * dx + y * dy) / radius, dz])
+    };
+    let goal = [
+        (target[0] * target[0] + target[1] * target[1]).sqrt(),
+        target[2],
+    ];
+    let gap = |p: [f64; 2]| [p[0] - goal[0], p[1] - goal[1]];
+    let norm = |d: [f64; 2]| (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let mut v = lo;
+    let mut best = f64::INFINITY;
+    for i in 0..=256 {
+        let candidate = lo + (hi - lo) * f64::from(i) / 256.0;
+        let distance = norm(gap(meridian(candidate).0));
+        if distance < best {
+            best = distance;
+            v = candidate;
+        }
+    }
+    for _ in 0..40 {
+        let (point, tangent) = meridian(v);
+        let d = gap(point);
+        let step = (tangent[0] * d[0] + tangent[1] * d[1])
+            / (tangent[0] * tangent[0] + tangent[1] * tangent[1]);
+        v = (v - step).clamp(lo, hi);
+    }
+    norm(gap(meridian(v).0))
+}
+
+/// The unit normal of a surface at parameters, from its own jets.
+fn unit_normal(surface: &BSplineSurface, at: [&Rational; 2], dec: &Decider) -> [f64; 3] {
+    let jet = surface
+        .jet_box([at[0], at[0]], [at[1], at[1]], 64, dec)
+        .unwrap();
+    let [su, sv] =
+        [&jet.first[0], &jet.first[1]].map(|v| v.each_ref().map(|b| b.mid().to_f64_nearest()));
+    let n = [
+        su[1] * sv[2] - su[2] * sv[1],
+        su[2] * sv[0] - su[0] * sv[2],
+        su[0] * sv[1] - su[1] * sv[0],
+    ];
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    n.map(|value| value / length)
+}
+
 #[test]
-fn the_round_along_the_cut_is_the_next_step() {
-    // The fillet between the loft and the arch has no construction yet; the
-    // chain stops there, after the cut, for both radii.
+fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
+    // On main before this change the chain stopped at
+    // fillet.unsupported-topology after the cut. See
+    // docs/evidence/edit-chain-curved-housing-fillet.md.
     for middle in ["14", "15"] {
-        let (built, work) = with_operation_budget(100_000_000, || {
-            catallax_features::evaluate(&steps("rounded", middle), &mut Decider::default())
+        let (outcome, work) = with_operation_budget(100_000_000, || {
+            catallax_features::evaluate_incremental_outcome(
+                &steps("rounded", middle),
+                None,
+                &Default::default(),
+                &mut Decider::default(),
+            )
         });
         assert!(!work.exhausted, "middle {middle}: {work:?}");
-        match built {
-            Err(BuildError::Geometry { step, refusal }) => {
-                assert_eq!(step.as_str(), "rounded");
-                assert_eq!(refusal.code, "fillet.unsupported-topology", "{refusal}");
+        let evaluation = match outcome {
+            Ok(EvaluationOutcome::Numerical(evaluation)) => evaluation,
+            Ok(EvaluationOutcome::Exact(_)) => panic!("middle {middle}: an exact round"),
+            Err(error) => panic!("middle {middle}: {work:?}: {error}"),
+        };
+        let definition = evaluation.body().definition();
+        // The loft's side, its bottom cap, the arch's floor and the round.
+        assert_eq!(definition.faces.len(), 4, "middle {middle}");
+        assert_eq!(definition.edges.len(), 5, "middle {middle}");
+        let (artifact, step_work) = with_operation_budget(100_000_000, || {
+            catallax_step::numerical::build(
+                evaluation.body(),
+                &Default::default(),
+                &mut Decider::default(),
+            )
+        });
+        assert!(!step_work.exhausted, "middle {middle}: {step_work:?}");
+        let artifact = artifact.unwrap_or_else(|error| panic!("middle {middle}: {error}"));
+        artifact
+            .check_written(artifact.bytes(), &mut Decider::default())
+            .unwrap_or_else(|error| panic!("middle {middle}: {error}"));
+        // The witness: a ball of radius 2 centred off the round, along the
+        // round's own normal, touches the loft and the arch, each measured by
+        // an independent inverse of that surface.
+        let support = |kind: fn(&Surface) -> Option<&BSplineSurface>| {
+            definition
+                .faces
+                .iter()
+                .find_map(|face| kind(&face.surface))
+                .expect("a support face")
+        };
+        let loft = support(|surface| match surface {
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas))
+                if atlas.periodic_u() || atlas.periodic_v() =>
+            {
+                Some(atlas.source())
             }
-            Err(other) => panic!("middle {middle}: {other}"),
-            Ok(_) => panic!("middle {middle}: the round built; update this test"),
+            _ => None,
+        });
+        let arch = support(|surface| match surface {
+            Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) => {
+                Some(extrusion.carrier())
+            }
+            _ => None,
+        });
+        // The loft runs through coaxial circles, so it is a surface of
+        // revolution: points at one v share their radius and height.
+        {
+            let dec = Decider::default();
+            let domain = loft.domain();
+            for j in 0..=4 {
+                let v = domain[1][0]
+                    + &(&(domain[1][1] - domain[1][0]) * &Rational::from_ratio(j, 4).unwrap());
+                let section: Vec<[f64; 2]> = (0..8)
+                    .map(|i| {
+                        let u = domain[0][0]
+                            + &(&(domain[0][1] - domain[0][0])
+                                * &Rational::from_ratio(i, 8).unwrap());
+                        let p = loft.jet_box([&u, &u], [&v, &v], 64, &dec).unwrap().value;
+                        let [x, y, z] = p.each_ref().map(|b| b.mid().to_f64_nearest());
+                        [(x * x + y * y).sqrt(), z]
+                    })
+                    .collect();
+                for point in &section {
+                    assert!(
+                        (point[0] - section[0][0]).abs() < 1e-9
+                            && (point[1] - section[0][1]).abs() < 1e-9,
+                        "middle {middle}: the loft is not a surface of revolution at {section:?}"
+                    );
+                }
+            }
         }
+        let round = definition
+            .faces
+            .iter()
+            .find(|face| face.key.contains("blend"))
+            .expect("the round");
+        let Surface::BSpline(SplineSupport::RationalAtlas(strip)) = &round.surface else {
+            panic!("middle {middle}: the round is a numerical atlas");
+        };
+        let strip = strip.source();
+        let domain = strip.domain();
+        let dec = Decider::default();
+        for i in 0..32 {
+            for j in 1..4 {
+                let at = [
+                    domain[0][0]
+                        + &(&(domain[0][1] - domain[0][0])
+                            * &Rational::from_ratio(2 * i + 1, 64).unwrap()),
+                    domain[1][0]
+                        + &(&(domain[1][1] - domain[1][0]) * &Rational::from_ratio(j, 4).unwrap()),
+                ];
+                let point = strip
+                    .jet_box([&at[0], &at[0]], [&at[1], &at[1]], 64, &dec)
+                    .unwrap()
+                    .value;
+                let point = point.each_ref().map(|b| b.mid().to_f64_nearest());
+                let normal = unit_normal(strip, [&at[0], &at[1]], &dec);
+                let gaps = [1.0, -1.0].map(|side: f64| {
+                    let centre: [f64; 3] =
+                        std::array::from_fn(|k| point[k] + side * 2.0 * normal[k]);
+                    [
+                        distance_to_revolution(loft, centre, &dec),
+                        distance_to(arch, centre, &dec),
+                    ]
+                    .map(|distance| (distance - 2.0).abs())
+                });
+                let gap = gaps
+                    .iter()
+                    .map(|pair| pair[0].max(pair[1]))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    gap < 1e-6,
+                    "middle {middle}: the ball at {point:?} is {gap:e} mm off a support"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_point_near_the_lofts_side_is_classified_by_a_ray_through_a_cap() {
+    // Before the aimed ray, a cap normal's ray from such a point met the
+    // loft's side and paid about 14.5M for exact hits on its charts.
+    let built =
+        catallax_features::evaluate(&steps("housing", "15"), &mut Decider::default()).unwrap();
+    let mut model = built.model;
+    let q = |value: f64| Real::from_rational(rational(value));
+    // The loft's radius falls from about 12 at z = 25 to 10 at z = 30, so a
+    // point at radius 10.9 and z = 25 is inside and one at radius 12.5 and
+    // z = 27 is outside.
+    for (point, expected) in [
+        ([8.7, 6.57, 25.0], catallax_boolean::Containment::Inside),
+        ([10.0, 7.5, 27.0], catallax_boolean::Containment::Outside),
+    ] {
+        let point = Point3::new(q(point[0]), q(point[1]), q(point[2]));
+        let (answer, work) = with_operation_budget(100_000_000, || {
+            catallax_boolean::classify_point(
+                &mut model,
+                built.result,
+                &point,
+                &mut Decider::default(),
+            )
+        });
+        match answer {
+            catallax_numbers::Outcome::Proven(found) => assert_eq!(found, expected),
+            other => panic!("{other:?}"),
+        }
+        assert!(work.used < 1_000_000, "{work:?}");
     }
 }

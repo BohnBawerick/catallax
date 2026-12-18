@@ -161,7 +161,12 @@ impl RationalAtlas {
         dec: &Decider,
     ) -> Result<Option<[Ball; 2]>, Refusal> {
         let mut cover: Option<[Ball; 2]> = None;
+        let at = point.each_ref().map(Ball::to_interval);
         for chart in self.charts() {
+            // A chart whose controls miss the box holds none of its points.
+            if chart.patch().controls_miss_box(&at) {
+                continue;
+            }
             if let Some(next) = chart.patch().parameters_of_box(point, dec)? {
                 if let Some(previous) = &mut cover {
                     if (0..2).any(|axis| {

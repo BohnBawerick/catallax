@@ -77,6 +77,75 @@ fn one_common_mobius_map_makes_quarter_circles_rational_without_moving_them() {
 }
 
 #[test]
+fn a_closed_circle_loop_ends_at_the_weight_it_starts_with() {
+    // Three coaxial circles, radii 1, 2 and 1, each of four equal-angle
+    // quarters. The running scale alone ends the loop at weight 1/16.
+    let mut dec = Decider::default();
+    let turn = |radius: i64, height: i64, quarter_index: usize| {
+        let w = half_root();
+        let r = Real::from_i64(radius);
+        let z = Real::from_i64(height);
+        let corner = [[1, 1], [-1, 1], [-1, -1], [1, -1]][quarter_index];
+        let from = [[1, 0], [0, 1], [-1, 0], [0, -1]][quarter_index];
+        let to = [[0, 1], [-1, 0], [0, -1], [1, 0]][quarter_index];
+        let at = |xy: [i64; 2]| [&r * &Real::from_i64(xy[0]), &r * &Real::from_i64(xy[1])];
+        let [fx, fy] = at(from);
+        let [cx, cy] = at(corner);
+        let [tx, ty] = at(to);
+        vec![
+            [fx, fy, z.clone(), Real::one()],
+            [&cx * &w, &cy * &w, &z * &w, w.clone()],
+            [tx, ty, z, Real::one()],
+        ]
+    };
+    let mut intervals = Vec::new();
+    for quarter_index in 0..4 {
+        let mut inputs = vec![
+            turn(1, 0, quarter_index),
+            turn(2, 1, quarter_index),
+            turn(1, 2, quarter_index),
+        ];
+        rational_interval(&mut inputs, &mut dec).unwrap();
+        let bounds = [
+            Rational::from_ratio(quarter_index as i64, 4).unwrap(),
+            Rational::from_ratio(quarter_index as i64 + 1, 4).unwrap(),
+        ];
+        intervals.push(common(bounds, inputs, &mut dec).unwrap());
+    }
+    let surface = surface(&intervals, LoftShape::Smooth, &mut dec).unwrap();
+    let [nu, nv] = surface.control_count();
+    let weight = |i: usize, j: usize| {
+        surface.weights()[i * nv + j]
+            .rational_ref()
+            .unwrap()
+            .clone()
+    };
+    for j in 0..nv {
+        assert_eq!(weight(0, j), weight(nu - 1, j));
+    }
+    // Each quarter ends at half or twice its starting weight: the loop
+    // alternates the two normal forms of its Mobius map.
+    let ratios: Vec<_> = (0..4)
+        .map(|quarter_index| weight(2 * quarter_index + 2, 0) / weight(2 * quarter_index, 0))
+        .collect();
+    assert_eq!(ratios, [q("1/2"), q("2"), q("1/2"), q("2")]);
+    // The last quarter is still a quarter of each station circle.
+    for (station, radius) in [(0, "1"), (1, "2"), (2, "1")] {
+        let v = Rational::from_i64(station);
+        for u in ["3/4", "13/16", "7/8", "15/16", "1"] {
+            let u = q(u);
+            let p = surface.evaluate_box([&u, &u], [&v, &v], 128, &dec).unwrap();
+            let r2 = &p[0].mid() * &p[0].mid() + &p[1].mid() * &p[1].mid();
+            let error = (r2.to_f64_nearest().sqrt() - q(radius).to_f64_nearest()).abs();
+            assert!(
+                error < 1e-12,
+                "radius error {error:e} at u {u} on station {station}"
+            );
+        }
+    }
+}
+
+#[test]
 fn intervals_without_a_common_rational_map_are_unchanged() {
     // One map cannot make a quarter circle and a straight quadratic chart
     // rational together, so neither is reparameterized.

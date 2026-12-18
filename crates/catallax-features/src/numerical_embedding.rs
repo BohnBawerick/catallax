@@ -29,6 +29,7 @@ use catallax_topology::numerical::{
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod bands;
 mod charts;
 mod guides;
 pub(crate) mod nurbs;
@@ -163,6 +164,9 @@ struct SplineFace {
     // or the box round an atlas face's charts. Its sides need not be binary64
     // values, so trims on a side take the exact side, never its binary64 copy.
     bounds: [[Rational; 2]; 2],
+    // The axis along which the face is a whole closed band of its source:
+    // the box's two sides along it are one seam.
+    periodic: Option<usize>,
 }
 
 impl SplineFace {
@@ -173,7 +177,39 @@ impl SplineFace {
                 .each_ref()
                 .map(|side| side.each_ref().map(Rational::to_f64_nearest)),
             bounds,
+            periodic: None,
         }
+    }
+
+    /// The two ends of a closed edge's use on this face that start at `start`
+    /// and pass through `next`: on a closed band the edge winds once round
+    /// it, from one side of the seam to the other.
+    fn ring_ends(
+        &self,
+        start: &Uv,
+        next: [f64; 3],
+        tolerances: &Tolerances,
+        dec: &mut Decider,
+    ) -> Result<[Uv; 2], Refusal> {
+        let Some(axis) = self.periodic else {
+            return Ok([start.clone(), start.clone()]);
+        };
+        let toward = self
+            .surface
+            .invert(next, self.region, Some(start.approx), dec)?;
+        if distance(self.surface.point(toward), next) > tolerances.sample {
+            return Err(fit_failure("a ring's next point has no band parameter"));
+        }
+        let [lo, hi] = self.region[axis];
+        // Leaving the low side runs up the band; leaving the high side, down.
+        let rising = toward[axis] - lo < hi - toward[axis];
+        let side = |high: bool| {
+            let mut uv = start.clone();
+            uv.exact[axis] = self.bounds[axis][usize::from(high)].clone();
+            uv.approx[axis] = self.region[axis][usize::from(high)];
+            uv
+        };
+        Ok([side(!rising), side(rising)])
     }
 
     // The exact value of a proposed parameter: a side within binary64 noise
@@ -209,6 +245,24 @@ impl Carrier<'_> {
     }
 }
 
+/// The axis along which an atlas face is a whole closed band of its source:
+/// the source closes along it and the face's charts cover all of it.
+fn closed_axis(
+    atlas: &catallax_shapes::RationalAtlas,
+    bounds: &[[Rational; 2]; 2],
+) -> Option<usize> {
+    let domain = atlas.source().domain();
+    [atlas.periodic_u(), atlas.periodic_v()]
+        .into_iter()
+        .enumerate()
+        .find(|(axis, closed)| {
+            *closed
+                && bounds[*axis][0] == *domain[*axis][0]
+                && bounds[*axis][1] == *domain[*axis][1]
+        })
+        .map(|(axis, _)| axis)
+}
+
 fn carrier<'a>(surface: &'a Surface, dec: &mut Decider) -> Result<Carrier<'a>, Refusal> {
     // The exact box round a nonempty set of rectangles.
     let bounds = |domains: &mut dyn Iterator<Item = &[[Rational; 2]; 2]>| {
@@ -240,10 +294,9 @@ fn carrier<'a>(surface: &'a Surface, dec: &mut Decider) -> Result<Carrier<'a>, R
             // other rows of a closed source are a different face, and
             // admission keeps every trim on these charts.
             let bounds = bounds(&mut atlas.charts().iter().map(|chart| chart.patch().domain()));
-            Carrier::Spline(Box::new(SplineFace::new(
-                Surface64::new(atlas.source(), dec)?,
-                bounds,
-            )))
+            let mut face = SplineFace::new(Surface64::new(atlas.source(), dec)?, bounds);
+            face.periodic = closed_axis(atlas, &face.bounds);
+            Carrier::Spline(Box::new(face))
         }
         Surface::BSpline(source) => {
             let source = source.carrier();
@@ -1464,9 +1517,19 @@ fn embed(
                         _ => unreachable!("retained primitive curve"),
                     })
                 };
-                let parameters = match known.get(id) {
-                    Some(parameters) => parameters.clone(),
-                    None => {
+                let parameters = match (known.get(id), curve) {
+                    (Some(parameters), _) => parameters.clone(),
+                    // A closed spline ring runs over its whole domain from
+                    // its vertex, its first control point.
+                    (None, Curve::BSpline(spline)) if ends[0] == ends[1] => {
+                        let [lo, hi] = spline.domain();
+                        if edge.sense == Sense::Same {
+                            [lo.clone(), hi.clone()]
+                        } else {
+                            [hi.clone(), lo.clone()]
+                        }
+                    }
+                    (None, _) => {
                         let mut parameters = [parameter(ends[0], dec)?, parameter(ends[1], dec)?];
                         if matches!(curve, Curve::Circle(_)) {
                             let period = Ball::pi(BITS).mid().mul_pow2(1);
@@ -1591,6 +1654,21 @@ fn embed(
                         native = Some(Native::new(curve, dec)?);
                     }
                     let native = native.as_ref().expect("native curve for a new trim");
+                    // A closed edge on a closed band runs from one side of the
+                    // band's seam to the other.
+                    let ring;
+                    let ends = match parametric {
+                        ParametricFace::Spline(spline)
+                            if edge_ends[id][0] == edge_ends[id][1]
+                                && spline.periodic.is_some() =>
+                        {
+                            let [from, to] = interval.map(Rational::to_f64_nearest);
+                            let next = native.point(lerp([from, to], 1.0 / 64.0));
+                            ring = spline.ring_ends(ends[0], next, &tolerances, dec)?;
+                            [&ring[0], &ring[1]]
+                        }
+                        _ => ends,
+                    };
                     uv_curves.insert(
                         (face, index, sense),
                         native_uv(parametric, native, interval, ends, &tolerances, dec).map_err(
@@ -1646,18 +1724,33 @@ fn embed(
                         }
                     }
                 }
-                let (fit, fitted_uvs) = fitted_edge(
-                    model,
-                    *id,
-                    &uses,
-                    &planes,
-                    ends.map(|vertex| {
-                        let p = &vertices[vertex].position;
-                        (p, p.each_ref().map(Rational::to_f64_nearest))
-                    }),
-                    &tolerances,
-                    dec,
-                )?;
+                // A closed traced edge winds once round a closed band: it is
+                // fitted over the band's own parameter, from its vertex at
+                // the band's seam.
+                let (fit, fitted_uvs) = if ends[0] == ends[1] {
+                    bands::fitted_ring(
+                        model,
+                        *id,
+                        &uses,
+                        &planes,
+                        &vertices[ends[0]].position,
+                        &tolerances,
+                        dec,
+                    )?
+                } else {
+                    fitted_edge(
+                        model,
+                        *id,
+                        &uses,
+                        &planes,
+                        ends.map(|vertex| {
+                            let p = &vertices[vertex].position;
+                            (p, p.each_ref().map(Rational::to_f64_nearest))
+                        }),
+                        &tolerances,
+                        dec,
+                    )?
+                };
                 for ((face, sense), uv) in parametric_faces.into_iter().zip(fitted_uvs) {
                     uv_curves.insert((face, index, sense), uv);
                 }
@@ -1716,6 +1809,22 @@ fn embed(
                 if coedge.sense == Sense::Reversed {
                     uv.reverse();
                 }
+                // A closed edge on a closed band leaves one side of the
+                // band's seam and ends on the other, as its u/v curve does.
+                if edges[edge].vertices[0] == edges[edge].vertices[1]
+                    && matches!(
+                        carriers[index].as_ref(),
+                        Some(Carrier::Spline(spline)) if spline.periodic.is_some()
+                    )
+                    && let Some(curve) = uv_curves.get(&(index, edge, coedge.sense))
+                    && let Some(ends) = bands::ring_trim_ends(
+                        curve,
+                        edges[edge].parameters[0] < edges[edge].parameters[1],
+                        coedge.sense,
+                    )
+                {
+                    uv = ends;
+                }
                 trims.push(NumericalTrim {
                     tag: catallax_topology::numerical::CopyTag::Independent,
                     edge,
@@ -1743,6 +1852,11 @@ fn embed(
                 return Ok(Embedded::Blocked(cut));
             }
             rings::close_band(&mut numerical_face, &vertices, &mut edges, dec)?;
+            if let Some(lines) = bands::close_spline_band(&mut numerical_face, &mut edges, dec)? {
+                for (seam, sense, line) in lines {
+                    uv_curves.insert((index, seam, sense), line);
+                }
+            }
         }
         for (boundary, uses) in numerical_face.loops.iter().enumerate() {
             for (use_index, trim) in uses.iter().enumerate() {
@@ -1895,10 +2009,26 @@ pub(crate) fn fillet_guide(
             index
         }]
     };
-    let point = |piece: &catallax_intersect::TracePiece, share: f64, dec: &Decider| {
-        let parameter = exact(if reversed { 1.0 - share } else { share })?;
-        piece.evaluate(&Ball::from_rational(&parameter, BITS), dec)
-    };
+    // The fit meets the same trace points again: each density's checks
+    // include the next density's stations, the quintic attempt repeats the
+    // cubic's, and the written guide is checked where its pieces were. Each
+    // point is evaluated once, by piece and piece-local parameter.
+    let mut traced: BTreeMap<(usize, Rational), [Ball; 3]> = BTreeMap::new();
+    let mut trace_at =
+        |index: usize, local: &Rational, dec: &Decider| -> Result<[Ball; 3], Refusal> {
+            let key = (index, local.clone());
+            if let Some(value) = traced.get(&key) {
+                return Ok(value.clone());
+            }
+            let native = if reversed {
+                &Rational::one() - local
+            } else {
+                local.clone()
+            };
+            let value = at(index).evaluate(&Ball::from_rational(&native, BITS), dec)?;
+            traced.insert(key, value.clone());
+            Ok(value)
+        };
     let first = at(0).evaluate_exact(
         &if reversed {
             Rational::one()
@@ -1931,7 +2061,6 @@ pub(crate) fn fillet_guide(
         fits.clear();
         samples.clear();
         'pieces: for index in 0..pieces.len() {
-            let piece = at(index);
             let mut fitted = None;
             for density in DENSITIES {
                 if density * pieces.len() > MAX_SPANS {
@@ -1947,7 +2076,7 @@ pub(crate) fn fillet_guide(
                     let share = j as f64 / density as f64;
                     parameters.push((index as f64 + share) / pieces.len() as f64);
                     points.push(
-                        point(piece, share, dec)?
+                        trace_at(index, &exact(share)?, dec)?
                             .each_ref()
                             .map(|v| v.mid().to_f64_nearest()),
                     );
@@ -1963,7 +2092,7 @@ pub(crate) fn fillet_guide(
                         dec.charge_work(1)?;
                         let local = (j as f64 + share) / density as f64;
                         let parameter = (index as f64 + local) / pieces.len() as f64;
-                        let reference = point(piece, local, dec)?
+                        let reference = trace_at(index, &exact(local)?, dec)?
                             .each_ref()
                             .map(|v| v.mid().to_f64_nearest());
                         if distance(nurbs::evaluate(&knots, &controls, parameter), reference)
@@ -2002,7 +2131,14 @@ pub(crate) fn fillet_guide(
     let coordinates = |p: &Point3| -> Result<[Rational; 3], Refusal> {
         Ok([scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?])
     };
-    let ends = [coordinates(&first)?, coordinates(&last)?];
+    // A closed edge's trace ends where it starts, though its first and last
+    // pieces enclose that point apart: the guide closes on the first.
+    let ring = edge.start == edge.end;
+    let start = coordinates(&first)?;
+    let ends = [
+        start.clone(),
+        if ring { start } else { coordinates(&last)? },
+    ];
     let closed = ends[0] == ends[1];
     let (curve, clock) = guides::join(fits, ends, dec)?;
     // A closed guide's ends get one tangent, checked below with the rest,
@@ -2017,12 +2153,7 @@ pub(crate) fn fillet_guide(
         dec.charge_work(1)?;
         let width = &clock[index + 1] - &clock[index];
         let parameter = &clock[index] + &(&width * &local);
-        let native = if reversed {
-            &Rational::one() - &local
-        } else {
-            local
-        };
-        let reference = at(index).evaluate(&Ball::from_rational(&native, BITS), dec)?;
+        let reference = trace_at(index, &local, dec)?;
         let actual = curve.evaluate_box([&parameter, &parameter], BITS, dec)?;
         let delta: [Ball; 3] = std::array::from_fn(|axis| &actual[axis] - &reference[axis]);
         let error = (delta[0].square() + delta[1].square() + delta[2].square())
@@ -2039,9 +2170,14 @@ pub(crate) fn fillet_guide(
             distance_upper_mm: error,
         });
     }
+    let ends = if ring {
+        [first.clone(), first]
+    } else {
+        [first, last]
+    };
     Ok(FilletGuide {
         curve,
-        ends: [first, last],
+        ends,
         check: catallax_numbers::NumericalCheck::Samples {
             name: "fillet.source-guide-sampled-deviation".into(),
             scope: format!("{edge_id:?}"),
@@ -2179,6 +2315,31 @@ pub(crate) fn guide_started_at(
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<FilletGuide, Refusal> {
+    restarted_guide(guide, start, tolerance, false, dec)
+}
+
+/// [`guide_started_at`] for a walk that may put a station on the old
+/// closure, which falls inside the restarted guide. A closed guide's ends
+/// share one tangent direction, not one speed, so there the guide is G1 only
+/// and a station's tangent box would hull both speeds. The part after the
+/// old closure is stretched so that the speeds agree there to binary64, and
+/// the whole guide keeps its domain.
+pub(crate) fn guide_restarted_smoothly(
+    guide: FilletGuide,
+    start: &[Rational; 3],
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<FilletGuide, Refusal> {
+    restarted_guide(guide, start, tolerance, true, dec)
+}
+
+fn restarted_guide(
+    guide: FilletGuide,
+    start: &[Rational; 3],
+    tolerance: &Rational,
+    smooth: bool,
+    dec: &mut Decider,
+) -> Result<FilletGuide, Refusal> {
     let curve = &guide.curve;
     let [lo, hi] = curve.domain().map(Clone::clone);
     let (a, b) = (lo.to_f64_nearest(), hi.to_f64_nearest());
@@ -2233,8 +2394,30 @@ pub(crate) fn guide_started_at(
         return Ok(guide);
     }
     let cut = exact(t)?;
+    // The widths of the parts before and after the old closure: the part
+    // after it is stretched by the ratio of the closure's two speeds, and
+    // both are then scaled to keep the domain's width.
+    let scales = if smooth {
+        let speed = |t: f64, dec: &mut Decider| -> Result<f64, Refusal> {
+            let first = jet(t, dec)?.1;
+            Ok(dot(first, first).sqrt())
+        };
+        let (closing, opening) = (speed(b, dec)?, speed(a, dec)?);
+        let stretch = opening / closing;
+        if !(stretch.is_finite() && stretch > 0.0) {
+            return Err(fit_failure(
+                "a ring guide has a singular tangent at its closure",
+            ));
+        }
+        let stretch = exact(stretch)?;
+        let total = &(&hi - &cut) + &(&stretch * &(&cut - &lo));
+        let fit = &(&hi - &lo) / &total;
+        [fit.clone(), &fit * &stretch]
+    } else {
+        [Rational::one(), Rational::one()]
+    };
     let mut pieces = Vec::new();
-    for (from, to) in [(&cut, &hi), (&lo, &cut)] {
+    for (part, (from, to)) in [(&cut, &hi), (&lo, &cut)].into_iter().enumerate() {
         for (span, bounds) in curve.spans() {
             let low = bounds[0].clone().max(from.clone());
             let high = bounds[1].clone().min(to.clone());
@@ -2242,7 +2425,7 @@ pub(crate) fn guide_started_at(
                 continue;
             }
             dec.charge_work(1)?;
-            let width = &high - &low;
+            let width = &(&high - &low) * &scales[part];
             pieces.push((
                 curve.span_bezier_controls_on(span, [&low, &high], dec)?,
                 width,
@@ -2286,9 +2469,9 @@ pub(crate) fn guide_started_at(
         for sample in samples {
             if let Some(p) = sample.parameters.first_mut() {
                 *p = if *p >= cut {
-                    &lo + &(&*p - &cut)
+                    &lo + &(&(&*p - &cut) * &scales[0])
                 } else {
-                    &(&lo + &(&hi - &cut)) + &(&*p - &lo)
+                    &(&lo + &(&(&hi - &cut) * &scales[0])) + &(&(&*p - &lo) * &scales[1])
                 };
             }
         }

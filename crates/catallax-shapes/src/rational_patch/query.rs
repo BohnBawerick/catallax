@@ -987,6 +987,11 @@ impl RationalPatch {
     /// of its controls, so the point is then off the patch. `false` claims
     /// nothing. The test reads floating enclosures and decides nothing.
     pub fn controls_miss(&self, point: &Point3) -> bool {
+        self.controls_miss_box(&[point.x.approx(), point.y.approx(), point.z.approx()])
+    }
+
+    /// [`Self::controls_miss`] for every point of a box.
+    pub fn controls_miss_box(&self, at: &[catallax_numbers::Interval; 3]) -> bool {
         let carrier = self.carrier();
         if !carrier
             .weights()
@@ -995,7 +1000,6 @@ impl RationalPatch {
         {
             return false;
         }
-        let at = [point.x.approx(), point.y.approx(), point.z.approx()];
         (0..3).any(|axis| {
             let (lo, hi) = carrier.controls().iter().fold(
                 (f64::INFINITY, f64::NEG_INFINITY),

@@ -801,6 +801,99 @@ impl NumericalFilletSpine {
         )
     }
 
+    /// The station where a strip walked once round the closed `guide` must
+    /// start for its contact on support `side` to start on that support's
+    /// seam: the support's atlas closes along one axis, and there the
+    /// contact's parameter is the axis's start plus whole periods. The
+    /// coarse stations of [`Self::walk`] are solved in order from `seed`
+    /// until the contact's parameter passes a seam value; secant steps
+    /// between the two stations that bracket it then close in on it. The
+    /// station is a numerical proposal like every other station. Returns it
+    /// with the supports, for the walk that starts there.
+    pub fn seam_station(
+        supports: [NumericalFilletSupport; 2],
+        guide: BSplineCurve,
+        seed: [[Rational; 2]; 2],
+        tolerance_mm: Rational,
+        side: usize,
+        dec: &mut Decider,
+    ) -> Result<(NumericalSpineNode, [NumericalFilletSupport; 2]), Refusal> {
+        let tolerance = tolerance_mm.to_f64_nearest();
+        if side > 1 || tolerance_mm.sign() != Sign::Positive || !tolerance.is_finite() {
+            return Err(bad(
+                "a seam station needs a support side and a finite positive tolerance",
+            ));
+        }
+        let Some((axis, [lo, hi])) = supports[side].closed_axis() else {
+            return Err(bad("a seam station needs a support whose atlas closes"));
+        };
+        let width = &hi - &lo;
+        let range = guide.domain().map(Clone::clone);
+        let problem = Problem {
+            supports,
+            guide: SpineGuide::Curve(guide),
+            tolerance,
+            law: None,
+            flip: None,
+            touching: None,
+            solved: Default::default(),
+        };
+        // The period a parameter lies in, counted from the axis's start.
+        let turn = |node: &NumericalSpineNode| {
+            Rational::from_integer((&(&node.parameters[side][axis] - &lo) / &width).floor())
+        };
+        let mut previous = problem.solve(
+            &range[0],
+            std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
+            dec,
+        )?;
+        let mut bracket = None;
+        for tau in problem.coarse_stations(&range, dec)?.into_iter().skip(1) {
+            let guess = problem.guess(&previous, &previous, 0.0);
+            let node = problem.solve(&tau, guess, dec)?;
+            if turn(&node) != turn(&previous) {
+                bracket = Some((previous, node));
+                break;
+            }
+            previous = node;
+        }
+        let Some((mut a, mut b)) = bracket else {
+            return Err(bad(
+                "a closed strip's contact never reaches its support's seam",
+            ));
+        };
+        // The seam value between the bracket's two contacts.
+        let seam = &lo + &(&width * &turn(&a).max(turn(&b)));
+        let gap =
+            |node: &NumericalSpineNode| (&node.parameters[side][axis] - &seam).to_f64_nearest();
+        let close = width.to_f64_nearest() * 2f64.powi(-45);
+        let (mut fa, mut fb) = (gap(&a), gap(&b));
+        for _ in 0..64 {
+            dec.charge_work(1)?;
+            let (ta, tb) = (a.tau.to_f64_nearest(), b.tau.to_f64_nearest());
+            let share = (fa / (fa - fb)).clamp(1.0 / 64.0, 63.0 / 64.0);
+            let tau = Rational::from_f64_exact(ta + share * (tb - ta))
+                .ok_or_else(|| bad("a seam station's parameter is not finite"))?;
+            if tau <= a.tau || tau >= b.tau {
+                break;
+            }
+            let node = problem.solve(&tau, problem.guess(&a, &b, share), dec)?;
+            let f = gap(&node);
+            if f.abs() <= close {
+                let Problem { supports, .. } = problem;
+                return Ok((node, supports));
+            }
+            if (f < 0.0) == (fa < 0.0) {
+                a = node;
+                fa = f;
+            } else {
+                b = node;
+                fb = f;
+            }
+        }
+        Err(bad("a closed strip's seam station did not converge"))
+    }
+
     /// Walks the intersection of signed offsets in planes normal to `guide`.
     /// Contact, guide-plane and fitted-quarter checks are numerical. A failed
     /// walk returns its cause rather than replacing the selected branch.

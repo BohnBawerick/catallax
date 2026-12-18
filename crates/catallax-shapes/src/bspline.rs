@@ -1019,6 +1019,13 @@ mod tests {
 
     #[test]
     fn a_spline_writes_all_six_nets_whether_or_not_it_has_made_them() {
+        // The bytes carry each shared value's memos, and zero, one and minus
+        // one are shared by the whole process. Filling theirs first keeps a
+        // test running beside this one from changing the bytes between the
+        // writes.
+        for value in [0, 1, -1] {
+            let _ = format!("{:?}", Real::from_i64(value));
+        }
         let mut dec = Decider::default();
         let surface = patch(&mut dec);
         let unmade = catallax_numbers::transfer::encode(&surface, &mut dec).unwrap();

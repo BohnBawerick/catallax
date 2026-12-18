@@ -422,8 +422,9 @@ pub(super) fn carry(
 /// Changes a cylinder's radius by `delta` together with the coaxial tori that
 /// blend it into its neighbours, such as a fillet round a boss's base. Each
 /// torus keeps its tube radius and grows with the cylinder, and so do its other
-/// rims, on planes across the axis that stay. `None` when the face has no such
-/// torus.
+/// rims, on planes across the axis that stay. A seam across a torus's tube, a
+/// meridian as a writer closes the periodic face with, moves out with the
+/// tube's centre circle. `None` when the face has no such torus.
 fn grow(
     faces: &mut [Face],
     selected: usize,
@@ -512,6 +513,31 @@ fn grow(
                 Curve::Line(_, direction)
                     if parallel(direction, &axis.axis, dec)?
                         && ownership[&edge.edge].iter().all(|j| grown.contains(j)) => {}
+                Curve::Circle(frame, tube)
+                    if ownership[&edge.edge].iter().all(|j| grown.contains(j))
+                        && meridian(&faces[*i].surface, frame, tube, dec)? =>
+                {
+                    // A seam across the tube: it keeps its radius, and its
+                    // centre and ends move out along the radial direction of
+                    // its plane, by delta, as the tube's centre circle does.
+                    let Surface::Torus(torus, major, _) = &faces[*i].surface else {
+                        unreachable!("a meridian lies on a torus");
+                    };
+                    let radial = a::sub(&frame.origin, &torus.origin, dec)?;
+                    let step = a::arithmetic(delta, major, '/', dec)?;
+                    let mut next = frame.clone();
+                    next.origin = a::offset(&frame.origin, &radial, &step, '+', dec)?;
+                    // An end on a rim is placed by the rim, which reads it the
+                    // same way when it lies exactly on both.
+                    for vertex in [&edge.start, &edge.end] {
+                        let point = a::offset(&vertex.point, &radial, &step, '+', dec)?;
+                        vertices.entry(vertex.name.clone()).or_insert(Vertex {
+                            name: vertex.name.clone(),
+                            point,
+                        });
+                    }
+                    curves.insert(edge.edge.clone(), Curve::Circle(next, tube.clone()));
+                }
                 _ => {
                     return Err(bad(
                         "direct.boundary-curve",
@@ -541,6 +567,27 @@ fn grow(
     }
     update_vertices(faces, &vertices, &curves, dec)?;
     Ok(Some(Construction::Rational))
+}
+
+/// Whether a circle is a meridian of a torus: a circle of the tube's radius
+/// whose centre is on the tube's centre circle and whose plane holds the axis.
+fn meridian(
+    surface: &Surface,
+    circle: &Placement,
+    radius: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, ImportError> {
+    let Surface::Torus(torus, major, minor) = surface else {
+        return Ok(false);
+    };
+    if radius != minor {
+        return Ok(false);
+    }
+    let radial = a::sub(&circle.origin, &torus.origin, dec)?;
+    Ok(a::dot(&radial, &torus.axis, dec)?.is_zero()
+        && a::dot(&radial, &radial, dec)? == a::arithmetic(major, major, '*', dec)?
+        && a::dot(&circle.axis, &torus.axis, dec)?.is_zero()
+        && a::dot(&circle.axis, &radial, dec)?.is_zero())
 }
 
 pub(super) fn replace(

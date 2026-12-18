@@ -111,6 +111,24 @@ fn chamfered_boss() -> Recipe {
     ])
 }
 
+/// SolidDraft's filleted boss: a 60 x 40 x 10 box with a boss of radius 10
+/// and height 10 at (30, 20), and a fillet of radius 2 round the boss's root.
+/// The writer closes the fillet's torus with a seam across its tube.
+fn filleted_boss() -> Recipe {
+    recipe(vec![
+        sketch("base", "0", rectangle(["0", "60"], ["0", "40"])),
+        extrude("block", "base", "10"),
+        json!({"id": "top", "op": "sketch",
+            "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "10"]},
+            "loops": [[{"kind": "circle", "id": "rim", "centre": ["30", "20"], "radius": "10"}]]}),
+        extrude("boss", "top", "10"),
+        json!({"id": "joined", "op": "boolean", "kind": "union", "target": "block", "tool": "boss"}),
+        json!({"id": "round", "op": "fillet", "body": "joined", "radius": "2",
+            "edges": [{"between": [{"step": "block", "role": "end"},
+                {"step": "boss", "role": {"side": {"segment": "rim"}}}]}]}),
+    ])
+}
+
 /// The original model and body, and the bytes SolidDraft's exporter writes.
 fn written(recipe: &Recipe) -> (Model, catallax_topology::BodyId, Vec<u8>) {
     let built =
@@ -448,6 +466,59 @@ fn a_bar_with_a_recess_takes_end_edits() {
         ] {
             let (_, points) = edit(&bar, change);
             assert_eq!(largest(&points, 2), r("41"));
+        }
+    });
+    assert!(!work.exhausted);
+}
+
+#[test]
+fn a_boss_wall_offset_carries_its_fillet_seam() {
+    use catallax_import::{Curve, direct::Construction};
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let part = editable(&filleted_boss());
+        let wall = part
+            .faces()
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Cylinder(..)))
+            .unwrap()
+            .name
+            .clone();
+        let (after, points) = edit(
+            &part,
+            Edit::OffsetFace {
+                face: wall,
+                distance_mm: r("1"),
+            },
+        );
+        let record = &after.history()[0];
+        assert_eq!(record.construction, Construction::Rational);
+        // The wall, the fillet, the boss's cap and the box's top change.
+        assert_eq!(record.modified_faces.len(), 4);
+        // The fillet keeps its tube and grows with the wall.
+        assert!(after.faces().iter().any(|f| matches!(&f.surface,
+            Surface::Torus(_, major, minor) if major == &r("13") && minor == &r("2"))));
+        // Its seam across the tube moved out by 1 with the tube's centre
+        // circle, and so did the seam's ends on the wall and on the box.
+        let seams: Vec<_> = after
+            .faces()
+            .iter()
+            .flat_map(|f| &f.loops)
+            .flat_map(|b| &b.edges)
+            .filter_map(|e| match &e.curve {
+                Curve::Circle(frame, radius) if frame.axis[2].is_zero() => {
+                    Some((frame.origin.clone(), radius.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!seams.is_empty());
+        assert!(
+            seams
+                .iter()
+                .all(|seam| *seam == (["43", "20", "12"].map(r), r("2")))
+        );
+        for end in [["41", "20", "12"], ["43", "20", "10"]] {
+            assert!(points.contains(&end.map(r)), "{end:?}");
         }
     });
     assert!(!work.exhausted);

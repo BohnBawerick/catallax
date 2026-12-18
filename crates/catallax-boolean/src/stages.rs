@@ -210,7 +210,10 @@ fn excludes_finite_point(
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
             for chart in atlas.charts() {
                 dec.charge_work(1)?;
-                if chart.patch().parameters_at(point, dec)?.is_some() {
+                // A chart's control net settles a miss without a preimage.
+                if !crate::carrier_bounds::point_misses_chart(chart.patch(), point)
+                    && chart.patch().parameters_at(point, dec)?.is_some()
+                {
                     return Ok(false);
                 }
             }

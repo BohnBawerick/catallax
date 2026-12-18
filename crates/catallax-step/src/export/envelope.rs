@@ -115,6 +115,10 @@ impl Exporter<'_> {
                 let patch = atlas.charts()[0].patch();
                 (patch.carrier().clone(), patch.enclosed_controls(self.dec)?)
             }
+            // Charts tiling a grid are one piecewise Bezier surface.
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
+                atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
+            }
             Surface::BSpline(SplineSupport::SplineFillet(fillet)) => (
                 fillet.carrier().clone(),
                 fillet.enclosed_controls(self.dec)?,

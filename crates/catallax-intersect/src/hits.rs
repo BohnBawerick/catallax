@@ -1379,6 +1379,16 @@ fn intersect_with(
             }
         };
     }
+    // No exact solver meets a spline curve with an atlas; a proved separation
+    // of the curve's spans from the atlas's charts settles a disjoint pair.
+    if let (
+        Curve::BSpline(spline),
+        Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)),
+    ) = (geom.curve(c), geom.surface(s))
+        && atlas.proves_apart_from_curve(spline, dec)?
+    {
+        return Ok(Answer::exact(CurveSurface::Disjoint));
+    }
     let implicit = geom.implicit(s).ok_or_else(|| {
         Refusal::new(
             "intersect.parametric-surface",

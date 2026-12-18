@@ -29,6 +29,11 @@ use crate::{
 mod band_index;
 use band_index::{Index, Points, Segment as PlacedSegment};
 
+/// Refinement rounds that insert a failing facet's centroid.
+const CENTROID_ROUNDS: usize = 48;
+/// Further rounds that split a failing facet's longest free edge instead.
+const SPLIT_ROUNDS: usize = 48;
+
 #[derive(Clone, Copy)]
 struct Node {
     uv: Point2<f64>,
@@ -1735,7 +1740,7 @@ impl FaceBuilder<'_, '_> {
             }
         };
         let round = |uv| refinement_uv(chart, finite_band, uv, true);
-        for _ in 0..48 {
+        for pass in 0..CENTROID_ROUNDS + SPLIT_ROUNDS {
             self.dec.check_deadline()?;
             let labels = self.labels()?;
             let trim = self.protected_band.as_ref();
@@ -1929,7 +1934,11 @@ impl FaceBuilder<'_, '_> {
                     }
                 }
                 let station = self.collapsed_station;
-                let split_edge = self.band.is_some() || collapsed_station || fixed;
+                // Once centroid rounds run out, a facet that still fails is
+                // thin across a trim or a row of vertices: its centroid lands
+                // on the same line every round. Split its longest free edge.
+                let split_edge =
+                    self.band.is_some() || collapsed_station || fixed || pass >= CENTROID_ROUNDS;
                 let refine_at =
                     |prefer_transverse: bool, dec: &mut Decider| -> Result<Uv, Refusal> {
                         if !split_edge {

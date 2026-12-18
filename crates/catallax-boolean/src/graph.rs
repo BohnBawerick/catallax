@@ -682,9 +682,7 @@ pub(crate) fn containing_faces(
         // A point the control nets prove off a patch is not on it. The nets
         // are hardware intervals and cost no work.
         let missed = match &regions.filters {
-            Some(filters) => filters
-                .net(model, face)
-                .is_some_and(|net| net.misses_point(&position)),
+            Some(filters) => filters.misses_patch_point(model, face, &position),
             None => crate::carrier_bounds::point_misses_patch(
                 model.geom().surface(model.face(face).surface),
                 &position,
@@ -721,6 +719,7 @@ pub(crate) type CarrierBoxes = BTreeMap<CurveId, Option<HardwareBox>>;
 enum Filter {
     Plane(Option<HardwareBox>),
     Patch(crate::carrier_bounds::Net),
+    Atlas(Vec<crate::carrier_bounds::Net>),
     Unknown,
 }
 
@@ -734,8 +733,10 @@ impl FaceFilters {
                 // Reading a line endpoint at an isolated meet constructs a
                 // coordinate ball. Which thread fills the box must not count.
                 Filter::Plane(catallax_numbers::uncounted_memo(|| plane_box(model, face)))
+            } else if let Some(net) = crate::carrier_bounds::Net::of(surface) {
+                Filter::Patch(net)
             } else {
-                crate::carrier_bounds::Net::of(surface).map_or(Filter::Unknown, Filter::Patch)
+                crate::carrier_bounds::Net::of_atlas(surface).map_or(Filter::Unknown, Filter::Atlas)
             }
         })
     }
@@ -757,6 +758,28 @@ impl FaceFilters {
         match self.get(model, face) {
             Filter::Plane(Some(bounds)) => crate::carrier_bounds::excludes_point(bounds, position),
             Filter::Patch(net) => net.misses_point(position),
+            Filter::Atlas(nets) => nets.iter().all(|net| net.misses_point(position)),
+            _ => false,
+        }
+    }
+
+    /// Whether the control nets prove a point off a patch or atlas face's
+    /// support.
+    fn misses_patch_point(
+        &self,
+        model: &Model,
+        face: FaceId,
+        position: &catallax_shapes::Point3,
+    ) -> bool {
+        if !matches!(
+            model.geom().surface(model.face(face).surface),
+            catallax_shapes::Surface::BSpline(_)
+        ) {
+            return false;
+        }
+        match self.get(model, face) {
+            Filter::Patch(net) => net.misses_point(position),
+            Filter::Atlas(nets) => nets.iter().all(|net| net.misses_point(position)),
             _ => false,
         }
     }
@@ -2258,9 +2281,13 @@ fn carrier_sections(
         .then(|| order.trimmed.carrier_box(model, curve))
         .flatten();
     for &point in points {
-        if bounds.as_ref().is_some_and(|bounds| {
-            crate::carrier_bounds::excludes_point(bounds, &model.geom().position(point))
-        }) {
+        let position = model.geom().position(point);
+        if bounds
+            .as_ref()
+            .is_some_and(|bounds| crate::carrier_bounds::excludes_point(bounds, &position))
+            || (order.carrier_exclusions
+                && crate::geometry::section_excludes(model, curve, point, dec)?)
+        {
             continue;
         }
         if coincident(

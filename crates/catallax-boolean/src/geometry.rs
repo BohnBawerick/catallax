@@ -136,14 +136,16 @@ pub(crate) fn conic_equations(
     Ok(Some(vec![along(&normal, &controls[0]), quadric]))
 }
 
-/// Whether a point lies on a rational patch support by its own definition:
-/// it is a meeting of a curve with that support, or a point of a curve that
-/// lies on it. A point recorded as coincident with such a point is on the
-/// support too. No preimage is solved.
-fn defined_on_patch(
+/// Whether a point lies on a rational patch or atlas support by its own
+/// definition: it is a meeting of a curve with that support, a point recorded
+/// on it, or a point of a curve that lies on it, by its definition or a
+/// proved incidence. A point
+/// recorded as coincident with such a point is on the support too. No preimage is solved. `patches` are the support's
+/// charts, which a section branch on the support shares definitions with.
+pub(crate) fn defined_on_patches(
     model: &Model,
     surface: catallax_shapes::SurfaceId,
-    patch: &catallax_shapes::RationalPatch,
+    patches: &[&catallax_shapes::RationalPatch],
     point: PointId,
 ) -> bool {
     use catallax_shapes::{Curve, GeomKey, Meet, MeetOf, PointDef};
@@ -155,7 +157,9 @@ fn defined_on_patch(
         ) || matches!(
             model.geom().curve(curve),
             Curve::PatchSection(branch)
-                if branch.charts().iter().any(|chart| chart.shares_definition_nodes(patch))
+                if branch.charts().iter().any(|chart| {
+                    patches.iter().any(|patch| chart.shares_definition_nodes(patch))
+                })
         )
     };
     let defined = |id: PointId| match model.geom().point(id) {
@@ -170,20 +174,73 @@ fn defined_on_patch(
         _ => false,
     };
     defined(point)
+        || model.geom().facts().holds(
+            FactKind::Incident,
+            GeomKey::Point(point),
+            GeomKey::Surface(surface),
+        )
         || model
             .geom()
             .facts()
             .facts_about(GeomKey::Point(point))
             .into_iter()
-            .any(|fact| {
-                fact.kind == FactKind::Coincident
-                    && match (fact.a, fact.b) {
-                        (GeomKey::Point(a), GeomKey::Point(b)) => {
-                            defined(if a == point { b } else { a })
-                        }
-                        _ => false,
-                    }
+            .any(|fact| match (fact.kind, fact.a, fact.b) {
+                (FactKind::Coincident, GeomKey::Point(a), GeomKey::Point(b)) => {
+                    defined(if a == point { b } else { a })
+                }
+                // A point proved on a curve that lies on the support.
+                (FactKind::Incident, GeomKey::Point(p), GeomKey::Curve(curve)) if p == point => {
+                    lies(curve)
+                }
+                _ => false,
             })
+}
+
+/// Coordinates enclosed this tightly need no second enclosure: a net that
+/// does not exclude them will not exclude a narrower box either.
+const NARROW: f64 = 1e-9;
+/// Working precision of the one enclosure taken before preimages.
+const OPEN_CHART_BITS: u32 = 64;
+
+/// The charts whose control nets do not exclude `position`. A chart's patch
+/// lies in the hull of its net, so an excluded chart holds no preimage. When
+/// some chart stays open and the cached box is wide, as for a point placed
+/// by an isolated root, one charged enclosure narrows it before the caller
+/// pays a preimage solve per chart.
+fn open_charts(
+    patches: &[&catallax_shapes::RationalPatch],
+    position: &catallax_shapes::Point3,
+    dec: &mut Decider,
+) -> Result<Vec<usize>, Refusal> {
+    use crate::carrier_bounds::Net;
+    let nets: Vec<_> = patches.iter().map(|patch| Net::of_patch(patch)).collect();
+    let mut open: Vec<usize> = (0..patches.len())
+        .filter(|&chart| {
+            !nets[chart]
+                .as_ref()
+                .is_some_and(|net| net.misses_point(position))
+        })
+        .collect();
+    let coordinates = [&position.x, &position.y, &position.z];
+    let wide = coordinates.iter().any(|value| {
+        let approx = value.approx();
+        approx.hi() - approx.lo() > NARROW * (1.0 + approx.mid().abs())
+    });
+    if open.is_empty() || !wide || open.iter().all(|&chart| nets[chart].is_none()) {
+        return Ok(open);
+    }
+    let mut tight = [catallax_numbers::Interval::entire(); 3];
+    for (axis, value) in coordinates.into_iter().enumerate() {
+        tight[axis] = dec
+            .enclose_budgeted_at(value, OPEN_CHART_BITS)?
+            .to_interval();
+    }
+    open.retain(|&chart| {
+        !nets[chart]
+            .as_ref()
+            .is_some_and(|net| net.misses_box(&tight))
+    });
+    Ok(open)
 }
 
 pub(crate) fn on_surface(
@@ -199,12 +256,14 @@ pub(crate) fn on_surface(
     if let Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(support)) =
         model.geom().surface(surface)
     {
+        let patches: Vec<_> = support.charts().iter().map(|chart| chart.patch()).collect();
+        if defined_on_patches(model, surface, &patches, point) {
+            dec.note_fact_decision();
+            return Ok(true);
+        }
         let position = model.geom().position(point);
-        for chart in support.charts() {
-            if crate::carrier_bounds::point_misses_chart(chart.patch(), &position) {
-                continue;
-            }
-            if chart.patch().parameters_at(&position, dec)?.is_some() {
+        for chart in open_charts(&patches, &position, dec)? {
+            if patches[chart].parameters_at(&position, dec)?.is_some() {
                 return Ok(true);
             }
         }
@@ -213,7 +272,7 @@ pub(crate) fn on_surface(
     if let Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(support)) =
         model.geom().surface(surface)
     {
-        if defined_on_patch(model, surface, support, point) {
+        if defined_on_patches(model, surface, &[support], point) {
             dec.note_fact_decision();
             return Ok(true);
         }
@@ -316,6 +375,47 @@ pub(crate) fn natural_ends(model: &Model, edge: EdgeId) -> (Option<PointId>, Opt
     }
 }
 
+/// Whether `point` is defined or recorded on `curve`.
+fn defined_on_curve(model: &Model, curve: CurveId, point: PointId) -> bool {
+    use catallax_shapes::{GeomKey, Meet, MeetOf, PointDef};
+    matches!(
+        model.geom().point(point),
+        PointDef::Meet(Meet {
+            of: MeetOf::Curves(a, b),
+            ..
+        }) if *a == curve || *b == curve
+    ) || matches!(
+        model.geom().point(point),
+        PointDef::Meet(Meet {
+            of: MeetOf::CurveSurface(on, _),
+            ..
+        }) if *on == curve
+    ) || model.geom().facts().holds(
+        FactKind::Incident,
+        GeomKey::Point(point),
+        GeomKey::Curve(curve),
+    )
+}
+
+/// Whether the control nets of a section branch's charts prove `point` off
+/// the branch, which lies on those charts. A point defined or recorded on the
+/// branch is left to the exact test, which answers it from that record.
+pub(crate) fn section_excludes(
+    model: &Model,
+    curve: CurveId,
+    point: PointId,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let Curve::PatchSection(branch) = model.geom().curve(curve) else {
+        return Ok(false);
+    };
+    if defined_on_curve(model, curve, point) {
+        return Ok(false);
+    }
+    let patches: Vec<_> = branch.charts().iter().collect();
+    Ok(open_charts(&patches, &model.geom().position(point), dec)?.is_empty())
+}
+
 pub(crate) fn on_arc(
     model: &Model,
     curve: CurveId,
@@ -325,7 +425,9 @@ pub(crate) fn on_arc(
     dec: &mut Decider,
     code: &'static str,
 ) -> Result<bool, Refusal> {
-    if !coincident(on_curve(model.geom(), curve, point, dec), code)? {
+    if section_excludes(model, curve, point, dec)?
+        || !coincident(on_curve(model.geom(), curve, point, dec), code)?
+    {
         return Ok(false);
     }
     let (Some(a), Some(b)) = (from, to) else {

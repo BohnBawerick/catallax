@@ -982,6 +982,97 @@ pub(crate) fn field_sign(x: &Real, work: &mut Work) -> Result<Option<Sign>, &'st
     }
 }
 
+/// Exact normal forms of `values` in one real quadratic tower, each rebuilt
+/// as `a + b * g` over shared generators `g`, every generator the positive
+/// square root of a lower radicand. `None` when a value leaves every such
+/// tower or the reduction meets its step or work limit. Every result equals
+/// its input; later questions walk the small normal form instead of the
+/// definition that built the value.
+pub(crate) fn normal_forms(
+    values: &[Real],
+    work: &mut Work,
+) -> Result<Option<Vec<Real>>, &'static str> {
+    let decision_limit = work.policy.max_work;
+    let count = values.len().max(1);
+    let allowance = MAX_WORK
+        .saturating_mul(count as u64)
+        .min(decision_limit.saturating_sub(work.used) / 4);
+    work.policy.max_work = work.used + allowance;
+    let mut cost = Cost {
+        work,
+        steps: 0,
+        limit: MAX_STEPS.saturating_mul(count),
+    };
+    let mut tower = Tower::new(false);
+    let attempt = (|| {
+        let mut cache = HashMap::new();
+        let mut elements = Vec::with_capacity(values.len());
+        for value in values {
+            if has_quartic(value, &mut cost)? {
+                return Ok(None);
+            }
+            match tower.visit(value, &mut cost, &mut cache)? {
+                Some(element) => elements.push(element),
+                None => return Ok(None),
+            }
+        }
+        let mut rebuilt = HashMap::new();
+        let mut generators: Vec<Real> = Vec::with_capacity(tower.radicands.len());
+        for radicand in &tower.radicands {
+            let radicand = expression(radicand, &generators, &mut rebuilt, &mut cost)?;
+            generators.push(radicand.sqrt());
+        }
+        elements
+            .iter()
+            .map(|element| expression(element, &generators, &mut rebuilt, &mut cost))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    })();
+    work.policy.max_work = decision_limit;
+    match attempt {
+        Err(LIMIT | "numbers.budget-exhausted") => Ok(None),
+        other => other,
+    }
+}
+
+/// One tower element as an expression over `generators`, sharing the
+/// expression of every coefficient pair already rebuilt.
+fn expression(
+    element: &Element,
+    generators: &[Real],
+    rebuilt: &mut HashMap<*const (Element, Element), Real>,
+    w: &mut Cost<'_>,
+) -> Result<Real, &'static str> {
+    w.step()?;
+    Ok(match element {
+        Element::Rational(value) => Real::from_rational(value.clone()),
+        // A tower without a base field has no such element.
+        Element::Field(_) => return Err(LIMIT),
+        Element::Pair {
+            level,
+            coefficients,
+        } => {
+            let key = Arc::as_ptr(coefficients);
+            if let Some(value) = rebuilt.get(&key) {
+                return Ok(value.clone());
+            }
+            let (a, b) = &**coefficients;
+            let generator = &generators[level - 1];
+            let term = match b {
+                Element::Rational(one) if *one == Rational::one() => generator.clone(),
+                _ => &expression(b, generators, rebuilt, w)? * generator,
+            };
+            let value = if a.is_zero() {
+                term
+            } else {
+                &expression(a, generators, rebuilt, w)? + &term
+            };
+            rebuilt.insert(key, value.clone());
+            value
+        }
+    })
+}
+
 /// Optional rational projection of a defined expression, not a nonrationality test.
 pub(crate) fn rational(x: &Real, work: &mut Work) -> Result<Option<Rational>, &'static str> {
     let decision_limit = work.policy.max_work;

@@ -12,7 +12,7 @@ use crate::{Isometry, Point3, Pose, math};
 mod area;
 mod curve;
 mod surface;
-pub use curve::{BSplineCurve, BSplineCurveJet, SplineBoundary, SplineCurveParameter};
+pub use curve::{BSplineCurve, BSplineCurveJet, PatchRow, SplineBoundary, SplineCurveParameter};
 pub use surface::SpanPolynomialEvaluator;
 
 fn validate_axis(

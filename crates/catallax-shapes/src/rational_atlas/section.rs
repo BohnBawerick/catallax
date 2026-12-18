@@ -13,8 +13,12 @@ pub struct AtlasSection {
     branches: Vec<PatchSectionBranch>,
     points: Vec<Point3>,
     curves: Vec<(BSplineCurve, bool)>,
+    middles: Vec<Option<ChartPoint>>,
     search: SectionSearch,
 }
+
+/// A chart index and that chart's parameters at a curve's parameter 1/2.
+pub type ChartPoint = (usize, [catallax_numbers::Real; 2]);
 
 impl AtlasSection {
     /// Finite rational components and whether their owned sides cross the cutter.
@@ -22,6 +26,11 @@ impl AtlasSection {
         self.curves
             .iter()
             .map(|(curve, crossing)| (curve, *crossing))
+    }
+    /// For each curve of [`Self::curves`], the chart and its parameters at
+    /// the curve's parameter 1/2, where the section found the curve as rows.
+    pub fn curve_middles(&self) -> &[Option<ChartPoint>] {
+        &self.middles
     }
     /// Isolated contacts retained by the complete cell search.
     pub fn points(&self) -> &[Point3] {
@@ -70,9 +79,49 @@ impl RationalAtlas {
         let start = dec.stats().work;
         let charts: Arc<[RationalPatch]> =
             self.charts().iter().map(|c| c.patch().clone()).collect();
+        // A chart whose net lies strictly to one side of a plane holds no
+        // point of its section, a whole side row included.
+        let apart: Vec<bool> = charts
+            .iter()
+            .map(|chart| plane_misses(chart, surface))
+            .collect();
         let mut has_row = false;
-        for chart in charts.iter() {
-            has_row |= vanishing_side_row(chart, surface, dec)?;
+        for (chart, &apart) in charts.iter().zip(&apart) {
+            if !apart {
+                has_row |= vanishing_side_row(chart, surface, dec)?;
+            }
+        }
+        let algebraic = self.charts().iter().any(|chart| {
+            let carrier = chart.patch().carrier();
+            carrier
+                .controls()
+                .iter()
+                .any(|control| control.as_rational().is_none())
+                || carrier
+                    .weights()
+                    .iter()
+                    .any(|weight: &catallax_numbers::Real| weight.rational_ref().is_none())
+        });
+        let product = if matches!(surface, SectionSurface::Plane(_)) && algebraic && !has_row {
+            axis::product_section(self, surface, &apart, dec)?
+        } else {
+            None
+        };
+        if let Some(found) = product {
+            let (curves, middles) = found
+                .into_iter()
+                .map(|(curve, crossing, middle)| ((curve, crossing), Some(middle)))
+                .unzip();
+            return Ok(AtlasSection {
+                branches: Vec::new(),
+                points: Vec::new(),
+                curves,
+                middles,
+                search: SectionSearch {
+                    work: dec.stats().work - start,
+                    ..SectionSearch::default()
+                },
+            });
         }
         if matches!(surface, SectionSurface::Plane(_))
             && let Some(curves) = axis::section(self, surface, has_row, dec)?
@@ -80,6 +129,7 @@ impl RationalAtlas {
             return Ok(AtlasSection {
                 branches: Vec::new(),
                 points: Vec::new(),
+                middles: vec![None; curves.len()],
                 curves,
                 search: SectionSearch {
                     work: dec.stats().work - start,
@@ -116,7 +166,34 @@ impl RationalAtlas {
             branches: section.branches,
             points: section.points,
             curves: Vec::new(),
+            middles: Vec::new(),
             search: section.search,
         })
     }
+}
+
+/// Whether a chart's control points lie strictly to one side of a section
+/// plane. A positive-weight patch lies in the hull of its control points, so
+/// the chart then holds no point of the plane. Hardware intervals from each
+/// value's cached enclosure; no decision is made.
+fn plane_misses(chart: &RationalPatch, surface: &SectionSurface) -> bool {
+    let SectionSurface::Plane(plane) = surface else {
+        return false;
+    };
+    let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z].map(|x| x.approx());
+    let origin = [&plane.origin.x, &plane.origin.y, &plane.origin.z].map(|x| x.approx());
+    let carrier = chart.carrier();
+    let (mut above, mut below) = (true, true);
+    for (control, weight) in carrier.controls().iter().zip(carrier.weights()) {
+        let weight = weight.approx();
+        if weight.lo().is_nan() || weight.lo() <= 0.0 {
+            return false;
+        }
+        let offset = (control.x.approx() - origin[0]) * normal[0]
+            + (control.y.approx() - origin[1]) * normal[1]
+            + (control.z.approx() - origin[2]) * normal[2];
+        above &= offset.lo() > 0.0;
+        below &= offset.hi() < 0.0;
+    }
+    above || below
 }

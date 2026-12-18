@@ -26,6 +26,60 @@ fn pair(geom: &GeomStore, a: CurveId, b: CurveId) -> Option<(&BSplineCurve, &Lin
     }
 }
 
+/// Whether a projection onto two coordinate axes puts every control of one
+/// span strictly on one side of the line. Positive weights keep the span in
+/// the hull of its controls, so the line then misses it. Hardware intervals
+/// rounded outward only; no work is charged and no meeting is claimed.
+fn span_misses_line(
+    curve: &BSplineCurve,
+    span: usize,
+    line: &Line,
+    dec: &Decider,
+) -> Result<bool, Refusal> {
+    let controls = curve.span_bezier_controls(span, dec)?;
+    let mut points = Vec::with_capacity(controls.len());
+    for [x, y, z, w] in &controls {
+        let w = w.approx();
+        if w.lo() <= 0.0 || !w.lo().is_finite() || !w.hi().is_finite() {
+            return Ok(false);
+        }
+        let mut point = [catallax_numbers::Interval::entire(); 3];
+        for (axis, value) in [x, y, z].into_iter().enumerate() {
+            let value = value.approx();
+            let quotients = [
+                value.lo() / w.lo(),
+                value.lo() / w.hi(),
+                value.hi() / w.lo(),
+                value.hi() / w.hi(),
+            ];
+            let lo = quotients.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = quotients.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let Some(bound) = catallax_numbers::Interval::new(lo.next_down(), hi.next_up()) else {
+                return Ok(false);
+            };
+            point[axis] = bound;
+        }
+        points.push(point);
+    }
+    let origin = [&line.origin.x, &line.origin.y, &line.origin.z].map(|v| v.approx());
+    let direction = [&line.dir.x, &line.dir.y, &line.dir.z].map(|v| v.approx());
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        // The projected line's normal, (-d_j, d_i), and each control's offset.
+        let mut above = true;
+        let mut below = true;
+        for point in &points {
+            let offset =
+                (point[j] - origin[j]) * direction[i] - (point[i] - origin[i]) * direction[j];
+            above &= offset.lo() > 0.0;
+            below &= offset.hi() < 0.0;
+        }
+        if above || below {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn line_axis(line: &Line, dec: &mut Decider) -> Result<usize, Refusal> {
     dec.charge_work(1)?;
     let origin = [&line.origin.x, &line.origin.y, &line.origin.z];
@@ -106,41 +160,58 @@ pub fn native_spline_line_points(
         return Ok(None);
     };
     let constraints = constraints(line, dec)?;
-    let mut points = Vec::new();
+    // Each distinct meeting, the span and parameter that found it, and
+    // whether no other parameter gave the same position.
+    let mut found: Vec<(Point3, usize, Real, bool)> = Vec::new();
     for (span, [lo, hi]) in curve.spans() {
+        if span_misses_line(curve, span, line, dec)? {
+            continue;
+        }
         let coordinates = curve.query_span_polynomials(span, dec)?;
         let equations = [
             cut(&coordinates, &constraints[0], dec)?,
             cut(&coordinates, &constraints[1], dec)?,
         ];
         let mut selected = None;
-        let mut unsupported = false;
+        let mut unsupported = None;
+        let mut identically_zero = [false; 2];
         for (index, equation) in equations.iter().enumerate() {
             let Some(degree) = equation.total_degree(dec)? else {
+                identically_zero[index] = true;
                 continue;
             };
             if degree > 2 && equation.rational().is_none() {
-                unsupported = true;
+                if unsupported.is_none_or(|(_, old_degree)| degree < old_degree) {
+                    unsupported = Some((index, degree));
+                }
                 continue;
             }
             if selected.is_none_or(|(_, old_degree)| degree < old_degree) {
                 selected = Some((index, degree));
             }
         }
-        let Some((selected, _)) = selected else {
-            if unsupported {
-                return Err(missing(
-                    "higher-degree algebraic spline-line meetings need a complete root solver",
+        let solved = selected.or(unsupported).map(|(index, _)| index);
+        let parameters = match (selected, unsupported) {
+            (Some((selected, _)), _) => equations[selected].real_roots(dec)?,
+            // A higher-degree algebraic equation has a complete root list
+            // only through the rational norm of one quadratic tower.
+            (None, Some((index, _))) => {
+                equations[index].real_roots_in_tower(dec)?.ok_or_else(|| {
+                    missing(
+                        "higher-degree algebraic spline-line meetings need a complete root solver",
+                    )
+                })?
+            }
+            (None, None) => {
+                return Err(Refusal::new(
+                    "intersect.spline-line-overlap",
+                    format!(
+                        "knot span {span} [{lo}, {hi}] lies on the line; finite overlap endpoints and ownership need a proof"
+                    ),
                 ));
             }
-            return Err(Refusal::new(
-                "intersect.spline-line-overlap",
-                format!(
-                    "knot span {span} [{lo}, {hi}] lies on the line; finite overlap endpoints and ownership need a proof"
-                ),
-            ));
         };
-        for parameter in equations[selected].real_roots(dec)? {
+        for parameter in parameters {
             if sign(
                 &difference(&parameter, &Real::from_rational(lo.clone()), dec)?,
                 dec,
@@ -152,8 +223,13 @@ pub fn native_spline_line_points(
             {
                 continue;
             }
+            // The solved equation vanishes at its own exact roots, and an
+            // identically zero one everywhere; only the others need a test.
             let mut on_line = true;
-            for equation in &equations {
+            for (index, equation) in equations.iter().enumerate() {
+                if Some(index) == solved || identically_zero[index] {
+                    continue;
+                }
                 on_line &= sign(&value(equation, &parameter, false, dec)?, dec)? == Sign::Zero;
             }
             if !on_line {
@@ -171,18 +247,33 @@ pub fn native_spline_line_points(
                 quotient(&position[2], &position[3], dec)?,
             );
             let mut duplicate = false;
-            for previous in &points {
+            for (previous, _, earlier, unique) in &mut found {
                 if same_position(&point, previous, dec)? {
+                    // The same position from an equal parameter is a knot
+                    // shared by two spans; any other is a second preimage.
+                    let equal = matches!(
+                        (earlier.rational_ref(), parameter.rational_ref()),
+                        (Some(a), Some(b)) if a == b
+                    ) || earlier.same_node(&parameter);
+                    *unique &= equal;
                     duplicate = true;
                     break;
                 }
             }
             if !duplicate {
-                points.push(point);
+                found.push((point, span, parameter, true));
             }
         }
     }
-    Ok(Some(points))
+    // Every parameter where the curve passes through a meeting meets the
+    // line there too, so the complete root lists hold all of them. A meeting
+    // found once has one preimage, which later inverses need not solve for.
+    for (point, span, parameter, unique) in &found {
+        if *unique {
+            curve.keep_unique_parameter(point, *span, parameter, dec);
+        }
+    }
+    Ok(Some(found.into_iter().map(|(point, ..)| point).collect()))
 }
 
 #[cfg(test)]

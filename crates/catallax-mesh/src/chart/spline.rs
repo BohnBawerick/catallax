@@ -697,6 +697,35 @@ fn enclosing_cell(range: Interval, dec: &mut Decider) -> Result<Interval, Refusa
     .unwrap())
 }
 
+/// The length of parameter range that atlas cells span on one axis. On a
+/// periodic axis the cells may cross the seam, as two runs that reach the
+/// source domain's two ends; the range is then both runs together.
+fn cover_length(
+    cells: &[[[&Rational; 2]; 2]],
+    axis: usize,
+    domain: [&Rational; 2],
+    periodic: bool,
+) -> Rational {
+    let mut spans: Vec<[&Rational; 2]> = cells.iter().map(|cell| cell[axis]).collect();
+    spans.sort();
+    let mut runs: Vec<[&Rational; 2]> = Vec::new();
+    for [lo, hi] in spans {
+        match runs.last_mut() {
+            Some(run) if lo <= run[1] => run[1] = run[1].max(hi),
+            _ => runs.push([lo, hi]),
+        }
+    }
+    let length = |[lo, hi]: [&Rational; 2]| hi - lo;
+    match runs.as_slice() {
+        [low, high] if periodic && low[0] == domain[0] && high[1] == domain[1] => {
+            &length(*low) + &length(*high)
+        }
+        [first, .., last] => last[1] - first[0],
+        [only] => length(*only),
+        [] => Rational::zero(),
+    }
+}
+
 impl SplineChart {
     pub(super) fn new(
         surface: &BSplineSurface,
@@ -791,26 +820,22 @@ impl SplineChart {
         let domain = source.domain();
         let area = |[u, v]: [[&Rational; 2]; 2]| &(u[1] - u[0]) * &(v[1] - v[0]);
         let mut covered = Rational::zero();
-        let mut bounds = atlas.charts()[0]
-            .patch()
-            .domain()
-            .each_ref()
-            .map(|axis| axis.each_ref());
+        let mut cells = Vec::with_capacity(atlas.charts().len());
         let mut pieces = Vec::with_capacity(atlas.charts().len());
         for chart in atlas.charts() {
             let patch = chart.patch();
             let cell = patch.domain().each_ref().map(|axis| axis.each_ref());
             covered = covered + area(cell);
-            for axis in 0..2 {
-                bounds[axis][0] = bounds[axis][0].min(cell[axis][0]);
-                bounds[axis][1] = bounds[axis][1].max(cell[axis][1]);
-            }
+            cells.push(cell);
             pieces.extend(rational_spans(patch.carrier(), dec)?);
         }
         // A logical face may retain only part of its source carrier. Keep
         // source coordinates for boundary hints, but check that the actual
         // cells cover their own rectangle, without gaps in the face proof.
-        if covered != area(bounds) {
+        // Atlas charts do not overlap, so equal areas mean no gaps.
+        let [u, v] =
+            std::array::from_fn(|axis| cover_length(&cells, axis, domain[axis], periodic[axis]));
+        if covered != &u * &v {
             return Err(failure(
                 "a trimmed spline atlas has gaps in its chart rectangle",
             ));

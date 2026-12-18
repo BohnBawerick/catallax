@@ -328,6 +328,50 @@ fn normalized(net: &[H], adjust: bool) -> std::borrow::Cow<'_, [H]> {
     )
 }
 
+/// The Mobius map that ends a closed rational loop at its starting weight.
+///
+/// The running scale of [`surface`] starts the loop at weight one and ends it
+/// at `scale`. Where the loop is closed, its first and last poles coincide,
+/// and unequal weights there read back wrong from STEP: a reader that makes
+/// the direction periodic keeps the first weight for both (OpenCASCADE does),
+/// which bends the last chart. Scaling the last chart's Bernstein weights by
+/// `lambda^i` traces the same curve, as in [`rational_interval`], and ends it
+/// at `scale * lambda^d` for a chart of degree `d`. This returns that
+/// `lambda` when it is rational and the loop needs it, else `None`.
+fn closing_map(
+    intervals: &[Interval],
+    scale: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Refusal> {
+    let (Some(first), Some(last)) = (intervals.first(), intervals.last()) else {
+        return Ok(None);
+    };
+    if *scale == Rational::one() || scale.sign() != Sign::Positive {
+        return Ok(None);
+    }
+    let euclidean = |p: &H, axis: usize| {
+        p[axis].rational_ref().expect("rational loop") / p[3].rational_ref().expect("rational loop")
+    };
+    let closed = first
+        .sections
+        .iter()
+        .zip(&last.sections)
+        .all(|(start, end)| {
+            let (a, b) = (&start[0], &end[end.len() - 1]);
+            (0..3).all(|axis| euclidean(a, axis) == euclidean(b, axis))
+        });
+    if !closed {
+        return Ok(None);
+    }
+    let needed = &Rational::one() / scale;
+    let lambda = match last.sections[0].len() - 1 {
+        1 => Some(needed),
+        2 => dec.rational_value(&Real::from_rational(needed).sqrt())?,
+        _ => None,
+    };
+    Ok(lambda.filter(|lambda| lambda.sign() == Sign::Positive))
+}
+
 pub(super) fn surface(
     intervals: &[Interval],
     shape: LoftShape,
@@ -343,14 +387,43 @@ pub(super) fn surface(
         .flat_map(|part| part.sections.iter().flatten().flatten())
         .all(|x| x.rational_ref().is_some());
     let mut factors = Vec::new();
+    // A further Mobius map per interval, as in [`rational_interval`]: weights
+    // times `map^i`. Each interval may take the mirror of its normal form,
+    // ending at `1 / ratio` times its start instead of `ratio`, so that the
+    // running scale stays near one and a closed loop ends where it started.
+    let mut maps: Vec<Option<Rational>> = vec![None; intervals.len()];
     if rational {
         let mut scale = Rational::one();
-        for part in intervals {
+        let far = |x: &Rational| x.clone().max(&Rational::one() / x);
+        for (index, part) in intervals.iter().enumerate() {
             let section = &part.sections[0];
+            let degree = section.len() - 1;
             let weight = |i: usize| section[i][3].rational_ref().expect("rational loop");
             let factor = &scale / weight(0);
-            scale = weight(section.len() - 1) * &factor;
+            let ratio = weight(degree) / weight(0);
+            let kept = &scale * &ratio;
+            let mirrored = &scale / &ratio;
+            let mirror = match degree {
+                1 => Some(&Rational::one() / &(&ratio * &ratio)),
+                2 => Some(&Rational::one() / &ratio),
+                _ => None,
+            };
+            scale = match mirror {
+                Some(map) if far(&mirrored) < far(&kept) => {
+                    maps[index] = Some(map);
+                    mirrored
+                }
+                _ => kept,
+            };
             factors.push(factor);
+        }
+        if let Some(lambda) = closing_map(intervals, &scale, dec)? {
+            let last = intervals.len() - 1;
+            maps[last] = Some(
+                maps[last]
+                    .take()
+                    .map_or(lambda.clone(), |map| &map * &lambda),
+            );
         }
     }
     let adjustments: Vec<_> = if rational {
@@ -387,18 +460,26 @@ pub(super) fn surface(
             .sections
             .iter()
             .map(|row| {
+                let lambda = maps[index].as_ref();
                 let row = match factors.get(index) {
-                    Some(factor) if *factor != Rational::one() => std::borrow::Cow::Owned(
-                        row.iter()
-                            .map(|point| {
-                                point.each_ref().map(|x| {
-                                    Real::from_rational(
-                                        x.rational_ref().expect("rational loop") * factor,
-                                    )
+                    Some(factor) if *factor != Rational::one() || lambda.is_some() => {
+                        let mut scale = factor.clone();
+                        std::borrow::Cow::Owned(
+                            row.iter()
+                                .map(|point| {
+                                    let scaled = point.each_ref().map(|x| {
+                                        Real::from_rational(
+                                            x.rational_ref().expect("rational loop") * &scale,
+                                        )
+                                    });
+                                    if let Some(lambda) = lambda {
+                                        scale = &scale * lambda;
+                                    }
+                                    scaled
                                 })
-                            })
-                            .collect(),
-                    ),
+                                .collect(),
+                        )
+                    }
                     Some(_) => std::borrow::Cow::Borrowed(row.as_slice()),
                     None => normalized(row, adjust),
                 };

@@ -36,6 +36,8 @@ mod identity;
 mod integer;
 mod interval;
 mod marks;
+mod modular;
+mod number_field;
 mod numerical;
 mod operation;
 mod outcome;

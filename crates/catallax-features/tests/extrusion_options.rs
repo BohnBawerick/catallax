@@ -540,9 +540,9 @@ fn a_window_cut_through_a_five_degree_frustum() {
 
 /// SolidCraft `a_cut_to_a_frustum_s_outside_behind_its_bore_ends_on_the_outside`
 /// on its own 5 degree tapered frustum: a slot through the axis crosses the
-/// bore, then ends on the outside `r = 10 + z tan 5`.
+/// bore, then ends on the outside `r = 10 + z tan 5`. As for the stock
+/// frustum, the tool runs from the slot's plane, across the bore.
 #[test]
-#[ignore = "the 5 degree up-to arrangement still runs out of work; docs/evidence/p17-extents.md"]
 fn a_slot_past_a_bore_ends_on_a_five_degree_frustum() {
     let mut steps = tapered_frustum("-5");
     steps.extend([
@@ -557,47 +557,52 @@ fn a_slot_past_a_bore_ends_on_a_five_degree_frustum() {
         "tool",
     ));
     extrusion_names(&built, "tool");
-    volume(
-        &built,
-        simpson(
-            |z| chord_band(10.0 + z * TAN_5) - chord_band(4.0),
-            8.0,
-            12.0,
-        ),
-    );
+    volume(&built, simpson(|z| chord_band(10.0 + z * TAN_5), 8.0, 12.0));
+}
+
+/// A 4 by 4 post from `y = -30` up to the near side
+/// `y = -sqrt(r^2 - x^2)` of a 5 degree tapered frustum, `r = 10 +- z tan 5`,
+/// joined to the frustum when `join` is set.
+fn post_to_frustum(angle: &str, join: bool) -> Recipe {
+    let mut steps = tapered_frustum(angle);
+    steps.extend([
+        json!({"id":"p","op":"sketch","plane":pose(UPRIGHT,["0","-30","0"]),"loops":rectangle(["-2","2"],["8","12"])}),
+        json!({"id":"post","op":"extrude_to","target":"frustum","profile":"p","direction":["0","1","0"],"limit":wall("frustum","rim")}),
+    ]);
+    if join {
+        steps.push(
+            json!({"id":"joined","op":"boolean","kind":"union","target":"frustum","tool":"post"}),
+        );
+    }
+    recipe(
+        "post to a 5 degree frustum",
+        Value::Array(steps),
+        if join { "joined" } else { "post" },
+    )
 }
 
 /// SolidCraft `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between`,
-/// on 5 degree tapered frustums both ways: a 4 by 4 post from `y = -30` runs
-/// up to the near side `y = -sqrt(r^2 - x^2)`, `r = 10 +- z tan 5`, and
-/// joins.
+/// on 5 degree tapered frustums both ways: the post that runs up to the
+/// frustum.
 #[test]
-#[ignore = "the 5 degree up-to arrangement still runs out of work; docs/evidence/p17-extents.md"]
-fn posts_join_up_to_five_degree_frustums_that_widen_or_narrow() {
+fn posts_run_up_to_five_degree_frustums_that_widen_or_narrow() {
     for (angle, s) in [("-5", 1.0), ("5", -1.0)] {
-        let post = |join: bool| {
-            let mut steps = tapered_frustum(angle);
-            steps.extend([
-                json!({"id":"p","op":"sketch","plane":pose(UPRIGHT,["0","-30","0"]),"loops":rectangle(["-2","2"],["8","12"])}),
-                json!({"id":"post","op":"extrude_to","target":"frustum","profile":"p","direction":["0","1","0"],"limit":wall("frustum","rim")}),
-            ]);
-            if join {
-                steps.push(json!({"id":"joined","op":"boolean","kind":"union","target":"frustum","tool":"post"}));
-            }
-            recipe(
-                "post to a 5 degree frustum",
-                Value::Array(steps),
-                if join { "joined" } else { "post" },
-            )
-        };
-        let built = build(&post(false));
+        let built = build(&post_to_frustum(angle, false));
         extrusion_names(&built, "post");
         let section = |z: f64| {
             let r = 10.0 + s * z * TAN_5;
             120.0 - 2.0 * (r * r - 4.0).sqrt() - r * r * (2.0 / r).asin()
         };
         volume(&built, simpson(section, 8.0, 12.0));
-        build(&post(true));
+    }
+}
+
+/// The same posts joined to their frustums.
+#[test]
+#[ignore = "the union's shared-face probes still run out of work; docs/evidence/number-field-zero-tests.md"]
+fn posts_join_up_to_five_degree_frustums_that_widen_or_narrow() {
+    for angle in ["-5", "5"] {
+        build(&post_to_frustum(angle, true));
     }
 }
 

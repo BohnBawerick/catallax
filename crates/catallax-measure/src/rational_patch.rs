@@ -1075,7 +1075,10 @@ impl Band {
                                     native,
                                     work,
                                 ),
-                                (None, _) => program.parameter_tensor_rectangle(u, v, work),
+                                (None, _) => {
+                                    let levels = work.local_splits;
+                                    program.parameter_tensor_rectangle_split(u, v, levels, work)
+                                }
                             };
                             let values = match panel {
                                 Err(Stop::Split) if native && copies.is_some() => {

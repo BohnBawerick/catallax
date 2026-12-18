@@ -729,7 +729,10 @@ impl RationalPatch {
             } else {
                 let derivatives = match polynomial {
                     Some(bounds) => bounds.derivatives(&cell, bits, dec)?,
-                    None => carrier.derivatives_on_span(
+                    // The interval quotient rule carries the position. Measured
+                    // from the span's first control, a moved face keeps the
+                    // cover it has in place.
+                    None => carrier.derivatives_on_span_centred(
                         indices,
                         &cell,
                         bits,

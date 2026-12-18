@@ -735,6 +735,9 @@ fn refine(
     // Set once a round has spent the request's allowance and its rerun kept
     // the faces already narrow enough. Later rounds keep reusing them.
     let mut reuse_narrow = false;
+    // Set for one rectangle round after the finest one split with no
+    // enclosure found; see the split arm below.
+    let mut local_rectangle = false;
     loop {
         dec.check_deadline()?;
         let precision = if rectangle {
@@ -751,6 +754,9 @@ fn refine(
         work.tensor_depth = tensor_depth;
         work.relative = accuracy.relative.clone();
         work.absolute = accuracy.absolute.clone();
+        if rectangle && local_rectangle {
+            work.local_splits = LOCAL_RECTANGLE_SPLITS;
+        }
         // Every round first runs as it always has, refining every face, so a
         // request that fits its allowance keeps its answer and its work. Only
         // when that round spends the request's allowance do its charges go
@@ -762,6 +768,7 @@ fn refine(
             && prepared
                 .iter()
                 .any(|face| matches!(face, Prepared::Curved(face) if face.kept.is_some()));
+        let mut refunded = false;
         let attempt = if narrow {
             let tried = catallax_numbers::refund_on_refusal(|| {
                 match evaluate(
@@ -807,6 +814,30 @@ fn refine(
                     )
                 }
             }
+        } else if work.local_splits > 0 {
+            // A round that still splits hands its charges back, so a body it
+            // does not help costs what it did before.
+            catallax_numbers::refund_on_refusal(|| {
+                match evaluate(
+                    &mut prepared,
+                    anchor,
+                    property,
+                    exact,
+                    indices,
+                    depth,
+                    rectangle,
+                    reuse_narrow,
+                    traces,
+                    &mut work,
+                ) {
+                    Err(Stop::Split | Stop::GaugeSplit) => Err(()),
+                    attempt => Ok(attempt),
+                }
+            })
+            .unwrap_or_else(|()| {
+                refunded = true;
+                Err(Stop::Split)
+            })
         } else {
             evaluate(
                 &mut prepared,
@@ -821,7 +852,9 @@ fn refine(
                 &mut work,
             )
         };
-        remaining = work.remaining();
+        if !refunded {
+            remaining = work.remaining();
+        }
         dec.check_deadline()?;
         match attempt {
             Ok(result) => {
@@ -850,10 +883,13 @@ fn refine(
                 }
                 if rectangle {
                     rectangle = false;
-                    if native_area && depth > 0 {
+                    // The rounds after a local rectangle round run as they
+                    // did when the rectangle rounds split.
+                    if native_area && depth > 0 && !local_rectangle {
                         tensor_depth[0] = depth;
                         tensor_depth[1] = depth.saturating_sub(1);
                     }
+                    local_rectangle = false;
                     depth = 0;
                 } else if !grouped {
                     // Without grouped wall areas the loop is the one it was.
@@ -934,8 +970,22 @@ fn refine(
                     tensor_depth[axis] += 1;
                 } else if rectangle && depth < 2 {
                     depth += 1;
+                } else if rectangle
+                    && !local_rectangle
+                    && best.is_none()
+                    && prepared
+                        .iter()
+                        .any(|face| matches!(face, Prepared::RationalPatch(_)))
+                {
+                    // No rectangle round has an enclosure yet. A large rational
+                    // patch panel often has one once it is cut finer, so one
+                    // more round at this depth halves only the panels that
+                    // split. The rounds after it are the ones that followed
+                    // the split before.
+                    local_rectangle = true;
                 } else if rectangle {
                     rectangle = false;
+                    local_rectangle = false;
                     depth = 0;
                 } else if native_area {
                     let axis = usize::from(tensor_depth[0] > tensor_depth[1]);
@@ -1014,6 +1064,9 @@ fn finish(
 }
 
 const OPERATION_BUDGET: &str = "numbers.operation-budget";
+
+/// How many times the local rectangle round may halve a split panel.
+const LOCAL_RECTANGLE_SPLITS: u32 = 4;
 
 /// The bits a Gauss round needs to resolve each raw component's target at
 /// the body's scale, the largest component's size: eight more than that

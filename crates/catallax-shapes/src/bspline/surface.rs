@@ -638,6 +638,18 @@ impl BSplineSurface {
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
     ) -> Result<([[Ball; 4]; N], Ball), Refusal> {
+        self.homogeneous_span_about(span, domain, None, precision, dec, workspace)
+    }
+
+    fn homogeneous_span_about<const N: usize>(
+        &self,
+        span: [usize; 2],
+        domain: &[[Rational; 2]; 2],
+        mut centre: Option<&mut Option<[Ball; 3]>>,
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<([[Ball; 4]; N], Ball), Refusal> {
         for axis in 0..2 {
             if span[axis] < self.data.degrees[axis]
                 || span[axis] >= self.data.count[axis]
@@ -652,9 +664,10 @@ impl BSplineSurface {
         let mut values: [Option<[Ball; 4]>; N] = [const { None }; N];
         for (i, output) in values.iter_mut().enumerate() {
             *output = Some(match &self.data.jets[i] {
-                Some(net) => net.evaluate_span(
+                Some(net) => net.evaluate_span_about(
                     [span[0] - orders[i][0], span[1] - orders[i][1]],
                     domain.each_ref().map(|bounds| bounds.each_ref()),
+                    centre.as_deref_mut(),
                     precision,
                     dec,
                     workspace,
@@ -688,8 +701,37 @@ impl BSplineSurface {
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
     ) -> Result<[[Ball; 3]; 2], Refusal> {
+        self.derivatives_with(span, domain, None, precision, dec, workspace)
+    }
+
+    /// First derivatives on a parameter box, from the net moved so that the
+    /// span's first control sits at the origin. Moving the net leaves the
+    /// derivatives as they are, but the quotient rule's position term then
+    /// measures from a point of the span, so the enclosure does not widen
+    /// with the span's distance from the origin. The move costs no reads
+    /// beyond the ones the plain bound makes.
+    pub(crate) fn derivatives_on_span_centred(
+        &self,
+        span: [usize; 2],
+        domain: &[[Rational; 2]; 2],
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<[[Ball; 3]; 2], Refusal> {
+        self.derivatives_with(span, domain, Some(&mut None), precision, dec, workspace)
+    }
+
+    fn derivatives_with(
+        &self,
+        span: [usize; 2],
+        domain: &[[Rational; 2]; 2],
+        centre: Option<&mut Option<[Ball; 3]>>,
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<[[Ball; 3]; 2], Refusal> {
         let ([position, du, dv], denominator) =
-            self.homogeneous_span(span, domain, precision, dec, workspace)?;
+            self.homogeneous_span_about(span, domain, centre, precision, dec, workspace)?;
         if self.data.constant_weight {
             return Ok([cartesian(&du, &denominator)?, cartesian(&dv, &denominator)?]);
         }

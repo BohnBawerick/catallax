@@ -2882,14 +2882,19 @@ fn zero_proof(x: &Real, b: &Ball, w: &mut Work) -> Result<bool, &'static str> {
     }
     Ok(separation_bound(x, w)?.is_some_and(|bound| b.magnitude() < bound))
 }
-/// A quadratic tower over one algebraic leaf of degree three or more, tried
-/// after the other exact methods decline. Only an expression with such a
-/// leaf and no system coordinate qualifies, so no other decision changes.
+/// Exact signs over the number field of an algebraic leaf of degree three or
+/// more, tried after the other exact methods decline: first the modular zero
+/// tests of `number_field.rs`, then the exact field coefficients of
+/// `tower::field_sign`. Only an expression with such a leaf and no system
+/// coordinate qualifies, so no other decision changes.
 fn field_sign(x: &Real, w: &mut Work) -> Result<Option<Sign>, &'static str> {
     if x.node.identity_atoms & 3 != 1 {
         return Ok(None);
     }
-    crate::tower::field_sign(x, w)
+    match crate::number_field::sign(x, w)? {
+        Some(sign) => Ok(Some(sign)),
+        None => crate::tower::field_sign(x, w),
+    }
 }
 fn separation_bound(x: &Real, w: &mut Work) -> Result<Option<Rational>, &'static str> {
     if let Some(bound) = crate::height::separation(x, w)? {

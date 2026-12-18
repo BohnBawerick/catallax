@@ -296,3 +296,63 @@ fn a_cubic_seam_uses_both_inward_signs_for_crossing_parity() {
         }
     }
 }
+
+/// A cubic span swept along z, its x a cubic in u with no rational root at
+/// x = 0. The plane x = 0 cuts it along one ruling at an algebraic parameter.
+fn swept_cubic(dec: &mut Decider) -> RationalAtlas {
+    let base = [["-5", "12"], ["15", "12"], ["25", "20"], ["45", "20"]];
+    let mut controls = Vec::new();
+    for [x, y] in base {
+        for z in ["-10", "10"] {
+            controls.push(Point3::new(q(x), q(y), q(z)));
+        }
+    }
+    let source = BSplineSurface::new(
+        [3, 1],
+        [
+            [0, 0, 0, 0, 1, 1, 1, 1].map(Rational::from_i64).to_vec(),
+            [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+        ],
+        [4, 2],
+        controls,
+        vec![Real::one(); 8],
+        dec,
+    )
+    .unwrap();
+    let mut atlases = RationalAtlas::partition(source, [false, false], dec).unwrap();
+    assert_eq!(atlases.len(), 1);
+    atlases.pop().unwrap()
+}
+
+#[test]
+fn a_ruling_at_an_algebraic_parameter_keeps_the_ends_the_section_found() {
+    // The section knows the ruling's ends in parameters. Recovering them
+    // again from their algebraic points needs a zero proof that used up any
+    // allowance.
+    let ((), work) = with_operation_budget(20_000_000, || {
+        let mut dec = Decider::default();
+        let atlas = swept_cubic(&mut dec);
+        let section = atlas
+            .sections(&plane(0, Real::zero(), false), &mut dec)
+            .unwrap();
+        assert!(section.points().is_empty());
+        assert!(section.branches().is_empty());
+        let curves: Vec<_> = section.curves().collect();
+        assert_eq!(curves.len(), 1);
+        let (curve, crossing) = curves[0];
+        assert!(crossing);
+        // The ruling runs the patch's height, from z = -10 up to z = 10.
+        let ends = curve
+            .domain()
+            .map(|t| curve.point_at(&t.clone().into(), &mut dec).unwrap());
+        let heights = ends.map(|end| dec.sign(&(&end.z - &q("-10"))));
+        assert!(matches!(heights[0], Outcome::ProvenCoincident(_)));
+        assert!(matches!(
+            heights[1],
+            Outcome::Proven(catallax_numbers::StrictSign::Positive)
+        ));
+        // One chart holds the ruling, so its middle's parameters come with it.
+        assert!(section.curve_middles()[0].is_some());
+    });
+    assert!(!work.exhausted, "{} work units", work.used);
+}

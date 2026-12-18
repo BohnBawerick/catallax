@@ -43,6 +43,11 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
                 message: "imprint and split require catallax-recipe/6".into(),
             });
         }
+        if recipe.format != FORMAT_V6 && matches!(&step.op, Operation::OffsetPath { .. }) {
+            return Err(RecipeError::Parse {
+                message: "offset_path requires catallax-recipe/6".into(),
+            });
+        }
         if recipe.format != FORMAT_V6
             && matches!(
                 &step.op,
@@ -329,6 +334,7 @@ fn makes_faces(op: &Operation) -> bool {
         op,
         Operation::Sketch { .. }
             | Operation::Path { .. }
+            | Operation::OffsetPath { .. }
             | Operation::Boolean { .. }
             | Operation::Imprint { .. }
             | Operation::Draft { .. }
@@ -417,6 +423,31 @@ impl Ctx<'_> {
                 Ok(())
             }
             Operation::Path { start, segments } => path::check(self.step, start, segments),
+            Operation::OffsetPath {
+                direction,
+                distance,
+                tolerance,
+                ..
+            } => {
+                let invalid = |detail: &str| RecipeError::Parse {
+                    message: format!("step {}: {detail}", self.step),
+                };
+                if direction.0.iter().all(|c| c.value().is_zero()) {
+                    return Err(invalid("an offset direction must be nonzero"));
+                }
+                if distance.value().is_zero() {
+                    return Err(invalid("an offset distance must be nonzero"));
+                }
+                if let Some(tolerance) = tolerance
+                    && (tolerance.value().sign() != Sign::Positive
+                        || tolerance.value() >= &distance.value().abs())
+                {
+                    return Err(invalid(
+                        "an offset tolerance must be positive and less than the distance",
+                    ));
+                }
+                Ok(())
+            }
             Operation::Fillet {
                 overflow: Some(FilletOverflow::KeepNeighbours(limits)),
                 ..
@@ -513,7 +544,7 @@ impl Ctx<'_> {
                 match (boundary, body, face) {
                     (Some(boundary), None, None) => {
                         let Operation::Path { start, segments } = self.op(boundary) else {
-                            unreachable!("inputs() checked the boundary is a path");
+                            return Err(bad("a fill boundary must be a path step"));
                         };
                         if segments.len() < 3 {
                             return Err(bad("a fill boundary needs at least three segments"));

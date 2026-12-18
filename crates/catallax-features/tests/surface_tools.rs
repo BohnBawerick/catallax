@@ -447,6 +447,42 @@ fn c2_a_spline_sheet_splits_a_block_and_follows_an_edit() {
     assert_eq!(located(&second, ["10", "19", "5"]), Containment::Inside);
 }
 
+// A block split by the sheet of a path whose segments join tangentially: a
+// line in, a cubic spline written as two spans, a line out. Each sheet
+// face's section of the top touches the next face along their shared ruling.
+fn tangent_joins(keep: &str, out: &str) -> Recipe {
+    let spline: Value = serde_json::from_str(r#"{"kind":"spline","id":"s","degree":3,"control_points":[["5","12","5"],["10","12","5"],["15","14","5"],["20","16","5"],["25","18","5"],["30","20","5"],["35","20","5"]],"weights":["1","1","1","1","1","1","1"],"knots":["0","0","0","0","1/2","1/2","1/2","1","1","1","1"]}"#).unwrap();
+    recipe(
+        "part",
+        json!([block("b", ["40", "30", "10"]),
+        {"id": "p", "op": "path", "start": ["-5", "12", "5"], "segments": [
+            line("in", ["5", "12", "5"]), spline, line("out", [out, "20", "5"])]},
+        {"id": "part", "op": "split", "target": "b", "path": "p", "direction": ["0", "0", "1"], "keep": keep}]),
+    )
+}
+
+#[test]
+fn a_sheet_with_tangent_joins_splits_a_block_and_follows_an_edit() {
+    // Travelling +x with +z, the sheet's normal points to -y. Four sheet
+    // faces cross the block: the line in, two spans and the line out.
+    let first = build(&tangent_joins("above", "45"), None);
+    faces(&first, 9, &[(origin("part", Role::Cut), 4)]);
+    for (point, expected) in [
+        (["2", "11", "5"], Containment::Inside),
+        (["2", "13", "5"], Containment::Outside),
+        (["20", "15", "5"], Containment::Inside),
+        (["20", "17", "5"], Containment::Outside),
+        (["38", "19", "5"], Containment::Inside),
+        (["38", "21", "5"], Containment::Outside),
+    ] {
+        assert_eq!(located(&first, point), expected, "{point:?}");
+    }
+    let other = build(&tangent_joins("below", "50"), Some(first));
+    faces(&other, 9, &[(origin("part", Role::Cut), 4)]);
+    assert_eq!(located(&other, ["20", "17", "5"]), Containment::Inside);
+    assert_eq!(located(&other, ["20", "15", "5"]), Containment::Outside);
+}
+
 // C3: a round bar along x split by the sheet an arc in the xz plane sweeps
 // along y: a cylinder across a cylinder.
 fn c3(centre_z: &str, keep: &str) -> Recipe {

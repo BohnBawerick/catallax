@@ -372,6 +372,14 @@ An intersection curve is the connected component, of the meeting set of its two 
 Piece 4 creates these curves and guarantees the witness. This piece checks neither the witness nor which branch a point lies on; it treats the curve through its two surfaces.
 The two surfaces must be different handles.
 
+### Curve offsets
+
+`curve_offset` fits the offset `c + s N` of a rational Bézier span `c = X / W` along a direction `d`, with `N` the unit vector along `c' × d` ([RECIPE.md section 4.27](../RECIPE.md#427-offset-path)). `OffsetSpan` holds the span's homogeneous controls, with positive weights.
+
+- `certify_regular` proves on a parameter range that `c' × d` is never zero (`offset.direction-along-tangent`) and that the offset does not fold (`offset.curve-folds`).
+- `fit_span` fits cubic Hermite pieces whose points lie on a dyadic grid, and proves each with `certify_fit`. With `R = f W − X` and `M = (X' W − X W') × d`, a piece `f` is within `ε` of the offset at the same parameter when `s (R·M) > 0` and `4 s² (R·M)² W² − (|R|² + (s² − ε²) W²)² |M|² ≥ 0`. Both are shown by the signs of Bernstein coefficients, halving the piece up to eight times. A piece that fails is halved and fitted again, up to 16 times, before `offset.not-certified`.
+- `certify_point` proves one point within `ε` of the offset at one parameter, by the same inequality.
+
 ## Points
 
 A point is stored by definition:

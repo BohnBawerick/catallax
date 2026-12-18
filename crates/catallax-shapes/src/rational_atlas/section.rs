@@ -124,13 +124,20 @@ impl RationalAtlas {
             });
         }
         if matches!(surface, SectionSurface::Plane(_))
-            && let Some(curves) = axis::section(self, surface, has_row, dec)?
+            && let Some(components) = axis::section(self, surface, has_row, dec)?
         {
+            // A row of the only chart holds its middle there and in no
+            // other chart.
+            let alone = charts.len() == 1;
+            let (curves, middles) = components
+                .into_iter()
+                .map(|(curve, crossing, middle)| ((curve, crossing), middle.filter(|_| alone)))
+                .unzip();
             return Ok(AtlasSection {
                 branches: Vec::new(),
                 points: Vec::new(),
-                middles: vec![None; curves.len()],
                 curves,
+                middles,
                 search: SectionSearch {
                     work: dec.stats().work - start,
                     ..SectionSearch::default()

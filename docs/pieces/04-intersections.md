@@ -76,6 +76,28 @@ circle runs along the patch, its tangent in the patch's tangent plane, keeps
 `intersect.parametric-surface`, as does any other circle against a spline
 support.
 
+A plane section of a rational patch or atlas that is a parameter row reports
+the parameters of the row's ends and middle with the curve
+(`RationalPatchSection::curve_ends` and `curve_middles`;
+`AtlasSection::curve_middles` gives the middles for an atlas of one chart, and
+for any atlas whose section is a product of one-parameter factors). Joining rows across
+charts and orienting a crossing then need no point inverse. An inverse at a
+row end where the row's parameter is a root of a cubic needs a zero proof
+that can use up any work allowance.
+
+`native_translation_meetings` answers a finite native B-spline or a line
+against a spline patch swept along one direction: a source with two rows in
+its second parameter, linear between them, the second the first moved by one
+rational vector with the same weights, as a face of a swept sheet is. Moving
+every control along that direction into one plane keeps the hull property, so
+the meetings follow from the shadows. A spline meets the patch only over the
+ends of its base row when the shadows pass piece 5's shared-end proof for two
+splines. A line does when no two controls of a piece of the row lie strictly
+on opposite sides of its shadow and a piece reaches the shadow only at a row
+end. It returns the points over those ends within the patch's height. A
+crossing inside the row, a curve lying on the patch and any other pair return
+`None`, so the caller's refusal stands.
+
 For a ray against a finite Bézier extrusion, the solver keeps only forward hits
 on the closed patch. For a ray along a generator or coplanar with a straight
 patch, it clips the patch interval to the ray's forward domain. An empty

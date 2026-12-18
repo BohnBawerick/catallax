@@ -168,6 +168,7 @@ pub(super) fn section(
     }
     surface.validate(dec)?;
     let mut curves = Vec::new();
+    let mut known = Vec::new();
     for span in &patch.data.spans {
         let Some(rows) = boundary_rows(&surface.equation(span), &span.domain, dec)? else {
             return Ok(None);
@@ -178,17 +179,20 @@ pub(super) fn section(
                 return Ok(None);
             }
             row_axis = Some(axis);
-            curves.push((
-                iso(span, axis, &Real::from_rational(bound.clone()), dec)?,
-                crossing,
-            ));
+            let value = Real::from_rational(bound.clone());
+            curves.push((iso(span, axis, &value, dec)?, crossing));
+            known.push(row_parameters(span, axis, &value));
         }
     }
     Ok(Some(RationalPatchSection {
         patch: patch.clone(),
         surface: surface.clone(),
         curves,
-        middles: Vec::new(),
+        middles: known.iter().map(|row| Some(row[1].clone())).collect(),
+        ends: known
+            .iter()
+            .map(|row| Some([row[0].clone(), row[2].clone()]))
+            .collect(),
         points: Vec::new(),
         branches: Vec::new(),
         search: None,

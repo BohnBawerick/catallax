@@ -18,6 +18,14 @@
 //! triangulations", 1993). A piece is classified by the exact winding number of
 //! one interior point, counted along the read's symbolically perturbed ray.
 //!
+//! Triangles of the two meshes that overlap in one plane cut each other along
+//! the parts of their edges inside the other, so every piece lies either in
+//! the other surface or off it. Coincident pieces are decided by orientation:
+//! where the two normals agree,
+//! a union and an intersection keep one copy and a difference keeps none;
+//! where they are opposite, the solids touch face to face, so a union and an
+//! intersection keep none and a difference keeps the target's.
+//!
 //! Every input has passed the closed-mesh proof of section 4.19, and the result
 //! passes it again before it is returned, so the check runs once per result.
 
@@ -129,8 +137,9 @@ enum Meet {
     Empty,
     Point(u32),
     Segment(u32, u32),
-    /// Coplanar with overlapping interiors.
-    Overlap,
+    /// Coplanar with overlapping interiors: the parts of each triangle's
+    /// edges that lie in the other, which together bound their common region.
+    Overlap(Vec<(u32, u32)>),
 }
 
 /// Signs of `points`' corners against the plane of `plane`.
@@ -197,17 +206,17 @@ fn interval(store: &Store, lo: u32, hi: u32) -> Meet {
 /// robust triangle-triangle overlap test using orientation predicates", 2003,
 /// for the plane tests; the shared part is the overlap of each triangle's cut
 /// by the other's plane, both on the planes' common line).
-fn meet(store: &mut Store, a: [u32; 3], b: [u32; 3]) -> Meet {
+fn meet(store: &mut Store, a: [u32; 3], b: [u32; 3], meter: &mut Meter) -> Result<Meet, Refusal> {
     let sa = sides(store, b, a);
     if one_sided(sa) {
-        return Meet::Empty;
+        return Ok(Meet::Empty);
     }
     let sb = sides(store, a, b);
     if one_sided(sb) {
-        return Meet::Empty;
+        return Ok(Meet::Empty);
     }
     if sa.iter().all(|&s| s == Sign::Zero) {
-        return coplanar(store, a, b);
+        return coplanar(store, a, b, meter);
     }
     let ca = cut(store, a, b, sa);
     let cb = cut(store, b, a, sb);
@@ -223,22 +232,38 @@ fn meet(store: &mut Store, a: [u32; 3], b: [u32; 3]) -> Meet {
     } else {
         ahi
     };
-    interval(store, lo, hi)
+    Ok(interval(store, lo, hi))
 }
 
-/// Two triangles in one plane: an overlap of interiors, or the segment or
-/// point where they touch. Convex sets with disjoint interiors are separated
-/// by an edge line of one of them.
-fn coplanar(store: &Store, a: [u32; 3], b: [u32; 3]) -> Meet {
+/// Two triangles in one plane: the boundary of their common region when
+/// their interiors overlap, or the segment or point where they touch. Convex
+/// sets with disjoint interiors are separated by an edge line of one of them.
+fn coplanar(
+    store: &mut Store,
+    a: [u32; 3],
+    b: [u32; 3],
+    meter: &mut Meter,
+) -> Result<Meet, Refusal> {
     let pa = a.map(|v| store.p(v));
     let pb = b.map(|v| store.p(v));
     let (k, s_a) = projection(pa[0], pa[1], pa[2]).expect("validated triangles");
+    // The plane's normal has a nonzero k component, so every triangle in it
+    // keeps a nonzero area under this projection.
     let s_b = orient2d(k, pb[0], pb[1], pb[2]);
     let separated = |t: [P; 3], s: Sign, o: [P; 3]| {
         (0..3).any(|i| o.iter().all(|&q| orient2d(k, t[i], t[(i + 1) % 3], q) != s))
     };
     if !separated(pa, s_a, pb) && !separated(pb, s_b, pa) {
-        return Meet::Overlap;
+        let mut segments = Vec::with_capacity(6);
+        for (edges, other, s) in [(b, a, s_a), (a, b, s_b)] {
+            for i in 0..3 {
+                meter.tick(1)?;
+                if let Some(segment) = clip(store, edges[i], edges[(i + 1) % 3], other, k, s) {
+                    segments.push(segment);
+                }
+            }
+        }
+        return Ok(Meet::Overlap(segments));
     }
     let mut touch: Vec<u32> = (0..3)
         .filter(|&i| in_triangle_2d(k, s_b, pb, pa[i]))
@@ -252,10 +277,61 @@ fn coplanar(store: &Store, a: [u32; 3], b: [u32; 3]) -> Meet {
     touch.sort_unstable();
     touch.dedup();
     if touch.is_empty() {
-        return Meet::Empty;
+        return Ok(Meet::Empty);
     }
     let (lo, hi) = span(store, &touch);
-    interval(store, lo, hi)
+    Ok(interval(store, lo, hi))
+}
+
+/// The part of the segment `uv` inside the closed triangle `t` of the same
+/// plane, under projection `k` in which `t` has orientation `s`: one
+/// half-plane per edge line of `t` narrows the segment's parameter range.
+/// New ends are the exact points `u + t (v - u)`; a reversed segment gives
+/// the same points, so both triangles on an edge share them.
+fn clip(store: &mut Store, u: u32, v: u32, t: [u32; 3], k: usize, s: Sign) -> Option<(u32, u32)> {
+    let (mut lo, mut hi) = (Rational::zero(), Rational::one());
+    for i in 0..3 {
+        let (a, b) = (store.p(t[i]), store.p(t[(i + 1) % 3]));
+        // Positive on the triangle's side of this edge line.
+        let side = |x: Rational| if s == Sign::Negative { -x } else { x };
+        let du = side(predicates::orient2d_exact(k, a, b, store.p(u)));
+        let dv = side(predicates::orient2d_exact(k, a, b, store.p(v)));
+        // The side value is affine along the segment: du + t (dv - du).
+        let (nu, nv) = (du.sign() == Sign::Negative, dv.sign() == Sign::Negative);
+        if nu && nv {
+            return None;
+        }
+        if nu != nv {
+            record_exact(3, [&du, &dv]);
+            let at = du
+                .checked_div(&(&du - &dv))
+                .expect("one end strictly outside and one not");
+            if nu {
+                lo = lo.max(at);
+            } else {
+                hi = hi.min(at);
+            }
+        }
+    }
+    if lo > hi {
+        return None;
+    }
+    let mut point = |at: &Rational| -> u32 {
+        if at.is_zero() {
+            return u;
+        }
+        if *at == Rational::one() {
+            return v;
+        }
+        let (pu, pv) = (
+            store.exact[u as usize].clone(),
+            store.exact[v as usize].clone(),
+        );
+        record_exact(6, pu.iter().chain(&pv).chain([at]));
+        store.add(std::array::from_fn(|i| &pu[i] + &(&(&pv[i] - &pu[i]) * at)))
+    };
+    let (p, q) = (point(&lo), point(&hi));
+    Some((p, q))
 }
 
 /// Where a point of a triangle's plane, known to lie in the closed triangle, sits.
@@ -275,6 +351,18 @@ fn locate(store: &Store, t: [u32; 3], k: usize, q: u32) -> Loc {
         }
     }
     Loc::Inside
+}
+
+/// The exact centroid of a triangle of stored points.
+fn centroid(store: &Store, tri: [u32; 3]) -> [Rational; 3] {
+    let [a, b, c] = tri.map(|v| &store.exact[v as usize]);
+    record_exact(9, a.iter().chain(b).chain(c));
+    let three = Rational::from_i64(3);
+    std::array::from_fn(|i| {
+        (&(&a[i] + &b[i]) + &c[i])
+            .checked_div(&three)
+            .expect("three is not zero")
+    })
 }
 
 fn key(a: u32, b: u32) -> (u32, u32) {
@@ -569,6 +657,12 @@ pub fn boolean(
         vec![Vec::new(); target.triangles.len()],
         vec![Vec::new(); tool.triangles.len()],
     ];
+    // For each triangle, the other operand's triangles that overlap it in its
+    // own plane.
+    let mut overlaps: [Vec<Vec<u32>>; 2] = [
+        vec![Vec::new(); target.triangles.len()],
+        vec![Vec::new(); tool.triangles.len()],
+    ];
     for (a, tri) in target.triangles.iter().enumerate() {
         let query = outward_box(tri.map(|v| &target.approx[v as usize]));
         let mut candidates = Vec::new();
@@ -581,23 +675,18 @@ pub fn boolean(
         for b in candidates {
             meter.tick(1)?;
             let (ta, tb) = (corners[0][a], corners[1][b as usize]);
-            let found = match meet(&mut store, ta, tb) {
+            let found = match meet(&mut store, ta, tb, &mut meter)? {
                 Meet::Empty => continue,
-                Meet::Point(p) => (p, p),
-                Meet::Segment(p, q) => (p, q),
-                Meet::Overlap => {
-                    return Err(refuse(
-                        "mesh-boolean.coplanar",
-                        format!(
-                            "triangle {a} of the target and triangle {b} of the tool overlap in one \
-                             plane near {}; coplanar contact is not in this first build",
-                            store.describe(ta[0])
-                        ),
-                    ));
+                Meet::Point(p) => vec![(p, p)],
+                Meet::Segment(p, q) => vec![(p, q)],
+                Meet::Overlap(segments) => {
+                    overlaps[0][a].push(b);
+                    overlaps[1][b as usize].push(a as u32);
+                    segments
                 }
             };
-            contacts[0][a].push(found);
-            contacts[1][b as usize].push(found);
+            contacts[0][a].extend(found.iter().copied());
+            contacts[1][b as usize].extend(found);
         }
     }
 
@@ -675,12 +764,40 @@ pub fn boolean(
         }
     }
 
-    // Pieces joined by an edge that is not an intersection edge lie on the
-    // same side of the other solid; one exact winding number decides each set.
+    // A piece that lies in the other operand's surface is one of a pair of
+    // coincident pieces. Its own triangle overlaps a triangle of the other
+    // operand in one plane, and its normal either agrees with that
+    // triangle's or is opposite. Every other piece is off the other surface:
+    // pieces joined by an edge that is not an intersection edge lie on the
+    // same side of the other solid, and one exact winding number decides
+    // each such set.
     let mut keep: Vec<([u32; 3], (u8, u32))> = Vec::new();
     for side in 0..2 {
         let other = operands[1 - side];
         let pieces = &all_pieces[side];
+        let mut coincident: Vec<Option<bool>> = Vec::with_capacity(pieces.len());
+        for &(tri, source) in pieces {
+            let partners = &overlaps[side][source as usize];
+            if partners.is_empty() {
+                coincident.push(None);
+                continue;
+            }
+            let own = corners[side][source as usize].map(|v| store.p(v));
+            let (k, s) = projection(own[0], own[1], own[2]).expect("validated triangles");
+            let centroid = centroid(&store, tri);
+            let c = P::new(&centroid);
+            let mut found = None;
+            for &b in partners {
+                meter.tick(1)?;
+                let pb = corners[1 - side][b as usize].map(|v| store.p(v));
+                let sb = orient2d(k, pb[0], pb[1], pb[2]);
+                if in_triangle_2d(k, sb, pb, c) {
+                    found = Some(sb == s);
+                    break;
+                }
+            }
+            coincident.push(found);
+        }
         let mut by_edge: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
         for (i, (tri, _)) in pieces.iter().enumerate() {
             for j in 0..3 {
@@ -694,7 +811,7 @@ pub fn boolean(
         let mut patch = vec![u32::MAX; pieces.len()];
         let mut inside: Vec<bool> = Vec::new();
         for start in 0..pieces.len() {
-            if patch[start] != u32::MAX {
+            if patch[start] != u32::MAX || coincident[start].is_some() {
                 continue;
             }
             let id = inside.len() as u32;
@@ -709,21 +826,14 @@ pub fn boolean(
                         continue;
                     }
                     for &n in &by_edge[&edge] {
-                        if patch[n as usize] == u32::MAX {
+                        if patch[n as usize] == u32::MAX && coincident[n as usize].is_none() {
                             patch[n as usize] = id;
                             stack.push(n);
                         }
                     }
                 }
             }
-            let [a, b, c] = pieces[start].0.map(|v| &store.exact[v as usize]);
-            record_exact(9, a.iter().chain(b).chain(c));
-            let three = Rational::from_i64(3);
-            let centroid: [Rational; 3] = std::array::from_fn(|i| {
-                (&(&a[i] + &b[i]) + &c[i])
-                    .checked_div(&three)
-                    .expect("three is not zero")
-            });
+            let centroid = centroid(&store, pieces[start].0);
             meter.flush()?;
             inside.push(match other.winding(&centroid, meter.dec)? {
                 Some(0) => false,
@@ -737,13 +847,22 @@ pub fn boolean(
             });
         }
         for (i, &(tri, source)) in pieces.iter().enumerate() {
-            let within = inside[patch[i] as usize];
-            let reversed = match (kind, side, within) {
-                (Kind::Union, _, false)
-                | (Kind::Intersect, _, true)
-                | (Kind::Subtract, 0, false) => false,
-                (Kind::Subtract, 1, true) => true,
-                _ => continue,
+            let reversed = match coincident[i] {
+                // One copy of a shared face, the target's, where material
+                // lies on one side of it only: both solids below it for a
+                // union or an intersection, the tool across it for a
+                // difference.
+                Some(same) => match (kind, side, same) {
+                    (Kind::Union | Kind::Intersect, 0, true) | (Kind::Subtract, 0, false) => false,
+                    _ => continue,
+                },
+                None => match (kind, side, inside[patch[i] as usize]) {
+                    (Kind::Union, _, false)
+                    | (Kind::Intersect, _, true)
+                    | (Kind::Subtract, 0, false) => false,
+                    (Kind::Subtract, 1, true) => true,
+                    _ => continue,
+                },
             };
             let tri = if reversed {
                 [tri[0], tri[2], tri[1]]

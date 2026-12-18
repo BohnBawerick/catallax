@@ -388,8 +388,9 @@ fn touching_edges_nested_and_disjoint_meshes_give_exact_volumes() {
 }
 
 #[test]
-fn coplanar_contact_and_non_mesh_inputs_refuse_by_name() {
-    // Two boxes sharing the planes y = 0, y = 2, z = 0 and z = 2.
+fn shared_planes_build_and_non_mesh_inputs_refuse_by_name() {
+    // Two boxes sharing the planes y = 0, y = 2, z = 0 and z = 2: the first
+    // build refused this with `mesh-boolean.coplanar`.
     let a = cuboid([0.0; 3], [2.0; 3]);
     let b = cuboid([1.0, 0.0, 0.0], [3.0, 2.0, 2.0]);
     let pair = Pair { a, b };
@@ -397,11 +398,8 @@ fn coplanar_contact_and_non_mesh_inputs_refuse_by_name() {
     let mut text: Value =
         serde_json::from_str(&pair.recipe(vec![boolean("union")]).to_text()).unwrap();
     text["steps"][1]["pose"]["translation"] = json!(["0", "0", "0"]);
-    let (outcome, _) = build(&Recipe::parse(&text.to_string()).unwrap(), &files);
-    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
-        panic!("expected a geometric refusal");
-    };
-    assert_eq!(refusal.code, "mesh-boolean.coplanar", "{}", refusal.detail);
+    let (built, _, _) = built(&Recipe::parse(&text.to_string()).unwrap(), &files);
+    assert_eq!(exact_volume(&built), Rational::from_i64(12));
 
     // A block has no triangles to read.
     let mut text: Value =

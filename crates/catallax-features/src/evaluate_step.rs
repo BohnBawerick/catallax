@@ -375,6 +375,31 @@ fn build(
                 crate::sweep::Path::new(start, segments).map(Value::Path)
             };
         }
+        Operation::OffsetPath {
+            path,
+            direction,
+            distance,
+            tolerance,
+        } => {
+            let source = inputs.paths.get(path).ok_or_else(|| {
+                Refusal::new(
+                    "offset.input",
+                    "the path to offset is one only the numerical sweep evaluator builds",
+                )
+            })?;
+            let direction = direction.0.each_ref().map(|c| c.value().clone());
+            let tolerance = tolerance
+                .as_ref()
+                .map_or_else(crate::offset_path::default_tolerance, |t| t.value().clone());
+            let offset = crate::offset_path::offset_path(
+                source,
+                &direction,
+                distance.value(),
+                &tolerance,
+                dec,
+            )?;
+            return crate::sweep::Path::new(&offset.start, &offset.segments).map(Value::Path);
+        }
         // Reference data, RECIPE.md section 4.19.1: no body, and no body
         // operation may read it, so the B-rep has nothing to build.
         Operation::ScanImport { .. } => return Ok(Value::Nothing),

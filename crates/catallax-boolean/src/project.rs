@@ -191,11 +191,31 @@ impl Projection {
         if let Some(projection) = Self::spline(surface, dec)? {
             return Ok(projection);
         }
-        if matches!(surface, Surface::BSpline(SplineSupport::RationalAtlas(_))) {
+        if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface {
+            // A surface of revolution with a monotone height is charted one to
+            // one by its turn and height, as a cylinder is.
+            if let Some(chart) = atlas.revolution() {
+                return Ok(Self::Cylinder {
+                    origin: chart.origin.clone(),
+                    u: chart.reference.clone(),
+                    v: chart.across.clone(),
+                    axis: chart.axis.clone(),
+                });
+            }
             return Err(refusal(
                 "boolean.spline-chart",
                 "a finite atlas needs a proved injective projection for face winding",
             ));
+        }
+        // A finite extrusion's profile is strictly monotone along its chord,
+        // which is normal to the direction: the plane of the two charts it
+        // one to one, oriented with the carrier's natural normal.
+        if let Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) = surface {
+            return Ok(Self::Plane {
+                origin: Point3::new(Real::zero(), Real::zero(), Real::zero()),
+                u: extrusion.chord().clone(),
+                v: extrusion.direction().clone(),
+            });
         }
         Self::new(surface, choice)
     }

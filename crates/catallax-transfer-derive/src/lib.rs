@@ -4,19 +4,40 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, parse_macro_input};
 
-/// Derives the internal codec. Skipped fields are transient and reset to default.
+/// Derives the internal codec. A field marked `#[transfer(skip)]` is
+/// transient and reset to default. A field marked `#[transfer(since = N)]`
+/// is written always and read only from format version `N` on; an older
+/// record reads it as its default.
 #[proc_macro_derive(Transfer, attributes(transfer))]
 pub fn derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = &input.ident;
     let mut types = Vec::new();
+    let mut errors = Vec::new();
     let mut fields = |fields: &Fields| {
         let mut bindings = Vec::new();
         let mut writes = Vec::new();
         let mut reads = Vec::new();
         for (i, field) in fields.iter().enumerate() {
             let binding = format_ident!("field_{i}");
-            let skipped = field.attrs.iter().any(|a| a.path().is_ident("transfer"));
+            let mut skipped = false;
+            let mut since: Option<syn::LitInt> = None;
+            for attr in field.attrs.iter().filter(|a| a.path().is_ident("transfer")) {
+                let parsed = attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("skip") {
+                        skipped = true;
+                        Ok(())
+                    } else if meta.path.is_ident("since") {
+                        since = Some(meta.value()?.parse()?);
+                        Ok(())
+                    } else {
+                        Err(meta.error("expected `skip` or `since = N`"))
+                    }
+                });
+                if let Err(error) = parsed {
+                    errors.push(error.to_compile_error());
+                }
+            }
             let ty = &field.ty;
             if skipped {
                 bindings.push(quote!(_));
@@ -24,7 +45,14 @@ pub fn derive(input: TokenStream) -> TokenStream {
             } else {
                 bindings.push(quote!(#binding));
                 writes.push(quote!(Codec::write(#binding, writer)?;));
-                reads.push(quote!(<#ty as Codec>::read(reader)?));
+                reads.push(match &since {
+                    Some(version) => quote!(if reader.version() >= #version {
+                        <#ty as Codec>::read(reader)?
+                    } else {
+                        Default::default()
+                    }),
+                    None => quote!(<#ty as Codec>::read(reader)?),
+                });
                 types.push(ty.clone());
             }
         }
@@ -82,6 +110,7 @@ pub fn derive(input: TokenStream) -> TokenStream {
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     quote! {
+        #(#errors)*
         impl #impl_generics catallax_numbers::transfer::Codec for #name #ty_generics #where_clause {
             fn write(&self, writer: &mut catallax_numbers::transfer::Writer) -> Result<(), catallax_numbers::Refusal> {
                 use catallax_numbers::transfer::Codec;

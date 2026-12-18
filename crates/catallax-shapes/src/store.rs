@@ -411,11 +411,11 @@ impl GeomRemap {
 /// Whether a corner of `a`, a point of it, lies strictly outside the box of
 /// the controls of `b`, which holds `b` because its weights are positive.
 /// Hardware intervals: no decision is made and no work is charged.
-fn corner_outside(a: &crate::RationalPatch, b: &crate::RationalPatch) -> bool {
+fn corner_outside(a: &crate::BSplineSurface, b: &crate::BSplineSurface) -> bool {
     let coordinates = |p: &Point3| [p.x.approx(), p.y.approx(), p.z.approx()];
-    let [nu, nv] = a.carrier().control_count();
-    let corners = a.carrier().controls();
-    let controls = b.carrier().controls();
+    let [nu, nv] = a.control_count();
+    let corners = a.controls();
+    let controls = b.controls();
     [0, nv - 1, (nu - 1) * nv, nu * nv - 1]
         .into_iter()
         .any(|corner| {
@@ -429,6 +429,20 @@ fn corner_outside(a: &crate::RationalPatch, b: &crate::RationalPatch) -> bool {
                         .all(|control| coordinates(control)[axis].lo() > at[axis].hi())
             })
         })
+}
+
+/// A clamped carrier whose corner controls are points of the support: a
+/// patch's or an extrusion's own carrier, or an atlas's first chart. An
+/// atlas's source can reach past the logical face, so its corners need not be.
+fn corner_carrier(support: &crate::SplineSupport) -> Option<&crate::BSplineSurface> {
+    match support {
+        crate::SplineSupport::RationalPatch(patch) => Some(patch.carrier()),
+        crate::SplineSupport::RationalAtlas(atlas) => {
+            atlas.charts().first().map(|chart| chart.patch().carrier())
+        }
+        crate::SplineSupport::BezierExtrusion(extrusion) => Some(extrusion.carrier()),
+        _ => None,
+    }
 }
 
 impl GeomStore {
@@ -1142,11 +1156,10 @@ impl GeomStore {
                     dec.check_deadline()?;
                     if a.carrier().same_definition(b.carrier()) {
                         true
-                    } else if let (
-                        crate::SplineSupport::RationalPatch(first),
-                        crate::SplineSupport::RationalPatch(second),
-                    ) = (a, b)
-                        && (corner_outside(first, second) || corner_outside(second, first))
+                    } else if let (Some(first), Some(second)) =
+                        (corner_carrier(a), corner_carrier(b))
+                        && (corner_outside(first, b.carrier())
+                            || corner_outside(second, a.carrier()))
                     {
                         // One patch has a point the other cannot hold.
                         false

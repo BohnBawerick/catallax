@@ -15,9 +15,10 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"CXBODY\0\0";
-// Version 2 added free wires, version 3 added entity tolerances, and
-// version 4 added shared-sphere ellipse proofs to the geometry store.
-const VERSION: u32 = 4;
+// Version 2 added free wires, version 3 added entity tolerances,
+// version 4 added shared-sphere ellipse proofs to the geometry store, and
+// version 5 added the parameter tubes of pair trace pieces.
+const VERSION: u32 = 5;
 const OLDEST_VERSION: u32 = 1;
 
 mod json;

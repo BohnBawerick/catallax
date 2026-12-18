@@ -4,8 +4,8 @@ use super::{Contact, CurveForm, Plan, Spec};
 use crate::math::sign;
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_shapes::{
-    AtlasPairMeeting, BSplineCurve, PatchSectionBranch, RationalAtlas, RationalPatch,
-    SectionSurface, Surface,
+    AtlasPairMeeting, BSplineCurve, BezierExtrusion, PatchSectionBranch, RationalAtlas,
+    RationalPatch, SectionSurface, Surface,
 };
 
 mod circular_section;
@@ -169,6 +169,28 @@ pub(super) fn atlas(
     )
 }
 
+/// A Bezier extrusion's exact polynomial carrier, admitted as one joined
+/// atlas face so that the exact atlas pair search can meet it. The carrier
+/// and its parameters are unchanged, so its natural normal `C'(u) x d` is the
+/// atlas normal and branch orientation needs no correction.
+pub(super) fn extrusion_atlas(
+    extrusion: &BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<RationalAtlas, Refusal> {
+    let mut atlases = RationalAtlas::partition_with_polynomial_bounds(
+        extrusion.carrier().clone(),
+        [false; 2],
+        dec,
+    )?;
+    if atlases.len() != 1 {
+        return Err(Refusal::new(
+            "intersect.extrusion-atlas",
+            "a Bezier extrusion's carrier must admit as one joined atlas face",
+        ));
+    }
+    Ok(atlases.pop().expect("one atlas was checked"))
+}
+
 pub(super) fn atlas_pair(
     first: &RationalAtlas,
     second: &RationalAtlas,
@@ -180,9 +202,43 @@ pub(super) fn atlas_pair(
             return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
         }
     };
+    meeting_plan(&meeting, false, dec)
+}
+
+/// An atlas face against a Bezier extrusion, in the pair's order. The cell
+/// search runs on both faces' original tensor spans, with every certified
+/// chart kept as cover and ownership authority: a smooth loft's side then
+/// meets the extrusion in one arc per source span, not one per chart cell,
+/// and each join is a border point of a source span.
+pub(super) fn atlas_extrusion(
+    atlas: &RationalAtlas,
+    extrusion: &BezierExtrusion,
+    swap: bool,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let other = extrusion_atlas(extrusion, dec)?;
+    let meeting = if swap {
+        other.patch_meeting_with_original_spans(atlas, dec)?
+    } else {
+        atlas.patch_meeting_with_original_spans(&other, dec)?
+    };
+    // Whole source spans are far too wide for one contraction: each branch
+    // is refined once into parameter tubes.
+    meeting_plan(&meeting, true, dec)
+}
+
+fn meeting_plan(
+    meeting: &catallax_shapes::PatchPairIntersection,
+    refine: bool,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
     let mut plan = Plan::empty();
     for index in 0..meeting.branches().len() {
-        let curve = meeting.curve_branch(index, dec)?;
+        let curve = if refine {
+            meeting.refined_curve_branch(index, dec)?
+        } else {
+            meeting.curve_branch(index, dec)?
+        };
         let mut singular = Vec::new();
         if !curve.is_closed() {
             for point in curve.endpoints() {

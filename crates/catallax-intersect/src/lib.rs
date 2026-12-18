@@ -619,8 +619,9 @@ pub fn intersect_surfaces_traced(
 }
 
 /// Where the two supports of an intersection curve meet, for a caller that
-/// holds the curve. A cone beside a parallel cylinder, or two parallel cones
-/// of one slope, have analytic branches that only
+/// holds the curve. A cone beside a parallel cylinder, two parallel cones
+/// of one slope, or a plane at an angle to a torus's axis, have analytic
+/// branches that only
 /// [`intersect_surfaces_traced`] builds, so their supports answer there. Any
 /// other pair answers as [`intersect_surfaces`] does.
 pub fn intersect_branch_supports(

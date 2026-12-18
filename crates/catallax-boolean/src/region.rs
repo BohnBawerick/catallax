@@ -8,7 +8,7 @@ use crate::project::{
     Box2, Point2, Projection, align, ball, common_point, separated, shift, winding,
 };
 use catallax_intersect::{CurveTrace, TracePiece, trace};
-use catallax_numbers::{Ball, Decider, FactKind, Rational, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, FactKind, Rational, Real, Refusal, Sign};
 use catallax_shapes::{GeomKey, Point3, PointId, SplineSupport, Surface};
 use catallax_topology::{
     EdgeId, FaceId, Loop, LoopId, Model, Sense, SplinePrism, envelope_retains_chart, pipe_rows,
@@ -557,12 +557,62 @@ fn torus_chart<const CACHE: bool>(
     dec: &mut Decider,
 ) -> Result<(Projection, i64), Refusal> {
     let loops: Vec<_> = loop_groups.iter().flatten().copied().collect();
+    let choices: Vec<u32> = (0..crate::geometry::DIRECTION_ATTEMPTS).collect();
+    match chart_in_order::<CACHE>(
+        model,
+        surface,
+        loop_groups,
+        &loops,
+        &choices,
+        surface_id,
+        bits,
+        work,
+        dec,
+    ) {
+        Err(error) if error.code == "boolean.sampling-budget" => {}
+        found => return found,
+    }
+    // A tube parallel near the boundary makes the chart's coordinate run off
+    // to infinity there, and one such chart can spend the whole sampling
+    // allowance before the fixed order reaches a clear one. Try the parallels
+    // again, farthest from the boundary first, with a fresh allowance. Only a
+    // face whose chart search ran out takes this path.
+    let order = by_clearance(model, surface, &loops, dec)?;
+    work.remaining = MAX_SAMPLE_CELLS;
+    chart_in_order::<CACHE>(
+        model,
+        surface,
+        loop_groups,
+        &loops,
+        &order,
+        surface_id,
+        bits,
+        work,
+        dec,
+    )
+}
+
+/// The first chart, among `choices` in their order, whose omitted tube
+/// parallel is certified clear of the boundary and in which each boundary
+/// group has no net traversal round the axis.
+#[allow(clippy::too_many_arguments)]
+fn chart_in_order<const CACHE: bool>(
+    model: &Model,
+    surface: &Surface,
+    loop_groups: &[Vec<LoopId>],
+    loops: &[LoopId],
+    choices: &[u32],
+    surface_id: Option<catallax_shapes::SurfaceId>,
+    bits: u32,
+    work: &mut SamplingWork<'_>,
+    dec: &mut Decider,
+) -> Result<(Projection, i64), Refusal> {
     let mut found = None;
-    for choice in 0..crate::geometry::DIRECTION_ATTEMPTS {
+    for &choice in choices {
         let projection = Projection::new(surface, i64::from(choice))?;
         match build::<CACHE>(
             model,
-            &loops,
+            loops,
             (&projection, surface_id.map(|id| (id, i64::from(choice)))),
             &[],
             bits,
@@ -596,13 +646,80 @@ fn torus_chart<const CACHE: bool>(
             Err(e) => return Err(e),
         }
     }
-    let chart = found.ok_or_else(|| {
+    found.ok_or_else(|| {
         refusal(
             "boolean.torus-chart-required",
             "no tube parallel was certified clear of the torus boundary",
         )
-    })?;
-    Ok(chart)
+    })
+}
+
+/// The torus chart choices ordered by how far their omitted parallel lies
+/// from the boundary: for each, the least `minor - along` over the loops'
+/// vertices and the witnesses of closed edges without vertices, where
+/// `along` is the point's tube coordinate toward the choice's pole. The
+/// largest comes first; equal ones keep the fixed order. Read to binary64:
+/// the order only decides which certified chart is tried first.
+fn by_clearance(
+    model: &Model,
+    surface: &Surface,
+    loops: &[LoopId],
+    dec: &mut Decider,
+) -> Result<Vec<u32>, Refusal> {
+    let Surface::Torus(torus) = surface else {
+        unreachable!("torus chart");
+    };
+    let mut points = Vec::new();
+    for lp in loops {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            continue;
+        };
+        for coedge in coedges {
+            let edge = model.edge(model.coedge(*coedge).edge);
+            match (edge.start, edge.end) {
+                (None, None) => {
+                    if let catallax_shapes::Curve::Intersection(branch) =
+                        model.geom().curve(edge.curve)
+                    {
+                        points.push(model.geom().position(branch.witness));
+                    }
+                }
+                (start, end) => {
+                    for vertex in [start, end].into_iter().flatten() {
+                        points.push(model.geom().position(model.vertex(vertex).point));
+                    }
+                }
+            }
+        }
+    }
+    let read = |value: &Real, dec: &mut Decider| -> Result<f64, Refusal> {
+        Ok(dec.enclose_at(value, 64)?.mid().to_f64_nearest())
+    };
+    let length = torus.axis.norm_squared().sqrt();
+    let twice_major = &Real::from_i64(2) * &torus.major;
+    let radii = &torus.major.square() + &torus.minor.square();
+    let mut samples = Vec::with_capacity(points.len());
+    for point in &points {
+        let offset = point.minus(&torus.center);
+        let height = &offset.dot(&torus.axis) / &length;
+        let tube = &(&offset.norm_squared() - &radii) / &twice_major;
+        samples.push((read(&tube, dec)?, read(&height, dec)?));
+    }
+    let minor = read(&torus.minor, dec)?;
+    let mut scored = Vec::with_capacity(crate::geometry::DIRECTION_ATTEMPTS as usize);
+    for choice in 0..crate::geometry::DIRECTION_ATTEMPTS {
+        let Projection::Torus { pole, .. } = Projection::new(surface, i64::from(choice))? else {
+            unreachable!("torus chart");
+        };
+        let [c, s] = [read(&pole[0], dec)?, read(&pole[1], dec)?];
+        let clearance = samples
+            .iter()
+            .map(|(tube, height)| minor - (c * tube + s * height))
+            .fold(f64::INFINITY, f64::min);
+        scored.push((choice, clearance));
+    }
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(scored.into_iter().map(|(choice, _)| choice).collect())
 }
 
 impl RegionCache {

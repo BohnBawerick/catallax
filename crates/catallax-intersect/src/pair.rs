@@ -920,8 +920,8 @@ pub(super) fn plan(
     Ok(plan)
 }
 /// The traced plan of a pair whose traced curves are analytic, with
-/// witnesses: a cone and a cylinder with parallel axes, or two cones with
-/// parallel axes and equal slopes. Queries on such a curve read its plan
+/// witnesses: a cone and a cylinder with parallel axes, two cones with
+/// parallel axes and equal slopes, or a plane and a torus. Queries on such a curve read its plan
 /// here, since the plain plan leaves the pair to tracing. Any other pair has
 /// no such curve and keeps the plain plan's refusal.
 pub(super) fn traced_branches(
@@ -936,6 +936,9 @@ pub(super) fn traced_branches(
         (Surface::Cone(a), Surface::Cone(b)) => {
             axes_parallel(&a.axis, &b.axis, dec)? && zero_unless_apart(&(&a.slope - &b.slope), dec)?
         }
+        // The plain plan refuses only a plane at an angle to the torus axis
+        // and off its centre, which the traced pass sections.
+        (Surface::Plane(_), Surface::Torus(_)) | (Surface::Torus(_), Surface::Plane(_)) => true,
         _ => false,
     };
     if !parallel {
@@ -994,8 +997,8 @@ fn uncached_plan(
         (Surface::Cone(c), Surface::Sphere(sphere)) => conics::cone_sphere(c, sphere, s(1), dec),
         (Surface::Sphere(sphere), Surface::Cone(c)) => conics::cone_sphere(c, sphere, s(-1), dec),
         (Surface::Cone(a), Surface::Cone(b)) => conics::cones(a, b, dec),
-        (Surface::Plane(p), Surface::Torus(t)) => conics::plane_torus(p, t, s(1), dec),
-        (Surface::Torus(t), Surface::Plane(p)) => conics::plane_torus(p, t, s(-1), dec),
+        (Surface::Plane(p), Surface::Torus(t)) => conics::plane_torus(p, t, s(1), false, dec),
+        (Surface::Torus(t), Surface::Plane(p)) => conics::plane_torus(p, t, s(-1), false, dec),
         (Surface::Cylinder(c), Surface::Torus(t)) => conics::cylinder_torus(c, t, s(1), dec),
         (Surface::Torus(t), Surface::Cylinder(c)) => conics::cylinder_torus(c, t, s(-1), dec),
         (Surface::Sphere(sphere), Surface::Torus(t)) => conics::sphere_torus(sphere, t, s(1), dec),

@@ -386,3 +386,134 @@ fn algebraic_placement_and_opposed_axes_keep_certified_consumers() {
         );
     }
 }
+
+fn ring(major: i64, minor: i64) -> Surface {
+    Surface::Torus(
+        Torus::new(
+            pi([0, 0, 0]).into(),
+            vi([0, 0, 1]).into(),
+            rr(major),
+            rr(minor),
+            vi([1, 0, 0]).into(),
+            &mut Decider::default(),
+        )
+        .unwrap(),
+    )
+}
+
+/// The traced pass's section: the untraced query leaves these planes to
+/// Boolean callers' exclusion proofs first.
+fn traced_section(torus: Surface, cut: Surface, reversed: bool) -> (GeomStore, Vec<Component>) {
+    let mut geom = GeomStore::new();
+    let mut ids = [cut, torus].map(|surface| geom.add_surface(surface));
+    if reversed {
+        ids.reverse();
+    }
+    assert_eq!(
+        intersect_surfaces(&mut geom, ids[0], ids[1], &mut Decider::default())
+            .unwrap_err()
+            .code,
+        "intersect.traced-pair-required"
+    );
+    let SurfacePair::Meets(parts) = exact(catallax_intersect::intersect_surfaces_traced(
+        &mut geom,
+        ids[0],
+        ids[1],
+        &mut Decider::default(),
+    )) else {
+        panic!("a plane section of a ring torus");
+    };
+    (geom, parts)
+}
+
+/// The section's closed components, each traced and checked on both
+/// supports and in the pair's orientation, with their singular points.
+fn plane_sections(torus: Surface, cut: Surface, reversed: bool) -> Vec<usize> {
+    let (geom, parts) = traced_section(torus, cut, reversed);
+    parts
+        .into_iter()
+        .map(|part| {
+            let Component::Curve {
+                curve, singular, ..
+            } = part
+            else {
+                panic!("a plane section of a ring torus is a curve")
+            };
+            check_trace(&geom, curve);
+            singular.len()
+        })
+        .collect()
+}
+
+/// Planes neither square to the axis nor through it cut a ring torus along
+/// the minor angle's one square root: an oval, two ovals, two loops through
+/// one node, and two nested loops on a tilted plane through the centre.
+#[test]
+fn plane_sections_of_a_ring_torus_follow_the_minor_angle() {
+    for reversed in [false, true] {
+        // x = 3 between the inner and outer equators: one oval.
+        assert_eq!(
+            plane_sections(ring(3, 1), axis_plane(0, n(3)), reversed),
+            [0]
+        );
+        // x = 1 inside the hole's radius: an oval on each side of the axis.
+        assert_eq!(
+            plane_sections(ring(3, 1), axis_plane(0, n(1)), reversed),
+            [0, 0]
+        );
+        // x = 2 touches the inner equator: two loops through one node.
+        assert_eq!(
+            plane_sections(ring(3, 1), axis_plane(0, n(2)), reversed),
+            [1, 1]
+        );
+        // z = x / 10, shallower than the bitangent plane: an outer and an
+        // inner loop.
+        assert_eq!(
+            plane_sections(ring(3, 1), plane(pi([0, 0, 0]), vi([-1, 0, 10])), reversed),
+            [0, 0]
+        );
+        // An offset tilted plane.
+        let sections = plane_sections(
+            ring(3, 1),
+            plane(p(["0", "0", "1/2"]), vi([1, 2, 6])),
+            reversed,
+        );
+        assert!(!sections.is_empty());
+    }
+}
+
+/// z = 3x/4 is bitangent to the torus of radii 5 and 3: Villarceau's two
+/// circles of radius 5, crossing at two nodes on the plane y = 0.
+#[test]
+fn a_bitangent_plane_cuts_villarceau_circles_through_two_nodes() {
+    for reversed in [false, true] {
+        let sections = plane_sections(ring(5, 3), plane(pi([0, 0, 0]), vi([-3, 0, 4])), reversed);
+        assert!(!sections.is_empty());
+        assert!(sections.iter().all(|&nodes| nodes == 2), "{sections:?}");
+    }
+}
+
+/// The plane y = 1/2 meets the section of z = x / 10 where their line meets
+/// the torus: twice on the outer loop and twice on the inner one.
+#[test]
+fn a_second_plane_meets_a_torus_section_on_the_planes_line() {
+    let (mut geom, parts) =
+        traced_section(ring(3, 1), plane(pi([0, 0, 0]), vi([-1, 0, 10])), false);
+    let cut = geom.add_surface(plane(p(["0", "1/2", "0"]), vi([0, 1, 0])));
+    let mut counts = Vec::new();
+    for part in parts {
+        let Component::Curve { curve, .. } = part else {
+            panic!("a plane section of a ring torus is a curve")
+        };
+        let CurveSurface::Meets(hits) = exact(intersect_curve_surface(
+            &mut geom,
+            curve,
+            cut,
+            &mut Decider::default(),
+        )) else {
+            panic!("the plane crosses each loop");
+        };
+        counts.push(hits.len());
+    }
+    assert_eq!(counts, [2, 2]);
+}

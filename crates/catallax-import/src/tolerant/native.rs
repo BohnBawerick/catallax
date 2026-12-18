@@ -57,6 +57,12 @@ pub struct NativeProjection {
     pub converged: bool,
 }
 
+/// The end of a Newton run, and whether it stopped at a foot point.
+struct Refined {
+    projection: NativeProjection,
+    foot: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Carrier {
     source: EntityId,
@@ -567,19 +573,50 @@ impl Carrier {
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         self.initial_projection(target, location, dec)?
-            .map(|initial| self.refine_from(target, initial, dec))
+            .map(|initial| Ok(self.refine_from(target, initial, dec)?.projection))
             .transpose()
     }
 
+    /// Where a Newton step from `from` to `parameters` lands: in `from`'s
+    /// chart while that holds the parameters, else in the first chart that
+    /// does, as [`Self::location`] reads it. Where no chart holds them the
+    /// step stops on the nearest limit of `from`'s chart.
+    fn stepped(&self, from: NativeLocation, parameters: [f64; 2]) -> NativeLocation {
+        let inside = NativeLocation {
+            chart: from.chart,
+            parameters,
+        };
+        let held = (0..self.dimension).all(|axis| {
+            let [low, high] = self.limits[from.chart].bounds[axis];
+            low.is_none_or(|low| parameters[axis] >= low)
+                && high.is_none_or(|high| parameters[axis] <= high)
+        });
+        if held {
+            return inside;
+        }
+        self.location(parameters)
+            .unwrap_or_else(|_| self.clamp(inside))
+    }
+
+    /// Newton's method from `best`, which stops at a foot point.
+    ///
+    /// A sample is a foot point when the sampled frame's first-order move
+    /// toward the target, the part of the target's offset that lies along the
+    /// surface, is no longer than the stopping width: the sample is then that
+    /// close to a point where the offset is square to the surface. A sample
+    /// within the stopping width of the target is one, and so is the nearest
+    /// sample to a target that lies off the surface. Past it, a smaller
+    /// residual is only rounding.
     fn refine_from(
         &self,
         target: [f64; 3],
         mut best: NativeProjection,
         dec: &mut Decider,
-    ) -> Result<NativeProjection, Error> {
+    ) -> Result<Refined, Error> {
         let stopping = projection_stopping(target);
+        let mut foot = best.converged;
         for iteration in 0..NEWTON_STEPS {
-            if best.converged {
+            if foot {
                 break;
             }
             let Some(jacobian) = self.jacobian(best.location, dec)? else {
@@ -616,14 +653,23 @@ impl Carrier {
                     ];
                 }
             }
+            let along: [f64; 3] = std::array::from_fn(|coordinate| {
+                (0..self.dimension)
+                    .map(|axis| jacobian[axis][coordinate] * delta[axis])
+                    .sum()
+            });
+            if hypot(hypot(along[0], along[1]), along[2]) <= stopping {
+                foot = true;
+                break;
+            }
             let mut improved = false;
             for reduction in 0..8 {
                 let scale = 2.0f64.powi(-reduction);
-                let mut location = best.location;
+                let mut parameters = best.location.parameters;
                 for axis in 0..self.dimension {
-                    location.parameters[axis] += scale * delta[axis];
+                    parameters[axis] += scale * delta[axis];
                 }
-                location = self.clamp(location);
+                let location = self.stepped(best.location, parameters);
                 // The retained best sample already evaluates these exact bits;
                 // evaluating it again cannot satisfy the strict improvement test.
                 if same_location(&location, &best.location) {
@@ -640,6 +686,7 @@ impl Carrier {
                             iterations: iteration + 1,
                             converged: residual_mm <= stopping,
                         };
+                        foot = best.converged;
                         improved = true;
                         break;
                     }
@@ -649,7 +696,10 @@ impl Carrier {
                 break;
             }
         }
-        Ok(best)
+        Ok(Refined {
+            projection: best,
+            foot,
+        })
     }
 
     fn project(
@@ -684,11 +734,13 @@ impl Carrier {
         }
         let mut best = None;
         if let Some(initial) = initial {
-            let candidate = self.refine_from(target, initial, dec)?;
-            if candidate.converged {
-                return Ok(candidate);
+            // The seed's own foot point answers: a target off the surface is
+            // not scanned for another sample a rounding nearer.
+            let refined = self.refine_from(target, initial, dec)?;
+            if refined.foot {
+                return Ok(refined.projection);
             }
-            best = Some(candidate);
+            best = Some(refined.projection);
         }
         if let Some(family) = family {
             let point = target.map(Rational::from_f64_exact);

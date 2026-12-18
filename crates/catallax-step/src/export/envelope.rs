@@ -62,6 +62,31 @@ fn evened_weights(
         .collect()
 }
 
+/// Whether an atlas's charts cover the whole period of a periodic parameter,
+/// so that a face on it can meet itself along a seam.
+fn closes_a_period(atlas: &catallax_shapes::RationalAtlas) -> bool {
+    (0..2).any(|axis| {
+        if !atlas.has_periodic_join(axis) {
+            return false;
+        }
+        let mut spans: Vec<[&Rational; 2]> = atlas
+            .charts()
+            .iter()
+            .map(|chart| chart.patch().domain()[axis].each_ref())
+            .collect();
+        spans.sort();
+        let [lo, hi] = atlas.source().domain()[axis];
+        let mut reach = lo;
+        for [start, end] in spans {
+            if start > reach {
+                return false;
+            }
+            reach = reach.max(end);
+        }
+        reach == hi
+    })
+}
+
 impl Exporter<'_> {
     fn rolling_envelope(&self, id: SurfaceId) -> Result<&RollingEnvelope, Refusal> {
         match self.model.geom().surface(id) {
@@ -115,8 +140,10 @@ impl Exporter<'_> {
                 let patch = atlas.charts()[0].patch();
                 (patch.carrier().clone(), patch.enclosed_controls(self.dec)?)
             }
-            // Charts tiling a grid are one piecewise Bezier surface.
-            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
+            // Charts tiling a grid are one piecewise Bezier surface. This
+            // writer makes no seam pcurves for spline faces, so a cover round
+            // a whole period keeps the other export paths.
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if !closes_a_period(atlas) => {
                 atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
             }
             Surface::BSpline(SplineSupport::SplineFillet(fillet)) => (

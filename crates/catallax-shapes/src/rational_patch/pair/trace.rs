@@ -48,7 +48,7 @@ pub struct PairTracePiece {
     tube: Option<Arc<[TubePanel]>>,
     /// The trace polynomials compiled per precision; see [`Self::compiled`].
     #[transfer(skip)]
-    compiled: CompiledCache,
+    compiled: Arc<std::sync::Mutex<CompiledForms>>,
     /// Each side's tube boxes in space; see [`Self::side_boxes`].
     #[transfer(skip)]
     side_boxes: Arc<[OnceLock<SpaceBoxes>; 2]>,
@@ -71,7 +71,7 @@ pub(crate) struct TubePanel {
 type ParameterBox = [[Rational; 2]; 4];
 
 /// A piece's trace polynomials compiled per precision.
-type CompiledCache = Arc<std::sync::Mutex<Vec<(u32, Option<Arc<compiled::Compiled>>)>>>;
+type CompiledForms = Vec<(u32, Option<Arc<compiled::Compiled>>)>;
 
 /// One side's space boxes round a piece's tube panels.
 type SpaceBoxes = Option<Arc<[[Ball; 3]]>>;

@@ -534,10 +534,25 @@ pub(super) fn build(
                 }
                 surfaces.push(SurfaceValues::Spline);
             }
+            Surface::BSpline(SplineSupport::SplineRevolution(source)) => {
+                // Every trim is a parameter line of the carrier: the seam,
+                // a ring, or the closure along a pole row, which stays one
+                // point when its equal controls are rounded alike.
+                let carrier = spline::surface(source.carrier(), &mut errors, options, w.dec)?;
+                face.surface = Surface::BSpline(source.written(carrier, w.dec)?.into());
+                for trim in face.loops.iter_mut().flatten() {
+                    for uv in &mut trim.uv {
+                        for value in uv {
+                            *value = parameter(value, &mut errors, options, w.dec)?;
+                        }
+                    }
+                }
+                surfaces.push(SurfaceValues::Spline);
+            }
             _ => {
                 return Err(bad(
                     "unsupported",
-                    "numerical curved STEP needs planes, cylinders, spheres, ring tori or retained rational patches",
+                    "numerical curved STEP needs planes, cylinders, spheres, ring tori, retained rational patches or revolved splines",
                 ));
             }
         }

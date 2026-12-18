@@ -98,3 +98,30 @@ fn a_meridian_must_stay_on_its_side_of_the_axis_and_be_regular() {
         "shapes.spline-revolution"
     );
 }
+
+#[test]
+fn a_written_copy_keeps_its_pole_rows_whole() {
+    let mut dec = Decider::default();
+    let cone = turn(&[["0", "0"], ["2", "2"]]).unwrap();
+    let carrier = cone.carrier();
+    let rebuilt = |nudge: bool, dec: &mut Decider| {
+        let mut controls = carrier.controls().to_vec();
+        if nudge {
+            controls[3] = Point3::new(q("1/1000000").into(), q("0").into(), q("0").into());
+        }
+        catallax_shapes::BSplineSurface::new(
+            carrier.degrees(),
+            [carrier.knots()[0].to_vec(), carrier.knots()[1].to_vec()],
+            carrier.control_count(),
+            controls,
+            carrier.weights().to_vec(),
+            dec,
+        )
+        .unwrap()
+    };
+    let same = rebuilt(false, &mut dec);
+    assert!(cone.written(same, &mut dec).is_ok());
+    let split = rebuilt(true, &mut dec);
+    let refusal = cone.written(split, &mut dec).unwrap_err();
+    assert_eq!(refusal.code, "shapes.spline-revolution");
+}

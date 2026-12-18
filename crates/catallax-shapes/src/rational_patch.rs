@@ -20,6 +20,7 @@ pub use pair::{
 pub(crate) use pair::{PolynomialBounds, ProjectedJacobian};
 mod differential;
 mod query;
+pub use query::SpanEquation;
 pub(crate) use query::{SplineParameterHits, spline_parameters, spline_points};
 mod range;
 mod ruled;

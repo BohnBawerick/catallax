@@ -321,6 +321,44 @@ fn a_numerical_upgrade_keeps_its_native_body_when_the_writer_refuses() {
     );
 }
 
+/// A body the opening admitted before any native admission ran has no
+/// backup. When its own writer refuses, that body alone is admitted natively
+/// and written from there, as a body with a kept backup is. Before, it
+/// refused the whole document.
+#[test]
+fn a_body_admitted_without_a_native_backup_gets_one_when_its_writer_refuses() {
+    let mut opened = open_with_options(
+        &translated_bore(),
+        ToleranceOptions {
+            initial_mm: r("0.001"),
+            ..Default::default()
+        },
+    );
+    let Storage::PromotedNative(admitted, slot) =
+        std::mem::replace(&mut opened.bodies[0].storage, Storage::Source)
+    else {
+        panic!("the native opening keeps both representations");
+    };
+    let tier = opened.bodies[0].tier;
+    let mut dec = Decider::default();
+    // The document the kept native body writes by itself.
+    opened.bodies[0].storage = Storage::Tolerant(slot);
+    opened.bodies[0].tier = Tier::TolerantSolid;
+    let native = opened.export_step_document(&mut dec).unwrap();
+    // As an opening that admits every body before the native admission
+    // leaves it.
+    opened.bodies[0].storage = Storage::Numerical(admitted);
+    opened.bodies[0].tier = tier;
+    opened.native_admission = None;
+    assert_eq!(opened.native_backup(0), None);
+    let selected = opened.export_step_document(&mut dec).unwrap();
+    assert_eq!(
+        (selected.bodies()[0].tier, selected.bodies()[0].proof),
+        (Tier::TolerantSolid, "native_sampled")
+    );
+    assert_eq!(selected.bytes(), native.bytes());
+}
+
 #[test]
 fn only_control_refusals_stop_a_document_with_a_native_backup() {
     use catallax_step::numerical::SelectionWriteError as E;

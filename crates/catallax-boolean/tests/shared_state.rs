@@ -406,6 +406,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     ("catallax-intersect/src/chart.rs", "balls", Kind::Guarded),
     // Uncharged for a rational constant; guarded where an enclosure fills it.
     ("catallax-intersect/src/chart.rs", "interval", Kind::Guarded),
+    // A numerical spine's solved stations. A worker fills its own map
+    // (shared_caches), so the request's charges stay its own.
+    (
+        "catallax-shapes/src/spline_fillet/numerical.rs",
+        "solved",
+        Kind::Guarded,
+    ),
     ("catallax-intersect/src/lib.rs", "jets", Kind::Guarded),
     ("catallax-intersect/src/lib.rs", "program", Kind::Uncharged),
     // A plan hit skips sign decisions. Each thread has its own plans, and a

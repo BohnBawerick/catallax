@@ -1,6 +1,6 @@
 # Native surface fit: speed and work for the edge-sample fix
 
-This note covers two ROADMAP 6.1 lines: fair sharing of the native admission allowance, whose done-when asks for the edge-sample fix to ship, and a native surface fit fast enough for that fix. The fix ships with this change. One exception to the second line's done-when is flagged under [files not recorded with no work cap](#files-not-recorded-with-no-work-cap).
+This note covers two ROADMAP 6.1 lines: fair sharing of the native admission allowance, whose done-when asks for the edge-sample fix to ship, and a native surface fit fast enough for that fix. The fix ships with this change. One exception to the second line's done-when is flagged under [files not recorded with no work cap](#files-not-recorded-with-no-work-cap); [off-surface projections](#off-surface-projections-18-dec-2026) closes it.
 
 ## What changed
 
@@ -166,7 +166,7 @@ already records 240.69 s for the uncapped opening against half the P1 deadline
 
 ## Review follow-up
 
-**Off-surface rule (16 Dec 2026).** Keep the least sampled residual, including
+**Off-surface rule (16 Dec 2026).** The [18 Dec rule](#the-rule) replaces this one. Keep the least sampled residual, including
 the enclosure uncertainty. On equal residuals the incoming candidate precedes
 the charts, then chart order and station order break ties. A nonconverged
 sample is not interchangeable with a cheaper first estimate. It can become
@@ -177,6 +177,65 @@ is not evidence of matching completed exports.
 Analytic sampling checks the wall deadline between trigonometric operations and between frame products. A timed-out sample pays for the completed prefix. `plane_only_charges_arithmetic_that_ran` checks interruption after the local point and at the first, eighth and final frame products. The full sample still costs the same. The compiled evaluator checks between steps, and a deadline during a cache fill does not start the fallback.
 
 The ordered scan uses each chart's whole-patch floor once before subdivision. Comparisons still need a strict separation to discard a piece. An unordered distance does not establish that separation.
+
+## Off-surface projections (18 Dec 2026)
+
+This section covers the 6.1 line on off-surface projections. It also closes the exception that the speed line's [files not recorded with no work cap](#files-not-recorded-with-no-work-cap) left open: 00007512 and 00009206. Main is `fc3016d57`; the head is this change merged with it.
+
+### The rule
+
+A native projection stops at a foot point. Newton's method stops at a sample within the stopping width of its target (1e-7 mm plus 32 roundings of the target's largest coordinate), as before. It now also stops at a sample where the part of the target's offset along the surface is no longer than that width. The fit reads that part from the frame of finite differences at the sample, as the length of the Gauss-Newton step's move. Such a sample is within the stopping width of a point where the offset is square to the surface.
+
+- A seeded projection returns the foot point that its seed's run reaches. A target off its surface is no longer scanned across charts for a sample a rounding nearer. The seed's run follows a step into the knot span that holds it.
+- A projection with no seed, or whose seed's run reaches no foot point, keeps the scan and its least sampled residual, with ties broken as before. Each chart's run there stops at a foot point and stays in its chart, so the filtered scan still returns what the scan of every chart returns.
+- The chart's binary64 enclosure, read at the points the frame takes, settles the foot test where every frame it allows agrees. The fit samples the frame only where the enclosure cannot settle it. On 00009206 the enclosure settled 1,066,287 of 1,067,015 tests.
+
+This replaces the [16 Dec rule](#review-follow-up). A sample that does not reach the target can still become the middle of a subdivided trim. It is now the foot of its seed's run, not whichever of two runs ended a rounding nearer.
+
+### A body reads its face surfaces first
+
+A face whose surface cannot be read refuses its body. Native admission read each face's surface only when it reached that face, so a body fitted all the faces before it first. In 00009206, body 1 spent 9,500,872,073 of the file's 9,776,039,869 native admission units that way, then a spline with a discontinuous internal knot refused it at surface fit. Admission now reads every face's surface before it fits any face. At head the same refusal comes after 3,376,129 units. Earlier stages are unchanged. A body with an unreadable surface now reports that refusal where it reported an earlier face's refusal before.
+
+### Same answers elsewhere
+
+The fit reads each chart's limits as doubles once per carrier, and the scan reads each chart's whole-domain ranges once. A seeded projection and the trace rebuild keep a sample the fit has just taken instead of taking it again, and a trace interval's projection reuses its chord sample. These change no answer and charge less work. With them alone, the 822 controls opened and exported identically at 20M: the same bodies, tiers, proofs and export bytes, with less work in 14.
+
+### Where the time went
+
+Counters on 00009206 over the first 588 s at main `2dc0757de` counted 220,000 surface projections and 7,925,377 enclosed samples, 36 a projection. 58% of the projections ended off the surface, with residuals from 1e-7 to 1e-2 mm. The fit ran 141,649 chart scans, 64 for every 100 surface projections, and 36% of them returned a different sample from the run before them. Most projections come from trace rebuilds, which halve each interval up to eleven times to reach 1e-7 mm.
+
+| Revision | Enclosed samples per projection | 00009206, uncapped opening |
+| --- | ---: | --- |
+| main `2dc0757de` | 36 | none within 3,600 s |
+| foot-point stop | 9.5 | 1,840 s |
+| foot test from the enclosure, scans kept in their charts | 6.0 | 1,313 s |
+| surfaces read first (head) | | 99 s |
+
+With the foot-point stop the fit ran 3.8 chart scans for every 100 surface projections. Reading the frame's enclosure for Newton's direction as well brought 00009206 to 94 s with the surfaces read first, against 98 s without, and changed 14 control exports instead of one; it is not part of this change.
+
+### Measurements
+
+All runs used one shared machine with one kernel thread, main and head in the same jobs.
+
+Uncapped opening of the two files, under the no-cap survey's 4,500,000 KiB address space:
+
+| File | Main `fc3016d57` | Head |
+| --- | --- | --- |
+| 00007512 | opens in 15.7 s, 53 MiB | opens in 4.0 s, 54 MiB |
+| 00009206 | no opening within 900 s, 3,556 MiB | opens in 99.4 s, 3,462 MiB |
+
+Under the P1 profile at head (unlimited work, 600 s over opening, export and the raw builder check, the 6,144 MiB guard), 00007512 finishes in 8.2 s and 00009206 in 218.9 s. 00009206 builds 12 of its 13 bodies as tolerant solids and exports them. Neither file passes the strict raw builder check, as 00007512 does not on main in the [normal-read census](p6-normal-read-parity.md); that score belongs to phase 7.
+
+**Census controls under the P1 profile.** All 822 are checked solids at main and at head. One export changes bytes, 00005387's, and it passes the raw builder check at head. No control's opening or export work rises by more than 10%. The 822 took 1,888 s at main and 1,884 s at head.
+
+**Default 20M allowance.** The controls keep all 1,624 bodies. Opening work falls in 14 controls and rises in 00007518 by 2,350 units (0.04%); 00005387's export work rises by 320 units (0.07%). On the 413-file survey, bodies built go from 1,101 to 1,148: 48 gained in 41 files, and one lost. 00004591 body 4 runs out of the shared allowance at curve fit because body 1 of the same file now builds first. Total opening work falls from 6,143,656,111 to 5,750,965,414 units (6.4%). The only rise over 10% is 00009261, from 13,763,479 to 19,024,848 units, where bodies 0 and 1 now build. 155 survey exports change bytes.
+
+**No work cap.** The 413 survey files ran opening only with 300 s each and the 4,500,000 KiB address space, main and head side by side at seven observers each. Main opened 407 files and head 408: every file main opened, and 00009206 in 93.7 s. In the 407 files both opened, all 6,057 bodies that built at main build at head with the same outcome, and none is gained. Opening work falls in 372 of them and rises in 10, none by more than 10%. Main took 9,479 s in all and head 7,047 s. Five files open on neither side. 00000402 and 00001125 run past 300 s on both; 00001125 is the load-sensitive file above. 00002986, 00004485 and 00005410 stop at the address-space limit on both. 00002175 opened in 255 s at main and 227 s at head.
+
+### Done-when
+
+- **Off-surface projections.** Both files open within the census deadline with no work cap: 4.0 s and 99.4 s to the opening, and 8.2 s and 218.9 s for the whole P1 profile against its 600 s. The rule above states what such a projection returns. The 822 census controls lose nothing.
+- **A native surface fit fast enough for the edge-sample fix.** With the edge-sample fix, which main carries since #844, every survey file that opens at main within 300 s still opens within it at head. The four files the [full no-cap comparison](#files-not-recorded-with-no-work-cap) left without a head record now open: 00007512 and 00009206 here, and 00000623 and 00004332 since [16 Dec](#rechecking-the-historical-stops-16-dec-2026), which open on both sides in this run.
 
 ## Rerunning
 

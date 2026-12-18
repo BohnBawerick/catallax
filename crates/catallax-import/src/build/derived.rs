@@ -31,7 +31,9 @@ use std::time::Instant;
 
 use catallax_intersect::{Component, CurveForm, CurveSurface, SurfacePair};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::{Circle, Curve as GeomCurve, CurveId, Line, Point3, SurfaceId, Vector3};
+use catallax_shapes::{
+    Circle, Curve as GeomCurve, CurveId, Ellipse, Line, Point3, SurfaceId, Vector3,
+};
 use catallax_topology::Model;
 
 use super::{Builder, check_on_surface, on_written_curve, point, vector};
@@ -164,15 +166,24 @@ fn uses(faces: &[StepFace]) -> Option<Uses<'_>> {
                 return None;
             }
             for e in &bound.edges {
-                if !matches!(e.curve, Curve::Line(..) | Curve::Circle(..)) {
-                    return None;
-                }
-                match check_on_surface(face, e) {
-                    Ok(()) => {}
-                    Err(ImportRefusal::NotSolid { .. }) => {
-                        uses.missed.insert(&e.edge);
+                match e.curve {
+                    Curve::Line(..) | Curve::Circle(..) => match check_on_surface(face, e) {
+                        Ok(()) => {}
+                        Err(ImportRefusal::NotSolid { .. }) => {
+                            uses.missed.insert(&e.edge);
+                        }
+                        Err(_) => return None,
+                    },
+                    // An ellipse where two curved carriers meet, such as the
+                    // mitre of two rounds, has semi-axes and a frame that
+                    // decimals seldom hold. On a curved face it is taken as
+                    // where the face's carrier meets its neighbour's.
+                    Curve::Ellipse(..) => {
+                        if !matches!(face.surface, Surface::Plane(_)) {
+                            uses.missed.insert(&e.edge);
+                        }
                     }
-                    Err(_) => return None,
+                    _ => return None,
                 }
                 for p in [&e.start.point, &e.end.point] {
                     if !on_written_curve(&e.curve, p) {
@@ -273,7 +284,7 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
         .collect();
 
     // Each missed edge: the one carrier component within 1 nm of both its ends.
-    let mut rebuilt: BTreeMap<&str, (CurveId, Line)> = BTreeMap::new();
+    let mut rebuilt: BTreeMap<&str, (CurveId, GeomCurve)> = BTreeMap::new();
     for &name in &uses.missed {
         let (edge, users) = &uses.edges[name];
         let mut pair = users.clone();
@@ -282,7 +293,13 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
         let [a, b] = pair[..] else {
             return Ok(None);
         };
-        if users.len() != 2 || !(curved(&a) || curved(&b)) || !matches!(edge.curve, Curve::Line(..))
+        let ellipse = matches!(edge.curve, Curve::Ellipse(..));
+        // A closed ellipse meets both components of two crossing carriers at
+        // its one vertex, so its ends cannot choose between them.
+        if users.len() != 2
+            || !(curved(&a) || curved(&b))
+            || !(matches!(edge.curve, Curve::Line(..)) || ellipse)
+            || (ellipse && edge.start.point == edge.end.point)
         {
             return Ok(None);
         }
@@ -316,6 +333,19 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
                     radius_sq,
                     ref_dir,
                 }),
+                CurveForm::Ellipse {
+                    center,
+                    normal,
+                    major_dir,
+                    major_sq,
+                    minor_sq,
+                } => GeomCurve::Ellipse(Ellipse {
+                    center,
+                    normal,
+                    major_dir,
+                    major_sq,
+                    minor_sq,
+                }),
                 _ => return Ok(None),
             };
             let mut within = true;
@@ -327,20 +357,23 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
                 }
             }
             if within {
-                let GeomCurve::Line(line) = geometry else {
+                // A line is rebuilt as a line and an ellipse as an ellipse.
+                if matches!(geometry, GeomCurve::Ellipse(_)) != ellipse
+                    || !matches!(geometry, GeomCurve::Line(_) | GeomCurve::Ellipse(_))
+                {
                     return Ok(None);
-                };
+                }
                 if found.is_some() {
                     return Ok(None);
                 }
-                found = Some(line);
+                found = Some(geometry);
             }
         }
-        let Some(line) = found else {
+        let Some(geometry) = found else {
             return Ok(None);
         };
-        let curve = model.geom_mut().add_curve(GeomCurve::Line(line.clone()));
-        rebuilt.insert(name, (curve, line));
+        let curve = model.geom_mut().add_curve(geometry.clone());
+        rebuilt.insert(name, (curve, geometry));
     }
 
     // Each vertex on a rebuilt edge or off a written one: the one point within
@@ -426,25 +459,36 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
     }
 
     let mut curves = BTreeMap::new();
-    for (name, (_, line)) in rebuilt {
+    for (name, (_, geometry)) in rebuilt {
         let (edge, users) = &uses.edges[name];
         touched.extend(users.iter().copied());
-        let Curve::Line(_, direction) = &edge.curve else {
-            unreachable!("only lines are rebuilt");
+        let curve = match (&edge.curve, geometry) {
+            (Curve::Line(_, direction), GeomCurve::Line(line)) => {
+                let along = dot(&enclose_vector(&line.dir, dec)?, &exact(direction));
+                let dir = match along.sign() {
+                    Some(StrictSign::Positive) => line.dir,
+                    Some(StrictSign::Negative) => line.dir.scaled(&Real::from_i64(-1)),
+                    None => return Ok(None),
+                };
+                GeomCurve::Line(Line {
+                    origin: line.origin,
+                    dir,
+                })
+            }
+            // The rebuilt ellipse turns the way the written one does about
+            // its plane's normal.
+            (Curve::Ellipse(frame, ..), GeomCurve::Ellipse(ellipse)) => {
+                let along = dot(&enclose_vector(&ellipse.normal, dec)?, &exact(&frame.axis));
+                let normal = match along.sign() {
+                    Some(StrictSign::Positive) => ellipse.normal,
+                    Some(StrictSign::Negative) => ellipse.normal.scaled(&Real::from_i64(-1)),
+                    None => return Ok(None),
+                };
+                GeomCurve::Ellipse(Ellipse { normal, ..ellipse })
+            }
+            _ => unreachable!("a line is rebuilt as a line and an ellipse as an ellipse"),
         };
-        let along = dot(&enclose_vector(&line.dir, dec)?, &exact(direction));
-        let dir = match along.sign() {
-            Some(StrictSign::Positive) => line.dir,
-            Some(StrictSign::Negative) => line.dir.scaled(&Real::from_i64(-1)),
-            None => return Ok(None),
-        };
-        curves.insert(
-            name.to_owned(),
-            GeomCurve::Line(Line {
-                origin: line.origin,
-                dir,
-            }),
-        );
+        curves.insert(name.to_owned(), curve);
     }
     Ok(Some(Derived {
         points,
@@ -549,7 +593,8 @@ fn near_point(q: &Point3, p: &Vec3, dec: &Decider) -> Result<Near, Refusal> {
     Ok(near(Some(dot(&d, &d))))
 }
 
-/// The written point against an exact line or circle. Other curves are unknown.
+/// The written point against an exact line, circle or ellipse. Other curves
+/// are unknown.
 fn near_curve(curve: &GeomCurve, p: &Vec3, dec: &Decider) -> Result<Near, Refusal> {
     match curve {
         GeomCurve::Line(line) => {
@@ -571,8 +616,88 @@ fn near_curve(curve: &GeomCurve, p: &Vec3, dec: &Decider) -> Result<Near, Refusa
             };
             Ok(near(Some(&height + &(&spread - &radius).square())))
         }
+        GeomCurve::Ellipse(ellipse) => near_ellipse(ellipse, p, dec),
         _ => Ok(Near::Unknown),
     }
+}
+
+/// The written point against an exact ellipse. With x and y its coordinates
+/// along the semi-axes a and b, h its height off the plane, and
+/// F = x²/a² + y²/b² - 1: from below, the distance is at least h, and a point
+/// of the ellipse within 1 nm in the plane would bound |F| by the largest
+/// gradient of F on the segment to it, 2 (r + 1 nm) / b², where r is the
+/// point's distance from the centre in the plane and b the smaller axis. From
+/// above, the point of the ellipse on the ray through (x, y) bounds it.
+fn near_ellipse(ellipse: &Ellipse, p: &Vec3, dec: &Decider) -> Result<Near, Refusal> {
+    let w = minus(&exact(p), &enclose(&ellipse.center, dec)?);
+    let n = enclose_vector(&ellipse.normal, dec)?;
+    let major = enclose_vector(&ellipse.major_dir, dec)?;
+    let minor = cross(&n, &major);
+    let unit = |v: &[Ball; 3]| root(&dot(v, v));
+    let (Some(n_len), Some(major_len), Some(minor_len)) = (unit(&n), unit(&major), unit(&minor))
+    else {
+        return Ok(Near::Unknown);
+    };
+    let (Some(height), Some(x), Some(y)) = (
+        dot(&w, &n).checked_div(&n_len),
+        dot(&w, &major).checked_div(&major_len),
+        dot(&w, &minor).checked_div(&minor_len),
+    ) else {
+        return Ok(Near::Unknown);
+    };
+    if near(Some(height.square())) == Near::Beyond {
+        return Ok(Near::Beyond);
+    }
+    let (Some(a), Some(b)) = (
+        root(&dec.enclose_at(&ellipse.major_sq, BITS)?),
+        root(&dec.enclose_at(&ellipse.minor_sq, BITS)?),
+    ) else {
+        return Ok(Near::Unknown);
+    };
+    let (Some(u), Some(v)) = (x.checked_div(&a), y.checked_div(&b)) else {
+        return Ok(Near::Unknown);
+    };
+    let level = &(&u.square() + &v.square()) - &Ball::from_rational(&Rational::one(), BITS);
+    // The smallest |F| can be.
+    let least = if level.lo().sign() == catallax_numbers::Sign::Positive {
+        level.lo()
+    } else if level.hi().sign() == catallax_numbers::Sign::Negative {
+        -level.hi()
+    } else {
+        Rational::zero()
+    };
+    let gap = Ball::from_rational(&gap(), BITS);
+    let small = if b.hi() <= a.lo() {
+        b.clone()
+    } else {
+        a.hull(&b)
+    };
+    let Some(spread) = root(&(&x.square() + &y.square())) else {
+        return Ok(Near::Unknown);
+    };
+    let twice = Ball::from_rational(&Rational::from_i64(2), BITS);
+    if (&(&spread + &gap) * &twice)
+        .checked_div(&small.square())
+        .is_some_and(|slope| least > (&slope * &gap).hi())
+    {
+        return Ok(Near::Beyond);
+    }
+    // The point of the ellipse on the ray through (x, y).
+    let Some(length) = root(&(&u.square() + &v.square())) else {
+        return Ok(Near::Unknown);
+    };
+    let (Some(cos), Some(sin)) = (u.checked_div(&length), v.checked_div(&length)) else {
+        return Ok(Near::Unknown);
+    };
+    let along = [&x - &(&a * &cos), &y - &(&b * &sin)];
+    Ok(
+        match near(Some(
+            &height.square() + &(&along[0].square() + &along[1].square()),
+        )) {
+            Near::Within => Near::Within,
+            _ => Near::Unknown,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -613,6 +738,35 @@ mod tests {
             };
             assert!(line.origin.as_rational().is_none());
         }
+    }
+
+    /// The mitre where rounds of radius 2 on two edges of a block's top meet,
+    /// in the plane x - 33 = y - 23: semi-axes 2√2 along (1, 1, 0) and 2
+    /// along z.
+    #[test]
+    fn a_written_point_is_measured_against_an_exact_ellipse() {
+        let int = |v: i64| Real::from_i64(v);
+        let mitre = GeomCurve::Ellipse(Ellipse {
+            center: Point3::new(int(33), int(23), int(23)),
+            normal: Vector3::new(int(1), int(-1), int(0)),
+            major_dir: Vector3::new(int(1), int(1), int(0)),
+            major_sq: int(8),
+            minor_sq: int(4),
+        });
+        let near = |p: [&str; 3]| {
+            let p = p.map(|c| Rational::parse(c).unwrap());
+            near_curve(&mitre, &p, &Decider::default()).unwrap()
+        };
+        // The ends of the arc, and its middle as the writer rounds it.
+        assert_eq!(near(["35", "25", "23"]), Near::Within);
+        assert_eq!(near(["33", "23", "25"]), Near::Within);
+        let middle = "24.4142135623730951";
+        assert_eq!(near(["34.4142135623730951", middle, middle]), Near::Within);
+        // 0.1 nm off is within; 10 nm across the curve or off its plane is not.
+        assert_eq!(near(["33", "23", "25.0000001"]), Near::Within);
+        assert_eq!(near(["33", "23", "25.00001"]), Near::Beyond);
+        assert_eq!(near(["33.00001", "23", "25"]), Near::Beyond);
+        assert_eq!(near(["33", "23", "23"]), Near::Beyond);
     }
 
     /// The same bar with its floor 6 mm from the axis, where it meets the bar at

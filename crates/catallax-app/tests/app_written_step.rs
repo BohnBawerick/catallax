@@ -253,7 +253,8 @@ fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
         .unwrap();
         assert_eq!(native.bodies().len(), 1);
         assert_eq!(native.body_failures().count(), 0);
-        // The default opening admits it numerically, mitres and all.
+        // The default opening rebuilds the mitres on the rounds' exact
+        // carriers and certifies the block.
         let opened = opened::open_step(
             &bytes,
             &sha,
@@ -262,7 +263,7 @@ fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
             &mut Decider::default(),
         )
         .unwrap();
-        assert_eq!(opened.bodies()[0].tier(), Tier::RepairedSolid);
+        assert_eq!(opened.bodies()[0].tier(), Tier::ValidSolid);
         assert!(opened.bodies()[0].refusal().is_none());
         let part = DirectSolid::from_opened(Arc::new(opened), 0, &mut Decider::default()).unwrap();
         // The top rises with its rounds, and the walls grow under them.

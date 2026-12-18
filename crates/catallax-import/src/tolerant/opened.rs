@@ -365,6 +365,32 @@ fn strict_retry(
     strict_retry_in(&mut Model::new(), outcome, definition, step, dec, &[])
 }
 
+/// [`strict_retry`] with rounded vertices and edges rebuilt on their exact
+/// carriers (`build::derived`), for a body whose strict build refused. Only
+/// a single solid with something to rebuild is built again, so a body with
+/// nothing rounded on a curved face pays only for finding that out.
+fn rebuilt_retry(
+    outcome: &mut BodyOutcome,
+    definition: &crate::StepFile,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<bool, catallax_numbers::Refusal> {
+    let ([solid], []) = (
+        definition.solids.as_slice(),
+        definition.surface_models.as_slice(),
+    ) else {
+        return Ok(false);
+    };
+    if crate::build::derived::active() {
+        return Ok(false);
+    }
+    let _rebuild = crate::build::derived::scope();
+    if crate::build::derived::for_faces(&solid.faces, dec.deadline()).is_none() {
+        return Ok(false);
+    }
+    Ok(strict_retry(outcome, definition, step, dec)?.is_none())
+}
+
 fn strict_retry_in(
     model: &mut Model,
     outcome: &mut BodyOutcome,
@@ -1076,6 +1102,18 @@ fn checked_admit_under(
                 return repairs;
             }
         };
+        // Rounded incidence on curved faces, such as an elliptic mitre whose
+        // semi-axes no decimal holds: built once more on the faces' exact
+        // carriers, as `apply_source` builds it, where there is something to
+        // rebuild.
+        match rebuilt_retry(outcome, &definition, step, dec) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => {
+                retain_surface(outcome, error.into());
+                return repairs;
+            }
+        }
         let error = (*strict_refusal.error).clone();
         outcome.refusal = Some(error.clone().into());
         if numerical::has_ellipse_extrusion_declaration(&definition) {

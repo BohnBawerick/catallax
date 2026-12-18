@@ -4,6 +4,9 @@ use super::*;
 use crate::rational_patch::trace_series::series;
 use catallax_numbers::Ball;
 
+mod model;
+pub use model::SectionModel;
+
 const JET_DERIVATIVE: &str = "section trace jets need a strict transverse derivative enclosure";
 
 /// One ordered subarc in a certified section cell. Its free chart coordinate

@@ -2476,6 +2476,63 @@ fn intersects(a: &[Rational; 2], b: &[Rational; 2], c: &[Rational; 2], d: &[Rati
     }
     signs.iter().all(|s| *s != Sign::Zero) && signs[0] != signs[1] && signs[2] != signs[3]
 }
+/// Whether the parameter line `axis = value` of a face is one point: a
+/// clamped end row of a spline carrier whose controls all coincide exactly,
+/// as at the pole of a full turn about an axis. A loop may close along it.
+fn pole_line(
+    surface: &Surface,
+    axis: usize,
+    value: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let Surface::BSpline(support) = surface else {
+        return Ok(false);
+    };
+    let carrier = support.carrier();
+    let domain = carrier.domain();
+    let counts = carrier.control_count();
+    let row = if value == domain[axis][0] {
+        0
+    } else if value == domain[axis][1] {
+        counts[axis] - 1
+    } else {
+        return Ok(false);
+    };
+    dec.charge_work(counts[1 - axis] as u64)?;
+    let controls = carrier.controls();
+    let at = |k: usize| {
+        if axis == 0 {
+            row * counts[1] + k
+        } else {
+            k * counts[1] + row
+        }
+    };
+    let Some(first) = controls[at(0)].rational_components() else {
+        return Ok(false);
+    };
+    Ok((1..counts[1 - axis]).all(|k| {
+        controls[at(k)]
+            .rational_components()
+            .is_some_and(|other| other == first)
+    }))
+}
+
+/// Whether a loop may pass from `from` to `to` with no edge: both lie on
+/// one pole line of the face.
+fn pole_closure(
+    surface: &Surface,
+    from: &[Rational; 2],
+    to: &[Rational; 2],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for axis in 0..2 {
+        if from[axis] == to[axis] && pole_line(surface, axis, &from[axis], dec)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn check_loop(
     face: &NumericalFace,
     boundary: &[NumericalTrim],
@@ -2483,17 +2540,14 @@ fn check_loop(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let n = boundary.len();
-    if n < 3 {
-        return Err(bad(
-            "trim",
-            "a parameter polygon needs at least three edges",
-        ));
-    }
-    let mut area = Rational::zero();
+    // The parameter polygon: every trim, and after one that ends on a pole
+    // line, the closure along that line to the next trim.
+    let mut segments: Vec<[&[Rational; 2]; 2]> = Vec::with_capacity(n + 2);
     for (i, trim) in boundary.iter().enumerate() {
         dec.charge_work(1)?;
         let [a, b] = &trim.uv;
-        if a == b || *b != boundary[(i + 1) % n].uv[0] {
+        let next = &boundary[(i + 1) % n].uv[0];
+        if a == b || (b != next && !pole_closure(&face.surface, b, next, dec)?) {
             return Err(bad(
                 "trim",
                 format!("{} has an empty or open parameter edge", face.key),
@@ -2543,17 +2597,31 @@ fn check_loop(
                 ));
             }
         }
+        segments.push([a, b]);
+        if b != next {
+            segments.push([b, next]);
+        }
+    }
+    let n = segments.len();
+    if n < 3 {
+        return Err(bad(
+            "trim",
+            "a parameter polygon needs at least three edges",
+        ));
+    }
+    let mut area = Rational::zero();
+    // Each trim was charged above; only the pairs are charged here.
+    for (i, [a, b]) in segments.iter().enumerate() {
         area = area + (&a[0] * &b[1] - &a[1] * &b[0]);
-        let next = &boundary[(i + 1) % n].uv[1];
+        let next = segments[(i + 1) % n][1];
         if on_segment(a, b, next) || on_segment(b, next, a) {
             return Err(bad("trim", "adjacent parameter edges overlap or reverse"));
         }
-        for j in i + 1..n {
+        for (j, [c, d]) in segments.iter().enumerate().skip(i + 1) {
             if j == i + 1 || (i == 0 && j == n - 1) {
                 continue;
             }
             dec.charge_work(1)?;
-            let [c, d] = &boundary[j].uv;
             if intersects(a, b, c, d) {
                 return Err(bad("trim", "parameter loop crosses or touches itself"));
             }

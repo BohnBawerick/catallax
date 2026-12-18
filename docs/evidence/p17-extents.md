@@ -43,6 +43,36 @@ the spline path and the apex probe start only where the old path refused,
 and the field method only where the existing exact methods declined before
 the separation bound. The full workspace test suite passes unchanged.
 
+A third change, for the agreed spline examples:
+
+- A Bézier extrusion wall that the chord chart path declines is met in its
+  exact rational patch form: the same points at the same parameters.
+- A circle with a rational frame meets a rational patch or joined face
+  through its exact rational quadratic spline. A point where the circle runs
+  along the patch is refused, not called a crossing
+  (pieces/04-intersections.md).
+- A Boolean probe path clears a patch-section edge when the path meets no
+  span surface of its patches. A joined face of one chart winds through that
+  chart's embedding projection, as a single patch does
+  (pieces/05-boolean-engine.md).
+
+Each starts only where the old code refused, so no answer, refusal or charged
+work changes on a case that built or refused with another code before.
+
+## The agreed spline examples
+
+The P2 list holds no spline example. **The owner agreed this list as
+proposed on 17 December 2026.** Exact volume integrals do not cover a trimmed
+piece of a spline face yet, so the two new tests check a mesh whose triangles
+are proved within 0.0001 mm of their faces. The body's volume and the mesh's
+volume then differ by at most that distance times the meshed area.
+
+| Example | Test | Expected | Result | Work |
+| --- | --- | --- | --- | ---: |
+| Bézier extrusion walls in the chord chart path | `a_bezier_extrusion_wall_can_be_both_cap_types` | exact volumes | builds | 803 and 1,176 |
+| Round post down to a Bézier extrusion wall | `a_round_post_ends_on_a_bezier_extrusion_wall` | 9π/8 = 3.5342917 | mesh 3.5343275, bound 0.00041 | 222,811 |
+| Post to the side of a twisted ruled loft | `a_post_ends_on_a_twisted_loft_side` | 346.3497718 (Simpson) | mesh 346.3497559, bound 0.0017 | 266,226 |
+
 ## The 43 agreed tests with no note
 
 Status in Catallax after this change. Rational points stand in for the
@@ -124,13 +154,5 @@ SolidCraft test relies on the pick side, its direction.
 - A first hit that jumps across the selected face's trim inside the profile
   needs a curtain. This path refuses it with
   `features.unsupported-curved-limit`.
-- Spline faces reach the general first-hit path, but its two examples here
-  refuse further on, and the older refusal stands. A round post down to a
-  Bézier extrusion wall needs a cylinder by Bézier extrusion intersection,
-  outside intersector coverage (`intersect.unsupported-pair`). A post to a
-  twisted ruled loft side needs a proved injective projection of the patch
-  for face winding (`boolean.spline-chart`). Both tests are ignored with
-  these reasons. The P2 list has no spline example; the Bézier extrusion
-  walls that the chord chart path builds are the spline cases that build.
 - Taper corner styles beyond sharp corners, such as rounded or chamfered
   corners, would need a new recipe option. No agreed case asks for one.

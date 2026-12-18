@@ -16,6 +16,7 @@ use catallax_shapes::{
 };
 use std::sync::Arc;
 
+mod circle_patch;
 mod spline_patch;
 
 #[derive(Clone, Copy)]
@@ -1378,6 +1379,9 @@ fn intersect_with(
                 finite_hits(geom, c, s, positions, None, &plan, dec)
             }
         };
+    }
+    if let Some(answer) = circle_patch::hits(geom, c, s, &plan, dec)? {
+        return Ok(answer);
     }
     let implicit = geom.implicit(s).ok_or_else(|| {
         Refusal::new(

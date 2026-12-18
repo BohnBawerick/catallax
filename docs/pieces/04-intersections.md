@@ -66,6 +66,16 @@ keeps `intersect.parametric-surface`, as does a line in the mouth plane. Any
 other line against a spline support keeps that refusal too, so an elliptic
 offset has no finite solver yet. An empty hit list always means a proved miss.
 
+A circle with a rational centre and a rational frame of its own radius meets a
+finite rational patch or joined face through its exact rational quadratic
+spline: four quarter arcs from the seam, counter-clockwise about the normal,
+each with controls at its two ends and the corner of their square and weights
+1, 1 and 2. Every point where that spline meets the patch is a hit, once, in
+order from the seam, each an exact `Contact::Crossing`. A hit where the
+circle runs along the patch, its tangent in the patch's tangent plane, keeps
+`intersect.parametric-surface`, as does any other circle against a spline
+support.
+
 For a ray against a finite Bézier extrusion, the solver keeps only forward hits
 on the closed patch. For a ray along a generator or coplanar with a straight
 patch, it clips the patch interval to the ray's forward domain. An empty

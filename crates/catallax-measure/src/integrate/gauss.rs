@@ -3,7 +3,9 @@
 use super::{Ball, Checked, Coefficients, Program, Rational, Refusal, Stop, Work, turning};
 use catallax_numbers::{Integer, Sign};
 
+mod edge;
 mod tensor;
+pub(crate) use edge::BoundaryJets;
 pub(crate) use tensor::NativeArea;
 
 pub(super) const ORDER: usize = 16;
@@ -14,7 +16,7 @@ const POLYNOMIAL: [i64; 9] = [6435, 0, -12012, 0, 6930, 0, -1260, 0, 35];
 const DERIVATIVE: [i64; 8] = [51480, 0, -72072, 0, 27720, 0, -2520, 0];
 
 pub(crate) struct Rule {
-    points: Vec<(Ball, Ball)>,
+    pub(super) points: Vec<(Ball, Ball)>,
     native: std::sync::OnceLock<Vec<(catallax_numbers::Interval, catallax_numbers::Interval)>>,
 }
 
@@ -68,7 +70,94 @@ fn polynomial(x: &Rational, work: &mut Work) -> Checked<Sign> {
     Ok(numerator.sign())
 }
 
+/// The sign of an integer polynomial, highest power first, at a rational,
+/// charged at the price of each exact operation.
+fn sign_at(coefficients: &[i64], x: &Rational, work: &mut Work) -> Checked<Sign> {
+    let x_limbs = limbs(x.numerator(), x.denominator());
+    let mut value = Rational::zero();
+    for &coefficient in coefficients {
+        charge_exact(
+            work,
+            limbs(value.numerator(), value.denominator()) * x_limbs,
+        )?;
+        value = &value * x;
+        charge_exact(work, limbs(value.numerator(), value.denominator()) + 2)?;
+        if coefficient != 0 {
+            value = value + Rational::from_i64(coefficient);
+        }
+    }
+    Ok(value.sign())
+}
+
 impl Rule {
+    /// The sixteen-point rule, from the generated brackets of the positive
+    /// roots of `WIDE_SCALE P16`, narrowed by sign and weighted by
+    /// `2 / ((1 - x^2) P16'(x)^2)`.
+    pub(crate) fn wide(work: &mut Work) -> Checked<Self> {
+        use super::gauss_nodes::{WIDE_COEFFICIENTS, WIDE_NODE_INTERVALS, WIDE_SCALE};
+        let threshold = Rational::one().mul_pow2(-i64::from(work.precision) - 16);
+        let degree = WIDE_COEFFICIENTS.len() - 1;
+        let derivative: Vec<i64> = WIDE_COEFFICIENTS[..degree]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| c * (degree - i) as i64)
+            .collect();
+        let mut points = Vec::with_capacity(2 * WIDE_NODE_INTERVALS.len());
+        let mut previous = Rational::zero();
+        for (lower, upper) in WIDE_NODE_INTERVALS {
+            let mut low = Rational::parse(lower).expect("generated rational endpoint");
+            let mut high = Rational::parse(upper).expect("generated rational endpoint");
+            if low < previous || high > Rational::one() || low >= high {
+                return Err(certificate());
+            }
+            previous = high.clone();
+            let lower_sign = sign_at(&WIDE_COEFFICIENTS, &low, work)?;
+            let upper_sign = sign_at(&WIDE_COEFFICIENTS, &high, work)?;
+            if lower_sign == Sign::Zero || upper_sign == Sign::Zero || lower_sign == upper_sign {
+                return Err(certificate());
+            }
+            while &high - &low > threshold {
+                let middle = (&low + &high).mul_pow2(-1);
+                let sign = sign_at(&WIDE_COEFFICIENTS, &middle, work)?;
+                if sign == Sign::Zero {
+                    low = middle.clone();
+                    high = middle;
+                    break;
+                }
+                if sign == lower_sign {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let point = work.interval(&low, &high)?;
+            let mut slope = work.rational(&Rational::zero())?;
+            for &coefficient in &derivative {
+                let product = work.mul(&slope, &point)?;
+                let coefficient = work.rational(&Rational::from_i64(coefficient))?;
+                slope = work.add(&product, &coefficient)?;
+            }
+            let one = work.rational(&Rational::one())?;
+            let square = work.mul(&point, &point)?;
+            let gap = work.sub(&one, &square)?;
+            let slope_squared = work.mul(&slope, &slope)?;
+            let denominator = work.mul(&gap, &slope_squared)?;
+            let scale = Rational::from_i64(WIDE_SCALE);
+            let numerator = work.rational(&(&scale * &scale).mul_pow2(1))?;
+            let weight = work.div(&numerator, &denominator)?;
+            if weight.lo() <= Rational::zero() {
+                return Err(Stop::Split);
+            }
+            let zero = work.rational(&Rational::zero())?;
+            points.push((work.sub(&zero, &point)?, weight.clone()));
+            points.push((point, weight));
+        }
+        Ok(Self {
+            points,
+            native: std::sync::OnceLock::new(),
+        })
+    }
+
     fn native_points(&self) -> &[(catallax_numbers::Interval, catallax_numbers::Interval)] {
         use catallax_numbers::Interval;
         self.native.get_or_init(|| {

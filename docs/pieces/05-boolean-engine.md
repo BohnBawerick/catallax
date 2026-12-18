@@ -327,6 +327,20 @@ the disk on the arc side of that chord. Disk and half-plane signs therefore give
 the correction without constructing an auxiliary intersection. Minor and major
 arcs, reversed uses and seamed complete circles use the same rule.
 
+A point on a cone face whose cone has no rational definition is probed along
+the ray from the apex through it, which lies on the cone, before any plane
+through it. The nearest transverse boundary crossing away from the apex, or
+else towards it, places the point; a ray that meets no boundary arc places it
+outside.
+
+Shared-face membership in the section graph skips a face whose hardware box
+leaves the point out. A plane face takes the box of its boundary edges. A cone
+or cylinder face takes the box of its boundary arcs, with the apex added unless
+the boundary's box misses the cone's axis. A circle arc or plane section of a
+cone, cylinder or sphere that turns less than half a turn is boxed by the
+triangle of its ends and the meeting point of its end tangents; any other edge
+by its whole carrier. The boxes use cached hardware enclosures only.
+
 The circular-arc extension is enabled only when every trim in the complete face
 or signature batch has a native line/circle carrier. An unsupported trim keeps
 the existing polygon/full-ring proof order before generic fallback; it must not

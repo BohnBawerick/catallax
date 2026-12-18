@@ -473,3 +473,53 @@ fn a_clipped_section_encloses_its_end_at_four_bits() {
         assert!(world[0].contains(&u) && world[1].contains(&v) && world[2].contains_zero());
     }
 }
+
+#[test]
+fn section_models_hold_the_root_on_their_panels_and_close_only_on_small_disks() {
+    let ((), work) = with_operation_budget(50_000_000, || {
+        let mut dec = Decider::default();
+        let (geom, curve) = fixture(&mut dec);
+        let traced = trace(&geom, curve, None, None, &mut dec).unwrap();
+        for piece in traced.value.pieces() {
+            let section = piece.section_piece().expect("a section piece");
+            for (centre, half) in [(q(1, 2), q(1, 2)), (q(3, 8), q(1, 8))] {
+                let model = section
+                    .model(&centre, &half, 24, 128, &dec)
+                    .unwrap()
+                    .expect("a regular cell's model closes on its panel");
+                assert!(
+                    model.real_rest() < &q(1, 1 << 20),
+                    "{:?}",
+                    model.real_rest()
+                );
+                let axis = model.solved_axis();
+                for step in [-4, -3, -1, 0, 2, 4] {
+                    let offset = &half * &q(step, 4);
+                    let point = Ball::from_rational(&(&centre + &offset), 128);
+                    let exact = piece.section_parameters(&point, 0, &dec).unwrap().unwrap()[0]
+                        [axis]
+                        .clone();
+                    let mut value = Ball::from_rational(&r(0), 128);
+                    let s = Ball::from_rational(&offset, 128);
+                    for coefficient in model.coefficients().iter().rev() {
+                        value = &(&value * &s) + coefficient;
+                    }
+                    let low = &value.lo() - model.real_rest();
+                    let high = &value.hi() + model.real_rest();
+                    assert!(
+                        exact.hi() >= low && exact.lo() <= high,
+                        "step {step}: {exact:?} outside {value:?} +- {:?}",
+                        model.real_rest()
+                    );
+                }
+                // A wider disk has a larger rest, and one past the cell's
+                // singularities does not close.
+                let inner = model.rest(&half, &dec).unwrap().unwrap();
+                let outer = model.rest(&half.mul_pow2(1), &dec).unwrap();
+                assert!(outer.is_none_or(|outer| outer >= inner));
+                assert!(model.rest(&r(64), &dec).unwrap().is_none());
+            }
+        }
+    });
+    assert!(!work.exhausted);
+}

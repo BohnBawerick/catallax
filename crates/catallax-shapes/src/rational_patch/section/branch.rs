@@ -8,7 +8,7 @@ mod germ;
 mod tube;
 pub use tube::{SectionBranchApproximation, SectionCandidate};
 mod trace;
-pub use trace::SectionTracePiece;
+pub use trace::{SectionModel, SectionTracePiece};
 mod contact;
 
 /// Counts for the candidate-independent complete cell search.

@@ -29,7 +29,7 @@ mod trace_series;
 pub(crate) use section::{Cover, axis_section, boundary_rows, search_cover, vanishing_side_row};
 pub use section::{
     PatchSectionBranch, RationalPatchSection, SectionBranchApproximation, SectionCandidate,
-    SectionHits, SectionSearch, SectionSurface, SectionTracePiece,
+    SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
 };
 mod ball_bounds;
 mod boundary;

@@ -495,6 +495,16 @@ impl Real {
         let rational = a.as_rational().cloned();
         Self::frozen_leaf(Expr::Algebraic(Box::new(a)), approx, rational, coarse)
     }
+    /// The root as [`Real::from_algebraic`] gives it, with the hardware
+    /// enclosure of a narrower interval `[lo, hi]` that also holds it.
+    pub(crate) fn from_algebraic_within(a: Algebraic, lo: &Rational, hi: &Rational) -> Self {
+        let (wide_lo, wide_hi) = a.isolating_interval();
+        debug_assert!(&wide_lo <= lo && lo <= hi && hi <= &wide_hi);
+        let approx = Interval::from_rational(lo).hull(&Interval::from_rational(hi));
+        let coarse = || Ball::bounds(wide_lo, wide_hi, 1);
+        let rational = a.as_rational().cloned();
+        Self::frozen_leaf(Expr::Algebraic(Box::new(a)), approx, rational, coarse)
+    }
     /// Coordinate of a certified system root; panics for an invalid axis.
     pub fn from_root_coordinate(root: &IsolatedRoot, axis: usize) -> Self {
         Self::from_shared_root_coordinate(Arc::new(root.clone()), axis)

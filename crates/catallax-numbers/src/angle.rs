@@ -105,7 +105,15 @@ pub(crate) fn construct(angle: &Rational, work: &mut Work) -> Result<[Real; 2], 
         }
         // Primitive j in (0,n/2) give all conjugates. Cosine decreases with j,
         // so the chosen primitive numerator has this exact ascending root index.
-        let cosine = Real::from_algebraic(roots[index].value.clone());
+        // The isolating interval can reach past 1, which leaves the sine's
+        // radicand, and every value built on this angle, without a useful
+        // hardware enclosure. A narrow copy of the interval gives them one;
+        // the root keeps its own interval for exact refinement.
+        let root = roots[index].value.clone();
+        let (lo, hi) = root
+            .refined_checked(&Rational::one().mul_pow2(-64), work)?
+            .isolating_interval();
+        let cosine = Real::from_algebraic_within(root, &lo, &hi);
         let sine = (&Real::one() - &cosine.square()).sqrt();
         [sine, cosine]
     };
@@ -199,4 +207,34 @@ fn real_cyclotomic(order: usize, work: &mut Work) -> Result<UPoly, &'static str>
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Decider, Rational};
+
+    #[test]
+    fn cyclotomic_angles_have_narrow_hardware_enclosures() {
+        for degrees in [5i32, 7, 10, 20, 40, 85, 95, 185] {
+            let [sine, cosine] = crate::sin_cos_degrees(
+                &Rational::from_i64(degrees.into()),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            let tangent = &sine / &cosine;
+            let radians = f64::from(degrees).to_radians();
+            for (value, expected) in [
+                (&sine, radians.sin()),
+                (&cosine, radians.cos()),
+                (&tangent, radians.tan()),
+            ] {
+                let enclosure = value.approx();
+                assert!(enclosure.width() < 1e-12, "{degrees}: {enclosure:?}");
+                assert!(
+                    enclosure.lo() - 1e-12 <= expected && expected <= enclosure.hi() + 1e-12,
+                    "{degrees}: {enclosure:?} against {expected}"
+                );
+            }
+        }
+    }
 }

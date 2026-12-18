@@ -62,32 +62,55 @@ fn evened_weights(
         .collect()
 }
 
-/// Whether an atlas's charts cover the whole period of a periodic parameter,
-/// so that a face on it can meet itself along a seam.
-fn closes_a_period(atlas: &catallax_shapes::RationalAtlas) -> bool {
-    (0..2).any(|axis| {
-        if !atlas.has_periodic_join(axis) {
+/// Whether every edge of a face follows a row that one of the atlas's charts
+/// records. Such an edge is an axis-parallel line in the atlas's parameters,
+/// so its pcurve on the piecewise carrier is exact.
+fn runs_along_rows(model: &Model, face: FaceId, atlas: &catallax_shapes::RationalAtlas) -> bool {
+    let follows = |coedge: &catallax_topology::CoedgeId| {
+        let edge = model.edge(model.coedge(*coedge).edge);
+        let catallax_shapes::Curve::BSpline(curve) = model.geom().curve(edge.curve) else {
             return false;
-        }
-        let mut spans: Vec<[&Rational; 2]> = atlas
-            .charts()
-            .iter()
-            .map(|chart| chart.patch().domain()[axis].each_ref())
-            .collect();
-        spans.sort();
-        let [lo, hi] = atlas.source().domain()[axis];
-        let mut reach = lo;
-        for [start, end] in spans {
-            if start > reach {
-                return false;
-            }
-            reach = reach.max(end);
-        }
-        reach == hi
-    })
+        };
+        curve.rows().iter().any(|row| {
+            atlas
+                .charts()
+                .iter()
+                .any(|chart| chart.patch().shares_definition_nodes(row.patch()))
+        })
+    };
+    model
+        .face(face)
+        .loops
+        .iter()
+        .all(|&lp| match model.loop_(lp) {
+            Loop::Coedges(coedges) => coedges.iter().all(follows),
+            Loop::Vertex(_) => false,
+        })
 }
 
 impl Exporter<'_> {
+    /// Records the multi-chart atlas surfaces whose faces all run along chart
+    /// rows.
+    pub(super) fn plan_row_atlases(&mut self, bodies: impl Iterator<Item = BodyId>) {
+        let mut faces: BTreeMap<SurfaceId, bool> = BTreeMap::new();
+        for body in bodies {
+            for face in self.model.faces_of_body(body) {
+                let id = self.model.face(face).surface;
+                if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+                    self.model.geom().surface(id)
+                    && atlas.charts().len() > 1
+                {
+                    let rows = runs_along_rows(self.model, face, atlas);
+                    *faces.entry(id).or_insert(true) &= rows;
+                }
+            }
+        }
+        self.row_atlases = faces
+            .into_iter()
+            .filter_map(|(id, rows)| rows.then_some(id))
+            .collect();
+    }
+
     fn rolling_envelope(&self, id: SurfaceId) -> Result<&RollingEnvelope, Refusal> {
         match self.model.geom().surface(id) {
             Surface::BSpline(SplineSupport::RollingEnvelope(envelope)) => Ok(envelope),
@@ -140,10 +163,12 @@ impl Exporter<'_> {
                 let patch = atlas.charts()[0].patch();
                 (patch.carrier().clone(), patch.enclosed_controls(self.dec)?)
             }
-            // Charts tiling a grid are one piecewise Bezier surface. This
-            // writer makes no seam pcurves for spline faces, so a cover round
-            // a whole period keeps the other export paths.
-            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) if !closes_a_period(atlas) => {
+            // Charts tiling a grid are one piecewise Bezier surface, where
+            // every face on it runs along chart rows. Other trims have no
+            // exact pcurve here and keep the other export paths.
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas))
+                if self.row_atlases.contains(&id) =>
+            {
                 atlas.piecewise_carrier(self.dec)?.ok_or_else(unsupported)?
             }
             Surface::BSpline(SplineSupport::SplineFillet(fillet)) => (

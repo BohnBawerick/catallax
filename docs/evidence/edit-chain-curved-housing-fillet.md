@@ -22,6 +22,22 @@ The rounded body has four faces (the loft's side, its bottom cap, the arch's flo
 
 A loft through closed circular sections chained each quarter's Mobius weight scale, (1, k, k) with k = 1/2, so a full turn ended at weight 1/16 of its start. Catallax reads that surface as written. OpenCASCADE makes a closed direction periodic and keeps the first pole's weight, which dents the last quarter: with the old weights, the written round's rail lay up to 2.3 mm off OpenCASCADE's loft and carried a 1.63 mm edge tolerance. Each span now takes the normal form, (1, k, k) or (1, 1, 1/k), that keeps the running scale nearest one, so a whole turn ends at its first weight. The surface is the same point set; its rational weights and parametrization change. `loft/math/tests.rs` checks that a closed circle loop ends at its first weight and that every quarter's points lie on the station circles within 1e-12 mm.
 
+## Display meshes of closed lofts
+
+The new parametrization meshes differently. In the `catallax-app` `rational_lofts` display captures, 17 mesh digests change (listed in `tools/display-diff/exceptions.jsonl`) and the mesher's work moves, as the sum of its counters:
+
+| Capture | Main | This change | Change |
+|---|---:|---:|---:|
+| elliptic loft, first body | 3,507,514 | 4,024,223 | +14.7% |
+| elliptic loft, second body | 2,529,283 | 3,878,424 | +53.3% |
+| elliptic loft, third body | 11,825,150 | 14,120,671 | +19.4% |
+| natural three-circle loft | 8,368,316 | 9,273,905 | +10.8% |
+| unequally spaced circles | 5,724,272 | 6,948,867 | +21.4% |
+| two circles of different radii | 2,175,571 | 2,234,455 | +2.7% |
+| proved circle loft, rendered | 9,609,405 | 9,593,347 | -0.2% |
+
+Each figure holds for both of the capture's carriers, the rational patch and the atlas.
+
 ## Work
 
 Four changes keep exact answers and cut charged work:

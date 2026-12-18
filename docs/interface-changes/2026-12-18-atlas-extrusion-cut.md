@@ -1,0 +1,9 @@
+## 2026-12-18: rational atlas and Bezier extrusion meet on refined pair curves
+
+Pieces: 1 (numbers and decisions), 2 (shapes), 4 (intersect), 5 (Boolean)
+
+Change: `intersect_surfaces` answers a rational atlas against a Bezier extrusion, in either order, where it refused `intersect.unsupported-pair`. The meeting is a `Curve::PatchPair` whose pieces are refined once into parameter tubes; `PatchPairCurve::is_refined` tells such a curve from the native-window pair curves, which keep their paths. A plane that holds an extrusion's generator direction now meets it in generator lines at the profile's roots, a multiple root as a tangent line, where it refused `intersect.bezier-plane-oblique`. A ray in point classification that is tangent to a rational patch now tries another direction instead of refusing `shapes.rational-patch-unproven`. The transfer format moves to version 5: `PairTracePiece` carries `refined` and its tube, read as unrefined with no tube from version 4 bytes. `catallax-transfer-derive` gains `#[transfer(skip)]` for per-request caches and `#[transfer(since = N)]` for fields added in format version `N`. New public queries: `RationalPatch::controls_miss`, `controls_miss_line` and `holds_placed`; `BezierExtrusion::chord` and `point_at_parameters`; `PatchPairCurve::source_atlas_of`, `source_normal` and `clears_chart_segment`.
+
+Why: the curved housing edit chain cuts a smooth loft by an extruded cubic Bezier arch (ROADMAP 6.2). See [the cut evidence](../evidence/edit-chain-curved-housing-cut.md).
+
+Migration: callers that matched the two refusal codes above for these pairs get answers now. Handed-over models written by this version carry format version 5; earlier readers refuse them as a newer format. Charged work drops on some existing Boolean and section requests, where control boxes rule out charts before a solve and ray hits keep their parameters; no existing answer changes.

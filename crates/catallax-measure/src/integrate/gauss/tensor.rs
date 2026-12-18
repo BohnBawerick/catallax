@@ -27,6 +27,41 @@ impl Program {
             .collect()
     }
 
+    /// [`Self::parameter_tensor_rectangle`] that halves the panel both ways,
+    /// at most `levels` times, where its integrand has no enclosure. Each
+    /// quarter is a box of its own, so the sum encloses the same integral.
+    pub(crate) fn parameter_tensor_rectangle_split(
+        &self,
+        u: [&Rational; 2],
+        v: [&Rational; 2],
+        levels: u32,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
+        match self.parameter_tensor_rectangle(u, v, work) {
+            Err(Stop::Split | Stop::GaugeSplit) if levels > 0 => {
+                let u_middle = (u[0] + u[1]).mul_pow2(-1);
+                let v_middle = (v[0] + v[1]).mul_pow2(-1);
+                let mut sums: Option<Vec<Ball>> = None;
+                for u in [[u[0], &u_middle], [&u_middle, u[1]]] {
+                    for v in [[v[0], &v_middle], [&v_middle, v[1]]] {
+                        let values =
+                            self.parameter_tensor_rectangle_split(u, v, levels - 1, work)?;
+                        sums = Some(match sums {
+                            None => values,
+                            Some(sums) => sums
+                                .iter()
+                                .zip(values)
+                                .map(|(sum, value)| work.add(sum, &value))
+                                .collect::<Result<_, _>>()?,
+                        });
+                    }
+                }
+                Ok(sums.expect("four quarters"))
+            }
+            values => values,
+        }
+    }
+
     /// Iu Iv - Qu Qv = Iv (Iu - Qu) + Qu (Iv - Qv). Positive Gauss
     /// weights sum to each interval's width, so complete-box pure-partial
     /// remainders bound both terms. Samples supply only Qu Qv, never the proof.

@@ -7,6 +7,9 @@ use catallax_shapes::{Plane, RVector3};
 use catallax_topology::{BodyId, Model};
 use std::collections::BTreeSet;
 
+#[path = "tapered_arcs.rs"]
+mod arcs;
+
 /// Extrudes normal to the sketch, then drafts every side about the starting plane.
 /// Positive angles narrow the material along the signed extrusion direction.
 /// The support arrangement keeps exact algebraic trigonometry and source origins.
@@ -22,6 +25,9 @@ pub fn extrude_tapered(
     with_radius(model, profile, step, distance, angle_degrees, dec).map(|(body, _)| body)
 }
 
+/// Where the draft arrangement refuses an outline of lines and circular
+/// arcs, the prism is built face by face instead; every outline the draft
+/// arrangement answers keeps that answer.
 pub(crate) fn with_radius(
     model: &mut Model,
     profile: &Profile,
@@ -30,11 +36,34 @@ pub(crate) fn with_radius(
     angle_degrees: &Rational,
     dec: &mut Decider,
 ) -> Result<(BodyId, Rational), Refusal> {
+    match drafted(model, profile, step, distance, angle_degrees, dec) {
+        Err(error) if error.code == "draft.unsupported-arrangement" => {
+            let definition = definition(profile, distance, angle_degrees, dec)?;
+            let Some(body) = arcs::build(model, profile, step, distance, &definition, dec)? else {
+                return Err(error);
+            };
+            // The walls move at most the depth times the angle's tangent.
+            let slope = (&definition.sine / &definition.cosine).approx();
+            let slope =
+                Rational::from_i64(slope.lo().abs().max(slope.hi().abs()).ceil() as i64 + 1);
+            let radius = crate::evaluate::profile_radius(profile) + distance.abs() * slope;
+            Ok((body, radius))
+        }
+        answer => answer,
+    }
+}
+
+fn definition(
+    profile: &Profile,
+    distance: &Rational,
+    angle_degrees: &Rational,
+    dec: &mut Decider,
+) -> Result<DraftDefinition, Refusal> {
     let normal = profile
         .pose
         .rotation
         .apply(&RVector3::new(Rational::zero(), Rational::zero(), Rational::one()).to_real());
-    let definition = DraftDefinition::new(
+    DraftDefinition::new(
         normal.scaled(&Real::from_i64(if distance.sign() == Sign::Negative {
             -1
         } else {
@@ -51,7 +80,18 @@ pub(crate) fn with_radius(
         },
         angle_degrees,
         dec,
-    )?;
+    )
+}
+
+fn drafted(
+    model: &mut Model,
+    profile: &Profile,
+    step: &StepId,
+    distance: &Rational,
+    angle_degrees: &Rational,
+    dec: &mut Decider,
+) -> Result<(BodyId, Rational), Refusal> {
+    let definition = definition(profile, distance, angle_degrees, dec)?;
     let body = crate::extrude::extrude_with_decider(model, profile, step, distance, None, dec)?;
     if angle_degrees.is_zero() || profile.is_empty() {
         return Ok((
@@ -99,7 +139,7 @@ fn with_holes(
     {
         return Ok(None);
     }
-    let (outer, radius) = with_radius(
+    let (outer, radius) = drafted(
         model,
         &profile.loops_at(0),
         step,
@@ -107,7 +147,7 @@ fn with_holes(
         angle_degrees,
         dec,
     )?;
-    let (holes, _) = with_radius(
+    let (holes, _) = drafted(
         model,
         &profile.loops_at(1),
         step,

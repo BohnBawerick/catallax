@@ -267,18 +267,31 @@ pub(super) fn simplest(
     Ok(&whole + &inner.recip().expect("positive inner"))
 }
 
-/// The tangent-contact refusal when the simplest rational parameters in the
-/// pair are an exact meeting point with parallel normals. No certificate can
+/// An exact meeting point with parallel normals, at rational parameters of
+/// both patches.
+#[derive(Debug)]
+pub(super) struct Contact {
+    /// The tangent-contact refusal the search returns unless the whole pair
+    /// is proved to meet only here.
+    pub(super) refusal: Refusal,
+    /// First patch `(u, v)`, then second patch `(s, t)`.
+    pub(super) parameters: [Rational; 4],
+    /// The point in the caller's frame.
+    pub(super) point: [Rational; 3],
+}
+
+/// The tangent contact when the simplest rational parameters in the pair are
+/// an exact meeting point with parallel normals. No cell certificate can
 /// ever accept a pair holding such a point: both fields vanish there, the
 /// normal cross product vanishes and no exclusion holds. So the pair holding
-/// it refuses at once rather than at the split limit.
+/// it stops at once rather than at the split limit.
 pub(super) fn contact(
     ctx: &Context,
     spans: [usize; 2],
     rect: &[[Rational; 2]; 4],
     describe: &str,
     dec: &mut Decider,
-) -> Result<Option<Refusal>, Refusal> {
+) -> Result<Option<Contact>, Refusal> {
     // An offset point at rational parameters is not rational; offsets have no
     // exact contact test, and such a pair refuses at the split limit.
     if ctx.lengths() > 0 {
@@ -326,15 +339,22 @@ pub(super) fn contact(
             let term = net::mul(&row[axis], coordinate, dec)?;
             value = net::add(&value, &term, dec)?;
         }
-        point.push(value.to_string());
+        point.push(value);
     }
-    Ok(Some(Refusal::new(
+    let refusal = Refusal::new(
         "intersect.spline-pair-tangent",
         format!(
             "nonregular contact at ({}, {}, {}), parameters ({}, {}) and ({}, {}); {}",
             point[0], point[1], point[2], pa[0], pa[1], pb[0], pb[1], describe
         ),
-    )))
+    );
+    let [a0, a1] = pa;
+    let [b0, b1] = pb;
+    Ok(Some(Contact {
+        refusal,
+        parameters: [a0, a1, b0, b1],
+        point: point.try_into().expect("three coordinates"),
+    }))
 }
 
 pub(super) fn overlap(

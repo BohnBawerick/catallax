@@ -83,6 +83,55 @@ fn volume(built: &Built, expected: f64) {
     );
 }
 
+/// For faces the exact volume integrals do not cover yet, such as a trimmed
+/// piece of a joined spline face: a mesh whose every triangle is proved
+/// within the chord tolerance of its face. The solid between the mesh and the
+/// body lies within that distance of the mesh's faces, so the volumes differ
+/// by at most the tolerance times the meshed area.
+fn certified_mesh_volume(built: &Built, expected: f64) {
+    let options = catallax_mesh::MeshOptions {
+        chord_tolerance: Rational::parse("1e-4").unwrap(),
+        max_vertices: 4_000_000,
+        ..Default::default()
+    };
+    let (mesh, work) = with_operation_budget(100_000_000, || {
+        catallax_mesh::mesh_body(
+            &built.model,
+            built.result,
+            &options,
+            &mut Decider::default(),
+        )
+    });
+    let mesh = mesh.unwrap_or_else(|error| panic!("{error} ({work:?})"));
+    assert!(mesh.marks.is_empty());
+    let mesh = mesh.value;
+    let corners = |t: &catallax_mesh::Triangle| t.vertices.map(|i| mesh.positions[i]);
+    let (mut volume, mut slack) = (0.0, 0.0);
+    for face in &mesh.faces {
+        let chord = face.max_chord_error.to_f64_nearest();
+        for [a, b, c] in mesh.triangles[face.triangles.clone()].iter().map(corners) {
+            volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0;
+            let (u, v) = (
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            );
+            let normal = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            slack += chord * normal.iter().map(|x| x * x).sum::<f64>().sqrt() / 2.0;
+        }
+    }
+    eprintln!("mesh volume {volume} within {slack} of the body, against {expected}");
+    assert!(
+        (volume - expected).abs() <= slack + 1e-6 * expected,
+        "{volume} vs {expected} (slack {slack})"
+    );
+}
+
 /// Every face belongs to the extrusion, and it has a start, an end and walls.
 fn extrusion_names(built: &Built, step: &str) {
     let origins: Vec<_> = built
@@ -491,9 +540,9 @@ fn a_window_cut_through_a_five_degree_frustum() {
 
 /// SolidCraft `a_cut_to_a_frustum_s_outside_behind_its_bore_ends_on_the_outside`
 /// on its own 5 degree tapered frustum: a slot through the axis crosses the
-/// bore, then ends on the outside `r = 10 + z tan 5`.
+/// bore, then ends on the outside `r = 10 + z tan 5`. As for the stock
+/// frustum, the tool runs from the slot's plane, across the bore.
 #[test]
-#[ignore = "the 5 degree up-to arrangement still runs out of work; docs/evidence/p17-extents.md"]
 fn a_slot_past_a_bore_ends_on_a_five_degree_frustum() {
     let mut steps = tapered_frustum("-5");
     steps.extend([
@@ -508,47 +557,60 @@ fn a_slot_past_a_bore_ends_on_a_five_degree_frustum() {
         "tool",
     ));
     extrusion_names(&built, "tool");
-    volume(
-        &built,
-        simpson(
-            |z| chord_band(10.0 + z * TAN_5) - chord_band(4.0),
-            8.0,
-            12.0,
-        ),
-    );
+    volume(&built, simpson(|z| chord_band(10.0 + z * TAN_5), 8.0, 12.0));
+}
+
+/// A 4 by 4 post from `y = -30` up to the near side
+/// `y = -sqrt(r^2 - x^2)` of a 5 degree tapered frustum, `r = 10 +- z tan 5`,
+/// joined to the frustum when `join` is set.
+fn post_to_frustum(angle: &str, join: bool) -> Recipe {
+    let mut steps = tapered_frustum(angle);
+    steps.extend([
+        json!({"id":"p","op":"sketch","plane":pose(UPRIGHT,["0","-30","0"]),"loops":rectangle(["-2","2"],["8","12"])}),
+        json!({"id":"post","op":"extrude_to","target":"frustum","profile":"p","direction":["0","1","0"],"limit":wall("frustum","rim")}),
+    ]);
+    if join {
+        steps.push(
+            json!({"id":"joined","op":"boolean","kind":"union","target":"frustum","tool":"post"}),
+        );
+    }
+    recipe(
+        "post to a 5 degree frustum",
+        Value::Array(steps),
+        if join { "joined" } else { "post" },
+    )
+}
+
+/// The volume of the post from `y = -30` up to a 5 degree tapered frustum
+/// of radius `r = 10 + s z tan 5`, for `z` from 8 to 12.
+fn post_volume(s: f64) -> f64 {
+    let section = |z: f64| {
+        let r = 10.0 + s * z * TAN_5;
+        120.0 - 2.0 * (r * r - 4.0).sqrt() - r * r * (2.0 / r).asin()
+    };
+    simpson(section, 8.0, 12.0)
 }
 
 /// SolidCraft `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between`,
-/// on 5 degree tapered frustums both ways: a 4 by 4 post from `y = -30` runs
-/// up to the near side `y = -sqrt(r^2 - x^2)`, `r = 10 +- z tan 5`, and
-/// joins.
+/// on 5 degree tapered frustums both ways: the post that runs up to the
+/// frustum.
 #[test]
-#[ignore = "the 5 degree up-to arrangement still runs out of work; docs/evidence/p17-extents.md"]
+fn posts_run_up_to_five_degree_frustums_that_widen_or_narrow() {
+    for (angle, s) in [("-5", 1.0), ("5", -1.0)] {
+        let built = build(&post_to_frustum(angle, false));
+        extrusion_names(&built, "post");
+        volume(&built, post_volume(s));
+    }
+}
+
+/// The same posts joined to their frustums hold both volumes.
+#[test]
 fn posts_join_up_to_five_degree_frustums_that_widen_or_narrow() {
     for (angle, s) in [("-5", 1.0), ("5", -1.0)] {
-        let post = |join: bool| {
-            let mut steps = tapered_frustum(angle);
-            steps.extend([
-                json!({"id":"p","op":"sketch","plane":pose(UPRIGHT,["0","-30","0"]),"loops":rectangle(["-2","2"],["8","12"])}),
-                json!({"id":"post","op":"extrude_to","target":"frustum","profile":"p","direction":["0","1","0"],"limit":wall("frustum","rim")}),
-            ]);
-            if join {
-                steps.push(json!({"id":"joined","op":"boolean","kind":"union","target":"frustum","tool":"post"}));
-            }
-            recipe(
-                "post to a 5 degree frustum",
-                Value::Array(steps),
-                if join { "joined" } else { "post" },
-            )
-        };
-        let built = build(&post(false));
-        extrusion_names(&built, "post");
-        let section = |z: f64| {
-            let r = 10.0 + s * z * TAN_5;
-            120.0 - 2.0 * (r * r - 4.0).sqrt() - r * r * (2.0 / r).asin()
-        };
-        volume(&built, simpson(section, 8.0, 12.0));
-        build(&post(true));
+        let built = build(&post_to_frustum(angle, true));
+        let top = 10.0 + s * 20.0 * TAN_5;
+        let frustum = std::f64::consts::PI * 20.0 * (100.0 + 10.0 * top + top * top) / 3.0;
+        volume(&built, frustum + post_volume(s));
     }
 }
 
@@ -833,7 +895,6 @@ fn profiles_a_selected_cone_does_not_lie_over_are_refused_by_name() {
 /// at `v = z / 20` it meets the side at `x = 10 - 10 u v` with
 /// `u = (y + 10 - 10 v) / (20 - 10 v)`.
 #[test]
-#[ignore = "the arrangement refuses boolean.spline-chart: the twisted patch has no proved injective projection for face winding"]
 fn a_post_ends_on_a_twisted_loft_side() {
     let diamond = json!([[
         {"kind":"line","id":"d0","to":["10","0"]},
@@ -860,7 +921,7 @@ fn a_post_ends_on_a_twisted_loft_side() {
         let u = (y + 10.0 - 10.0 * v) / (20.0 - 10.0 * v);
         10.0 - 10.0 * u * v
     };
-    volume(
+    certified_mesh_volume(
         &built,
         simpson(|z| simpson(|y| 30.0 - hit(y, z), -2.0, 2.0), 8.0, 12.0),
     );
@@ -872,7 +933,6 @@ fn a_post_ends_on_a_twisted_loft_side() {
 /// `z = 2 - u^2 / 2` at `u = x - 2`. The unit disc about `(2, 2)` from
 /// `z = 3` holds `integral of 2 sqrt(1 - u^2) (1 + u^2 / 2) = 9 pi / 8`.
 #[test]
-#[ignore = "the arrangement refuses intersect.unsupported-pair: a cylinder against a Bezier extrusion is outside intersector coverage"]
 fn a_round_post_ends_on_a_bezier_extrusion_wall() {
     let built = build(&recipe(
         "round post to a Bezier wall",
@@ -890,5 +950,5 @@ fn a_round_post_ends_on_a_bezier_extrusion_wall() {
         "tool",
     ));
     extrusion_names(&built, "tool");
-    volume(&built, 9.0 * std::f64::consts::PI / 8.0);
+    certified_mesh_volume(&built, 9.0 * std::f64::consts::PI / 8.0);
 }

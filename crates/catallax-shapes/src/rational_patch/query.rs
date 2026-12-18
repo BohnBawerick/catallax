@@ -5,6 +5,7 @@ use super::*;
 mod affine;
 mod plane;
 mod spline;
+pub use spline::SpanEquation;
 pub(crate) use spline::{SplineParameterHits, spline_parameters, spline_points};
 
 #[cfg(test)]

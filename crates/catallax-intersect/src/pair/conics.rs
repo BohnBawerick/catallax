@@ -677,10 +677,16 @@ pub(super) fn cones(a: &Cone, b: &Cone, dec: &mut Decider) -> Result<Plan, Refus
     ))
 }
 
+/// A plane against a torus. The closed forms cover planes square to the
+/// axis or through it, a miss and a single touching point. Any other plane
+/// takes the minor-angle frame only when `frame` is set, which the traced
+/// pass does after Boolean callers' trimmed-pair exclusion proofs; the
+/// untraced query refuses it, so those proofs still run first.
 pub(super) fn plane_torus(
     p: &Plane,
     t: &Torus,
     sigma: Real,
+    frame: bool,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     let offset = p.origin.minus(&t.center).dot(&p.normal);
@@ -768,6 +774,9 @@ pub(super) fn plane_torus(
             }
             Sign::Negative => {}
         }
+    }
+    if frame {
+        return super::cone_torus::plane(p, t, sigma, dec);
     }
     Err(traced(
         "oblique or offset axial torus section requires certified branch tracing",

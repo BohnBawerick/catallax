@@ -232,6 +232,24 @@ impl Net {
         dec: &Decider,
         workspace: &mut [Vec<[Ball; 4]>; 2],
     ) -> Result<[Ball; 4], Refusal> {
+        self.evaluate_span_about(span, parameter, None, precision, dec, workspace)
+    }
+
+    /// [`Self::evaluate_span`] of the net moved by `-c`. Each homogeneous
+    /// control `(x, y, z, w)` is read as `(x - c w, ..., w)` before the
+    /// evaluation, so the enclosure widths follow the distance from `c`,
+    /// not from the origin. An empty `centre` takes `c` from the first
+    /// control this call encloses, a point of the span's own net, and keeps
+    /// it for the calls that follow.
+    fn evaluate_span_about<P: DeBoorParameter>(
+        &self,
+        span: [usize; 2],
+        parameter: [P; 2],
+        mut centre: Option<&mut Option<[Ball; 3]>>,
+        precision: u32,
+        dec: &Decider,
+        workspace: &mut [Vec<[Ball; 4]>; 2],
+    ) -> Result<[Ball; 4], Refusal> {
         let [row, columns] = workspace;
         columns.clear();
         for j in span[1] - self.degrees[1]..=span[1] {
@@ -239,12 +257,28 @@ impl Net {
             for i in span[0] - self.degrees[0]..=span[0] {
                 dec.check_deadline()?;
                 let point = &self.controls[i * self.count[1] + j];
-                row.push([
+                let mut control = [
                     dec.enclose_at(&point[0], precision)?,
                     dec.enclose_at(&point[1], precision)?,
                     dec.enclose_at(&point[2], precision)?,
                     dec.enclose_at(&point[3], precision)?,
-                ]);
+                ];
+                if let Some(centre) = centre.as_deref_mut() {
+                    let centre = centre.get_or_insert_with(|| {
+                        let weight = control[3].mid();
+                        std::array::from_fn(|axis| {
+                            if weight.is_zero() {
+                                Ball::from_rational(&Rational::zero(), precision)
+                            } else {
+                                Ball::from_rational(&(&control[axis].mid() / &weight), precision)
+                            }
+                        })
+                    });
+                    for axis in 0..3 {
+                        control[axis] = &control[axis] - &(&centre[axis] * &control[3]);
+                    }
+                }
+                row.push(control);
             }
             columns.push(de_boor(
                 row,

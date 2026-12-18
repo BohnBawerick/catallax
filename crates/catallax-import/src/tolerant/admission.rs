@@ -1013,6 +1013,28 @@ pub(crate) fn admit(
     })
 }
 
+/// [`admit`] of the bodies `incomplete` marks, for an opening that admitted
+/// others first and did not keep the file's angle unit and recorded tolerance:
+/// both are read again from the parsed source.
+pub(crate) fn admit_again(
+    parsed: Arc<ParsedStep>,
+    source: Arc<TolerantFile>,
+    incomplete: &[bool],
+    dec: &mut Decider,
+) -> Result<TolerantImport, Error> {
+    let (_, _, contexts) = parsed.native_inventory(dec)?;
+    let angles = source_angles(&contexts)?;
+    let recorded = parsed.recorded_tolerance(&source.mm_per_unit);
+    admit(
+        parsed,
+        source,
+        angles,
+        AdmissionPolicy::MainFirst(incomplete),
+        recorded.as_ref().map(|record| &record.tolerance_mm),
+        dec,
+    )
+}
+
 /// [`admit`] with `edge_work` units for each edge's gap readings in place of
 /// the checker's cap. Only the test of the cap gives less.
 fn admit_under(

@@ -102,6 +102,7 @@ mod profile;
 /// Closed-skin radial distance and normal-sweep definitions.
 pub mod radial;
 mod refusal_limit;
+mod revolution_body;
 mod revolve;
 mod rounded_polyhedron;
 /// Selected convex planar sheets and their bounded analytic projection sectors.

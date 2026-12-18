@@ -13,7 +13,8 @@ use catallax_intersect::{
     on_curve, order_on_curve, same_curve,
 };
 use catallax_numbers::{
-    Answer, Answered, Ball, Decider, Fact, FactKind, MarkLog, Outcome, Refusal, StrictOrder,
+    Answer, Answered, Ball, Decider, Fact, FactKind, Interval, MarkLog, Outcome, Refusal,
+    StrictOrder,
 };
 use catallax_shapes::{
     Curve, CurveId, GeomKey, Meet, MeetOf, PointDef, PointId, Position, SurfaceId,
@@ -679,10 +680,10 @@ pub(crate) fn containing_faces(
     let mut result = Vec::new();
     let position = model.geom().position(point);
     for &face in faces {
-        // A point the control nets prove off a patch is not on it. The nets
-        // are hardware intervals and cost no work.
+        // A point that a face's box or control net leaves out is not on it.
+        // Both are hardware intervals and cost no work.
         let missed = match &regions.filters {
-            Some(filters) => filters.misses_patch_point(model, face, &position),
+            Some(filters) => filters.excludes(model, face, &position),
             None => crate::carrier_bounds::point_misses_patch(
                 model.geom().surface(model.face(face).surface),
                 &position,
@@ -717,7 +718,8 @@ pub(crate) type CarrierBoxes = BTreeMap<CurveId, Option<HardwareBox>>;
 // Input faces never change during a graph pass. Workers can share their
 // hardware filters, but not boxes of carriers their model copies append.
 enum Filter {
-    Plane(Option<HardwareBox>),
+    /// A box around a plane, cone or cylinder face.
+    Box(Option<HardwareBox>),
     Patch(crate::carrier_bounds::Net),
     Atlas(Vec<crate::carrier_bounds::Net>),
     Unknown,
@@ -729,14 +731,20 @@ impl FaceFilters {
     fn get(&self, model: &Model, face: FaceId) -> &Filter {
         self.0[&face].get_or_init(|| {
             let surface = model.geom().surface(model.face(face).surface);
-            if matches!(surface, catallax_shapes::Surface::Plane(_)) {
+            match surface {
                 // Reading a line endpoint at an isolated meet constructs a
                 // coordinate ball. Which thread fills the box must not count.
-                Filter::Plane(catallax_numbers::uncounted_memo(|| plane_box(model, face)))
-            } else if let Some(net) = crate::carrier_bounds::Net::of(surface) {
-                Filter::Patch(net)
-            } else {
-                crate::carrier_bounds::Net::of_atlas(surface).map_or(Filter::Unknown, Filter::Atlas)
+                catallax_shapes::Surface::Plane(_) => {
+                    Filter::Box(catallax_numbers::uncounted_memo(|| plane_box(model, face)))
+                }
+                catallax_shapes::Surface::Cone(_) | catallax_shapes::Surface::Cylinder(_) => {
+                    Filter::Box(catallax_numbers::uncounted_memo(|| ruled_box(model, face)))
+                }
+                _ => match crate::carrier_bounds::Net::of(surface) {
+                    Some(net) => Filter::Patch(net),
+                    None => crate::carrier_bounds::Net::of_atlas(surface)
+                        .map_or(Filter::Unknown, Filter::Atlas),
+                },
             }
         })
     }
@@ -756,28 +764,7 @@ impl FaceFilters {
 
     fn excludes(&self, model: &Model, face: FaceId, position: &catallax_shapes::Point3) -> bool {
         match self.get(model, face) {
-            Filter::Plane(Some(bounds)) => crate::carrier_bounds::excludes_point(bounds, position),
-            Filter::Patch(net) => net.misses_point(position),
-            Filter::Atlas(nets) => nets.iter().all(|net| net.misses_point(position)),
-            _ => false,
-        }
-    }
-
-    /// Whether the control nets prove a point off a patch or atlas face's
-    /// support.
-    fn misses_patch_point(
-        &self,
-        model: &Model,
-        face: FaceId,
-        position: &catallax_shapes::Point3,
-    ) -> bool {
-        if !matches!(
-            model.geom().surface(model.face(face).surface),
-            catallax_shapes::Surface::BSpline(_)
-        ) {
-            return false;
-        }
-        match self.get(model, face) {
+            Filter::Box(Some(bounds)) => crate::carrier_bounds::excludes_point(bounds, position),
             Filter::Patch(net) => net.misses_point(position),
             Filter::Atlas(nets) => nets.iter().all(|net| net.misses_point(position)),
             _ => false,
@@ -802,6 +789,180 @@ fn plane_box(model: &Model, face: FaceId) -> Option<HardwareBox> {
         }
     }
     bounds
+}
+
+/// A box around a cone or cylinder face.
+///
+/// Every point of the face lies on a ruling, and the part of that ruling in
+/// the face ends on the boundary or, on a cone, at the apex. So the face lies
+/// in the convex hull of its boundary and the apex, and in the box of that
+/// hull. When the boundary's box misses a cone's axis, the face cannot reach
+/// the apex: the boundary leaves out some direction about the axis, the ray
+/// of the cone in that direction meets no boundary point, and the bounded
+/// face can hold none of that unbounded ray, while it would hold some of it
+/// near an apex it reached. The boundary alone then bounds the face.
+fn ruled_box(model: &Model, face: FaceId) -> Option<HardwareBox> {
+    let mut bounds: Option<HardwareBox> = None;
+    let mut include = |next: HardwareBox| {
+        bounds = Some(match bounds {
+            None => next,
+            Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
+        });
+    };
+    for &lp in &model.face(face).loops {
+        match model.loop_(lp) {
+            Loop::Vertex(vertex) => {
+                include(point_box(
+                    &model.geom().position(model.vertex(*vertex).point),
+                ));
+            }
+            Loop::Coedges(coedges) => {
+                for &coedge in coedges {
+                    let edge = model.coedge(coedge).edge;
+                    include(
+                        conic_arc_box(model, edge)
+                            .or_else(|| crate::carrier_bounds::edge_enclosure(model, edge))?,
+                    );
+                }
+            }
+        }
+    }
+    let bounds = bounds?;
+    let catallax_shapes::Surface::Cone(cone) = model.geom().surface(model.face(face).surface)
+    else {
+        return Some(bounds);
+    };
+    let apex = point_box(&cone.apex);
+    if misses_line(&bounds, &apex, &vector_box(&cone.axis)) {
+        return Some(bounds);
+    }
+    Some(std::array::from_fn(|i| bounds[i].hull(&apex[i])))
+}
+
+fn point_box(p: &catallax_shapes::Point3) -> HardwareBox {
+    [p.x.approx(), p.y.approx(), p.z.approx()]
+}
+
+fn vector_box(v: &catallax_shapes::Vector3) -> HardwareBox {
+    [v.x.approx(), v.y.approx(), v.z.approx()]
+}
+
+/// Whether no point of the line through `origin` along `direction` lies in
+/// the box. A coordinate whose direction is not known to be zero or apart from
+/// zero leaves the line's parameter unconstrained there.
+fn misses_line(bounds: &HardwareBox, origin: &HardwareBox, direction: &HardwareBox) -> bool {
+    let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+    for i in 0..3 {
+        if direction[i].lo() == 0.0 && direction[i].hi() == 0.0 {
+            if bounds[i].hi() < origin[i].lo() || origin[i].hi() < bounds[i].lo() {
+                return true;
+            }
+            continue;
+        }
+        if direction[i].contains_zero() {
+            continue;
+        }
+        // The line's parameters at which this coordinate is inside the box.
+        let span = (bounds[i] - origin[i]) / direction[i];
+        if !span.is_finite() {
+            continue;
+        }
+        lo = lo.max(span.lo());
+        hi = hi.min(span.hi());
+    }
+    hi < lo
+}
+
+/// A box around a finite arc of a circle or of a plane section of a cone,
+/// cylinder or sphere: a conic, through its ends and its natural tangents
+/// there. A section's tangent is the cross product of its surfaces'
+/// gradients, as for its natural direction.
+fn conic_arc_box(model: &Model, edge: catallax_topology::EdgeId) -> Option<HardwareBox> {
+    use catallax_shapes::Surface;
+    let (Some(from), Some(to)) = crate::geometry::natural_ends(model, edge) else {
+        return None;
+    };
+    if from == to {
+        return None;
+    }
+    let geom = model.geom();
+    let (a, b) = (geom.position(from), geom.position(to));
+    let (normal, ta, tb) = match geom.curve(model.edge(edge).curve) {
+        Curve::Circle(circle) => {
+            let tangent =
+                |p: &catallax_shapes::Point3| circle.normal.cross(&p.minus(&circle.center));
+            (&circle.normal, tangent(&a), tangent(&b))
+        }
+        Curve::Intersection(section) => {
+            let [first, second] = section.surfaces.map(|s| geom.surface(s));
+            let normal = match (first, second) {
+                (Surface::Plane(plane), other) | (other, Surface::Plane(plane))
+                    if matches!(
+                        other,
+                        Surface::Cone(_)
+                            | Surface::Cylinder(_)
+                            | Surface::EllipticCylinder(_)
+                            | Surface::Sphere(_)
+                    ) =>
+                {
+                    &plane.normal
+                }
+                _ => return None,
+            };
+            let tangent =
+                |p: &catallax_shapes::Point3| Some(first.gradient(p)?.cross(&second.gradient(p)?));
+            (normal, tangent(&a)?, tangent(&b)?)
+        }
+        _ => return None,
+    };
+    conic_triangle(
+        point_box(&a),
+        point_box(&b),
+        vector_box(&ta),
+        vector_box(&tb),
+        vector_box(normal),
+    )
+}
+
+/// A box around a conic arc from `a` to `b` with tangents `ta` and `tb`
+/// along it, in a plane of normal `n`. A conic curves one way, and an arc
+/// that turns less than half a turn lies in the triangle of its ends and the
+/// meeting point of its end tangents.
+///
+/// A conic lies on one side of each tangent line, so the side of `b` from
+/// `a`'s tangent gives the way the arc turns, and the tangents at the two
+/// ends then turn that same way by less than half a turn. The products
+/// `n.(ta x (b - a))`, `n.(ta x tb)` and `n.((b - a) x tb)` all share one
+/// strict sign exactly then.
+fn conic_triangle(
+    a: HardwareBox,
+    b: HardwareBox,
+    ta: HardwareBox,
+    tb: HardwareBox,
+    n: HardwareBox,
+) -> Option<HardwareBox> {
+    let dot = |u: HardwareBox, v: HardwareBox| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let cross = |u: HardwareBox, v: HardwareBox| -> HardwareBox {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let chord: HardwareBox = std::array::from_fn(|i| b[i] - a[i]);
+    let turns = [
+        dot(n, cross(ta, chord)),
+        dot(n, cross(ta, tb)),
+        dot(n, cross(chord, tb)),
+    ];
+    if !(turns.iter().all(|s| s.lo() > 0.0) || turns.iter().all(|s| s.hi() < 0.0)) {
+        return None;
+    }
+    // The tangents from a and b meet at a + s ta.
+    let s = turns[2] / turns[1];
+    let corner: HardwareBox = std::array::from_fn(|i| a[i] + ta[i] * s);
+    let bounds: HardwareBox = std::array::from_fn(|i| a[i].hull(&b[i]).hull(&corner[i]));
+    bounds.iter().all(Interval::is_finite).then_some(bounds)
 }
 
 type SharedFaces = (Vec<FaceId>, Vec<FaceId>);
@@ -1473,6 +1634,12 @@ fn section_inputs(
         supports: Vec::new(),
         active: Vec::new(),
         overlapping_coincidence: false,
+        plane_torus_sections: first.iter().chain(second).all(|face| {
+            matches!(
+                model.geom().surface(model.face(*face).surface),
+                catallax_shapes::Surface::Plane(_) | catallax_shapes::Surface::Torus(_)
+            )
+        }),
     };
     let mut regions = RegionCache::for_graph(pass.filters.clone());
     let vertices = arrangement_vertices.unwrap_or_else(|| {
@@ -1975,6 +2142,10 @@ struct PairPass {
     // region, where a carrier can keep a section piece without a potentially
     // meeting generating pair.
     overlapping_coincidence: bool,
+    // Whether every face of both operands lies on a plane or a torus. Only
+    // then does a plane and a torus at an angle to its axis take the traced
+    // section: its curves meet only planes and their own torus quickly.
+    plane_torus_sections: bool,
 }
 
 /// Intersects one face pair's supports and merges what they share into `pass`.
@@ -2044,6 +2215,20 @@ fn face_pair(
                     refusal.code,
                     "intersect.traced-pair-required" | "intersect.unsupported-pair"
                 ) {
+                    return Err(named_pair(model, sa, sb, refusal));
+                }
+                if !pass.plane_torus_sections
+                    && matches!(
+                        (model.geom().surface(sa), model.geom().surface(sb)),
+                        (
+                            catallax_shapes::Surface::Plane(_),
+                            catallax_shapes::Surface::Torus(_)
+                        ) | (
+                            catallax_shapes::Surface::Torus(_),
+                            catallax_shapes::Surface::Plane(_)
+                        )
+                    )
+                {
                     return Err(named_pair(model, sa, sb, refusal));
                 }
                 match catallax_intersect::intersect_surfaces_traced(model.geom_mut(), sa, sb, dec) {
@@ -2342,6 +2527,96 @@ mod tests {
     use catallax_shapes::{
         BSplineSurface, Cylinder, Point3, RationalAtlas, SectionSurface, Vector3,
     };
+
+    #[test]
+    fn a_line_misses_a_box_only_when_none_of_it_is_inside() {
+        let span = |lo: f64, hi: f64| Interval::new(lo, hi).unwrap();
+        let at = |v: f64| Interval::point(v).unwrap();
+        let bounds = [span(-2.0, 2.0), span(-11.0, -10.0), span(8.0, 12.0)];
+        let line = |origin: [f64; 3], direction: [Interval; 3]| {
+            misses_line(&bounds, &origin.map(at), &direction)
+        };
+        // The z axis, and a line through the box along it.
+        assert!(line([0.0, 0.0, -100.0], [at(0.0), at(0.0), at(1.0)]));
+        assert!(!line([0.0, -10.5, 0.0], [at(0.0), at(0.0), at(1.0)]));
+        // Slanted lines through the origin, one into the box and one away.
+        assert!(!line([0.0, 0.0, 0.0], [at(0.0), at(-1.0), at(1.0)]));
+        assert!(line([0.0, 0.0, 0.0], [at(0.0), at(-1.0), at(-1.0)]));
+        // A direction that may be zero constrains nothing, so this line,
+        // which misses the box at x = 5, is not known to.
+        assert!(!line(
+            [5.0, -10.5, 0.0],
+            [span(-1e-9, 1e-9), at(0.0), at(1.0)]
+        ));
+    }
+
+    fn exact(p: [f64; 3]) -> HardwareBox {
+        p.map(|v| Interval::point(v).unwrap())
+    }
+
+    fn holds(bounds: &HardwareBox, p: [f64; 3]) -> bool {
+        (0..3).all(|i| bounds[i].lo() <= p[i] && p[i] <= bounds[i].hi())
+    }
+
+    #[test]
+    fn a_short_conic_arc_lies_in_the_triangle_of_its_end_tangents() {
+        // A circle of radius 10 about the z axis, counterclockwise from
+        // -100 to -80 degrees, and the same ends the long way round.
+        let at = |degrees: f64| {
+            let t = degrees.to_radians();
+            (
+                [10.0 * t.cos(), 10.0 * t.sin(), 0.0],
+                [-t.sin(), t.cos(), 0.0],
+            )
+        };
+        let ((a, ta), (b, tb)) = (at(-100.0), at(-80.0));
+        let up = exact([0.0, 0.0, 1.0]);
+        let short = conic_triangle(exact(a), exact(b), exact(ta), exact(tb), up).unwrap();
+        assert!(holds(&short, at(-90.0).0) && holds(&short, at(-85.0).0));
+        assert!(short[1].lo() > -10.2 && short[1].hi() < -9.8, "{short:?}");
+        assert!(conic_triangle(exact(b), exact(a), exact(tb), exact(ta), up).is_none());
+        // Tangents against the arc's direction describe no arc from a to b.
+        let back = |t: [f64; 3]| exact(t.map(|v| -v));
+        assert!(conic_triangle(exact(a), exact(b), back(ta), back(tb), up).is_none());
+        // A hyperbola branch y^2 - z^2 = 1 in the plane x = 0, from t = 0 to 1.
+        let branch = |t: f64| ([0.0, t.cosh(), t.sinh()], [0.0, t.sinh(), t.cosh()]);
+        let ((a, ta), (b, tb)) = (branch(0.0), branch(1.0));
+        let across = exact([1.0, 0.0, 0.0]);
+        let arc = conic_triangle(exact(a), exact(b), exact(ta), exact(tb), across).unwrap();
+        for t in [0.25, 0.5, 0.75] {
+            assert!(holds(&arc, branch(t).0), "{t}: {arc:?}");
+        }
+    }
+
+    #[test]
+    fn a_cone_face_around_its_axis_keeps_the_apex_in_its_box() {
+        let mut dec = Decider::default();
+        let mut model = Model::new();
+        let r = Rational::from_i64;
+        // Radius 10 at z = 0 and 12 at z = 20: the apex is at z = -100.
+        let body = catallax_topology::cone(
+            &mut model,
+            r(10),
+            r(12),
+            r(20),
+            &catallax_shapes::Pose::identity(),
+        )
+        .unwrap();
+        let face = model
+            .faces_of_body(body)
+            .into_iter()
+            .find(|&face| {
+                matches!(
+                    model.geom().surface(model.face(face).surface),
+                    catallax_shapes::Surface::Cone(_)
+                )
+            })
+            .unwrap();
+        let bounds = ruled_box(&model, face).expect("a box");
+        assert!(holds(&bounds, [0.0, 0.0, -100.0]), "{bounds:?}");
+        let inside = crate::face_point(&mut model, face, &mut dec).unwrap().value;
+        assert!(!crate::carrier_bounds::excludes_point(&bounds, &inside));
+    }
 
     #[test]
     fn open_section_carriers_keep_a_shared_endpoint_without_merging() {

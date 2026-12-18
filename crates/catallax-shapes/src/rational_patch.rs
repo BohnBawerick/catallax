@@ -21,6 +21,7 @@ pub use pair::{
 pub(crate) use pair::{PolynomialBounds, ProjectedJacobian};
 mod differential;
 mod query;
+pub use query::SpanEquation;
 pub(crate) use query::{SplineParameterHits, spline_parameters, spline_points};
 mod range;
 mod ruled;
@@ -31,7 +32,7 @@ pub(crate) use section::{
 };
 pub use section::{
     PatchSectionBranch, RationalPatchSection, SectionBranchApproximation, SectionCandidate,
-    SectionHits, SectionSearch, SectionSurface, SectionTracePiece,
+    SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
 };
 mod ball_bounds;
 mod boundary;
@@ -735,7 +736,10 @@ impl RationalPatch {
             } else {
                 let derivatives = match polynomial {
                     Some(bounds) => bounds.derivatives(&cell, bits, dec)?,
-                    None => carrier.derivatives_on_span(
+                    // The interval quotient rule carries the position. Measured
+                    // from the span's first control, a moved face keeps the
+                    // cover it has in place.
+                    None => carrier.derivatives_on_span_centred(
                         indices,
                         &cell,
                         bits,

@@ -68,8 +68,8 @@ pub use rational_patch::{
     AtlasPairMeeting, OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece,
     PatchPairBranch, PatchPairCurve, PatchPairIntersection, PatchPairSearch, PatchSectionBranch,
     RationalGridEmbedding, RationalPatch, RationalPatchGrid, RationalPatchSection,
-    SectionBranchApproximation, SectionCandidate, SectionHits, SectionSearch, SectionSurface,
-    SectionTracePiece,
+    SectionBranchApproximation, SectionCandidate, SectionHits, SectionModel, SectionSearch,
+    SectionSurface, SectionTracePiece, SpanEquation,
 };
 pub use rolling_envelope::{
     BoundaryRow, ContactBandMoments, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,

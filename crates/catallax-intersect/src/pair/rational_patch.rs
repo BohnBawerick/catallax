@@ -199,6 +199,7 @@ pub(super) fn atlas_pair(
         Ok(AtlasPairMeeting::StraightBorder(curve)) => {
             return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
         }
+        Ok(AtlasPairMeeting::Touch { point, .. }) => return Ok(Plan::point(point)),
         // The exact pair search needs rational coefficients. Atlases with
         // algebraic ones can still be proved apart by their chart hulls.
         Err(refusal) if refusal.code == "intersect.spline-pair-irrational" => {

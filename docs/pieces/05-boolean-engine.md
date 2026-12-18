@@ -135,6 +135,15 @@ The path polynomial is unchanged. Its plane equation, finite-arc checks,
 permitted source contact and strict destination exclusion still apply; no
 carrier or canonical witness is removed.
 
+A section of finite patches has no equations. A chart path clears it when, for
+every span of its patches, the span's surface continued over its parameter
+plane gives a polynomial along the path with one strict sign on [0, 1]
+(`RationalPatch::span_equations_along`). A path that starts on the section
+itself starts on the spans whose closed rectangles hold the start's
+parameters; only those spans' polynomials take a zero constant term for the
+permitted source contact. A joined face of one chart winds through that
+chart's proved embedding projection, as a single patch does.
+
 Clearance requires every barrier to be excluded, so barrier order affects only
 cost. One witness search keeps its own barrier order. A barrier that blocks a
 candidate moves first, and the remaining barriers keep their order. Every
@@ -317,6 +326,20 @@ circular-segment correction. An oriented arc minus its chord bounds the part of
 the disk on the arc side of that chord. Disk and half-plane signs therefore give
 the correction without constructing an auxiliary intersection. Minor and major
 arcs, reversed uses and seamed complete circles use the same rule.
+
+A point on a cone face whose cone has no rational definition is probed along
+the ray from the apex through it, which lies on the cone, before any plane
+through it. The nearest transverse boundary crossing away from the apex, or
+else towards it, places the point; a ray that meets no boundary arc places it
+outside.
+
+Shared-face membership in the section graph skips a face whose hardware box
+leaves the point out. A plane face takes the box of its boundary edges. A cone
+or cylinder face takes the box of its boundary arcs, with the apex added unless
+the boundary's box misses the cone's axis. A circle arc or plane section of a
+cone, cylinder or sphere that turns less than half a turn is boxed by the
+triangle of its ends and the meeting point of its end tangents; any other edge
+by its whole carrier. The boxes use cached hardware enclosures only.
 
 The circular-arc extension is enabled only when every trim in the complete face
 or signature batch has a native line/circle carrier. An unsupported trim keeps

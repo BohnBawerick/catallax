@@ -134,7 +134,8 @@ pub struct OrientedEdge {
 /// A face boundary.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FaceLoop {
-    /// True for `FACE_OUTER_BOUND`.
+    /// True for `FACE_OUTER_BOUND`. A file need not mark the outer bound; see
+    /// [`Face::outer_bound`].
     pub outer: bool,
     /// The bound's orientation against its loop.
     pub orientation: bool,
@@ -155,6 +156,73 @@ pub struct Face {
     pub same_sense: bool,
     /// Boundaries in file order.
     pub loops: Vec<FaceLoop>,
+}
+
+impl Face {
+    /// The index of the face's outer bound. STEP's `FACE_OUTER_BOUND` is
+    /// optional, and Catallax's own exporter writes every bound as `FACE_BOUND`.
+    /// A face that declares no outer bound and has only one takes that one, as
+    /// the exact reader does. On a plane with several undeclared bounds, all
+    /// of them closed polygons of lines, the outer bound encloses the largest
+    /// area, since every other bound lies inside it. Any other face without a
+    /// declaration has no outer bound by this rule.
+    pub fn outer_bound(&self) -> Option<usize> {
+        if let Some(declared) = self.loops.iter().position(|bound| bound.outer) {
+            return Some(declared);
+        }
+        if self.loops.len() == 1 {
+            return Some(0);
+        }
+        let Surface::Plane(plane) = &self.surface else {
+            return None;
+        };
+        let mut largest: Option<(usize, Rational)> = None;
+        let mut tied = false;
+        for (index, bound) in self.loops.iter().enumerate() {
+            if bound.vertex.is_some()
+                || bound.edges.len() < 3
+                || !bound
+                    .edges
+                    .iter()
+                    .all(|e| matches!(e.curve, Curve::Line(..)))
+            {
+                return None;
+            }
+            let mut twice = [Rational::zero(), Rational::zero(), Rational::zero()];
+            for e in &bound.edges {
+                let (from, to) = if e.forward {
+                    (&e.start.point, &e.end.point)
+                } else {
+                    (&e.end.point, &e.start.point)
+                };
+                let step = crate::exact::cross(from, to);
+                twice = std::array::from_fn(|i| &twice[i] + &step[i]);
+            }
+            let area = crate::exact::dot(&twice, &plane.axis).abs();
+            match &largest {
+                Some((_, most)) if &area == most => tied = true,
+                Some((_, most)) if &area < most => {}
+                _ => {
+                    largest = Some((index, area));
+                    tied = false;
+                }
+            }
+        }
+        largest.filter(|_| !tied).map(|(index, _)| index)
+    }
+
+    /// The bounds with the outer one first and the rest in file order. Every
+    /// declared `FACE_OUTER_BOUND` comes first; without one,
+    /// [`Face::outer_bound`] chooses.
+    pub(crate) fn outer_first(&self) -> Vec<&FaceLoop> {
+        let mut bounds: Vec<_> = self.loops.iter().enumerate().collect();
+        if self.loops.iter().any(|bound| bound.outer) {
+            bounds.sort_by_key(|(_, bound)| !bound.outer);
+        } else if let Some(outer) = self.outer_bound() {
+            bounds.sort_by_key(|&(index, _)| index != outer);
+        }
+        bounds.into_iter().map(|(_, bound)| bound).collect()
+    }
 }
 
 /// One `MANIFOLD_SOLID_BREP` with its closed shell.
@@ -1189,5 +1257,101 @@ ENDSEC;",
                 "#{other}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod outer_bound_tests {
+    use super::*;
+
+    fn r(s: &str) -> Rational {
+        Rational::parse(s).unwrap()
+    }
+
+    fn ring(points: &[[&str; 2]], outer: bool) -> FaceLoop {
+        let vertices: Vec<Vertex> = points
+            .iter()
+            .map(|p| Vertex {
+                name: format!("{}_{}", p[0], p[1]),
+                point: [r(p[0]), r(p[1]), Rational::zero()],
+            })
+            .collect();
+        let edges = (0..vertices.len())
+            .map(|i| {
+                let (a, b) = (&vertices[i], &vertices[(i + 1) % vertices.len()]);
+                OrientedEdge {
+                    edge: format!("{}-{}", a.name, b.name),
+                    start: a.clone(),
+                    end: b.clone(),
+                    curve_same_sense: true,
+                    curve: Curve::Line(a.point.clone(), crate::exact::sub(&b.point, &a.point)),
+                    forward: true,
+                }
+            })
+            .collect();
+        FaceLoop {
+            outer,
+            orientation: true,
+            edges,
+            vertex: None,
+        }
+    }
+
+    fn face(surface: Surface, loops: Vec<FaceLoop>) -> Face {
+        Face {
+            name: "face".into(),
+            surface,
+            same_sense: true,
+            loops,
+        }
+    }
+
+    fn placement() -> Placement {
+        Placement {
+            origin: [r("0"), r("0"), r("0")],
+            axis: [r("0"), r("0"), r("1")],
+            ref_dir: [r("1"), r("0"), r("0")],
+        }
+    }
+
+    #[test]
+    fn a_face_without_a_declared_outer_bound_takes_its_only_or_enclosing_bound() {
+        let plane = |loops| face(Surface::Plane(placement()), loops);
+        let square = [["0", "0"], ["10", "0"], ["10", "10"], ["0", "10"]];
+        let hole = [["2", "2"], ["2", "4"], ["4", "4"], ["4", "2"]];
+        let other = [["6", "6"], ["6", "8"], ["8", "8"], ["8", "6"]];
+        // A declared outer bound wins, whatever it encloses.
+        let declared = plane(vec![ring(&square, false), ring(&hole, true)]);
+        assert_eq!(declared.outer_bound(), Some(1));
+        // A face's only bound is its outer bound.
+        assert_eq!(plane(vec![ring(&hole, false)]).outer_bound(), Some(0));
+        // Among polygons the outer bound encloses the largest area, in either order.
+        let late = plane(vec![
+            ring(&hole, false),
+            ring(&square, false),
+            ring(&other, false),
+        ]);
+        assert_eq!(late.outer_bound(), Some(1));
+        let first: Vec<_> = late
+            .outer_first()
+            .iter()
+            .map(|b| b.edges[0].edge.clone())
+            .collect();
+        assert_eq!(first, ["0_0-10_0", "2_2-2_4", "6_6-6_8"]);
+        assert_eq!(
+            plane(vec![ring(&square, false), ring(&hole, false)]).outer_bound(),
+            Some(0)
+        );
+        // Equal areas, or a curved face, decide nothing.
+        assert_eq!(
+            plane(vec![ring(&hole, false), ring(&other, false)]).outer_bound(),
+            None
+        );
+        let cylinder = face(
+            Surface::Cylinder(placement(), r("5")),
+            vec![ring(&square, false), ring(&hole, false)],
+        );
+        assert_eq!(cylinder.outer_bound(), None);
+        assert_eq!(cylinder.outer_first().len(), 2);
     }
 }

@@ -243,6 +243,11 @@ impl RationalAtlas {
     /// the faces cross there and the segment is their entire intersection.
     /// If the proof is inapplicable or declines, uses
     /// [the cached-span cell search](Self::patch_meeting_with_cached_spans).
+    /// Where that search stops at an exact tangent contact, and the faces are
+    /// polynomial graphs over one common affine projection whose height
+    /// difference is definite there, the answer is that contact alone, as
+    /// [`AtlasPairMeeting::Touch`]. Otherwise the contact refuses with
+    /// `intersect.spline-pair-tangent`, as it does for the other entry points.
     pub fn patch_meeting_with_border(
         &self,
         other: &Self,

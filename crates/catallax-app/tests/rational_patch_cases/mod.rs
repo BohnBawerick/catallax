@@ -25,6 +25,12 @@ pub enum Roof {
     NonuniformBump,
     JoinedDegreeElevated,
     JoinedNonlinear,
+    /// `z = 1 + 4 x(1-x) y(1-y)` on one biquadratic span. A horizontal
+    /// plane cuts it along a curve of genus one, which no rational
+    /// parameterisation follows.
+    Dome,
+    /// The same dome with a knot inserted at `x = 1/2`, so two spans.
+    SplitDome,
 }
 
 pub struct Fixture {
@@ -116,6 +122,8 @@ pub fn solid(kind: Roof) -> Fixture {
     let mut model = Model::new();
     let joined = matches!(kind, Roof::JoinedDegreeElevated | Roof::JoinedNonlinear);
     let bump = matches!(kind, Roof::NonuniformBump);
+    let dome = matches!(kind, Roof::Dome | Roof::SplitDome);
+    let split = matches!(kind, Roof::SplitDome);
     let xs = if joined {
         vec![r("0"), r("1/2"), r("1")]
     } else {
@@ -125,6 +133,8 @@ pub fn solid(kind: Roof) -> Fixture {
     let height = |x: &Rational, y: &Rational| {
         if bump {
             r("1") + x * &(&r("1") - x)
+        } else if dome {
+            r("1") + &(&(x * &(&r("1") - x)) * &(y * &(&r("1") - y))) * &r("4")
         } else {
             r("1") + x * y
         }
@@ -160,11 +170,15 @@ pub fn solid(kind: Roof) -> Fixture {
                 || matches!(kind, Roof::JoinedNonlinear) && i == 1;
             let ys = if elevated {
                 vec![r("0"), r("2/3"), r("1")]
+            } else if dome {
+                vec![r("0"), r("1/2"), r("1")]
             } else {
                 vec![r("0"), r("1")]
             };
             let weights = if elevated {
                 vec![r("1"), r("3/2"), r("2")]
+            } else if dome {
+                vec![r("1"); 3]
             } else if weighted {
                 vec![r("1"), r("2")]
             } else {
@@ -172,15 +186,34 @@ pub fn solid(kind: Roof) -> Fixture {
             };
             let cx = if bump {
                 vec![r("0"), r("1/6"), r("2/3"), r("1")]
+            } else if split {
+                vec![r("0"), r("1/4"), r("3/4"), r("1")]
+            } else if dome {
+                vec![r("0"), r("1/2"), r("1")]
             } else {
                 vec![xs[i].clone(), xs[i + 1].clone()]
             };
             let cz = [r("1"), r("7/6"), r("4/3"), r("1")];
             let mut controls = Vec::new();
             let mut all_weights = Vec::new();
+            // The dome's middle control column is 1, 2, 1 across, and 1, 3/2,
+            // 3/2, 1 once a knot splits it.
+            let middle = |row: usize| {
+                if split {
+                    [r("1"), r("3/2"), r("3/2"), r("1")][row].clone()
+                } else {
+                    [r("1"), r("2"), r("1")][row].clone()
+                }
+            };
             for (row, x) in cx.iter().enumerate() {
-                for (y, weight) in ys.iter().zip(&weights) {
-                    let z = if bump { cz[row].clone() } else { height(x, y) };
+                for (column, (y, weight)) in ys.iter().zip(&weights).enumerate() {
+                    let z = if bump {
+                        cz[row].clone()
+                    } else if dome {
+                        if column == 1 { middle(row) } else { r("1") }
+                    } else {
+                        height(x, y)
+                    };
                     controls.push(Point3::new(x.clone().into(), y.clone().into(), z.into()));
                     all_weights.push(Real::from_rational(weight.clone()));
                 }
@@ -189,17 +222,26 @@ pub fn solid(kind: Roof) -> Fixture {
                 ["2/3", "2/3", "2/3", "1", "5/3", "5/3", "5/3"]
                     .map(r)
                     .to_vec()
+            } else if split {
+                ["2/3", "2/3", "2/3", "7/6", "5/3", "5/3", "5/3"]
+                    .map(r)
+                    .to_vec()
+            } else if dome {
+                ["2/3", "2/3", "2/3", "5/3", "5/3", "5/3"].map(r).to_vec()
             } else {
                 ["2/3", "2/3", "5/3", "5/3"].map(r).to_vec()
             };
-            let v_knots = if elevated {
+            let v_knots = if elevated || dome {
                 ["-2", "-2", "-2", "7", "7", "7"].map(r).to_vec()
             } else {
                 ["-2", "-2", "7", "7"].map(r).to_vec()
             };
             RationalPatch::new(
                 BSplineSurface::new(
-                    [if bump { 2 } else { 1 }, if elevated { 2 } else { 1 }],
+                    [
+                        if bump || dome { 2 } else { 1 },
+                        if elevated || dome { 2 } else { 1 },
+                    ],
                     [u_knots, v_knots],
                     [cx.len(), ys.len()],
                     controls,

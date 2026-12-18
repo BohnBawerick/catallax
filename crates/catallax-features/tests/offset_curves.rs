@@ -2,9 +2,11 @@
 //! along a direction, then imprinted on a part or used to split it. Each
 //! example builds through `evaluate_incremental_outcome` and rebuilds from
 //! its checkpoint after one edit.
+use catallax_boolean::{Containment, classify_point};
 use catallax_features::{EvaluationCheckpoint, EvaluationOutcome, evaluate_incremental_outcome};
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_numbers::{Decider, Outcome, Rational, with_operation_budget};
 use catallax_recipe::{Origin, Recipe, Role, StepId};
+use catallax_shapes::RPoint3;
 use catallax_topology::BodyKind;
 use serde_json::{Value, json};
 
@@ -557,4 +559,121 @@ fn o6_folds_and_tangents_along_the_direction_refuse() {
     let mut doc: Value = serde_json::from_str(&along.to_text()).unwrap();
     doc["steps"][1]["tolerance"] = json!("1");
     assert!(Recipe::parse(&doc.to_string()).is_err());
+}
+
+/// O7: a curved wall cut from a block by two splits. The path enters and
+/// leaves the block straight and bends between; the block is split by the
+/// sheet of its offset either way, keeping the material between them.
+fn o7_path() -> Value {
+    json!({"id": "p", "op": "path", "start": ["-5", "12", "10"], "segments": [
+        {"kind": "line", "id": "in", "to": ["5", "12", "10"]},
+        spline("s", json!([["5", "12", "10"], ["15", "12", "10"], ["25", "16", "10"], ["35", "16", "10"]])),
+        {"kind": "line", "id": "out", "to": ["45", "16", "10"]}]})
+}
+
+fn o7(distance: &str) -> Recipe {
+    let minus = format!("-{distance}");
+    // Travelling +x with +z, a sheet's normal points to -y: the wall lies
+    // below the right offset's sheet and above the left one's.
+    recipe(
+        "wall",
+        json!([block("b", ["40", "30", "10"]), o7_path(),
+            offset("right", "p", distance),
+            offset("left", "p", &minus),
+            {"id": "w1", "op": "split", "target": "b", "path": "right",
+             "direction": ["0", "0", "1"], "keep": "below"},
+            {"id": "wall", "op": "split", "target": "w1", "path": "left",
+             "direction": ["0", "0", "1"], "keep": "above"}]),
+    )
+}
+
+fn located(checkpoint: &EvaluationCheckpoint, point: [f64; 3]) -> Containment {
+    let built = checkpoint.built();
+    let mut model = built.model.clone();
+    let [x, y, z] = point.map(|c| Rational::from_f64_exact(c).unwrap());
+    match classify_point(
+        &mut model,
+        built.result,
+        &RPoint3::new(x, y, z),
+        &mut Decider::default(),
+    ) {
+        Outcome::Proven(containment) => containment,
+        other => panic!("{point:?}: {other:?}"),
+    }
+}
+
+/// The wall holds the points within `distance - 1/20` of the path in plan
+/// and none of those at `distance + 1/20`, at stations along the spline and
+/// on both straight pieces, halfway up the block.
+fn wall_width(checkpoint: &EvaluationCheckpoint, distance: f64) {
+    // x runs linearly along the spline, so u is (x - 5) / 30.
+    let at = |u: f64| -> ([f64; 2], [f64; 2]) {
+        let y = [12.0, 12.0, 16.0, 16.0];
+        let b = [
+            (1.0 - u).powi(3),
+            3.0 * u * (1.0 - u).powi(2),
+            3.0 * u * u * (1.0 - u),
+            u.powi(3),
+        ];
+        let d = [(1.0 - u).powi(2), 2.0 * u * (1.0 - u), u * u];
+        let slope = 3.0 * (0..3).map(|k| d[k] * (y[k + 1] - y[k])).sum::<f64>() / 30.0;
+        let point = [5.0 + 30.0 * u, (0..4).map(|k| b[k] * y[k]).sum()];
+        let length = slope.hypot(1.0);
+        (point, [slope / length, -1.0 / length])
+    };
+    let mut stations: Vec<([f64; 2], [f64; 2])> =
+        (1..10).map(|i| at(f64::from(i) / 10.0)).collect();
+    stations.push(([2.0, 12.0], [0.0, -1.0]));
+    stations.push(([38.0, 16.0], [0.0, -1.0]));
+    for (point, normal) in stations {
+        for side in [-1.0, 1.0] {
+            for (reach, expected) in [
+                (distance - 0.05, Containment::Inside),
+                (distance + 0.05, Containment::Outside),
+            ] {
+                let p = [
+                    point[0] + side * reach * normal[0],
+                    point[1] + side * reach * normal[1],
+                    5.0,
+                ];
+                assert_eq!(located(checkpoint, p), expected, "{p:?} at {reach}");
+            }
+        }
+    }
+}
+
+#[test]
+fn o7_two_splits_cut_a_curved_wall_and_follow_an_edit() {
+    // Each sheet leaves one cut face per piece of its offset inside the
+    // block: the straight piece in, each fitted span of the spline, and the
+    // straight piece out. The block keeps its top, bottom and two ends.
+    let pieces = |distance: &str| -> usize {
+        offset_of(&o7_path(), distance)
+            .segments
+            .iter()
+            .map(|segment| match segment {
+                catallax_recipe::PathSegment::Spline { degree, knots, .. } => {
+                    (knots.len() - 2 * (degree + 1)) / degree + 1
+                }
+                _ => 1,
+            })
+            .sum()
+    };
+    let cut = |step: &str| origin(step, Role::Cut);
+    let first = build(&o7("3"), None);
+    let (right, left) = (pieces("3"), pieces("-3"));
+    faces(
+        &first,
+        4 + right + left,
+        &[(cut("w1"), right), (cut("wall"), left)],
+    );
+    wall_width(&first, 3.0);
+    let edited = build(&o7("5/2"), Some(first));
+    let (right, left) = (pieces("5/2"), pieces("-5/2"));
+    faces(
+        &edited,
+        4 + right + left,
+        &[(cut("w1"), right), (cut("wall"), left)],
+    );
+    wall_width(&edited, 2.5);
 }

@@ -11,6 +11,7 @@ Status: built and tested. The example list below was proposed by this lane and i
 - **Offset rule.** Each point `c` with tangent `T` moves to `c + s N`, with `N` the unit vector along `T × d`. Heights along `d` stay. Outside a corner, an exact arc of radius `|s|` about the corner joins the two offsets. Inside, both stop where they cross, seen along `d`.
 - **Fit and proof** (`catallax_shapes::curve_offset`, [piece 2](../pieces/02-shapes.md#curve-offsets)). Each arc or spline segment is fitted with cubic Hermite pieces whose points lie on a dyadic grid. Each piece is proved within the tolerance of the true offset at the same parameter, by the signs of Bernstein coefficients in exact rational arithmetic. Regularity is proved first: `d` is never along the tangent, and the offset does not fold. Each join point is proved within an eighth of the tolerance.
 - **Imprinting consecutive splines.** An imprint of a path whose spline segments follow each other refused with `boolean.imprint-ambiguous`, because the boolean curve-pair solver had no rule for two splines. `catallax_intersect::native_spline_end_meetings` now proves, where it can, that two splines meet only at the ends they share ([piece 5](../pieces/05-boolean-engine.md)). It runs only where the solver refused before. Authored paths with consecutive splines gain from it too.
+- **Splitting by an offset's sheet.** Two kernel gaps stopped a split by the sheet of a fitted offset; the number of spans did not. First, a plane section of a span's ruled patch found a ruling where the span's parameter is a root of a cubic, then recovered the ruling's ends by a point inverse whose zero proof used up the allowance: a block split by the sheet of one exact cubic span exhausted 1.5 billion work in a third of a second. The section now keeps the parameters it found (`RationalPatchSection::curve_ends`, [piece 4](../pieces/04-intersections.md)). Second, where two segments of a path join tangentially, the section of one sheet face touches the next face along the ruling they share, and no query decided that contact: `shapes.rational-patch-unproven` for a line, `intersect.parametric-surface` for a spline. `catallax_intersect::native_translation_meetings` now decides it from the shadows along the sweep, only where the general query refused ([piece 5](../pieces/05-boolean-engine.md)). With both, a block splits by the sheet of a line, a cubic in two spans and a line in 162,260 work, and by the sheet of an offset of such a path in 2,802,336.
 
 ## The examples
 
@@ -24,10 +25,13 @@ Each recipe example builds through `evaluate_incremental_outcome` within 100 mil
 | O4 a closed loop of four cubic splines near a circle of radius 8, offset 2 outward and inward; all three loops imprinted | distance 2 to 3 | both offsets close; distance check; the ring between them has the area 2 s L of the loop's length L within 0.01 mm²; top in four; STEP | 54,071,655 and 79,336,813 |
 | O5 a spline rising from z = 2 to 6, offset 4 square to z | the rise 6 to 9 | distance check in plan; heights kept along it | 251,631 each |
 | O6 refusals | none | an offset of 8 inside a bend of radius about 7: `offset.curve-folds`; a line along `d`: `offset.direction-along-tangent`; a tolerance at least the distance: recipe error | |
+| O7 a curved wall: a path in straight, along a cubic and out straight, offset 3 both ways; the block split by the sheet of each offset, keeping the material between | distance 3 to 5/2 | each split leaves one cut face per piece of its offset; at eleven stations along the path, points 1/20 inside the wall on either side classify inside and points 1/20 outside classify outside | 16,205,514 and 12,506,947 |
 
 The distance check is independent of the fit: the test evaluates the offset's own lines, arcs and Bézier spans from their stored controls, and measures the plan distance from each sample to a 2,000-point polyline of the source.
 
-O2 imprints only the offsets. The source path holds an exact arc beside a spline, and the curve-pair solver has no rule for a circle and a spline; the offsets replace the arc by fitted cubic spans. A split by the sheet of a fitted offset is slow, because each cubic span sweeps its own ruled patch: a slab split by a 14-span offset sheet did not finish inside 400 million work. The examples therefore imprint.
+O2 imprints only the offsets. The source path holds an exact arc beside a spline, and the curve-pair solver has no rule for a circle and a spline; the offsets replace the arc by fitted cubic spans.
+
+O7 is checked by exact point classification: a trimmed spline cut face has no volume integral or STEP writer yet, as for [P19's C2](p19-surface-tools.md). Its path enters and leaves the block straight, and its rise of 4 stays below the wall's thickness of 6. A spline face that meets a plane face where the spline's parameter is a root of a cubic gives a point that two meetings find, and proving the two equal still exhausts the allowance ([RECIPE.md section 4.24](../RECIPE.md#424-split)). The same wall with a rise of 8, where each offset's straight faces cross the other offset's spline faces, exhausts 100 million work at the second split, and so does a split by one cubic span that runs to the block's ends.
 
 ## Generated set
 
@@ -65,5 +69,8 @@ At that revision `cargo clippy --workspace --all-targets -- -D warnings` is clea
 cargo test --release -p catallax-shapes --test curve_offset
 cargo test --release -p catallax-intersect --test spline_end_meetings
 CX_OFFSET_CURVES_STEP=out cargo test --release -p catallax-features --test offset_curves
+cargo test --release -p catallax-features --test surface_tools
+cargo test --release -p catallax-intersect --test translation_meetings
+cargo test --release -p catallax-shapes --test atlas_axis_sections
 python tools/step-regressions/check_offset_curves.py out   # OCP 8.0.1.1 (cadquery-ocp)
 ```

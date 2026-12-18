@@ -680,9 +680,7 @@ fn planar_definition(
             Ok(result)
         };
         let mut loops = Vec::new();
-        let mut boundaries: Vec<_> = face.loops.iter().collect();
-        boundaries.sort_by_key(|bound| !bound.outer);
-        for bound in boundaries {
+        for bound in face.outer_first() {
             if bound.vertex.is_some() {
                 return Err(unsupported(
                     "vertex-loop faces are outside this numerical family",

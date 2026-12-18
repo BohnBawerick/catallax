@@ -570,3 +570,86 @@ fn close_meetings_in_neighbouring_spans_are_both_kept_in_either_direction() {
         assert_eq!(xs[0] < xs[1], xs == sorted);
     }
 }
+
+/// A biquadratic graph over the square `[-2, 2]^2` with the given heights,
+/// controls in u-major order.
+fn graph(heights: [i64; 9], dec: &mut Decider) -> RationalAtlas {
+    let knots = || [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
+    let controls = (0..9i64)
+        .map(|k| {
+            let (i, j) = (k / 3, k % 3);
+            Point3::new(
+                Real::from_i64(2 * i - 2),
+                Real::from_i64(2 * j - 2),
+                Real::from_i64(heights[k as usize]),
+            )
+        })
+        .collect();
+    let source = BSplineSurface::new(
+        [2, 2],
+        [knots(), knots()],
+        [3, 3],
+        controls,
+        vec![Real::one(); 9],
+        dec,
+    )
+    .unwrap();
+    let [atlas]: [RationalAtlas; 1] = RationalAtlas::partition(source, [false; 2], dec)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    atlas
+}
+
+#[test]
+fn opposed_paraboloids_touch_at_their_apex_only() {
+    // z = x^2 + y^2 and z = -(x^2 + y^2): the SSI corpus pair
+    // c3n_parab_parab_apex. Their height difference 2 (x^2 + y^2) is a
+    // definite quadratic, so the only meeting is the origin.
+    let mut dec = Decider::default();
+    let bowl = [8, 0, 8, 0, -8, 0, 8, 0, 8];
+    let up = graph(bowl, &mut dec);
+    let down = graph(bowl.map(|z| -z), &mut dec);
+    let zero = Rational::zero();
+    let (meeting, work) =
+        with_operation_budget(20_000_000, || up.patch_meeting_with_border(&down, &mut dec));
+    let AtlasPairMeeting::Touch { point, refusal } = meeting.unwrap() else {
+        panic!("expected an isolated touch")
+    };
+    assert_eq!(point.rational_components().unwrap(), [&zero, &zero, &zero]);
+    assert_eq!(refusal.code, "intersect.spline-pair-tangent");
+    assert!(!work.exhausted);
+    // Without an operation allowance the touch proof does not run.
+    let plain = up.patch_meeting_with_border(&down, &mut dec);
+    assert!(matches!(plain, Err(refusal) if refusal.code == "intersect.spline-pair-tangent"));
+    let mut geom = GeomStore::new();
+    let [a, b] = [up, down].map(|atlas| geom.add_surface(Surface::BSpline(atlas.into())));
+    let (answer, _) =
+        with_operation_budget(20_000_000, || intersect_surfaces(&mut geom, a, b, &mut dec));
+    let answer = answer.unwrap();
+    assert!(answer.is_exact());
+    let SurfacePair::Meets(components) = answer.value else {
+        panic!("expected the touch point")
+    };
+    let [Component::Point { point }] = &components[..] else {
+        panic!("expected one point and no curve")
+    };
+    assert_eq!(
+        geom.position(*point).rational_components().unwrap(),
+        [&zero, &zero, &zero]
+    );
+}
+
+#[test]
+fn crossing_saddles_keep_the_tangent_contact_refusal() {
+    // z = x^2 - y^2 and its mirror cross along two lines through the apex,
+    // where their normals are parallel. The difference is indefinite, so no
+    // isolated touch is proved and the refusal stays.
+    let mut dec = Decider::default();
+    let saddle = [0, 8, 0, -8, 0, -8, 0, 8, 0];
+    let up = graph(saddle, &mut dec);
+    let down = graph(saddle.map(|z| -z), &mut dec);
+    let (meeting, _) =
+        with_operation_budget(20_000_000, || up.patch_meeting_with_border(&down, &mut dec));
+    assert!(matches!(meeting, Err(refusal) if refusal.code == "intersect.spline-pair-tangent"));
+}

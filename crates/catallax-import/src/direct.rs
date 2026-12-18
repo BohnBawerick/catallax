@@ -709,7 +709,7 @@ fn polygon_winding(
     let Surface::Plane(plane) = &face.surface else {
         return Ok(None);
     };
-    let Some(boundary) = face.loops.iter().find(|b| b.outer) else {
+    let Some(boundary) = face.outer_bound().map(|outer| &face.loops[outer]) else {
         return Ok(None);
     };
     if boundary

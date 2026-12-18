@@ -34,7 +34,7 @@ use catallax_topology::{
     Body, BodyId, BodyKind, Edge, EdgeId, FaceId, Loop, Lump, Model, Sense, Shell, Vertex, VertexId,
 };
 
-type P2 = [Rational; 2];
+pub(super) type P2 = [Rational; 2];
 type P3 = [Rational; 3];
 
 /// Halvings of a Bezier side before its curvature sign counts as unknown.
@@ -88,16 +88,16 @@ pub(crate) struct Fitted {
 fn add2(a: &P2, b: &P2) -> P2 {
     [&a[0] + &b[0], &a[1] + &b[1]]
 }
-fn sub2(a: &P2, b: &P2) -> P2 {
+pub(super) fn sub2(a: &P2, b: &P2) -> P2 {
     [&a[0] - &b[0], &a[1] - &b[1]]
 }
 fn scale2(a: &P2, s: &Rational) -> P2 {
     [&a[0] * s, &a[1] * s]
 }
-fn dot2(a: &P2, b: &P2) -> Rational {
+pub(super) fn dot2(a: &P2, b: &P2) -> Rational {
     &a[0] * &b[0] + &a[1] * &b[1]
 }
-fn cross2(a: &P2, b: &P2) -> Rational {
+pub(super) fn cross2(a: &P2, b: &P2) -> Rational {
     &a[0] * &b[1] - &a[1] * &b[0]
 }
 /// The quarter turn to the left.
@@ -136,10 +136,10 @@ fn rational(value: &Real) -> Result<Rational, Refusal> {
         .as_rational()
         .ok_or_else(|| bad("a fitted spline prism shell needs rational section geometry"))
 }
-fn rpoint(p: &Point3) -> Result<P3, Refusal> {
+pub(super) fn rpoint(p: &Point3) -> Result<P3, Refusal> {
     Ok([rational(&p.x)?, rational(&p.y)?, rational(&p.z)?])
 }
-fn rvector(v: &Vector3) -> Result<P3, Refusal> {
+pub(super) fn rvector(v: &Vector3) -> Result<P3, Refusal> {
     Ok([rational(&v.x)?, rational(&v.y)?, rational(&v.z)?])
 }
 fn point(p: &P3) -> Point3 {
@@ -158,7 +158,7 @@ fn vector(v: &P3) -> Vector3 {
 }
 
 /// An upper bound on the square root of a nonnegative rational.
-fn root_upper(value: &Rational, dec: &mut Decider) -> Result<Rational, Refusal> {
+pub(super) fn root_upper(value: &Rational, dec: &mut Decider) -> Result<Rational, Refusal> {
     if value.is_zero() {
         return Ok(Rational::zero());
     }
@@ -440,7 +440,7 @@ fn orientation(sides: &[Side], dec: &mut Decider) -> Result<Sign, Refusal> {
 }
 
 /// The inward offset of one side by the shell thickness.
-enum Offset {
+pub(super) enum Offset {
     /// Points `q` with `normal . q = level`, the normal of unit length.
     Line { normal: P2, level: Rational },
     /// A clamped polynomial B-spline in section coordinates, in the loop's
@@ -462,7 +462,7 @@ impl Offset {
 }
 
 /// The point of a clamped B-spline at an exact parameter in its domain.
-fn spline_at(degree: usize, knots: &[Rational], controls: &[P2], u: &Rational) -> P2 {
+pub(super) fn spline_at(degree: usize, knots: &[Rational], controls: &[P2], u: &Rational) -> P2 {
     let n = controls.len();
     let mut span = degree;
     while span + 1 < n && knots[span + 1] <= *u {
@@ -695,12 +695,12 @@ fn curve_offset(
 
 /// Where the inward offsets of two neighbouring sides meet: the corner, and
 /// the parameters it trims a curved offset at.
-struct Corner {
-    point: P2,
+pub(super) struct Corner {
+    pub(super) point: P2,
     /// On the offset of the side ending here.
-    before: Option<Rational>,
+    pub(super) before: Option<Rational>,
     /// On the offset of the side starting here.
-    after: Option<Rational>,
+    pub(super) after: Option<Rational>,
 }
 
 /// The point of a line offset nearest to `p`; exact, as the normal is a unit.
@@ -850,7 +850,7 @@ fn end_of(curve: (usize, &[Rational], &[P2])) -> Rational {
     curve.1[curve.1.len() - 1].clone()
 }
 
-fn corner(
+pub(super) fn corner(
     before: &Offset,
     after: &Offset,
     vertex: &P2,
@@ -1029,7 +1029,7 @@ fn line_wall(ends: [&P2; 2], frame: &Frame, levels: [&Rational; 2], bound: Ratio
     }
 }
 
-fn inner(step: &StepId, origins: &[Origin]) -> Vec<Origin> {
+pub(super) fn inner(step: &StepId, origins: &[Origin]) -> Vec<Origin> {
     origins
         .iter()
         .map(|of| Origin {

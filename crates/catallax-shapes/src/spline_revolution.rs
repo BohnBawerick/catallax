@@ -83,6 +83,8 @@ struct Data {
     carrier: BSplineSurface,
     poles: [bool; 2],
     atlas: Option<RationalAtlas>,
+    // A copy whose carrier is a file's decimal rounding of this surface's.
+    written: bool,
 }
 
 /// The full turn of a regular polynomial B-spline meridian about an axis in
@@ -171,6 +173,46 @@ impl SplineRevolution {
                 carrier,
                 poles,
                 atlas: None,
+                written: false,
+            }),
+        })
+    }
+
+    /// The surface as a file holds it: `carrier` is the decimal rounding of
+    /// this carrier, whose knots a writer may round and whose redundant knots
+    /// it may remove. The meridian and the frame stay the exact ones it was
+    /// rounded from; queries that read them refuse on this copy. A pole row
+    /// must still be one point.
+    pub fn written(&self, carrier: BSplineSurface, dec: &mut Decider) -> Result<Self, Refusal> {
+        if carrier.degrees() != self.data.carrier.degrees() {
+            return Err(bad("a written revolution keeps its degrees"));
+        }
+        let [rows, columns] = carrier.control_count();
+        for (pole, row) in self.data.poles.iter().zip([0, rows - 1]) {
+            if !*pole {
+                continue;
+            }
+            dec.charge_work(columns as u64)?;
+            let at = |j: usize| carrier.controls()[row * columns + j].rational_components();
+            let first = at(0).ok_or_else(|| bad("a written pole needs rational controls"))?;
+            if (1..columns).any(|j| at(j) != Some(first)) {
+                return Err(bad("rounding split a pole row"));
+            }
+        }
+        let data = &self.data;
+        Ok(Self {
+            data: Arc::new(Data {
+                degree: data.degree,
+                knots: data.knots.clone(),
+                radii: data.radii.clone(),
+                heights: data.heights.clone(),
+                origin: data.origin.clone(),
+                axis: data.axis.clone(),
+                radial: data.radial.clone(),
+                carrier,
+                poles: data.poles,
+                atlas: None,
+                written: true,
             }),
         })
     }
@@ -178,7 +220,7 @@ impl SplineRevolution {
     /// The same surface with a rational atlas, which a span away from the
     /// axis needs for exact point and line queries.
     pub fn with_atlas(self, dec: &mut Decider) -> Result<Self, Refusal> {
-        if self.data.poles.iter().any(|p| *p) {
+        if self.data.poles.iter().any(|p| *p) || self.data.written {
             return Ok(self);
         }
         let mut atlases = RationalAtlas::partition_with_polynomial_bounds(
@@ -204,6 +246,7 @@ impl SplineRevolution {
                 carrier: data.carrier.clone(),
                 poles: data.poles,
                 atlas: atlases.pop(),
+                written: false,
             }),
         })
     }
@@ -254,7 +297,7 @@ impl SplineRevolution {
     fn polynomials(&self, less: [&Real; 2]) -> Result<[RealPoly; 2], Refusal> {
         let n = self.data.degree;
         let unit = self.data.knots[0].is_zero() && self.data.knots[n + 1] == Rational::one();
-        if self.data.radii.len() != n + 1 || !unit {
+        if self.data.radii.len() != n + 1 || !unit || self.data.written {
             return Err(pole_query());
         }
         let controls = [&self.data.radii, &self.data.heights];
@@ -353,6 +396,7 @@ impl SplineRevolution {
                 carrier: data.carrier.mapped(map),
                 poles: data.poles,
                 atlas: data.atlas.as_ref().map(|atlas| atlas.mapped(map)),
+                written: data.written,
             }),
         }
     }

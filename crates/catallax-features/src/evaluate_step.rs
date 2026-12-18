@@ -1703,12 +1703,32 @@ fn build(
                     dec,
                 )
             };
-            // A shell of a convex spline prism that keeps its sides has
-            // fitted walls.
+            // A shell of a convex spline prism that keeps its sides, or of a
+            // solid of revolution with spline meridians, has fitted walls.
             let fitted = |context: &mut numerical_fillet::Context,
                           model: &Model,
                           refusal: Refusal,
                           dec: &mut Decider| {
+                let revolved = model.faces_of_body(input.body).into_iter().any(|face| {
+                    matches!(
+                        model.geom().surface(model.face(face).surface),
+                        catallax_shapes::Surface::BSpline(
+                            catallax_shapes::SplineSupport::SplineRevolution(_)
+                        )
+                    )
+                });
+                if revolved {
+                    return context.revolution_shell(
+                        model,
+                        input,
+                        open,
+                        thickness.value(),
+                        &step.id,
+                        recipe,
+                        refusal,
+                        dec,
+                    );
+                }
                 context.spline_prism(
                     model,
                     input,

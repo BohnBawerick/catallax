@@ -34,6 +34,22 @@ pub(crate) enum FiniteSurfacePoints {
     Points(Vec<Point3>),
 }
 
+/// The points where a spline or a line meets a spline patch swept along one
+/// direction, when it touches the patch only at an end of the patch's base
+/// row: the section of one face of a swept sheet against the next face, at
+/// the ruling they share. `None` for other pairs.
+pub(crate) fn translation_points(
+    model: &Model,
+    curve: CurveId,
+    surface: SurfaceId,
+    dec: &mut Decider,
+) -> Result<Option<FiniteSurfacePoints>, Refusal> {
+    Ok(
+        catallax_intersect::native_translation_meetings(model.geom(), curve, surface, dec)?
+            .map(FiniteSurfacePoints::Points),
+    )
+}
+
 /// Complete finite point sets for clipping, without two-sided contact labels.
 pub(crate) fn finite_surface_points(
     model: &Model,

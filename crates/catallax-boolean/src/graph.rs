@@ -303,9 +303,20 @@ fn carrier_hits(
                 }
                 // A carrier on a patch of an embedded wall meets another
                 // patch of that wall only along their shared rows.
+                // A section of one face of a swept sheet meets the next face
+                // only on the ruling they share, where a tangent join leaves
+                // the general solvers without a contact proof.
                 let fallback = match refusal.code {
                     "intersect.parametric-surface" => {
-                        trimmed.walls.meetings(model, curve, surface, dec)?
+                        match trimmed.walls.meetings(model, curve, surface, dec)? {
+                            Some(meeting) => Some(meeting),
+                            None => {
+                                crate::curve_pair::translation_points(model, curve, surface, dec)?
+                            }
+                        }
+                    }
+                    "shapes.rational-patch-unproven" => {
+                        crate::curve_pair::translation_points(model, curve, surface, dec)?
                     }
                     // A spline carrier against an analytic support that the
                     // intersector has no form for: its spans go straight

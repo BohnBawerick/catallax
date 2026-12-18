@@ -115,6 +115,8 @@ In either operand order, a ray meets a witness-defined cone–cylinder ellipse o
 
 Two finite native B-splines that no other rule answers meet only at the ends they share, when the solver can prove it (`catallax_intersect::native_spline_end_meetings`). Each span's rational Bézier controls hold the span, as the weights are positive. Pieces whose control boxes are strictly apart do not meet. A piece of each curve that ends at the same exact point meets the other only there when a plane through that point has every other control of one piece strictly on one side and every other control of the other strictly on the other side. Pieces that pass neither test are halved, up to 18 times. A crossing inside a span, an overlap or a cusp at the shared end stays undecided, and the pair keeps its `boolean.imprint-ambiguous` refusal. Consecutive spline segments of one path meet this way.
 
+A carrier whose query against a spline surface refuses with `intersect.parametric-surface` or `shapes.rational-patch-unproven` is tried once more against a patch swept along one direction (`catallax_intersect::native_translation_meetings`, piece 4). Faces of a swept sheet that join tangentially, such as the plane of a line running into the patch of a spline, touch along the ruling they share, and the general queries have no contact proof there. In the shadow along the sweep, the carrier meets the next face's base row only at the row's end, so the two meet only on that ruling. The rule runs only where the general query refused.
+
 `edges()` lists the section edges and `points()` the isolated points, in a deterministic order that is not part of the contract.
 
 ### Imprint

@@ -20,6 +20,7 @@ use crate::geometry::{canonical_point, coincident, refusal, sign};
 mod patch;
 pub(crate) use patch::{
     FiniteSurfacePoints, PatchWalls, finite_surface_points, spline_implicit_points,
+    translation_points,
 };
 #[cfg(test)]
 mod patch_tests;

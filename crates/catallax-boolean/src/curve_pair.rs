@@ -419,6 +419,12 @@ pub(crate) fn meetings(
         Some(points) => Some(points),
         None => catallax_intersect::native_spline_line_points(model.geom(), a, b, dec)?,
     };
+    // Two splines that meet only at ends they share, as the segments of
+    // one path do.
+    let finite = match finite {
+        Some(points) => Some(points),
+        None => catallax_intersect::native_spline_end_meetings(model.geom(), a, b, dec)?,
+    };
     if let Some(points) = finite {
         for position in points {
             let point = model.geom_mut().add_point(PointDef::Meet(Meet {

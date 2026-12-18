@@ -32,8 +32,10 @@ mod query;
 mod solve;
 mod span_hull;
 mod spline_arithmetic;
+mod spline_ends;
 mod spline_germ;
 mod spline_line;
+pub use spline_ends::native_spline_end_meetings;
 pub use spline_germ::native_spline_normal_acceleration;
 mod spline_plane;
 pub use pair::traced::numerical::{

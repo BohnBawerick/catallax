@@ -116,6 +116,53 @@ fn support(
     NumericalFilletSupport::new(surface, distance, dec)
 }
 
+/// A point of a ring's guide well away from the seam of a band beside it
+/// whose atlas closes round the ring: of sixteen points spread along the
+/// guide, the one whose band parameter is farthest from the seam. `None`
+/// beside no such band.
+fn off_seam_start(
+    guide: &numerical_embedding::FilletGuide,
+    surfaces: &[Surface; 2],
+    dec: &mut Decider,
+) -> Result<Option<(usize, [Rational; 3])>, Refusal> {
+    for (side, surface) in surfaces.iter().enumerate() {
+        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = surface else {
+            continue;
+        };
+        let Some(axis) = [atlas.periodic_u(), atlas.periodic_v()]
+            .iter()
+            .position(|closed| *closed)
+        else {
+            continue;
+        };
+        // Binary64 inverses only choose the start.
+        let source = numerical_embedding::nurbs::Surface64::new(atlas.source(), dec)?;
+        let domain = atlas.source().domain();
+        let region: [[f64; 2]; 2] =
+            std::array::from_fn(|a| [domain[a][0].to_f64_nearest(), domain[a][1].to_f64_nearest()]);
+        let [lo, hi] = region[axis];
+        let [first, last] = guide.curve.domain().map(Clone::clone);
+        let mut best: Option<(f64, [Rational; 3])> = None;
+        for k in 0..16 {
+            dec.charge_work(1)?;
+            let share = Rational::from_ratio(k, 16).expect("nonzero");
+            let t = &first + &(&(&last - &first) * &share);
+            let point = guide
+                .curve
+                .evaluate_box([&t, &t], 128, dec)?
+                .map(|v| v.mid());
+            let target = point.each_ref().map(Rational::to_f64_nearest);
+            let p = source.invert(target, region, None, dec)?[axis];
+            let clearance = (p - lo).min(hi - p);
+            if best.as_ref().is_none_or(|(most, _)| clearance > *most) {
+                best = Some((clearance, point));
+            }
+        }
+        return Ok(best.map(|(_, point)| (side, point)));
+    }
+    Ok(None)
+}
+
 /// Each variable edge's law: the vertex it starts from and its radii there
 /// and at the other end (RECIPE.md section 4.5.2).
 pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
@@ -255,6 +302,20 @@ pub(crate) fn construct_profile(
             let surfaces = source
                 .faces
                 .map(|face| model.geom().surface(model.face(face).surface).clone());
+            // Beside a band whose atlas closes round the ring, the walk starts
+            // away from the band's seam, where a point has two parameters.
+            let off_seam = match is_ring {
+                true => off_seam_start(&guide, &surfaces, dec)?,
+                false => None,
+            };
+            let restarted = off_seam.is_some();
+            let seam_side = off_seam.as_ref().map(|(side, _)| *side);
+            let guide = match off_seam {
+                Some((_, start)) => {
+                    numerical_embedding::guide_restarted_smoothly(guide, &start, tolerance, dec)?
+                }
+                None => guide,
+            };
             let tangent = guide
                 .curve
                 .jet_box([&Rational::zero(), &Rational::zero()], 128, dec)?
@@ -343,39 +404,50 @@ pub(crate) fn construct_profile(
                 |radii| radii[0].clone().max(radii[1].clone()),
             );
             let seed = |side: usize, dec: &mut Decider| -> Result<SideSeed, Refusal> {
-                let mut endpoints = [
-                    numerical_embedding::surface_parameters(
-                        &surfaces[side],
-                        &guide.ends[0],
-                        tolerance,
-                        dec,
-                    )?,
-                    numerical_embedding::surface_parameters(
+                let start = numerical_embedding::surface_parameters(
+                    &surfaces[side],
+                    &guide.ends[0],
+                    tolerance,
+                    dec,
+                )?;
+                // A restarted ring's guide ends where it starts.
+                let end = match restarted {
+                    true => start.clone(),
+                    false => numerical_embedding::surface_parameters(
                         &surfaces[side],
                         &guide.ends[1],
                         tolerance,
                         dec,
                     )?,
-                ];
+                };
+                let mut endpoints = [start, end];
                 if arc && matches!(surfaces[side], Surface::Cylinder(_)) {
                     // Extrapolating wrapped angles can put the first
                     // section solve on the antipodal offset branch.
                     let shift = super::nearest_turn(&endpoints[1][0], &endpoints[0][0]);
                     endpoints[1][0] = &endpoints[1][0] + &shift;
                 }
-                let normal = surfaces[side].normal_at(&guide.ends[0], dec)?;
-                let values = [
-                    dec.enclose_budgeted_at(&normal.x, 128)?,
-                    dec.enclose_budgeted_at(&normal.y, 128)?,
-                    dec.enclose_budgeted_at(&normal.z, 128)?,
-                ];
+                let uv = endpoints[0].each_ref().map(|q| Ball::from_rational(q, 128));
+                let [du, dv] = surfaces[side].derivatives(&uv[0], &uv[1], dec)?;
+                // A restarted guide's first point is within the fit tolerance
+                // of a spline support, not on it: the support's natural normal
+                // there is the one at the point's parameters.
+                let values = match (restarted, &surfaces[side]) {
+                    (true, Surface::BSpline(_)) => cross(&du, &dv),
+                    _ => {
+                        let normal = surfaces[side].normal_at(&guide.ends[0], dec)?;
+                        [
+                            dec.enclose_budgeted_at(&normal.x, 128)?,
+                            dec.enclose_budgeted_at(&normal.y, 128)?,
+                            dec.enclose_budgeted_at(&normal.z, 128)?,
+                        ]
+                    }
+                };
                 let outward = if model.face(source.faces[side]).sense == Sense::Same {
                     values
                 } else {
                     values.map(|v| -v)
                 };
-                let uv = endpoints[0].each_ref().map(|q| Ball::from_rational(q, 128));
-                let [du, dv] = surfaces[side].derivatives(&uv[0], &uv[1], dec)?;
                 let alignment = separated_sign(
                     &dot(&cross(&du, &dv), &outward),
                     "support chart orientation cannot be separated from the source face normal",
@@ -425,6 +497,30 @@ pub(crate) fn construct_profile(
                         - &(&margins[0] * &(&seed.endpoints[1][axis] - &seed.endpoints[0][axis]))
                 })
             });
+            // Beside a band whose atlas closes, the strip starts at the
+            // station whose contact on the band lies on the band's seam, so
+            // that the seam ends at the rail's vertex there.
+            let (supports, initial, guide) = match seam_side {
+                Some(side) => {
+                    let (station, supports) = NumericalFilletSpine::seam_station(
+                        supports,
+                        guide.curve.clone(),
+                        initial,
+                        tolerance.clone(),
+                        side,
+                        dec,
+                    )?;
+                    let start = guide
+                        .curve
+                        .evaluate_box([&station.tau, &station.tau], 128, dec)?
+                        .map(|value| value.mid());
+                    let guide = numerical_embedding::guide_restarted_smoothly(
+                        guide, &start, tolerance, dec,
+                    )?;
+                    (supports, station.parameters, guide)
+                }
+                None => (supports, initial, guide),
+            };
             let law = match (&run, law) {
                 (Some(runs), _) => Some(NumericalRadiusLaw::into_corners(
                     &guide.curve,
@@ -499,7 +595,7 @@ pub(crate) fn construct_profile(
                 None => profile.section.clone(),
             };
             // A ring's strip closes exactly where it started.
-            let fitted = if is_ring && profile.ring_starts.is_some() {
+            let fitted = if is_ring && (profile.ring_starts.is_some() || seam_side.is_some()) {
                 NumericalSplineFillet::fit_closed_section(spine, &section, dec)
             } else {
                 NumericalSplineFillet::fit_section(spine, &section, dec)

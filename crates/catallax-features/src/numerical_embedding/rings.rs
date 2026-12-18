@@ -7,7 +7,40 @@ pub(super) fn is_ring(model: &Model, id: EdgeId) -> bool {
     let edge = model.edge(id);
     edge.start.is_none()
         && edge.end.is_none()
-        && matches!(model.geom().curve(edge.curve), Curve::Circle(_))
+        && match model.geom().curve(edge.curve) {
+            Curve::Circle(_) => true,
+            // A closed spline ring, such as a lofted band's own rim, starts
+            // and ends at its first control point.
+            Curve::BSpline(curve) => curve.is_closed() == Some(true),
+            // A closed pair curve rings a closed spline band
+            // ([`super::bands`]).
+            Curve::PatchPair(curve) => curve.is_closed(),
+            _ => false,
+        }
+}
+
+/// The closed spline band beside a ring, if one of the ring's faces is one.
+fn ring_band(
+    model: &Model,
+    body: BodyId,
+    id: EdgeId,
+    dec: &mut Decider,
+) -> Result<Option<super::bands::BandCarrier>, Refusal> {
+    for face in model.faces_of_body(body) {
+        let uses_ring = model.face(face).loops.iter().any(|boundary| {
+            matches!(model.loop_(*boundary), Loop::Coedges(uses)
+                if uses.iter().any(|coedge| model.coedge(*coedge).edge == id))
+        });
+        if !uses_ring {
+            continue;
+        }
+        if let Some(band) =
+            super::bands::band_carrier(model.geom().surface(model.face(face).surface), dec)?
+        {
+            return Ok(Some(band));
+        }
+    }
+    Ok(None)
 }
 
 fn root(parents: &mut [usize], mut index: usize) -> usize {
@@ -111,8 +144,48 @@ pub(super) fn vertices(
             continue;
         }
         dec.charge_work(1)?;
+        // A closed spline ring's vertex is where its own parameter starts.
+        // Beside a closed band that must be on the band's seam.
+        if let Curve::BSpline(spline) = model.geom().curve(model.edge(id).curve) {
+            let position = spline_start(spline)?;
+            if let Some((surface, region, axis)) = ring_band(model, body, id, dec)? {
+                let point = position.each_ref().map(Rational::to_f64_nearest);
+                let at = surface.invert(point, region, None, dec)?;
+                let [lo, hi] = region[axis];
+                let noise = 1e-9 * (hi - lo);
+                if (at[axis] - lo).abs() > noise && (at[axis] - hi).abs() > noise {
+                    return Err(unsupported(
+                        "a closed spline ring must start on the seam of the closed band beside it",
+                    ));
+                }
+            }
+            rings.insert(id, vertices.len());
+            vertices.push(NumericalVertex {
+                key: format!("{id:?}:ring-vertex"),
+                position,
+            });
+            continue;
+        }
+        // Beside a closed spline band, the vertex is where the ring crosses
+        // the band's seam.
+        if let Some((surface, region, axis)) = ring_band(model, body, id, dec)? {
+            let band = super::bands::Band {
+                surface: &surface,
+                region,
+                axis,
+            };
+            let start = super::bands::ring_start(model, id, &band, f64::INFINITY, dec)?;
+            rings.insert(id, vertices.len());
+            vertices.push(NumericalVertex {
+                key: format!("{id:?}:ring-vertex"),
+                position: start.point,
+            });
+            continue;
+        }
         let Curve::Circle(circle) = model.geom().curve(model.edge(id).curve) else {
-            unreachable!("circular ring")
+            return Err(unsupported(
+                "a ring that is not a circle needs a closed spline band beside it",
+            ));
         };
         let frame = Circle64::new(circle, dec)?;
         let n = f64_point(
@@ -150,6 +223,26 @@ pub(super) fn vertices(
         });
     }
     Ok((rings, inside_quadrant))
+}
+
+/// The exact start of a clamped spline: its first control point.
+fn spline_start(spline: &BSplineCurve) -> Result<[Rational; 3], Refusal> {
+    let degree = spline.degree();
+    let knots = spline.knots();
+    let first = spline.controls().next();
+    match first {
+        Some(p) if knots.len() > degree && knots[..=degree].iter().all(|k| *k == knots[0]) => {
+            match (p.x.as_rational(), p.y.as_rational(), p.z.as_rational()) {
+                (Some(x), Some(y), Some(z)) => Ok([x, y, z]),
+                _ => Err(unsupported(
+                    "a closed spline ring starts at an irrational point",
+                )),
+            }
+        }
+        _ => Err(unsupported(
+            "a closed spline ring must be clamped at its start",
+        )),
+    }
 }
 
 fn position(vertex: &NumericalVertex) -> Point3 {

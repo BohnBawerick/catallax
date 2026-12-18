@@ -786,7 +786,10 @@ impl Context {
                     }],
                 );
             }
-            let body = if ring_starts.is_some() {
+            // Closed rings each publish their strip round the ring: a ball's
+            // strip beside a closed spline band starts at that band's seam
+            // ([`crate::fillet::numerical::rolling`]).
+            let body = if ring_starts.is_some() || (ball && rings) {
                 let mut body = source;
                 for chain in &chains {
                     body = crate::fillet::numerical::ring::cap_ring(

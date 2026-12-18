@@ -475,10 +475,14 @@ fn candidate<const N: usize>(
     })
 }
 /// Sets the last packed section to the first, the same station of a closed
-/// strip walked once round. The contact parameters stay: on a periodic
-/// support the last station's are a whole turn on.
+/// strip walked once round. On a native support the contact parameters
+/// stay: on a periodic one the last station's are a whole turn on. On an
+/// atlas they close exactly, a whole number of periods on along a closed
+/// axis ([`NumericalFilletSupport::closing_contact`]), and the fit's rail
+/// check measures what that moves.
 fn close_ring<const N: usize>(
     values: &mut [[Rational; N]],
+    supports: &[NumericalFilletSupport; 2],
     tolerance: &Rational,
 ) -> Result<(), Refusal> {
     let rows = rows(N);
@@ -499,6 +503,14 @@ fn close_ring<const N: usize>(
         }
     }
     last[..4 * rows].clone_from_slice(&first[..4 * rows]);
+    for (side, support) in supports.iter().enumerate() {
+        let at = 4 * rows + 2 * side;
+        let contact = |values: &[Rational; N]| [values[at].clone(), values[at + 1].clone()];
+        if let Some([u, v]) = support.closing_contact(&contact(first), &contact(last)) {
+            last[at] = u;
+            last[at + 1] = v;
+        }
+    }
     Ok(())
 }
 
@@ -645,7 +657,7 @@ impl NumericalSplineFillet {
                 .map(|node| pack(&spine.problem, node, dec))
                 .collect::<Result<Vec<_>, _>>()?;
             if closed {
-                close_ring(&mut values, &spine.tolerance_mm)?;
+                close_ring(&mut values, &spine.problem.supports, &spine.tolerance_mm)?;
             }
             // The stations where a law's sections pass from one cubic
             // piece to the next.

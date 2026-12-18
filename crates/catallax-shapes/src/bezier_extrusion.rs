@@ -149,6 +149,22 @@ impl BezierExtrusion {
         &self.data.chord
     }
 
+    /// The carrier as one joined rational atlas face, or `None` where its
+    /// charts do not join into one. The atlas keeps the carrier's
+    /// parameters, the profile's and the height's.
+    pub fn atlas(&self, dec: &mut Decider) -> Result<Option<crate::RationalAtlas>, Refusal> {
+        let mut atlases = crate::RationalAtlas::partition_with_polynomial_bounds(
+            self.carrier().clone(),
+            [false; 2],
+            dec,
+        )?;
+        Ok(if atlases.len() == 1 {
+            atlases.pop()
+        } else {
+            None
+        })
+    }
+
     /// A boundary view sharing the lower control row with the ruled carrier.
     pub fn lower_edge(&self) -> BSplineCurve {
         BSplineCurve::boundary(self.carrier(), SplineBoundary::VMin)

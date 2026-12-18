@@ -496,12 +496,17 @@ pub(super) fn build(
                 super::super::analytic::normalize_cylinder_cell(face, original, w.mode, w.dec)?;
                 surfaces.push(SurfaceValues::Native(entity));
             }
-            Surface::BSpline(SplineSupport::RationalPatch(source)) => {
-                let carrier = spline::surface(source.carrier(), &mut errors, options, w.dec)?;
+            // A Bezier extrusion is its exact polynomial carrier, and its trims
+            // are in that carrier's parameters: it is written as a patch is.
+            Surface::BSpline(
+                source @ (SplineSupport::RationalPatch(_) | SplineSupport::BezierExtrusion(_)),
+            ) => {
+                let source = source.carrier();
+                let carrier = spline::surface(source, &mut errors, options, w.dec)?;
                 let patch = w.mode.checked_form(
                     RationalPatch::new(carrier, w.dec),
                     |e| e.code == "shapes.rational-patch-unproven",
-                    || RationalPatch::new(source.carrier().clone(), w.dec).map(|_| true),
+                    || RationalPatch::new(source.clone(), w.dec).map(|_| true),
                 )?;
                 face.surface = Surface::BSpline(patch.into());
                 for trim in face.loops.iter_mut().flatten() {
@@ -557,7 +562,7 @@ pub(super) fn build(
             _ => {
                 return Err(bad(
                     "unsupported",
-                    "numerical curved STEP needs planes, cylinders, spheres, ring tori, retained rational patches or revolved splines",
+                    "numerical curved STEP needs planes, cylinders, spheres, ring tori, retained rational patches, Bezier extrusions or revolved splines",
                 ));
             }
         }

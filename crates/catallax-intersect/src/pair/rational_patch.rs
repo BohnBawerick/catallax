@@ -177,18 +177,12 @@ pub(super) fn extrusion_atlas(
     extrusion: &BezierExtrusion,
     dec: &mut Decider,
 ) -> Result<RationalAtlas, Refusal> {
-    let mut atlases = RationalAtlas::partition_with_polynomial_bounds(
-        extrusion.carrier().clone(),
-        [false; 2],
-        dec,
-    )?;
-    if atlases.len() != 1 {
-        return Err(Refusal::new(
+    extrusion.atlas(dec)?.ok_or_else(|| {
+        Refusal::new(
             "intersect.extrusion-atlas",
             "a Bezier extrusion's carrier must admit as one joined atlas face",
-        ));
-    }
-    Ok(atlases.pop().expect("one atlas was checked"))
+        )
+    })
 }
 
 pub(super) fn atlas_pair(

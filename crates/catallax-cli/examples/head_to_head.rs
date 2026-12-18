@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::{env, fs, io, path::Path, time::Instant};
 #[path = "head_to_head/general_sweeps.rs"]
 mod general_sweeps;
+#[path = "head_to_head/numerical_fillets.rs"]
+mod numerical_fillets;
 
 fn enclosure(value: &Enclosure) -> Value {
     json!([value.lo.to_string(), value.hi.to_string()])
@@ -249,12 +251,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut report = json!({"format":"catallax-head-to-head-phases/1","variants":{},
         "edit_mode":"complete recipe rebuild, no incremental reuse","measurement_accuracy":{"relative":"1e-12","absolute":"1e-30"}});
     let mut builds = Vec::new();
+    let mut fitted = Vec::new();
     for (label, recipe) in [("construction", &original), ("edit", &edited)] {
         let out = root.join(label);
         fs::create_dir_all(&out)?;
         let (built, mut build) = observe(limit, || {
             catallax_features::evaluate_with_files(recipe, &files, &mut Decider::default())
         });
+        // Where an exact step refuses, the application goes on with the
+        // rolling-ball construction; a numerical result has its own phases.
+        if built.is_none()
+            && build["status"] == "refused"
+            && let Some((evaluation, build)) =
+                numerical_fillets::build(recipe, &files, limit, &build)
+        {
+            let names = evaluation.as_deref().map(numerical_fillets::names);
+            report["variants"][label] = json!({"build":build,"names":names});
+            let values = numerical_fillets::consumers(evaluation.as_deref(), &out, limit)?;
+            for (key, value) in values.as_object().unwrap() {
+                report["variants"][label][key] = value.clone();
+            }
+            report["variants"][label]["acceptance"] = acceptance(&report["variants"][label]);
+            fs::write(
+                root.join("phases.json"),
+                serde_json::to_vec_pretty(&report)?,
+            )?;
+            fitted.push(evaluation.as_deref().map(numerical_fillets::origin_keys));
+            builds.push(None);
+            continue;
+        }
+        fitted.push(None);
         build["operations_rebuilt"] = json!(
             build["operations"]
                 .as_array()
@@ -287,7 +313,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         builds.push(built);
     }
-    report["edit_survival"] = survival(builds[0].as_ref(), builds[1].as_ref());
+    report["edit_survival"] = match (&fitted[0], &fitted[1]) {
+        (Some(before), Some(after)) => {
+            let missing: Vec<_> = before.difference(after).collect();
+            json!({"status":if missing.is_empty(){"passed"}else{"failed"},
+                "coverage":"every original face origin resolves after edit",
+                "missing_faces":missing})
+        }
+        (None, None) => survival(builds[0].as_ref(), builds[1].as_ref()),
+        _ => json!({"status":"not-run","reason":"one build is exact and the other numerical"}),
+    };
     fs::write(
         root.join("phases.json"),
         serde_json::to_vec_pretty(&report)?,

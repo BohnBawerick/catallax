@@ -10,6 +10,9 @@ use crate::{SplineSupport, Surface};
 struct Charts {
     atlas: RationalAtlas,
     side: Sign,
+    // The start and width of the cover along each axis the atlas closes
+    // round: a contact past one end is the same point a whole period back.
+    periods: [Option<(Rational, Rational)>; 2],
     built: Vec<std::sync::OnceLock<Support>>,
     // The same supports for run-ahead workers. Building one is charged, so a
     // worker must not fill `built` for the writer; it fills this cell instead.
@@ -23,6 +26,33 @@ impl Charts {
 
     fn len(&self) -> usize {
         self.built.len()
+    }
+
+    /// `at` moved by whole periods into the cover along each closed axis.
+    fn wrapped64(&self, mut at: [f64; 2]) -> [f64; 2] {
+        for (axis, period) in self.periods.iter().enumerate() {
+            if let Some((lo, width)) = period {
+                let (lo, width) = (lo.to_f64_nearest(), width.to_f64_nearest());
+                if at[axis] < lo || at[axis] > lo + width {
+                    at[axis] -= ((at[axis] - lo) / width).floor() * width;
+                }
+            }
+        }
+        at
+    }
+
+    /// [`Self::wrapped64`] in exact arithmetic.
+    fn wrapped(&self, at: &[Rational; 2]) -> [Rational; 2] {
+        let mut at = at.clone();
+        for (axis, period) in self.periods.iter().enumerate() {
+            if let Some((lo, width)) = period
+                && (at[axis] < *lo || at[axis] > lo + width)
+            {
+                let turns = Rational::from_integer((&(&at[axis] - lo) / width).floor());
+                at[axis] = &at[axis] - &(width * &turns);
+            }
+        }
+        at
     }
 
     fn get(&self, index: usize, dec: &mut Decider) -> Result<&Support, Refusal> {
@@ -85,6 +115,14 @@ impl NumericalFilletSupport {
         if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &surface {
             return Ok(Self::from_atlas(atlas, signed_distance));
         }
+        // An extrusion's carrier is one rational chart in the extrusion's own
+        // parameters.
+        if let Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) = &surface {
+            let atlas = extrusion.atlas(dec)?.ok_or_else(|| {
+                bad("an extrusion support's carrier is not one joined atlas face")
+            })?;
+            return Ok(Self::from_atlas(&atlas, signed_distance));
+        }
         Ok(Self {
             geometry: Geometry::Native {
                 proposal: super::analytic::Analytic64::new(&surface, dec)?,
@@ -93,6 +131,47 @@ impl NumericalFilletSupport {
             distance: signed_distance,
             distance64,
         })
+    }
+
+    /// The axis along which this support's atlas closes, with the cover's
+    /// start and end along it: a contact a whole period on is the same point.
+    pub fn closed_axis(&self) -> Option<(usize, [Rational; 2])> {
+        let Geometry::Atlas(charts) = &self.geometry else {
+            return None;
+        };
+        charts
+            .periods
+            .iter()
+            .enumerate()
+            .find_map(|(axis, period)| {
+                period
+                    .as_ref()
+                    .map(|(lo, width)| (axis, [lo.clone(), lo + width]))
+            })
+    }
+
+    /// The last contact of a strip walked once round, `last`, set exactly to
+    /// the first, `first`, or along a closed axis to the first a whole number
+    /// of periods on. `None` on a native support, whose periods are not
+    /// rational: its last contact stays as walked.
+    pub(super) fn closing_contact(
+        &self,
+        first: &[Rational; 2],
+        last: &[Rational; 2],
+    ) -> Option<[Rational; 2]> {
+        let Geometry::Atlas(charts) = &self.geometry else {
+            return None;
+        };
+        let half = Rational::from_ratio(1, 2).expect("one half");
+        Some(std::array::from_fn(|axis| match &charts.periods[axis] {
+            Some((_, width)) => {
+                let turns = Rational::from_integer(
+                    (&(&(&last[axis] - &first[axis]) / width) + &half).floor(),
+                );
+                &first[axis] + &(&turns * width)
+            }
+            None => first[axis].clone(),
+        }))
     }
 
     pub(super) fn is_plane(&self) -> bool {
@@ -118,11 +197,34 @@ impl NumericalFilletSupport {
                 .map(|_| std::sync::OnceLock::new())
                 .collect()
         };
+        let periods = std::array::from_fn(|axis| {
+            let closed = [atlas.periodic_u(), atlas.periodic_v()][axis];
+            closed.then(|| {
+                let domains = atlas
+                    .charts()
+                    .iter()
+                    .map(|chart| &chart.patch().domain()[axis]);
+                let lo = domains
+                    .clone()
+                    .map(|range| &range[0])
+                    .min()
+                    .expect("a chart")
+                    .clone();
+                let hi = domains
+                    .map(|range| &range[1])
+                    .max()
+                    .expect("a chart")
+                    .clone();
+                let width = &hi - &lo;
+                (lo, width)
+            })
+        });
         let charts = Charts {
             built: cells(),
             ahead: cells(),
             atlas: atlas.clone(),
             side,
+            periods,
         };
         Self {
             geometry: Geometry::Atlas(charts),
@@ -149,6 +251,7 @@ impl NumericalFilletSupport {
     ) -> Result<([f64; 3], [f64; 3]), Refusal> {
         match &self.geometry {
             Geometry::Atlas(charts) => {
+                let at = charts.wrapped64(at);
                 let chart = charts.get(Self::chart(charts, at)?, dec)?;
                 dec.charge_work(chart.evaluation_work())?;
                 Ok(chart.contact_f64(at))
@@ -267,6 +370,7 @@ impl NumericalFilletSupport {
     ) -> Result<Contact, Refusal> {
         match &self.geometry {
             Geometry::Atlas(charts) => {
+                let at = &charts.wrapped(at);
                 // The binary64 search compares rounded chart bounds. A bound
                 // need not be dyadic, so a contact within rounding of a shared
                 // bound can lie exactly in the neighbouring chart; the exact

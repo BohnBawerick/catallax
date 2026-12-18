@@ -39,6 +39,17 @@ pub(super) fn pieces(
         return Ok(None);
     };
     let support = support.clone();
+    // A pair curve crosses the strips; the general arrangement classifies
+    // its cells.
+    if sections.iter().any(|&(edge, _)| {
+        !boundary.contains(&edge)
+            && matches!(
+                model.geom().curve(model.edge(edge).curve),
+                Curve::PatchPair(_)
+            )
+    }) {
+        return Ok(None);
+    }
     if !vertices.is_empty() {
         return Err(Refusal::new(
             "boolean.bezier-vertex-trim",

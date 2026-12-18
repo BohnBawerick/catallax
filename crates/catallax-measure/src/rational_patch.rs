@@ -145,12 +145,12 @@ enum PatchProgram {
 }
 
 /// Rational coefficients of one parameter's factor of a weight, by power.
-type Factor = Vec<(u32, Rational)>;
+pub(crate) type Factor = Vec<(u32, Rational)>;
 
 /// The factors a(u) and b(v) of a weight that varies with v and is their
 /// product, scaled so that the lowest term of b is one. `None` for any
 /// other weight.
-fn weight_factors(weight: &catallax_numbers::MPoly) -> Option<[Factor; 2]> {
+pub(crate) fn weight_factors(weight: &catallax_numbers::MPoly) -> Option<[Factor; 2]> {
     let terms: BTreeMap<[u32; 2], Rational> = weight
         .terms()
         .into_iter()
@@ -274,7 +274,7 @@ fn cross_polynomial(a: [&RealPoly; 3], b: [&RealPoly; 3]) -> [RealPoly; 3] {
     ]
 }
 
-fn normal_numerator(h: &[RealPoly; 4]) -> [RealPoly; 3] {
+pub(crate) fn normal_numerator(h: &[RealPoly; 4]) -> [RealPoly; 3] {
     let du = h.each_ref().map(|p| p.partial(0));
     let dv = h.each_ref().map(|p| p.partial(1));
     let xyz = std::array::from_fn(|i| &h[i]);
@@ -377,7 +377,7 @@ fn form_outputs<'a>(
     }
 }
 
-fn moment_divisor(index: usize) -> i64 {
+pub(crate) fn moment_divisor(index: usize) -> i64 {
     if index == 0 { 3 } else { 2 }
 }
 

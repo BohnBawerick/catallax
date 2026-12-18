@@ -55,7 +55,7 @@ class GateTests(unittest.TestCase):
                                  'corrections_sha256': 'corrections'},
                      'correction_base_answers': [{'index': 262}],
                      'selection': {'jobs': {'fmt': 1, 'clippy': 1, 'test-build': 1, 'tests': 4,
-                                            'build': 1, 'step-regressions': 1,
+                                            'build': 1, 'step-regressions': 4,
                                             'step-regressions-slow': 1, 'replay': 4},
                                    'packages': ['catallax-cli'],
                                    'replay_partitions': checks.replay_catalog(checks.read(checks.ROOT / checks.INVENTORY)),
@@ -84,6 +84,9 @@ class GateTests(unittest.TestCase):
 
     def test_g1_g2_g3_g5_g6(self):
         self.assertEqual(self.errors(), [])
+        actual_shards = [f'step-regressions ({part})' for part in range(1, 5)]
+        self.assertEqual(checks.decide(self.plan, self.reported, self.records,
+                                       'binary', actual_jobs=actual_shards), [])
         for result in ('cancelled', 'skipped'):
             with self.subTest(result=result):
                 reported = copy.deepcopy(self.reported)
@@ -172,7 +175,8 @@ class GateTests(unittest.TestCase):
                     reported[name]['result'] = result
                     self.assertIn(f'{name}: {result}', self.errors(reported=reported))
                 records = [record for record in self.records if record['job'] != name]
-                self.assertIn(f'{name}: partition 1/1 missing', self.errors(records=records))
+                count = self.plan['selection']['jobs'][name]
+                self.assertIn(f'{name}: partition 1/{count} missing', self.errors(records=records))
         for name in checks.STEP_JOBS:
             records = copy.deepcopy(self.records)
             next(record for record in records if record['job'] == name)['binary_sha256'] = 'stale'

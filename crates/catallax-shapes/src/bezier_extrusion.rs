@@ -19,6 +19,9 @@ struct Data {
     chord_sq: Real,
     projection: Vec<Rational>,
     carrier: BSplineSurface,
+    /// Points whose parameters are already known.
+    #[transfer(skip)]
+    placed: crate::rational_patch::Placed<(Real, Real)>,
 }
 
 /// A finite quadratic or cubic Bezier span extruded normally to its plane.
@@ -119,6 +122,7 @@ impl BezierExtrusion {
                     .map(|point| point.minus(first).dot(&chord) / chord.norm_squared())
                     .collect(),
                 carrier,
+                placed: Default::default(),
             }),
         })
     }
@@ -136,6 +140,13 @@ impl BezierExtrusion {
     /// The displacement from the lower boundary to the upper boundary.
     pub fn direction(&self) -> &Vector3 {
         &self.data.direction
+    }
+
+    /// The chord from the first control to the last. The profile is proved
+    /// strictly monotone along it, and it is normal to the direction, so the
+    /// chord and the direction chart the whole carrier one to one.
+    pub fn chord(&self) -> &Vector3 {
+        &self.data.chord
     }
 
     /// A boundary view sharing the lower control row with the ruled carrier.
@@ -233,6 +244,9 @@ impl BezierExtrusion {
         dec: &mut Decider,
     ) -> Result<Option<(Real, Real)>, Refusal> {
         math::validate_point(point, dec)?;
+        if let Some(place) = self.data.placed.get(point, dec)? {
+            return Ok(Some(place));
+        }
         let direction = self.direction();
         let height = &point.minus(&self.controls()[0]).dot(direction) / &self.data.axis_sq;
         if exact_sign(&height, dec)? == Sign::Negative
@@ -245,6 +259,31 @@ impl BezierExtrusion {
         Ok(curve
             .unique_parameter_of(&projected, dec)?
             .map(|parameter| (parameter.value().clone(), height)))
+    }
+
+    /// The point at profile parameter `at[0]` and height `at[1]`, both in
+    /// the closed unit interval, as on the carrier. Its parameters are kept,
+    /// so a later `parameters_at` of this very point needs no solve.
+    pub fn point_at_parameters(
+        &self,
+        at: &[Real; 2],
+        dec: &mut Decider,
+    ) -> Result<Point3, Refusal> {
+        for value in at {
+            if !in_unit(value, dec)? {
+                return Err(query_domain(
+                    "the parameters lie outside the finite Bezier chart",
+                ));
+            }
+        }
+        let point = self
+            .lower_edge()
+            .point_at(&at[0], dec)?
+            .plus(&self.direction().scaled(&at[1]));
+        self.data
+            .placed
+            .keep(&point, &(at[0].clone(), at[1].clone()), dec);
+        Ok(point)
     }
 
     /// The natural chart normal at a point on the finite regular patch.
@@ -341,6 +380,7 @@ impl BezierExtrusion {
                 chord_sq: self.data.chord_sq.clone(),
                 projection: self.data.projection.clone(),
                 carrier: self.carrier().mapped(map),
+                placed: Default::default(),
             }),
         }
     }

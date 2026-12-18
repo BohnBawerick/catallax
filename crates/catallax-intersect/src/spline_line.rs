@@ -92,6 +92,38 @@ fn same_position(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refu
     Ok(true)
 }
 
+/// Whether one of the line's two planes has every homogeneous Bezier control
+/// of the span strictly on one side. Positive weights keep each span point in
+/// the hull of those controls, so the span then misses the plane and the line.
+fn span_clears(
+    curve: &BSplineCurve,
+    span: usize,
+    constraints: &[[Real; 4]; 2],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let controls = curve.span_bezier_controls(span, dec)?;
+    for plane in constraints {
+        let mut side = None;
+        let mut strict = true;
+        for control in &controls {
+            let mut value = Real::zero();
+            for (coefficient, coordinate) in plane.iter().zip(control) {
+                value = &value + &(coefficient * coordinate);
+            }
+            let next = sign(&value, dec)?;
+            if next == Sign::Zero || side.is_some_and(|previous| previous != next) {
+                strict = false;
+                break;
+            }
+            side = Some(next);
+        }
+        if strict {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Complete isolated meetings of a finite native B-spline and an exact line,
 /// in either input order. Other curve pairs return None. An overlap interval
 /// refuses; it is never replaced by a finite selection of points.
@@ -129,6 +161,9 @@ pub fn native_spline_line_points(
         }
         let Some((selected, _)) = selected else {
             if unsupported {
+                if span_clears(curve, span, &constraints, dec)? {
+                    continue;
+                }
                 return Err(missing(
                     "higher-degree algebraic spline-line meetings need a complete root solver",
                 ));

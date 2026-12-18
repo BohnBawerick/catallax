@@ -259,6 +259,10 @@ jobs:
     if: needs.select.outputs.step-regressions == 'true'
     runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -277,10 +281,11 @@ jobs:
           chmod +x target/release/catallax-verify
           python3 -m venv "$RUNNER_TEMP/occt"
           "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-          "$RUNNER_TEMP/occt/bin/python" -B -m unittest discover -s tools/step-regressions -v
+          "$RUNNER_TEMP/occt/bin/python" -B tools/checks/run_step_regressions.py --shard "${{ matrix.partition }}"
       - uses: ./.github/actions/check-evidence
         with:
           job: step-regressions
+          partition: ${{ matrix.partition }}
           binary: target/release/catallax-verify
 
   # The slow_*.py files hold required checks for longer traces such as the

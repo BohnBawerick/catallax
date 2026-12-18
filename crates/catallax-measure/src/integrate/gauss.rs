@@ -16,7 +16,7 @@ const POLYNOMIAL: [i64; 9] = [6435, 0, -12012, 0, 6930, 0, -1260, 0, 35];
 const DERIVATIVE: [i64; 8] = [51480, 0, -72072, 0, 27720, 0, -2520, 0];
 
 pub(crate) struct Rule {
-    pub(super) points: Vec<(Ball, Ball)>,
+    pub(crate) points: Vec<(Ball, Ball)>,
     native: std::sync::OnceLock<Vec<(catallax_numbers::Interval, catallax_numbers::Interval)>>,
 }
 

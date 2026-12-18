@@ -136,6 +136,31 @@ moments, already takes about 111M: volume 12.6M, the other faces' area
 about 48M, and the threaded boss's share of the centroid about 51M. So no
 route for the trimmed faces alone can bring the whole part under 100M.
 
+## Known limit, carried to phase 7
+
+The whole part keeps a 500M allowance for its properties at the default
+accuracy, and the default per-property work limit (`BudgetPolicy::max_work`,
+1e9, charged per operation times limbs squared). Within it the request
+answers with the centroid marked `measure.accuracy-not-reached`, and
+`whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m`
+in `crates/catallax-app/tests/p8_threaded_boss.rs` pins that outcome. The
+done-when line's 100M allowance is not met for the whole part; the thread
+and the threaded boss meet it.
+
+| Allowance | Per-property limit | Operations used | Answer |
+| --- | ---: | ---: | --- |
+| 500M | 1e9 (default) | 450.4M | centroid marked |
+| 500M | 2e10 | 500M, exhausted | none |
+| 5G | 2e10 | 607.6M | no marks |
+
+The centroid reaches depth 5 at 128 bits after 419.8M operations of the
+request, having used 680M of its limit. At depth 6 it needs more precision,
+and the 256-bit round costs 182M operations and 2.66e9 of the limit. The
+rerun that keeps faces already narrow enough, which fits the threaded boss
+in 100M, keeps only curved faces, so under 500M with the limit lifted the
+request still exhausts. A full answer costs 607.6M operations, the centroid
+using 3.35e9 of the limit.
+
 ## Census controls
 
 All 822 published Phase 6 passes ran on base
@@ -168,3 +193,6 @@ identical responses and identical total work at both allowances.
   expansion and its tail hold the arctangent at every sampled point; a
   weight with a root on the disk has no expansion.
 - `crates/catallax-app/tests/rational_patches.rs`: the plane-cut domes.
+- `crates/catallax-app/tests/p8_threaded_boss.rs`: the whole part at the
+  default accuracy within 500M, volume and area against OpenCASCADE and the
+  centroid marked.

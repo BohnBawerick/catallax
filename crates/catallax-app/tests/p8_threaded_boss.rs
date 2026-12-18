@@ -344,6 +344,55 @@ fn threaded_boss_properties_at_default_accuracy_fit_100m() {
     assert_threaded_boss(&found.fitted, &accuracy);
 }
 
+// The whole P8 part at the default accuracy is a measured limit, carried to
+// phase 7. The centroid's x is exactly 0 (the plate top cuts the coil between
+// 60 and 300 degrees, and the slices at 180 + p and 180 - p add up to whole
+// sections), so it must meet the absolute width of 1e-30. Measured on
+// 18 Dec 2026, the request spends 450.4M operations: volume and area meet the
+// accuracy, and the centroid comes back marked, because its last round, at
+// depth 6 and 256 bits, runs past the per-property work limit
+// (`BudgetPolicy::max_work`, 1e9). With that limit lifted the answer has no
+// mark at 607.6M operations, the centroid using 3.35e9 of the limit. The part
+// keeps a 500M allowance and the default limit, so this test pins the marked
+// centroid until its cost comes down.
+#[test]
+fn whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m() {
+    let (built, work) = build(prefix("part"), 100_000_000);
+    let part = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let accuracy = Accuracy::default();
+    let (found, work) = with_operation_budget(500_000_000, || {
+        part.properties(&accuracy, &mut Decider::default())
+    });
+    let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    let codes: Vec<_> = found.marks.iter().map(|mark| mark.code).collect();
+    assert_eq!(codes, ["measure.accuracy-not-reached"], "{:?}", found.marks);
+    // OpenCASCADE's BRepGProp at 1e-9 on the part's STEP export; its own
+    // volume moves by 1.2e-6 relative between its tolerances 1e-6 and 1e-9.
+    let fitted = &found.fitted;
+    let check = |label, enclosure: &Enclosure, expected: f64, tolerance: f64| {
+        assert!(
+            enclosure.lo.to_f64_nearest() <= expected + tolerance
+                && enclosure.hi.to_f64_nearest() >= expected - tolerance,
+            "{label}: expected {expected} within {tolerance}, got {enclosure:?}"
+        );
+    };
+    for (label, enclosure, expected) in [
+        ("volume", &fitted.volume, 15765.919196684),
+        ("area", &fitted.area, 10030.172710679),
+    ] {
+        let width = &accuracy.relative * &enclosure.lo.abs().max(enclosure.hi.abs());
+        assert!(enclosure.width() <= width, "{label}: {enclosure:?}");
+        check(label, enclosure, expected, expected * 1e-6);
+    }
+    let [x, y, z] = fitted.centroid.as_ref().unwrap();
+    // The x enclosure holds the exact 0 but is wider than 1e-30: the mark.
+    assert!(x.contains(&Rational::zero()), "{x:?}");
+    assert!(x.width() > accuracy.absolute, "{x:?}");
+    check("y", y, -0.0889472336096, 1e-6);
+    check("z", z, 6.0633681835922, 1e-6);
+}
+
 #[test]
 fn a_screw_sweep_names_what_it_does_not_build() {
     let twisted = {

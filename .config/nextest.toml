@@ -13,6 +13,12 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 filter = 'binary_id(catallax-features::m11_spline_fillet) & test(=numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam)'
 slow-timeout = { period = "60s", terminate-after = 20 }
 
+# The whole P8 part's properties at the default accuracy run their 450.4M
+# operations in about six minutes of a release build.
+[[profile.ci.overrides]]
+filter = 'binary_id(catallax-app::p8_threaded_boss) & test(=whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
 [test-groups]
 large-display = { max-threads = 1 }
 

@@ -1647,6 +1647,43 @@ The fill follows S. A. Coons, *Surfaces for computer-aided design of space forms
 
 - **Projection instead of arc length.** Projecting the sketch along its normal onto the cylinder keeps lines along the axis exact but stretches every length round it, and cannot reach past a quarter turn. Arc length keeps the sketch's lengths, which is what a label or a band of knurling needs.
 
+### 4.27 Offset path
+
+Version 6 adds `offset_path`: a path moved square to a direction by a distance. Its value is a path, which later steps read as they read a `path` step.
+
+| Parameter | Value |
+|---|---|
+| `path` | a path `C` |
+| `direction` | a nonzero vector `d` |
+| `distance` | a nonzero signed length `s` |
+| `tolerance` | optional: a positive length less than `|s|`; 1/1000 mm when absent |
+
+**Definition.** At a point `c` of `C` with tangent `T`, the offset point is `c + s N`, where `N` is the unit vector along `T × d`. `N` points the way a split sheet's normal does (section 4.24), so a positive distance moves the path to the `above` side of its sheet. `N` is square to `d`, so each point keeps its height along `d`: seen along `d`, the offset is the plane offset of the path's shadow by `|s|`.
+
+Where two segments meet with different tangents, their offsets have a gap on the outside of the turn and cross on the inside. On the outside, an arc of radius `|s|` about the corner, square to `d`, joins them. On the inside, both offsets stop where they cross, seen along `d`. A closed path is joined at its start the same way.
+
+**Exact and fitted.** The unit normal `N` has a square root in it, so the offset is fitted within the tolerance, never exact. Every point the offset stores is rounded to a dyadic grid finer than the tolerance over 1024. A line's offset is the line between its two rounded ends. An arc's or a spline's offset is a clamped cubic spline with weights 1: cubic Hermite pieces through rounded offset points, with the offset's tangents there. A piece is halved until nine binary64 samples along it lie within a quarter of the tolerance, at most 16 times. Each piece, a line's included, is then proved within the tolerance of the true offset at the same parameter: by the signs of the Bernstein coefficients of two polynomials, in exact rational arithmetic, after at most eight halvings of the proof. Each join point is proved within an eighth of the tolerance of the offsets it ends. A corner arc is an exact circular arc about the corner, stored as a rational quadratic spline, from one join point to the other turned about `d` by a rotation rounded to 2⁻⁴⁰. Its radius is within an eighth of the tolerance of `|s|`. A source arc is first written as exact rational quadratic spans in the same way, then fitted like a spline.
+
+Each segment of the offset keeps the id of the segment it offsets. A corner arc takes the id of the segment after the corner with `-corner` added.
+
+**Impossible.**
+
+- `offset.direction-along-tangent`: `d` is along the path's tangent somewhere, so `N` is not defined.
+- `offset.curve-folds`: the distance reaches past the centre of curvature of the path's shadow somewhere on the inside of a bend, so the offset turns back on itself.
+- `offset.corner-trim`: on the inside of a corner, the offsets do not cross near it, or cross at different heights along `d`, or one of them is used up between two corners.
+- `offset.path-reverses`: the path turns back on itself at a corner.
+- `offset.spline-corner`: a spline turns at an inner knot. Splitting it there into two segments gives the corner a join.
+- `offset.not-certified`: a piece not sampled or proved within the tolerance after 16 halvings.
+- `offset.input`: the path is one only the numerical sweep evaluator builds. `offset.arc` and `offset.spline`: an arc or a spline with no exact rational parametrisation.
+
+The recipe checker refuses a zero direction, a zero distance, and a tolerance that is not positive or not less than `|s|`.
+
+- **Square to a direction, not along a surface.** A planar offset square to the plane's normal is the common case: a band of constant width on a face, a wall of constant thickness, a toolpath. Measuring the offset in the plane square to `d` keeps it independent of the path's height, so a path on a sloping face is offset as seen along `d`. Offsets along a face's normal, or of geodesic width on a curved face, are not covered.
+- **Arcs at outside corners, trims at inside ones.** These are the round joins of OpenCASCADE's `BRepOffsetAPI_MakeOffset` with `GeomAbs_Arc`. An offset that extends the two segments to meet would need the extension's curve type, which a spline does not fix.
+- **A fitted result, not an exact one.** The offset of a spline is not a rational curve, so no exact path can hold it. The proof bounds the true distance, not only the sampled one. A lower tolerance gives more spans and makes later steps slower.
+
+The field kernel refuses `offset_path` with `field.unsupported-operation`. A split by the sheet of a fitted offset is slow: each cubic span sweeps its own ruled patch. The kernel call `catallax_features::offset_recipe_path` offsets a path given as a start and segments, and returns the offset path with its counts of pieces, rounded and trimmed corners and largest sampled error. `catallax_shapes::curve_offset` holds the span fit and its proofs.
+
 ## 5. On-disk form
 
 A recipe is a JSON text, RFC 8259, in UTF-8:

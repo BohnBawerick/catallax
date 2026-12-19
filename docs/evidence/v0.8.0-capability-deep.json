@@ -1,0 +1,6626 @@
+{
+ "blocking": [],
+ "cells": {
+  "E1/round/closed-rim": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E1/round/concave-edge": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E1/round/convex-edge": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E1/round/tangent-chain": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E1/workflow/radius-edit": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E4/chamfer/equal": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E4/chamfer/hole": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E4/chamfer/rim": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 1,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E4/chamfer/unequal": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E5/shell/closed-void": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E5/shell/curved-wall": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E5/shell/one-face": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E5/shell/two-faces": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "E5/workflow/thickness-edit": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/blind/arc": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/blind/ellipse": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/blind/polygon": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/blind/polygon-holed": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/through-all/arc": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/workflow/depth-edit": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F1/workflow/through-edit": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F4/up-to-face/cone": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F4/up-to-face/cylinder": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F4/up-to-face/plane": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F4/up-to-face/sphere": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F4/up-to-face/torus": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F4/up-to-next/sphere": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F5/taper/negative": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "F5/taper/positive": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I1/ssi/boundary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 6,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 6,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I1/ssi/coincident": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 4,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 4,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I1/ssi/seam-pole": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 8,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 8,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I1/ssi/singular": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 3,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 3,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I1/ssi/transversal": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 8,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 8,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I2/ssi/boundary": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 1,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I2/ssi/coincident": {
+   "bounds": [
+    0.0,
+    0.3333333333333333
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.6666666666666666,
+   "jobs": 3,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 2,
+   "timeout": 0,
+   "unjudged": 1,
+   "wrong": 0
+  },
+  "I2/ssi/high-degree": {
+   "bounds": [
+    0.2,
+    0.4
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.8,
+   "jobs": 5,
+   "limit": 3,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 0.2,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 1,
+   "wrong": 0
+  },
+  "I2/ssi/published": {
+   "bounds": [
+    0.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.0,
+   "jobs": 5,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 5,
+   "wrong": 0
+  },
+  "I2/ssi/seam-pole": {
+   "bounds": [
+    0.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.0,
+   "jobs": 4,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 4,
+   "wrong": 0
+  },
+  "I2/ssi/singular": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 2,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 2,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I2/ssi/transversal": {
+   "bounds": [
+    0.6666666666666666,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.6666666666666666,
+   "jobs": 3,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 2,
+   "pass_fraction": 0.6666666666666666,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 1,
+   "wrong": 0
+  },
+  "I3/ssi/boundary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I3/ssi/high-degree": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 1,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I3/ssi/published": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 1,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I3/ssi/reconstruction": {
+   "bounds": [
+    0.0,
+    0.3684210526315789
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.631578947368421,
+   "jobs": 19,
+   "limit": 9,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 3,
+   "timeout": 0,
+   "unjudged": 7,
+   "wrong": 0
+  },
+  "I3/ssi/singular": {
+   "bounds": [
+    0.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 1,
+   "wrong": 0
+  },
+  "I3/ssi/transversal": {
+   "bounds": [
+    0.0,
+    0.6666666666666666
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.3333333333333333,
+   "jobs": 3,
+   "limit": 1,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 2,
+   "wrong": 0
+  },
+  "I4/ssi/isolated-point/analytic": {
+   "bounds": [
+    0.75,
+    0.75
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 4,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 3,
+   "pass_fraction": 0.75,
+   "refusal": 1,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I4/ssi/isolated-point/spline-analytic": {
+   "bounds": [
+    0.5,
+    0.5
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 2,
+   "limit": 1,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 0.5,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I4/ssi/isolated-point/spline-spline": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I4/ssi/near-degenerate/analytic": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 11,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 11,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I4/ssi/near-degenerate/spline-analytic": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 13,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 13,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I4/ssi/tangent-curve/analytic": {
+   "bounds": [
+    0.8,
+    0.8
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 5,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 4,
+   "pass_fraction": 0.8,
+   "refusal": 1,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "I4/ssi/tangent-curve/spline-analytic": {
+   "bounds": [
+    0.3333333333333333,
+    0.6666666666666666
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 0.6666666666666666,
+   "jobs": 3,
+   "limit": 1,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 0.3333333333333333,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 1,
+   "wrong": 0
+  },
+  "I4/ssi/tangent-curve/spline-spline": {
+   "bounds": [
+    0.5,
+    1.0
+   ],
+   "certified": 1,
+   "crash": 0,
+   "evaluated": 0.5,
+   "jobs": 2,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 0.5,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 1,
+   "wrong": 0
+  },
+  "S1/construct/block/ordinary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S1/construct/cone/ordinary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S1/construct/cylinder/ordinary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S1/construct/sphere/ordinary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S1/construct/torus/ordinary": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/intersect/partial": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/intersect/tangent": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 1,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/subtract/nested": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/subtract/partial": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/unite/disjoint": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/unite/face-sharing": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "S2/unite/partial": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/analytic": {
+   "bounds": [
+    0.8,
+    0.8
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 5,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 4,
+   "pass_fraction": 0.8,
+   "refusal": 1,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/apex": {
+   "bounds": [
+    0.5,
+    0.5
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 2,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 0.5,
+   "refusal": 1,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/assembly": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 2,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 2,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/placement": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/scale": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 2,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 2,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/spline": {
+   "bounds": [
+    0.0,
+    0.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 3,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 0,
+   "pass_fraction": 0.0,
+   "refusal": 3,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  },
+  "X2/import/units": {
+   "bounds": [
+    1.0,
+    1.0
+   ],
+   "certified": 0,
+   "crash": 0,
+   "evaluated": 1.0,
+   "jobs": 1,
+   "limit": 0,
+   "not-run": 0,
+   "pass": 1,
+   "pass_fraction": 1.0,
+   "refusal": 0,
+   "timeout": 0,
+   "unjudged": 0,
+   "wrong": 0
+  }
+ },
+ "complete": true,
+ "environment": [
+  {
+   "binary_sha256": "a76d763d017fb15ab4256be7d90143735cb5114873de929020ff6a5f69d3314a",
+   "kernel": {
+    "commit": "8f3b931a540430b4495140b42eb00cdc8b188ee7",
+    "manifest_format": "exact-brep-manifest/2",
+    "name": "exact-brep",
+    "operations": [
+     "unite",
+     "subtract",
+     "intersect"
+    ],
+    "properties": [
+     "volume",
+     "area",
+     "centroid",
+     "inertia"
+    ],
+    "question_formats": [
+     "exact-brep-question/2",
+     "exact-brep-question/3"
+    ],
+    "seamed_manifest_format": "exact-brep-manifest/3",
+    "shapes": [
+     "block",
+     "cylinder",
+     "sphere",
+     "cone",
+     "torus"
+    ],
+    "version": "0.8.0"
+   },
+   "name": "catallax-verify",
+   "oracle": "capability-oracle/2",
+   "ssi_runner_sha256": "2e219d12edc660ebdbbde4e29fc487b5297178df640f6fef04ea9ea625309e8b"
+  }
+ ],
+ "errors": [],
+ "format": "catallax-capability-scorecard/1",
+ "jobs": [
+  {
+   "cell": "S1/construct/block/ordinary",
+   "certified": false,
+   "intent": "positive",
+   "job": "S1-block",
+   "line": "S1",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "961f710e8bca184482c387c345fdb6e1860876812b0057a9e7f640f105c6d1a3",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 22.232,
+   "work": 10664
+  },
+  {
+   "cell": "S1/construct/cylinder/ordinary",
+   "certified": false,
+   "intent": "positive",
+   "job": "S1-cylinder",
+   "line": "S1",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "a86c255ace6d9b0b7a5b916098d711fb575682622253a694d8962e62e8a162a4",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 21.961,
+   "work": 6898
+  },
+  {
+   "cell": "S1/construct/sphere/ordinary",
+   "certified": false,
+   "intent": "positive",
+   "job": "S1-sphere",
+   "line": "S1",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "cb909d321da9173e0f0311fc7b9b67eb305108a70088a8df5bec1994122e99ee",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 19.917,
+   "work": 1649
+  },
+  {
+   "cell": "S1/construct/cone/ordinary",
+   "certified": false,
+   "intent": "positive",
+   "job": "S1-cone",
+   "line": "S1",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "464d6efdabbb38fc3bcf1112686cb81fed3985b3e6b80d973713501c40df9eff",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 26.447,
+   "work": 10497
+  },
+  {
+   "cell": "S1/construct/torus/ordinary",
+   "certified": false,
+   "intent": "positive",
+   "job": "S1-torus",
+   "line": "S1",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "1b2278c44c7daf548ee9a0b89c52e7b78a80e6797fc647a24cbb59a29c656909",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 9.858,
+   "work": 3305
+  },
+  {
+   "cell": "S2/subtract/partial",
+   "certified": false,
+   "intent": "positive",
+   "job": "S2-subtract-through",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "a5c1e498dcc3563415741dfb34f35ca30df90ba97da96294dc34e24694dbc0be",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 54.004,
+   "work": 67620
+  },
+  {
+   "cell": "S2/unite/partial",
+   "certified": false,
+   "intent": "positive",
+   "job": "S2-union-partial",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "af839ec7d7ef43c56799c61b2a1878edecfa71c249030536574b1ac46256dad0",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 43.608,
+   "work": 60210
+  },
+  {
+   "cell": "S2/intersect/partial",
+   "certified": false,
+   "intent": "positive",
+   "job": "S2-intersect-cap",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "751ca317d4ac2ca2ed92d1efa56f15413082aaf71930801e192d441937e76de4",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 10192.958,
+   "work": 2858135
+  },
+  {
+   "cell": "S2/unite/disjoint",
+   "certified": false,
+   "intent": "positive",
+   "job": "S2-disjoint-union",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "f2ddd583f2711ec9c46dabbc4943c3879eceb9b312d3310856c2ae117429334e",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 29.359,
+   "work": 41587
+  },
+  {
+   "cell": "S2/subtract/nested",
+   "certified": false,
+   "intent": "positive",
+   "job": "S2-nested-void",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "48cc9ab8e9237794f7fb9697656e416258713016ac1443f2d5e79b2eb4954431",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 23.043,
+   "work": 25871
+  },
+  {
+   "cell": "S2/unite/face-sharing",
+   "certified": false,
+   "intent": "positive",
+   "job": "S2-shared-face",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "derived-count",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "35023cdce1ea4f794dffa088800ca078ad35b30278649013244133142fd6de37",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 49.963,
+   "work": 69200
+  },
+  {
+   "cell": "F1/blind/polygon",
+   "certified": false,
+   "intent": "positive",
+   "job": "F1-polygon",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "d44cd35461c4a77622859a565744874282adb5dc27aca302790b2bbb4adac5f2",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 13.199,
+   "work": 13377
+  },
+  {
+   "cell": "F1/blind/polygon-holed",
+   "certified": false,
+   "intent": "positive",
+   "job": "F1-holed",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "fca15329c5f2e681cd8e379114c49c17727ab544b11dc0a425fb5e0cd6b0691b",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 11.166,
+   "work": 24425
+  },
+  {
+   "cell": "F1/blind/arc",
+   "certified": false,
+   "intent": "positive",
+   "job": "F1-arc",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "a00722a7f7515f01201c567317bcbd2632a00617c2044df5f5dc8b65392c2eb3",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 14.276,
+   "work": 21730
+  },
+  {
+   "cell": "F1/blind/ellipse",
+   "certified": false,
+   "intent": "positive",
+   "job": "F1-ellipse",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "2e5b9bc1d63d638bf0b855958906167cc8161f40c785f576cb07479f4c376c79",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 5.095,
+   "work": 5876
+  },
+  {
+   "cell": "F1/through-all/arc",
+   "certified": false,
+   "intent": "positive",
+   "job": "F1-through",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "afade6a390e52688779be77df95dbcfdb95c71d7a70faf2fe1683269a87bf8e9",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 28.573,
+   "work": 42758
+  },
+  {
+   "cell": "E1/round/convex-edge",
+   "certified": false,
+   "intent": "positive",
+   "job": "E1-convex",
+   "line": "E1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "1452413fa053fdfd5d78f50204ab7fa64440bf03722cb1a926abd606d8132138",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 21.997,
+   "work": 18966
+  },
+  {
+   "cell": "E1/round/concave-edge",
+   "certified": false,
+   "intent": "positive",
+   "job": "E1-concave",
+   "line": "E1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "c64f05c50434da0791a3b0ead9ec9b2547c4ae784e9531c61d444a6fc4919c90",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 81.989,
+   "work": 117825
+  },
+  {
+   "cell": "E1/round/closed-rim",
+   "certified": false,
+   "intent": "positive",
+   "job": "E1-rim",
+   "line": "E1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "27280aac392a3560e4a7ec75908a2daef5b624933d2175e3168c1211bdd84e94",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 6.253,
+   "work": 7037
+  },
+  {
+   "cell": "E1/round/tangent-chain",
+   "certified": false,
+   "intent": "positive",
+   "job": "E1-chain",
+   "line": "E1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "c53a58abc042a6145cdadfec86222c8c1e4ca87ec1783a9d97bde6649945f223",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2103.904,
+   "work": 1163871
+  },
+  {
+   "cell": "E4/chamfer/equal",
+   "certified": false,
+   "intent": "positive",
+   "job": "E4-equal",
+   "line": "E4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "6de418a85c79315fdcb04ec31a7cb243d3aa92a0891f3bd41a8e689259924ce7",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 8.515,
+   "work": 12240
+  },
+  {
+   "cell": "E4/chamfer/unequal",
+   "certified": false,
+   "intent": "positive",
+   "job": "E4-unequal",
+   "line": "E4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "96630db10cc19d151cabb18e0d505bf91bdf0e084d4e99bb4f07f212d0e9c5df",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 8.661,
+   "work": 12316
+  },
+  {
+   "cell": "E4/chamfer/rim",
+   "certified": false,
+   "codes": [
+    "chamfer.unsupported-overflow"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "E4-rim",
+   "line": "E4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "3e9eead799a8a9c768cd3d7d54c806d62b4a8bbc57043daadd4573db61827623",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 6.459,
+   "work": 13426
+  },
+  {
+   "cell": "E4/chamfer/hole",
+   "certified": false,
+   "intent": "positive",
+   "job": "E4-hole",
+   "line": "E4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "03395b4ab52e098a68768d859ad229742eba0e8ff1fa5b00df037b470540d4ee",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 37.497,
+   "work": 59706
+  },
+  {
+   "cell": "E5/shell/one-face",
+   "certified": false,
+   "intent": "positive",
+   "job": "E5-top",
+   "line": "E5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "3778ffe0643eb93415ec6e66381d84916235283f91edb419c1b813df8cb65309",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 63.316,
+   "work": 110602
+  },
+  {
+   "cell": "E5/shell/two-faces",
+   "certified": false,
+   "intent": "positive",
+   "job": "E5-two",
+   "line": "E5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "d9281909313e5d5556020a0f3c2387736047e959a07bb3bba342aee136d634fe",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 60.307,
+   "work": 107266
+  },
+  {
+   "cell": "E5/shell/curved-wall",
+   "certified": false,
+   "intent": "positive",
+   "job": "E5-cylinder",
+   "line": "E5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "f8a40b86385f3671b5ec7976dcd9b26d703044d0347a17957e5e7564d5066297",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 17.247,
+   "work": 102349
+  },
+  {
+   "cell": "E5/shell/closed-void",
+   "certified": false,
+   "intent": "positive",
+   "job": "E5-closed",
+   "line": "E5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "a91e0cfeea18095cb48ef318b3c002d10cffe4fb6b443bbc3a74a7da15459724",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 44.965,
+   "work": 74215
+  },
+  {
+   "cell": "F4/up-to-face/sphere",
+   "certified": false,
+   "intent": "positive",
+   "job": "F4-sphere",
+   "line": "F4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "c37be2ba35a95d2974a762dd57c6a2c036ab71042e5556df932ca69ff4b1c327",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 7590.362,
+   "work": 4532284
+  },
+  {
+   "cell": "F4/up-to-face/cylinder",
+   "certified": false,
+   "intent": "positive",
+   "job": "F4-cylinder",
+   "line": "F4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "e342c1b4f7b5c4c9348f49de634f8e290d6d34004482f14fc0981f946486683c",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 350.358,
+   "work": 1474019
+  },
+  {
+   "cell": "F4/up-to-face/cone",
+   "certified": false,
+   "intent": "positive",
+   "job": "F4-cone",
+   "line": "F4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "ef1381350f85255f21af406a4fd79f39c95b0781bcc6913efed9d54df919da37",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 122.344,
+   "work": 2380798
+  },
+  {
+   "cell": "F4/up-to-face/plane",
+   "certified": false,
+   "intent": "positive",
+   "job": "F4-plane",
+   "line": "F4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "189c15a451a59e74ab5f664115d68428141957880521c3a596a18dbd3b736852",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 73.97,
+   "work": 145100
+  },
+  {
+   "cell": "F4/up-to-face/torus",
+   "certified": false,
+   "intent": "positive",
+   "job": "F4-torus",
+   "line": "F4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "60a074625c5ea404935882a7194eb7d0b3d3acd5a01090855e41bafebf7e769a",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 13045.144,
+   "work": 3690449
+  },
+  {
+   "cell": "F4/up-to-next/sphere",
+   "certified": false,
+   "intent": "positive",
+   "job": "F4-next-sphere",
+   "line": "F4",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "af7907c2ba2ad0b0b46cd18d7f97cdb9fbc159ec106becdddbf0833b935d42e5",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2688.243,
+   "work": 3368690
+  },
+  {
+   "cell": "F5/taper/positive",
+   "certified": false,
+   "intent": "positive",
+   "job": "F5-positive",
+   "line": "F5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "ab8f9674bc3c63ae672f7ffaf799cbf73a175d6695f60bbd95c5b95b5037ff9a",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 127.79,
+   "work": 9552331
+  },
+  {
+   "cell": "F5/taper/negative",
+   "certified": false,
+   "intent": "positive",
+   "job": "F5-negative",
+   "line": "F5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "7a901514010e82b4cec9f8fddfdb1b36dab6863ba1d3e09a8e5bd341dad12982",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 127.387,
+   "work": 9553444
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_plane_cyl_ellipse",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "72cfaadffb5c3c8434f4753e8e1cd169cc4cc4f647fd3b3eabbe450a8e8b6fa3",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.268,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_torus_plane_nested",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "9b694ea96f9c077c18c9db7bb62ee11f9ae7ffb8551c05827cb2420dc52bd605",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.211,
+   "work": 32
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_cyl_cyl_two_loops",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "7e58d0b797dab07bf1f26221fd06fe849606e0d2d32de6ae26e5e2307d7e6899",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.944,
+   "work": 40
+  },
+  {
+   "cell": "I1/ssi/singular",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c4_steinmetz",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "4a6ead43821be15a5daa311bb2b88fc42f5e43ddbbe055b8a8d631897befb03e",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.022,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5_cyl_end_circle",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "4104b138374eab72c33835d12c61ca058d8e642eeada606a2d1141e6f5e1d2f4",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.829,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/coincident",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c6_cyl_overlap",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "88beb75e05ed07221d1731b27d7cb91cd519f9b90bc70ffd587a9ea170ad7664",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.744,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_sphere_plane_poles",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "8a21d37578ef6e9b12c775f46409aee39fd5ce0642e7dacee7ddcb0bc39c57cf",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.852,
+   "work": 0
+  },
+  {
+   "cell": "I2/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1n_parab_plane_circle",
+   "line": "I2",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "766158fd2b1f23540ca8d79054d864ff9df958527c27a356b249853a78eee2ef",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 3.794,
+   "work": 70658
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c2_sphere_in_cyl",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "277a332ada2f03cb8238e7d65cd1ab2a0b833a200844d307232eb6645b1b4793",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.957,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c3_spheres_external",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "af47f97daaad3a482361f30bbd8b60dc850c0ab504eaef7420e809d1513219f8",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.821,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_sphere_1e-6",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "1948be87dbb33997ce53e2a32396f7b48dc57c2d32b5fba29f2e6626fddf3064",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.908,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c2n_parabcyl_plane",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "e2b04288057d55f55b09d2f1d97a5012b1364c6b8a518cfdda298aafdce67015",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.002,
+   "work": 6531
+  },
+  {
+   "cell": "X2/import/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-cylinder",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "881398fb7df5c060c22ec1572da46541c871d22eb8dd73b5e5353300f44d9500",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 3.65,
+   "work": 40678
+  },
+  {
+   "cell": "X2/import/units",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-cylinder_inch",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "9c05156c9cb63ee47eb42ecbbbfe743dc029a14c085907d5ce3606a50013de50",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 3.971,
+   "work": 51779
+  },
+  {
+   "cell": "X2/import/assembly",
+   "certified": false,
+   "codes": [
+    "import.unsupported"
+   ],
+   "first_failing_stage": "admission",
+   "intent": "positive",
+   "job": "X2-cylinder_placed",
+   "line": "X2",
+   "methods": [],
+   "sha256": "9151d126a091222b403141abcb1f216dd28dd88e1832bc479bb2f6ee2de0953d",
+   "stages": {
+    "admission": false,
+    "export": false,
+    "fidelity": false,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 0.607,
+   "work": 4498
+  },
+  {
+   "cell": "X2/import/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-cylinder_seam",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "bb90ef6a35e1a88b810d19448a10367d6f118bcce4f15cd36382dc5c9327c393",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 3.283,
+   "work": 40896
+  },
+  {
+   "cell": "X2/import/assembly",
+   "certified": false,
+   "codes": [
+    "import.unsupported"
+   ],
+   "first_failing_stage": "admission",
+   "intent": "positive",
+   "job": "X2-cylinder_twice",
+   "line": "X2",
+   "methods": [],
+   "sha256": "455e8b19c4baad3a30455a04b8c819e6c034bf2cb343500f1b967ee3d575b430",
+   "stages": {
+    "admission": false,
+    "export": false,
+    "fidelity": false,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 0.578,
+   "work": 4926
+  },
+  {
+   "cell": "X2/import/apex",
+   "certified": false,
+   "codes": [
+    "import.unsupported"
+   ],
+   "first_failing_stage": "admission",
+   "intent": "positive",
+   "job": "X2-cone_point",
+   "line": "X2",
+   "methods": [],
+   "sha256": "f6c78663a7800deeff1b529cf3a87ccbbbc2b5d223593dd1b9e9484c4838b6b2",
+   "stages": {
+    "admission": false,
+    "export": false,
+    "fidelity": false,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 0.932,
+   "work": 2492
+  },
+  {
+   "cell": "X2/import/apex",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-cone_point_vertex",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "df595884f4a0b128f99d22e5ba6e425773f264a7aec0d4e6cb2d84f9b995f836",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 6.831,
+   "work": 31753
+  },
+  {
+   "cell": "X2/import/analytic",
+   "certified": false,
+   "first_failing_stage": "self-reread",
+   "intent": "positive",
+   "job": "X2-dome",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "7d6ca76e95b3ae7498aae9faac122c7d5e040f6b099d187591a81a5a06e382c8",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 3382.519,
+   "work": 753281
+  },
+  {
+   "cell": "X2/import/placement",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-far_cylinder",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "ff1a16f24f279b637ddaf57919489708ba191e7b13fb86ada5e4d70f9efcecd7",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 3.996,
+   "work": 43332
+  },
+  {
+   "cell": "X2/import/scale",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-tiny_pin",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "573649285b2c49853dbe4cf32a8ff971aaa9540e8d600269474dc49a84d63d3a",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 3.237,
+   "work": 39781
+  },
+  {
+   "cell": "X2/import/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-torus_ring",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "e48935e61e283fbf6991cb9e288a616260fa9cdf68801457a6a3ac9077442792",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 1599.958,
+   "work": 357300
+  },
+  {
+   "cell": "X2/import/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-washer",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "4f8ae0b7d579ddc7977811753fbd0572e0065ee5a9873ebdd6438b1a394ffff8",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 6.055,
+   "work": 78985
+  },
+  {
+   "cell": "F1/workflow/through-edit",
+   "certified": false,
+   "intent": "positive",
+   "job": "W-hole",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "mesh-within-proven-deviation",
+    "name-resolution",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "c4a7e721ddd522c3a7577a7824b63bd26ab3b278d132aedc4ddd6e91215c47d8",
+   "stages": {
+    "build": true,
+    "display": true,
+    "edit": true,
+    "export": true,
+    "regenerate": true,
+    "reopen": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "workflow",
+   "wall_ms": 6.344,
+   "work": 9552
+  },
+  {
+   "cell": "E1/workflow/radius-edit",
+   "certified": false,
+   "intent": "positive",
+   "job": "W-round",
+   "line": "E1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "mesh-within-proven-deviation",
+    "name-resolution",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "75ff378bd5dfe6ed1b383c2b9e3a8a74992b9acd88e777cb628e5d950fb490a6",
+   "stages": {
+    "build": true,
+    "display": true,
+    "edit": true,
+    "export": true,
+    "regenerate": true,
+    "reopen": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "workflow",
+   "wall_ms": 10.14,
+   "work": 3798
+  },
+  {
+   "cell": "E5/workflow/thickness-edit",
+   "certified": false,
+   "intent": "positive",
+   "job": "W-shell",
+   "line": "E5",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "mesh-within-proven-deviation",
+    "name-resolution",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "86346e444f52a9d915656626a0f5bf3a803d89f43d96c758f397de7d95d45255",
+   "stages": {
+    "build": true,
+    "display": true,
+    "edit": true,
+    "export": true,
+    "regenerate": true,
+    "reopen": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "workflow",
+   "wall_ms": 20.248,
+   "work": 29664
+  },
+  {
+   "cell": "F1/workflow/depth-edit",
+   "certified": false,
+   "intent": "positive",
+   "job": "W-depth",
+   "line": "F1",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "mesh-within-proven-deviation",
+    "name-resolution",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "b8b22e89e42c4fefcb52e6eeb952a45bfb76e776a036b9f725e139d24ce483e5",
+   "stages": {
+    "build": true,
+    "display": true,
+    "edit": true,
+    "export": true,
+    "regenerate": true,
+    "reopen": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "workflow",
+   "wall_ms": 2.708,
+   "work": 2076
+  },
+  {
+   "cell": "S2/intersect/tangent",
+   "certified": false,
+   "codes": [
+    "numbers.operation-budget"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "S2-steinmetz",
+   "line": "S2",
+   "methods": [
+    "boundary-quadrature",
+    "closed-form",
+    "file-structure",
+    "membership-witness",
+    "ray-parity"
+   ],
+   "sha256": "fc4a03aa7a3d48823af9ccf4277169e69bba268945cd54baeb470da2a36c07b5",
+   "variants": {
+    "base": "pass",
+    "scaled": "pass",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 127966.535,
+   "work": 242559473
+  },
+  {
+   "cell": "X2/import/scale",
+   "certified": false,
+   "intent": "positive",
+   "job": "X2-sheet_disc",
+   "line": "X2",
+   "methods": [
+    "boundary-quadrature",
+    "file-structure",
+    "membership-witness",
+    "ray-parity",
+    "self-reread-then-boundary-quadrature"
+   ],
+   "sha256": "79280e500a3f2734586fe57b158193ad1e4251b3541b6a31172b957e16c8b96c",
+   "stages": {
+    "admission": true,
+    "export": true,
+    "fidelity": true,
+    "self-reread": true
+   },
+   "variants": {
+    "base": "pass"
+   },
+   "verdict": "pass",
+   "view": "exchange",
+   "wall_ms": 5.174,
+   "work": 40694
+  },
+  {
+   "cell": "X2/import/spline",
+   "certified": false,
+   "codes": [
+    "import.self-intersection-not-verified"
+   ],
+   "first_failing_stage": "admission",
+   "intent": "positive",
+   "job": "X2-cylinder_nurbs",
+   "line": "X2",
+   "methods": [],
+   "sha256": "3ad210e5e52772e97ec9feab1fd7a7b87319bee1c29cffd23025a37d384c9cf1",
+   "stages": {
+    "admission": false,
+    "export": false,
+    "fidelity": false,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 2.666,
+   "work": 7396
+  },
+  {
+   "cell": "X2/import/spline",
+   "certified": false,
+   "codes": [
+    "import.self-intersection-not-verified"
+   ],
+   "first_failing_stage": "admission",
+   "intent": "positive",
+   "job": "X2-dome_nurbs",
+   "line": "X2",
+   "methods": [],
+   "sha256": "f89a66f47a160dd47d791ebaec8b3635242f721ef46910589ecec090027bfebb",
+   "stages": {
+    "admission": false,
+    "export": false,
+    "fidelity": false,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 2.06,
+   "work": 6528
+  },
+  {
+   "cell": "X2/import/spline",
+   "certified": false,
+   "codes": [
+    "import.self-intersection-not-verified"
+   ],
+   "first_failing_stage": "admission",
+   "intent": "positive",
+   "job": "X2-torus_ring_nurbs",
+   "line": "X2",
+   "methods": [],
+   "sha256": "4f87a12c566d33ac12f3be4499378b0fc075b3e0e02dd4ff5aaeb9abd1038dbd",
+   "stages": {
+    "admission": false,
+    "export": false,
+    "fidelity": false,
+    "self-reread": false
+   },
+   "variants": {
+    "base": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "exchange",
+   "wall_ms": 2.865,
+   "work": 10016
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_cone_plane_ellipse",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "c278e4075a267885116beb696a36c4f2f3d4c63d3f55e4a3a4269436d8db20e0",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.248,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_cone_plane_hyperbola",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "6723c791a8d30d6b505891f5b8745e688a46941501f3d2f8ed475116aa1d3021",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.044,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_plane_halfcyl_arc",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "12619dbdcdd9842aa1baf69e78d4faea1761b97d59e42c24752ba35cc9740d5d",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.003,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_plane_sphere_circle",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "fccc2bb9ee3176bab159e3cd5d7ab8b0d7d5c0d904e629484a12ee3f018b1369",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.847,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1_sphere_cyl_two_loops",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "9667b9cd15b92f1c849529eee6b5187b2dd48a27bc51f7df2859744e79e8f6bd",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.783,
+   "work": 264
+  },
+  {
+   "cell": "I2/ssi/transversal",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c1n_cylN_plane_ellipse",
+   "line": "I2",
+   "methods": [],
+   "sha256": "3b3359df50a8dba741ddb80e68be731991750a16cbdbc85778c2e092819bf530",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/transversal",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c1n_parab_parab_circle",
+   "line": "I3",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "1f782305c3a6ce5b4057d445e38c9eb2ae27919b52ad13d5f834df65e22cf7e2",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 1019.367,
+   "work": 102976019
+  },
+  {
+   "cell": "I2/ssi/transversal",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c1n_saddle_plane_hyperbola",
+   "line": "I2",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "7998c4747aed65f7f347590f7a8457a2bf5560c539df726df878e8c7b2fd72e8",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 4.546,
+   "work": 14379
+  },
+  {
+   "cell": "I3/ssi/transversal",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c1n_sphereN_cylN_two_loops",
+   "line": "I3",
+   "methods": [],
+   "sha256": "7f71f1a05e1ca7b3e433d8c4755a79d115edb7d2ba5c1fa55c2376191fc2b4fe",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/transversal",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c1n_torusN_planeN_nested",
+   "line": "I3",
+   "methods": [],
+   "sha256": "57801aedbddb7cf185ebc6ccaedff2c0b6ef31342421251aa3e057215a2eb105",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "certified": false,
+   "codes": [
+    "intersect.traced-pair-required"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c2_cones_tangent_ruling",
+   "line": "I4",
+   "methods": [],
+   "sha256": "def0384e498ff7cbee59f4c7362f960f6d3ff991136d21770d9ca375dc815d04",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 14.767,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c2_cyl_cyl_external",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "557a8c135a6f1f8791d85e20fe0d5b86056f5b3cc91743b8dd6479d106f86655",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.069,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c2_cyl_on_plane",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "da00c890efa797e38df27074c60fa2b0465c8483ccebc2b814e71e928beb59f6",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.849,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c2_sphere_in_torus",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "6861e8cd896fdeac5effc34cae6138d0f8f969d6175ece6bc172493f18fa8f35",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.139,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/spline-spline",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c2n_cylN_on_planeN",
+   "line": "I4",
+   "methods": [],
+   "sha256": "5deb31a73a443117c3536d488e0f869d165951933b8e1e894b88f02877e630ed",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/spline-analytic",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section",
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c2n_quartic_circle",
+   "line": "I4",
+   "methods": [],
+   "sha256": "6a6b5ab58b34e594b845abc88c78d64ed4472c3955019aeea26125e9754af4ed",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 16016.445,
+   "work": 100139445
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/spline-spline",
+   "certified": true,
+   "intent": "positive",
+   "job": "SSI-c2n_quartic_contact_parabola",
+   "line": "I4",
+   "methods": [
+    "exact-bernstein-gap"
+   ],
+   "sha256": "c9cdaca2ecca99f8145a3f9549c266c4323023b60714b6e8372f2be5bd000966",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 104.413,
+   "work": 1173172
+  },
+  {
+   "cell": "I4/ssi/tangent-curve/spline-analytic",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c2n_sphereN_in_cyl",
+   "line": "I4",
+   "methods": [],
+   "sha256": "044223fa12ef8321e49fa9a369881b06c9cbf8b79da37ab407835b6f0100587b",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c3_sphere_on_plane",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "82eb8627194b7484316f45043f8d52d75f73c18a1da4adb0c04d2eef154533f2",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.834,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "certified": false,
+   "codes": [
+    "intersect.traced-pair-required"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c3_sphere_torus_outer",
+   "line": "I4",
+   "methods": [],
+   "sha256": "acd1745f0966cc19ba2ff41263820f15b1f9155782287f7945dfca01dccd8982",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 10.5,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/isolated-point/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c3_spheres_internal",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "902f859fb4d916acb387e1d06cf690730d16afbf58feef99fa86a71a40e41eb4",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.821,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/isolated-point/spline-analytic",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section",
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c3n_four_points",
+   "line": "I4",
+   "methods": [],
+   "sha256": "9c201a778a34b7004c0d2ac1c38d3f1ce15b78f163399bc821efb075d939027d",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 15851.899,
+   "work": 102356779
+  },
+  {
+   "cell": "I4/ssi/isolated-point/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c3n_parab_apex",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "67271c1361425f322faea6f56325cbf21f233685b3c70180bd892d757f6f3a8b",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.006,
+   "work": 9187
+  },
+  {
+   "cell": "I4/ssi/isolated-point/spline-spline",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c3n_parab_parab_apex",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "215d78af47289989d8b31d678b6568306294cb76cfe63ef62c8c62b01e4a0bb1",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 117.281,
+   "work": 1786123
+  },
+  {
+   "cell": "I1/ssi/singular",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c4_cone_apex_plane",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "619b6130a9d2d7d6c24c810b394f95952ce33fd87f4cac836c7a217018bbc409",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.185,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/singular",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c4_viviani_figure8",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "c8157cc969b96c9268387ad7feaaa40bf3ff6a2df5f76f4a4c00bd466c0d33b5",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.159,
+   "work": 14607
+  },
+  {
+   "cell": "I2/ssi/singular",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c4n_cusp",
+   "line": "I2",
+   "methods": [],
+   "sha256": "1112344e570022f04fd3042e48da8db52012360b6b22408716e87bb64e57a406",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 23.247,
+   "work": 78813
+  },
+  {
+   "cell": "I2/ssi/singular",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c4n_saddle_tangent_plane",
+   "line": "I2",
+   "methods": [],
+   "sha256": "a7a0c688e047960771a351fecf372ed003bafacb335f65315780c4fae9203ca8",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 13.98,
+   "work": 3109
+  },
+  {
+   "cell": "I3/ssi/singular",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c4n_viviani_nurbs",
+   "line": "I3",
+   "methods": [],
+   "sha256": "88f733086f0928afbcf8b285b7539178b8b073746eda45729ad6e1e87036e662",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I1/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5_corner_to_corner",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "64147a84dd54345c49adbb28712e0a65f971aebf080f8acfb8a1f8a0c888e2c9",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.995,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5_curve_on_edge",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "0d7ec6860534c172a47357756e613b04ee9263d5598b8b3f0561dd8d07dd020b",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.828,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5_cyl_quilt_seam",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "3a123aebdc29c4af2f11d85c5403f4ada28fef259d7736bd140a43bc4e725c7e",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.898,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5_hemisphere_equator",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "5e5413b65db78fb0623ad66bdd13e913aa745caed2b278bd26d823e98aebb9c5",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.97,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5_shared_border_L",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "35a31cf0fc877f69de811810e70b6ff390bb2a66fb34152dd013502c17de22ed",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.818,
+   "work": 0
+  },
+  {
+   "cell": "I2/ssi/boundary",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c5n_curve_on_edge",
+   "line": "I2",
+   "methods": [],
+   "sha256": "a8f495babe6b3533f3955e9a8633b2b6c4010784836665df43803f8c3c9af9bf",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 112.311,
+   "work": 331953
+  },
+  {
+   "cell": "I3/ssi/boundary",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c5n_cylN_quilt_seam",
+   "line": "I3",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "47c9646122d511bc8c85ab26028305d8a90ca226a363a35fce8d4bcf9e3067f6",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 21.294,
+   "work": 145341
+  },
+  {
+   "cell": "I1/ssi/coincident",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c6_planes_identical",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "daaef8aadbe3d157eae7be5bb9eb3a8038526011cb6317a9a8fa6eaebd58d57b",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.719,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/coincident",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c6_planes_overlap",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "51765424c110794006ce77ce601b5e541bb8c39b88013880611c40d933f62ef3",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.809,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/coincident",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c6_spheres_overlap",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "61343504e8979a5a0f5266edf8cb3db8cb34d5decaf5d99f2d44d70667463e65",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.779,
+   "work": 0
+  },
+  {
+   "cell": "I2/ssi/coincident",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c6n_cyl_vs_nurbscyl",
+   "line": "I2",
+   "methods": [],
+   "sha256": "8256678e81dc850ad0b9e1b5906707b6a74a4610fcec2087b58b2bc31b3750ea",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/coincident",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c6n_plane_vs_nurbsplane",
+   "line": "I2",
+   "methods": [],
+   "sha256": "4bc82c58c8a013234c164ff0c9668c3969cf167e5c55596fddda7882cfb59748",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 15.8,
+   "work": 7388
+  },
+  {
+   "cell": "I2/ssi/coincident",
+   "certified": false,
+   "codes": [
+    "intersect.rational-patch-section"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c6n_sphere_vs_nurbssphere",
+   "line": "I2",
+   "methods": [],
+   "sha256": "0bc5108849e38b77859d6790234221f1808547a6cc935627a0c4b047a465a1d0",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 59.188,
+   "work": 564733
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_angle_planes_1e-3",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "b7060d2115b82f54c4a6a4262cd8017bb46c3daffd43df0d0ddf36d7e183b6b5",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.189,
+   "work": 6886
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_angle_planes_1e-4",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "37686741c1772104baaa689f8c1fc762411ad4dcbdad7d594a12f8d05ebe69f4",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.154,
+   "work": 7272
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_angle_planes_1e-5",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "e3f5efcb9c077e84a21dd58fee10b83b02542d7b5070b100e7a28b2923472dd8",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.184,
+   "work": 7287
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_angle_planes_1e-6",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "8d3482a0292cc35d98bc974ac9945835b2e02ff5105867c4d9a4d2e5bc75e4c3",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.242,
+   "work": 7289
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_angle_planes_1e-7",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "c36d03e48536dfd9f5da1799cd3658d62d21d150b1d75fc8ed32a0a3027e0d78",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.502,
+   "work": 7300
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_angle_planes_1e-8",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "6e1b5104004d4b4c62466a36013353d7ba167e990009c6c6e6defde732646cc7",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.056,
+   "work": 6045
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_offset_planes_1e-3",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "c043a32faf00c4f7b9cc2cc1ed7e63ce962d5f7e9f04350693b51d4e0cf56164",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 63.752,
+   "work": 249990
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_offset_planes_1e-5",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "74e591627a179ec5a129677bedefec56058ea2861c69ab8076d74f6f5988719d",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 76.701,
+   "work": 303628
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_offset_planes_1e-7",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "a05d5f10394c8a2fcbd53de81a25a18156ba40361e1ace7609ecefe80451339f",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 60.063,
+   "work": 249990
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_offset_spheres_1e-3",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "ca25a10cd76d0221f221b968684ce154f229a13c576614c0a88f80f3b9dd54ce",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.664,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_offset_spheres_1e-5",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "43c80b1af53519d1cad6a58b0e57ce3682f84410ebe1ceac7986d9173b25da74",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.634,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_offset_spheres_1e-7",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "f1c33041ea5c0291e7b2da40655ffebde32f77fb0109f1b6dbac179e9fe76251",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.653,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_sunk_cyl_1e-3",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "2be63ef13ea4a359c5faea660ea2a231c222d7b0511b0398bfc1a2437f937192",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.036,
+   "work": 32
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_sunk_cyl_1e-4",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "3c36d3404da14b16a0f054863edc5f8855a56ab3f7057354c7bcaa6aeb4bd013",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.045,
+   "work": 32
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_sunk_cyl_1e-5",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "53d7221eb1788359961aa4615c33dac046df14e07919b711a481e46fd458e74e",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.988,
+   "work": 32
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_sunk_cyl_1e-6",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "0c2a1d2df7c744dde51893f7add6b755b192afed888db2e5e741e8552c6217ce",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.05,
+   "work": 32
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_parab_1e-4",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "7aab4dafb9ddaf4670032cbe14ae4ae6ad7c295f0b0744c78a88a338c3bf5131",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 2.735,
+   "work": 31672
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_parab_1e-5",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "4d32c5cd9c2ca3f0ff3fdb069ca0d0ba99e7397f8ac0bf6c07defe7538eeca5e",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 3.44,
+   "work": 41145
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_parab_1e-6",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "2d180f64cc83647cf5bf5165fccbc80a83627282c957a32fede4afd0421d5374",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 3.205,
+   "work": 31672
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/spline-analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_parab_1e-7",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "0c797ce012701255af07c242a5312827c4390423fea8dd301eb684881e31d018",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 3.604,
+   "work": 41532
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_sphere_1e-4",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "9cc3b30eeee610dfd4c86d4cbb662752a7c53a66a7182620573939240a9b2c37",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.9,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_sphere_1e-5",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "d35d270d6838458170ba9f68132ffb574dd3b971d01ad3de9643ba037598fe50",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.896,
+   "work": 0
+  },
+  {
+   "cell": "I4/ssi/near-degenerate/analytic",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c7_tiny_loop_sphere_1e-7",
+   "line": "I4",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "59ee917146b360f3321bcfbd54fbe5281e06881b0d0b1fd392dac7cee04f3983",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.887,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_cone_plane_seam",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "e1446b6052db9a81ba27728c589aff05cdb7a7c7b233cef54499ea36c44169b2",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.097,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_cyl_plane_seam_line",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "60424ff9e56704040adc44745f7dec1bc940464fb12a0d8e2f5d01fa90097328",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.878,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_sphere_cyl_through_poles",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "a05179705c51cf98c121f5fd28e1079010c535952e24ed4df5bd50f5b79c4edb",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.784,
+   "work": 264
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_sphere_plane_poles_seam",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "0c6cc11730f125529e52eedb5363149ac316c06dba2b4adc49a7b5dbd4c1fb41",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.869,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_sphere_polar_cap",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "af19dd4bcb531e622c7e6f37b7ce0a5cedcd59eca99cd0d148d0d4d79b370c79",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.863,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_torus_axis_plane_seam",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "34e0fa420b37e81a90bfaa97364e5d8d69711bbf04e9af68a6095934f9dd848c",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 0.938,
+   "work": 0
+  },
+  {
+   "cell": "I1/ssi/seam-pole",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c8_torus_equator_seam",
+   "line": "I1",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "a2dcea39626e731af06d04cb6c5be3dcfae4bbba6ca1ea6f85881f60993c014b",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 1.003,
+   "work": 0
+  },
+  {
+   "cell": "I2/ssi/seam-pole",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c8n_cylN_seam_line",
+   "line": "I2",
+   "methods": [],
+   "sha256": "94c625459e6becc119e50446dc96e5cc1a52ed3332cd1af9770dc3a5e2b50723",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/seam-pole",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c8n_sphereN_polar_cap",
+   "line": "I2",
+   "methods": [],
+   "sha256": "33ed697f2421ef5538afe58210448bc08e4c27add12e68d410121fecad7e706b",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/seam-pole",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c8n_sphereN_poles",
+   "line": "I2",
+   "methods": [],
+   "sha256": "842cb063e6d4bb494900c62a3efedde875b941f150f66632483078ff453c076d",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/seam-pole",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c8n_torusN_equator_seam",
+   "line": "I2",
+   "methods": [],
+   "sha256": "2a04a48257ebb820c62f6de835166dc904c77fb3dc5f4dd01d1e8be3a02f1e4f",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/high-degree",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c9n_deg6_circle",
+   "line": "I2",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "f15182cf23ecdbeeba70983c34a3dfc5ec8ab4325f00ec8cf23c20b025e964c0",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 39345.323,
+   "work": 163783882
+  },
+  {
+   "cell": "I3/ssi/high-degree",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c9n_elevated_paraboloids",
+   "line": "I3",
+   "methods": [],
+   "sha256": "2d91c4ceba605e910343fed6982a73b9be2a472ab6f5a43fe21abc10c9e5d077",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 43664.6,
+   "work": 399045301
+  },
+  {
+   "cell": "I2/ssi/high-degree",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c9n_many_spans_plane_sphere",
+   "line": "I2",
+   "methods": [],
+   "sha256": "fbadd1316f8d0587278ea7de33b0f93f20b5431068ce37459f56567e7962e479",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 14277.816,
+   "work": 399795641
+  },
+  {
+   "cell": "I2/ssi/high-degree",
+   "certified": false,
+   "intent": "positive",
+   "job": "SSI-c9n_rational_deg5_cyl_arc",
+   "line": "I2",
+   "methods": [
+    "sampled-curve-comparison",
+    "surface-distance"
+   ],
+   "sha256": "12791581f47dc76e3b9cf7f1c0bc93394c6044f7c6403e1c4c4c6184c35bd1dc",
+   "variants": {
+    "as-given": "pass",
+    "moved": "pass",
+    "scaled": "pass",
+    "turned": "pass"
+   },
+   "verdict": "pass",
+   "view": "kernel",
+   "wall_ms": 7696.134,
+   "work": 170861609
+  },
+  {
+   "cell": "I2/ssi/high-degree",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-c9n_rational_deg5_sphere_arc",
+   "line": "I2",
+   "methods": [],
+   "sha256": "b37f1045571d439d3b31dfdfb445572c5ec3f6aad2d2a7ebe739fb275512cf34",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 102004.426,
+   "work": 399999961
+  },
+  {
+   "cell": "I2/ssi/high-degree",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-c9n_refined_torus_sphere",
+   "line": "I2",
+   "methods": [],
+   "sha256": "3ad1444f5880ba98a08dcd72be2fbc2c4ed44ed79ec9f3c14d16735800496365",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/published",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_appendix_ex2",
+   "line": "I3",
+   "methods": [],
+   "sha256": "070db9c840f8a03ef4f8003a9d8982612fe0c7d1cd4c059bd2acd04d468d9b1b",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 30597.413,
+   "work": 399999807
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_fig1a_two_loops_cross",
+   "line": "I3",
+   "methods": [],
+   "sha256": "db78d9dfab8dbe694a242d56d63372b5017cd9309ca5d2a05641a25b4e59cd36",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_fig1b_two_arcs_and_point",
+   "line": "I3",
+   "methods": [],
+   "sha256": "25d609f2b6e9f39024eac7d770a4e9e2b0afee942a8f16bdd36b601d966425f8",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_fig1c_boundary_triangle",
+   "line": "I3",
+   "methods": [],
+   "sha256": "a9671400d474c2bccadc8a27521e5051eede04f690579b2f32f4e724b766d6c6",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 100411.942,
+   "work": 399999952
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_fig1d_two_quads",
+   "line": "I3",
+   "methods": [],
+   "sha256": "c0d57aa024ba6c75d46c467d100ec1a2d0abcdfcef8609ed0f92cbcc132ea01e",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 71677.543,
+   "work": 399999971
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_fig1e_loops_touching",
+   "line": "I3",
+   "methods": [],
+   "sha256": "11388d25c5a56e051da93a607d0a08be5460edc85f354d8c2cdb23abff4f71b0",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_fig1f_high_order_contact",
+   "line": "I3",
+   "methods": [],
+   "sha256": "00b266a408384e04d29eafce0071212b799a1a0e6648a9c8784054629ee9816e",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 13728.259,
+   "work": 399999756
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "shapes.rational-atlas-unproven"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_fig1g_three_points",
+   "line": "I3",
+   "methods": [],
+   "sha256": "c3671b4a9c29e520406deefb2f08f96c245a2696b827938faba904d7e9e51f82",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 14278.727,
+   "work": 83278972
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t2_ex1_tangent_line",
+   "line": "I3",
+   "methods": [],
+   "sha256": "fc94dd0f570de4a4d2cd937a89a7472c12ec48b9f4eec905b4aa39798b5d9aa0",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 14487.925,
+   "work": 399999893
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t2_ex2_tangential_curve",
+   "line": "I3",
+   "methods": [],
+   "sha256": "5f367e51d027be2b7f221d70bba62743c6f44b05b96fcd200ff938b9b65447ab",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 12840.572,
+   "work": 399999893
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t2_ex3_loop_two_curves",
+   "line": "I3",
+   "methods": [],
+   "sha256": "aaafa3d2b1560f0a8708fd7fd4f1aa18c4894153e2cca6b8722e2c482c847133",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 11207.637,
+   "work": 399997181
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t2_ex4_tangential_curve_saddle",
+   "line": "I3",
+   "methods": [],
+   "sha256": "0125a47db0802a5a9859932bb797e55024c7d055ff6f1f1bd92973a1eed407b3",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 13503.742,
+   "work": 399996509
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t2_ex5_two_loops",
+   "line": "I3",
+   "methods": [],
+   "sha256": "24b3fcc99b8a68f5b9e44e253cace8cfda33099c86e8e6be2e5c2726f9567cab",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t2_ex6_loop_and_point",
+   "line": "I3",
+   "methods": [],
+   "sha256": "1035916f9240b14f19be6762b8a8d743180a8334eb8b62c060a7af403c6be8ed",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 7078.43,
+   "work": 399999892
+  },
+  {
+   "cell": "I2/ssi/published",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t3_ex1_torus_ellipsoid",
+   "line": "I2",
+   "methods": [],
+   "sha256": "0c7e98880ad05938195ba9050ea908835d1f5b18dca6efea41b296610cf161e4",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/published",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t3_ex2_torus_ellipsoid",
+   "line": "I2",
+   "methods": [],
+   "sha256": "5ea5320dba87edf1796ddafdf71274ccaeecb72af01f0bed1ecdd84ae4c177bd",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/published",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t3_ex3_torus_ellipsoid",
+   "line": "I2",
+   "methods": [],
+   "sha256": "34d34937dab5c53affd79f8faab998621a67f4861f58a673f28af1eea3de46c2",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/published",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t3_ex4_torus_ellipsoid",
+   "line": "I2",
+   "methods": [],
+   "sha256": "a09debf2a22ebeda650ea575975f00d146e6b41110e5ab2eefb0d5b03c0d077c",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I2/ssi/published",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t3_ex5_torus_ellipsoid",
+   "line": "I2",
+   "methods": [],
+   "sha256": "dcc227eb1da16d3450d2a7b8ec25c76bf6cf68e5872b43dc645781c4ee2da6f2",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "work-limit"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t6_ex1_tangent_line",
+   "line": "I3",
+   "methods": [],
+   "sha256": "1d9977423498c0585b28f045486346ca02fd7bd80ec3416b115588815dcdaa9b",
+   "variants": {
+    "as-given": "limit",
+    "moved": "limit",
+    "scaled": "limit",
+    "turned": "limit"
+   },
+   "verdict": "limit",
+   "view": "kernel",
+   "wall_ms": 11288.718,
+   "work": 399999916
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t6_ex2_tangential_arc",
+   "line": "I3",
+   "methods": [],
+   "sha256": "495463d983957f9fa4b570bcfea0e43c3a6e3f4c52c41359835057992c3fb55f",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t6_ex3_two_crossing_curves",
+   "line": "I3",
+   "methods": [],
+   "sha256": "53beb1a1abf92932609e3e4c1a56fe0d1b831a795db780013a663b45c354257b",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 0.0,
+   "work": null
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "first_failing_stage": "build",
+   "intent": "positive",
+   "job": "SSI-y23_t6_ex4_tangential_point",
+   "line": "I3",
+   "methods": [],
+   "sha256": "03471339f5f818bf15714f7bf2d8c282318fd17a742ef023f676d987c4ebfc09",
+   "variants": {
+    "as-given": "unjudged",
+    "moved": "unjudged",
+    "scaled": "unjudged",
+    "turned": "unjudged"
+   },
+   "verdict": "unjudged",
+   "view": "kernel",
+   "wall_ms": 1716.733,
+   "work": 78884534
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "intersect.spline-pair-tangent"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t6_ex5_four_boundary_curves",
+   "line": "I3",
+   "methods": [],
+   "sha256": "6c10b0f50b3f940ba8ec8a6976c635c0ab5e1490ecc73fea755e15821b5a7d4a",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 209.738,
+   "work": 4913913
+  },
+  {
+   "cell": "I3/ssi/reconstruction",
+   "certified": false,
+   "codes": [
+    "shapes.rational-atlas-unproven"
+   ],
+   "first_failing_stage": "kernel",
+   "intent": "positive",
+   "job": "SSI-y23_t6_ex6_four_boundary_curves",
+   "line": "I3",
+   "methods": [],
+   "sha256": "a2c9c119f708ac5669a898a8cf91f6c728603b0edb0cc12d7d9fc2113829891f",
+   "variants": {
+    "as-given": "refusal",
+    "moved": "refusal",
+    "scaled": "refusal",
+    "turned": "refusal"
+   },
+   "verdict": "refusal",
+   "view": "kernel",
+   "wall_ms": 7425.143,
+   "work": 18936131
+  }
+ ],
+ "label": "8f3b931a540430b4495140b42eb00cdc8b188ee7",
+ "lines": [
+  {
+   "area": "curves",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "C1",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Exact lines, circles, ellipses and other conics"
+  },
+  {
+   "area": "curves",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "C2",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "NURBS curves and surfaces with exact rational evaluation"
+  },
+  {
+   "area": "curves",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "C3",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Analytic surfaces: plane, cylinder, cone, sphere, torus, elliptic cylinder"
+  },
+  {
+   "area": "curves",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "C4",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "2D sketch geometry: lines, arcs, tangent arcs, trims, 2D fillets"
+  },
+  {
+   "area": "curves",
+   "bar": "T",
+   "declared_cells": 0,
+   "id": "C5",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Edit a spline: insert knots, raise degree, split, join"
+  },
+  {
+   "area": "curves",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "C6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Offset curves and offset surfaces"
+  },
+  {
+   "area": "curves",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "C7",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Fit a spline curve through or near points"
+  },
+  {
+   "area": "curves",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "C8",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Surface through a grid of points, or fitted to a point cloud"
+  },
+  {
+   "area": "curves",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "C9",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Surfaces from curve networks: Coons, Gordon, guided skin, N-sided fill"
+  },
+  {
+   "area": "curves",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "C10",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Skinned and swept surfaces through sections or along a path"
+  },
+  {
+   "area": "curves",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "C11",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Trim, extend and project curves and surfaces"
+  },
+  {
+   "area": "curves",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "C12",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Bend and twist a body"
+  },
+  {
+   "area": "intersection",
+   "balanced": 1.0,
+   "balanced_bounds": [
+    1.0,
+    1.0
+   ],
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 29,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 29,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 5,
+   "id": "I1",
+   "measured_cells": 5,
+   "missing_cells": [],
+   "pooled": 1.0,
+   "status": "measured",
+   "title": "Analytic surface pairs: plane, cylinder, sphere, cone, torus",
+   "worst_cell": {
+    "cell": "I1/ssi/boundary",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "intersection",
+   "balanced": 0.12380952380952381,
+   "balanced_bounds": [
+    0.12380952380952381,
+    0.5333333333333333
+   ],
+   "bar": "M",
+   "counts": {
+    "bounds": [
+     0.13043478260869565,
+     0.6521739130434783
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 0.4782608695652174,
+    "jobs": 23,
+    "limit": 3,
+    "not-run": 0,
+    "pass": 3,
+    "pass_fraction": 0.13043478260869565,
+    "refusal": 5,
+    "timeout": 0,
+    "unjudged": 12,
+    "wrong": 0
+   },
+   "declared_cells": 7,
+   "id": "I2",
+   "measured_cells": 7,
+   "missing_cells": [],
+   "pooled": 0.13043478260869565,
+   "status": "measured",
+   "title": "Spline surface against analytic surface",
+   "worst_cell": {
+    "cell": "I2/ssi/boundary",
+    "pass_fraction": 0.0
+   }
+  },
+  {
+   "area": "intersection",
+   "balanced": 0.16666666666666666,
+   "balanced_bounds": [
+    0.16666666666666666,
+    0.5058479532163743
+   ],
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     0.038461538461538464,
+     0.4230769230769231
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 0.6153846153846154,
+    "jobs": 26,
+    "limit": 12,
+    "not-run": 0,
+    "pass": 1,
+    "pass_fraction": 0.038461538461538464,
+    "refusal": 3,
+    "timeout": 0,
+    "unjudged": 10,
+    "wrong": 0
+   },
+   "declared_cells": 6,
+   "id": "I3",
+   "measured_cells": 6,
+   "missing_cells": [],
+   "pooled": 0.038461538461538464,
+   "status": "measured",
+   "title": "Spline surface against spline surface",
+   "worst_cell": {
+    "cell": "I3/ssi/high-degree",
+    "pass_fraction": 0.0
+   }
+  },
+  {
+   "area": "intersection",
+   "balanced": null,
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     0.8536585365853658,
+     0.9024390243902439
+    ],
+    "certified": 1,
+    "crash": 0,
+    "evaluated": 0.9512195121951219,
+    "jobs": 41,
+    "limit": 2,
+    "not-run": 0,
+    "pass": 35,
+    "pass_fraction": 0.8536585365853658,
+    "refusal": 2,
+    "timeout": 0,
+    "unjudged": 2,
+    "wrong": 0
+   },
+   "declared_cells": 9,
+   "id": "I4",
+   "measured_cells": 8,
+   "missing_cells": [
+    "I4/ssi/near-degenerate/spline-spline"
+   ],
+   "status": "partial",
+   "title": "Tangent and near-tangent contact",
+   "worst_cell": {
+    "cell": "I4/ssi/tangent-curve/spline-analytic",
+    "pass_fraction": 0.3333333333333333
+   }
+  },
+  {
+   "area": "intersection",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "I5",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Curve against surface and curve against curve"
+  },
+  {
+   "area": "intersection",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "I6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Plane and surface sections of a solid"
+  },
+  {
+   "area": "solids",
+   "balanced": null,
+   "bar": "M",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 5,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 5,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 16,
+   "id": "S1",
+   "measured_cells": 5,
+   "missing_cells": [
+    "S1/construct/block/boundary",
+    "S1/construct/block/compound",
+    "S1/construct/cylinder/boundary",
+    "S1/construct/cylinder/compound",
+    "S1/construct/sphere/boundary",
+    "S1/construct/sphere/compound",
+    "S1/construct/cone/boundary",
+    "S1/construct/cone/compound",
+    "S1/construct/torus/boundary",
+    "S1/construct/torus/compound",
+    "S1/construct/invalid/negative"
+   ],
+   "status": "partial",
+   "title": "Primitive solids: block, cylinder, sphere, cone, torus",
+   "worst_cell": {
+    "cell": "S1/construct/block/ordinary",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "solids",
+   "balanced": null,
+   "bar": "M",
+   "counts": {
+    "bounds": [
+     0.8571428571428571,
+     0.8571428571428571
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 7,
+    "limit": 1,
+    "not-run": 0,
+    "pass": 6,
+    "pass_fraction": 0.8571428571428571,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 15,
+   "id": "S2",
+   "measured_cells": 7,
+   "missing_cells": [
+    "S2/unite/nested",
+    "S2/unite/tangent",
+    "S2/subtract/disjoint",
+    "S2/subtract/face-sharing",
+    "S2/subtract/tangent",
+    "S2/intersect/disjoint",
+    "S2/intersect/nested",
+    "S2/intersect/face-sharing"
+   ],
+   "status": "partial",
+   "title": "Unite, subtract and intersect analytic solids",
+   "worst_cell": {
+    "cell": "S2/intersect/tangent",
+    "pass_fraction": 0.0
+   }
+  },
+  {
+   "area": "solids",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "S3",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Booleans on solids with spline faces"
+  },
+  {
+   "area": "solids",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "S4",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Several bodies in one part: combine, move, copy"
+  },
+  {
+   "area": "solids",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "S5",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Split a solid into pieces with a plane or tool body"
+  },
+  {
+   "area": "solids",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "S6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Sew faces into a closed solid and check it"
+  },
+  {
+   "area": "solids",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "S7",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Surface, wire and non-manifold bodies"
+  },
+  {
+   "area": "features",
+   "balanced": null,
+   "bar": "M",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 7,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 7,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 17,
+   "id": "F1",
+   "measured_cells": 7,
+   "missing_cells": [
+    "F1/blind/spline",
+    "F1/two-sided/polygon",
+    "F1/two-sided/polygon-holed",
+    "F1/two-sided/arc",
+    "F1/two-sided/ellipse",
+    "F1/two-sided/spline",
+    "F1/through-all/polygon",
+    "F1/through-all/polygon-holed",
+    "F1/through-all/ellipse",
+    "F1/through-all/spline"
+   ],
+   "status": "partial",
+   "title": "Extrude a profile: blind, two-sided, through all",
+   "worst_cell": {
+    "cell": "F1/blind/arc",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "features",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "F2",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Revolve a profile, full or partial"
+  },
+  {
+   "area": "features",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "F3",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Linear and circular patterns, mirror"
+  },
+  {
+   "area": "features",
+   "balanced": null,
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 6,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 6,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 9,
+   "id": "F4",
+   "measured_cells": 6,
+   "missing_cells": [
+    "F4/up-to-face/spline",
+    "F4/up-to-next/cylinder",
+    "F4/up-to-next/plane"
+   ],
+   "status": "partial",
+   "title": "Extrude up to a face or to the next face",
+   "worst_cell": {
+    "cell": "F4/up-to-face/cone",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "features",
+   "balanced": null,
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 2,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 2,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 3,
+   "id": "F5",
+   "measured_cells": 2,
+   "missing_cells": [
+    "F5/taper/holed"
+   ],
+   "status": "partial",
+   "title": "Extrude with taper",
+   "worst_cell": {
+    "cell": "F5/taper/negative",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "features",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "F6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Sweep a profile along a path"
+  },
+  {
+   "area": "features",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "F7",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Sweep with a guide, with twist or along a helix"
+  },
+  {
+   "area": "features",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "F8",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Loft through sections"
+  },
+  {
+   "area": "features",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "F9",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Pipe: a section along a 3D curve"
+  },
+  {
+   "area": "features",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "F10",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Imprint curves on faces and split faces"
+  },
+  {
+   "area": "features",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "F11",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Extrude, revolve and sweep spline and ellipse profiles"
+  },
+  {
+   "area": "edges",
+   "balanced": 1.0,
+   "balanced_bounds": [
+    1.0,
+    1.0
+   ],
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 5,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 5,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 5,
+   "id": "E1",
+   "measured_cells": 5,
+   "missing_cells": [],
+   "pooled": 1.0,
+   "status": "measured",
+   "title": "Fillet with constant radius on any edge",
+   "worst_cell": {
+    "cell": "E1/round/closed-rim",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "edges",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "E2",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Fillet with variable radius"
+  },
+  {
+   "area": "edges",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "E3",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Fillet between spline faces, across patches"
+  },
+  {
+   "area": "edges",
+   "balanced": 0.75,
+   "balanced_bounds": [
+    0.75,
+    0.75
+   ],
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     0.75,
+     0.75
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 4,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 3,
+    "pass_fraction": 0.75,
+    "refusal": 1,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 4,
+   "id": "E4",
+   "measured_cells": 4,
+   "missing_cells": [],
+   "pooled": 0.75,
+   "status": "measured",
+   "title": "Chamfer with equal or unequal setbacks",
+   "worst_cell": {
+    "cell": "E4/chamfer/rim",
+    "pass_fraction": 0.0
+   }
+  },
+  {
+   "area": "edges",
+   "balanced": 1.0,
+   "balanced_bounds": [
+    1.0,
+    1.0
+   ],
+   "bar": "B",
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 5,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 5,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 5,
+   "id": "E5",
+   "measured_cells": 5,
+   "missing_cells": [],
+   "pooled": 1.0,
+   "status": "measured",
+   "title": "Shell: hollow a solid with open faces",
+   "worst_cell": {
+    "cell": "E5/shell/closed-void",
+    "pass_fraction": 1.0
+   }
+  },
+  {
+   "area": "edges",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "E6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Offset or thicken a solid or a sheet"
+  },
+  {
+   "area": "edges",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "E7",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Draft faces"
+  },
+  {
+   "area": "edges",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "E8",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Curvature-continuous (G2) blends"
+  },
+  {
+   "area": "edges",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "E9",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Remove a face, fillet or hole; move, offset or replace a face"
+  },
+  {
+   "area": "exchange",
+   "bar": "M",
+   "declared_cells": 4,
+   "id": "X1",
+   "measured_cells": 0,
+   "missing_cells": [
+    "X1/export/primitive",
+    "X1/export/boolean",
+    "X1/export/edited",
+    "X1/export/assembly"
+   ],
+   "status": "unmeasured",
+   "title": "STEP export of solids"
+  },
+  {
+   "area": "exchange",
+   "balanced": null,
+   "bar": "M",
+   "counts": {
+    "bounds": [
+     0.5625,
+     0.5625
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 16,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 9,
+    "pass_fraction": 0.5625,
+    "refusal": 7,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "declared_cells": 8,
+   "id": "X2",
+   "measured_cells": 7,
+   "missing_cells": [
+    "X2/import/large"
+   ],
+   "status": "partial",
+   "title": "STEP import of real solids",
+   "worst_cell": {
+    "cell": "X2/import/assembly",
+    "pass_fraction": 0.0
+   }
+  },
+  {
+   "area": "exchange",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "X3",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "IGES import and export"
+  },
+  {
+   "area": "exchange",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "X4",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Repair imported geometry: gaps, tolerances, sewing"
+  },
+  {
+   "area": "exchange",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "X5",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Mesh export: STL, OBJ, 3MF"
+  },
+  {
+   "area": "exchange",
+   "bar": "M",
+   "declared_cells": 0,
+   "id": "X6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Mesh import into a solid"
+  },
+  {
+   "area": "exchange",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "X7",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Surface, wire and multi-body files"
+  },
+  {
+   "area": "exchange",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "X8",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Assemblies, colours, names and annotations in files"
+  },
+  {
+   "area": "queries",
+   "bar": "T",
+   "declared_cells": 0,
+   "id": "Q1",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Display meshes with chord and angle tolerances"
+  },
+  {
+   "area": "queries",
+   "bar": "M",
+   "declared_cells": 4,
+   "id": "Q2",
+   "measured_cells": 0,
+   "missing_cells": [
+    "Q2/mass/primitive",
+    "Q2/mass/posed",
+    "Q2/mass/holed",
+    "Q2/mass/multi-lump"
+   ],
+   "status": "unmeasured",
+   "title": "Mass properties: volume, area, centroid, inertia"
+  },
+  {
+   "area": "queries",
+   "bar": "M",
+   "declared_cells": 3,
+   "id": "Q3",
+   "measured_cells": 0,
+   "missing_cells": [
+    "Q3/classify/interior-exterior",
+    "Q3/classify/void",
+    "Q3/classify/near-boundary"
+   ],
+   "status": "unmeasured",
+   "title": "Point inside or outside a solid"
+  },
+  {
+   "area": "queries",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "Q4",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Closest point on a curve or surface"
+  },
+  {
+   "area": "queries",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "Q5",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Bounds, curvature and local surface analysis"
+  },
+  {
+   "area": "queries",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "Q6",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Clash, clearance and minimum distance between solids"
+  },
+  {
+   "area": "queries",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "Q7",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Hidden-line views"
+  },
+  {
+   "area": "queries",
+   "bar": "B",
+   "declared_cells": 0,
+   "id": "Q8",
+   "measured_cells": 0,
+   "missing_cells": [],
+   "status": "unmeasured",
+   "title": "Mesh Booleans and decimation"
+  }
+ ],
+ "manifest": {
+  "name": "deep",
+  "sha256": "58c4ec797db0dfcf295bdc5531a973584feabbaee2b9f9c6165c92f440e0f1d3",
+  "version": "1"
+ },
+ "register_sha256": "b7941b42d6c4837dbc5eaff009f7e50edb2e36cb13c3ccc264a8834fdca30be3",
+ "totals": {
+  "bounds": [
+   0.6590909090909091,
+   0.7954545454545454
+  ],
+  "certified": 1,
+  "crash": 0,
+  "evaluated": 0.8636363636363636,
+  "jobs": 176,
+  "limit": 18,
+  "not-run": 0,
+  "pass": 116,
+  "pass_fraction": 0.6590909090909091,
+  "refusal": 18,
+  "timeout": 0,
+  "unjudged": 24,
+  "wrong": 0
+ },
+ "unmeasured_lines": [
+  "C1",
+  "C2",
+  "C3",
+  "C4",
+  "C5",
+  "C6",
+  "C7",
+  "C8",
+  "C9",
+  "C10",
+  "C11",
+  "C12",
+  "I5",
+  "I6",
+  "S3",
+  "S4",
+  "S5",
+  "S6",
+  "S7",
+  "F2",
+  "F3",
+  "F6",
+  "F7",
+  "F8",
+  "F9",
+  "F10",
+  "F11",
+  "E2",
+  "E3",
+  "E6",
+  "E7",
+  "E8",
+  "E9",
+  "X1",
+  "X3",
+  "X4",
+  "X5",
+  "X6",
+  "X7",
+  "X8",
+  "Q1",
+  "Q2",
+  "Q3",
+  "Q4",
+  "Q5",
+  "Q6",
+  "Q7",
+  "Q8"
+ ],
+ "views": {
+  "exchange": {
+   "counts": {
+    "bounds": [
+     0.5625,
+     0.5625
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 16,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 9,
+    "pass_fraction": 0.5625,
+    "refusal": 7,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "stages": [
+    {
+     "conditional": 0.625,
+     "entrants": 16,
+     "stage": "admission",
+     "survivors": 10
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 10,
+     "stage": "fidelity",
+     "survivors": 10
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 10,
+     "stage": "export",
+     "survivors": 10
+    },
+    {
+     "conditional": 0.9,
+     "entrants": 10,
+     "stage": "self-reread",
+     "survivors": 9
+    }
+   ],
+   "title": "File exchange with named readers"
+  },
+  "kernel": {
+   "counts": {
+    "bounds": [
+     0.6602564102564102,
+     0.8141025641025641
+    ],
+    "certified": 1,
+    "crash": 0,
+    "evaluated": 0.8461538461538461,
+    "jobs": 156,
+    "limit": 18,
+    "not-run": 0,
+    "pass": 103,
+    "pass_fraction": 0.6602564102564102,
+    "refusal": 11,
+    "timeout": 0,
+    "unjudged": 24,
+    "wrong": 0
+   },
+   "title": "Kernel operations"
+  },
+  "workflow": {
+   "counts": {
+    "bounds": [
+     1.0,
+     1.0
+    ],
+    "certified": 0,
+    "crash": 0,
+    "evaluated": 1.0,
+    "jobs": 4,
+    "limit": 0,
+    "not-run": 0,
+    "pass": 4,
+    "pass_fraction": 1.0,
+    "refusal": 0,
+    "timeout": 0,
+    "unjudged": 0,
+    "wrong": 0
+   },
+   "stages": [
+    {
+     "conditional": 1.0,
+     "entrants": 4,
+     "stage": "build",
+     "survivors": 4
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 4,
+     "stage": "edit",
+     "survivors": 4
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 4,
+     "stage": "regenerate",
+     "survivors": 4
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 4,
+     "stage": "display",
+     "survivors": 4
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 4,
+     "stage": "export",
+     "survivors": 4
+    },
+    {
+     "conditional": 1.0,
+     "entrants": 4,
+     "stage": "reopen",
+     "survivors": 4
+    }
+   ],
+   "title": "Complete edit workflows"
+  }
+ }
+}

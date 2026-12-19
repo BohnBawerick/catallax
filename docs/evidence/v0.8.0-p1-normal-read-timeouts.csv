@@ -1,0 +1,27 @@
+model_id,reference_positive,source_normal_read,catallax_export_normal_read,occt_self_export_normal_read,outcome
+00000194,0,0,0,0,measured
+00000414,0,,,,did not finish in 1800 s
+00000533,0,,,,OpenCASCADE shape fix raised an error
+00000623,0,0,,0,measured
+00000959,0,0,,0,measured
+00001054,1,1,1,1,measured
+00001804,0,0,0,0,measured
+00002619,0,0,,0,measured
+00003140,0,0,0,0,measured
+00003171,0,,,,did not finish in 1800 s
+00003577,1,1,1,1,measured
+00004262,1,1,1,1,measured
+00004337,1,1,1,1,measured
+00004611,0,0,,0,measured
+00005427,1,,,,did not finish in 1800 s
+00005641,0,,,,did not finish in 1800 s
+00005642,0,,,,did not finish in 1800 s
+00006483,0,,,,did not finish in 1800 s
+00007010,1,1,1,1,measured
+00007694,0,,,,did not finish in 1800 s
+00007712,1,1,1,1,measured
+00008058,1,1,1,1,measured
+00009205,0,0,,0,measured
+00009272,1,,,,did not finish in 1800 s
+00009395,0,0,,0,measured
+00009442,1,1,1,1,measured

@@ -1,0 +1,99 @@
+model_id,exchange_blocker,diagnostic,length_budget_mm,deviation_mm,volume_integral_source_mm3,volume_integral_export_mm3,mesh_volume_source_mm3,mesh_volume_export_mm3,area_integral_source_mm2,area_integral_export_mm2,mesh_area_source_mm2,mesh_area_export_mm2,export_max_tolerance_mm
+00000010,boundary_deviation,"classifier puts the far source point on the export",0.00803695,1.27,46835.8,46835.8,46828,46801.6,51609.6,51609.6,,,0.000803695
+00000014,boundary_deviation,"classifier puts the far source point on the export",0.0542168,0.144531,6962.96,6962.95,6957.85,6945.94,11872.8,11872.8,,,0.00542168
+00000029,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.538769,16795.1,16795.1,16783.1,16785.1,4317.51,4317.51,,,1e-7
+00000151,boundary_deviation,"classifier puts the far source point on the export",0.152132,0.520653,48194.8,48194.8,48173.3,48172.5,11555.9,11555.9,,,0.0152132
+00000349,area,"mesh areas agree within the budget",0.000162267,6.09038e-09,83761.1,83763.6,83762.5,83762.6,58047,58043.5,58047,58047,0.137731
+00000406,boundary_deviation,"classifier puts the far source point on the export",0.0001,3.35407,11281.4,11281.4,11281.5,11427.2,6456.05,6456.05,,,1e-7
+00000472,boundary_deviation,"classifier puts the far source point on the export",0.069601,0.433012,47235.7,47235.7,47221.1,47221.2,29620,29620,,,0.0069601
+00000495,boundary_deviation,"classifier puts the far source point on the export",0.00226123,0.741189,390819,390818,390731,390720,122893,122893,,,0.000226123
+00000992,boundary_deviation,"classifier puts the far source point on the export",0.0305425,0.779252,458256,458252,457688,457668,104494,104494,,,0.00305425
+00001089,boundary_deviation,"classifier puts the far source point on the export",0.00668393,2.88519,4.79921e+6,4.79921e+6,4.79858e+6,4.79788e+6,1.45567e+6,1.45567e+6,,,0.000668393
+00001111,boundary_deviation,"classifier puts the far source point on the export",0.00248852,4.18632,8.55113e+6,8.55113e+6,8.55113e+6,8.55015e+6,548660,548660,,,0.000248852
+00001118,boundary_deviation,"classifier puts the far source point on the export",0.000216962,4.32879,297730,297730,297657,297132,37619,37619,,,1e-7
+00001119,boundary_deviation,"classifier puts the far source point on the export",0.000201132,4.51927,292702,292702,292651,291963,47584.1,47584.1,,,1e-7
+00001250,boundary_deviation,"classifier puts the far source point on the export",0.0279679,0.649448,12241.6,12241.6,12242.5,12246.5,15426.7,15426.7,,,0.00279679
+00001263,boundary_deviation,"classifier puts the far source point on the export",0.00191475,1.3059,1132.54,1132.54,1132.56,1133.11,1004.74,1004.74,,,0.000191475
+00001363,area,"mesh areas agree within the budget",0.00151157,1.96647e-08,45376.6,45399.9,45380.9,45381.1,38770.3,38726.8,38771,38770.9,0.691933
+00001581,volume,"mesh volumes agree within the budget",6.96865e-05,1.08052e-14,10299.8,10219.1,10217.4,10217.1,6471.04,6462.45,6461.51,6461.51,1e-7
+00001589,volume,"mesh volumes agree within the budget",0.00339402,0.000119795,4.22758e+6,4.17944e+6,4.17967e+6,4.17976e+6,4.20078e+6,4.21087e+6,4.21082e+6,4.21082e+6,0.000364789
+00001645,boundary_deviation,"classifier puts the far source point on the export",0.000124688,0.474126,40791,40791,40757.8,40757.8,16122.4,16122.4,,,1e-7
+00001752,boundary_deviation,"classifier puts the far export point on the source",0.00162012,0.504203,18438.1,18438.2,18426.7,18426.6,11083.6,11083.6,,,0.000162012
+00001769,volume,"mesh volumes agree within the budget",6.35575e-05,1.77636e-14,3165.37,3162.77,3161.23,3161.25,2920.49,2915.93,2914.75,2914.76,1e-7
+00001781,boundary_deviation,"classifier puts the far source point on the export",0.000259758,2.54,83678.5,83678.6,83659.3,83881.4,61133.5,61133.5,,,0.00001
+00001810,boundary_deviation,"classifier puts the far source point on the export",0.129486,0.410606,80032.1,80032.1,80007.1,80008.2,52169,52169,,,0.0129486
+00001852,boundary_deviation,"classifier puts the far source point on the export",0.00130074,0.677566,311852,311852,311825,311800,125517,125517,,,0.000130074
+00001853,boundary_deviation,"classifier puts the far source point on the export",0.00130074,0.677566,311852,311852,311825,311800,125517,125517,,,0.000130074
+00001903,boundary_deviation,"classifier puts the far source point on the export",0.0311102,0.362516,1778.48,1778.47,1780.95,1778.17,3888.49,3888.5,,,0.00311102
+00002044,boundary_deviation,"classifier puts the far source point on the export",0.0151825,0.345082,12326.9,12326.9,12326.5,12326.5,4835.88,4835.88,,,0.00151825
+00002080,area,"mesh and integral areas both differ beyond the budget",0.0487721,6.21698e-09,137053,137448,137050,137412,119335,118387,119336,118157,1.48558
+00002126,boundary_deviation,"classifier puts the far source point on the export",0.000133831,6.62838,250767,250767,250688,250283,29762.5,29762.5,,,1e-7
+00002254,boundary_deviation,"classifier puts the far source point on the export",0.00499441,1.56981,23086.5,23086.5,23079.3,23102.4,19152.8,19152.8,,,0.000499441
+00002261,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.662337,16002.4,16002.4,16002.8,16002.8,6039.38,6039.38,,,1e-7
+00002282,boundary_deviation,"classifier puts the far source point on the export",0.0001,1.48949,515.264,515.264,515.066,522.567,643.85,643.85,,,1e-7
+00002328,boundary_deviation,"classifier puts the far source point on the export",0.000352954,1.24482,891020,891020,890904,890900,87847.6,87847.6,,,0.00001
+00002564,boundary_deviation,"classifier puts the far source point on the export",0.00810852,0.379738,24698.8,24698.8,27292.1,27287.3,12017.9,12017.9,,,0.000810852
+00002611,volume,"mesh volumes agree within the budget",0.0001,2.55837e-08,34008.6,34013.6,34014.2,34015.1,13787.5,13778.1,13787.6,13787.3,0.809668
+00002845,boundary_deviation,"classifier puts the far source point on the export",0.000767715,1.05437,5.14626e+6,5.14626e+6,5.14555e+6,5.14561e+6,229984,229984,,,0.00001
+00002976,boundary_deviation,"classifier puts the far source point on the export",0.0001,1.38447,30642.7,30642.7,30634.2,30628.5,9023.25,9023.25,,,8.8958e-7
+00003119,boundary_deviation,"classifier puts the far source point on the export",0.162106,0.365592,4329.78,4329.78,4329.51,4329.43,2646.99,2646.99,,,0.0162106
+00003216,boundary_deviation,"classifier puts the far source point on the export",0.00195035,0.603676,725941,725941,725890,725884,55953.9,55953.9,,,0.000195035
+00003258,area,"mesh areas agree within the budget",6.33435e-05,2.26442e-15,125.981,125.988,126.009,126.014,251.074,251.016,250.87,250.871,0.0000558149
+00003437,boundary_deviation,"classifier puts the far source point on the export",0.00508301,1.6387,10332.1,10332.1,10328.3,10335.6,3687.08,3687.08,,,0.000508301
+00003879,boundary_deviation,"classifier puts the far source point on the export",0.000135052,1.55932,7839.13,7839.13,7845.14,8160.17,8145.29,8145.29,,,1e-7
+00004061,boundary_deviation,"classifier puts the far source point on the export",0.00856336,0.974593,1.08093e+6,1.08093e+6,1.08088e+6,1.08087e+6,83458.6,83458.6,,,0.000856336
+00004105,witnesses,"not examined",0.00704606,2.3319e-08,137848,137848,137844,137792,63738.4,63738.2,,,0.376772
+00004247,boundary_deviation,"classifier puts the far source point on the export",0.0332577,5.50252,150761,150761,150765,150769,43081.1,43081.1,,,0.00332577
+00004284,boundary_deviation,"classifier puts the far source point on the export",0.0805227,1.14499,25987.6,25987.6,26340.6,26581.4,12591.2,12591.2,,,0.00805227
+00004294,boundary_deviation,"classifier puts the far source point on the export",0.000374377,3.09017,91065.4,91065.4,91058.1,91050.4,33111.2,33111.2,,,0.0000374377
+00004496,boundary_deviation,"classifier puts the far source point on the export",0.000113401,1.04361,22964.6,22964.6,22972.4,22964.8,18902.6,18902.6,,,0.00001
+00004515,area,"mesh areas agree within the budget",0.000461021,4.60614e-09,247949,247968,247949,247949,85850.9,85824.1,85850.5,85850.5,0.489033
+00004545,boundary_deviation,"OpenCASCADE's own re-export deviates the same",3.8448e-05,0.00577013,1965.07,1965.07,1964.38,1964.38,1735.54,1735.54,,,1e-7
+00004672,boundary_deviation,"classifier puts the far source point on the export",0.000178187,0.25336,17929,17929,17921.5,17920.9,15352.4,15352.4,,,0.0000178187
+00004687,boundary_deviation,"classifier puts the far source point on the export",0.0001,1,1434.43,1434.43,1433.74,1434.28,2924.07,2924.07,,,0.00001
+00004707,boundary_deviation,"classifier puts the far source point on the export",0.0001,3.6,1890.65,1890.65,1886.64,1813.13,982.218,982.218,,,1e-7
+00004971,boundary_deviation,"classifier puts the far source point on the export",0.000167598,0.929365,86000,86000,86005.1,86005.6,32283.7,32283.7,,,1e-7
+00005056,area,"mesh areas agree within the budget",0.000101144,2.07347e-14,125875,125871,125861,125858,19866.3,19864.7,19863.6,19863.6,1e-7
+00005131,volume,"mesh volumes agree within the budget",0.00806943,9.11027e-09,1333.05,-1134.35,1108.2,1102.72,3410.55,3904.03,3353.22,3352.92,0.000806963
+00005137,boundary_deviation,"classifier puts the far source point on the export",0.0187329,0.570789,17336.4,17336.4,17333.4,17343.9,7038.26,7038.26,,,0.00187491
+00005169,boundary_deviation,"classifier puts the far source point on the export",0.000365145,5,79512.7,79512.7,97241.7,97241.7,34313.8,34313.8,,,1e-7
+00005265,boundary_deviation,"classifier puts the far source point on the export",0.00017354,0.226605,353862,353862,353802,353818,53607.4,53607.4,,,0.00001
+00005546,boundary_deviation,"classifier puts the far source point on the export",0.000213219,3.28977,68541.4,68541.4,68539.5,69186.1,40610.5,40610.5,,,1e-7
+00005674,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.839095,148.236,148.236,147.995,147.695,155.25,155.25,,,0.00001
+00005711,boundary_deviation,"classifier puts the far source point on the export",0.00114505,0.233445,110380,110380,110378,110379,16352.9,16352.9,,,0.000114505
+00005789,volume,"mesh volumes agree within the budget",0.000193402,1.58882e-14,102488,102457,98480.3,98480.6,43606.9,43606.9,45092.4,45092.4,1e-7
+00005835,boundary_deviation,"classifier puts the far source point on the export",0.000116437,1.64924,24282.6,24282.6,24279,24278.1,24872.4,24872.4,,,0.00001
+00005874,boundary_deviation,"classifier puts the far source point on the export",0.0167531,2.81963,6193.34,6193.34,6191.69,6184.72,2724.83,2724.83,,,0.00167531
+00006187,boundary_deviation,"classifier puts the far source point on the export",0.00942666,0.185859,525.454,525.456,524.657,524.681,620.627,620.627,,,0.000942666
+00006189,boundary_deviation,"classifier puts the far source point on the export",0.057893,3.32655,199134,199134,199059,199067,78936.1,78936.1,,,0.0057893
+00006260,boundary_deviation,"classifier puts the far source point on the export",0.00013064,1.657,18873.3,18873.3,18880.3,19093.6,14507,14507,,,3.81418e-7
+00006392,boundary_deviation,"classifier puts the far source point on the export",0.000161798,0.938607,134092,134092,134063,134056,21488.6,21488.6,,,0.00001
+00006535,boundary_deviation,"classifier puts the far source point on the export",0.000334288,1.93281,5.08488e+6,5.08488e+6,5.0849e+6,5.08484e+6,180193,180193,,,1e-7
+00006544,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.692234,57146.2,57146.2,57144.6,57145.6,9831.3,9831.3,,,1e-7
+00006781,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.81385,524.874,524.874,524.294,524.142,599.144,599.144,,,1e-7
+00006963,boundary_deviation,"classifier puts the far source point on the export",0.00017354,0.226605,353862,353862,353802,353818,53607.4,53607.4,,,0.00001
+00007430,boundary_deviation,"classifier puts the far source point on the export",0.000125524,1.76839,40185.8,40185.8,40187,40196.8,20307.6,20307.6,,,1e-7
+00007446,boundary_deviation,"classifier puts the far source point on the export",0.00631257,1.20165,7894.89,7894.89,7896.61,7898.72,9976.73,9976.73,,,0.000631258
+00007693,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.0225256,899.947,899.947,899.25,898.317,2064.03,2064.03,,,0.00001
+00007775,boundary_deviation,"classifier puts the far source point on the export",0.00539863,0.275443,762644,762644,762558,762534,259728,259728,,,0.000539863
+00007802,boundary_deviation,"classifier puts the far source point on the export",0.000631567,2.5,272054,272054,271915,270248,217906,217906,,,0.00001
+00007905,volume,"mesh volumes agree within the budget",0.000456599,2.00972e-14,1.36771e+6,1.36896e+6,1.36929e+6,1.36927e+6,229326,229350,229359,229359,4.61069e-7
+00008018,boundary_deviation,"classifier puts the far source point on the export",0.0012544,6.51426,154722,154722,154679,154675,25487.4,25487.4,,,0.00012544
+00008023,boundary_deviation,"classifier puts the far source point on the export",0.000213219,3.28977,68541.4,68541.4,68539.5,69186.1,40610.5,40610.5,,,1e-7
+00008034,volume,"mesh volumes agree within the budget",0.00176782,1.27106e-13,8.73314e+6,8.69881e+6,8.69876e+6,8.69866e+6,3.17888e+6,3.17867e+6,3.17866e+6,3.17866e+6,1e-7
+00008050,boundary_deviation,"classifier puts the far source point on the export",0.0102747,1.51635,5.58381e+6,5.58381e+6,5.58378e+6,5.58217e+6,1.81116e+6,1.81116e+6,,,0.000965959
+00008354,boundary_deviation,"classifier puts the far source point on the export",0.00014408,1,18592.2,18592.2,18585.8,24456.2,37962.4,37962.4,,,0.00001
+00008359,boundary_deviation,"classifier puts the far source point on the export",0.000118279,1.42404,155602,155602,155565,155544,17358.7,17358.7,,,0.00001
+00008486,boundary_deviation,"classifier puts the far source point on the export",0.00773583,0.614825,11302.2,11302.2,11295.8,11306.5,5255.87,5255.87,,,0.000773583
+00008505,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.177305,930.794,930.794,930.018,930.803,1763.17,1763.17,,,0.00001
+00008833,boundary_deviation,"classifier puts the far source point on the export",0.0055119,1.01612,27623.1,27625.8,27625.4,27637.7,38291.7,38292.1,,,0.00055119
+00008864,boundary_deviation,"classifier puts the far source point on the export",0.000181143,0.518759,10603.2,10603.2,10603.1,10603.4,7160.76,7160.76,,,0.0000181143
+00008888,boundary_deviation,"classifier puts the far source point on the export",4.12644,9.1537,1.11811e+7,1.11811e+7,1.51796e+7,1.51754e+7,2.27577e+6,2.27577e+6,,,0.412644
+00008946,boundary_deviation,"classifier puts the far source point on the export",0.0158448,0.968662,108064,108064,108065,108070,40177.8,40177.8,,,0.0400135
+00009040,boundary_deviation,"classifier puts the far source point on the export",0.00410488,0.618034,135855,135855,135799,135798,19437.2,19437.2,,,0.000410488
+00009057,boundary_deviation,"classifier puts the far source point on the export",0.0010175,1.57961,1.12812e+6,1.12812e+6,1.12808e+6,1.12804e+6,311219,311219,,,0.0000568878
+00009118,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.377657,2493.36,2493.36,2491.52,2492.32,1897.12,1897.12,,,1e-7
+00009504,boundary_deviation,"classifier puts the far source point on the export",0.0001,0.81385,524.874,524.874,524.294,524.142,599.144,599.144,,,1e-7
+00009594,volume,"mesh volumes agree within the budget",1.5625e-05,1.46482e-14,7.56955,7.49195,7.47822,7.47708,63.9732,63.9218,63.9,63.9008,1e-7
+00009710,boundary_deviation,"classifier puts the far source point on the export",0.000356037,0.776247,160258,160258,160241,160229,128392,128392,,,0.00001
+00009713,boundary_deviation,"classifier puts the far source point on the export",0.0001,6.22991,10315.8,10315.8,10311.7,10298.6,4049.45,4049.45,,,0.00001

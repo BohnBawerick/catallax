@@ -202,47 +202,71 @@
 
 <section class="sheet bench checkpoint" id="step-exports">
   <h2 id="step-title"><span class="ln"><span>STEP <em>exports</em>.</span></span></h2>
-  <p class="checkpoint__lede">On the 2,656 reference files both writers exported, OpenCASCADE's normal read accepted 99.96% of Catallax exports and 99.36% of its own. The frozen set counts missing exports against each writer.</p>
+  <p class="checkpoint__lede">Catallax 0.8.0 ran the 3,000-file P1 census. On the 2,688 reference files both writers exported, OpenCASCADE's normal read accepted 99.96% of Catallax exports and 99.37% of its own. The frozen set counts missing exports against each writer.</p>
   <div class="checkpoint__score" role="region" aria-labelledby="step-title" tabindex="0">
     <table>
-      <caption class="sr">OpenCASCADE reads of P1 STEP exports by writer</caption>
-      <thead><tr><th scope="col">Check</th><th scope="col">Catallax</th><th scope="col">OpenCASCADE <span>self-export</span></th></tr></thead>
+      <caption class="sr">OpenCASCADE reads of P1 STEP exports by writer, Catallax 0.8.0</caption>
+      <thead><tr><th scope="col">Check</th><th scope="col">Catallax <span>0.8.0</span></th><th scope="col">OpenCASCADE <span>self-export</span></th></tr></thead>
       <tbody>
-        <tr><th scope="row">Normal read, paired</th><td>2,655 / 2,656</td><td>2,639 / 2,656</td></tr>
-        <tr><th scope="row">Normal read, frozen</th><td>2,655 / 2,706 (98.12%)</td><td>2,688 / 2,706 (99.33%)</td></tr>
-        <tr><th scope="row">Normal read, all P1</th><td>2,663 / 3,000</td><td>2,694 / 3,000</td></tr>
-        <tr><th scope="row">Strict raw stress, paired</th><td>846 / 2,656</td><td>824 / 2,656</td></tr>
-        <tr><th scope="row">Strict raw stress, frozen</th><td>846 / 2,706 (31.26%)</td><td>830 / 2,706 (30.67%)</td></tr>
+        <tr><th scope="row">Normal read, paired</th><td>2,687 / 2,688</td><td>2,671 / 2,688</td></tr>
+        <tr><th scope="row">Normal read, frozen</th><td>2,687 / 2,706 (99.30%)</td><td>2,687 / 2,706 (99.30%)</td></tr>
+        <tr><th scope="row">Normal read, all P1</th><td>2,696 / 3,000</td><td>2,693 / 3,000</td></tr>
+        <tr><th scope="row">Strict raw stress, frozen</th><td>1,128 / 2,706 (41.69%)</td><td>830 / 2,706 (30.67%)</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="checkpoint__lede">Admission only: Catallax admitted 2,730 of 3,000 inputs. OpenCASCADE's 2,706 healed-valid inputs define the frozen set. The <a href="https://github.com/BohnBawerick/catallax/blob/main/docs/CAPABILITIES.md#step-exports">comparison at e554b7f</a> reused Catallax's 846 published raw passes from c26b3f9. Three OpenCASCADE controls were unavailable across all P1 files.</p>
-  <p class="checkpoint__lede">A normal read uses default transfer without an explicit fix. It does not prove every boundary survived. Of Catallax's 51 misses on the frozen set, 50 produced no export and one failed the read.</p>
+  <p class="checkpoint__lede">Admission only: Catallax admitted 2,760 of 3,000 inputs. OpenCASCADE's 2,706 healed-valid inputs define the frozen set. The OpenCASCADE strict raw figure is from the <a href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/p6-normal-read-parity.md#results">published comparison</a>; this run did not repeat it.</p>
+  <p class="checkpoint__lede">A normal read uses default transfer without an explicit fix. It does not prove every boundary survived. Of Catallax's 19 misses on the frozen set, 18 produced no export within the 600-second deadline or memory guard and one failed the read.</p>
 </section>
 
 <section class="sheet bench checkpoint" id="checkpoint">
   <h2 id="checkpoint-title">
     <span class="ln"><span>Release <em>comparison</em>.</span></span>
   </h2>
-  <p class="checkpoint__lede"><a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.7.0" target="_blank" rel="noopener">Catallax 0.7.0</a>, OpenCASCADE and SMLib ran the same 26 chains used for Catallax 0.5.0. A chain counts only when the original and edited parts both build and pass the STEP and geometry checks.</p>
+  <p class="checkpoint__lede"><a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.8.0" target="_blank" rel="noopener">Catallax 0.8.0</a>, OpenCASCADE and SMLib ran the same 26 chains as for Catallax 0.7.0. A chain counts only when the original and edited parts both build and pass the STEP and geometry checks.</p>
   <div class="checkpoint__score" role="region" aria-labelledby="checkpoint-title" tabindex="0" id="checkpoint-summary">
     <table>
-      <caption class="sr">Edit-chain and coverage results by release and kernel</caption>
-      <thead><tr><th scope="col">Measure</th><th scope="col">Catallax <span>0.5.0</span></th><th scope="col">Catallax <span>0.7.0</span></th><th scope="col">OpenCASCADE</th><th scope="col">SMLib</th></tr></thead>
+      <caption class="sr">Edit-chain, STEP and coverage results by release and kernel</caption>
+      <thead><tr><th scope="col">Measure</th><th scope="col">Catallax <span>0.7.0</span></th><th scope="col">Catallax <span>0.8.0</span></th><th scope="col">OpenCASCADE</th><th scope="col">SMLib</th></tr></thead>
       <tbody>
         <tr><th scope="row">P0–P5</th><td>11 / 13</td><td>11 / 13</td><td>11 / 13</td><td>7 / 13</td></tr>
-        <tr><th scope="row">Phase 2</th><td>0 / 3</td><td>0 / 3</td><td>3 / 3</td><td>3 / 3</td></tr>
+        <tr><th scope="row">Phase 2</th><td>0 / 3</td><td>2 / 3</td><td>3 / 3</td><td>3 / 3</td></tr>
         <tr><th scope="row">Census parts</th><td>9 / 10</td><td>9 / 10</td><td>10 / 10</td><td>8 / 10</td></tr>
-        <tr><th scope="row">Coverage points</th><td>31 / 61</td><td>31 / 61</td><td>—</td><td>—</td></tr>
+        <tr><th scope="row">STEP admissions</th><td>2,730 / 3,000</td><td>2,760 / 3,000</td><td>—</td><td>Not run</td></tr>
+        <tr><th scope="row">STEP strict raw</th><td>841 / 2,706</td><td>1,128 / 2,706</td><td>—</td><td>Not run</td></tr>
+        <tr><th scope="row">Coverage points</th><td>31 / 61</td><td>31.5 / 61</td><td>—</td><td>—</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="checkpoint__lede">The frozen threaded boss, lofted duct and curved housing still refuse in Catallax. The updated threaded-boss fixture builds, but its edited display times out under the same deadline.</p>
+  <p class="checkpoint__lede">The lofted duct and the curved housing now build, export and take their edits. The frozen threaded boss still refuses in Catallax; the updated threaded-boss fixture builds, but its display times out under the same deadline. The general cone and torus chains still refuse.</p>
+  <p class="checkpoint__lede">All 841 strict raw passes of 0.7.0 still pass and 287 more do. That leaves 0.8.0 902 files short of the 2,030 D1 target.</p>
   <div class="ctas">
-    <a class="btn btn--hot" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.7.0-comparison.md"><span>Case results and method</span><svg class="sym"><use href="#s-arrow"/></svg></a>
+    <a class="btn btn--hot" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.8.0-comparison.md"><span>Case results and method</span><svg class="sym"><use href="#s-arrow"/></svg></a>
+    <a class="btn" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.7.0-comparison.md"><span>Catallax 0.7.0</span></a>
     <a class="btn" href="checkpoint-3-4.html"><span>Catallax 0.5.0</span></a>
     <a class="btn" href="checkpoint-1.html"><span>Checkpoint 1</span></a>
     <a class="btn" href="testing.html"><span>How it is tested</span></a>
+  </div>
+</section>
+
+<section class="sheet bench checkpoint" id="scorecard">
+  <h2 id="scorecard-title"><span class="ln"><span>Capability <em>scorecard</em>.</span></span></h2>
+  <p class="checkpoint__lede">The scorecard counts jobs instead of points. A job passes only when the kernel answers and every check fixed before the run passes; an independent oracle reads the output files and never calls Catallax. 0.8.0 is the first release measured this way.</p>
+  <div class="checkpoint__score" role="region" aria-labelledby="scorecard-title" tabindex="0">
+    <table>
+      <caption class="sr">Catallax 0.8.0 capability scorecard, nightly deep tier, by view and verdict</caption>
+      <thead><tr><th scope="col">View</th><th scope="col">Pass</th><th scope="col">Wrong</th><th scope="col">Limit</th><th scope="col">Refused</th><th scope="col">Unjudged</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Kernel operations</th><td>103 / 156</td><td>0</td><td>18</td><td>11</td><td>24</td></tr>
+        <tr><th scope="row">Edit workflows</th><td>4 / 4</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+        <tr><th scope="row">STEP exchange</th><td>9 / 16</td><td>0</td><td>0</td><td>7</td><td>0</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="checkpoint__lede">No job gave a wrong answer, crashed or timed out. Unjudged jobs are answers the oracle could not decide, mostly intersection cases whose written input the runner cannot read as given. 48 of the 61 coverage lines have no jobs yet.</p>
+  <div class="ctas">
+    <a class="btn btn--hot" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.8.0-comparison.md#capability-scorecard"><span>Every line and cell</span><svg class="sym"><use href="#s-arrow"/></svg></a>
+    <a class="btn" href="https://github.com/BohnBawerick/catallax/blob/main/docs/CAPABILITY-SCORECARD.md"><span>Scorecard rules</span></a>
   </div>
 </section>
 

@@ -1,49 +1,58 @@
 # Capabilities and limits
 
-This page describes Catallax v0.7.0. The SolidDraft notes retain the v0.8.0 application evidence; SolidDraft was not rerun. Use the [roadmap](../ROADMAP.md) for planned work, the [recipe](RECIPE.md) for supported input domains and the [verification protocol](VERIFY-INTERFACE.md) for what an answer proves.
+This page describes Catallax v0.8.0. The SolidDraft notes keep the SolidDraft v0.8.0 application evidence; SolidDraft was not rerun. Use the [roadmap](../ROADMAP.md) for planned work, the [recipe](RECIPE.md) for supported input domains and the [verification protocol](VERIFY-INTERFACE.md) for what an answer proves.
 
 ## What works today
 
 - The B-rep builds stock solids, sketches, named parametric features and Booleans in supported configurations. It stores analytic and spline definitions and keeps operation-derived face and edge names through supported edits. Shell, draft, variable fillets, freeform sweeps and spline cuts still have gaps.
 - STEP import distinguishes admitted solids, partial openings and retained surfaces. Unproved surface previews do not count as editable solids. Checked STEP export writes analytic geometry or labels a fitted result approximate. Assemblies can carry shared parts, placements, names, colours and supported semantic PMI. IGES, closed-mesh import and scan fitting cover limited domains.
-- Geometry queries cover supported mass, distance, clash, clearance, section, silhouette and hidden-line cases. General cone and torus intersections and all three unchanged phase 2 chains still refuse in the release scoreboard.
+- Geometry queries cover supported mass, distance, clash, clearance, section, silhouette and hidden-line cases. General cone and torus intersections and the unchanged P8 chain still refuse in the release scoreboard.
 - Both evaluators use the same recipe definitions. The field builds supported lattices and gyroids, with separate print and mass stand-in requests. [The comparison route](COMPARE.md) reports sampled agreement, disagreement or unresolved checks. It does not certify a whole body.
 - SolidDraft uses Catallax for modelling, assemblies and drawings. A kernel library result does not by itself establish app acceptance. The [CLI](BUILDING.md) can replay requests and compare strict output bytes across worker counts.
 
 ## STEP exports
 
-OpenCASCADE read both writers' exports at `e554b7f26c8a2c40a0b8715b423991195690c722`. The paired set contains the [P1](research/step-census-phase-6/README.md) reference positives for which both writers produced a document. The frozen set also counts missing exports against each writer.
+The [v0.8.0 census](evidence/v0.8.0-comparison.md#step-census) ran Catallax and OpenCASCADE on the 3,000 [P1](research/step-census-phase-6/README.md) files at the release commit. OpenCASCADE read both writers' exports. The paired set contains the reference positives for which both writers produced a document. The frozen set also counts missing exports against each writer.
 
-| Check and input set | Catallax | OpenCASCADE self-export |
+| Check and input set | Catallax 0.8.0 | OpenCASCADE self-export |
 | --- | ---: | ---: |
-| **Normal read**, paired | **2,655/2,656 (99.96%)** | **2,639/2,656 (99.36%)** |
-| Normal read, frozen reference positives | 2,655/2,706 (98.12%) | 2,688/2,706 (99.33%) |
-| Normal read, entire P1 selection | 2,663/3,000 | 2,694/3,000 |
-| Strict raw stress, paired | 846/2,656 | 824/2,656 |
-| Strict raw stress, frozen reference positives | 846/2,706 (31.26%) | 830/2,706 (30.67%) |
+| **Normal read**, paired | **2,687/2,688 (99.96%)** | **2,671/2,688 (99.37%)** |
+| Normal read, frozen reference positives | 2,687/2,706 (99.30%) | 2,687/2,706 (99.30%) |
+| Normal read, entire P1 selection | 2,696/3,000 | 2,693/3,000 |
+| Strict raw stress, frozen reference positives | 1,128/2,706 (41.69%) | 830/2,706 (30.67%) |
 
-**Admission only:** Catallax admitted complete solids on 2,730/3,000 inputs. OpenCASCADE's 2,706/3,000 healed-valid inputs define the reference set. The [published per-file census](evidence/native-step-periodic-traces-p1.csv) at `c26b3f99a2e2967bdbf931243d2948b2ed42bd3b` supplies Catallax's admission count and 846 strict raw passes. The comparison reused those passes rather than rerunning the raw check on Catallax.
+**Admission only:** Catallax admitted complete solids on 2,760/3,000 inputs. OpenCASCADE's 2,706/3,000 healed-valid inputs define the reference set. The OpenCASCADE strict raw figure is from the [published comparison](evidence/p6-normal-read-parity.md#results); this census did not rerun the raw check on OpenCASCADE's exports.
 
 A normal read uses default transfer with no explicit fix. The whole shape must be valid, contain at least one solid and have no free shell, face, wire, edge or vertex. Every solid must be valid. Passing does not prove that every boundary survived.
 
-Of Catallax's 51 misses on the frozen set, **one was a reader failure**. The other 50 produced no document: 28 open timeouts, 10 memory stops, 10 export refusals and two surface-only inputs. Three OpenCASCADE controls were unavailable on the full selection.
+Catallax misses 19 reference files. 18 produced no export in time: 11 openings ran past the 600-second deadline, 4 exports were written but their raw check ran past it, 2 openings hit the memory guard and one file opened as a surface model. One export, `00009392`, fails the read. Where the census's exchange check ran out of time, the reads were measured again on their own; that supplies four Catallax and eight OpenCASCADE reads. Two OpenCASCADE self-exports did not finish even in 1,800 seconds and count as misses. The [census](evidence/v0.8.0-comparison.md#normal-read-against-opencascade) lists each file.
+
+The census also applied the suite's [file-exchange rule](CAPABILITY-SCORECARD.md#file-exchange-rule) for the first time on all 3,000 files. It passes 2,569 files and fails 112. Of the failures, 98 are fidelity checks; a diagnostic traces 96 of those to OpenCASCADE's own measures disagreeing with each other, and the other two may be wrong answers ([details](evidence/v0.8.0-comparison.md#file-exchange-rule)).
 
 ## Release evidence
 
-| Edit chains | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE | SMLib |
+| Edit chains | Catallax v0.5.0 | Catallax v0.7.0 | Catallax v0.8.0 | OpenCASCADE | SMLib |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P0–P5 | 11 of 13 | 11 of 13 | 11 of 13 | 11 of 13 | 7 of 13 |
+| Phase 2 targets | 0 of 3 | 0 of 3 | 2 of 3 | 3 of 3 | 3 of 3 |
+| Census parts | 9 of 10 | 9 of 10 | 9 of 10 | 10 of 10 | 8 of 10 |
+
+The [comparison evidence](evidence/v0.8.0-comparison.md#edit-chains) records the same-input rerun of all three kernels. The lofted duct and the curved housing now build, export and take their edits. The v0.5.0 P8 fixture, the general cone and torus, and census part `00000173` still refuse. On the [tagged P8 fixture](evidence/v0.8.0-native-p8.json), Catallax built the part but its display passed the 120-second deadline. The [v0.8.0 coverage recount](evidence/v0.8.0-coverage.md) scores 31.5 of 61 points, with two full lines and 59 partial lines, against [31 of 61](COVERAGE.md#release-recounts) for v0.5.0 and v0.7.0. The [v0.7.0 comparison](evidence/v0.7.0-comparison.md) keeps the previous release's runs.
+
+| STEP census, 3,000 files | Catallax v0.5.0 | Catallax v0.7.0 | Catallax v0.8.0 | OpenCASCADE, v0.8.0 run |
 | --- | ---: | ---: | ---: | ---: |
-| P0–P5 | 11 of 13 | 11 of 13 | 11 of 13 | 7 of 13 |
-| Phase 2 targets | 0 of 3 | 0 of 3 | 3 of 3 | 3 of 3 |
-| Census parts | 9 of 10 | 9 of 10 | 10 of 10 | 8 of 10 |
+| Complete-source checked solid exports | 767 | 841 | 1,128 | — |
+| Complete-source solid admissions | 889 | 2,730 | 2,760 | — |
+| Healed-valid solids | — | — | — | 2,706 |
 
-The [comparison evidence](evidence/v0.7.0-comparison.md) records the same-input rerun and the separate result for the tagged P8 fixture: both shapes built, but the edit display timed out. Both releases scored [31 of 61 coverage points](COVERAGE.md#release-recounts), with one full line and 60 partial lines.
+The v0.8.0 census kept all 822 checked exports of the [P1 baseline](research/step-census-phase-6/README.md) and all 841 of v0.7.0, and gained 287. All 1,128 passes are in the fixed OpenCASCADE cohort, 902 short of the 2,030 D1 target. The raw check is version 2 at this release; v0.7.0 rescored under version 2 gives 844. The v0.5.0 census used an older protocol and recorded 2,701 healed-valid OpenCASCADE files. SMLib was not run in any STEP census.
 
-| Historical STEP census, 3,000 files | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE, v0.7.0 run |
-| --- | ---: | ---: | ---: |
-| Complete-source checked solid exports | 767 | 841 | — |
-| Healed-valid solids | — | — | 2,706 |
+| Capability scorecard, v0.8.0 | Jobs | Pass | Wrong | Crash | Timeout | Limit | Refusal | Unjudged |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fast tier | 64 | 59 | 0 | 0 | 0 | 0 | 5 | 0 |
+| Nightly deep tier | 176 | 116 | 0 | 0 | 0 | 18 | 18 | 24 |
 
-The v0.7.0 census preserved all 822 checked exports from the [P1 baseline](research/step-census-phase-6/README.md) and gained 19. All 841 passes are in the fixed OpenCASCADE cohort, 1,189 short of the 2,030 D1 target. Full solid admission is a separate count of 2,730. The [per-file evidence](evidence/v0.7.0-comparison.md#step-census) records refusals and the two kernels' different pass criteria. The v0.5.0 census used an older protocol and recorded 889 full admissions and 2,701 healed-valid OpenCASCADE files. SMLib was not run in either STEP census.
+The [capability scorecard](CAPABILITY-SCORECARD.md) counts jobs that pass every declared check. In the deep tier, kernel operations pass 103 of 156 jobs, complete edit workflows 4 of 4 and file exchange 9 of 16. 48 of the 61 coverage lines have no jobs yet. Catallax 0.7.0 predates the suite. [Every line and cell](evidence/v0.8.0-comparison.md#capability-scorecard) is on the comparison page.
 
 ## Imported-solid direct edits
 

@@ -1,0 +1,585 @@
+{
+  "fixture_reference": "a59f3aa9a07a217b0c963d68c97865a9804619ee",
+  "format": "catallax-checkpoint-scoreboard/1",
+  "rows": [
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 628442,
+            "edit": 391552
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P0/block-sphere.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 3167092,
+            "edit": 1915497
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "edit build command-failed"
+        }
+      },
+      "part": "P0/crossing-pipes.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 3158,
+            "edit": 76992
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P0/equal-cylinder-sphere.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": false,
+          "names": "not-run",
+          "summary": "construction build refused",
+          "work": {
+            "construction": 4656,
+            "edit": 4656
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P0/general-cone.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": false,
+          "names": "not-run",
+          "summary": "construction build refused",
+          "work": {
+            "construction": 369,
+            "edit": 369
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P0/general-torus.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 36366,
+            "edit": 40220
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "construction build command-failed"
+        }
+      },
+      "part": "P0/line-tangent.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 3269,
+            "edit": 3269
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "construction build command-failed"
+        }
+      },
+      "part": "P0/near-miss.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 295067,
+            "edit": 275901
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P0/seam.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 11899831,
+            "edit": 11793396
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P1-bracket.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 1345,
+            "edit": 1382
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "construction 2 wrong checked values"
+        }
+      },
+      "part": "P2-collar.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": false,
+          "healing_off_valid": false,
+          "summary": "construction STEP raw read invalid"
+        },
+        "catallax": {
+          "done": true,
+          "healing_off_valid": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 17018,
+            "edit": 17836
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "healing_off_valid": false,
+          "summary": "construction STEP raw read invalid"
+        }
+      },
+      "part": "P3-filleted-boss.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 810065,
+            "edit": 822766
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "P4-shelled-tray.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": false,
+          "summary": "construction build command-failed"
+        },
+        "catallax": {
+          "done": true,
+          "names": "failed",
+          "summary": "done",
+          "work": {
+            "construction": 1053668,
+            "edit": 1053109
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "construction build command-failed"
+        }
+      },
+      "part": "P5-flanged-housing.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": false,
+          "names": "not-run",
+          "summary": "construction build refused",
+          "work": {
+            "construction": 55140377,
+            "edit": 55140377
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "phase2/P8-spring-threaded-boss.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 79263621,
+            "edit": 79150396
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "phase2/P9-lofted-duct.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "healing_off_valid": false,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "healing_off_valid": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 88998072,
+            "edit": 94784689
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "healing_off_valid": false,
+          "summary": "done"
+        }
+      },
+      "part": "phase2/curved-housing.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 427990,
+            "edit": 444447
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "drill raised the volume"
+        }
+      },
+      "part": "census/00000131.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": false,
+          "names": "not-run",
+          "summary": "construction build refused",
+          "work": {
+            "construction": 1989672,
+            "edit": 1989882
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000173.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 27544,
+            "edit": 27424
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000190.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 415442,
+            "edit": 410641
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000405.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 27600,
+            "edit": 27480
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000511.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 24263,
+            "edit": 24410
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000605.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 637620,
+            "edit": 1028355
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000632.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 106220,
+            "edit": 107059
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000633.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 82317,
+            "edit": 78984
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "census/00000695.json"
+    },
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": true,
+          "names": "passed",
+          "summary": "done",
+          "work": {
+            "construction": 217857,
+            "edit": 218057
+          }
+        },
+        "smlibpy": {
+          "done": false,
+          "summary": "drill raised the volume"
+        }
+      },
+      "part": "census/00000821.json"
+    }
+  ],
+  "source_revision": "8f3b931a540430b4495140b42eb00cdc8b188ee7"
+}

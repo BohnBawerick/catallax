@@ -14,13 +14,15 @@ Kernels: B = both OpenCASCADE and SMLib; O = OpenCASCADE only; S = SMLib only. "
 
 ## Release recounts
 
-| Scope | v0.5.0 | v0.7.0 |
-| --- | ---: | ---: |
-| Combined | 31 / 61 | 31 / 61 |
-| OpenCASCADE scope | 29.5 / 58 | 29.5 / 58 |
-| SMLib scope | 26.5 / 52 | 26.5 / 52 |
+| Scope | v0.5.0 | v0.7.0 | v0.8.0 |
+| --- | ---: | ---: | ---: |
+| Combined | 31 / 61 | 31 / 61 | 31.5 / 61 |
+| OpenCASCADE scope | 29.5 / 58 | 29.5 / 58 | 30 / 58 |
+| SMLib scope | 26.5 / 52 | 26.5 / 52 | 27 / 52 |
 
-Both releases score one full line and 60 partial lines. The [v0.7.0 recount](evidence/v0.7.0-coverage.md) records both scores and tagged evidence for each line. The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records the original v0.5.0 evidence.
+v0.5.0 and v0.7.0 score one full line and 60 partial lines. v0.8.0 scores two full lines and 59 partial lines: C7, spline curve fitting, now meets its bar on a generated set with no refusal and no miss. The [v0.8.0 recount](evidence/v0.8.0-coverage.md) records the v0.7.0 and v0.8.0 score of every line with the evidence at the tag. The [v0.7.0 recount](evidence/v0.7.0-coverage.md) records the v0.5.0 and v0.7.0 scores. The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records the original v0.5.0 evidence.
+
+The [capability scorecard](CAPABILITY-SCORECARD.md) of the same release counts specified jobs instead of half points; see [its v0.8.0 run](evidence/v0.8.0-comparison.md#capability-scorecard). Its job counts do not change these scores.
 
 ## Curves and surfaces (12)
 
@@ -94,7 +96,7 @@ Both releases score one full line and 60 partial lines. The [v0.7.0 recount](evi
 
 ## File exchange (8)
 
-[STEP exports at `e554b7f`](CAPABILITIES.md#step-exports): on the 2,706 frozen reference positives, OpenCASCADE's normal read accepted 2,655 Catallax exports (98.12%) and 2,688 of its own (99.33%). The strict raw stress check passed 846 (31.26%, published at `c26b3f9`) and 830 (30.67%) respectively. Catallax admitted 2,730/3,000 inputs independently of export. These counts do not change the coverage scores.
+[STEP exports in the v0.8.0 census](CAPABILITIES.md#step-exports): on the 2,706 frozen reference positives, OpenCASCADE's normal read accepted 2,687/2,706 (99.30%) Catallax exports and 2,687/2,706 (99.30%) of its own. The strict raw stress check passed 1,128 (41.69%) Catallax exports, against 830 (30.67%) OpenCASCADE self-exports in the published comparison. Catallax admitted 2,760/3,000 inputs independently of export. These counts do not change the coverage scores.
 
 | ID | Capability | Kernels | 14 Nov | 19 Nov | Full bar |
 |---|---|---|---:|---:|---|

@@ -6,14 +6,14 @@ This is alpha software. See [capabilities and release evidence](docs/CAPABILITIE
 
 ## STEP exports
 
-On the 2,656 reference files both writers exported, OpenCASCADE's normal read accepted **2,655 Catallax exports (99.96%)** and **2,639 OpenCASCADE self-exports (99.36%)**.
+In the Catallax 0.8.0 census of the 3,000 P1 files, OpenCASCADE's normal read accepted **2,687 Catallax exports (99.96%)** and **2,671 OpenCASCADE self-exports (99.37%)** on the 2,688 reference files both writers exported.
 
-| Frozen P1 reference set | Catallax | OpenCASCADE self-export |
+| Frozen P1 reference set | Catallax 0.8.0 | OpenCASCADE self-export |
 | --- | ---: | ---: |
-| Normal read, missing exports count against the writer | 2,655/2,706 (98.12%) | 2,688/2,706 (99.33%) |
-| Strict raw stress check | 846/2,706 (31.26%) | 830/2,706 (30.67%) |
+| Normal read, missing exports count against the writer | 2,687/2,706 (99.30%) | 2,687/2,706 (99.30%) |
+| Strict raw stress check | 1,128/2,706 (41.69%) | 830/2,706 (30.67%) |
 
-[Run and limits](docs/CAPABILITIES.md#step-exports) at `e554b7f`: 50 of Catallax's 51 misses were missing exports, one a reader failure. A normal read does not prove every boundary survived. The [published census](docs/evidence/native-step-periodic-traces.md#p1-census) at `c26b3f9` recorded 2,730/3,000 Catallax solid admissions and supplied the 846 raw passes, not remeasured here.
+[Run and limits](docs/CAPABILITIES.md#step-exports): of Catallax's 19 misses on the frozen set, 18 produced no export within the 600-second deadline or memory guard, and one export failed the read. A normal read does not prove every boundary survived. Catallax admitted 2,760 of the 3,000 inputs. The OpenCASCADE strict raw figure comes from the [published comparison](docs/evidence/p6-normal-read-parity.md#results).
 
 ## Download or build
 

@@ -82,10 +82,16 @@ The gallery and its per-case pages under `gallery/` are generated from the fille
 `comparison-results.json` is a public projection of a completed five-tool benchmark, not manually entered figures. Generate the page after importing quiet-host results:
 
 ```sh
-python3 -B site/render/comparison.py --import-run /tmp/h2h/five-tools/head-to-head.json
+python3 -B site/render/comparison.py --import-run /tmp/h2h/five-tools/head-to-head.json \
+  --catallax-label 0.8.0 --catallax-revision <tag commit> \
+  --machine 'Oracle Cloud E5 Flex virtual machine, 16 OCPU (32 threads), 62 GiB' --measured-on '19 December 2026'
 python3 -B site/render/comparison.py
 python3 -B site/render/comparison.py --check
 ```
+
+The four labelling options are optional. `--catallax-label` and `--catallax-revision` name the measured Catallax release, `--machine` describes the host in words and `--measured-on` gives the date. The page prints the label, machine and date; the results file also keeps the revision. A run made with `control-catallax.py head-to-head parts --phase2` also carries the three phase-2 targets, and the page then adds them to its target selector and range table.
+
+Before importing a new run, copy the current `comparison.html` and `comparison-results.json` to dated history files, as `comparison-2026-10.html` and `comparison-results-2026-10.json` keep the October 2026 run, and point the generator's `HISTORY` constant at the copy. The new page links to it.
 
 The generator refuses incomplete target coverage, missing engines or a different machine class. The log-scale speed bars, per-part correctness table and per-tool target-range table all come from committed per-sample observations. It also generates the homepage's `comparison-summary` figure, including each tool's completed construction and edit builds, proportional bars, the scheduled sample count and the full-comparison link. Completion is not correctness; an edit skipped after a failed construction remains incomplete. Never hand-edit generated numbers. `--check` rejects a stale page or homepage summary. `comparison.css` uses the existing brand tokens and fonts. Preview `/comparison.html` at desktop and phone widths and exercise its target selector.
 

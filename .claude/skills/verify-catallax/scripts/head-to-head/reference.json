@@ -7,6 +7,6 @@
   "program_member": "solidcraft-0.68.0-linux-x86_64/bin/solidcraft",
   "program_sha256": "9e31ce0d149f07dc04d356acd730a19d807025e2504b0d0f0c016447126ec405",
   "launcher": "solidcraft-cli starts the solidcraft program beside it; both executables are pinned",
-  "license": "Apache-2.0",
+  "license": "MIT OR Apache-2.0",
   "source": "https://github.com/tangency-labs/solidcraft"
 }

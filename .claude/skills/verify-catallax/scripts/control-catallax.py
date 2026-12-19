@@ -822,6 +822,7 @@ def main():
     p.add_argument('--occt-python', default=sys.executable)
     p.add_argument('--tool-runtime', help='runtime.json from head-to-head/prepare.py; adds CadQuery, smlibpy and Pali Ijo')
     p.add_argument('--machine-class', default='unspecified', help='factual host class, recorded with CPU model and load averages')
+    p.add_argument('--phase2', action='store_true', help='also run the three phase-2 targets of tools/checkpoint/phase2, labelled phase2/')
     for p in commands.choices.values():
         p.add_argument('--json', action='store_true', help='emit stable machine-readable JSON')
     args = parser.parse_args()
@@ -858,6 +859,9 @@ def main():
             from head_to_head import benchmark
             if args.timeout <= 0:
                 raise ValueError('--timeout must be positive')
+            if args.phase2:
+                phase2 = Path(__file__).resolve().parents[4] / 'tools/checkpoint/phase2'
+                args.extra_cases = [(str(phase2 / 'cases'), str(phase2.parent), 'phase2')]
             result = benchmark(args)
         else:
             result = {'policy': 'workers close on command exit; evidence is never removed', 'evidence_exists': Path(args.out).exists(), 'dry_run': args.dry_run}

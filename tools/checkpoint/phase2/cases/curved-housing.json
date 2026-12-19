@@ -13,5 +13,240 @@
     "value": "15"
   },
   "definition": "Three-circle smooth loft, a cut by an extruded cubic Bezier, then a radius-2 fillet along the whole spline/spline cut edge. Edit: the middle section radius 14 to 15, which rebuilds the cut and the fillet.",
-  "step_read": "healing-off"
+  "step_read": "healing-off",
+  "reference": {
+    "commands": [
+      {
+        "command": "parameters.add",
+        "params": {
+          "name": "edit_value",
+          "expression": "14",
+          "unit": "mm"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "section0"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            0,
+            0
+          ],
+          "radius": 10
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              15
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "section1"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            0,
+            0
+          ],
+          "radius": "edit_value"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              30
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "section2"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            0,
+            0
+          ],
+          "radius": 10
+        }
+      },
+      {
+        "command": "solid.loft",
+        "params": {
+          "sections": [
+            {
+              "sketch": "section0"
+            },
+            {
+              "sketch": "section1"
+            },
+            {
+              "sketch": "section2"
+            }
+          ],
+          "operation": "new",
+          "name": "housing",
+          "body_name": "housing"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              20,
+              0
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              0,
+              1
+            ]
+          },
+          "name": "tool_profile"
+        }
+      },
+      {
+        "command": "sketch.spline.control_point",
+        "params": {
+          "points": [
+            [
+              -20,
+              34
+            ],
+            [
+              -10,
+              20
+            ],
+            [
+              10,
+              20
+            ],
+            [
+              20,
+              34
+            ]
+          ],
+          "degree": 3
+        }
+      },
+      {
+        "command": "sketch.line",
+        "params": {
+          "points": [
+            [
+              20,
+              34
+            ],
+            [
+              20,
+              40
+            ],
+            [
+              -20,
+              40
+            ],
+            [
+              -20,
+              34
+            ]
+          ]
+        }
+      },
+      {
+        "command": "solid.extrude",
+        "params": {
+          "distance": 40,
+          "operation": "cut",
+          "targets": [
+            "housing"
+          ],
+          "name": "cut"
+        }
+      },
+      {
+        "command": "solid.fillet",
+        "params": {
+          "body": "housing",
+          "edges": [
+            [
+              -11.648165,
+              0,
+              26.501771
+            ]
+          ],
+          "radius": 2,
+          "name": "rounded"
+        }
+      }
+    ],
+    "body": "housing",
+    "edit": {
+      "command": "parameters.change",
+      "params": {
+        "name": "edit_value",
+        "expression": "15"
+      }
+    },
+    "definition": "Authored from tools/checkpoint/phase2/README.md: a loft through circles of radius 10, 14 and 10 at z=0, 15 and 30; a prism on the plane y=20 whose floor is the cubic Bezier with control points (-20, 34), (-10, 20), (10, 20), (20, 34), extruded 40 toward -y and cut; a radius-2 fillet on the cut edge between the loft side and the arch, picked at a point on that edge found by listing the edges of SolidCraft's own cut. The middle radius is the edited parameter."
+  }
 }

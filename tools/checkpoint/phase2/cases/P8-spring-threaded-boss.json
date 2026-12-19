@@ -11,5 +11,151 @@
     ],
     "value": "17.5"
   },
-  "definition": "Plate, boss, an 8-turn round thread swept on the boss wall and a 5-turn spring standing in the plate. Edit: spring pitch 3 to 3.5."
+  "definition": "Plate, boss, an 8-turn round thread swept on the boss wall and a 5-turn spring standing in the plate. Edit: spring pitch 3 to 3.5.",
+  "reference": {
+    "commands": [
+      {
+        "command": "parameters.add",
+        "params": {
+          "name": "edit_value",
+          "expression": "15",
+          "unit": "mm"
+        }
+      },
+      {
+        "command": "solid.box",
+        "params": {
+          "length": 50,
+          "width": 50,
+          "height": 4,
+          "corner": [
+            -25,
+            -25,
+            0
+          ],
+          "operation": "new",
+          "name": "plate",
+          "body_name": "part"
+        }
+      },
+      {
+        "command": "solid.cylinder",
+        "params": {
+          "radius": 8,
+          "height": 20,
+          "base": [
+            0,
+            0,
+            4
+          ],
+          "operation": "join",
+          "targets": [
+            "part"
+          ],
+          "name": "boss"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              0,
+              1
+            ]
+          },
+          "name": "thread_profile"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            8,
+            7
+          ],
+          "radius": 0.6
+        }
+      },
+      {
+        "command": "solid.coil",
+        "params": {
+          "sketch": "thread_profile",
+          "revolutions": 8,
+          "height": 12,
+          "operation": "join",
+          "targets": [
+            "part"
+          ],
+          "name": "thread"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              0,
+              1
+            ]
+          },
+          "name": "spring_profile"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            17,
+            2.5
+          ],
+          "radius": 1
+        }
+      },
+      {
+        "command": "solid.coil",
+        "params": {
+          "sketch": "spring_profile",
+          "revolutions": 5,
+          "height": "edit_value",
+          "operation": "join",
+          "targets": [
+            "part"
+          ],
+          "name": "spring"
+        }
+      }
+    ],
+    "body": "part",
+    "edit": {
+      "command": "parameters.change",
+      "params": {
+        "name": "edit_value",
+        "expression": "17.5"
+      }
+    },
+    "definition": "Authored from tools/checkpoint/phase2/README.md. Each section is a circle sketched in the plane through the axis (XZ), so solid.coil carries it in that plane all the way round, as the screw orientation does: thread radius 0.6 at (8, 7), 8 turns rising 12; spring radius 1 at (17, 2.5), 5 turns rising 15. The spring rise is the edited parameter."
+  }
 }

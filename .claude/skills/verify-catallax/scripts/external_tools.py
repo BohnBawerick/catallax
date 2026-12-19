@@ -51,6 +51,20 @@ class Graph:
     def import_step(self, path):
         raise NotImplementedError('the pinned Pali runner has no STEP import')
 
+    # The phase-2 targets need operations the pinned runner does not implement.
+    # This is a gap in the adapter, which the report keeps apart from a kernel refusal.
+    def coil(self, *args):
+        raise NotImplementedError('adapter gap: the pinned Pali runner has no helical sweep')
+
+    def loft(self, *args):
+        raise NotImplementedError('adapter gap: the pinned Pali runner has no loft')
+
+    def bezier_prism(self, *args):
+        raise NotImplementedError('adapter gap: the pinned Pali runner has no spline profile')
+
+    def blend_above(self, *args):
+        raise NotImplementedError('adapter gap: the pinned Pali runner has no loft or spline profile')
+
 
 def module(name):
     spec = importlib.util.spec_from_file_location(name, DATA / f'{name}.py')

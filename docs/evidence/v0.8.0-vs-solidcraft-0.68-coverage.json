@@ -1,0 +1,1057 @@
+{
+ "format": "solidcraft-coverage-map/1",
+ "solidcraft": "v0.68.0",
+ "partial": false,
+ "lines": [
+  {
+   "id": "C1",
+   "capability": "Exact lines, circles, ellipses and other conics",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Sketch lines, arcs, circles, ellipses and conic curves; STEP import also reads hyperbolas and parabolas as exact rational curves.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/step-import.md#step-import",
+   "commands": [
+    "sketch.line",
+    "sketch.ellipse",
+    "sketch.conic"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C2",
+   "capability": "NURBS curves and surfaces with exact rational evaluation",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Control point splines of any degree with their own knots and weights, 3D splines, and B-spline and rational B-spline surfaces. Evaluation is in binary64 floating point, not exact arithmetic.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#units-and-numbers",
+   "commands": [
+    "sketch.spline.control_point",
+    "sketch.spline.control_knots",
+    "sketch.spline3d.control_point",
+    "surface.rebuild"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C3",
+   "capability": "Analytic surfaces: plane, cylinder, cone, sphere, torus, elliptic cylinder",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Planes, cylinders, cones, spheres and tori are native surfaces with primitive commands; elliptic cylinders come from extruded ellipses as linear-extrusion surfaces.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/step-import.md#step-import",
+   "commands": [
+    "solid.box",
+    "solid.cylinder",
+    "solid.cone",
+    "solid.sphere",
+    "solid.torus",
+    "solid.extrude"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C4",
+   "capability": "2D sketch geometry: lines, arcs, tangent arcs, trims, 2D fillets",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Sketch lines, arcs, tangent arcs, trims, extends, breaks, fillets, chamfers and offsets, with a constraint solver.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/sketching.md",
+   "commands": [
+    "sketch.line",
+    "sketch.trim",
+    "sketch.extend",
+    "sketch.break",
+    "sketch.fillet",
+    "sketch.chamfer.equal_distance",
+    "sketch.offset"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C5",
+   "capability": "Edit a spline: insert knots, raise degree, split, join",
+   "catallax_0_8_0": 1,
+   "verdict": "partial",
+   "basis": "Fit-point add and remove, splines drawn with their own knots, Break to split, and surface.rebuild to refit faces to a degree and span count. No documented knot insertion or degree raise on an existing curve, and no join.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "commands": [
+    "sketch.spline.insert_point",
+    "sketch.spline.remove_point",
+    "sketch.spline.control_knots",
+    "sketch.break",
+    "surface.rebuild"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C6",
+   "capability": "Offset curves and offset surfaces",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Sketch offsets of lines, arcs, splines, ellipses and conics; offset curves along a face; exact surface offsets, refused only where the offset would fold a face over.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/sketching.md",
+   "commands": [
+    "sketch.offset",
+    "surface.offset_curve",
+    "surface.offset"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C7",
+   "capability": "Fit a spline curve through or near points",
+   "catallax_0_8_0": 1,
+   "verdict": "present",
+   "basis": "Fit Point Spline passes through 2 to 500 points; Fit Spline Within Tolerance fits up to 10,000 points within a set tolerance; 3D fit splines too. The docs report no generated test set.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "source2": null,
+   "commands": [
+    "sketch.spline.fit_point",
+    "sketch.spline.fit_tolerance",
+    "sketch.spline3d"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C8",
+   "capability": "Surface through a grid of points, or fitted to a point cloud",
+   "catallax_0_8_0": 0.5,
+   "verdict": "absent",
+   "basis": "No grid interpolation and no surface fit to a point cloud: clouds stay references and never become bodies. The nearest is Patch, which fills an edge loop and passes through up to 64 given points. Reviewer: no grid interpolation or point-cloud fit, so marked absent; Patch is a fill.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/point-clouds.md#files",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "commands": [
+    "surface.patch",
+    "pointcloud.insert"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C9",
+   "capability": "Surfaces from curve networks: Coons, Gordon, guided skin, N-sided fill",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Coons and Gordon surfaces through curve networks, N-sided Patch on any edge loop with G0 to G4 edges, and railed lofts. Network curves missing by over 0.01 mm are refused; G1/G2 at a shared corner waits for a Gregory corner.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#original-milestone-estimates",
+   "commands": [
+    "surface.boundary",
+    "surface.patch",
+    "surface.loft",
+    "solid.loft"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C10",
+   "capability": "Skinned and swept surfaces through sections or along a path",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Surface and solid lofts with up to 16 rails; sweeps with twist, scale and one or two rails. Surface sweeps along cornered or 3D paths give ruled, mitred walls; rails need a path without sharp corners.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "commands": [
+    "surface.loft",
+    "surface.sweep",
+    "solid.loft",
+    "solid.sweep",
+    "surface.ruled"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C11",
+   "capability": "Trim, extend and project curves and surfaces",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Sketch trim and extend; surface trim by plane, face or curves; surface extend in natural, tangent, curvature or ruled modes on curved faces; untrim; projection of curves onto faces.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "commands": [
+    "sketch.trim",
+    "sketch.extend",
+    "surface.trim",
+    "surface.extend",
+    "surface.untrim",
+    "sketch.project",
+    "sketch.project_to_surface"
+   ],
+   "probe": null
+  },
+  {
+   "id": "C12",
+   "capability": "Bend and twist a body",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "No bend or twist command. Morph deforms a solid or sheet by mapping a base reference surface onto a target surface, which can bend a body but is a different, unbounded operation. Reviewer: kept partial for Morph, which can bend; there is no twist.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": null,
+   "commands": [
+    "surface.morph"
+   ],
+   "probe": null
+  },
+  {
+   "id": "I1",
+   "capability": "Analytic surface pairs: plane, cylinder, sphere, cone, torus",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Analytic Booleans and intersection curves run in SMLib; 25 ladder Boolean cases pass. The fuzz run still fails 27.1% of random primitive designs, and one equal-radius crossing cylinder case is refused.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#results",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#kernel",
+   "commands": [
+    "solid.combine",
+    "sketch.intersection_curve"
+   ],
+   "probe": null
+  },
+  {
+   "id": "I2",
+   "capability": "Spline surface against analytic surface",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Intersection curves and Booleans between spline and analytic faces through the same SMLib route; the docs state no specific limit. No generated SSI set is reported.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/kernel-ladder.md#tiers",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "commands": [
+    "sketch.intersection_curve",
+    "solid.combine"
+   ],
+   "probe": null
+  },
+  {
+   "id": "I3",
+   "capability": "Spline surface against spline surface",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Spline against spline faces uses the same intersection-curve and Boolean route with no stated limit; the docs report no generated set or refusal counts for it.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/kernel-ladder.md#tiers",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "commands": [
+    "sketch.intersection_curve",
+    "solid.combine"
+   ],
+   "probe": null
+  },
+  {
+   "id": "I4",
+   "capability": "Tangent and near-tangent contact",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Equal-radius crossing cylinders, which touch at two points, are handled by splitting both faces first, but a documented case is still refused; tangent cylinder seams were fixed.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#kernel",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#results",
+   "commands": [
+    "solid.combine"
+   ],
+   "probe": null
+  },
+  {
+   "id": "I5",
+   "capability": "Curve against surface and curve against curve",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Sketch plane against edges and curves gives points, Point At Edge And Plane, and sketch curve crossings. No documented command intersects a 3D curve with a curved face.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#construction-geometry",
+   "commands": [
+    "sketch.intersect",
+    "construct.point.edge_plane",
+    "sketch.intersection_curve"
+   ],
+   "probe": null
+  },
+  {
+   "id": "I6",
+   "capability": "Plane and surface sections of a solid",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Section Analysis, sketch plane sections of bodies, Split Body by planes or faces, and drawing section views.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#section-analysis",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#drawing",
+   "commands": [
+    "inspect.section",
+    "sketch.intersect",
+    "solid.split_body",
+    "drawing.view.section"
+   ],
+   "probe": null
+  },
+  {
+   "id": "S1",
+   "capability": "Primitive solids: block, cylinder, sphere, cone, torus",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Box, cylinder, cone, sphere and torus commands, plus coil and dome.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.box",
+    "solid.cylinder",
+    "solid.cone",
+    "solid.sphere",
+    "solid.torus"
+   ],
+   "probe": "box and cylinder built"
+  },
+  {
+   "id": "S2",
+   "capability": "Unite, subtract and intersect analytic solids",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Join, cut and intersect run in SMLib with no fallbacks. The robustness run still fails 27.1% of random primitive designs, and partial unions of a cap and a face add material wrongly.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#still-failing",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#results",
+   "commands": [
+    "solid.combine"
+   ],
+   "probe": "cylinder cut from a box built"
+  },
+  {
+   "id": "S3",
+   "capability": "Booleans on solids with spline faces",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "The same Boolean route takes spline faces; ladder tier 04 (spline profiles, sweeps, lofts) passes 12 of 12. The docs report no generated set or census for spline Booleans.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/kernel-ladder.md#tiers",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#booleans",
+   "commands": [
+    "solid.combine"
+   ],
+   "probe": null
+  },
+  {
+   "id": "S4",
+   "capability": "Several bodies in one part: combine, move, copy",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Many bodies per part; Combine joins, cuts or intersects; Move/Copy moves or copies bodies.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.combine",
+    "solid.move"
+   ],
+   "probe": null
+  },
+  {
+   "id": "S5",
+   "capability": "Split a solid into pieces with a plane or tool body",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Split Body by a plane, a face of another body (extended), sketch curves or an open surface body of any shape; each piece becomes a body.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#splitting-a-body-with-a-surface",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "commands": [
+    "solid.split_body"
+   ],
+   "probe": "oblique plane split of a cylinder kept both pieces"
+  },
+  {
+   "id": "S6",
+   "capability": "Sew faces into a closed solid and check it",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Stitch sews surface bodies into a solid when they close; Repair Part sews free edges within up to 1 mm and patches holes; every body is checked for closed, oriented shells.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#how-it-runs",
+   "commands": [
+    "surface.stitch",
+    "body.repair",
+    "diagnostics.validation"
+   ],
+   "probe": null
+  },
+  {
+   "id": "S7",
+   "capability": "Surface, wire and non-manifold bodies",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Surface bodies throughout, 3D sketch wires, and wire and vertex shells in the native schema. Non-manifold bodies are not documented; mesh conversion refuses non-manifold input.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#topology",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "commands": [
+    "surface.patch",
+    "surface.stitch",
+    "sketch.spline3d"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F1",
+   "capability": "Extrude a profile: blind, two-sided, through all",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Extrude blind, symmetric, two sides with separate extents, through all and to next, as new body, join, cut or intersect.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "commands": [
+    "solid.extrude"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F2",
+   "capability": "Revolve a profile, full or partial",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Revolve full or partial, one side, symmetric or two-sided, or to an object.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "commands": [
+    "solid.revolve"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F3",
+   "capability": "Linear and circular patterns, mirror",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Rectangular, circular and path patterns, of features, bodies and components, and mirror.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.pattern.rectangular",
+    "solid.pattern.circular",
+    "solid.pattern.path",
+    "solid.mirror"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F4",
+   "capability": "Extrude up to a face or to the next face",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "To Object and To Next exist. To Next refuses a profile partly inside a body or meeting no body; a second side to a curved or slanted face is refused; neither takes a taper.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "commands": [
+    "solid.extrude"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F5",
+   "capability": "Extrude with taper",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Extrude taper on any profile, one or two sides; corner rules for closing tapers. A taper is refused with to_next and on a second side that runs through all or to an object.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.extrude"
+   ],
+   "probe": "tapered ellipse extrude built"
+  },
+  {
+   "id": "F6",
+   "capability": "Sweep a profile along a path",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Sweep sketch profiles or planar faces along sketch curves or body edge chains, as new body or join, cut or intersect.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.sweep"
+   ],
+   "probe": "ellipse swept along a fit spline built"
+  },
+  {
+   "id": "F7",
+   "capability": "Sweep with a guide, with twist or along a helix",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Sweep with one or two guide rails, twist up to 4 turns and end scale; Coil sweeps a section along a helix. Rails take no twist or scale.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.sweep",
+    "solid.coil",
+    "solid.thread"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F8",
+   "capability": "Loft through sections",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Loft through 2 to 50 profiles or planar faces, to a point, with 1 to 16 guide rails and per-end continuity.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.loft",
+    "surface.loft"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F9",
+   "capability": "Pipe: a section along a 3D curve",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Pipe adds a tube along sketch curves, 3D curves or a chain of body edges.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.pipe",
+    "form.pipe"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F10",
+   "capability": "Imprint curves on faces and split faces",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Split Face divides faces along a plane, another body's face, sketch curves or 3D curves without changing the shape.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "solid.split_face"
+   ],
+   "probe": null
+  },
+  {
+   "id": "F11",
+   "capability": "Extrude, revolve and sweep spline and ellipse profiles",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Profiles may hold B-spline, NURBS and ellipse edges of any degree for extrude, revolve, sweep and loft.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#original-milestone-estimates",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "commands": [
+    "solid.extrude",
+    "solid.revolve",
+    "solid.sweep"
+   ],
+   "probe": "ellipse taper and ellipse sweep built"
+  },
+  {
+   "id": "E1",
+   "capability": "Fillet with constant radius on any edge",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Constant fillets on straight edges between planes, smooth loops, edge runs and closed curved chains. Fillets between two curved faces, or ending at non-planar faces, are a stated limitation.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#known-limitations-counted-as-not-supported-with-a-clear-message",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "commands": [
+    "solid.fillet"
+   ],
+   "probe": null
+  },
+  {
+   "id": "E2",
+   "capability": "Fillet with variable radius",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Variable radius between two ends, with mid radii, or along a B-spline law. Same curved-face limits as constant fillets, with refusals where the fit cannot hold.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#original-milestone-estimates",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#known-limitations-counted-as-not-supported-with-a-clear-message",
+   "commands": [
+    "solid.fillet"
+   ],
+   "probe": "variable 2 to 4 mm fillet built"
+  },
+  {
+   "id": "E3",
+   "capability": "Fillet between spline faces, across patches",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "G2 fillets are shown between lofted spline faces, but fillets between two curved faces are still a stated limitation.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#known-limitations-counted-as-not-supported-with-a-clear-message",
+   "commands": [
+    "solid.fillet",
+    "surface.fillet"
+   ],
+   "probe": null
+  },
+  {
+   "id": "E4",
+   "capability": "Chamfer with equal or unequal setbacks",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Equal, two-distance and distance-angle chamfers; chamfers between two curved faces share the fillet limitation.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#known-limitations-counted-as-not-supported-with-a-clear-message",
+   "commands": [
+    "solid.chamfer",
+    "surface.chamfer"
+   ],
+   "probe": "two-distance chamfer built"
+  },
+  {
+   "id": "E5",
+   "capability": "Shell: hollow a solid with open faces",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Shell inside, outside or both, open or closed. A shell thicker than a wall or step is refused, and a shelled body shelled again loses its face identities.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#known-limitations-counted-as-not-supported-with-a-clear-message",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#known-limitations",
+   "commands": [
+    "solid.shell"
+   ],
+   "probe": "filleted box shelled in 18 s"
+  },
+  {
+   "id": "E6",
+   "capability": "Offset or thicken a solid or a sheet",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Exact surface offsets, Thicken for surface bodies and Offset Face on planar or curved faces. Offsets that fold a face are refused; no topology-changing offset of a whole solid.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#known-limitations-counted-as-not-supported-with-a-clear-message",
+   "commands": [
+    "surface.offset",
+    "surface.thicken",
+    "solid.offset_face"
+   ],
+   "probe": "offset of a cylinder face built"
+  },
+  {
+   "id": "E7",
+   "capability": "Draft faces",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Draft any picked faces about a neutral plane, and Parting Draft of every wall from a parting plane, which refuses undercuts with named faces.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "commands": [
+    "solid.draft",
+    "solid.parting_draft"
+   ],
+   "probe": null
+  },
+  {
+   "id": "E8",
+   "capability": "Curvature-continuous (G2) blends",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Curvature (G2) fillets, G2 corner patches and G0 to G3 surface blends. Known limitations restrict G2 fillets to straight edges between planar faces; G2 corners take constant exact fillets only.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#known-limitations",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "commands": [
+    "solid.fillet",
+    "surface.blend",
+    "surface.match"
+   ],
+   "probe": null
+  },
+  {
+   "id": "E9",
+   "capability": "Remove a face, fillet or hole; move, offset or replace a face",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Delete Face heals removed fillets, holes and bosses; Offset Face, Transform Face and Press Pull move faces. Replace Face takes planar faces only, and a healed open chain must end on planar faces.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "face.delete",
+    "solid.offset_face",
+    "solid.replace_face",
+    "solid.transform_face",
+    "solid.press_pull"
+   ],
+   "probe": "fillet deleted and face offset built"
+  },
+  {
+   "id": "X1",
+   "capability": "STEP export of solids",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "STEP AP242 export with body names, colours, components as assemblies and layers. The docs report no external-reader census.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "source2": null,
+   "commands": [
+    "file.export_step",
+    "file.export"
+   ],
+   "probe": "STEP written"
+  },
+  {
+   "id": "X2",
+   "capability": "STEP import of real solids",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "STEP AP203, AP214 and AP242 import of solids, assemblies, units, names and colours. Pcurve-only edges and uncertifiable spline offsets are not read yet; no import census is reported.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/step-import.md#step-import",
+   "source2": null,
+   "commands": [
+    "file.insert_step",
+    "doc.open"
+   ],
+   "probe": null
+  },
+  {
+   "id": "X3",
+   "capability": "IGES import and export",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "IGES 5.3 import of manifold solids and trimmed or bounded surfaces sewn into solids; export of manifold solids only. Ruled and offset surfaces and parameter-space-only curves are not read yet.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/step-import.md#iges",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "commands": [
+    "file.insert_step",
+    "file.export"
+   ],
+   "probe": "IGES written"
+  },
+  {
+   "id": "X4",
+   "capability": "Repair imported geometry: gaps, tolerances, sewing",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Repair Part rebuilds faces SMLib refuses, sews free edges within a gap up to 1 mm with per-edge tolerances, and patches holes. No import repair census is reported.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "source2": null,
+   "commands": [
+    "body.repair",
+    "surface.stitch"
+   ],
+   "probe": null
+  },
+  {
+   "id": "X5",
+   "capability": "Mesh export: STL, OBJ, 3MF",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "STL (binary and ASCII), OBJ and 3MF export, plus GLB and OpenUSD.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "source2": null,
+   "commands": [
+    "file.export_stl",
+    "file.export_obj",
+    "file.export_3mf"
+   ],
+   "probe": "STL written"
+  },
+  {
+   "id": "X6",
+   "capability": "Mesh import into a solid",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Convert Mesh rebuilds closed meshes as solids, recognising planes and cylinders (more in reconstruct mode) and faceting the rest; open or non-manifold meshes are refused unless repair closes them.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "source2": null,
+   "commands": [
+    "mesh.convert",
+    "file.insert_mesh",
+    "file.stl_to_step"
+   ],
+   "probe": "STL plate with hole came back as 6 planes and a cylinder"
+  },
+  {
+   "id": "X7",
+   "capability": "Surface, wire and multi-body files",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "STEP reads shell-based surface models as surface bodies, and multi-body files and assemblies. Export of surface or wire bodies is not documented; IGES export writes manifold solids only.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/step-import.md#step-import",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "commands": [
+    "file.insert_step",
+    "file.export_step"
+   ],
+   "probe": null
+  },
+  {
+   "id": "X8",
+   "capability": "Assemblies, colours, names and annotations in files",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "STEP AP242 carries names, colours, component trees and layers both ways, and flat exports carry semantic PMI. PMI import is not documented and drawing GD&T is planned.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#drawing",
+   "commands": [
+    "file.export_step",
+    "file.insert_step"
+   ],
+   "probe": null
+  },
+  {
+   "id": "Q1",
+   "capability": "Display meshes with chord and angle tolerances",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Own tessellation planner: watertight meshes that follow the chord tolerance, facet angle and a longest side.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "source2": null,
+   "commands": [
+    "model.mesh",
+    "file.export_stl"
+   ],
+   "probe": null
+  },
+  {
+   "id": "Q2",
+   "capability": "Mass properties: volume, area, centroid, inertia",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Volume, area, centre of mass and mass on exact faces; material-aware assembly mass properties, and inertia in URDF and OpenUSD physics exports.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#inspect",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "commands": [
+    "inspect.measure",
+    "inspect.center_of_mass",
+    "assembly.mass_properties"
+   ],
+   "probe": null
+  },
+  {
+   "id": "Q3",
+   "capability": "Point inside or outside a solid",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Classify Points reports inside, outside or on for up to 256 points against exact trimmed geometry; mesh bodies are refused.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#inspect",
+   "source2": null,
+   "commands": [
+    "inspect.classify_points"
+   ],
+   "probe": "classified 3 points"
+  },
+  {
+   "id": "Q4",
+   "capability": "Closest point on a curve or surface",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Measure reports the minimum distance between picked items with both nearest points; Point Cloud Deviation finds closest points on exact trimmed faces.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#inspect",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/point-clouds.md#deviation-from-a-body",
+   "commands": [
+    "inspect.measure",
+    "pointcloud.deviation"
+   ],
+   "probe": null
+  },
+  {
+   "id": "Q5",
+   "capability": "Bounds, curvature and local surface analysis",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Bounding boxes, curvature combs and maps, minimum radius, zebra, continuity, isocurve and draft analysis.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#inspect",
+   "source2": null,
+   "commands": [
+    "inspect.measure",
+    "inspect.curvature_comb",
+    "inspect.curvature_map",
+    "inspect.minimum_radius",
+    "inspect.continuity",
+    "inspect.zebra",
+    "inspect.draft"
+   ],
+   "probe": null
+  },
+  {
+   "id": "Q6",
+   "capability": "Clash, clearance and minimum distance between solids",
+   "catallax_0_8_0": 0.5,
+   "verdict": "present",
+   "basis": "Interference intersects solid pairs exactly within a time budget; Clearance measures distances on exact faces and edges. Mesh bodies are listed as unchecked.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#inspect",
+   "source2": null,
+   "commands": [
+    "inspect.interference",
+    "inspect.clearance",
+    "inspect.measure"
+   ],
+   "probe": "clearance gave 15 mm with both points"
+  },
+  {
+   "id": "Q7",
+   "capability": "Hidden-line views",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Drawing views with hidden lines: exact for plane, cylinder, cone, sphere and torus faces; spline edges are sampled within a bound, and views may fall back to mesh projection, marked approximate.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/drawing-hlr.md#what-is-exact",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#drawing",
+   "commands": [
+    "drawing.view.base",
+    "drawing.view.projected",
+    "drawing.view.section",
+    "file.export_view_dxf"
+   ],
+   "probe": null
+  },
+  {
+   "id": "Q8",
+   "capability": "Mesh Booleans and decimation",
+   "catallax_0_8_0": 0.5,
+   "verdict": "partial",
+   "basis": "Reduce Mesh decimates to a percentage or triangle count. No mesh Booleans: mesh bodies take no solid features.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export",
+   "source2": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "commands": [
+    "mesh.reduce"
+   ],
+   "probe": "reduced 6078 to 3038 triangles"
+  }
+ ],
+ "counts": {
+  "present": 36,
+  "partial": 24,
+  "absent": 1
+ },
+ "solidcraft_has_catallax_lacks": [
+  {
+   "item": "Sheet metal",
+   "reason": "Flanges, hems, fold, unfold and refold, flat patterns with DXF and bend tables; neither Catallax page lists sheet metal.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sheet-metal"
+  },
+  {
+   "item": "Modelled threads and standard holes",
+   "reason": "Thread cuts ISO M3 to M20 profiles and Hole places simple, clearance, tapped, counterbored and countersunk holes; Catallax lists no thread or hole feature.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features"
+  },
+  {
+   "item": "N-sided patches with G1 to G4 edges and Gordon surfaces",
+   "reason": "Patch fills any closed edge loop with G0 to G4 continuity and Boundary builds Gordon networks; Catallax C9 builds four agreed G0 Coons cases.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Surface blend, match, fair and rebuild",
+   "reason": "Blend bridges edge chains G0 to G3, Match fits one face to another, Fair smooths control points, Rebuild refits within a certified bound; Catallax lists none of these.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Fillets and chamfers between separate surface bodies",
+   "reason": "Surface Fillet and Surface Chamfer cut, sew and round the seam between two sheets or a sheet and a solid face; not in Catallax.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Fillet variants: chord, two-distance conic, B-spline radius law, reduce and taper fits",
+   "reason": "One fillet command takes these types and fit rules; Catallax E2 has variable fillets with corner fans, and a partial chain refuses.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features"
+  },
+  {
+   "item": "Midsurface extraction",
+   "reason": "Midsurface builds mid-surfaces of thin walls, drafted and freeform pairs included; Catallax lists none.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Subdivision surface Forms (experimental)",
+   "reason": "A Catmull-Clark cage editor that fits CAD surfaces on finish; Catallax has no subdivision modelling.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/forms.md"
+  },
+  {
+   "item": "Morph of a body between reference surfaces",
+   "reason": "Morph maps a solid or sheet from a base surface onto a target surface; Catallax offers bend and twist only.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Mesh decimation",
+   "reason": "Reduce Mesh reaches a percentage or triangle count and keeps creases and open edges; Catallax Q8 says decimation on general input is not shown.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md#import-and-export"
+  },
+  {
+   "item": "Point clouds as modelling references",
+   "reason": "PLY, PCD, E57, XYZ, PTS and ASC clouds with deviation measured on exact trimmed faces; Catallax lists scan fitting in limited domains only.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/point-clouds.md#deviation-from-a-body"
+  },
+  {
+   "item": "Draft and parting draft on picked faces of any kind",
+   "reason": "Draft takes any picked faces and Parting Draft drafts every wall from a parting plane; Catallax E7 supports selected planar and cylindrical faces.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features"
+  },
+  {
+   "item": "Direct face edits beyond agreed constructions",
+   "reason": "Delete Face heals fillets, holes and bosses, Offset Face takes curved faces, Transform Face and Press Pull move faces; Catallax direct edits cover four-sided faces and planar or cylindrical supports.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling"
+  },
+  {
+   "item": "Surface extend in natural, tangent and curvature modes, and untrim",
+   "reason": "Extend continues curved faces G0 to G2 or as ruled strips, and Untrim restores face boundaries; Catallax C11 evidence covers projection and imprint only.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Mesh to solid with analytic face recognition",
+   "reason": "Convert Mesh fits planes and cylinders (cones, spheres and tori in reconstruct mode) and facets the rest; Catallax X6 admits supported mesh inputs.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md"
+  }
+ ],
+ "catallax_has_solidcraft_lacks": [
+  {
+   "item": "Exact rational arithmetic with interval enclosures",
+   "reason": "Catallax decides signs over algebraic number fields exactly; SolidCraft stores and evaluates coordinates in IEEE-754 binary64 with millimetre tolerances.",
+   "catallax_source": "docs/evidence/v0.8.0-coverage.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#units-and-numbers"
+  },
+  {
+   "item": "Proof-backed answers across operations, refusing instead of guessing",
+   "reason": "SolidCraft proves bounds only for blends, corner patches and offset sheets, off by default; its record validator and geometry spot check are stated not to be certificates.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#validation-and-trust"
+  },
+  {
+   "item": "Checked STEP export that labels fitted results approximate",
+   "reason": "With Certify geometry off, SolidCraft writes blend faces to exports as built and proves them only when a check asks.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#validation-and-trust"
+  },
+  {
+   "item": "Deterministic work allowances for every operation",
+   "reason": "SolidCraft has thread-independent work budgets only in its hidden-line code; interference uses a seconds budget and robustness runs use a 90 s timeout.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/drawing-hlr.md#limits"
+  },
+  {
+   "item": "Strict output bytes compared across worker counts",
+   "reason": "The Catallax CLI replays requests and compares strict bytes across worker counts; SolidCraft docs make no such claim for modelling results.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/robustness.md#how-it-runs"
+  },
+  {
+   "item": "Definition-native field evaluator for lattices and gyroids",
+   "reason": "SolidCraft Cell Grid cuts or raises cells from sketch profiles as B-rep features; its docs describe no implicit field evaluator.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#cell-grid"
+  },
+  {
+   "item": "Bend and twist of a body",
+   "reason": "Catallax C12 bends and twists analytic, spline and numerical bodies with proved bounds; SolidCraft has no bend or twist command.",
+   "catallax_source": "docs/evidence/v0.8.0-coverage.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces"
+  },
+  {
+   "item": "Mesh Booleans",
+   "reason": "Catallax builds mesh Booleans on agreed and generated sets; SolidCraft mesh bodies render, measure, move and export but take no solid features.",
+   "catallax_source": "docs/evidence/v0.8.0-coverage.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md"
+  },
+  {
+   "item": "Knot insertion, degree raise, split and join of splines",
+   "reason": "Public Catallax methods (C5 full); SolidCraft documents fit-point editing, Break and surface refitting but no knot insertion or degree raise.",
+   "catallax_source": "docs/evidence/v0.8.0-coverage.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#sketch"
+  },
+  {
+   "item": "Surface interpolation through a grid of points",
+   "reason": "Catallax NURBS toolkit covers grid interpolation; SolidCraft point clouds never become bodies and no grid surface command exists.",
+   "catallax_source": "docs/evidence/v0.8.0-coverage.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/point-clouds.md#files"
+  },
+  {
+   "item": "STEP census against OpenCASCADE on 3,000 files",
+   "reason": "Catallax reports admission and OpenCASCADE read rates of its exports on 3,000 files; SolidCraft reports 76 reference parts and a naming corpus, with no exchange census.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/oracle.md"
+  },
+  {
+   "item": "Display meshes that refuse rather than loosen the tolerance",
+   "reason": "Catallax records chord error and refuses on a resource or precision limit; SolidCraft describes its mesher tolerances but states no such refusal or check.",
+   "catallax_source": "docs/CAPABILITIES.md",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md"
+  }
+ ],
+ "certify_geometry": "Certify geometry is a per-design Document Settings switch (document.certify_geometry), off by default for new designs. When on, the kernel builds three kinds of generated faces with proved bounds: blends (fillet rounds), corner patches and offset sheets. When off, those faces are built by sampling their exact definitions, several times faster, written to exports as built, and proved only when diagnostics.validation runs with prove; with it on, a STEP export also proves any unchecked face first. A blend face stores its definition and a B-spline net that the kernel certifies against that definition before the face is used. Certify geometry does not cover Booleans, intersections, sweeps or the whole body, and the native record validator and check_geometry are documented as structural and spot checks, not geometric certificates. Sources: the command text in the v0.68.0 registry and https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#validation-and-trust and https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/native-brep.md#surfaces"
+}

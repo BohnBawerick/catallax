@@ -1,9 +1,12 @@
 {
-  "version": "v0.21.0",
-  "url": "https://github.com/tangency-labs/solidcraft/releases/download/v0.21.0/solidcraft-0.21.0-linux-x86_64.tar.gz",
-  "archive_sha256": "24f87864f9b06aa3788f114725ea81e24968ab08f8ec8eaa4d56bf4a0b0f1fb8",
-  "member": "solidcraft-0.21.0-linux-x86_64/bin/solidcraft-cli",
-  "binary_sha256": "b334c87706833af67fe3b32e86c0c41938baa07f367a78e0a14ef6afc2de04be",
-  "license": "Apache-2.0",
+  "version": "v0.68.0",
+  "url": "https://github.com/tangency-labs/solidcraft/releases/download/v0.68.0/solidcraft-0.68.0-linux-x86_64.tar.gz",
+  "archive_sha256": "b85643bf1b23c2edb812544aba764ee71f6fb446583af8f43a4d0ee43708e7a7",
+  "member": "solidcraft-0.68.0-linux-x86_64/bin/solidcraft-cli",
+  "binary_sha256": "760de453fae40c2998ab0895c49952ebae1253a2b94db6334d7b48bf57058644",
+  "program_member": "solidcraft-0.68.0-linux-x86_64/bin/solidcraft",
+  "program_sha256": "9e31ce0d149f07dc04d356acd730a19d807025e2504b0d0f0c016447126ec405",
+  "launcher": "solidcraft-cli starts the solidcraft program beside it; both executables are pinned",
+  "license": "MIT OR Apache-2.0",
   "source": "https://github.com/tangency-labs/solidcraft"
 }

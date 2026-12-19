@@ -67,7 +67,8 @@
           "tools": [
             "boss"
           ],
-          "operation": "join"
+          "operation": "join",
+          "touching": "one_body"
         }
       },
       {
@@ -124,6 +125,6 @@
         "expression": "2.5"
       }
     },
-    "definition": "Authored from parts/README.md and the fixed target dimensions. Stock placement quaternions are converted to axis-angle in degrees."
+    "definition": "Authored from parts/README.md and the fixed target dimensions. Stock placement quaternions are converted to axis-angle in degrees. Unions ask for one body (touching: one_body): from v0.68.0 a join otherwise makes pieces that touch only along an edge or at a point into separate bodies."
   }
 }

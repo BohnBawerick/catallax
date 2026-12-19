@@ -1,0 +1,5622 @@
+{
+ "format": "catallax-solidcraft-comparison/1",
+ "measured_on": "19 December 2026",
+ "machine": "Oracle Cloud E5 Flex virtual machine, 16 OCPU (32 threads), AMD EPYC 9J14, 62 GiB, Ubuntu 24.04",
+ "catallax": {
+  "version": "0.8.0",
+  "revision": "77b931569084b535990b74ab2c0d94b095a375a4"
+ },
+ "solidcraft": {
+  "version": "v0.68.0",
+  "archive_sha256": "b85643bf1b23c2edb812544aba764ee71f6fb446583af8f43a4d0ee43708e7a7",
+  "launcher_sha256": "760de453fae40c2998ab0895c49952ebae1253a2b94db6334d7b48bf57058644",
+  "program_sha256": "9e31ce0d149f07dc04d356acd730a19d807025e2504b0d0f0c016447126ec405"
+ },
+ "soliddraft": {
+  "version": "0.11.0",
+  "tarball_sha256": "956438af0ed946150073cd1ee6a41e39685c93eb1cee24aa63e65a7ba251c1ff"
+ },
+ "target_parts": {
+  "raw_run_sha256": "ed4c4db95146a3b83628e41c9fc8b13590ef94f6146d606b2cd137c48b4bed9f",
+  "driver_revision": "b3375d9e9d0b765de2dff97d45540f4fecfbab71",
+  "engines": [
+   "catallax",
+   "solidcraft",
+   "cadquery",
+   "pali_ijo",
+   "smlibpy"
+  ],
+  "parts": [
+   "P0/block-sphere.json",
+   "P0/crossing-pipes.json",
+   "P0/equal-cylinder-sphere.json",
+   "P0/general-cone.json",
+   "P0/general-torus.json",
+   "P0/line-tangent.json",
+   "P0/near-miss.json",
+   "P0/seam.json",
+   "P1-bracket.json",
+   "P2-collar.json",
+   "P3-filleted-boss.json",
+   "P4-shelled-tray.json",
+   "P5-flanged-housing.json",
+   "phase2/P8-spring-threaded-boss.json",
+   "phase2/P9-lofted-duct.json",
+   "phase2/curved-housing.json"
+  ],
+  "done_counts": {
+   "cadquery": {
+    "P0-P5": 11,
+    "phase2": 3
+   },
+   "catallax": {
+    "P0-P5": 11,
+    "phase2": 2
+   },
+   "pali_ijo": {
+    "P0-P5": 8,
+    "phase2": 0
+   },
+   "smlibpy": {
+    "P0-P5": 7,
+    "phase2": 3
+   },
+   "solidcraft": {
+    "P0-P5": 11,
+    "phase2": 3
+   }
+  },
+  "chains": {
+   "P0/block-sphere.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/crossing-pipes.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction STEP export not-expressible"
+    },
+    "smlibpy": {
+     "detail": "KernelError: fuse failed (SM_ERR): the operands may touch only along an edge, at a point or tangentially (move one so they overlap), or a tool overlaps an earlier cut or boss along a parallel face (combine the tools first and apply them at once: part - (tool1 + tool2))",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "edit build command-failed"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/equal-cylinder-sphere.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "edit 3 wrong checked values"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/general-cone.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "step joined: intersect.traced-pair-required: non-coaxial cone/cone intersection requires certified branch tracing",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build refused"
+    },
+    "pali_ijo": {
+     "detail": "Cone–plane intersection (oblique) is not implemented yet",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build not-expressible"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/general-torus.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "step joined: intersect.traced-pair-required: non-coaxial torus/torus intersection requires certified branch tracing",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build refused"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/line-tangent.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "ModelingError: fuse: the kernel returned a result that is not a closed, manifold solid; the operands may touch only along an edge, at a point or tangentially (move one so they overlap), or a tool overlaps an earlier cut or boss along a parallel face (combine the tools first and apply them at once: part - (tool1 + tool2))",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build command-failed"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/near-miss.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "ModelingError: fuse: the kernel returned a result that is not a closed, manifold solid; the operands may touch only along an edge, at a point or tangentially (move one so they overlap), or a tool overlaps an earlier cut or boss along a parallel face (combine the tools first and apply them at once: part - (tool1 + tool2))",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build command-failed"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P0/seam.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P1-bracket.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P2-collar.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction 2 wrong checked values"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P3-filleted-boss.json": {
+    "cadquery": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction STEP raw read invalid"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "Blend reaches another cap boundary",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build not-expressible"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction STEP raw read invalid"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction STEP raw read invalid"
+    }
+   },
+   "P4-shelled-tray.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "P5-flanged-housing.json": {
+    "cadquery": {
+     "detail": "StdFail_NotDone: BRep_API: command not done",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build command-failed"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "Blend reaches another cap boundary",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build not-expressible"
+    },
+    "smlibpy": {
+     "detail": "KernelError: fillet failed (SM_ERR): the radius may be too large for the selected edges",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build command-failed"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build command-failed"
+    }
+   },
+   "phase2/P8-spring-threaded-boss.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "external per-engine timeout; not a refusal",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction display timed out"
+    },
+    "pali_ijo": {
+     "detail": "adapter gap: the pinned Pali runner has no helical sweep",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build not-expressible"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "phase2/P9-lofted-duct.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "adapter gap: the pinned Pali runner has no loft",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build not-expressible"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   },
+   "phase2/curved-housing.json": {
+    "cadquery": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "catallax": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "pali_ijo": {
+     "detail": "adapter gap: the pinned Pali runner has no loft",
+     "done": false,
+     "samples": 3,
+     "samples_done": 0,
+     "summary": "construction build not-expressible"
+    },
+    "smlibpy": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    },
+    "solidcraft": {
+     "detail": "",
+     "done": true,
+     "samples": 3,
+     "samples_done": 3,
+     "summary": "done"
+    }
+   }
+  },
+  "medians_ms": {
+   "P0/block-sphere.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 17.805196999916006,
+      "display_ms": 66.04150399994069,
+      "measurement_ms": 5.6127940001715615,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 19.654922999961855,
+      "display_ms": 69.57881499988616,
+      "measurement_ms": 5.62297600004058,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 43.959885,
+      "display_ms": 182.956458,
+      "measurement_ms": 1098.646112,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       628442,
+       628442,
+       628442
+      ]
+     },
+     "edit": {
+      "build_ms": 36.056274,
+      "display_ms": 197.571347,
+      "measurement_ms": 1906.124311,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       391552,
+       391552,
+       391552
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 16.134,
+      "display_ms": 48.794,
+      "measurement_ms": 336.659,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 14.948,
+      "display_ms": 46.558,
+      "measurement_ms": 408.583,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 8.898969000028956,
+      "display_ms": 34.14524100003291,
+      "measurement_ms": 8.933981999916796,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 11.193241000000853,
+      "display_ms": 35.99572799998896,
+      "measurement_ms": 15.904367000075581,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 74.661,
+      "display_ms": 696.72,
+      "measurement_ms": 62.553,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 72.692,
+      "display_ms": 747.259,
+      "measurement_ms": 69.784,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/crossing-pipes.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 156.35771300003398,
+      "display_ms": 62.97269999981836,
+      "measurement_ms": 18.817452999883244,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 120.38397299988901,
+      "display_ms": 44.184745999928055,
+      "measurement_ms": 17.348194000078365,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 294.89507199999997,
+      "display_ms": 253.654822,
+      "measurement_ms": 41886.083098999996,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       3167092,
+       3167092,
+       3167092
+      ]
+     },
+     "edit": {
+      "build_ms": 325.558207,
+      "display_ms": 364.307076,
+      "measurement_ms": 21057.286546,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       1915497,
+       1915497,
+       1915497
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 222.991,
+      "display_ms": 136.36,
+      "measurement_ms": 134.402,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 213.996,
+      "display_ms": 86.462,
+      "measurement_ms": 127.853,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 76.11986999995679,
+      "display_ms": 55.65492099981384,
+      "measurement_ms": 39.89276499987682,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 191.121,
+      "display_ms": 688.592,
+      "measurement_ms": 101.8,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 132.822,
+      "display_ms": 637.504,
+      "measurement_ms": 74.044,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/equal-cylinder-sphere.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 5.432346000134203,
+      "display_ms": 5.377301999942574,
+      "measurement_ms": 0.8848140000736748,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 5.708162000019001,
+      "display_ms": 30.11032500012334,
+      "measurement_ms": 1.561998999932257,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 2.987336,
+      "display_ms": 30.362923,
+      "measurement_ms": 0.7084619999999999,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       3158,
+       3158,
+       3158
+      ]
+     },
+     "edit": {
+      "build_ms": 7.045283,
+      "display_ms": 184.529575,
+      "measurement_ms": 0.695091,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       76992,
+       76992,
+       76992
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 3.043,
+      "display_ms": 1.552,
+      "measurement_ms": 0.278,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 18.409,
+      "display_ms": 31.306,
+      "measurement_ms": 101.242,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 9.605862999933379,
+      "display_ms": 8.709219999900597,
+      "measurement_ms": 0.450756000191177,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 9.907539000096222,
+      "display_ms": 27.241461999892636,
+      "measurement_ms": 1.9522620000316238,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 35.660000000000004,
+      "display_ms": 171.881,
+      "measurement_ms": 7.664,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 28.566,
+      "display_ms": 537.987,
+      "measurement_ms": 20.407,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/general-cone.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 52.5026949999301,
+      "display_ms": 40.346323999983724,
+      "measurement_ms": 7.481217999838918,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 46.836513000016566,
+      "display_ms": 40.2070109998931,
+      "measurement_ms": 6.61432199990486,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "refused": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       4656,
+       4656,
+       4656
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "refused": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       4656,
+       4656,
+       4656
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 18.884625000055166,
+      "display_ms": 19.181133000074624,
+      "measurement_ms": 4.7486129999469995,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 17.889300999968327,
+      "display_ms": 18.756418000066333,
+      "measurement_ms": 4.93615300001693,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 46.71,
+      "display_ms": 232.125,
+      "measurement_ms": 18.009,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 30.98,
+      "display_ms": 257.984,
+      "measurement_ms": 17.829,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/general-torus.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 356.4114610003344,
+      "display_ms": 1846.0002180004267,
+      "measurement_ms": 12.237672000082966,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 279.2031820004013,
+      "display_ms": 1750.7178759999533,
+      "measurement_ms": 12.228551999896808,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "refused": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       369,
+       369,
+       369
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "refused": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       369,
+       369,
+       369
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 58.079,
+      "display_ms": 20.17,
+      "measurement_ms": 0.664,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 34.283,
+      "display_ms": 19.345,
+      "measurement_ms": 0.642,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 35.43563600010202,
+      "display_ms": 96.028526000282,
+      "measurement_ms": 14.245694000237563,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 34.61916900005235,
+      "display_ms": 92.80502100000376,
+      "measurement_ms": 14.273815999786166,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 584.348,
+      "display_ms": 1917.328,
+      "measurement_ms": 195.502,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 575.555,
+      "display_ms": 1709.257,
+      "measurement_ms": 180.012,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/line-tangent.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 11.305345999971905,
+      "display_ms": 11.662309000257665,
+      "measurement_ms": 2.3041110002850473,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 7.177381000019523,
+      "display_ms": 10.991228999955638,
+      "measurement_ms": 2.5111770000876277,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 11.41727,
+      "display_ms": 58.776422000000004,
+      "measurement_ms": 0.817143,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       36366,
+       36366,
+       36366
+      ]
+     },
+     "edit": {
+      "build_ms": 10.393283,
+      "display_ms": 57.654764,
+      "measurement_ms": 0.677029,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       40220,
+       40220,
+       40220
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 4.943,
+      "display_ms": null,
+      "measurement_ms": 11.688,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-expressible": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 2.997,
+      "display_ms": null,
+      "measurement_ms": 14.181,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-expressible": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 29.756999999999998,
+      "display_ms": 279.687,
+      "measurement_ms": 17.291,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 15.452,
+      "display_ms": 262.385,
+      "measurement_ms": 16.741,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/near-miss.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 11.228263000248262,
+      "display_ms": 11.526171000241447,
+      "measurement_ms": 2.304087999618787,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 7.153244000164705,
+      "display_ms": 11.109944000054384,
+      "measurement_ms": 2.5153399997179804,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 2.684107,
+      "display_ms": 63.081623,
+      "measurement_ms": 0.877515,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       3269,
+       3269,
+       3269
+      ]
+     },
+     "edit": {
+      "build_ms": 1.34044,
+      "display_ms": 61.470714,
+      "measurement_ms": 0.745996,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       3269,
+       3269,
+       3269
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 4.045,
+      "display_ms": null,
+      "measurement_ms": 12.737,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-expressible": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 4.614,
+      "display_ms": null,
+      "measurement_ms": 14.521,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-expressible": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 28.401,
+      "display_ms": 226.675,
+      "measurement_ms": 16.221,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 15.137,
+      "display_ms": 237.955,
+      "measurement_ms": 15.947,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P0/seam.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 13.613946000077704,
+      "display_ms": 7.099893000031443,
+      "measurement_ms": 1.7601540002942784,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 9.684822000053828,
+      "display_ms": 8.997976000046037,
+      "measurement_ms": 2.3756629998388235,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 37.912286,
+      "display_ms": 34.291114,
+      "measurement_ms": 3231.258685,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       295067,
+       295067,
+       295067
+      ]
+     },
+     "edit": {
+      "build_ms": 34.047613,
+      "display_ms": 96.082353,
+      "measurement_ms": 2825.641978,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       275901,
+       275901,
+       275901
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 8.639,
+      "display_ms": 5.237,
+      "measurement_ms": 13.069,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 10.692,
+      "display_ms": 11.742,
+      "measurement_ms": 14.642,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 12.925407999773597,
+      "display_ms": 13.991842999985238,
+      "measurement_ms": 0.7248950000757759,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 12.621744999705697,
+      "display_ms": 16.06097800004136,
+      "measurement_ms": 1.631247000204894,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 28.681,
+      "display_ms": 205.389,
+      "measurement_ms": 11.374,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 18.695,
+      "display_ms": 223.097,
+      "measurement_ms": 15.736,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P1-bracket.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 76.13245200036545,
+      "display_ms": 57.19654799986529,
+      "measurement_ms": 7.163406000017858,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 75.53336499995567,
+      "display_ms": 56.95631900016451,
+      "measurement_ms": 7.127430999844364,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 1524.496938,
+      "display_ms": 181.038235,
+      "measurement_ms": 385.43746,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       11899831,
+       11899831,
+       11899831
+      ]
+     },
+     "edit": {
+      "build_ms": 1523.4327620000001,
+      "display_ms": 187.76432200000002,
+      "measurement_ms": 428.760874,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       11793396,
+       11793396,
+       11793396
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 223.397,
+      "display_ms": 52.938,
+      "measurement_ms": 59.542,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 207.268,
+      "display_ms": 50.29,
+      "measurement_ms": 46.849,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 62.03192599969043,
+      "display_ms": 39.00874099963403,
+      "measurement_ms": 7.0156759998099005,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 61.25028399992516,
+      "display_ms": 38.87821800026359,
+      "measurement_ms": 5.0150900001426635,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 356.551,
+      "display_ms": 412.695,
+      "measurement_ms": 38.304,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 174.845,
+      "display_ms": 380.228,
+      "measurement_ms": 38.044,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P2-collar.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 7.90546500002165,
+      "display_ms": 18.085010000049806,
+      "measurement_ms": 2.8609460000552644,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 5.88151400006609,
+      "display_ms": 16.493121000166866,
+      "measurement_ms": 2.8231890000824933,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 1.2763220000000002,
+      "display_ms": 96.877703,
+      "measurement_ms": 1.337707,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       1345,
+       1345,
+       1345
+      ]
+     },
+     "edit": {
+      "build_ms": 0.35592399999999996,
+      "display_ms": 95.63846600000001,
+      "measurement_ms": 1.107363,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       1382,
+       1382,
+       1382
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 5.643,
+      "display_ms": 11.676,
+      "measurement_ms": 0.249,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 3.404,
+      "display_ms": 7.184,
+      "measurement_ms": 0.233,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 90.51417099999526,
+      "display_ms": 25.897711999732564,
+      "measurement_ms": 4.600517000199034,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 91.42066499998691,
+      "display_ms": 24.884903999918606,
+      "measurement_ms": 4.48119799966662,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 51.656,
+      "display_ms": 183.217,
+      "measurement_ms": 33.365,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 26.818,
+      "display_ms": 171.758,
+      "measurement_ms": 25.583,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P3-filleted-boss.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 12.592989000040689,
+      "display_ms": 73.0003769999712,
+      "measurement_ms": 4.302367000036611,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 10.444659999848227,
+      "display_ms": 69.33664299958764,
+      "measurement_ms": 4.270218999863573,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 6.947959,
+      "display_ms": 95.24946800000001,
+      "measurement_ms": 3.18168,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       17018,
+       17018,
+       17018
+      ]
+     },
+     "edit": {
+      "build_ms": 5.0658769999999995,
+      "display_ms": 95.528819,
+      "measurement_ms": 3.209853,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       17836,
+       17836,
+       17836
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 72.14613099995404,
+      "display_ms": 22.795386999860057,
+      "measurement_ms": 8.45557499997085,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 70.93130900011602,
+      "display_ms": 21.87860300000466,
+      "measurement_ms": 8.288781000374001,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 74.502,
+      "display_ms": 424.042,
+      "measurement_ms": 26.367,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 42.989,
+      "display_ms": 322.224,
+      "measurement_ms": 26.776,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P4-shelled-tray.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 22.510819000217452,
+      "display_ms": 3.25749099965833,
+      "measurement_ms": 4.141997000260744,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 19.49377099981575,
+      "display_ms": 3.141734999644541,
+      "measurement_ms": 4.110056000172335,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 112.915397,
+      "display_ms": 9.382731999999999,
+      "measurement_ms": 21.962259000000003,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       810065,
+       810065,
+       810065
+      ]
+     },
+     "edit": {
+      "build_ms": 110.884439,
+      "display_ms": 9.389732,
+      "measurement_ms": 21.950087,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       822766,
+       822766,
+       822766
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": 12.239,
+      "display_ms": 2.18,
+      "measurement_ms": 13.736,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 10.249,
+      "display_ms": 2.176,
+      "measurement_ms": 13.419,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 22.701716000028682,
+      "display_ms": 5.311290999998164,
+      "measurement_ms": 0.5935799999861047,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 21.767232999991393,
+      "display_ms": 5.048214999987977,
+      "measurement_ms": 0.5673700002262194,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 51.329,
+      "display_ms": 23.114,
+      "measurement_ms": 9.904,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 27.763,
+      "display_ms": 34.806,
+      "measurement_ms": 9.831,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "P5-flanged-housing.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 598.289426,
+      "display_ms": 629.088994,
+      "measurement_ms": 3393.123514,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       1053668,
+       1053668,
+       1053668
+      ]
+     },
+     "edit": {
+      "build_ms": 588.247757,
+      "display_ms": 818.63149,
+      "measurement_ms": 3402.194539,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       1053109,
+       1053109,
+       1053109
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "command-failed": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-run": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "phase2/P8-spring-threaded-boss.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 4849.726306999855,
+      "display_ms": 22679.17444900013,
+      "measurement_ms": 354.33326599968495,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 4944.554169999719,
+      "display_ms": 22970.002767000096,
+      "measurement_ms": 354.08987899973,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 14369.427791,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       55205426,
+       55205426,
+       55205426
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-run": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 1366.3270520000879,
+      "display_ms": 300.82445700008975,
+      "measurement_ms": 64.8533110002063,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 1342.0354250001765,
+      "display_ms": 281.3204720000613,
+      "measurement_ms": 63.30364399991595,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 1195.069,
+      "display_ms": 9625.672,
+      "measurement_ms": 437.761,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 201.257,
+      "display_ms": 6110.554,
+      "measurement_ms": 438.892,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "phase2/P9-lofted-duct.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 515.1598749998811,
+      "display_ms": 292.66650700037644,
+      "measurement_ms": 47.681273000307556,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 496.0767460001989,
+      "display_ms": 295.39193399978103,
+      "measurement_ms": 47.620300999824394,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 2010.9097629999999,
+      "display_ms": 4268.730134,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "refused": 3
+       }
+      },
+      "work": [
+       79263621,
+       79263621,
+       79263621
+      ]
+     },
+     "edit": {
+      "build_ms": 2062.513879,
+      "display_ms": 3589.1371759999997,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "refused": 3
+       }
+      },
+      "work": [
+       79150396,
+       79150396,
+       79150396
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 53.84141300010015,
+      "display_ms": 3644.1401359998054,
+      "measurement_ms": 7.8326540001398826,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 55.71239400023842,
+      "display_ms": 3275.334072000078,
+      "measurement_ms": 7.892598000125872,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 141.423,
+      "display_ms": 1034.341,
+      "measurement_ms": 62.03,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 98.132,
+      "display_ms": 1002.295,
+      "measurement_ms": 62.458,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   },
+   "phase2/curved-housing.json": {
+    "cadquery": {
+     "construction": {
+      "build_ms": 142.36218699988967,
+      "display_ms": 257.8747740003564,
+      "measurement_ms": 125.53739599979963,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 138.95776500021384,
+      "display_ms": 255.05504600005224,
+      "measurement_ms": 138.44249500016304,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "catallax": {
+     "construction": {
+      "build_ms": 12750.796975,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       88998072,
+       88998072,
+       88998072
+      ]
+     },
+     "edit": {
+      "build_ms": 13606.951927,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       94784689,
+       94784689,
+       94784689
+      ]
+     }
+    },
+    "pali_ijo": {
+     "construction": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": null,
+      "display_ms": null,
+      "measurement_ms": null,
+      "outcomes": {
+       "build": {
+        "not-expressible": 3
+       },
+       "display": {
+        "not-run": 3
+       },
+       "measurement": {
+        "not-run": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "smlibpy": {
+     "construction": {
+      "build_ms": 69.38073499986785,
+      "display_ms": 40.403639000032854,
+      "measurement_ms": 11.275672000010672,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 71.56414200017025,
+      "display_ms": 37.670045999675494,
+      "measurement_ms": 11.456063999958133,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    },
+    "solidcraft": {
+     "construction": {
+      "build_ms": 326.671,
+      "display_ms": 291.934,
+      "measurement_ms": 478.456,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     },
+     "edit": {
+      "build_ms": 297.714,
+      "display_ms": 327.041,
+      "measurement_ms": 426.213,
+      "outcomes": {
+       "build": {
+        "answered": 3
+       },
+       "display": {
+        "answered": 3
+       },
+       "measurement": {
+        "answered": 3
+       }
+      },
+      "work": [
+       null,
+       null,
+       null
+      ]
+     }
+    }
+   }
+  },
+  "wrong_answers": [
+   {
+    "claimed": 1055.5538362291188,
+    "component": null,
+    "diagnostic_allowance": 0.000010555751316061705,
+    "engine": "pali_ijo",
+    "independent": 1055.5751316061705,
+    "part": "P0/equal-cylinder-sphere.json",
+    "property": "volume",
+    "variant": "edit"
+   },
+   {
+    "claimed": 562.3323077663376,
+    "component": null,
+    "diagnostic_allowance": 0.00000562345084992573,
+    "engine": "pali_ijo",
+    "independent": 562.345084992573,
+    "part": "P0/equal-cylinder-sphere.json",
+    "property": "area",
+    "variant": "edit"
+   },
+   {
+    "claimed": -3.2434137463742494,
+    "component": 2,
+    "diagnostic_allowance": 0.000001,
+    "engine": "pali_ijo",
+    "independent": -3.243303571428571,
+    "part": "P0/equal-cylinder-sphere.json",
+    "property": "centroid",
+    "variant": "edit"
+   },
+   {
+    "claimed": 3998.1979388646023,
+    "component": null,
+    "diagnostic_allowance": 0.000039982002504686106,
+    "engine": "smlibpy",
+    "independent": 3998.20025046861,
+    "part": "P2-collar.json",
+    "property": "volume",
+    "variant": "construction"
+   },
+   {
+    "claimed": 1944.8124056463919,
+    "component": null,
+    "diagnostic_allowance": 0.000019448149452440303,
+    "engine": "smlibpy",
+    "independent": 1944.8149452440302,
+    "part": "P2-collar.json",
+    "property": "area",
+    "variant": "construction"
+   },
+   {
+    "claimed": 4029.97447547228,
+    "component": null,
+    "diagnostic_allowance": 0.00004029976151162732,
+    "engine": "smlibpy",
+    "independent": 4029.9761511627316,
+    "part": "P2-collar.json",
+    "property": "volume",
+    "variant": "edit"
+   },
+   {
+    "claimed": 1968.0348054083,
+    "component": null,
+    "diagnostic_allowance": 0.000019680372026712826,
+    "engine": "smlibpy",
+    "independent": 1968.0372026712826,
+    "part": "P2-collar.json",
+    "property": "area",
+    "variant": "edit"
+   }
+  ],
+  "refusals_and_failures": [
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/crossing-pipes.json",
+    "phase": "step",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 131.821,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/crossing-pipes.json",
+    "phase": "step",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 0.401,
+    "variant": "edit"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P0/crossing-pipes.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 64.47373899982267,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "step joined: intersect.traced-pair-required: non-coaxial cone/cone intersection requires certified branch tracing",
+    "part": "P0/general-cone.json",
+    "phase": "build",
+    "refusal_ms": 2.056422,
+    "samples": 3,
+    "status": "refused",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-cone.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-cone.json",
+    "phase": "measurement",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-cone.json",
+    "phase": "step",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "step joined: intersect.traced-pair-required: non-coaxial cone/cone intersection requires certified branch tracing",
+    "part": "P0/general-cone.json",
+    "phase": "build",
+    "refusal_ms": 0.8735569999999999,
+    "samples": 3,
+    "status": "refused",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-cone.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-cone.json",
+    "phase": "measurement",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-cone.json",
+    "phase": "step",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/general-cone.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 0.468,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/general-cone.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 0.232,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "step joined: intersect.traced-pair-required: non-coaxial torus/torus intersection requires certified branch tracing",
+    "part": "P0/general-torus.json",
+    "phase": "build",
+    "refusal_ms": 1.074689,
+    "samples": 3,
+    "status": "refused",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-torus.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-torus.json",
+    "phase": "measurement",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-torus.json",
+    "phase": "step",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "step joined: intersect.traced-pair-required: non-coaxial torus/torus intersection requires certified branch tracing",
+    "part": "P0/general-torus.json",
+    "phase": "build",
+    "refusal_ms": 0.24536799999999998,
+    "samples": 3,
+    "status": "refused",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-torus.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-torus.json",
+    "phase": "measurement",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "build required",
+    "part": "P0/general-torus.json",
+    "phase": "step",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/line-tangent.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 11.563,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/line-tangent.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 19.208,
+    "variant": "edit"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P0/line-tangent.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 13.381152999954793,
+    "variant": "construction"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P0/line-tangent.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 12.186248000034539,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/near-miss.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 8.756,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P0/near-miss.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 20.703,
+    "variant": "edit"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P0/near-miss.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 15.34467199962819,
+    "variant": "construction"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P0/near-miss.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 14.109851999819512,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P3-filleted-boss.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 0.451,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P3-filleted-boss.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 0.306,
+    "variant": "edit"
+   },
+   {
+    "engine": "solidcraft",
+    "error": "error: step 37 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (-12.000, 5.000, 0.000), limited by the face containing (-13.000, 5.000, -0.000): a contact line leaves the face it rolls on; it builds at a radius of 0.999 mm",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 665.0490219999483,
+    "variant": "construction"
+   },
+   {
+    "engine": "solidcraft",
+    "error": "successful original design required",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "cadquery",
+    "error": "",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 106.15912100001879,
+    "variant": "construction"
+   },
+   {
+    "engine": "cadquery",
+    "error": "",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 103.5785340000075,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 324.319,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": 300.632,
+    "variant": "edit"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 114.91570299995146,
+    "variant": "construction"
+   },
+   {
+    "engine": "smlibpy",
+    "error": "",
+    "part": "P5-flanged-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "command-failed",
+    "upper_bound_ms": 113.74397800000224,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "adapter gap: the pinned Pali runner has no helical sweep",
+    "part": "phase2/P8-spring-threaded-boss.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "adapter gap: the pinned Pali runner has no helical sweep",
+    "part": "phase2/P8-spring-threaded-boss.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "measure.unsupported-surface: surface kind has no measurement definition",
+    "part": "phase2/P9-lofted-duct.json",
+    "phase": "measurement",
+    "refusal_ms": 0.17572000000000002,
+    "samples": 3,
+    "status": "refused",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "measure.unsupported-surface: surface kind has no measurement definition",
+    "part": "phase2/P9-lofted-duct.json",
+    "phase": "measurement",
+    "refusal_ms": 0.09717,
+    "samples": 3,
+    "status": "refused",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "adapter gap: the pinned Pali runner has no loft",
+    "part": "phase2/P9-lofted-duct.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "adapter gap: the pinned Pali runner has no loft",
+    "part": "phase2/P9-lofted-duct.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "no certified display of a numerical fillet body",
+    "part": "phase2/curved-housing.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "no certified measurement of a numerical fillet body",
+    "part": "phase2/curved-housing.json",
+    "phase": "measurement",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "catallax",
+    "error": "no certified display of a numerical fillet body",
+    "part": "phase2/curved-housing.json",
+    "phase": "display",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "catallax",
+    "error": "no certified measurement of a numerical fillet body",
+    "part": "phase2/curved-housing.json",
+    "phase": "measurement",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-run",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "adapter gap: the pinned Pali runner has no loft",
+    "part": "phase2/curved-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": null,
+    "variant": "construction"
+   },
+   {
+    "engine": "pali_ijo",
+    "error": "adapter gap: the pinned Pali runner has no loft",
+    "part": "phase2/curved-housing.json",
+    "phase": "build",
+    "refusal_ms": null,
+    "samples": 3,
+    "status": "not-expressible",
+    "upper_bound_ms": null,
+    "variant": "edit"
+   }
+  ],
+  "name_checks": {
+   "P0/block-sphere.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "failed",
+     "failed",
+     "failed"
+    ]
+   },
+   "P0/crossing-pipes.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "failed",
+     "failed",
+     "failed"
+    ]
+   },
+   "P0/equal-cylinder-sphere.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P0/general-cone.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P0/general-torus.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P0/line-tangent.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "failed",
+     "failed",
+     "failed"
+    ]
+   },
+   "P0/near-miss.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "failed",
+     "failed",
+     "failed"
+    ]
+   },
+   "P0/seam.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "failed",
+     "failed",
+     "failed"
+    ]
+   },
+   "P1-bracket.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P2-collar.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P3-filleted-boss.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P4-shelled-tray.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "P5-flanged-housing.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "failed",
+     "failed",
+     "failed"
+    ],
+    "pali_ijo": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ]
+   },
+   "phase2/P8-spring-threaded-boss.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     null,
+     null,
+     null
+    ],
+    "pali_ijo": [
+     null,
+     null,
+     null
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "phase2/P9-lofted-duct.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     null,
+     null,
+     null
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   },
+   "phase2/curved-housing.json": {
+    "cadquery": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "catallax": [
+     "passed",
+     "passed",
+     "passed"
+    ],
+    "pali_ijo": [
+     null,
+     null,
+     null
+    ],
+    "smlibpy": [
+     "not-run",
+     "not-run",
+     "not-run"
+    ],
+    "solidcraft": [
+     "passed",
+     "passed",
+     "passed"
+    ]
+   }
+  },
+  "load_average_range": [
+   0.72119140625,
+   4.91748046875
+  ],
+  "timing": {
+   "claim": "pinned-core observations; startup/checker/export costs not silently subtracted",
+   "core": 8,
+   "max_work_per_catallax_phase": 100000000,
+   "measured_pairs": 3,
+   "order": "rotating tool order, reversed on odd samples",
+   "threads": 1,
+   "timeout_seconds_per_engine": 120,
+   "warmups": 1
+  },
+  "host": {
+   "cpu_model": "AMD EPYC 9J14 96-Core Processor",
+   "system": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+   "machine_class": "quiet benchmark machine"
+  },
+  "speed_against_catallax": {
+   "solidcraft": {
+    "targets": 11,
+    "list": [
+     "P0/block-sphere.json",
+     "P0/crossing-pipes.json",
+     "P0/equal-cylinder-sphere.json",
+     "P0/line-tangent.json",
+     "P0/near-miss.json",
+     "P0/seam.json",
+     "P1-bracket.json",
+     "P2-collar.json",
+     "P4-shelled-tray.json",
+     "phase2/P9-lofted-duct.json",
+     "phase2/curved-housing.json"
+    ],
+    "catallax_faster_construction": [
+     "P0/block-sphere.json",
+     "P0/equal-cylinder-sphere.json",
+     "P0/line-tangent.json",
+     "P0/near-miss.json",
+     "P2-collar.json"
+    ],
+    "catallax_faster_edit": [
+     "P0/block-sphere.json",
+     "P0/equal-cylinder-sphere.json",
+     "P0/line-tangent.json",
+     "P0/near-miss.json",
+     "P2-collar.json"
+    ],
+    "gm_construction_other_over_catallax": 1.0709399656096008,
+    "gm_edit_other_over_catallax": 0.7845305261672965
+   },
+   "cadquery": {
+    "targets": 11,
+    "list": [
+     "P0/block-sphere.json",
+     "P0/crossing-pipes.json",
+     "P0/equal-cylinder-sphere.json",
+     "P0/line-tangent.json",
+     "P0/near-miss.json",
+     "P0/seam.json",
+     "P1-bracket.json",
+     "P2-collar.json",
+     "P4-shelled-tray.json",
+     "phase2/P9-lofted-duct.json",
+     "phase2/curved-housing.json"
+    ],
+    "catallax_faster_construction": [
+     "P0/equal-cylinder-sphere.json",
+     "P0/near-miss.json",
+     "P2-collar.json"
+    ],
+    "catallax_faster_edit": [
+     "P0/near-miss.json",
+     "P2-collar.json"
+    ],
+    "gm_construction_other_over_catallax": 0.4338321527277471,
+    "gm_edit_other_over_catallax": 0.4135881427801518
+   },
+   "smlibpy": {
+    "targets": 7,
+    "list": [
+     "P0/block-sphere.json",
+     "P0/equal-cylinder-sphere.json",
+     "P0/seam.json",
+     "P1-bracket.json",
+     "P4-shelled-tray.json",
+     "phase2/P9-lofted-duct.json",
+     "phase2/curved-housing.json"
+    ],
+    "catallax_faster_construction": [
+     "P0/equal-cylinder-sphere.json"
+    ],
+    "catallax_faster_edit": [
+     "P0/equal-cylinder-sphere.json"
+    ],
+    "gm_construction_other_over_catallax": 0.1149067735581263,
+    "gm_edit_other_over_catallax": 0.10888520409109367
+   },
+   "pali_ijo": {
+    "targets": 7,
+    "list": [
+     "P0/block-sphere.json",
+     "P0/line-tangent.json",
+     "P0/near-miss.json",
+     "P0/seam.json",
+     "P1-bracket.json",
+     "P2-collar.json",
+     "P4-shelled-tray.json"
+    ],
+    "catallax_faster_construction": [
+     "P0/near-miss.json",
+     "P2-collar.json"
+    ],
+    "catallax_faster_edit": [
+     "P0/near-miss.json",
+     "P2-collar.json"
+    ],
+    "gm_construction_other_over_catallax": 0.45161958799590307,
+    "gm_edit_other_over_catallax": 0.5516219652353971
+   }
+  }
+ },
+ "census": {
+  "profile": "tools/capability/census/p1.json",
+  "runner_revision": "01ba49e42e41d9781085acf490671dd2612550c7",
+  "sources": "the 3,000 pinned P1 files, each checked by SHA-256 against the profile manifest; the public archive did not answer",
+  "first_pass": {
+   "workers": 24,
+   "limited_files": 35
+  },
+  "rerun": {
+   "workers": 12,
+   "files": 35,
+   "changed_rows": 15,
+   "became_complete": 0,
+   "became_pass": 0
+  },
+  "sha256": "9a0d89f95cdcf972999e90789f7280e3e2ff0007f58d33c763296d4c5eb7d704",
+  "import_warnings": {
+   "as_surfaces": {
+    "count": 97,
+    "files": 87
+   },
+   "left_out": {
+    "count": 282,
+    "files": 87
+   },
+   "open_body": {
+    "count": 2944,
+    "files": 110
+   },
+   "not_imported": {
+    "count": 44,
+    "files": 21
+   },
+   "not_imported_loop": {
+    "count": 36,
+    "files": 18
+   }
+  },
+  "totals": {
+   "files": 3000,
+   "frozen_positives": 2706,
+   "solidcraft_outcome": {
+    "complete": 2763,
+    "partial": 195,
+    "failed": 10,
+    "body_count_differs": 27,
+    "timeout": 2,
+    "out_of_memory": 3
+   },
+   "complete": 2763,
+   "complete_in_positives": 2657,
+   "catallax_full": 2760,
+   "complete_overlap": {
+    "both": 2677,
+    "solidcraft_only": 86,
+    "catallax_only": 83,
+    "neither": 154
+   },
+   "export_written": 2985,
+   "normal_read": {
+    "all": 2759,
+    "positives": 2657
+   },
+   "catallax_normal_read_rows": {
+    "all": 2692,
+    "positives": 2683
+   },
+   "normal_read_overlap_positives": {
+    "both": 2646,
+    "solidcraft_only": 11,
+    "catallax_only": 37,
+    "neither": 12
+   },
+   "exchange": {
+    "pass": 2585,
+    "fail": 105,
+    "unjudged": 36,
+    "not_applicable": 274
+   },
+   "exchange_blockers": {
+    "source_default_transfer": 274,
+    "incomplete_source_admission": 50,
+    "volume": 32,
+    "exchange_timeout": 28,
+    "area": 13,
+    "self_export_default_transfer": 8,
+    "export_default_transfer": 4,
+    "boundary_deviation": 3,
+    "witnesses": 2,
+    "cavities": 1
+   },
+   "catallax_exchange": {
+    "pass": 2569,
+    "fail": 112,
+    "unjudged": 43,
+    "not_applicable": 276
+   },
+   "exchange_overlap": {
+    "both": 2490,
+    "solidcraft_only": 95,
+    "catallax_only": 79,
+    "neither": 336
+   },
+   "strict_raw": {
+    "all": 278,
+    "positives": 269,
+    "values": {
+     "invalid_after_builder": 2701,
+     "": 15,
+     "valid_after_builder": 278,
+     "timeout": 5,
+     "process_error": 1
+    }
+   },
+   "strict_raw_checked_complete": 271,
+   "occt_self_export_strict_raw": {
+    "all": 860,
+    "positives": 826,
+    "values": {
+     "invalid_after_builder": 2123,
+     "valid_after_builder": 860,
+     "": 17
+    }
+   },
+   "catallax_checked": 1128,
+   "first_errors": [
+    [
+     "error: 1 body(s) could not be measured, so its totals are not the whole part (--allow-errors exits 0 anyway):",
+     4
+    ],
+    [
+     "error: 2 body(s) could not be measured, so its totals are not the whole part (--allow-errors exits 0 anyway):",
+     2
+    ],
+    [
+     "error: <file>: the operation failed: STEP import: no bodies (solid 'Part 1': not imported: not supported yet: a shell wi",
+     1
+    ],
+    [
+     "error: <file>: the operation failed: STEP import: no bodies (the file has no solids)",
+     1
+    ],
+    [
+     "error: <file>: invalid input: STEP syntax error at line 60902: unexpected `)`",
+     1
+    ],
+    [
+     "error: <file>: the operation failed: STEP import: no bodies (solid 'Part 1': not imported: the solid's only face, #25, c",
+     1
+    ]
+   ],
+   "not_complete_by_outcome_in_positives": {
+    "partial": 30,
+    "failed": 3,
+    "body_count_differs": 13,
+    "timeout": 2,
+    "out_of_memory": 1
+   },
+   "open_seconds": {
+    "median": 0.3354005,
+    "p90": 5.533303,
+    "max": 600.185595,
+    "total_hours": 3.60568108,
+    "over_60": 34
+   },
+   "catallax_seconds": {
+    "median": 2.1252055,
+    "p90": 26.697761
+   },
+   "timeouts": [
+    "00000046",
+    "00000194",
+    "00000217",
+    "00000414",
+    "00000533",
+    "00000623",
+    "00000959",
+    "00001054",
+    "00001804",
+    "00002619",
+    "00002912",
+    "00003140",
+    "00003171",
+    "00003577",
+    "00004262",
+    "00004332",
+    "00004337",
+    "00004611",
+    "00005427",
+    "00005641",
+    "00005642",
+    "00006483",
+    "00007694",
+    "00007712",
+    "00008058",
+    "00009205",
+    "00009272",
+    "00009395",
+    "00009442"
+   ]
+  }
+ },
+ "coverage_counts": {
+  "present": 36,
+  "partial": 24,
+  "absent": 1
+ },
+ "app_verdicts": {
+  "SolidCraft ahead": 16,
+  "similar": 8,
+  "different focus": 4,
+  "SolidDraft ahead": 1
+ }
+}

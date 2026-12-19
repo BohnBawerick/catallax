@@ -22,6 +22,8 @@ Kernels: B = both OpenCASCADE and SMLib; O = OpenCASCADE only; S = SMLib only. "
 
 v0.5.0 and v0.7.0 score one full line and 60 partial lines. v0.8.0 scores two full lines and 59 partial lines: C7, spline curve fitting, now meets its bar on a generated set with no refusal and no miss. The [v0.8.0 recount](evidence/v0.8.0-coverage.md) records the v0.7.0 and v0.8.0 score of every line with the evidence at the tag. The [v0.7.0 recount](evidence/v0.7.0-coverage.md) records the v0.5.0 and v0.7.0 scores. The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records the original v0.5.0 evidence.
 
+The [SolidCraft v0.68.0 comparison](evidence/v0.8.0-vs-solidcraft-0.68.md#4-kernel-features-on-the-coverage-rubric) reads SolidCraft's documentation against the same 61 lines. It records what SolidCraft ships, not a score on these bars.
+
 The [capability scorecard](CAPABILITY-SCORECARD.md) of the same release counts specified jobs instead of half points; see [its v0.8.0 run](evidence/v0.8.0-comparison.md#capability-scorecard). Its job counts do not change these scores.
 
 ## Curves and surfaces (12)

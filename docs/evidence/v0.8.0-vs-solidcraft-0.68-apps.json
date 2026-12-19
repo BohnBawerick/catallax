@@ -1,0 +1,2014 @@
+{
+ "format": "catallax-app-comparison/1",
+ "measured_on": "19 December 2026",
+ "machine": "Oracle Cloud E5 Flex virtual machine, 16 OCPU (32 threads), 62 GiB, Ubuntu 24.04",
+ "soliddraft": {
+  "version": "0.11.0",
+  "tarball": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases/download/v0.11.0/soliddraft-0.11.0-linux-x86_64.tar.gz",
+  "tarball_sha256": "956438af0ed946150073cd1ee6a41e39685c93eb1cee24aa63e65a7ba251c1ff",
+  "catallax_revision": "77b931569084b535990b74ab2c0d94b095a375a4"
+ },
+ "solidcraft": {
+  "version": "v0.68.0",
+  "archive": "https://github.com/tangency-labs/solidcraft/releases/download/v0.68.0/solidcraft-0.68.0-linux-x86_64.tar.gz",
+  "archive_sha256": "b85643bf1b23c2edb812544aba764ee71f6fb446583af8f43a4d0ee43708e7a7",
+  "launcher_sha256": "760de453fae40c2998ab0895c49952ebae1253a2b94db6334d7b48bf57058644",
+  "program_sha256": "9e31ce0d149f07dc04d356acd730a19d807025e2504b0d0f0c016447126ec405"
+ },
+ "rows": [
+  {
+   "row": "Sketching: geometry types",
+   "solidcraft": "Lines, rectangles, circles, arcs, polygons, slots, ellipses, fit and control splines, conics and text. Construction geometry, projection, trim, sketch fillets and chamfers, associative offsets, 3D sketches.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "soliddraft": "Point, line, arc, circle, ellipse and partial ellipse; rectangle, rounded rectangle, slot and polygon tools; trim, extend, offset, mirror and patterns; construction geometry. Splines appear only as sweep or split paths.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#sketches",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Sketch constraints and dimensions",
+   "solidcraft": "Own solver: constructive placement plus Levenberg-Marquardt. Adds collinear, symmetry and G2 curvature constraints; arc length, slot length and circle distance dimensions driven by parameters. Over-constraining edits are rejected.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "soliddraft": "ezpz solver (pinned). Coincident, point on curve, horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, concentric, fixed, plus collinear and symmetric; distance, angle, radius, diameter. Reports under, fully or over defined.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#sketches",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Feature tree / timeline and parameter edits",
+   "solidcraft": "Timeline with incremental rebuild; edit, suppress, rename, reorder, delete, folders, rollback marker, copy and paste. Unit-aware parameter expressions and configurations with ordered rules.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "soliddraft": "Feature tree with add, insert, edit, rename, delete, move (reorder), suppress and roll back; exact undo and redo; rebuild from the first changed feature. Named values with expressions and named-value configurations.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#commands-undo-and-redo",
+   "verdict": "similar"
+  },
+  {
+   "row": "Extrude, revolve, sweep, loft",
+   "solidcraft": "Extrude (two sides, symmetric, taper, to object, to next, thin walls), revolve, sweep, loft, plus coil, pipe, rib, web and emboss.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "soliddraft": "Extrude and cut up to faces, including spline faces, with taper; revolve; sweep along lines and arcs, a spline or a helix, with twist or guide; ruled or smooth loft with guides.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#extrusion-options",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Fillet",
+   "solidcraft": "Constant G1, curvature G2, chord, two-distance, variable and spline-radius fillets. Straight edges, smooth loops, runs with mitred or spherical corners, closed chains of curved edges. Roadmap limits G2 to straight edges.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "soliddraft": "Circular, variable-radius and G2 fillets. Covers plane-plane and plane-cylinder strips, some cone, sphere and torus edges and corners; some fitted bands within 1e-7 mm. Other geometry is refused.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/needs-catallax.md",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Chamfer",
+   "solidcraft": "Distance, two distances, or distance and angle, with tangent-chain selection.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "soliddraft": "One distance or two unequal setbacks. Covers planar strips and plane-cylinder rings, with mitre, facet and crossing corners; other arrangements can be refused.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#chamfer-setbacks-and-face-accuracy",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Shell",
+   "solidcraft": "Shell command on solids. Known limit: after shelling an already shelled body, its faces can no longer be identified individually.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#known-limitations",
+   "soliddraft": "Shell with picked openings and named inner walls. Catallax covers convex planar trays with some bores, some nonconvex planar skins and a round fixture; side openings and stepped bores are unsupported.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#shell",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Draft",
+   "solidcraft": "Draft and parting draft with methods; refusals name faces, such as undercuts and holes not square to the parting plane.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "soliddraft": "Draft of planar faces and cylinders parallel to the pull about a neutral plane. Other arrangements return Catallax refusals.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/needs-catallax.md",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Holes and threads",
+   "solidcraft": "Holes: simple, ISO 273 clearance, tapped, counterbore, countersink, far-side stages, at sketch points or edge distances. Separate Thread feature, shaft splines and hole stack search.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "soliddraft": "Holes with flat or drill-point ends, counterbore, countersink and stages at either end. Tapped ISO metric M1.6 to M64 threads are cosmetic only. Slot feature.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#threaded-holes",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Patterns and mirror",
+   "solidcraft": "Rectangular, circular and path patterns, and mirror.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#solid-modelling",
+   "soliddraft": "Linear (one or two directions, copies can be left out) and circular patterns; mirror by plane or planar face, keeping or dropping the original.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#features",
+   "verdict": "similar"
+  },
+  {
+   "row": "Booleans and multi-body",
+   "solidcraft": "Join, cut, intersect and new body inside features; Combine, Split Body, Move/Copy and Align.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/features.md#the-features",
+   "soliddraft": "New body, Combine with union, subtract or intersect, and mesh-on-mesh Combine. The same page says several-body export is coming soon.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#bodies-and-combine",
+   "verdict": "similar"
+  },
+  {
+   "row": "Surface modelling",
+   "solidcraft": "Surface workspace with 24 commands: extrude, revolve, sweep, loft, ruled, boundary, patch, blend, offset, trim, untrim, stitch, extend, match, thicken, midsurface. Freeform Forms.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#surfaces",
+   "soliddraft": "No surface workspace documented. Wrap, Fill, Split and Imprint along paths, Offset and Thicken of supported bodies. Imports can hold open-face surface bodies.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/modelling.md#wrap",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Sheet metal",
+   "solidcraft": "Sheet metal rules, base, contour and edge flanges, tabs, hems, fold, unfold and refold, flat patterns to DXF, bend tables. Contour flanges on ellipses, conics or splines refused.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/sheet-metal.md",
+   "soliddraft": "Not documented.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/ROADMAP.md",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Assemblies: components and mates or joints",
+   "solidcraft": "Nested components and occurrences, joints with Drive Joints, gears and cams, exploded views and a bill of materials.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/assemblies.md",
+   "soliddraft": "Parts and sub-assemblies placed by position and rotation. Mates: origin, distance, coincident, parallel, perpendicular, width, lock, concentric, tangent and angle; a mate controller animates saved positions.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/mates.md",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Assemblies: interference and motion",
+   "solidcraft": "Interference checks, motion studies and contact sets. Known limit: contact sets check tessellated bodies, so tolerance and spacing matter.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/roadmap-detail.md#known-limitations",
+   "soliddraft": "Interference and clearance checks from certified meshes plus exact queries, with unresolved results reported. At most 128 parts per check. Motion studies not documented.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/interference.md",
+   "verdict": "different focus"
+  },
+  {
+   "row": "Drawings",
+   "solidcraft": "164 drawing commands: views, section, detail, break, dimensions, balloons, GD&T frames and datums, weld symbols, title blocks; PDF, SVG, PNG and DXF. Some section and detail entries are marked planned.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#drawing",
+   "soliddraft": "ISO and ANSI sheets, projected, stepped, aligned and half sections, details, breaks, dimensions, hole tables, weld symbols, title blocks, PMI including geometric tolerances. Exact Catallax hidden lines. SVG, PDF and DXF.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/documents.md#drawing-views",
+   "verdict": "similar"
+  },
+  {
+   "row": "STEP import",
+   "solidcraft": "Own reader for AP203, AP214 and AP242: solids, assemblies, units, names, colours and layers, as a base feature. Open, Insert or drop. FreeCAD and Rhino files too.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/step-import.md",
+   "soliddraft": "Certified import with repair review, else a labelled tolerant read. Keeps the source bytes. Each admitted solid becomes an import feature. Later features work on certified imports.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/exchange.md#step-import",
+   "verdict": "different focus"
+  },
+  {
+   "row": "STEP export",
+   "solidcraft": "AP242 with body names, colours and components as assemblies; analytic faces written as native planes, cylinders, cones, spheres and tori.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "soliddraft": "AP242 from the exact B-rep with a proven largest deviation per file; fitted curves counted. Carries manufacturing information (PMI). Assembly export not documented.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/exchange.md#formats",
+   "verdict": "different focus"
+  },
+  {
+   "row": "IGES import and export",
+   "solidcraft": "IGES 5.3: imports manifold solids or trimmed surfaces sewn into solids; exports manifold solids with names and colours.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md",
+   "soliddraft": "IGES 5.3: imports supported closed solids through the repair review; exports solids and open shells with trimmed spline faces within 1e-7 mm, keeping imported colours and layers.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/exchange.md#iges-import",
+   "verdict": "similar"
+  },
+  {
+   "row": "Mesh import and export (STL, OBJ, 3MF)",
+   "solidcraft": "Imports 3MF, STL, OBJ, glTF and OpenUSD as mesh bodies; exports STL, OBJ, 3MF, GLB and USD. Mesh to solid conversion and Send to Slicer.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/book/src/guide/files.md",
+   "soliddraft": "Exports binary STL, 3MF and OBJ from a certified mesh with a stated chord bound. Mesh import and mesh Combine exist; import formats not listed on the exchange page.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/exchange.md#meshes",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Measure and mass properties",
+   "solidcraft": "Measure volume, area, centre of mass, mass and bounding box; assembly mass properties; zebra, curvature, draft, section and clearance analysis.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/features.md#inspect",
+   "soliddraft": "Mass properties (volume, area, centre of mass, mass) as proven enclosures. Edge and face measures labelled exact or bounded. Tracked measurements with checks. Per-edge precision report.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/measure.md",
+   "verdict": "different focus"
+  },
+  {
+   "row": "Web/browser app",
+   "solidcraft": "Browser app with release, release-candidate and edge builds; each keeps its own designs.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/downloads.md",
+   "soliddraft": "Same interface in the browser via WebAssembly, kernel work in a Web Worker, upload and download files, assemblies. No assistant in the public app.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/web.md",
+   "verdict": "similar"
+  },
+  {
+   "row": "MCP / agent automation",
+   "solidcraft": "solidcraft-cli mcp in the release archive: bridged to the app or headless, over stdio or HTTP. Ten tools reach all 1,188 commands in this run.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/mcp.md#core-tools",
+   "soliddraft": "The released app serves MCP over loopback HTTP with --mcp; 188 tools listed in this run. The headless soliddraft mcp command needs a source build, since the release package holds only the windowed app.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/assistant.md#mcp",
+   "verdict": "SolidCraft ahead: headless from the release"
+  },
+  {
+   "row": "Scripting or headless CLI",
+   "solidcraft": "solidcraft-cli run and eval command scripts, measure, export, render PNG, replay recipes, fuzz. Python client with generated bindings; wheels upload once the maintainer enables it.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "soliddraft": "soliddraft CLI: replay, view, part, export, draw, doc and mcp subcommands. Built from source; the release package holds only the windowed app.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/development.md#command-line",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "AI assistant",
+   "solidcraft": "Agent chat panel in the desktop app with Ask, Edits and All approvals, for the agent or model you choose.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/mcp.md#choosing-a-mode",
+   "soliddraft": "Desktop assistant on the Anthropic API or OpenRouter. It proposes recipe lines checked on a scratch copy; apply needs Auto-apply. Web use needs a self-hosted relay.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/assistant.md",
+   "verdict": "similar"
+  },
+  {
+   "row": "Platforms and packages",
+   "solidcraft": "Windows x64, ARM64 and 32-bit (MSI, portable); macOS Apple silicon and Intel, notarized; Linux x86_64 and ARM64 AppImage, deb, rpm, Flatpak, Snap, Arch, apt; web.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/downloads.md",
+   "soliddraft": "Linux x86_64 AppImage, deb and tar.gz; macOS universal disk image, unsigned; browser app and web zip. No Windows packages yet.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/README.md#get-soliddraft",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Rendering",
+   "solidcraft": "Render workspace with materials, metal fraction, roughness and IOR, studio lights. Capabilities page says HDRI, refraction and texture maps are not implemented.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/capabilities.md",
+   "soliddraft": "Viewport only: nine backdrop scenes and a floor shadow. A separate render workspace is not documented.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/DESIGN.md#viewport-scenes-and-navigation",
+   "verdict": "SolidCraft ahead"
+  },
+  {
+   "row": "Licence",
+   "solidcraft": "MIT OR Apache-2.0 at your option; name and logo under a separate brand licence.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/README.md#licence",
+   "soliddraft": "MIT.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/README.md#licence-support-and-thanks",
+   "verdict": "similar"
+  },
+  {
+   "row": "Exactness or proof of results",
+   "solidcraft": "Reference tests compare volume, area, centre of mass and box with analytic or FreeCAD values at 1e-3; random fuzz runs. Docs say these do not establish full geometric equivalence.",
+   "solidcraft_source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/oracle.md",
+   "soliddraft": "Exact kernel. Measures are proven enclosures, STEP and mesh exports state proven deviation bounds, fitted geometry is labelled with its bound, and refused constructions are not approximated.",
+   "soliddraft_source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/needs-catallax.md",
+   "verdict": "SolidDraft ahead"
+  }
+ ],
+ "notes": [
+  "Verdicts judge only what each app documents. SolidCraft lists many more commands; SolidDraft documents per-feature kernel coverage and refusals in more detail, which makes its limits easier to see.",
+  "SolidCraft docs disagree on G2 fillets: docs/roadmap-detail.md#known-limitations limits them to straight edges between planar faces, while docs/book/src/guide/features.md says G2 works on straight and curved edges.",
+  "SolidCraft docs disagree on reference tests: docs/capabilities.md says 75 of 76 public reference parts match; docs/oracle.md says 90 of 90 cases pass.",
+  "SolidCraft README lists rendering with HDR environments; docs/capabilities.md says HDRI, refraction and texture maps are not implemented.",
+  "SolidCraft docs/python-api.md says PyPI upload waits for the maintainer; docs/mcp.md says uvx solidcraft mcp runs from the PyPI package. One of these may be stale.",
+  "SolidCraft drawing pages in docs/ (drawing-foundations.md, drawing-hlr.md) are developer plans. The drawing row uses the command reference and README; some section and detail commands carry a planned marker.",
+  "SolidCraft has no LICENSE file at v0.68.0; the licence comes from README.md (MIT OR Apache-2.0, LICENSE-MIT and LICENSE-APACHE).",
+  "SolidDraft README.md \"What works today\" still names SolidDraft 0.8.0 on Catallax 0.5.0; docs/needs-catallax.md gives the pin as Catallax 0.8.0.",
+  "SolidDraft docs disagree on several bodies: docs/modelling.md#bodies-and-combine says several-body export and several-solid STEP and IGES import are coming soon, while README.md and docs/exchange.md say each solid in a STEP file becomes its own import feature and IGES export keeps several bodies apart.",
+  "SolidDraft docs/modelling.md#sketches lists only point, line, arc and circle entities; docs/application-loop.md says sketch_geometry adds ellipses and partial ellipses too.",
+  "SolidDraft 0.11.0 release package holds one windowed program. The headless soliddraft subcommands (mcp, export, replay, draw, doc) need a source build of soliddraft-cli. The app flag --mcp serves only the open part.",
+  "SolidDraft 0.11.0 release notes list known limitations: edit_extrude and edit_dimension steps took longer than the 1,000 ms feature click budget (https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases/tag/v0.11.0).",
+  "SolidDraft ROADMAP.md lists STEP assemblies, assembly mass, bill of materials and Windows packages as phase 7 and 8 work. Sheet metal is not in any fetched SolidDraft doc, so that row says not documented.",
+  "SolidDraft STEP import exists through MCP (preview_import, import_step) and the desktop menu; the headless CLI import path is not documented."
+ ],
+ "automation_recipes": {
+  "solidcraft": {
+   "sketch_extrude": "MCP (uvx solidcraft mcp, or solidcraft-cli mcp --headless): call_command {\"id\":\"sketch.create\",\"params\":{\"plane\":\"XY\"}}, then sketch.rectangle.two_point (get its params from find_commands), sketch.finish, then call_command {\"id\":\"solid.extrude\",\"params\":{\"distance\":10}}; the sketch defaults to the active or last one.",
+   "fillet": "call_command {\"id\":\"solid.fillet\",\"params\":{\"edges\":[[20,0,10]],\"radius\":2}}; edges are world points on the edge or {body, index}; optional type constant|curvature|chord|two_distance|variable|spline.",
+   "step_export": "call_command {\"id\":\"file.export_step\",\"params\":{\"path\":\"out.step\"}}; CLI: solidcraft-cli run script.json --out out.step.",
+   "step_import": "call_command {\"id\":\"file.insert_step\",\"params\":{\"path\":\"in.step\"}} or doc.open {\"path\":\"in.step\"} (new design); the MCP open tool; CLI: solidcraft-cli run script.json --in in.step, or solidcraft-cli eval in.step.",
+   "measure": "MCP core tool measure, or call_command {\"id\":\"inspect.measure\",\"params\":{}} which returns volume_mm3, area, centre of mass and bbox per closed body; CLI: solidcraft-cli eval design.sc --json-out m.json.",
+   "source": "https://github.com/tangency-labs/solidcraft/blob/v0.68.0/docs/mcp.md#core-tools"
+  },
+  "soliddraft": {
+   "sketch_extrude": "MCP (app: soliddraft --mcp [PORT], HTTP at http://127.0.0.1:47811/mcp; headless: soliddraft mcp --demo over stdio, source build only): sketch {\"plane\":\"top\",\"shapes\":[{\"shape\":\"circle\",\"center\":[x,y,z],\"diameter\":9}]} then extrude {\"sketch\":\"previous\",\"depth\":10}. sketch_geometry gives finer sketch control.",
+   "fillet": "MCP fillet with an edge named as the interface names it, for example \"Boss-Extrude1 · Edge 5\", and a radius; the feature tool lists a feature's edges. Take exact parameter names from tools/list.",
+   "step_export": "MCP export_step {\"path\":\"part.step\"}; CLI (source build): soliddraft export recipe.json --out part.step.",
+   "step_import": "MCP preview_import {\"path\":\"source.step\"}, then import_step {\"path\":\"source.step\",\"preview_token\":\"<token>\",\"decline\":[]}; desktop: File > Import STEP.",
+   "measure": "MCP mass_properties for a named feature (volume, area, centre of mass, on request); measure_entity for an edge or face. CLI (source build): soliddraft replay --steps recipe.json prints each step's volume and area.",
+   "source": "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/blob/v0.11.0/docs/assistant.md#tools"
+  }
+ },
+ "automation_runs": {
+  "task": "Sketch a 40 x 30 mm rectangle, extrude 10 mm, fillet one top edge at 2 mm, measure, export STEP, import it again and measure. Analytic volume 11,965.66 mm3.",
+  "soliddraft": {
+   "command": [
+    "http",
+    "http://127.0.0.1:47931/mcp"
+   ],
+   "server": {
+    "name": "soliddraft",
+    "version": "0.11.0"
+   },
+   "steps": [
+    {
+     "arguments": {},
+     "error": null,
+     "is_error": false,
+     "ms": 19.39337699968746,
+     "structured": {
+      "auto_apply": false,
+      "body": {
+       "area_mm2": null,
+       "bounding_box": {
+        "max": [
+         0,
+         0,
+         0
+        ],
+        "min": [
+         0,
+         0,
+         0
+        ]
+       },
+       "edges": 0,
+       "faces": 0,
+       "volume_mm3": null
+      },
+      "configurations": {
+       "active": "Default",
+       "rows": [
+        {
+         "name": "Default",
+         "overrides": {}
+        }
+       ]
+      },
+      "edit_state": {
+       "display_ready": true,
+       "displayed_edit": null,
+       "displayed_revision": 0,
+       "document": "609f11ca-afb8-44b7-8005-baa737973107",
+       "failed": false,
+       "mesh_version": 1,
+       "pending": false,
+       "proved_edit": null,
+       "proved_revision": 0,
+       "requested_edit": null,
+       "requested_revision": 0,
+       "transient": false
+      },
+      "features": [],
+      "part": "Part1",
+      "pending_proposals": [],
+      "planes": [
+       "Top plane",
+       "Front plane",
+       "Right plane"
+      ],
+      "selection": null,
+      "undo": null,
+      "units": "mm",
+      "values": []
+     },
+     "text": "{\n  \"auto_apply\": false,\n  \"body\": {\n    \"area_mm2\": null,\n    \"bounding_box\": {\n      \"max\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"min\": [\n        0.0,\n        0.0,\n        0.0\n      ]\n    },\n    \"edges\": 0,\n    \"faces\": 0,\n    \"volume_mm3\": null\n  },\n  \"configurations\": {\n    \"active\": \"Default\",\n    \"rows\": [\n      {\n        \"name\": \"Default\",\n        \"overrides\": {}\n      }\n    ]\n  },\n  \"edit_state\": {\n    \"display_ready\": true,\n    \"displayed_edit\": null,\n    \"displayed_revision\": 0,\n    \"document\": \"609f11ca-afb8-44b7-8005-baa737973107\",\n    \"failed\": false,\n    \"mesh_version\": 1,\n    \"pending\": false,\n    \"proved_edit\": null,\n    \"proved_revision\": 0,\n    \"requested_edit\": null,\n    \"requested_revision\": 0,\n    \"transient\": false\n  },\n  \"features\": [],\n  \"part\": \"Part1\",\n  \"pending_proposals\": [],\n  \"planes\": [\n    \"Top plane\",\n    \"Front plane\",\n    \"Right plane\"\n  ],\n  \"selection\": null,\n  \"undo\": null,\n  \"units\": \"mm\",\n  \"values\": []\n}",
+     "tool": "new_part"
+    },
+    {
+     "arguments": {
+      "plane": "top",
+      "shapes": [
+       {
+        "center": [
+         20,
+         15,
+         0
+        ],
+        "height": 30,
+        "shape": "rectangle",
+        "width": 40
+       }
+      ]
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 121.90444600037154,
+     "structured": {
+      "effect": {
+       "features_added": [
+        "Sketch1"
+       ],
+       "features_changed": [],
+       "features_removed": [],
+       "volume_after_mm3": null,
+       "volume_before_mm3": null
+      },
+      "made": [
+       "Sketch1"
+      ],
+      "proposal_id": "P1",
+      "status": "applied"
+     },
+     "text": "{\n  \"effect\": {\n    \"features_added\": [\n      \"Sketch1\"\n    ],\n    \"features_changed\": [],\n    \"features_removed\": [],\n    \"volume_after_mm3\": null,\n    \"volume_before_mm3\": null\n  },\n  \"made\": [\n    \"Sketch1\"\n  ],\n  \"proposal_id\": \"P1\",\n  \"status\": \"applied\"\n}",
+     "tool": "sketch"
+    },
+    {
+     "arguments": {
+      "depth": 10,
+      "flip": false,
+      "sketch": "Sketch1"
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 39.738562999446,
+     "structured": {
+      "effect": {
+       "features_added": [
+        "Boss-Extrude1"
+       ],
+       "features_changed": [],
+       "features_removed": [],
+       "volume_after_mm3": null,
+       "volume_before_mm3": null
+      },
+      "made": [
+       "Boss-Extrude1"
+      ],
+      "proposal_id": "P2",
+      "status": "applied"
+     },
+     "text": "{\n  \"effect\": {\n    \"features_added\": [\n      \"Boss-Extrude1\"\n    ],\n    \"features_changed\": [],\n    \"features_removed\": [],\n    \"volume_after_mm3\": null,\n    \"volume_before_mm3\": null\n  },\n  \"made\": [\n    \"Boss-Extrude1\"\n  ],\n  \"proposal_id\": \"P2\",\n  \"status\": \"applied\"\n}",
+     "tool": "extrude"
+    },
+    {
+     "arguments": {
+      "edges": [
+       "Boss-Extrude1 · Edge 5"
+      ],
+      "radius": 2
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 73.60326100024395,
+     "structured": {
+      "effect": {
+       "features_added": [
+        "Fillet1"
+       ],
+       "features_changed": [],
+       "features_removed": [],
+       "volume_after_mm3": null,
+       "volume_before_mm3": null
+      },
+      "made": [
+       "Fillet1"
+      ],
+      "proposal_id": "P3",
+      "status": "applied"
+     },
+     "text": "{\n  \"effect\": {\n    \"features_added\": [\n      \"Fillet1\"\n    ],\n    \"features_changed\": [],\n    \"features_removed\": [],\n    \"volume_after_mm3\": null,\n    \"volume_before_mm3\": null\n  },\n  \"made\": [\n    \"Fillet1\"\n  ],\n  \"proposal_id\": \"P3\",\n  \"status\": \"applied\"\n}",
+     "tool": "fillet"
+    },
+    {
+     "arguments": {},
+     "error": null,
+     "is_error": false,
+     "ms": 41.32716099957179,
+     "structured": {
+      "auto_apply": false,
+      "body": {
+       "area_mm2": null,
+       "bounding_box": {
+        "max": [
+         40,
+         30,
+         10
+        ],
+        "min": [
+         0,
+         0,
+         0
+        ]
+       },
+       "edges": 15,
+       "faces": 7,
+       "volume_mm3": null
+      },
+      "configurations": {
+       "active": "Default",
+       "rows": [
+        {
+         "name": "Default",
+         "overrides": {}
+        }
+       ]
+      },
+      "edit_state": {
+       "display_ready": true,
+       "displayed_edit": null,
+       "displayed_revision": 4,
+       "document": "609f11ca-afb8-44b7-8005-baa737973107",
+       "failed": false,
+       "mesh_version": 5,
+       "pending": false,
+       "proved_edit": null,
+       "proved_revision": 4,
+       "requested_edit": null,
+       "requested_revision": 4,
+       "transient": false
+      },
+      "features": [
+       {
+        "entities": 6,
+        "id": 1,
+        "name": "Sketch1",
+        "offset": 0,
+        "plane": "Top plane",
+        "state": "Fully defined",
+        "status": "ok",
+        "type": "sketch",
+        "via_assistant": true
+       },
+       {
+        "depth": 10,
+        "flip": false,
+        "id": 2,
+        "name": "Boss-Extrude1",
+        "sketch": "Sketch1",
+        "status": "ok",
+        "type": "extrude",
+        "via_assistant": true
+       },
+       {
+        "edges": [
+         "Boss-Extrude1 · End cap ∩ Boss-Extrude1 · Side of line 1"
+        ],
+        "id": 3,
+        "name": "Fillet1",
+        "radius": 2,
+        "status": "ok",
+        "type": "fillet",
+        "via_assistant": true
+       }
+      ],
+      "part": "Part1",
+      "pending_proposals": [],
+      "planes": [
+       "Top plane",
+       "Front plane",
+       "Right plane"
+      ],
+      "selection": {
+       "details": {
+        "Edges": "1",
+        "Faces made": "1",
+        "Radius": "2 mm"
+       },
+       "kind": "feature",
+       "name": "Fillet1"
+      },
+      "undo": "Apply P3: Fillet: R2 on Boss-Extrude1 · Edge 5",
+      "units": "mm",
+      "values": []
+     },
+     "text": "{\n  \"auto_apply\": false,\n  \"body\": {\n    \"area_mm2\": null,\n    \"bounding_box\": {\n      \"max\": [\n        40.0,\n        30.0,\n        10.0\n      ],\n      \"min\": [\n        0.0,\n        0.0,\n        0.0\n      ]\n    },\n    \"edges\": 15,\n    \"faces\": 7,\n    \"volume_mm3\": null\n  },\n  \"configurations\": {\n    \"active\": \"Default\",\n    \"rows\": [\n      {\n        \"name\": \"Default\",\n        \"overrides\": {}\n      }\n    ]\n  },\n  \"edit_state\": {\n    \"display_ready\": true,\n    \"displayed_edit\": null,\n    \"displayed_revision\": 4,\n    \"document\": \"609f11ca-afb8-44b7-8005-baa737973107\",\n    \"failed\": false,\n    \"mesh_version\": 5,\n    \"pending\": false,\n    \"proved_edit\": null,\n    \"proved_revision\": 4,\n    \"requested_edit\": null,\n    \"requested_revision\": 4,\n    \"transient\": false\n  },\n  \"features\": [\n    {\n      \"entities\": 6,\n      \"id\": 1,\n      \"name\": \"Sketch1\",\n      \"offset\": 0.0,\n      \"plane\": \"Top plane\",\n      \"state\": \"Fully defined\",\n      \"status\": \"ok\",\n      \"type\": \"sketch\",\n      \"via_assistant\": true\n    },\n    {\n      \"depth\": 10.0,\n      \"flip\": false,\n      \"id\": 2,\n      \"name\": \"Boss-Extrude1\",\n      \"sketch\": \"Sketch1\",\n      \"status\": \"ok\",\n      \"type\": \"extrude\",\n      \"via_assistant\": true\n    },\n    {\n      \"edges\": [\n        \"Boss-Extrude1 · End cap ∩ Boss-Extrude1 · Side of line 1\"\n      ],\n      \"id\": 3,\n      \"name\": \"Fillet1\",\n      \"radius\": 2.0,\n      \"status\": \"ok\",\n      \"type\": \"fillet\",\n      \"via_assistant\": true\n    }\n  ],\n  \"part\": \"Part1\",\n  \"pending_proposals\": [],\n  \"planes\": [\n    \"Top plane\",\n    \"Front plane\",\n    \"Right plane\"\n  ],\n  \"selection\": {\n    \"details\": {\n      \"Edges\": \"1\",\n      \"Faces made\": \"1\",\n      \"Radius\": \"2 mm\"\n    },\n    \"kind\": \"feature\",\n    \"name\": \"Fillet1\"\n  },\n  \"undo\": \"Apply P3: Fillet: R2 on Boss-Extrude1 · Edge 5\",\n  \"units\": \"mm\",\n  \"values\": []\n}",
+     "tool": "model_summary"
+    },
+    {
+     "arguments": {
+      "name": "Fillet1"
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 42.60825800065504,
+     "structured": {
+      "area_mm2": 3763.95,
+      "centre_of_mass": [
+       20,
+       15.04,
+       4.99
+      ],
+      "feature": "Fillet1",
+      "volume_mm3": 11965.66
+     },
+     "text": "{\n  \"area_mm2\": 3763.95,\n  \"centre_of_mass\": [\n    20.0,\n    15.04,\n    4.99\n  ],\n  \"feature\": \"Fillet1\",\n  \"volume_mm3\": 11965.66\n}",
+     "tool": "mass_properties"
+    },
+    {
+     "arguments": {
+      "path": "<work>/block.step"
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 50.904531000014686,
+     "structured": {
+      "evidence": {
+       "added_edges": 0,
+       "added_vertices": 0,
+       "edges": 15,
+       "faces": 7,
+       "fitted_curves": 0,
+       "kind": "step",
+       "max_deviation": "1.417823116924194554098214586477869690218e-16",
+       "max_deviation_mm": 1.4178231169241946e-16,
+       "removed_edges": 0,
+       "removed_faces": 0,
+       "solids": 1,
+       "vertices": 10,
+       "within_tolerance": true
+      },
+      "exported": "<work>/block.step",
+      "report": "7 faces, 15 edges; within 0.000001 mm of the exact part"
+     },
+     "text": "{\n  \"evidence\": {\n    \"added_edges\": 0,\n    \"added_vertices\": 0,\n    \"edges\": 15,\n    \"faces\": 7,\n    \"fitted_curves\": 0,\n    \"kind\": \"step\",\n    \"max_deviation\": \"1.417823116924194554098214586477869690218e-16\",\n    \"max_deviation_mm\": 1.4178231169241946e-16,\n    \"removed_edges\": 0,\n    \"removed_faces\": 0,\n    \"solids\": 1,\n    \"vertices\": 10,\n    \"within_tolerance\": true\n  },\n  \"exported\": \"<work>/block.step\",\n  \"report\": \"7 faces, 15 edges; within 0.000001 mm of the exact part\"\n}",
+     "tool": "export_step"
+    },
+    {
+     "arguments": {},
+     "error": null,
+     "is_error": false,
+     "ms": 36.68649900009768,
+     "structured": {
+      "auto_apply": false,
+      "body": {
+       "area_mm2": null,
+       "bounding_box": {
+        "max": [
+         0,
+         0,
+         0
+        ],
+        "min": [
+         0,
+         0,
+         0
+        ]
+       },
+       "edges": 0,
+       "faces": 0,
+       "volume_mm3": null
+      },
+      "configurations": {
+       "active": "Default",
+       "rows": [
+        {
+         "name": "Default",
+         "overrides": {}
+        }
+       ]
+      },
+      "edit_state": {
+       "display_ready": true,
+       "displayed_edit": null,
+       "displayed_revision": 0,
+       "document": "4b573652-e4c1-461b-8847-f26af431772f",
+       "failed": false,
+       "mesh_version": 1,
+       "pending": false,
+       "proved_edit": null,
+       "proved_revision": 0,
+       "requested_edit": null,
+       "requested_revision": 0,
+       "transient": false
+      },
+      "features": [],
+      "part": "Part1",
+      "pending_proposals": [],
+      "planes": [
+       "Top plane",
+       "Front plane",
+       "Right plane"
+      ],
+      "selection": null,
+      "undo": null,
+      "units": "mm",
+      "values": []
+     },
+     "text": "{\n  \"auto_apply\": false,\n  \"body\": {\n    \"area_mm2\": null,\n    \"bounding_box\": {\n      \"max\": [\n        0.0,\n        0.0,\n        0.0\n      ],\n      \"min\": [\n        0.0,\n        0.0,\n        0.0\n      ]\n    },\n    \"edges\": 0,\n    \"faces\": 0,\n    \"volume_mm3\": null\n  },\n  \"configurations\": {\n    \"active\": \"Default\",\n    \"rows\": [\n      {\n        \"name\": \"Default\",\n        \"overrides\": {}\n      }\n    ]\n  },\n  \"edit_state\": {\n    \"display_ready\": true,\n    \"displayed_edit\": null,\n    \"displayed_revision\": 0,\n    \"document\": \"4b573652-e4c1-461b-8847-f26af431772f\",\n    \"failed\": false,\n    \"mesh_version\": 1,\n    \"pending\": false,\n    \"proved_edit\": null,\n    \"proved_revision\": 0,\n    \"requested_edit\": null,\n    \"requested_revision\": 0,\n    \"transient\": false\n  },\n  \"features\": [],\n  \"part\": \"Part1\",\n  \"pending_proposals\": [],\n  \"planes\": [\n    \"Top plane\",\n    \"Front plane\",\n    \"Right plane\"\n  ],\n  \"selection\": null,\n  \"undo\": null,\n  \"units\": \"mm\",\n  \"values\": []\n}",
+     "tool": "new_part"
+    },
+    {
+     "arguments": {
+      "path": "<work>/block.step"
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 34.64986200015119,
+     "structured": {
+      "proposals": [],
+      "replacement": null,
+      "source_name": "block.step",
+      "source_sha256": "06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981",
+      "token": "f83c505363cbc93d201396536baa9296b94b72bcad437ef930ce16372e902293"
+     },
+     "text": "{\n  \"proposals\": [],\n  \"replacement\": null,\n  \"source_name\": \"block.step\",\n  \"source_sha256\": \"06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981\",\n  \"token\": \"f83c505363cbc93d201396536baa9296b94b72bcad437ef930ce16372e902293\"\n}",
+     "tool": "preview_import"
+    },
+    {
+     "arguments": {
+      "decline": [],
+      "path": "<work>/block.step",
+      "preview_token": "f83c505363cbc93d201396536baa9296b94b72bcad437ef930ce16372e902293"
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 94.7757370004183,
+     "structured": {
+      "auto_apply": false,
+      "body": {
+       "area_mm2": null,
+       "bounding_box": {
+        "max": [
+         40,
+         30,
+         10
+        ],
+        "min": [
+         0,
+         0,
+         0
+        ]
+       },
+       "edges": 15,
+       "faces": 7,
+       "volume_mm3": null
+      },
+      "configurations": {
+       "active": "Default",
+       "rows": [
+        {
+         "name": "Default",
+         "overrides": {}
+        }
+       ]
+      },
+      "edit_state": {
+       "display_ready": true,
+       "displayed_edit": null,
+       "displayed_revision": 1,
+       "document": "4b573652-e4c1-461b-8847-f26af431772f",
+       "failed": false,
+       "mesh_version": 2,
+       "pending": false,
+       "proved_edit": null,
+       "proved_revision": 1,
+       "requested_edit": null,
+       "requested_revision": 1,
+       "transient": false
+      },
+      "features": [
+       {
+        "bytes": 8813,
+        "decisions": {},
+        "id": 1,
+        "name": "Import1",
+        "record": {
+         "changes": [],
+         "face_tolerances": [],
+         "format": "catallax-import-repair/2",
+         "source": {
+          "name": "block.step",
+          "sha256": "06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981"
+         }
+        },
+        "sha256": "06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981",
+        "source_name": "block.step",
+        "status": "ok",
+        "type": "import_step"
+       }
+      ],
+      "part": "Part1",
+      "pending_proposals": [],
+      "planes": [
+       "Top plane",
+       "Front plane",
+       "Right plane"
+      ],
+      "selection": null,
+      "undo": "Add import",
+      "units": "mm",
+      "values": []
+     },
+     "text": "{\n  \"auto_apply\": false,\n  \"body\": {\n    \"area_mm2\": null,\n    \"bounding_box\": {\n      \"max\": [\n        40.0,\n        30.0,\n        10.0\n      ],\n      \"min\": [\n        0.0,\n        0.0,\n        0.0\n      ]\n    },\n    \"edges\": 15,\n    \"faces\": 7,\n    \"volume_mm3\": null\n  },\n  \"configurations\": {\n    \"active\": \"Default\",\n    \"rows\": [\n      {\n        \"name\": \"Default\",\n        \"overrides\": {}\n      }\n    ]\n  },\n  \"edit_state\": {\n    \"display_ready\": true,\n    \"displayed_edit\": null,\n    \"displayed_revision\": 1,\n    \"document\": \"4b573652-e4c1-461b-8847-f26af431772f\",\n    \"failed\": false,\n    \"mesh_version\": 2,\n    \"pending\": false,\n    \"proved_edit\": null,\n    \"proved_revision\": 1,\n    \"requested_edit\": null,\n    \"requested_revision\": 1,\n    \"transient\": false\n  },\n  \"features\": [\n    {\n      \"bytes\": 8813,\n      \"decisions\": {},\n      \"id\": 1,\n      \"name\": \"Import1\",\n      \"record\": {\n        \"changes\": [],\n        \"face_tolerances\": [],\n        \"format\": \"catallax-import-repair/2\",\n        \"source\": {\n          \"name\": \"block.step\",\n          \"sha256\": \"06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981\"\n        }\n      },\n      \"sha256\": \"06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981\",\n      \"source_name\": \"block.step\",\n      \"status\": \"ok\",\n      \"type\": \"import_step\"\n    }\n  ],\n  \"part\": \"Part1\",\n  \"pending_proposals\": [],\n  \"planes\": [\n    \"Top plane\",\n    \"Front plane\",\n    \"Right plane\"\n  ],\n  \"selection\": null,\n  \"undo\": \"Add import\",\n  \"units\": \"mm\",\n  \"values\": []\n}",
+     "tool": "import_step"
+    },
+    {
+     "arguments": {
+      "name": "Import1"
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 67.50625299991952,
+     "structured": {
+      "area_mm2": 3763.95,
+      "centre_of_mass": [
+       20,
+       15.04,
+       4.99
+      ],
+      "feature": "Import1",
+      "volume_mm3": 11965.66
+     },
+     "text": "{\n  \"area_mm2\": 3763.95,\n  \"centre_of_mass\": [\n    20.0,\n    15.04,\n    4.99\n  ],\n  \"feature\": \"Import1\",\n  \"volume_mm3\": 11965.66\n}",
+     "tool": "mass_properties"
+    },
+    {
+     "arguments": {},
+     "error": null,
+     "is_error": false,
+     "ms": 39.67643799933285,
+     "structured": {
+      "auto_apply": false,
+      "body": {
+       "area_mm2": 3763.95,
+       "bounding_box": {
+        "max": [
+         40,
+         30,
+         10
+        ],
+        "min": [
+         0,
+         0,
+         0
+        ]
+       },
+       "edges": 15,
+       "faces": 7,
+       "volume_mm3": 11965.66
+      },
+      "configurations": {
+       "active": "Default",
+       "rows": [
+        {
+         "name": "Default",
+         "overrides": {}
+        }
+       ]
+      },
+      "edit_state": {
+       "display_ready": true,
+       "displayed_edit": null,
+       "displayed_revision": 1,
+       "document": "4b573652-e4c1-461b-8847-f26af431772f",
+       "failed": false,
+       "mesh_version": 2,
+       "pending": false,
+       "proved_edit": null,
+       "proved_revision": 1,
+       "requested_edit": null,
+       "requested_revision": 1,
+       "transient": false
+      },
+      "features": [
+       {
+        "bytes": 8813,
+        "decisions": {},
+        "id": 1,
+        "name": "Import1",
+        "record": {
+         "changes": [],
+         "face_tolerances": [],
+         "format": "catallax-import-repair/2",
+         "source": {
+          "name": "block.step",
+          "sha256": "06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981"
+         }
+        },
+        "sha256": "06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981",
+        "source_name": "block.step",
+        "status": "ok",
+        "type": "import_step"
+       }
+      ],
+      "part": "Part1",
+      "pending_proposals": [],
+      "planes": [
+       "Top plane",
+       "Front plane",
+       "Right plane"
+      ],
+      "selection": null,
+      "undo": "Add import",
+      "units": "mm",
+      "values": []
+     },
+     "text": "{\n  \"auto_apply\": false,\n  \"body\": {\n    \"area_mm2\": 3763.95,\n    \"bounding_box\": {\n      \"max\": [\n        40.0,\n        30.0,\n        10.0\n      ],\n      \"min\": [\n        0.0,\n        0.0,\n        0.0\n      ]\n    },\n    \"edges\": 15,\n    \"faces\": 7,\n    \"volume_mm3\": 11965.66\n  },\n  \"configurations\": {\n    \"active\": \"Default\",\n    \"rows\": [\n      {\n        \"name\": \"Default\",\n        \"overrides\": {}\n      }\n    ]\n  },\n  \"edit_state\": {\n    \"display_ready\": true,\n    \"displayed_edit\": null,\n    \"displayed_revision\": 1,\n    \"document\": \"4b573652-e4c1-461b-8847-f26af431772f\",\n    \"failed\": false,\n    \"mesh_version\": 2,\n    \"pending\": false,\n    \"proved_edit\": null,\n    \"proved_revision\": 1,\n    \"requested_edit\": null,\n    \"requested_revision\": 1,\n    \"transient\": false\n  },\n  \"features\": [\n    {\n      \"bytes\": 8813,\n      \"decisions\": {},\n      \"id\": 1,\n      \"name\": \"Import1\",\n      \"record\": {\n        \"changes\": [],\n        \"face_tolerances\": [],\n        \"format\": \"catallax-import-repair/2\",\n        \"source\": {\n          \"name\": \"block.step\",\n          \"sha256\": \"06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981\"\n        }\n      },\n      \"sha256\": \"06775bd8646bf0527c5b14d60bf7c018faad8a539e9f0aeafdce970e18163981\",\n      \"source_name\": \"block.step\",\n      \"status\": \"ok\",\n      \"type\": \"import_step\"\n    }\n  ],\n  \"part\": \"Part1\",\n  \"pending_proposals\": [],\n  \"planes\": [\n    \"Top plane\",\n    \"Front plane\",\n    \"Right plane\"\n  ],\n  \"selection\": null,\n  \"undo\": \"Add import\",\n  \"units\": \"mm\",\n  \"values\": []\n}",
+     "tool": "model_summary"
+    }
+   ],
+   "tools": [
+    "activate_configuration",
+    "add_configuration",
+    "apply",
+    "apply_configuration_grid",
+    "assembly_activate_configuration",
+    "assembly_add_configuration",
+    "assembly_auto_explode",
+    "assembly_check_clearance",
+    "assembly_check_hole_alignment",
+    "assembly_check_interference",
+    "assembly_component_configuration",
+    "assembly_configurations",
+    "assembly_delete_configuration",
+    "assembly_delete_explode_step",
+    "assembly_delete_mate",
+    "assembly_drag",
+    "assembly_drive_mate",
+    "assembly_edit_explode_step",
+    "assembly_edit_mate",
+    "assembly_explode",
+    "assembly_explode_step",
+    "assembly_export_urdf",
+    "assembly_export_usd",
+    "assembly_form_subassembly",
+    "assembly_make_drawing",
+    "assembly_mate_angle",
+    "assembly_mate_cam",
+    "assembly_mate_coincident",
+    "assembly_mate_concentric",
+    "assembly_mate_controller",
+    "assembly_mate_distance",
+    "assembly_mate_gear",
+    "assembly_mate_hinge",
+    "assembly_mate_limit_angle",
+    "assembly_mate_limit_distance",
+    "assembly_mate_linear_coupler",
+    "assembly_mate_lock",
+    "assembly_mate_origin",
+    "assembly_mate_parallel",
+    "assembly_mate_path",
+    "assembly_mate_perpendicular",
+    "assembly_mate_profile_center",
+    "assembly_mate_rack_and_pinion",
+    "assembly_mate_screw",
+    "assembly_mate_slot",
+    "assembly_mate_symmetric",
+    "assembly_mate_tangent",
+    "assembly_mate_universal_joint",
+    "assembly_mate_width",
+    "assembly_measure_planes",
+    "assembly_pack_and_go",
+    "assembly_physical_dynamics",
+    "assembly_rename_configuration",
+    "assembly_rename_value",
+    "assembly_save",
+    "assembly_set_value",
+    "assembly_show_part",
+    "assembly_update",
+    "bend",
+    "cancel_configuration_grid",
+    "chamfer",
+    "circular_pattern",
+    "configuration_grid",
+    "cut",
+    "delete_feature",
+    "document_command",
+    "draft",
+    "drawing_add_sheet",
+    "drawing_align",
+    "drawing_auto_centre_marks",
+    "drawing_auto_update",
+    "drawing_break_alignment",
+    "drawing_close",
+    "drawing_command",
+    "drawing_crop",
+    "drawing_delete",
+    "drawing_detail",
+    "drawing_export_dxf",
+    "drawing_export_pdf",
+    "drawing_export_svg",
+    "drawing_hidden_lines",
+    "drawing_model_items",
+    "drawing_projected",
+    "drawing_rebuild",
+    "drawing_repair_reference",
+    "drawing_replace_model",
+    "drawing_save",
+    "drawing_section",
+    "drawing_show_part",
+    "drawing_tangent_edges",
+    "drive",
+    "edit_chamfer",
+    "edit_cut",
+    "edit_dimension",
+    "edit_draft",
+    "edit_extrude",
+    "edit_fillet",
+    "edit_gyroid",
+    "edit_hole",
+    "edit_lattice",
+    "edit_loft",
+    "edit_mirror",
+    "edit_offset",
+    "edit_pattern",
+    "edit_reference_plane",
+    "edit_revolve",
+    "edit_shell",
+    "edit_sweep",
+    "edit_thicken",
+    "export_3d_pdf",
+    "export_3mf",
+    "export_configuration_grid",
+    "export_iges",
+    "export_obj",
+    "export_qif",
+    "export_stand_in",
+    "export_step",
+    "export_stl",
+    "extend_surface",
+    "extrude",
+    "feature",
+    "field_mass",
+    "fill",
+    "fillet",
+    "grade_field",
+    "gyroid",
+    "hole",
+    "import_iges",
+    "import_mesh",
+    "import_scene",
+    "import_step",
+    "imprint",
+    "insert_component",
+    "lattice",
+    "linear_pattern",
+    "loft",
+    "make_assembly",
+    "make_drawing",
+    "manufacturing_package",
+    "mass_properties",
+    "measure",
+    "measure_entity",
+    "mirror",
+    "model_summary",
+    "new_part",
+    "offset",
+    "open",
+    "pmi_add",
+    "pmi_answer",
+    "pmi_interview",
+    "pmi_list",
+    "pmi_notes",
+    "pmi_recognise",
+    "pmi_remove",
+    "pmi_stack",
+    "pmi_update_step",
+    "pmi_views",
+    "preview_configuration_grid",
+    "preview_import",
+    "propose",
+    "redo",
+    "reference_plane",
+    "rename",
+    "rename_plane",
+    "rename_value",
+    "replace_import",
+    "revolve",
+    "roll_to_end",
+    "rollback",
+    "save",
+    "save_as",
+    "selection",
+    "set_configuration_value",
+    "set_value",
+    "shell",
+    "show_assembly",
+    "show_drawing",
+    "sketch",
+    "sketch_geometry",
+    "slot",
+    "split",
+    "suppress",
+    "sweep",
+    "thicken",
+    "track",
+    "twist",
+    "undo",
+    "wrap"
+   ],
+   "total_ms": 711.4107850002256
+  },
+  "solidcraft": {
+   "command": [
+    "solidcraft-cli",
+    "mcp",
+    "--headless",
+    "--structured",
+    "--allow-path",
+    "<work>"
+   ],
+   "server": {
+    "name": "solidcraft",
+    "title": "SolidCraft",
+    "version": "0.68.0"
+   },
+   "steps": [
+    {
+     "arguments": {
+      "id": "sketch.create",
+      "params": {
+       "plane": "XY"
+      }
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 2.05012800051918,
+     "structured": {
+      "result": {
+       "attachment": "fixed",
+       "created": {
+        "constraints": [],
+        "curves": [],
+        "dimensions": [],
+        "points": []
+       },
+       "name": "Sketch1",
+       "projected": null,
+       "sketch": 1,
+       "sketching_view": 1
+      }
+     },
+     "text": "{\n  \"attachment\": \"fixed\",\n  \"created\": {\n    \"constraints\": [],\n    \"curves\": [],\n    \"dimensions\": [],\n    \"points\": []\n  },\n  \"name\": \"Sketch1\",\n  \"projected\": null,\n  \"sketch\": 1,\n  \"sketching_view\": 1\n}",
+     "tool": "call_command"
+    },
+    {
+     "arguments": {
+      "id": "sketch.rectangle.two_point",
+      "params": {
+       "p0": [
+        0,
+        0
+       ],
+       "p1": [
+        40,
+        30
+       ]
+      }
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 1.657705000070564,
+     "structured": {
+      "result": {
+       "corners": {
+        "bottom_left": "p1",
+        "bottom_right": "p2",
+        "top_left": "p4",
+        "top_right": "p3"
+       },
+       "created": {
+        "constraints": [
+         "k1",
+         "k2",
+         "k3",
+         "k4",
+         "k5"
+        ],
+        "curves": [
+         "l1",
+         "l2",
+         "l3",
+         "l4"
+        ],
+        "dimensions": [],
+        "points": [
+         "p1",
+         "p2",
+         "p3",
+         "p4"
+        ]
+       },
+       "sides": {
+        "bottom": "l1",
+        "left": "l4",
+        "right": "l2",
+        "top": "l3"
+       },
+       "sketch": {
+        "dof": 2,
+        "solved": true
+       }
+      }
+     },
+     "text": "{\n  \"corners\": {\n    \"bottom_left\": \"p1\",\n    \"bottom_right\": \"p2\",\n    \"top_left\": \"p4\",\n    \"top_right\": \"p3\"\n  },\n  \"created\": {\n    \"constraints\": [\n      \"k1\",\n      \"k2\",\n      \"k3\",\n      \"k4\",\n      \"k5\"\n    ],\n    \"curves\": [\n      \"l1\",\n      \"l2\",\n      \"l3\",\n      \"l4\"\n    ],\n    \"dimensions\": [],\n    \"points\": [\n      \"p1\",\n      \"p2\",\n      \"p3\",\n      \"p4\"\n    ]\n  },\n  \"sides\": {\n    \"bottom\": \"l1\",\n    \"left\": \"l4\",\n    \"right\": \"l2\",\n    \"top\": \"l3\"\n  },\n  \"sketch\": {\n    \"dof\": 2,\n    \"solved\": true\n  }\n}",
+     "tool": "call_command"
+    },
+    {
+     "arguments": {
+      "id": "solid.extrude",
+      "params": {
+       "body_name": "block",
+       "distance": 10
+      }
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 5.713502000617154,
+     "structured": {
+      "result": {
+       "changed_bodies": [],
+       "created_bodies": [
+        "block"
+       ],
+       "feature": 2,
+       "finished_sketch": "Sketch1",
+       "ms": 4.2961659999999995,
+       "name": "Extrude1",
+       "removed_bodies": []
+      }
+     },
+     "text": "{\n  \"changed_bodies\": [],\n  \"created_bodies\": [\n    \"block\"\n  ],\n  \"feature\": 2,\n  \"finished_sketch\": \"Sketch1\",\n  \"ms\": 4.2961659999999995,\n  \"name\": \"Extrude1\",\n  \"removed_bodies\": []\n}",
+     "tool": "call_command"
+    },
+    {
+     "arguments": {
+      "id": "solid.fillet",
+      "params": {
+       "body": "block",
+       "edges": [
+        [
+         20,
+         0,
+         10
+        ]
+       ],
+       "radius": 2
+      }
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 11.539506999724836,
+     "structured": {
+      "result": {
+       "changed_bodies": [
+        "block"
+       ],
+       "created_bodies": [],
+       "feature": 3,
+       "ms": 8.189893999999999,
+       "name": "Fillet1",
+       "picks": [
+        {
+         "body": "block",
+         "distance": 0,
+         "edge": "F2:side:l1|F2:top",
+         "index": 1,
+         "pick": [
+          20,
+          0,
+          10
+         ]
+        }
+       ],
+       "removed_bodies": []
+      }
+     },
+     "text": "{\n  \"changed_bodies\": [\n    \"block\"\n  ],\n  \"created_bodies\": [],\n  \"feature\": 3,\n  \"ms\": 8.189893999999999,\n  \"name\": \"Fillet1\",\n  \"picks\": [\n    {\n      \"body\": \"block\",\n      \"distance\": 0.0,\n      \"edge\": \"F2:side:l1|F2:top\",\n      \"index\": 1,\n      \"pick\": [\n        20.0,\n        0.0,\n        10.0\n      ]\n    }\n  ],\n  \"removed_bodies\": []\n}",
+     "tool": "call_command"
+    },
+    {
+     "arguments": {},
+     "error": null,
+     "is_error": false,
+     "ms": 5.347100000108185,
+     "structured": {
+      "result": {
+       "bodies": [
+        {
+         "area_mm2": 3763.946891450771,
+         "bbox": {
+          "max": [
+           40,
+           30,
+           10
+          ],
+          "min": [
+           0,
+           0,
+           0
+          ]
+         },
+         "center_of_mass": [
+          20,
+          15.041761590977194,
+          4.986934095864462
+         ],
+         "closed": true,
+         "density_g_cm3": 1.29,
+         "edges": 15,
+         "face_types": {
+          "cylinder": 1,
+          "plane": 6
+         },
+         "faces": 7,
+         "kernel": {
+          "edges": 15,
+          "faces": 7,
+          "shells": 1,
+          "vertices": 10
+         },
+         "mass_g": 15.435706180925234,
+         "material": "Default",
+         "measured_by": "smlib",
+         "name": "block",
+         "notes": [],
+         "vertices": 10,
+         "volume_mm3": 11965.663706143592
+        }
+       ],
+       "body_count": 1,
+       "total": {
+        "area_mm2": 3763.946891450771,
+        "edges": 15,
+        "faces": 7,
+        "mass_g": 15.435706180925234,
+        "open_bodies_skipped": 0,
+        "vertices": 10,
+        "volume_mm3": 11965.663706143592
+       }
+      }
+     },
+     "text": "{\n  \"bodies\": [\n    {\n      \"area_mm2\": 3763.946891450771,\n      \"bbox\": {\n        \"max\": [\n          40.0,\n          30.0,\n          10.0\n        ],\n        \"min\": [\n          0.0,\n          0.0,\n          0.0\n        ]\n      },\n      \"center_of_mass\": [\n        20.0,\n        15.041761590977194,\n        4.986934095864462\n      ],\n      \"closed\": true,\n      \"density_g_cm3\": 1.29,\n      \"edges\": 15,\n      \"face_types\": {\n        \"cylinder\": 1,\n        \"plane\": 6\n      },\n      \"faces\": 7,\n      \"kernel\": {\n        \"edges\": 15,\n        \"faces\": 7,\n        \"shells\": 1,\n        \"vertices\": 10\n      },\n      \"mass_g\": 15.435706180925234,\n      \"material\": \"Default\",\n      \"measured_by\": \"smlib\",\n      \"name\": \"block\",\n      \"notes\": [],\n      \"vertices\": 10,\n      \"volume_mm3\": 11965.663706143592\n    }\n  ],\n  \"body_count\": 1,\n  \"total\": {\n    \"area_mm2\": 3763.946891450771,\n    \"edges\": 15,\n    \"faces\": 7,\n    \"mass_g\": 15.435706180925234,\n    \"open_bodies_skipped\": 0,\n    \"vertices\": 10,\n    \"volume_mm3\": 11965.663706143592\n  }\n}",
+     "tool": "measure"
+    },
+    {
+     "arguments": {
+      "id": "file.export",
+      "params": {
+       "bodies": [
+        "block"
+       ],
+       "format": "step",
+       "path": "<work>/block.step"
+      }
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 219.44075999999768,
+     "structured": {
+      "result": {
+       "bytes": 12398,
+       "format": "Step",
+       "path": "<work>/block.step"
+      }
+     },
+     "text": "{\n  \"bytes\": 12398,\n  \"format\": \"Step\",\n  \"path\": \"<work>/block.step\"\n}",
+     "tool": "call_command"
+    },
+    {
+     "arguments": {
+      "id": "file.insert_step",
+      "params": {
+       "path": "<work>/block.step"
+      }
+     },
+     "error": null,
+     "is_error": false,
+     "ms": 9.77357600004325,
+     "structured": {
+      "result": {
+       "component": 4,
+       "component_name": "block",
+       "content_sha256": "8b2640ed42e03a2afa183e40615a6f01c0a0c69315b86479215677366ead45a8",
+       "created_bodies": [
+        "block (2)"
+       ],
+       "exporter": "SolidCraft",
+       "exporter_up": "z",
+       "feature": 6,
+       "name": "block",
+       "occurrence": 5,
+       "path": "<work>/block.step",
+       "step_import": {
+        "authorization": "",
+        "authors": [
+         ""
+        ],
+        "description": "SolidCraft model",
+        "file_name": "block.step",
+        "organizations": [
+         ""
+        ],
+        "originating_system": "SolidCraft",
+        "preprocessor_version": "SolidCraft",
+        "schema": "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }",
+        "time_stamp": ""
+       },
+       "system": "SolidCraft",
+       "warnings": []
+      }
+     },
+     "text": "{\n  \"component\": 4,\n  \"component_name\": \"block\",\n  \"content_sha256\": \"8b2640ed42e03a2afa183e40615a6f01c0a0c69315b86479215677366ead45a8\",\n  \"created_bodies\": [\n    \"block (2)\"\n  ],\n  \"exporter\": \"SolidCraft\",\n  \"exporter_up\": \"z\",\n  \"feature\": 6,\n  \"name\": \"block\",\n  \"occurrence\": 5,\n  \"path\": \"<work>/block.step\",\n  \"step_import\": {\n    \"authorization\": \"\",\n    \"authors\": [\n      \"\"\n    ],\n    \"description\": \"SolidCraft model\",\n    \"file_name\": \"block.step\",\n    \"organizations\": [\n      \"\"\n    ],\n    \"originating_system\": \"SolidCraft\",\n    \"preprocessor_version\": \"SolidCraft\",\n    \"schema\": \"AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }\",\n    \"time_stamp\": \"\"\n  },\n  \"system\": \"SolidCraft\",\n  \"warnings\": []\n}",
+     "tool": "call_command"
+    },
+    {
+     "arguments": {},
+     "error": null,
+     "is_error": false,
+     "ms": 2.82218299980741,
+     "structured": {
+      "result": {
+       "bodies": [
+        {
+         "area_mm2": 3763.946891450771,
+         "bbox": {
+          "max": [
+           40,
+           30,
+           10
+          ],
+          "min": [
+           0,
+           0,
+           0
+          ]
+         },
+         "center_of_mass": [
+          20,
+          15.041761590977194,
+          4.986934095864462
+         ],
+         "closed": true,
+         "density_g_cm3": 1.29,
+         "edges": 15,
+         "face_types": {
+          "cylinder": 1,
+          "plane": 6
+         },
+         "faces": 7,
+         "kernel": {
+          "edges": 15,
+          "faces": 7,
+          "shells": 1,
+          "vertices": 10
+         },
+         "mass_g": 15.435706180925234,
+         "material": "Default",
+         "measured_by": "smlib",
+         "name": "block",
+         "notes": [],
+         "vertices": 10,
+         "volume_mm3": 11965.663706143592
+        },
+        {
+         "area_mm2": 3763.946891450771,
+         "bbox": {
+          "max": [
+           40,
+           30,
+           10
+          ],
+          "min": [
+           0,
+           0,
+           0
+          ]
+         },
+         "center_of_mass": [
+          20,
+          15.041761590977194,
+          4.986934095864462
+         ],
+         "closed": true,
+         "density_g_cm3": 1.29,
+         "edges": 15,
+         "face_types": {
+          "cylinder": 1,
+          "plane": 6
+         },
+         "faces": 7,
+         "kernel": {
+          "edges": 15,
+          "faces": 7,
+          "shells": 1,
+          "vertices": 10
+         },
+         "mass_g": 15.435706180925234,
+         "material": "Default",
+         "measured_by": "smlib",
+         "name": "block (2)",
+         "notes": [],
+         "vertices": 10,
+         "volume_mm3": 11965.663706143592
+        }
+       ],
+       "body_count": 2,
+       "total": {
+        "area_mm2": 7527.893782901542,
+        "edges": 30,
+        "faces": 14,
+        "mass_g": 30.871412361850467,
+        "open_bodies_skipped": 0,
+        "vertices": 20,
+        "volume_mm3": 23931.327412287184
+       }
+      }
+     },
+     "text": "{\n  \"bodies\": [\n    {\n      \"area_mm2\": 3763.946891450771,\n      \"bbox\": {\n        \"max\": [\n          40.0,\n          30.0,\n          10.0\n        ],\n        \"min\": [\n          0.0,\n          0.0,\n          0.0\n        ]\n      },\n      \"center_of_mass\": [\n        20.0,\n        15.041761590977194,\n        4.986934095864462\n      ],\n      \"closed\": true,\n      \"density_g_cm3\": 1.29,\n      \"edges\": 15,\n      \"face_types\": {\n        \"cylinder\": 1,\n        \"plane\": 6\n      },\n      \"faces\": 7,\n      \"kernel\": {\n        \"edges\": 15,\n        \"faces\": 7,\n        \"shells\": 1,\n        \"vertices\": 10\n      },\n      \"mass_g\": 15.435706180925234,\n      \"material\": \"Default\",\n      \"measured_by\": \"smlib\",\n      \"name\": \"block\",\n      \"notes\": [],\n      \"vertices\": 10,\n      \"volume_mm3\": 11965.663706143592\n    },\n    {\n      \"area_mm2\": 3763.946891450771,\n      \"bbox\": {\n        \"max\": [\n          40.0,\n          30.0,\n          10.0\n        ],\n        \"min\": [\n          0.0,\n          0.0,\n          0.0\n        ]\n      },\n      \"center_of_mass\": [\n        20.0,\n        15.041761590977194,\n        4.986934095864462\n      ],\n      \"closed\": true,\n      \"density_g_cm3\": 1.29,\n      \"edges\": 15,\n      \"face_types\": {\n        \"cylinder\": 1,\n        \"plane\": 6\n      },\n      \"faces\": 7,\n      \"kernel\": {\n        \"edges\": 15,\n        \"faces\": 7,\n        \"shells\": 1,\n        \"vertices\": 10\n      },\n      \"mass_g\": 15.435706180925234,\n      \"material\": \"Default\",\n      \"measured_by\": \"smlib\",\n      \"name\": \"block (2)\",\n      \"notes\": [],\n      \"vertices\": 10,\n      \"volume_mm3\": 11965.663706143592\n    }\n  ],\n  \"body_count\": 2,\n  \"total\": {\n    \"area_mm2\": 7527.893782901542,\n    \"edges\": 30,\n    \"faces\": 14,\n    \"mass_g\": 30.871412361850467,\n    \"open_bodies_skipped\": 0,\n    \"vertices\": 20,\n    \"volume_mm3\": 23931.327412287184\n  }\n}",
+     "tool": "measure"
+    }
+   ],
+   "tool_schemas": {
+    "batch": {
+     "additionalProperties": false,
+     "properties": {
+      "coalesce_parameters": {
+       "description": "Set each run of consecutive plain parameter edits (parameters.change or set_parameter with a name and a value, or changes) together, rebuilding the design once for the run instead of once per edit; a run that is refused goes step by step, naming the refused step. Other steps still see the design up to date. Each step keeps its own result; the run is one undo step (default false)",
+       "type": "boolean"
+      },
+      "commands": {
+       "description": "Steps: [{\"command\": id, \"params\": {...}}, ...]",
+       "items": {
+        "properties": {
+         "command": {
+          "type": "string"
+         },
+         "params": {
+          "type": "object"
+         }
+        },
+        "required": [
+         "command"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "delta": {
+       "description": "Add `delta` to the result of every step that keeps an undo step: what that step did, as `execute`'s `delta` gives it, measured against the step before (step N's after is step N+1's before, so each step costs one read of the design). A step that opens or switches to another design gets none. A run of parameter edits that `coalesce_parameters` sets together gets one delta, on its last step. Bridged, the steps then go one by one, not as one request; a batch with application layout steps and a rollback runs as one request and gets no per-step delta (`delta_note` says so) (default false)",
+       "type": "boolean"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab; bridged to the app over stdio, the tab this client last made with `new_design` `new_tab: true` or showed with `document.activate` (refused once that tab is closed))"
+      },
+      "dry_run": {
+       "description": "Run all steps normally (including measure/inspect and `expect`), then unconditionally roll back all document, model and undo/redo history changes so the session is unchanged (`dry_run: true`, `rolled_back: true`). Refuses disk-writing/external steps such as save and export, layout steps and `rollback: false` before anything runs (default false)",
+       "type": "boolean"
+      },
+      "expect": {
+       "additionalProperties": false,
+       "description": "Check the design after the call against the numbers you computed: {volume_mm3?, tol? (relative, default 0.002), bodies?, bbox?: {min: [x,y,z], max: [x,y,z]} (each coordinate within 0.05 mm)}. The reply gains `expectation`: {ok, measured: {volume_mm3, bodies, bbox}, expected, mismatch: [\"volume: measured X, expected Y (+Z %)\", ...]}. A mismatch is a tool error that names it first; the design is kept as built, so inspect it and fix it or carry on",
+       "properties": {
+        "bbox": {
+         "additionalProperties": false,
+         "description": "Bounding box of all bodies together, mm, each coordinate within 0.05 mm",
+         "properties": {
+          "max": {
+           "items": {
+            "type": "number"
+           },
+           "maxItems": 3,
+           "minItems": 3,
+           "type": "array"
+          },
+          "min": {
+           "items": {
+            "type": "number"
+           },
+           "maxItems": 3,
+           "minItems": 3,
+           "type": "array"
+          }
+         },
+         "required": [
+          "min",
+          "max"
+         ],
+         "type": "object"
+        },
+        "bodies": {
+         "description": "Number of bodies",
+         "type": "integer"
+        },
+        "tol": {
+         "description": "Relative tolerance on the volume (default 0.002)",
+         "type": "number"
+        },
+        "volume_mm3": {
+         "description": "Total volume of the closed bodies, mm³",
+         "type": "number"
+        }
+       },
+       "type": "object"
+      },
+      "path": {
+       "description": "Instead of `commands`: a JSON file holding the steps, an array or {\"commands\": [...]} (as `solidcraft-cli run` takes and `solidcraft-cli script` writes), read by this server within the folders the agent may use; the steps run as if they had been sent here",
+       "type": "string"
+      },
+      "profile": {
+       "description": "Like timings, and each step's `profile`: {boolean_ms, tessellate_ms, other_ms}, its time in kernel booleans, in tessellation and the rest (default false)",
+       "type": "boolean"
+      },
+      "report": {
+       "description": "Add `report` to the reply: what the batch changed, measured before and after (also with `dry_run: true`, where it is built before the rollback): `bodies` {added, removed, renamed, changed: per body the volume, mass, centre of mass, bounding box, area and face count that moved by more than a relative 1e-9 (an absolute 1e-9 floor), with `turned_or_mirrored: true` when volume, area and face count are unchanged and the inertia tensor's invariants are kept but the tensor or the centre of mass seen from the box's middle changed: second moments cannot tell a mirror from a turn, and a body symmetric under it is not caught; material moved inside a body is not flagged}, `features` and `joints` {`newly_in_error` (conflicts and errors, with their reasons), `no_longer_in_error`, `reason_changed`}, `changed` and `unavailable` (what could not be read). A name made by another feature is a removed and an added body. Costs one measure and one `component.properties` of every body before and one after (the second is skipped when the design's revision did not move). Without it the reply is as before (default false)",
+       "type": "boolean"
+      },
+      "rollback": {
+       "description": "Undo completed steps when one fails (default true)",
+       "type": "boolean"
+      },
+      "timings": {
+       "description": "Add `timings`: [{index, command, ms}] for every step run (the failing one included) and `total_ms` (default false). With `delta`, each row also has `delta_ms`, the time the step's delta took",
+       "type": "boolean"
+      },
+      "verbose": {
+       "description": "false: a compact reply. Feature steps leave out the full body list (created_bodies, changed_bodies and removed_bodies stay), sketch steps the ids they repeat outside `created`, and `created.points` becomes `created.point_count` when there are more points than the new curves have ends; a `created` list of more than 20 ids is left out and counted instead (`curve_count` and the like); `sketch.inspect` lists every id. An export's repeated mesh warnings become one line per kind with their count and the worst, and `warning_count` then gives how many lines there were (it is absent when no two warnings were of one kind: use the length of `warnings`). `timeline.export_script` with a `path` leaves the script out when the reply has `bytes` (the file's size); a reply without `bytes`, from an older app, keeps the script (default true)",
+       "type": "boolean"
+      }
+     },
+     "type": "object"
+    },
+    "body_topology": {
+     "additionalProperties": false,
+     "properties": {
+      "body": {
+       "description": "Body name, e.g. \"Body1\"",
+       "type": "string"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab; bridged to the app over stdio, the tab this client last made with `new_design` `new_tab: true` or showed with `document.activate` (refused once that tab is closed))"
+      },
+      "edges": {
+       "additionalProperties": false,
+       "description": "Edge length range in mm, inclusive; omit faces unless requested",
+       "minProperties": 1,
+       "properties": {
+        "max_length": {
+         "minimum": 0,
+         "type": "number"
+        },
+        "min_length": {
+         "minimum": 0,
+         "type": "number"
+        }
+       },
+       "type": "object"
+      },
+      "face_normal": {
+       "description": "Only planar faces with this outward normal [x,y,z]; omit edges unless requested",
+       "items": {
+        "type": "number"
+       },
+       "maxItems": 3,
+       "minItems": 3,
+       "type": "array"
+      },
+      "faces": {
+       "description": "\"all\" (default): every edge and face. \"cylinders\": only the cylindrical faces, merged, with their extent along the axis, and no edges",
+       "enum": [
+        "all",
+        "cylinders"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "body"
+     ],
+     "type": "object"
+    },
+    "call_command": {
+     "additionalProperties": false,
+     "properties": {
+      "delta": {
+       "description": "Add `delta`: what the command did to the design, measured before and after. {bodies: {added: [{name, closed, volume_mm3, area_mm2, faces, edges, bbox}], removed: [names], changed: [{name, and of each figure that moved its new value and change: volume_mm3 and volume_change_mm3, area_mm2 and area_change_mm2, faces and faces_change, edges and edges_change, bbox, closed}]}, total: {bodies, volume_mm3, volume_change_mm3}, valid, problems: [a body that no longer encloses a volume or can no longer be measured, a feature that fails now and did not before], warnings: [the command's warning, note or notice and the measure's notes on the bodies it touched]}. A command that keeps no undo step (a read, a view change) gets none. Costs one measure and one timeline read before and after; bodies the command did not touch keep their measure, so on a design measured at the step before only new geometry is measured (default false)",
+       "type": "boolean"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab; bridged to the app over stdio, the tab this client last made with `new_design` `new_tab: true` or showed with `document.activate` (refused once that tab is closed))"
+      },
+      "id": {
+       "description": "Command id, e.g. \"solid.box\"",
+       "type": "string"
+      },
+      "params": {
+       "description": "The command's parameters",
+       "type": "object"
+      }
+     },
+     "required": [
+      "id"
+     ],
+     "type": "object"
+    },
+    "find_commands": {
+     "additionalProperties": false,
+     "properties": {
+      "detail": {
+       "description": "Each match's full parameter notes (default false)",
+       "type": "boolean"
+      },
+      "limit": {
+       "description": "At most this many matches (default 5)",
+       "maximum": 25,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "query": {
+       "description": "Words to look for in command ids, labels and notes, e.g. \"fillet\", \"sketch circle\", \"revolute joint\"",
+       "type": "string"
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "type": "object"
+    },
+    "inspect_design": {
+     "additionalProperties": false,
+     "properties": {
+      "bodies": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "description": "true (default): every body as `measure` says; \"names\": only the body names, nothing measured; false: no bodies"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab; bridged to the app over stdio, the tab this client last made with `new_design` `new_tab: true` or showed with `document.activate` (refused once that tab is closed))"
+      },
+      "joints": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "description": "Joint definitions as joint.inspect gives them, when the design has joints: true (every joint, the default), \"summary\" (every joint but the rigid joints holding an imported assembly's contents, which `joint_summary` counts per component) or false (none)"
+      },
+      "limit": {
+       "type": "integer"
+      },
+      "measure": {
+       "description": "Measure bodies (default true)",
+       "type": "boolean"
+      },
+      "offset": {
+       "type": "integer"
+      },
+      "sketches": {
+       "description": "Full sketch contents (default true; false = summary only)",
+       "type": "boolean"
+      },
+      "timeline": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "description": "true (default): every feature with its state and timing; \"summary\": each feature as id, name and type, with error, warning, suppressed and rolled_back only when set; false: no timeline"
+      }
+     },
+     "type": "object"
+    },
+    "measure": {
+     "additionalProperties": false,
+     "properties": {
+      "body": {
+       "description": "Body name (default: all bodies)",
+       "type": "string"
+      },
+      "count_only": {
+       "type": "boolean"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab; bridged to the app over stdio, the tab this client last made with `new_design` `new_tab: true` or showed with `document.activate` (refused once that tab is closed))"
+      },
+      "items": {
+       "description": "One or two selections to measure instead of bodies, e.g. {\"type\": \"face\", \"body\": \"Body1\", \"index\": 3, \"point\": [x,y,z]}; or 3 to 64 round edges or hole faces with parallel axes, for the spacing along a row or round a bolt circle (gaps, span, pitch, pitch-circle diameter)",
+       "items": {
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "limit": {
+       "type": "integer"
+      },
+      "mode": {
+       "description": "With within: include boxes that touch or overlap (intersects, default), or only boxes fully inside",
+       "enum": [
+        "intersects",
+        "inside"
+       ],
+       "type": "string"
+      },
+      "names_only": {
+       "description": "Only each body's name (assembly occurrences included) and its definition's, without measuring (default false)",
+       "type": "boolean"
+      },
+      "offset": {
+       "type": "integer"
+      },
+      "summary": {
+       "description": "Per body only name, volume_mm3, bbox {min, max}, faces and closed, and total.volume_mm3 (default false: the full reply)",
+       "type": "boolean"
+      },
+      "within": {
+       "additionalProperties": false,
+       "description": "Filter bodies by their world-coordinate bounding box (mm)",
+       "properties": {
+        "max": {
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        },
+        "min": {
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        }
+       },
+       "required": [
+        "min",
+        "max"
+       ],
+       "type": "object"
+      }
+     },
+     "type": "object"
+    },
+    "pending": {
+     "additionalProperties": false,
+     "properties": {},
+     "type": "object"
+    },
+    "run_script": {
+     "additionalProperties": false,
+     "properties": {
+      "allow_invalid": {
+       "description": "Carry on past a step that leaves the design invalid (default false)",
+       "type": "boolean"
+      },
+      "deltas": {
+       "description": "A delta per step (default true)",
+       "type": "boolean"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab; bridged to the app over stdio, the tab this client last made with `new_design` `new_tab: true` or showed with `document.activate` (refused once that tab is closed))"
+      },
+      "dry_run": {
+       "description": "Measure every step, then put the design back; no files written (default false)",
+       "type": "boolean"
+      },
+      "report": {
+       "description": "Add batch's `report` of what changed (default false)",
+       "type": "boolean"
+      },
+      "rollback": {
+       "description": "Go back to the start when the script fails (default true)",
+       "type": "boolean"
+      },
+      "source": {
+       "description": "The TypeScript program",
+       "type": "string"
+      }
+     },
+     "required": [
+      "source"
+     ],
+     "type": "object"
+    },
+    "screenshot": {
+     "additionalProperties": false,
+     "properties": {
+      "axes": {
+       "description": "false: leave the origin's three axes out of the render (see `grid`). Axes hidden with browser.visibility stay hidden",
+       "type": "boolean"
+      },
+      "camera": {
+       "description": "Look from this camera instead: {target: [x,y,z], yaw, pitch, distance, fov?} (radians, mm; as view.save and view.apply)",
+       "type": "object"
+      },
+      "document": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "description": "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab)"
+      },
+      "grid": {
+       "description": "false: leave the ground grid out of the render. It lies on Z 0 and cuts through a part that straddles it. Model renders only: default true, or as the app shows it when connected; with `grid` or `axes` a connected screenshot is a model render, and source \"window\" is an error",
+       "type": "boolean"
+      },
+      "height": {
+       "description": "Render height in pixels (model renders; default 600)",
+       "type": "integer"
+      },
+      "labels": {
+       "description": "Label visible bodies or placed parts. Implies source \"model\"; source \"window\" is an error",
+       "enum": [
+        "bodies"
+       ],
+       "type": "string"
+      },
+      "path": {
+       "description": "Also keep the PNG at this path",
+       "type": "string"
+      },
+      "source": {
+       "description": "window = app screenshot, model = model render",
+       "enum": [
+        "window",
+        "model"
+       ],
+       "type": "string"
+      },
+      "view": {
+       "description": "Standard view (iso, home, front, back, top, bottom, left, right, fit) or the name of a saved named view (default: keep the current one; headless starts at iso)",
+       "type": "string"
+      },
+      "width": {
+       "description": "Render width in pixels (model renders; default 960)",
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "skill_reference": {
+     "additionalProperties": false,
+     "properties": {
+      "file": {
+       "default": "reference.md",
+       "description": "Document of that skill (defaults to reference.md, or SKILL.md when the skill has none)",
+       "type": "string"
+      },
+      "skill": {
+       "description": "Skill name, such as solidcraft-modeling",
+       "type": "string"
+      }
+     },
+     "required": [
+      "skill"
+     ],
+     "type": "object"
+    }
+   },
+   "tools": [
+    "batch",
+    "body_topology",
+    "call_command",
+    "find_commands",
+    "inspect_design",
+    "measure",
+    "pending",
+    "run_script",
+    "screenshot",
+    "skill_reference"
+   ],
+   "total_ms": 319.9677749998955
+  }
+ }
+}

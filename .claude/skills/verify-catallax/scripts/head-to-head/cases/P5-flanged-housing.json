@@ -204,7 +204,8 @@
           "tools": [
             "sink-0"
           ],
-          "operation": "join"
+          "operation": "join",
+          "touching": "one_body"
         }
       },
       {
@@ -327,7 +328,8 @@
           "tools": [
             "sink-1"
           ],
-          "operation": "join"
+          "operation": "join",
+          "touching": "one_body"
         }
       },
       {
@@ -450,7 +452,8 @@
           "tools": [
             "sink-2"
           ],
-          "operation": "join"
+          "operation": "join",
+          "touching": "one_body"
         }
       },
       {
@@ -573,7 +576,8 @@
           "tools": [
             "sink-3"
           ],
-          "operation": "join"
+          "operation": "join",
+          "touching": "one_body"
         }
       },
       {
@@ -610,6 +614,6 @@
         "expression": "2.5"
       }
     },
-    "definition": "Authored from the fixed target dimensions. Four countersink cutters at radius 17 are expanded into explicitly named copies; no omitted pattern instances or substituted geometry."
+    "definition": "Authored from the fixed target dimensions. Four countersink cutters at radius 17 are expanded into explicitly named copies; no omitted pattern instances or substituted geometry. Unions ask for one body (touching: one_body): from v0.68.0 a join otherwise makes pieces that touch only along an edge or at a point into separate bodies."
   }
 }

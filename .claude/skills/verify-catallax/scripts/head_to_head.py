@@ -41,24 +41,41 @@ def fetch_reference(out):
     if sha(archive) != pin['archive_sha256']:
         raise ValueError('reference archive checksum mismatch; refusing extraction')
     binary = out / 'solidcraft-cli'
+    # From v0.68.0 the CLI is a launcher that starts the program beside it, so
+    # both executables are extracted together and each is checked by its own pin.
+    executables = [(pin['member'], pin['binary_sha256'], binary)]
+    if 'program_member' in pin:
+        executables.append((pin['program_member'], pin['program_sha256'], out / Path(pin['program_member']).name))
     with tarfile.open(archive) as bundle:
-        member = bundle.getmember(pin['member'])
-        if not member.isfile():
-            raise ValueError('reference executable is not a regular archive member')
-        content = bundle.extractfile(member).read()
-    if hashlib.sha256(content).hexdigest() != pin['binary_sha256']:
-        raise ValueError('reference binary checksum mismatch; refusing execution')
-    binary.write_bytes(content)
-    binary.chmod(0o755)
+        for name, digest, target in executables:
+            member = bundle.getmember(name)
+            if not member.isfile():
+                raise ValueError('reference executable is not a regular archive member')
+            content = bundle.extractfile(member).read()
+            if hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError('reference binary checksum mismatch; refusing execution')
+            target.write_bytes(content)
+            target.chmod(0o755)
     return {'binary': str(binary), **pin}
 
 
-def process(command, directory, core, timeout):
+def check_reference(binary, pin):
+    """Refuse a reference whose launcher or program differs from the pinned release."""
+    binary = Path(binary)
+    if sha(binary) != pin['binary_sha256']:
+        raise ValueError('reference executable does not match the pinned released binary')
+    if 'program_member' in pin:
+        program = binary.with_name(Path(pin['program_member']).name)
+        if not program.is_file() or sha(program) != pin['program_sha256']:
+            raise ValueError('the program beside the reference launcher does not match the pinned release')
+
+
+def process(command, directory, core, timeout, environment=None):
     directory.mkdir(parents=True, exist_ok=True)
     command = ['taskset', '-c', str(core), *map(str, command)]
     save(directory / 'command.json', command)
     started = time.perf_counter()
-    env = dict(os.environ, RAYON_NUM_THREADS='1')
+    env = dict(os.environ, RAYON_NUM_THREADS='1', **(environment or {}))
     with (directory / 'stdout').open('w') as stdout, (directory / 'stderr').open('w') as stderr:
         try:
             result = subprocess.run(command, stdout=stdout, stderr=stderr, env=env, timeout=timeout)
@@ -85,8 +102,18 @@ def instruction(command, **params):
     return {'command': command, 'params': params}
 
 
+def reference_environment(root):
+    """A private home for the released app: no usage statistics, no shared settings or caches."""
+    home = Path(root) / 'solidcraft-home'
+    for name in ('config', 'data', 'cache'):
+        (home / name).mkdir(parents=True, exist_ok=True)
+    return {'SOLIDCRAFT_NO_TELEMETRY': '1', 'HOME': str(home), 'XDG_CONFIG_HOME': str(home / 'config'),
+            'XDG_DATA_HOME': str(home / 'data'), 'XDG_CACHE_HOME': str(home / 'cache')}
+
+
 def solidcraft(case, binary, directory, args):
     body = case['reference']['body']
+    environment = reference_environment(directory)
     result = {'status': 'completed', 'variants': {}, 'work': None,
               'work_reason': 'released CLI has no deterministic work counter',
               'consumer_mode': 'separate commands reopening the saved design; internal command times exclude reopen and save'}
@@ -107,7 +134,7 @@ def solidcraft(case, binary, directory, args):
                 command.extend(['--in', source])
             if save_design is not None:
                 command.extend(['--save', save_design])
-            execution = process(command, dest, args.core, args.timeout)
+            execution = process(command, dest, args.core, args.timeout, environment)
             if execution['exit'] != 0:
                 return {'status': 'incomplete' if execution['status'] == 'timeout' else 'command-failed',
                         'process': execution, 'wall_ms': None, 'work': None,
@@ -145,7 +172,15 @@ def solidcraft(case, binary, directory, args):
             if len(measured) != 1:
                 raise ValueError('reference must measure exactly the complete target body')
             m = measured[0]
-            variant['measurement']['claimed'] = {'volume': m['volume_mm3'], 'area': m['area_mm2'], 'centroid': m['center_of_mass']}
+            variant['measurement']['claimed'] = {'volume': m.get('volume_mm3'), 'area': m.get('area_mm2'), 'centroid': m.get('center_of_mass')}
+            # The face list merges faces that the kernel body, which STEP export
+            # writes, keeps apart (13 against 21 on P8), so the STEP check expects
+            # the kernel's count. Both counts stay in the row.
+            kernel = (m.get('kernel') or {}).get('faces')
+            if kernel is not None and 'step' in variant:
+                variant['step']['listed_faces'] = variant['step'].get('expected_faces')
+                variant['step']['expected_faces'] = kernel
+                variant['step']['expected_faces_source'] = 'inspect.measure kernel face count'
     old, new = (result['variants'][v].get('names') for v in ('construction', 'edit'))
     if old is not None and new is not None:
         missing = {kind: sorted(set(old[kind]) - set(new[kind]), key=str) for kind in ('faces', 'edges')}
@@ -242,8 +277,8 @@ def benchmark(args):
         raise ValueError('core is outside allowed affinity')
     pin = json.loads((DATA / 'reference.json').read_text())
     wanted = getattr(args, 'engines', None)
-    if (wanted is None or 'solidcraft' in wanted) and sha(args.reference) != pin['binary_sha256']:
-        raise ValueError('reference executable does not match the pinned released binary')
+    if wanted is None or 'solidcraft' in wanted:
+        check_reference(args.reference, pin)
     engines = ['catallax', 'solidcraft']
     tools = {}
     if getattr(args, 'tool_runtime', None):

@@ -12,5 +12,200 @@
     ],
     "value": "10.5"
   },
-  "definition": "Rounded-rectangle inlet lofted to a round outlet; the wall is the outer loft minus an inset inner loft. Edit: the round outlet wall thins from 2 to 1.5."
+  "definition": "Rounded-rectangle inlet lofted to a round outlet; the wall is the outer loft minus an inset inner loft. Edit: the round outlet wall thins from 2 to 1.5.",
+  "reference": {
+    "commands": [
+      {
+        "command": "parameters.add",
+        "params": {
+          "name": "edit_value",
+          "expression": "10",
+          "unit": "mm"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "outer_inlet"
+        }
+      },
+      {
+        "command": "sketch.rectangle.rounded",
+        "params": {
+          "p0": [
+            -20,
+            -10
+          ],
+          "p1": [
+            20,
+            10
+          ],
+          "radius": 5
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              40
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "outer_outlet"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            0,
+            0
+          ],
+          "radius": 12
+        }
+      },
+      {
+        "command": "solid.loft",
+        "params": {
+          "sections": [
+            {
+              "sketch": "outer_inlet"
+            },
+            {
+              "sketch": "outer_outlet"
+            }
+          ],
+          "operation": "new",
+          "name": "outer",
+          "body_name": "duct"
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              -1
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "inner_inlet"
+        }
+      },
+      {
+        "command": "sketch.rectangle.rounded",
+        "params": {
+          "p0": [
+            -18,
+            -8
+          ],
+          "p1": [
+            18,
+            8
+          ],
+          "radius": 3
+        }
+      },
+      {
+        "command": "sketch.create",
+        "params": {
+          "plane": {
+            "origin": [
+              0,
+              0,
+              41
+            ],
+            "x_dir": [
+              1,
+              0,
+              0
+            ],
+            "y_dir": [
+              0,
+              1,
+              0
+            ]
+          },
+          "name": "inner_outlet"
+        }
+      },
+      {
+        "command": "sketch.circle.center",
+        "params": {
+          "center": [
+            0,
+            0
+          ],
+          "radius": "edit_value"
+        }
+      },
+      {
+        "command": "solid.loft",
+        "params": {
+          "sections": [
+            {
+              "sketch": "inner_inlet"
+            },
+            {
+              "sketch": "inner_outlet"
+            }
+          ],
+          "operation": "cut",
+          "targets": [
+            "duct"
+          ],
+          "name": "inner"
+        }
+      }
+    ],
+    "body": "duct",
+    "edit": {
+      "command": "parameters.change",
+      "params": {
+        "name": "edit_value",
+        "expression": "10.5"
+      }
+    },
+    "definition": "Authored from tools/checkpoint/phase2/README.md: a 40 x 20 rounded rectangle (corner radius 5) at z=0 lofted to a radius-12 circle at z=40, minus a 36 x 16 rounded rectangle (corner radius 3) at z=-1 lofted to a radius-10 circle at z=41. The inner outlet radius is the edited parameter. Each loft is the tool's own loft between the two sections."
+  }
 }

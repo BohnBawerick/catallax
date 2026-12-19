@@ -82,6 +82,76 @@ Ship the kernel capability and the SolidDraft command in the same step. Some gro
 
 Catallax has ported the spline intersection code, about 6 to 9% of SMLib. No known scoreboard failure comes from missing SMLib code: the six parts SMLib builds and Catallax refuses fail in Catallax's own code, and OpenCASCADE builds all six. Port four pieces into Rust where needed: least-squares point fitting in 6.1 and 6.10, fillet corners and the fillet executive in 6.3, spline offset and shell in 6.3, and fixes for the remaining tracer refusals in 6.2. Skip the rest unless a step proves a need.
 
+### Phase 6 closed
+
+Phase 6 closed on 19 December 2026 at normal-read parity with OpenCASCADE. OpenCASCADE's normal read accepts Catallax's STEP exports of 2,689 of the 2,706 reference files, against 2,688 of its own exports ([normal-read parity](docs/evidence/p6-normal-read-parity.md#after-929-and-932)). The owner set that bar on 17 December 2026. The [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026) record it and the other choices made at the close.
+
+Every step and every added item is done under those decisions. The notes under each item below record how it got there. Where an older note says a line is open, the tables here give its final status. Kernel evidence is in this repository; the step table names the SolidDraft pull requests that carry each app half.
+
+On final main, `522948f6`, the 822 census controls lose nothing against main at the 17 December decision. All 822 export checked solids with no work limit, and 784 do at the default allowance, against 782. The deep capability suite passes 116 of 176 jobs against 112, gains 4 and loses none, with no wrong answer. See the [closing census and deep suite](docs/evidence/p6-close.md).
+
+Four results carry into phase 7 as known limits: the strict raw goal, the 17 remaining normal-read misses, the whole P8 part's properties and display, and the P8 recount among the phase-2 edit chains. See [carried from phase 6](#carried-from-phase-6).
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| 6.1 STEP import parity | Normal read at parity: 2,689 of 2,706 against OpenCASCADE's 2,688. The strict raw goal carries to phase 7. | [Normal-read parity](docs/evidence/p6-normal-read-parity.md#results), [export headline](docs/CAPABILITIES.md#step-exports) |
+| 6.2 Freeform cuts, joins and fillets | The lofted duct and the curved housing build, export and take their edits. The P8 chain builds and takes its edit inside the allowance; its scoreboard recount carries to phase 7. | [Duct lofts](docs/evidence/edit-chain-lofted-duct-lofts.md), [duct subtract](docs/evidence/edit-chain-lofted-duct-subtract.md), [housing cut](docs/evidence/edit-chain-curved-housing-cut.md), [housing round](docs/evidence/edit-chain-curved-housing-fillet.md), [P8 chain](docs/evidence/p15-spring-junction.md#what-builds) |
+| 6.3 Edge and wall features | P3, P6 and P9 below. | SolidDraft [423](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/423), [429](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/429) |
+| 6.4 Features that meet at an angle | P5 below. | SolidDraft [429](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/429), [432](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/432) |
+| 6.5 Pipes, springs and threads | P15 and its follow-ups below. The whole P8 part's properties and display carry to phase 7. | SolidDraft [422](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/422), [429](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/429) |
+| 6.6 Measure and check | P10 and P11 below. | SolidDraft [421](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/421) |
+| 6.7 Direct edits | P13 below. | SolidDraft [423](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/423), [430](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/430) |
+| 6.8 Guided lofts | P16 below. | SolidDraft [422](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/422), [428](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/428), [431](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/431), [435](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/435) |
+| 6.9 More extrusion options | P17 below. | SolidDraft [422](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/422), [428](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/428), [433](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/433), [434](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/434) |
+| 6.10 Surface tools | P12 and P19 below, and offset paths on the agreed examples O1 to O7. | [Offset curves](docs/evidence/p6-offset-curves.md#the-examples); SolidDraft [422](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/422), [428](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/428), [431](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/431), [434](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/434), [435](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/435), [436](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/436) |
+| 6.11 More exchange formats | P18 below. | [P18 evidence](docs/evidence/p18-iges-exchange.md#the-explicit-repair-route); SolidDraft [421](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/421) |
+| 6.12 Drawings of any part | P14 and its follow-up below. | [Hidden-line views](docs/evidence/p14-hidden-line-views.md#after-the-change); SolidDraft [421](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/421) |
+| 6.13 Rare tools | P20 and P21 below, mesh Booleans on general input for the agreed cases M1 to M10, and curvature-continuous blends on the agreed cases. | [Mesh Booleans](docs/evidence/p6-mesh-booleans.md#agreed-cases), [curvature blends](docs/evidence/p6-curvature-blends.md#the-agreed-cases); SolidDraft [422](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/422), [423](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/423), [430](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/430), [436](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/436) |
+| 6.14 Selected follow-ups | A, B and C: hole stages, grid patterns and slots. | SolidDraft [430](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/430) |
+
+| Item | Result | Evidence |
+| --- | --- | --- |
+| P1 Census baseline | Recorded. The owner's D1 update of 16 Dec 2026 set the headline to normal reads. | [Baseline](docs/research/step-census-phase-6/README.md), [export headline](docs/CAPABILITIES.md#step-exports) |
+| P4 STEP import quick fixes | Each fix has its fixture. The controls keep all 822 passes, and D5's surface models open as named surface bodies. | [Repairs](docs/research/step-import-repairs/README.md#d5-surface-models-open-as-named-surface-bodies) |
+| P8 Swept and offset STEP surfaces | Met under the normal read. Catallax reads all 13 of the 35 P8 files that OpenCASCADE heals to valid; OpenCASCADE's own export fails the other 22. Their strict raw check carries to phase 7 under D1. | [P8 census](docs/evidence/p8-swept-offset-census.md#result-against-p1), [per-file results](docs/evidence/p6-normal-read-parity-p1.csv) |
+| P22 Numerical spline face family | Met under the normal read. The P8 files were measured again against P1, the controls lost nothing, and no file newly reached the deadline against main. The strict raw part carries under D1. | [Delivery replay](docs/evidence/p22-numerical-spline-family.md#finite-elliptic-rim-selectors) |
+| Fair sharing of the native allowance | The sharing and the edge-sample clamp ship. | [Fair sharing](docs/evidence/p12-curve-fit.md#fair-sharing-of-the-native-allowance) |
+| A native surface fit fast enough | Every file main opens with no work cap still opens; 00007512 and 00009206 now open too. | [Native surface fit](docs/evidence/p6-native-surface-fit.md#done-when) |
+| Circular hole nesting | Decided by where the arc lies; the controls are unchanged. | [Decision](docs/evidence/numerical-circular-hole-nesting.md#the-decision) |
+| Finite arc nesting | Nesting that true arcs disprove refuses; no valid admission is lost. | [Census](docs/evidence/numerical-finite-arc-nesting.md#census) |
+| Off-surface projections | A stated foot-point rule. Both files open with no work cap, in 4.0 s and 99.4 s. | [The rule](docs/evidence/p6-native-surface-fit.md#the-rule), [done-when](docs/evidence/p6-native-surface-fit.md#done-when) |
+| Memory of the late native stages | Both files open inside 4,500,000 KiB. | [Recheck](docs/evidence/p6-native-surface-fit.md#rechecking-the-historical-stops-16-dec-2026) |
+| Span polynomials | 00002175 opens in 240.69 s with no work cap. | [Span construction](docs/evidence/p6-span-polynomial-construction.md#00002175) |
+| P2 Agreed case sets | The owner agreed the lists on 10 Dec 2026. | [Case lists](docs/evidence/p2-case-lists.md) |
+| P7 Tracer fixes | The owner accepted the result as done. | [Tracer evidence](docs/evidence/p7-tracer-fixes.md#the-tracers-candidates-on-the-corpus) |
+| Exact contact proof | Corpus refusals drop and no exact answer changes. | [Follow-up](docs/evidence/p7-tracer-fixes.md#exact-contact-proof-follow-up), [isolated touch](docs/evidence/p6-isolated-touch.md) |
+| Rational chart covers | A moved face keeps its chart count, and no measurement that built refuses. | [Chart covers](docs/evidence/p6-moved-chart-covers.md) |
+| Circular patch sections | The four tiny plane cuts are proved. | [Four-pose replay](docs/evidence/p7-tracer-fixes.md#tiny-circular-section-follow-up) |
+| P3 Edits after a fitted fillet | Kernel half here, app half under 6.3. | [Tolerant edits](docs/evidence/p6-follow-up-fillets.md#tolerant-edge-edits) |
+| P6 Fillet and chamfer corners | Kernel half here, app half under 6.3. | [Corner cases](docs/evidence/p6-ball-corner.md#the-chamfer-corner-cases-on-the-same-build) |
+| P9 Certified offsets and shell | Kernel half here, app half under 6.3. | [Generated offsets](docs/evidence/p9-generated-offsets.md#results) |
+| P5 Holes and countersinks at an angle | Kernel half here, app half under 6.4. | [Countersinks](docs/evidence/p5-countersinks-beside-walls.md#other-done-when-parts) |
+| P15 Sweeps and the screw sweep | Kernel half here, app half under 6.5. | [Screw sweep](docs/evidence/p15-screw-sweep.md#where-the-result-lives) |
+| P15 The spring through the plate | The recipe builds in 82M and its edit in 87M. | [What builds](docs/evidence/p15-spring-junction.md#what-builds) |
+| P15 Properties of screw-swept walls | The thread's properties take 20M, the threaded boss's 23M. | [Screw walls](docs/evidence/p15-spring-junction.md#properties-of-screw-walls) |
+| P15 Properties and display of the finished P8 | The thread and the threaded boss fit 100M. The whole part's properties and display carry to phase 7 by the owner's choice of 18 Dec 2026. | [Known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7) |
+| P15 Bounds kept through the graph pass | Kept for the pass, with P8's answers and charged work unchanged. | [Spring junction](docs/evidence/p15-spring-junction.md#what-is-still-open) |
+| P10 Inertia of fitted blends | Kernel half here, app half under 6.6. | [Interface change](docs/interface-changes/2026-12-07-fitted-blend-inertia.md) |
+| P11 Clash with no unresolved pairs | Kernel half here, app half under 6.6. | [Clash assembly](docs/evidence/p11-clash-assembly.md#after) |
+| P13 Direct edits | Kernel half here, app half under 6.7. | [Delete face](docs/evidence/p13-delete-face.md), [move, offset and replace](docs/evidence/p13-move-offset-replace.md) |
+| P16 Guided lofts | Kernel half here, app half under 6.8. | [Case list](docs/evidence/p16-guided-lofts.md#the-case-list) |
+| P17 Up to a curved face and taper | Kernel half here, app half under 6.9. | [Agreed tests](docs/evidence/p17-extents.md#the-57-agreed-tests-with-a-note) |
+| P12 Curve fitting | The generated set fits with no miss, and curve-fit blockers drop. | [Generated set](docs/evidence/p12-curve-fit.md#generated-set-and-the-last-knot-data-610) |
+| P19 Split, imprint and extension | Kernel half here, app half under 6.10. | [Examples](docs/evidence/p19-surface-tools.md#the-examples) |
+| P18 IGES spline faces, colours and layers | Five of seven cases read strictly. The owner accepted the explicit, opt-in repair route for 3806 and 3845 on 17 Dec 2026. | [Repair route](docs/evidence/p18-iges-exchange.md#the-explicit-repair-route) |
+| P14 Drawings that always come out | No whole-view refusal. | [After the change](docs/evidence/p14-hidden-line-views.md#after-the-change) |
+| P14 Crossing pipes views | Both views decide every piece inside 100M. | [Crossing pipes](docs/evidence/p14-hidden-line-views.md#crossing-pipes-from-refusal-to-complete-views) |
+| P20 Variable and G2 fillets | Kernel half here, app half under 6.13. | [Fourth batch](docs/evidence/p20-variable-g2-fillets.md#fourth-batch-corner-fans-and-setback-fits) |
+| P21 Bend and twist | Kernel half here, app half under 6.13. | [Results](docs/evidence/p21-bend-twist.md#results) |
+| P21 Sweeps beside embedded sources | Builds in the plain, seamed and explicit request forms. | [Numerical STEP output](docs/VERIFY-INTERFACE.md#numerical-step-output) |
+| 6.14 A, B and C | Hole stages, grid patterns and slots. | SolidDraft [430](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/pull/430) |
+| P11 and P14 follow-up | Done with P11 and P14 above. | [Clash assembly](docs/evidence/p11-clash-assembly.md#after) |
+
 ### Phase 6 additions (5 Dec 2026)
 
 These items add to the steps above. None replaces a step or its done-when line. Every item keeps the working rules. Each kernel item that adapts solidcore code adds its THIRD-PARTY, NOTICE and manifest entries in the same PR.
@@ -247,6 +317,15 @@ For 7.7, ask where the result goes when the user creates the feature. A plain cu
 
 An assembly interference command is out of scope unless the kernel clash work makes it cheap to add. Kernel clash and robot export overlap checks still matter.
 
+### Carried from phase 6
+
+These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026).
+
+- **Strict raw STEP score.** D1's goal: checked solids that pass OpenCASCADE's raw builder check on at least 2,030 of the 2,706 reference files. Catallax stands at 1,124 ([normal-read parity](docs/evidence/p6-normal-read-parity.md#after-929-and-932)).
+- **The 17 remaining normal-read misses.** Most need faster exact chart compilation and pair work to finish inside 600 s ([phase 7 items](docs/evidence/p6-normal-read-parity.md#remaining-misses-phase-7-items)).
+- **The whole P8 part.** Its properties at the default accuracy mark the centroid at 450.4M under a 500M allowance, and a full answer costs 607.6M ([known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7)). Its certified display stays above the 100M allowance.
+- **The P8 recount.** 6.2's third phase-2 edit chain builds and takes its edit inside the allowance. Its scoreboard recount, which also displays the whole part, comes with the item above.
+
 ## Phase 8: Windows and FEA
 
 | Step | Work | Done when |
@@ -275,6 +354,15 @@ An assembly interference command is out of scope unless the kernel clash work ma
 - **D5 Non-manifold bodies (S7).** No general non-manifold modelling in phase 6. P4's leave-out fix covers the 27 non-manifold census files. Import keeps the manifold part as a checked solid and publishes the rest as named surface bodies.
 - **D6 Deferred feature ideas A to K (6.14).** E, G, I and J stay inside 6.3, 6.5 and 6.8 as their app halves. A (far-side hole stages and callouts), B (two-direction grid pattern) and C (slot and profile-cut presets) join 6.14. D and F wait for later, H (sheet metal) gets its own decision for a later phase, and K is skipped.
 - **D7 Taking code from solidcore.** Lanes may adapt solidcore and SolidCraft code under Apache-2.0 with attribution (licence text, NOTICE and THIRD-PARTY rows). Never take OpenCASCADE code.
+
+### Decided for the phase 6 close (owner, 17 and 18 Dec 2026)
+
+- **Scope (17 Dec).** Every phase 6 item gets done now, kernel and SolidDraft app alike, with nothing left undone.
+- **Close on normal reads (17 Dec).** Phase 6 closes on normal-read parity with OpenCASCADE. The strict raw check stays a measured stress score, and its 2,030/2,706 goal moves to phase 7. P8 and P22 count as met under the normal read, with their strict raw part carried under D1.
+- **The whole P8 part (17 Dec).** Its properties and display got a lane of their own rather than waiting for phase 7.
+- **IGES repair route (17 Dec).** The explicit, opt-in repair route of [PR 876](https://github.com/BohnBawerick/catallax/pull/876) meets P18's done-when for cases 3806 and 3845.
+- **The whole P8 part's limit (18 Dec).** Its properties at the default accuracy are recorded as a measured limit and carried to phase 7. Its display cost stays as it is, with no more work in phase 6, and carries with it, as does the P8 recount among the phase-2 edit chains.
+- **Agreed case lists (18 Dec).** The owner agreed the offset curve list O1 to O7 and the mesh Boolean list M1 to M10 ([offset curves](docs/evidence/p6-offset-curves.md#the-examples), [mesh Booleans](docs/evidence/p6-mesh-booleans.md#agreed-cases)).
 
 ## Kernel maintenance
 

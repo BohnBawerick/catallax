@@ -51,7 +51,7 @@ The kernel entry is `catallax_app::prove_edge_gaps`. It takes a retained part, a
 7. Fill drawing gaps such as offset, aligned, half and break views, larger sheets and title block editing. Native DXF dimensions already work.
 8. Add revision comparison and markup, tolerance stack-up, 3D PDF and QIF. Leave low-value gaps out unless the owner adds them.
 
-Give the built-in assistant access to `pmi_recognise`, `pmi_interview`, `pmi_answer`, `pmi_add`, `pmi_list` and `manufacturing_package`. Keep `soliddraft run` for headless use and `soliddraft mcp` for external clients. No separate Python API or PMI CLI is planned. A dedicated PMI assistant is deferred.
+Give the built-in assistant access to `pmi_recognise`, `pmi_interview`, `pmi_answer`, `pmi_add`, `pmi_list` and `manufacturing_package`. Keep `soliddraft run` for headless use and `soliddraft mcp` for external clients. No PMI CLI is planned. Scripting arrives in TypeScript with code mode in 8.1. A dedicated PMI assistant is deferred.
 
 ### Limits and measurement
 
@@ -326,12 +326,32 @@ These phase 6 results carry into phase 7 as known limits, by the [closing decisi
 - **The whole P8 part.** Its properties at the default accuracy mark the centroid at 450.4M under a 500M allowance, and a full answer costs 607.6M ([known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7)). Its certified display stays above the 100M allowance.
 - **The P8 recount.** 6.2's third phase-2 edit chain builds and takes its edit inside the allowance. Its scoreboard recount, which also displays the whole part, comes with the item above.
 
-## Phase 8: Windows and FEA
+## Phase 8: make it, move it, show it
+
+Let agents and users build a part with one program, add sheet metal and plastic part tools, drive assemblies on their real mates and hand the motion to Blender, then add freeform shapes and signed Windows downloads. The ten steps fall into four groups: agents and libraries (8.1 and 8.2), fabrication (8.3 and 8.4), motion and media (8.5 to 8.8), and freeform and release (8.9 and 8.10).
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| 8.1 Windows | Package SolidDraft for Windows and sign the downloads. | The signed packages install and run the app on Windows. |
-| 8.2 Finite element analysis (FEA) | On hold until the owner gives the go-ahead. | If approved, the checkpoint demonstrates and measures the agreed FEA result on the same part the kernel exports. Set the acceptance details before starting. |
+| 8.1 Code mode | Build or edit a part with one TypeScript program run in a sandboxed engine inside the app, on desktop and in the browser build. The engine is QuickJS-class, with no network and no file access. Every command-layer verb is a typed function, with declarations generated from the command list. Editing the script rebuilds the tree, and editing a dimension in the app updates the script. Scripts select faces and edges by meaning through persistent names and queries, such as the top face of a named feature or every edge of a named hole. Each run executes on a scratch copy first and changes the part only when it runs clean. It returns volume, mass, clashes and a snapshot. A part can be saved as a script. | CI fails when the generated declarations differ from the command list. The agreed test parts build from scripts on desktop and in the browser build, with the same volume and mass as the same parts built by commands. A failing run leaves the part unchanged. A script edit and an app dimension edit each show up in the other on the agreed parts. A query such as every edge of a named hole picks the same edges after an upstream edit. A part saved as a script reopens with its history and parameters. The sandbox tests show that a script reaches no network and no file. |
+| 8.2 Standard part generators | Gears, pulleys, splined shafts, fasteners and bearings, written as 8.1 scripts with sizes as inputs. | Each generator builds the agreed size range as checked solids that export to STEP. Changing a size input rebuilds the part with no other edit. The agreed gear, pulley and spline pairs fit their mates without a clash. |
+| 8.3 Sheet metal | Base and edge flanges, bends, reliefs and bend tables. Unfold to a flat pattern, export it to DXF and show it in drawings. | The agreed sheet metal parts build and edit through the app. Each flat pattern's size matches the bend table's allowances, the DXF reopens with the same outline and bend lines, and the drawing shows the flat pattern beside the formed part. |
+| 8.4 Plastic part tools | Ribs, bosses, snap lips and draft from a parting plane. | The agreed moulded housing takes each feature through the app and exports a checked solid. The draft check reports every drafted face at or above the set angle away from the parting plane. |
+| 8.5 Motion from mates | Drive a mate value over time. Parts follow the real constraints, and clashes are flagged. | On the agreed mechanisms, every mate holds at each sampled time. A run with a planted collision flags the clash with the right parts and time. |
+| 8.6 Animated exploded views and cameras | Put exploded views and cameras on the same timeline as motion, building on the existing explode steps. | The test assembly plays its explode steps in order with a moving camera alongside its motion, and a saved timeline reopens unchanged. |
+| 8.7 Export for Blender | Write one .glb (glTF 2.0) file that carries the motion, exploded steps and cameras as keyframes, with part names and colours. | Blender imports the test assembly and plays the motion without setup. Part names, colours, explode steps and cameras come through, and the file passes the Khronos glTF validator with no errors. |
+| 8.8 Quick renders | Product images and a turntable or motion clip from the app, for when Blender is not needed. | The app renders a product image, a turntable and a motion clip of the test assembly with no other software installed. |
+| 8.9 Freeform shapes | Push and pull a control cage into organic forms, finished as exact surfaces that fillet, cut and export like any other face. This is the largest step. | The agreed organic parts build from a cage, become exact spline faces, take a fillet and a cut, and export checked solids that OpenCASCADE's normal read accepts. |
+| 8.10 Signed Windows downloads | Unsigned Windows installers already ship (SolidDraft 0.11.1, 20 Dec 2026). Add code signing. | The release workflow signs every Windows download, Windows reports a valid signature, and the signed installer installs and runs the app on a clean Windows system. |
+
+8.1, 8.3, 8.4 and 8.9 can start at once. 8.2 needs 8.1. 8.5 to 8.7 need phase 7's mates (7.3).
+
+Code mode follows SolidCraft's code mode, where an agent sends one program instead of one command per call. Scripts use TypeScript. Python is heavy to bundle, hard to sandbox and slow in the browser build. Lua has no types, agents rarely know Rhai, and OpenSCAD has no fillets or history. A desktop-only Python binding over the same typed commands may come later.
+
+8.3 settles deferred idea H (sheet metal) from D6. For 8.7, FBX is not the target; it often loses the animation on import.
+
+### On hold: finite element analysis (FEA)
+
+FEA stays on hold until the owner gives the go-ahead. If approved, the checkpoint demonstrates and measures the agreed FEA result on the same part the kernel exports. Set the acceptance details before starting.
 
 ## Working rules
 
@@ -344,6 +364,7 @@ These phase 6 results carry into phase 7 as known limits, by the [closing decisi
 ## Open decisions
 
 - Decide where the parts library lives when its files are available. FEA remains on hold until the owner approves it.
+- Agree the test parts and cases for each phase 8 step before it starts.
 
 ### Decided for phase 6 (owner, 5 Dec 2026)
 
@@ -352,7 +373,7 @@ These phase 6 results carry into phase 7 as known limits, by the [closing decisi
 - **D3 Tangent contact (I4).** It is a real gap owned by 6.2 and 6.4, answered as cell-bounded touch points and tangent curves under the bounded-answer rule.
 - **D4 Curve intersections (I5).** Curve against surface is a real gap owned by 6.10 (projection, imprint, up-to-face rays). Curve against curve stays method-only, because the sketch solver covers the 2D cases.
 - **D5 Non-manifold bodies (S7).** No general non-manifold modelling in phase 6. P4's leave-out fix covers the 27 non-manifold census files. Import keeps the manifold part as a checked solid and publishes the rest as named surface bodies.
-- **D6 Deferred feature ideas A to K (6.14).** E, G, I and J stay inside 6.3, 6.5 and 6.8 as their app halves. A (far-side hole stages and callouts), B (two-direction grid pattern) and C (slot and profile-cut presets) join 6.14. D and F wait for later, H (sheet metal) gets its own decision for a later phase, and K is skipped.
+- **D6 Deferred feature ideas A to K (6.14).** E, G, I and J stay inside 6.3, 6.5 and 6.8 as their app halves. A (far-side hole stages and callouts), B (two-direction grid pattern) and C (slot and profile-cut presets) join 6.14. D and F wait for later, H (sheet metal) waits for a later phase, now step 8.3 (20 Dec 2026), and K is skipped.
 - **D7 Taking code from solidcore.** Lanes may adapt solidcore and SolidCraft code under Apache-2.0 with attribution (licence text, NOTICE and THIRD-PARTY rows). Never take OpenCASCADE code.
 
 ### Decided for the phase 6 close (owner, 17 and 18 Dec 2026)

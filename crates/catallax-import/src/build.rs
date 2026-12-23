@@ -437,6 +437,18 @@ fn build_source_faces(
     Ok(faces)
 }
 
+/// Whether a solid has an ellipse or hyperbola that nothing places on its
+/// faces yet.
+pub(crate) fn lacks_conics(solid: &Solid) -> bool {
+    derived::for_faces(&solid.faces, None).is_none()
+        && solid
+            .faces
+            .iter()
+            .flat_map(|face| &face.loops)
+            .flat_map(|bound| &bound.edges)
+            .any(|edge| matches!(edge.curve, Curve::Ellipse(..) | Curve::Hyperbola(..)))
+}
+
 /// Whether every line and circle of an analytic solid lies on its faces and
 /// ends on its vertices: what the builder asks of each edge, asked before the
 /// costly face-pair proofs. Seams are left out, as the builder leaves them out.

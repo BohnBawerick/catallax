@@ -37,7 +37,7 @@ use catallax_shapes::{
 };
 use catallax_topology::Model;
 
-mod meeting;
+pub(super) mod meeting;
 
 use super::{Builder, check_on_surface, on_written_curve, point, vector};
 use crate::{Curve, Face as StepFace, ImportRefusal, OrientedEdge, Placement, Surface, Vec3};

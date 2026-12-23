@@ -223,29 +223,37 @@ pub fn apply_source(
         .ok()
         .map(|file| (file, Rational::zero(), None));
     let cleaned = cleaned.map(|(file, moved, feature)| (file, moved, Some(feature)));
-    for (file, moved, feature) in written.into_iter().chain(cleaned) {
-        if format != SourceFormat::Step {
-            break;
-        }
-        let Some(tolerances) = refit_file(&file, source, &moved) else {
-            continue;
-        };
-        let mut candidate = model.clone();
-        if let Ok(imported) = apply_file(
-            &mut candidate,
-            file,
-            &sha,
-            name,
-            options,
-            decisions,
-            step,
-            Attempt::Refitted {
-                tolerances,
-                cleaned: feature.map(|feature| (moved, feature)),
-            },
-        ) {
-            *model = candidate;
-            return Ok(imported);
+    let readings: Vec<_> = written.into_iter().chain(cleaned).collect();
+    // Vertices that no refitted flat or cylinder holds are placed where their
+    // edges and faces meet, once keeping every vertex has failed.
+    for placed in [false, true] {
+        for (file, moved, feature) in &readings {
+            if format != SourceFormat::Step {
+                break;
+            }
+            let attempt = catallax_numbers::refund_on_refusal(|| {
+                let tolerances = refit_file(file, source, moved, placed).ok_or(())?;
+                let mut candidate = model.clone();
+                let imported = apply_file(
+                    &mut candidate,
+                    file.clone(),
+                    &sha,
+                    name,
+                    options,
+                    decisions,
+                    step,
+                    Attempt::Refitted {
+                        tolerances,
+                        cleaned: feature.clone().map(|feature| (moved.clone(), feature)),
+                    },
+                )
+                .map_err(|_| ())?;
+                Ok::<_, ()>((candidate, imported))
+            });
+            if let Ok((candidate, imported)) = attempt {
+                *model = candidate;
+                return Ok(imported);
+            }
         }
     }
     Err(error)
@@ -254,15 +262,24 @@ pub fn apply_source(
 /// Refits every solid of `file` that misses its own vertices, for the builds
 /// of the open scope, and gives the movement of each face. `None` unless every
 /// miss is refitted within the tolerance the file states, counting the distance
-/// a cleanup already `moved` its faces.
-fn refit_file(file: &StepFile, source: &[u8], moved: &Rational) -> Option<Vec<FaceTolerance>> {
+/// a cleanup already `moved` its faces. With `placed`, a vertex no refitted
+/// face holds goes where its edges and faces meet.
+fn refit_file(
+    file: &StepFile,
+    source: &[u8],
+    moved: &Rational,
+    placed: bool,
+) -> Option<Vec<FaceTolerance>> {
     if !file.surface_models.is_empty() {
         return None;
     }
     let missing: Vec<&Solid> = file
         .solids
         .iter()
-        .filter(|solid| crate::build::check_incidence(solid).is_err())
+        .filter(|solid| {
+            crate::build::check_incidence(solid).is_err()
+                || (placed && crate::build::lacks_conics(solid))
+        })
         .collect();
     if missing.is_empty() {
         return None;
@@ -271,7 +288,7 @@ fn refit_file(file: &StepFile, source: &[u8], moved: &Rational) -> Option<Vec<Fa
     let mut dec = crate::request::decider();
     let mut tolerances = Vec::new();
     for solid in missing {
-        let refit = crate::build::refit::refit(solid, &stated, moved, &mut dec)?;
+        let refit = crate::build::refit::refit(solid, &stated, moved, placed, &mut dec)?;
         crate::build::derived::keep(&solid.faces, refit.derived);
         tolerances.extend(refit.tolerances);
     }

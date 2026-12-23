@@ -18,13 +18,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_intersect::{Component, CurveForm, CurveSurface, SurfacePair};
 use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{
-    Circle, Curve as GeomCurve, CurveId, Ellipse, IntersectionCurve, Line, Point3, SurfaceId,
-    Vector3,
+    Circle, Curve as GeomCurve, CurveId, Ellipse, IntersectionCurve, Line, Point3, PointDef,
+    PointId, Surface as Carrier, SurfaceId, Vector3,
 };
 use catallax_topology::Model;
 
 use super::{
-    BITS, Derived, Near, Section, cross, dot, enclose, enclose_vector, exact, gap, minus, near,
+    BITS, Derived, Near, Section, cross, dot, enclose, enclose_vector, exact, gap, minus,
     near_curve, near_point, root, written_geometry,
 };
 use crate::build::{Builder, chains, check_on_surface, on_written_curve};
@@ -57,6 +57,8 @@ struct Joint<'f> {
 
 #[derive(Clone)]
 enum Built {
+    /// A curve already proved on both faces and through both written ends.
+    Held(GeomCurve),
     Closed(GeomCurve),
     Section(Section),
 }
@@ -65,6 +67,31 @@ impl Joint<'_> {
     fn ring(&self) -> bool {
         self.edge.start.point == self.edge.end.point
     }
+
+    /// Whether a written end of the edge lies on the built edge as it is.
+    fn holds(&self, p: &Vec3) -> bool {
+        match &self.built {
+            None => on_written_curve(&self.edge.curve, p),
+            Some(Built::Held(_)) => true,
+            Some(_) => false,
+        }
+    }
+}
+
+/// The solid a rebuild starts from.
+pub(in crate::build) struct Given<'f> {
+    pub faces: &'f [StepFace],
+    /// The built carrier of each face.
+    pub carriers: Vec<Carrier>,
+    /// Edges already proved on both their faces: `None` as written, or the
+    /// curve through both written ends that replaces the written one.
+    pub held: BTreeMap<&'f str, Option<GeomCurve>>,
+}
+
+/// A rebuilt solid, and how far each rebuilt edge lies from its written one.
+pub(in crate::build) struct Rebuilt {
+    pub derived: Derived,
+    pub moved: BTreeMap<String, Rational>,
 }
 
 /// The edges of a solid that join two different faces. `None` for a solid with
@@ -107,35 +134,66 @@ pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Der
         return Ok(None);
     };
     dec.charge_work(found.len() as u64)?;
-    let placed = |edge: &OrientedEdge, users: &[usize]| {
-        matches!(edge.curve, Curve::Line(..) | Curve::Circle(..))
-            && users
-                .iter()
-                .all(|&index| check_on_surface(&faces[index], edge).is_ok())
-    };
-    let on_written = |edge: &OrientedEdge| {
-        [&edge.start.point, &edge.end.point]
-            .iter()
-            .all(|p| on_written_curve(&edge.curve, p))
-    };
+    let held: BTreeMap<&str, Option<GeomCurve>> = found
+        .iter()
+        .filter(|(_, (edge, users))| {
+            matches!(edge.curve, Curve::Line(..) | Curve::Circle(..))
+                && users
+                    .iter()
+                    .all(|&index| check_on_surface(&faces[index], edge).is_ok())
+        })
+        .map(|(name, _)| (*name, None))
+        .collect();
     if found
-        .values()
-        .all(|(edge, users)| placed(edge, users) && on_written(edge))
+        .iter()
+        .all(|(name, (edge, _))| held.contains_key(name) && on_written(edge))
     {
         return Ok(None);
     }
-
-    let mut model = Model::new();
-    let carriers = {
-        let mut builder = Builder::with_deadline(&mut model, true, None);
-        faces
-            .iter()
-            .map(|face| builder.surface(face))
-            .collect::<Result<Vec<_>, _>>()
-    };
-    let Ok(carriers) = carriers else {
+    let Some(carriers) = carriers(faces) else {
         return Ok(None);
     };
+    let given = Given {
+        faces,
+        carriers,
+        held,
+    };
+    Ok(rebuild(given, dec)?.map(|rebuilt| rebuilt.derived))
+}
+
+/// Whether both written ends of an edge lie on its written line or circle.
+fn on_written(edge: &OrientedEdge) -> bool {
+    [&edge.start.point, &edge.end.point]
+        .iter()
+        .all(|p| on_written_curve(&edge.curve, p))
+}
+
+/// Each face's own carrier.
+pub(in crate::build) fn carriers(faces: &[StepFace]) -> Option<Vec<Carrier>> {
+    let mut model = Model::new();
+    let mut builder = Builder::with_deadline(&mut model, true, None);
+    faces
+        .iter()
+        .map(|face| builder.surface(face).ok())
+        .collect()
+}
+
+/// Rebuilds every edge that is not held where its two faces meet, then every
+/// corner that a rebuilt edge moved.
+pub(in crate::build) fn rebuild(
+    given: Given<'_>,
+    dec: &mut Decider,
+) -> Result<Option<Rebuilt>, Refusal> {
+    let Given {
+        faces,
+        carriers,
+        held,
+    } = given;
+    let Some(found) = joints(faces) else {
+        return Ok(None);
+    };
+    let mut model = Model::new();
+    let mut moved: BTreeMap<String, Rational> = BTreeMap::new();
     let surfaces: Vec<SurfaceId> = carriers
         .iter()
         .map(|carrier| model.geom_mut().add_surface(carrier.clone()))
@@ -144,14 +202,22 @@ pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Der
     let mut joints: BTreeMap<&str, Joint> = BTreeMap::new();
     for (name, (edge, users)) in found {
         let pair = [users[0], users[1]];
-        let (curve, built) = if placed(edge, &users) {
-            let geometry = written_geometry(&edge.curve).expect("a line or circle");
-            (model.geom_mut().add_curve(geometry), None)
-        } else {
-            match meeting(&mut model, faces, &surfaces, edge, pair, dec)? {
-                Some((curve, built)) => (curve, Some(built)),
-                None => return Ok(None),
+        let (curve, built) = match held.get(name) {
+            Some(None) => {
+                let geometry = written_geometry(&edge.curve).expect("a line or circle");
+                (model.geom_mut().add_curve(geometry), None)
             }
+            Some(Some(geometry)) => (
+                model.geom_mut().add_curve(geometry.clone()),
+                Some(Built::Held(geometry.clone())),
+            ),
+            None => match meeting(&mut model, faces, &surfaces, edge, pair, dec)? {
+                Some((curve, built, distance)) => {
+                    moved.insert(name.to_owned(), distance);
+                    (curve, Some(built))
+                }
+                None => return Ok(None),
+            },
         };
         joints.insert(
             name,
@@ -199,15 +265,21 @@ pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Der
             return Ok(None);
         }
         let at: Vec<&Joint> = names.iter().map(|name| &joints[name]).collect();
-        if at
-            .iter()
-            .all(|joint| joint.built.is_none() && on_written_curve(&joint.edge.curve, p))
-        {
+        if at.iter().all(|joint| joint.holds(p)) {
             continue;
         }
         let Some(position) = corner(&mut model, &surfaces, &at, p, dec)? else {
             return Ok(None);
         };
+        let Some(slid) = length(&minus(&enclose(&position, dec)?, &exact(p))) else {
+            return Ok(None);
+        };
+        for name in names {
+            let most = moved
+                .entry((*name).to_owned())
+                .or_insert_with(Rational::zero);
+            *most = most.clone() + slid.hi();
+        }
         points.insert(p.clone(), position);
         touched.extend(at.iter().flat_map(|joint| joint.faces));
     }
@@ -226,7 +298,7 @@ pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Der
         };
         touched.extend(joint.faces);
         match built {
-            Built::Closed(geometry) => {
+            Built::Held(geometry) | Built::Closed(geometry) => {
                 derived.curves.insert(name.to_owned(), geometry);
             }
             Built::Section(section) => {
@@ -243,11 +315,12 @@ pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Der
         .into_iter()
         .map(|index| faces[index].name.clone())
         .collect();
-    Ok(Some(derived))
+    Ok(Some(Rebuilt { derived, moved }))
 }
 
 /// The one component of two faces' intersection that stays within 1 nm of the
-/// written edge, running the way the edge's written curve runs.
+/// written edge, running the way the edge's written curve runs, and a bound on
+/// how far it lies from the written edge.
 fn meeting(
     model: &mut Model,
     faces: &[StepFace],
@@ -255,7 +328,7 @@ fn meeting(
     edge: &OrientedEdge,
     [a, b]: [usize; 2],
     dec: &mut Decider,
-) -> Result<Option<(CurveId, Built)>, Refusal> {
+) -> Result<Option<(CurveId, Built, Rational)>, Refusal> {
     let answer = match catallax_intersect::intersect_surfaces(
         model.geom_mut(),
         surfaces[a],
@@ -275,14 +348,14 @@ fn meeting(
             continue;
         };
         let form = catallax_intersect::curve_form(model.geom(), curve, dec)?;
-        let Some(same) = beside(edge, &form, dec)? else {
+        let Some((same, distance)) = beside(edge, &form, dec)? else {
             continue;
         };
-        if found.replace((curve, form, same)).is_some() {
+        if found.replace((curve, form, same, distance)).is_some() {
             return Ok(None);
         }
     }
-    let Some((curve, form, same)) = found else {
+    let Some((curve, form, same, distance)) = found else {
         return Ok(None);
     };
     if let GeomCurve::Intersection(branch) = model.geom().curve(curve).clone() {
@@ -305,7 +378,7 @@ fn meeting(
                     faces: order.map(|index| faces[index].name.clone()),
                     witness,
                 };
-                return Ok(Some((curve, Built::Section(section))));
+                return Ok(Some((curve, Built::Section(section), distance)));
             }
         }
         return Ok(None);
@@ -348,7 +421,7 @@ fn meeting(
         }),
         _ => return Ok(None),
     };
-    Ok(Some((curve, Built::Closed(built))))
+    Ok(Some((curve, Built::Closed(built), distance)))
 }
 
 /// Whether a direction along the built curve at one of its points is the
@@ -398,7 +471,7 @@ fn corner(
     let mut curves = Vec::new();
     for joint in at {
         // The simplest curve gives the simplest coordinates.
-        let rank = match catallax_intersect::curve_form(model.geom(), joint.curve, dec)? {
+        let rank: u8 = match catallax_intersect::curve_form(model.geom(), joint.curve, dec)? {
             CurveForm::Line { .. } => 0,
             CurveForm::Circle { .. } => 1,
             _ => 2,
@@ -406,6 +479,12 @@ fn corner(
         curves.push((rank, joint.curve, joint.faces));
     }
     curves.sort_by_key(|(rank, ..)| *rank);
+    let written = model
+        .geom_mut()
+        .add_point(PointDef::Explicit(crate::build::point(p)));
+    if meets_all(model, surfaces, &curves, &faces, written, dec) {
+        return Ok(Some(model.geom().position(written)));
+    }
     let mut found = None;
     'search: for &(_, curve, on) in &curves {
         for &face in faces.iter().filter(|face| !on.contains(face)) {
@@ -449,29 +528,34 @@ fn corner(
             if near_point(&position, p, dec)? != Near::Within {
                 return Ok(None);
             }
-            model
-                .geom_mut()
-                .add_point(catallax_shapes::PointDef::Explicit(position))
+            model.geom_mut().add_point(PointDef::Explicit(position))
         }
         None => return Ok(None),
     };
-    for (_, curve, _) in &curves {
-        if !matches!(
+    Ok(meets_all(model, surfaces, &curves, &faces, point, dec)
+        .then(|| model.geom().position(point)))
+}
+
+/// Whether a point is proved to lie on every edge and face at a corner.
+fn meets_all(
+    model: &Model,
+    surfaces: &[SurfaceId],
+    curves: &[(u8, CurveId, [usize; 2])],
+    faces: &BTreeSet<usize>,
+    point: PointId,
+    dec: &mut Decider,
+) -> bool {
+    curves.iter().all(|(_, curve, _)| {
+        matches!(
             catallax_intersect::on_curve(model.geom(), *curve, point, dec),
             Outcome::ProvenCoincident(_)
-        ) {
-            return Ok(None);
-        }
-    }
-    for &face in &faces {
-        if !matches!(
+        )
+    }) && faces.iter().all(|&face| {
+        matches!(
             model.geom().side(surfaces[face], point, dec),
             Outcome::ProvenCoincident(_)
-        ) {
-            return Ok(None);
-        }
-    }
-    Ok(Some(model.geom().position(point)))
+        )
+    })
 }
 
 /// The point of a line or circle nearest a written point.
@@ -568,16 +652,21 @@ fn axis_gap(a: &Balls, b: &Balls) -> Option<(Ball, bool)> {
 }
 
 /// Whether a component stays within 1 nm of the written edge along all of the
-/// edge, and then whether both run the same way. `None` when it does not, or
-/// when that is not decided.
-fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option<bool>, Refusal> {
+/// edge. Then whether both run the same way, and a bound on the distance.
+/// `None` when it does not, or when that is not decided.
+fn beside(
+    edge: &OrientedEdge,
+    form: &CurveForm,
+    dec: &Decider,
+) -> Result<Option<(bool, Rational)>, Refusal> {
     let radius = |squared: &Real| Ok::<_, Refusal>(root(&dec.enclose_at(squared, BITS)?));
     let ball = |q: &Rational| Ball::from_rational(q, BITS);
     let one = ball(&Rational::one());
     // The centre's movement and each axis vector's, times the most its
     // coefficient reaches on the arc, bound every point's movement.
-    let moved = |center: Ball, x: Ball, y: Ball, reach: &Ball| {
-        near(Some((&center + &(&(&x + &y) * reach)).square())) == Near::Within
+    let bound = |center: Ball, x: Ball, y: Ball, reach: &Ball| {
+        let distance = (&center + &(&(&x + &y) * reach)).hi();
+        (distance < gap()).then_some(distance)
     };
     Ok(match (&edge.curve, form) {
         (Curve::Line(_, direction), CurveForm::Line { origin, dir }) => {
@@ -585,14 +674,24 @@ fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option
                 origin: origin.clone(),
                 dir: dir.clone(),
             });
+            let direct = enclose_vector(dir, dec)?;
+            let mut most = Rational::zero();
             for end in [&edge.start.point, &edge.end.point] {
                 if near_curve(&line, end, dec)? != Near::Within {
                     return Ok(None);
                 }
+                let arm = cross(&minus(&exact(end), &enclose(origin, dec)?), &direct);
+                let distance = length(&arm)
+                    .zip(length(&direct))
+                    .and_then(|(arm, along)| arm.checked_div(&along));
+                let Some(distance) = distance else {
+                    return Ok(None);
+                };
+                most = most.max(distance.hi());
             }
-            dot(&enclose_vector(dir, dec)?, &exact(direction))
+            dot(&direct, &exact(direction))
                 .sign()
-                .map(|sign| sign == StrictSign::Positive)
+                .map(|sign| (sign == StrictSign::Positive, most))
         }
         (
             Curve::Circle(p, r),
@@ -622,7 +721,8 @@ fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option
             };
             let change = &s - &ball(r);
             let change = root(&change.square()).unwrap_or(change);
-            moved(center, change, &turn * &ball(r), &one).then_some(sign == StrictSign::Positive)
+            bound(center, change, &turn * &ball(r), &one)
+                .map(|distance| (sign == StrictSign::Positive, distance))
         }
         (
             Curve::Circle(p, r),
@@ -660,7 +760,7 @@ fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option
             ) else {
                 return Ok(None);
             };
-            moved(center, x, y, &one).then_some(sign == StrictSign::Positive)
+            bound(center, x, y, &one).map(|distance| (sign == StrictSign::Positive, distance))
         }
         (
             Curve::Ellipse(p, first, second),
@@ -698,7 +798,7 @@ fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option
             ) else {
                 return Ok(None);
             };
-            moved(center, x, y, &one).then_some(sign == StrictSign::Positive)
+            bound(center, x, y, &one).map(|distance| (sign == StrictSign::Positive, distance))
         }
         (
             Curve::Hyperbola(p, first, second),
@@ -739,8 +839,10 @@ fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option
                 return Ok(None);
             };
             // Both name the same branch, and each runs towards its own y.
-            (facing == (*branch == StrictSign::Positive) && moved(center, x, y, &reach))
-                .then_some(same)
+            if facing != (*branch == StrictSign::Positive) {
+                return Ok(None);
+            }
+            bound(center, x, y, &reach).map(|distance| (same, distance))
         }
         _ => None,
     })

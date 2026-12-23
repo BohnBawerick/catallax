@@ -75,7 +75,7 @@ An independent judge (rays against signed distances of the exact solids, 41 poin
 | --- | ---: | ---: |
 | Views | 10,318 | 10,318 |
 | Wrong strokes | 234 | 1 |
-| Work of the single-body views | 11,473M | 10,027M |
+| Work of the single-body views | 11,473M | 10,026M |
 
 The stroke still counted wrong is the same before and after: one judged point of an edge between two balls, 0.0045 mm deep, next to a cut.
 

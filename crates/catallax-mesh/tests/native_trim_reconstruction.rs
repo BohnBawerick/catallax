@@ -895,21 +895,18 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
         "SPHERICAL_SURFACE('',#{placement},{})",
         real(radius)
     ));
-    let mut bounds = Vec::new();
-    let mut faces = Vec::new();
-    for normal in [[1.0, 0.0, 0.0]] {
-        let center = normal.map(|value: f64| value * depth);
-        let placement = step.placement(center, normal, [0.0, 0.0, 1.0]);
-        let circle = step.add(format!("CIRCLE('',#{placement},{})", real(rim)));
-        let vertex = step.vertex([center[0], center[1], rim]);
-        let edge = step.edge(vertex, vertex, circle);
-        bounds.push(step.bound(&[(edge, false)], false));
-        let plane = step.add(format!("PLANE('',#{placement})"));
-        let bound = step.bound(&[(edge, true)], true);
-        faces.push(step.face(&[bound], plane, true));
-    }
-    let ball = step.face(&bounds, sphere, true);
-    faces.push(ball);
+    let normal = [1.0, 0.0, 0.0];
+    let center = [depth, 0.0, 0.0];
+    let placement = step.placement(center, normal, [0.0, 0.0, 1.0]);
+    let circle = step.add(format!("CIRCLE('',#{placement},{})", real(rim)));
+    let vertex = step.vertex([depth, 0.0, rim]);
+    let edge = step.edge(vertex, vertex, circle);
+    let plane = step.add(format!("PLANE('',#{placement})"));
+    let pocket_bound = step.bound(&[(edge, true)], true);
+    let pocket = step.face(&[pocket_bound], plane, true);
+    let ball_bound = step.bound(&[(edge, false)], false);
+    let ball = step.face(&[ball_bound], sphere, true);
+    let faces = [pocket, ball];
     let source = step.solid(&faces, false);
     let import = tolerant::admission::import_step(
         source.as_bytes(),

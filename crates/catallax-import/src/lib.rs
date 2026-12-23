@@ -52,6 +52,7 @@ mod planar_deviation;
 mod planar_incidence;
 /// Read and edit AP242 manufacturing information.
 pub mod pmi;
+mod prism;
 mod recognize;
 /// The tolerance a Catallax numerical export records in its file.
 pub mod recorded;

@@ -26,6 +26,9 @@ const FAR_MM: f64 = 0.001;
 /// finer one a search starts again from when the first leaves it far.
 const GRID: usize = 5;
 const FINE_GRID: usize = 9;
+/// The work one file's repeated searches may use: a tenth of the default
+/// allowance, so that they cannot keep a file from opening.
+const RESTART_WORK: u64 = 2_000_000;
 /// The error a display sample may carry, from rounding and from a reduced
 /// periodic parameter together: a tenth of the width projection stops at. A
 /// sample binary64 cannot place this well is enclosed.
@@ -62,11 +65,34 @@ pub struct NativeProjection {
     pub iterations: usize,
     /// Whether the sampled residual reached the numerical stopping width.
     pub converged: bool,
-    /// Whether the search ended at a nearest point: the residual is then a
-    /// distance between the two. A search that ended anywhere else measured
-    /// nothing, and its residual says only where it gave up.
+    /// Whether the search ended at a nearest point: the residual is then the
+    /// gap there. A search that ended anywhere else still found a point of the
+    /// carrier, so its residual is only an upper bound on the gap.
     #[serde(skip)]
     pub settled: bool,
+}
+
+impl NativeProjection {
+    /// Whether this is a better answer than `other`: nearer, and not a point
+    /// where a search gave up in place of a nearest point.
+    fn replaces(&self, other: &Self) -> bool {
+        self.residual_mm < other.residual_mm && (self.settled || !other.settled)
+    }
+}
+
+/// What repeated searches have used in one file, and the widest gap they hold
+/// at the place now being fitted.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Restarts {
+    spent: u64,
+    held_mm: f64,
+}
+
+impl Restarts {
+    /// Moves to another edge use or vertex, where no gap is held yet.
+    pub(super) fn next_place(&mut self) {
+        self.held_mm = 0.0;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -873,41 +899,83 @@ impl Carrier {
             .ok_or_else(|| broken("no finite sample on any retained native chart"))
     }
 
-    /// Searches again where `best` lies far off or is no foot point, from the
-    /// grid samples nearest the target over every chart. The first search
-    /// takes the seed's own foot point, or refines one sample of each chart
-    /// and stops on that chart's limits, so a surface that passes near a point
-    /// twice can hold it on the wrong side. For callers about to take the
+    /// Searches again where `best` lies far off or is no foot point. The first
+    /// search takes the seed's own foot point, or refines one sample of each
+    /// chart and stops on that chart's limits, so a surface that passes near a
+    /// point twice can hold it on the wrong side. For callers about to take the
     /// residual as a measured gap.
+    ///
+    /// A real gap leaves every point of an edge far off, and no search finds it
+    /// nearer. So once a gap is held at a place, only one twice as wide is
+    /// looked into again there, and a file's searches share one allowance. Past
+    /// it a far foot point stands as the first search found it.
     fn search_again(
         &self,
         target: [f64; 3],
         mut best: NativeProjection,
+        restarts: &mut Restarts,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
-        if best.converged || (best.settled && best.residual_mm <= FAR_MM) {
+        let far = FAR_MM.max(2.0 * restarts.held_mm);
+        if best.converged || (best.settled && best.residual_mm <= far) {
             return Ok(best);
         }
+        let used = || catallax_numbers::current_operation_work().used;
+        let before = used();
+        if restarts.spent < RESTART_WORK {
+            let stop = before.saturating_add(RESTART_WORK - restarts.spent);
+            if let Some(found) = self.restart(target, best.settled, stop, dec)?
+                && found.replaces(&best)
+            {
+                best = found;
+            }
+        }
+        best.settled = best.settled || self.at_limit(&best, target, dec)?;
+        restarts.spent = restarts.spent.saturating_add(used().saturating_sub(before));
+        if best.settled {
+            restarts.held_mm = restarts.held_mm.max(best.residual_mm);
+        }
+        Ok(best)
+    }
+
+    /// The nearest point found from the grid samples of every chart, nearest
+    /// samples first, until one is on the target or the request has used
+    /// `stop` units. With `settled`, only nearest points count.
+    fn restart(
+        &self,
+        target: [f64; 3],
+        settled: bool,
+        stop: u64,
+        dec: &mut Decider,
+    ) -> Result<Option<NativeProjection>, Error> {
+        let mut nearest: Option<NativeProjection> = None;
         for count in [GRID, FINE_GRID] {
             let mut starts = Vec::new();
             for chart in 0..self.charts.len() {
                 for station in self.stations(chart, count, target, dec)? {
+                    if catallax_numbers::current_operation_work().used >= stop {
+                        return Ok(nearest);
+                    }
                     starts.extend(self.initial_projection(target, station, None, dec)?);
                 }
             }
             starts.sort_by(|a, b| a.residual_mm.total_cmp(&b.residual_mm));
             for start in starts {
-                let found = self.refine_from(target, start, true, dec)?;
-                if found.residual_mm < best.residual_mm {
-                    best = found;
+                if catallax_numbers::current_operation_work().used >= stop {
+                    return Ok(nearest);
                 }
-                if best.converged {
-                    return Ok(best);
+                let found = self.refine_from(target, start, true, dec)?;
+                if (found.settled || !settled)
+                    && nearest.as_ref().is_none_or(|old| found.replaces(old))
+                {
+                    nearest = Some(found);
+                }
+                if found.converged {
+                    return Ok(nearest);
                 }
             }
         }
-        best.settled = best.settled || self.at_limit(&best, target, dec)?;
-        Ok(best)
+        Ok(nearest)
     }
 
     /// Whether a sample that is no foot point is the nearest because the
@@ -1389,24 +1457,24 @@ impl NativeSurface {
         &self,
         point_mm: [f64; 3],
         projection: NativeProjection,
+        restarts: &mut Restarts,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
         #[cfg(test)]
         if LOSE_SEARCHES.get() {
             return Ok(NativeProjection {
-                residual_mm: 2.0,
                 converged: false,
                 settled: false,
                 ..projection
             });
         }
-        self.0.search_again(point_mm, projection, dec)
+        self.0.search_again(point_mm, projection, restarts, dec)
     }
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Makes every search on a surface end without a nearest point.
+    /// Makes no search on a surface settle, wherever its first one ended.
     pub(crate) static LOSE_SEARCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1606,9 +1674,10 @@ impl NativeCurve {
         &self,
         point_mm: [f64; 3],
         projection: NativeProjection,
+        restarts: &mut Restarts,
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
-        self.0.search_again(point_mm, projection, dec)
+        self.0.search_again(point_mm, projection, restarts, dec)
     }
 }
 

@@ -263,7 +263,8 @@ pub fn apply_source(
 /// of the open scope, and gives the movement of each face. `None` unless every
 /// miss is refitted within the tolerance the file states, counting the distance
 /// a cleanup already `moved` its faces. With `placed`, a vertex no refitted
-/// face holds goes where its edges and faces meet.
+/// face holds goes where its edges and faces meet. Refits of an earlier attempt
+/// are dropped first, and none is kept unless every one succeeds.
 fn refit_file(
     file: &StepFile,
     source: &[u8],
@@ -273,6 +274,7 @@ fn refit_file(
     if !file.surface_models.is_empty() {
         return None;
     }
+    crate::build::derived::forget_refits();
     let missing: Vec<&Solid> = file
         .solids
         .iter()
@@ -286,10 +288,16 @@ fn refit_file(
     }
     let stated = crate::recognize::stated_tolerance_mm(source)?;
     let mut dec = crate::request::decider();
+    let refits = missing
+        .into_iter()
+        .map(|solid| {
+            let refit = crate::build::refit::refit(solid, &stated, moved, placed, &mut dec)?;
+            Some((solid, refit))
+        })
+        .collect::<Option<Vec<_>>>()?;
     let mut tolerances = Vec::new();
-    for solid in missing {
-        let refit = crate::build::refit::refit(solid, &stated, moved, placed, &mut dec)?;
-        crate::build::derived::keep(&solid.faces, refit.derived);
+    for (solid, refit) in refits {
+        crate::build::derived::keep_refit(&solid.faces, refit.derived);
         tolerances.extend(refit.tolerances);
     }
     Some(tolerances)

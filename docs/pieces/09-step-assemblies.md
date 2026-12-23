@@ -37,7 +37,8 @@ AP203, AP214 and AP242 write product structure with the same entities.
 
 Each part comes as a STEP file that holds that part alone, in its own
 coordinates, under the source file's entity numbers, with its colours, layers
-and manufacturing information. `open` opens each through
+and manufacturing information. A style or layer list that covers several parts
+is cut to each part's own entries. `open` opens each through
 `tolerant::opened::open_step`, the ordinary STEP import, under the step id
 `import`. An application keeps the file as it keeps any imported part.
 
@@ -48,8 +49,8 @@ with its error. The other parts open.
 
 Placements are rigid. A mirrored or scaled copy is never built as distorted
 geometry: it is left out and named. So is an occurrence whose position cannot
-be read, a part without geometry, and an occurrence that would make an assembly
-contain itself. An assembly whose parts are in other files is refused. PMI that
+be read, a part without geometry, every copy of a definition with nothing left
+in it, and an occurrence that would make an assembly contain itself. An assembly whose parts are in other files is refused. PMI that
 belongs to an assembly, tessellated STEP and per-occurrence colours are not
 read.
 
@@ -61,7 +62,8 @@ answered, or the application's ordinary STEP export of a part it built or
 edited, exact or numerical. The writer copies that file's entities, names its
 product, and adds the usage and placement records. Geometry is not rebuilt. A
 colour given for a part is added to its solids unless they already have it. A
-structure whose root is a part is written as that part's file, byte for byte.
+structure whose root is a part is written as that part's file, byte for byte. A
+part file with an entity number too large to renumber is refused.
 
 `catallax_step::assembly::write_step_assembly` and
 `catallax_import::assembly::read_step_assembly` are unchanged entries for

@@ -256,6 +256,18 @@ enum Unplaced {
     Scaled,
 }
 
+/// The x axis of a frame about `z` that leaves it out, by the part reader's
+/// rule (ISO 10303-42): +X, or +Y when `z` is exactly +X or -X. It is returned
+/// square to `z`, by cross products that stay accurate when `z` is near +X.
+fn default_x(z: Vector) -> Vector {
+    let reference = if z[1] == 0. && z[2] == 0. {
+        [0., 1., 0.]
+    } else {
+        [1., 0., 0.]
+    };
+    cross(cross(z, reference), z)
+}
+
 /// The motion a placement frame or transformation operator describes, with its
 /// origin in millimetres.
 fn frame_motion(graph: &Graph, frame: Frame, fallback: f64) -> Result<Motion, Unplaced> {
@@ -276,11 +288,7 @@ fn frame_motion(graph: &Graph, frame: Frame, fallback: f64) -> Result<Motion, Un
         let z = across(z, &[]).ok_or(Unreadable)?;
         let x = direction(graph, args.get(3))
             .ok_or(Unreadable)?
-            .unwrap_or(if z[0].abs() < 0.9 {
-                [1., 0., 0.]
-            } else {
-                [0., 1., 0.]
-            });
+            .unwrap_or_else(|| default_x(z));
         let x = across(x, &[z]).ok_or(Unreadable)?;
         return Ok(Motion {
             columns: [x, cross(z, x), z],
@@ -311,11 +319,7 @@ fn frame_motion(graph: &Graph, frame: Frame, fallback: f64) -> Result<Motion, Un
     let axis = |index: usize| direction(graph, args.get(index)).ok_or(Unreadable);
     // ISO 10303-42 base_axis for three dimensions.
     let w = across(axis(at + 2)?.unwrap_or([0., 0., 1.]), &[]).ok_or(Unreadable)?;
-    let u = axis(at - 2)?.unwrap_or(if w[0].abs() < 0.9 {
-        [1., 0., 0.]
-    } else {
-        [0., 1., 0.]
-    });
+    let u = axis(at - 2)?.unwrap_or_else(|| default_x(w));
     let u = across(u, &[w]).ok_or(Unreadable)?;
     let v = axis(at - 1)?.unwrap_or([0., 1., 0.]);
     let v = across(v, &[w, u]).unwrap_or_else(|| cross(w, u));
@@ -424,6 +428,41 @@ fn places(entity: &Entity) -> bool {
     })
 }
 
+/// Records that list styled or layered items. A writer may make one for every
+/// part at once.
+fn lists_items(entity: &Entity) -> bool {
+    entity.parts.iter().any(|(kind, _)| {
+        matches!(
+            kind.as_str(),
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"
+                | "MECHANICAL_DESIGN_SHADED_PRESENTATION_REPRESENTATION"
+                | "DRAUGHTING_MODEL"
+                | "PRESENTATION_LAYER_ASSIGNMENT"
+                | "INVISIBILITY"
+        )
+    })
+}
+
+/// The geometry items and everything they are made of, short of the entities
+/// that parts share.
+fn under_geometry(graph: &Graph, tree: &Tree, definition: &tree::Definition) -> BTreeSet<u64> {
+    let mut found = geometry(graph, tree, definition);
+    let mut pending: Vec<u64> = found.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        let Some(entity) = graph.get(&id) else {
+            continue;
+        };
+        for used in entity_refs(entity) {
+            let own = !tree.mapped.contains(&used)
+                && graph.get(&used).is_some_and(|e| !is_shared(e.type_name()));
+            if own && found.insert(used) {
+                pending.push(used);
+            }
+        }
+    }
+    found
+}
+
 struct Splitter<'a> {
     graph: &'a Graph,
     tree: &'a Tree,
@@ -438,7 +477,12 @@ struct Splitter<'a> {
 }
 
 impl<'a> Splitter<'a> {
-    fn new(graph: &'a Graph, tree: &'a Tree, header: &'a str) -> Self {
+    fn new(
+        graph: &'a Graph,
+        tree: &'a Tree,
+        header: &'a str,
+        dec: &mut Decider,
+    ) -> Result<Self, ImportRefusal> {
         let mut users = BTreeMap::<u64, Vec<u64>>::new();
         for (&id, entity) in graph {
             for used in entity_refs(entity) {
@@ -449,13 +493,16 @@ impl<'a> Splitter<'a> {
         for (&id, definition) in &tree.definitions {
             let formation = arg(graph, id, "PRODUCT_DEFINITION", 2);
             let product = formation.and_then(|f| graph.get(&f)?.parts[0].1.get(2).and_then(as_ref));
+            let inside = under_geometry(graph, tree, definition);
+            dec.charge_work(inside.len() as u64 + 1)
+                .map_err(crate::recognize::source_error)?;
             let entities = [id]
                 .into_iter()
                 .chain(formation)
                 .chain(product)
                 .chain(definition.shapes.iter().map(|shape| shape.1))
                 .chain(definition.representations.iter().copied())
-                .chain(geometry(graph, tree, definition));
+                .chain(inside);
             for entity in entities {
                 owned.entry(entity).or_default().insert(id);
             }
@@ -465,7 +512,7 @@ impl<'a> Splitter<'a> {
             .filter(|(_, e)| e.part("APPLICATION_PROTOCOL_DEFINITION").is_some())
             .map(|(&id, _)| id)
             .collect();
-        Self {
+        Ok(Self {
             graph,
             tree,
             header,
@@ -473,7 +520,7 @@ impl<'a> Splitter<'a> {
             styles: styles(graph.values()),
             protocols,
             owned,
-        }
+        })
     }
 
     /// The entities `from` reaches that `kept` does not hold, or nothing if
@@ -542,6 +589,8 @@ impl<'a> Splitter<'a> {
         // and manufacturing information.
         let mut pending: Vec<u64> = kept.iter().copied().collect();
         let mut refused = BTreeSet::new();
+        // Lists that also cover other parts, to be cut to this part's entries.
+        let mut trimmed = BTreeSet::new();
         while let Some(member) = pending.pop() {
             if is_shared(self.graph[&member].type_name()) {
                 continue;
@@ -555,24 +604,49 @@ impl<'a> Splitter<'a> {
                         pending.extend(new.iter().copied());
                         kept.extend(new);
                     }
+                    None if lists_items(&self.graph[&user]) => {
+                        trimmed.insert(user);
+                        kept.insert(user);
+                        pending.push(user);
+                        // The list's context, which is named outside its items.
+                        for (_, params) in &self.graph[&user].parts {
+                            for used in params.iter().filter_map(as_ref) {
+                                if let Some(new) = self.reach(used, id, &kept, true) {
+                                    pending.extend(new.iter().copied());
+                                    kept.extend(new);
+                                }
+                            }
+                        }
+                    }
                     None => {
                         refused.insert(user);
                     }
                 }
             }
         }
-        dec.charge_work(kept.len() as u64 + 1)
+        let listed: usize = trimmed
+            .iter()
+            .map(|list| entity_refs(&self.graph[list]).len())
+            .sum();
+        dec.charge_work((kept.len() + listed) as u64 + 1)
             .map_err(crate::recognize::source_error)?;
         let mut out = String::from(self.header);
         out.push_str("DATA;\n");
-        for number in kept {
+        for &number in &kept {
             let mut entity = self.graph[&number].clone();
-            if definition.representations.contains(&number) {
+            let cut = trimmed.contains(&number);
+            if cut || definition.representations.contains(&number) {
                 for (_, params) in &mut entity.parts {
                     for param in params {
                         if let Param::List(items) = param {
                             items.retain(|item| {
-                                as_ref(item).is_none_or(|i| !self.tree.mapped.contains(&i))
+                                as_ref(item).is_none_or(|i| {
+                                    if cut {
+                                        kept.contains(&i)
+                                    } else {
+                                        !self.tree.mapped.contains(&i)
+                                    }
+                                })
                             });
                         }
                     }
@@ -704,7 +778,7 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
         });
     }
     let fallback = source_length_scale(&graph, dec).map_or(1., |q| q.to_f64_nearest());
-    let splitter = Splitter::new(&graph, &tree, header(bytes)?);
+    let splitter = Splitter::new(&graph, &tree, header(bytes)?, dec)?;
     let mut children = BTreeMap::<u64, Vec<u64>>::new();
     for (index, usage) in tree.usages.iter().enumerate() {
         children.entry(usage.parent).or_default().push(index as u64);
@@ -860,7 +934,18 @@ impl Build<'_> {
                     continue;
                 }
             };
+            // The definition is named when it is first found to be empty, and
+            // each later copy here.
+            let known_empty = self.done.get(&usage.child) == Some(&None);
             let Some(definition) = self.definition(usage.child, dec)? else {
+                if known_empty {
+                    self.problem(
+                        &instance,
+                        format!(
+                            "this copy of \"{child_name}\" has nothing to place and was left out"
+                        ),
+                    );
+                }
                 continue;
             };
             components.push(StepComponent {
@@ -1110,14 +1195,21 @@ fn product(
     record
 }
 
-fn renumber(params: &mut [Param], offset: u64) {
+/// A part's entity number after those already written, unless it leaves no
+/// room for the records that follow.
+fn moved(id: u64, offset: u64) -> Option<u64> {
+    offset.checked_add(id).filter(|&n| n <= u64::MAX / 2)
+}
+
+fn renumber(params: &mut [Param], offset: u64) -> Option<()> {
     for param in params {
         match param {
-            Param::Ref(id) => *id += offset,
-            Param::List(list) | Param::Typed(_, list) => renumber(list, offset),
+            Param::Ref(id) => *id = moved(*id, offset)?,
+            Param::List(list) | Param::Typed(_, list) => renumber(list, offset)?,
             _ => {}
         }
     }
+    Some(())
 }
 
 /// Copies one single-part file into the document and names its product.
@@ -1144,12 +1236,18 @@ fn add_part(
         return Err(invalid(format!("part \"{name}\" holds several products")));
     }
     let offset = out.next;
+    let too_large = || {
+        invalid(format!(
+            "part \"{name}\" has an entity number too large to write"
+        ))
+    };
     for (id, mut entity) in std::mem::take(&mut source) {
         for (_, params) in &mut entity.parts {
-            renumber(params, offset);
+            renumber(params, offset).ok_or_else(too_large)?;
         }
-        out.next = out.next.max(offset + id);
-        out.graph.insert(offset + id, entity);
+        let id = moved(id, offset).ok_or_else(too_large)?;
+        out.next = out.next.max(id);
+        out.graph.insert(id, entity);
     }
     // The part's product, or one made for bare geometry.
     let (record, shaped) = match shaped.first() {

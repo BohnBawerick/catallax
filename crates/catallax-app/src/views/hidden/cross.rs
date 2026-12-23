@@ -77,20 +77,24 @@ fn dot2(a: [f64; 2], b: [f64; 2]) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 
-/// Whether every control point lies within `tol` of the chord, so that the
-/// piece does by the convex hull property.
+/// Whether the piece is its chord within `tol`: every control point lies that
+/// near the chord's line, and none goes back along it, or past its end, by
+/// more. A curve seen edge on turns back on its own line, so its piece round
+/// the turn lies on the chord's line but reaches past the chord's end.
 fn flat(ctrl: &[H2], tol: f64) -> bool {
     let (p0, p1) = (cartesian(&ctrl[0]), cartesian(&ctrl[ctrl.len() - 1]));
     let chord = sub2(p1, p0);
     let length = dot2(chord, chord).sqrt();
-    ctrl[1..ctrl.len() - 1].iter().all(|h| {
+    let mut reached = 0.0_f64;
+    ctrl[1..].iter().all(|h| {
         let q = sub2(cartesian(h), p0);
-        let off = if length > 0.0 {
-            cross2(chord, q).abs() / length
+        if length > 0.0 {
+            let along = dot2(chord, q) / length;
+            reached = reached.max(along);
+            cross2(chord, q).abs() / length <= tol && reached - along <= tol
         } else {
-            dot2(q, q).sqrt()
-        };
-        off <= tol
+            dot2(q, q).sqrt() <= tol
+        }
     })
 }
 
@@ -327,9 +331,10 @@ fn polish(
 }
 
 /// Crossings of `a` over `ra` with `b` over `rb` on the sheet, within twice
-/// `tol`: rule T1's floor, widened by the fits of fitted carriers. For
-/// `same`, the stroke against itself: each pair of distinct pieces, and each
+/// `tol`: rule T1's floor, widened by the fits of fitted carriers. With
+/// `turns`, the stroke against itself: each pair of distinct pieces, and each
 /// piece against itself through [`self_search`], with both parameters cuts.
+/// `turns` are the stroke's cuts at its own cusps, from [`slow_points`].
 /// Where the two run together on the sheet, only the ends of each common
 /// stretch count, with the matching end of the other as `u`; against itself
 /// a fold that lies along itself counts, as a curve symmetric about a plane
@@ -341,10 +346,11 @@ pub(super) fn crossings(
     ra: [f64; 2],
     b: &Geo,
     rb: [f64; 2],
-    same: bool,
+    turns: Option<&[f64]>,
     tol: f64,
     work: &mut u64,
 ) -> Vec<Crossing> {
+    let same = turns.is_some();
     let pa = a.pieces(ra[0], ra[1]);
     let pb = b.pieces(rb[0], rb[1]);
     let mut starts = Vec::new();
@@ -453,9 +459,24 @@ pub(super) fn crossings(
         if within(start.0) || (same && within(start.1)) {
             continue;
         }
-        let c = polish(sheet, a, ra, b, rb, start, work);
-        if c.residual > 2.0 * tol {
+        // Neighbouring pieces show their joint.
+        let joint = |t: f64, u: f64| same && distance(a.point(t), a.point(u)) <= tol;
+        if joint(start.0, start.1) {
             continue;
+        }
+        let mut c = polish(sheet, a, ra, b, rb, start, work);
+        if c.residual > 2.0 * tol || joint(c.t, c.u) {
+            // Where the two only touch they run parallel, and Newton's method
+            // loses the crossing the leaves show.
+            let (u, residual) = foot(sheet, b, rb, a.point(start.0), start.1, work);
+            if residual > 2.0 * tol {
+                continue;
+            }
+            c = Crossing {
+                t: start.0,
+                u,
+                residual,
+            };
         }
         add(c, &mut found);
     }
@@ -463,41 +484,87 @@ pub(super) fn crossings(
     // A chain of crossings whose lenses are no wider than the reach is one
     // common stretch at this tolerance, such as two fitted copies of curves
     // that run together, or stretches the leaves above found in parts: only
-    // its ends count.
-    let links: Vec<bool> = found
+    // its ends count. Against itself, `a` between two crossings is compared
+    // only with what comes after it, since `a` always lies on the whole of
+    // itself.
+    let mut links: Vec<bool> = found
         .windows(2)
-        .map(|w| together(sheet, a, b, rb, &w[0], &w[1], tol, work))
+        .map(|w| {
+            let (c, e) = (&w[0], &w[1]);
+            let rest = if same { [e.t, rb[1]] } else { rb };
+            (!same || c.u.min(e.u) >= e.t) && {
+                let p = a.point((c.t + e.t) / 2.0);
+                foot(sheet, b, rest, p, (c.u + e.u) / 2.0, work).1 <= 2.0 * tol
+            }
+        })
         .collect();
-    found
-        .iter()
-        .enumerate()
-        .filter(|&(k, _)| !(k > 0 && k < links.len() && links[k - 1] && links[k]))
-        .map(|(_, c)| *c)
-        .collect()
+    links.push(false);
+    let [x0, y0, x1, y1] = sheet.bounds(a, ra[0], ra[1]);
+    let near = (tol * (x1 - x0).max(y1 - y0)).sqrt();
+    let apart = |s: f64, t: f64| {
+        let d = sub2(sheet.project(a.point(s)), sheet.project(a.point(t)));
+        dot2(d, d).sqrt()
+    };
+    // The two sides of one turn of `a` pass within reach of each other next to
+    // it, and the turn is a cut already. A real crossing that close closes a
+    // loop with two turns (a swallowtail).
+    let turning = |c: &Crossing| {
+        let span = c.u - c.t;
+        let mut inside = turns
+            .into_iter()
+            .flatten()
+            .filter(|&&s| c.t - span < s && s < c.u + span);
+        match (inside.next(), inside.next()) {
+            (Some(&turn), None) => [c.t, (c.t + turn) / 2.0, (turn + c.u) / 2.0, c.u]
+                .iter()
+                .all(|&t| apart(t, turn) <= near),
+            _ => false,
+        }
+    };
+    let mut cuts = Vec::new();
+    let mut first = 0;
+    for last in 0..found.len() {
+        if links[last] {
+            continue;
+        }
+        let (c, e) = (found[first], found[last]);
+        first = last + 1;
+        // Where `a` only touches itself, it is within reach on a stretch about
+        // the touch too short to tell from it: one cut.
+        if same && c.t < e.t && !turning(&c) && !turning(&e) && apart(c.t, e.t) <= 4.0 * near {
+            cuts.push(Crossing {
+                t: (c.t + e.t) / 2.0,
+                u: (c.u + e.u) / 2.0,
+                residual: c.residual.max(e.residual),
+            });
+            continue;
+        }
+        cuts.push(c);
+        if c.t < e.t {
+            cuts.push(e);
+        }
+    }
+    cuts.retain(|c| !turning(c));
+    cuts
 }
 
-/// Whether `b` stays within twice `tol` of `a` on the sheet between the
-/// crossings `c` and `e`: the sheet distance from `a` at the middle of its
-/// stretch to the nearest point of `b` over `rb`, found by Gauss-Newton
-/// steps from the middle of `b`'s stretch (Piegl and Tiller, section 6.1,
-/// point inversion). Curves that cross transversally part between
-/// consecutive crossings, and the lens between them is widest near its
+/// The point of `b` over `rb` nearest `p` on the sheet, by Gauss-Newton steps
+/// from `u` (Piegl and Tiller, section 6.1, point inversion): its parameter
+/// and its sheet distance from `p`. Curves that cross transversally part
+/// between consecutive crossings, and the lens between them is widest near its
 /// middle. A common stretch's end has its partner from a flat chord, right
-/// across the curve but not along it, so the search runs on all of `rb`.
-#[allow(clippy::too_many_arguments)]
-fn together(
+/// across the curve but not along it, so between two curves the search runs on
+/// all of `rb`.
+fn foot(
     sheet: &Sheet,
-    a: &Geo,
     b: &Geo,
     rb: [f64; 2],
-    c: &Crossing,
-    e: &Crossing,
-    tol: f64,
+    p: [f64; 3],
+    mut u: f64,
     work: &mut u64,
-) -> bool {
-    let p = sheet.project(a.point((c.t + e.t) / 2.0));
+) -> (f64, f64) {
+    let p = sheet.project(p);
     let (lo, hi) = (rb[0].min(rb[1]), rb[0].max(rb[1]));
-    let mut u = (c.u + e.u) / 2.0;
     for _ in 0..SOLVE_STEPS {
         *work += 1;
         let (q, dq) = b.jet(u);
@@ -514,7 +581,7 @@ fn together(
         }
     }
     let r = sub2(sheet.project(b.point(u)), p);
-    dot2(r, r).sqrt() <= 2.0 * tol
+    (u, dot2(r, r).sqrt())
 }
 
 fn binomial(n: usize, k: usize) -> f64 {
@@ -751,7 +818,7 @@ mod tests {
             [0.0, 6.0],
             &circle,
             [0.0, std::f64::consts::TAU],
-            false,
+            None,
             1e-7,
             &mut work,
         );
@@ -761,6 +828,37 @@ mod tests {
         for c in &found {
             assert!(c.residual < 1e-14);
         }
+    }
+
+    #[test]
+    fn a_circle_seen_edge_on_is_cut_on_both_sides_of_its_turn() {
+        // The arc runs out to x = 1 and back to x = 0.955, past both crossings.
+        let circle = Geo::Conic {
+            c: [0.0, 0.0, 0.0],
+            u: [1.0, 0.0, 0.0],
+            w: [0.0, 0.0, 1.0],
+        };
+        let line = Geo::Line {
+            o: [0.98, -1.0, 0.0],
+            v: [0.0, 1.0, 0.0],
+        };
+        let found = crossings(
+            &sheet(),
+            &circle,
+            [-0.7, 0.3],
+            &line,
+            [0.0, 2.0],
+            None,
+            1e-7,
+            &mut 0,
+        );
+        let at: Vec<f64> = found.iter().map(|c| c.t).collect();
+        let turn = 0.98_f64.acos();
+        assert_eq!(at.len(), 2, "{at:?}");
+        assert!(
+            (at[0] + turn).abs() < 1e-12 && (at[1] - turn).abs() < 1e-12,
+            "{at:?}"
+        );
     }
 
     /// The reviewer's control for PR 726: `S(t) = (u^2, u^3 - u / 16, t)`
@@ -791,7 +889,7 @@ mod tests {
             [0.0, 1.0],
             &geo,
             [0.0, 1.0],
-            true,
+            Some(&[]),
             1e-7,
             &mut work,
         );
@@ -818,7 +916,7 @@ mod tests {
             [0.0, 1.0],
             &arc,
             [0.0, 1.0],
-            true,
+            Some(&[]),
             1e-7,
             &mut work,
         );

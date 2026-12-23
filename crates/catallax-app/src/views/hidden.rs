@@ -1882,7 +1882,7 @@ fn cut_pair(
         }
         None => {
             let found =
-                cross::crossings(sheet, &a.geo, a.range, &b.geo, b.range, false, reach, work);
+                cross::crossings(sheet, &a.geo, a.range, &b.geo, b.range, None, reach, work);
             // An end of another stroke on a fitted edge, within
             // reach in space, is a T-junction: an outline ending
             // on the edge, whose projection the edge's touches
@@ -1979,9 +1979,14 @@ fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<
                 candidates[i].push((fold, None));
             }
             if matches!(a.form, Form::Spline) {
-                for t in
-                    cross::slow_points(sheet, &a.geo, a.range, a.ends.is_none() || a.anchored, work)
-                {
+                let turns = cross::slow_points(
+                    sheet,
+                    &a.geo,
+                    a.range,
+                    a.ends.is_none() || a.anchored,
+                    work,
+                );
+                for &t in &turns {
                     let p = exact_point(scratch, a, t, dec)?;
                     let p = scratch
                         .geom_mut()
@@ -1991,9 +1996,16 @@ fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<
                 // Two stretches of one fitted carrier each lie within the
                 // fit's tolerance of the curve it stands for.
                 let reach = margin + 2.0 * a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
-                for c in
-                    cross::crossings(sheet, &a.geo, a.range, &a.geo, a.range, true, reach, work)
-                {
+                for c in cross::crossings(
+                    sheet,
+                    &a.geo,
+                    a.range,
+                    &a.geo,
+                    a.range,
+                    Some(&turns),
+                    reach,
+                    work,
+                ) {
                     for t in [c.t, c.u] {
                         let p = exact_point(scratch, a, t, dec)?;
                         let p = scratch

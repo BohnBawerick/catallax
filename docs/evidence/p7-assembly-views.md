@@ -4,7 +4,7 @@
 
 ## Checks
 
-`crates/catallax-app/tests/assembly_views.rs` holds eight tests. Its judge knows the parts only as boxes and cylinders, and casts its own binary64 rays at five points along every stroke.
+`crates/catallax-app/tests/assembly_views.rs` holds nine tests. Its judge knows the parts only as boxes, cylinders and rings, and casts its own binary64 rays at five points along every stroke.
 
 - **Touching stack.** A plate, three copies of a block, a pin and a mirrored pin, touching or overlapping in the view, from five directions. Every stroke is decided and agrees with the judge. From the front, a block 10 mm high hides exactly the lower 10 mm of the pin's right outline, with a rational cut.
 - **Parts that run into each other.** Three scenes of 15 scattered blocks and pins that overlap in space, from three directions each. Every stroke is decided and agrees with the judge. A scratch scan of 280 such views, not in the repository, found two faults that are now fixed: strokes were not cut where they enter another part, and a stretch that passes a closed curve's start was read backwards. The third scene fails without the second fix.

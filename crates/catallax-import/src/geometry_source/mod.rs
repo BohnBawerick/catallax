@@ -21,7 +21,7 @@ pub use mapping::{Frame, MappingError};
 pub(crate) use parametric::AnalyticProjection;
 pub use parametric::{AngleUnit, Binary64Chart, CoordinateSpace, ParameterChart};
 pub(crate) use tolerant_step::{
-    StepGraphKind, product_representations, step_extend_reachable, step_reachable,
+    StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
 };
 pub use units::ContextUnits;
 

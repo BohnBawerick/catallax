@@ -87,25 +87,30 @@ impl ParsedStep {
                 .or_else(|| self.graph.get(&id))
                 .expect("union key");
             validate(entity, &self.graph, changes, dec)?;
-            write!(&mut output, "#{id}=").expect("string formatting");
-            if entity.parts.len() == 1 {
-                let (kind, parameters) = &entity.parts[0];
-                output.push_str(kind);
-                parameters_text(&mut output, parameters);
-            } else {
-                output.push('(');
-                for (kind, parameters) in &entity.parts {
-                    output.push_str(kind);
-                    parameters_text(&mut output, parameters);
-                }
-                output.push(')');
-            }
-            output.push_str(";\n");
+            write_instance(&mut output, id, entity);
         }
         output.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         dec.charge_work(output.len() as u64)?;
         Ok(output.into_bytes())
     }
+}
+
+/// Appends one entity instance as a Part 21 statement.
+pub(crate) fn write_instance(output: &mut String, id: u64, entity: &Entity) {
+    write!(output, "#{id}=").expect("string formatting");
+    if entity.parts.len() == 1 {
+        let (kind, parameters) = &entity.parts[0];
+        output.push_str(kind);
+        parameters_text(output, parameters);
+    } else {
+        output.push('(');
+        for (kind, parameters) in &entity.parts {
+            output.push_str(kind);
+            parameters_text(output, parameters);
+        }
+        output.push(')');
+    }
+    output.push_str(";\n");
 }
 
 pub(crate) fn step_reachable(

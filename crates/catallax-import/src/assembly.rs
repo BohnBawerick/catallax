@@ -11,8 +11,16 @@ use catallax_topology::FaceStyle;
 use crate::{
     ImportRefusal, StepFile, StepPmi,
     part21::{Graph, Param, parse},
-    pmi::{assembly_name as string, read_assembly_pmi},
-    recognize::{number, read_graph, source_length_scale, source_placement},
+    pmi::read_assembly_pmi,
+    recognize::{number, read_graph, source_length_scale, source_placement, unit_millimetres},
+};
+
+mod exchange;
+mod tree;
+
+pub use exchange::{
+    StepAssembly, StepComponent, StepContent, StepDefinition, StepProblem, compose_step_assembly,
+    split_step_assembly,
 };
 
 /// A product's recognized source geometry and metadata. The original STEP
@@ -45,92 +53,39 @@ pub fn read_step_assembly(
         .map_err(crate::recognize::source_error)?;
     let scale = source_length_scale(&graph, dec)?;
 
-    let mut representations = BTreeMap::new();
-    let mut shape_definitions = BTreeMap::new();
-    let mut uses = BTreeMap::new();
-    let mut contexts = BTreeMap::new();
-    let mut styles = BTreeMap::<u64, Vec<u64>>::new();
     let (leaf_relationships, relationship_error) = RepresentationLinks::read(&graph);
     if let Some(error) = relationship_error {
         return Err(error);
     }
-    for (&id, entry) in &graph {
-        match entry.type_name() {
-            "SHAPE_DEFINITION_REPRESENTATION" => {
-                let fields = fields(&graph, id, "SHAPE_DEFINITION_REPRESENTATION")?;
-                if matches!(fields.get(1), Some(Param::Ref(representation))
-                    if graph.get(representation).is_some_and(|e|
-                        e.part("SHAPE_REPRESENTATION_WITH_PARAMETERS").is_some()))
-                {
-                    continue;
-                }
-                let shape = reference(fields, 0)?;
-                // A property's shape definition is a PMI carrier, such as a
-                // datum target's parameters, never a product's geometry. The
-                // PMI reader reports a broken one with its item.
-                if graph.get(&shape).is_some_and(|e| {
-                    e.part("PROPERTY_DEFINITION").is_some()
-                        && e.part("PRODUCT_DEFINITION_SHAPE").is_none()
-                }) {
-                    continue;
-                }
-                let shape_fields = self::fields(&graph, shape, "PRODUCT_DEFINITION_SHAPE")?;
-                let definition = reference(shape_fields, 2)?;
-                if !graph
-                    .get(&definition)
-                    .is_some_and(|e| e.part("PRODUCT_DEFINITION").is_some())
-                {
-                    continue;
-                }
-                let representation = reference(fields, 1)?;
-                if representations
-                    .insert(
-                        definition,
-                        Representation {
-                            shape,
-                            representation,
-                        },
-                    )
-                    .is_some()
-                {
-                    return Err(invalid(format!(
-                        "product #{definition} has multiple representations"
-                    )));
-                }
+    let tree = tree::Tree::read(&graph);
+    let mut representations = BTreeMap::new();
+    for (&id, definition) in &tree.definitions {
+        match definition.shapes.as_slice() {
+            [] => {}
+            &[(_, shape, representation)] => {
+                representations.insert(
+                    id,
+                    Representation {
+                        shape,
+                        representation,
+                    },
+                );
             }
-            "PRODUCT_DEFINITION_SHAPE" => {
-                let fields = fields(&graph, id, "PRODUCT_DEFINITION_SHAPE")?;
-                shape_definitions.insert(id, reference(fields, 2)?);
+            _ => {
+                return Err(invalid(format!(
+                    "product #{id} has multiple representations"
+                )));
             }
-            "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
-                uses.insert(id, fields(&graph, id, "NEXT_ASSEMBLY_USAGE_OCCURRENCE")?);
-            }
-            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
-                let fields = fields(&graph, id, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")?;
-                let shape = reference(fields, 1)?;
-                if contexts.insert(shape, reference(fields, 0)?).is_some() {
-                    return Err(invalid(format!(
-                        "shape #{shape} has multiple occurrence transforms"
-                    )));
-                }
-            }
-            "STYLED_ITEM" => {
-                let fields = fields(&graph, id, "STYLED_ITEM")?;
-                styles
-                    .entry(reference(fields, 2)?)
-                    .or_default()
-                    .extend(references(fields, 1)?);
-            }
-            _ => {}
         }
     }
-    let mut transforms = BTreeMap::new();
-    for (shape, relationship) in contexts {
-        let usage = *shape_definitions
-            .get(&shape)
-            .ok_or_else(|| invalid(format!("missing shape #{shape}")))?;
-        if transforms.insert(usage, relationship).is_some() {
-            return Err(invalid(format!("usage #{usage} has multiple transforms")));
+    let mut styles = BTreeMap::<u64, Vec<u64>>::new();
+    for (&id, entry) in &graph {
+        if entry.type_name() == "STYLED_ITEM" {
+            let fields = fields(&graph, id, "STYLED_ITEM")?;
+            styles
+                .entry(reference(fields, 2)?)
+                .or_default()
+                .extend(references(fields, 1)?);
         }
     }
 
@@ -147,52 +102,32 @@ pub fn read_step_assembly(
     for id in representation_ids {
         let (frames, geometry): (BTreeSet<_>, BTreeSet<_>) = items(&graph, id)?
             .into_iter()
+            .filter(|item| !tree.mapped.contains(item))
             .partition(|item| is_frame(&graph, *item));
         representation_items.insert(id, (frames, geometry));
     }
     let mut child_definitions = BTreeSet::new();
     let mut children = BTreeMap::<u64, Vec<Occurrence>>::new();
-    for (id, args) in uses {
-        let parent = reference(args, 3)?;
-        let child = reference(args, 4)?;
-        let locate = |definition| {
-            representations
-                .get(&definition)
-                .ok_or_else(|| invalid(format!("missing representation for product #{definition}")))
-        };
-        let parent_rep = locate(parent)?.representation;
-        let child_rep = locate(child)?.representation;
-        let relationship = *transforms
-            .get(&id)
-            .ok_or_else(|| invalid(format!("occurrence #{id} has no transform")))?;
-        let rel = fields(&graph, relationship, "REPRESENTATION_RELATIONSHIP")?;
-        let a = reference(rel, 2)?;
-        let b = reference(rel, 3)?;
-        if (a, b) != (child_rep, parent_rep) && (a, b) != (parent_rep, child_rep) {
-            return Err(invalid(format!(
-                "occurrence #{id} relates the wrong representations"
-            )));
+    for usage in &tree.usages {
+        let id = usage.entity;
+        for definition in [usage.parent, usage.child] {
+            if !representations.contains_key(&definition) {
+                return Err(invalid(format!(
+                    "missing representation for product #{definition}"
+                )));
+            }
         }
-        let transform = reference(
-            fields(
-                &graph,
-                relationship,
-                "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
-            )?,
-            0,
-        )?;
-        let frames = fields(&graph, transform, "ITEM_DEFINED_TRANSFORMATION")?;
-        let first = reference(frames, 2)?;
-        let second = reference(frames, 3)?;
-        if !representation_items[&a].0.contains(&first)
-            || !representation_items[&b].0.contains(&second)
-        {
+        let placement = usage
+            .placement
+            .map_err(|reason| invalid(format!("occurrence #{id} {reason}")))?;
+        if !placement.listed {
             return Err(invalid(format!(
                 "occurrence #{id} uses frames outside its representations"
             )));
         }
-        let pose = |frame, dec: &mut Decider| {
-            let placement = source_placement(&graph, frame, &scale, dec)?;
+        let mut pose = |frame: tree::Frame| {
+            let scale = representation_scale(&graph, frame.representation).unwrap_or(scale.clone());
+            let placement = source_placement(&graph, frame.item, &scale, dec)?;
             let vector = |[x, y, z]: crate::Vec3| RVector3::new(x, y, z);
             let rotation = Rotation::from_frame(
                 &vector(placement.axis).to_real(),
@@ -202,18 +137,24 @@ pub fn read_step_assembly(
             .map_err(crate::recognize::source_error)?;
             Ok::<_, ImportRefusal>(Pose::from_rational(rotation, vector(placement.origin)))
         };
-        let motion = pose(first, dec)?.inverse().then(&pose(second, dec)?);
-        children.entry(parent).or_default().push(Occurrence {
-            name: string(args.get(1))
+        let second = pose(placement.second)?;
+        let motion = match placement.first {
+            Some(first) => pose(first)?.inverse().then(&second),
+            None => second,
+        };
+        children.entry(usage.parent).or_default().push(Occurrence {
+            name: usage
+                .name
+                .clone()
                 .ok_or_else(|| invalid(format!("occurrence #{id} has no name")))?,
-            product: indices[&child],
-            pose: if a == child_rep {
-                motion
-            } else {
+            product: indices[&usage.child],
+            pose: if placement.inverted {
                 motion.inverse()
+            } else {
+                motion
             },
         });
-        child_definitions.insert(child);
+        child_definitions.insert(usage.child);
     }
     let roots: Vec<_> = representations
         .keys()
@@ -231,18 +172,10 @@ pub fn read_step_assembly(
     let mut pmi = read_assembly_pmi(&graph, &leaf_shapes)?;
     let mut products = Vec::new();
     for (&id, rep) in &representations {
-        let definition = fields(&graph, id, "PRODUCT_DEFINITION")?;
-        let formation = reference(definition, 2)?;
-        let formation = graph
-            .get(&formation)
-            .ok_or_else(|| invalid("missing product formation"))?;
-        let args = formation
-            .part("PRODUCT_DEFINITION_FORMATION")
-            .or_else(|| formation.part("PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE"))
-            .ok_or_else(|| invalid("unsupported product formation"))?;
-        let product = reference(args, 2)?;
-        let name = string(fields(&graph, product, "PRODUCT")?.get(1))
-            .ok_or_else(|| invalid("missing product name"))?;
+        let name = tree.definitions[&id]
+            .name
+            .clone()
+            .ok_or_else(|| invalid(format!("product #{id} has no name")))?;
         let related: Vec<_> = leaf_relationships.related(rep.representation).collect();
         let content = if let Some(children) = children.remove(&id) {
             for representation in related {
@@ -365,6 +298,19 @@ fn collect_refs(fields: &[Param], out: &mut Vec<u64>) {
             _ => {}
         }
     }
+}
+
+/// Millimetres in one length unit of a representation's own context.
+fn representation_scale(graph: &Graph, representation: u64) -> Option<Rational> {
+    let (_, context) = tree::representation(graph, representation)?;
+    let units = graph.get(&context)?.part("GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
+    let Some(Param::List(units)) = units.last() else {
+        return None;
+    };
+    units.iter().filter_map(tree::as_ref).find_map(|unit| {
+        graph.get(&unit)?.part("LENGTH_UNIT")?;
+        unit_millimetres(graph, unit, 0).ok()
+    })
 }
 
 pub(crate) struct RepresentationLinks {

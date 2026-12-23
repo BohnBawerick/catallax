@@ -2,7 +2,7 @@
 
 use catallax_intersect::CurveForm;
 use catallax_numbers::{Decider, Rational, Real, RealPoly, Refusal, StrictSign};
-use catallax_shapes::{Point3, Vector3};
+use catallax_shapes::{Isometry, Point3, Vector3};
 
 use super::{Geo, geo::Span, point64, rational, root};
 use crate::queries::sign;
@@ -16,6 +16,8 @@ pub(super) struct OpenConic {
     w: Vector3,
     ends: [Real; 2],
     hyperbola: bool,
+    /// Moved from another model, where its carrier lives.
+    pub(super) placed: bool,
 }
 
 impl OpenConic {
@@ -75,7 +77,22 @@ impl OpenConic {
             w,
             ends,
             hyperbola,
+            placed: false,
         })
+    }
+
+    /// The arc moved by an exact isometry, which keeps its parameter.
+    pub(super) fn placed(&self, map: &Isometry) -> Self {
+        Self {
+            origin: map.apply_point(&self.origin),
+            normal: map.apply_vector(&self.normal),
+            edge_on: self.edge_on,
+            u: map.apply_vector(&self.u),
+            w: map.apply_vector(&self.w),
+            ends: self.ends.clone(),
+            hyperbola: self.hyperbola,
+            placed: true,
+        }
     }
 
     // A mixed degree-two homogeneous control, including the two endpoint

@@ -1169,6 +1169,30 @@ pub(crate) fn unit_millimetres(g: &Graph, id: u64, depth: u32) -> Result<Rationa
     Ok(&value * &unit_millimetres(g, *base, depth + 1)?)
 }
 
+/// The smallest length uncertainty the file states for its geometry, in
+/// millimetres: the distance its writer takes as no distance at all. `None`
+/// when it states none.
+pub(crate) fn stated_tolerance_mm(bytes: &[u8]) -> Option<Rational> {
+    let graph = parse(bytes).ok()?;
+    graph
+        .values()
+        .filter_map(|e| {
+            let own = e.part("UNCERTAINTY_MEASURE_WITH_UNIT")?;
+            let measure = if own.len() == 4 {
+                own
+            } else {
+                e.part("MEASURE_WITH_UNIT")?
+            };
+            let (_, value) = length_measure(measure.first()?)?;
+            let Param::Ref(unit) = measure.get(1)? else {
+                return None;
+            };
+            Some(&value * &unit_millimetres(&graph, *unit, 0).ok()?)
+        })
+        .filter(|value| *value > Rational::zero())
+        .min()
+}
+
 /// True when a semi-angle parameter is exactly 45 in a degree context, or pi/4 is
 /// never written exactly, so only degree contexts qualify.
 fn is_45_degrees(p: Option<&Param>, degrees: bool) -> bool {

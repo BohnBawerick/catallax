@@ -562,6 +562,38 @@ fn an_unread_use_has_spent_its_work_on_the_edge() {
     assert_eq!(second_use(2 * once), Ok(once));
 }
 
+/// A place whose nearest-point search fails still opens. It is named, and the
+/// distance the search gave up at grows no tolerance.
+#[test]
+fn a_lost_search_is_named_and_grows_no_tolerance() {
+    use crate::tolerant::native::LOSE_SEARCHES;
+    use crate::tolerant::opened::{self, BodyView};
+    let source = include_bytes!("../../../../tests/fixtures/rounded/swept-dome-off-its-axis.step");
+    LOSE_SEARCHES.set(true);
+    let opened = opened::open_step(
+        source,
+        &crate::sha256_hex(source),
+        &catallax_recipe::StepId::new("dome").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    );
+    LOSE_SEARCHES.set(false);
+    let opened = opened.unwrap();
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("an approximate solid: {:?}", opened.first_refusal())
+    };
+    let tolerance = import.bodies()[body].definition().maximum_tolerance_mm();
+    assert!(tolerance.to_f64_nearest() < 1e-5, "{tolerance}");
+    let named: Vec<_> = import
+        .evidence()
+        .warnings
+        .iter()
+        .filter(|warning| warning.code == "native-fit-unproved")
+        .collect();
+    // The dome meets both of its rims at places nothing measured.
+    assert_eq!(named.len(), 2, "{named:?}");
+}
+
 /// Section 4.2 step 8 across the rounds of a body, where sewing replaced
 /// one edge by another: the retained edge starts a round with what both
 /// counted, and a later round does not count any of it twice.

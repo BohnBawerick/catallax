@@ -235,20 +235,13 @@ fn parts(model: &mut Model) -> ([BodyId; 4], [Solid; 4]) {
     (bodies, solids)
 }
 
-#[test]
-fn touching_and_overlapping_parts_hide_each_other_exactly() {
-    let mut model = Model::new();
-    let (bodies, solids) = parts(&mut model);
-    let definitions = bodies.map(|body| PartDefinition {
-        model: &model,
-        body,
-    });
+/// On the plate: a block at the back left, a pin, and the same block a quarter
+/// turn round in front of the pin's right half, over x 30 to 40. Under it, a
+/// third copy flush with its front left corner, and beside it the pin's mirror
+/// image.
+fn stack() -> [PartInstance; 6] {
     let mirror = Isometry::reflection(&RPoint3::origin(), &vector(1, 0, 0)).unwrap();
-    // On the plate: a block at the back left, a pin, and the same block a
-    // quarter turn round in front of the pin's right half, over x 30 to 40.
-    // Under it, a third copy flush with its front left corner, and beside it
-    // the pin's mirror image.
-    let instances = [
+    [
         at(0, (1, 0), [0, 0, 0]),
         at(1, (1, 0), [5, 25, 10]),
         at(1, (1, 1), [40, 2, 10]),
@@ -258,7 +251,26 @@ fn touching_and_overlapping_parts_hide_each_other_exactly() {
             definition: 3,
             placement: mirror.then(&at(3, (1, 0), [50, -10, 0]).placement),
         },
-    ];
+    ]
+}
+
+/// What each instance shows: its strokes' sources and visibility.
+fn shown(view: &AssemblyView) -> Vec<(usize, StrokeSource, Visibility)> {
+    let strokes = view.strokes.iter();
+    strokes
+        .map(|s| (s.instance, s.stroke.source, s.stroke.visibility))
+        .collect()
+}
+
+#[test]
+fn touching_and_overlapping_parts_hide_each_other_exactly() {
+    let mut model = Model::new();
+    let (bodies, solids) = parts(&mut model);
+    let definitions = bodies.map(|body| PartDefinition {
+        model: &model,
+        body,
+    });
+    let instances = stack();
     let front = vector(0, -1, 0);
     let (answer, _) = steady(&definitions, &instances, &front);
     let view = &answer.value;
@@ -267,13 +279,10 @@ fn touching_and_overlapping_parts_hide_each_other_exactly() {
     // The turned block is seen from another side; its two other copies share
     // one view.
     assert_eq!(view.views.len(), 4);
-    assert_eq!(
-        view.instances[1].view.as_ref().unwrap(),
-        view.instances[4].view.as_ref().unwrap()
-    );
+    assert_eq!(view.instances[1].view, view.instances[4].view);
     // The pin's left outline is whole; its right one is hidden exactly as high
     // as the block stands, 10 of its 30.
-    let pin = &view.views[*view.instances[3].view.as_ref().unwrap()];
+    let pin = &view.views[view.instances[3].view];
     let mut outline: Vec<(f64, String, String, Visibility)> = view
         .strokes
         .iter()
@@ -477,9 +486,34 @@ fn a_part_with_unknown_outlines_leaves_what_it_may_cover_undecided() {
     assert_eq!(strokes(&answer), strokes(&again));
     // Too little for the housing's own view, enough for the bars'.
     let short = alone(1, 100_000);
-    let missing = short.value.instances[0].view.as_ref().unwrap_err();
+    let missing = short.value.instances[0].refused.as_ref().unwrap();
     assert_eq!(missing.code, "application.work-limit");
-    assert!(short.value.strokes.iter().all(|s| s.instance != 0));
+    // The housing is still there: each of its edges, undecided.
+    let housing_strokes: Vec<_> = short
+        .value
+        .strokes
+        .iter()
+        .filter(|s| s.instance == 0)
+        .collect();
+    let edges: Vec<_> = housing
+        .edges_of_body(body)
+        .into_iter()
+        .map(StrokeSource::Edge)
+        .collect();
+    assert_eq!(
+        housing_strokes
+            .iter()
+            .map(|s| s.stroke.source)
+            .collect::<Vec<_>>(),
+        edges
+    );
+    assert!(
+        housing_strokes
+            .iter()
+            .all(|s| s.stroke.visibility == Visibility::Uncertain && !s.faces.is_empty())
+    );
+    let drawn = assembly_drawing(&short.value, &mut Decider::default()).unwrap();
+    assert!(drawn.value.iter().all(Result::is_ok));
 
     for (answer, whole) in [(&answer, true), (&short, false)] {
         assert!(marked(answer, VIEW_UNCERTAIN_MARK));
@@ -539,5 +573,74 @@ fn a_viewer_gets_each_parts_edges_once() {
     let moved = placed.point([5.0, 0.0, 1.0]);
     for (x, y) in moved.iter().zip([9803.0, 4.0, 8.0]) {
         assert!((x - y).abs() < 1e-9, "{moved:?}");
+    }
+}
+
+#[test]
+fn each_part_view_and_instance_has_the_allowance_to_itself() {
+    let mut model = Model::new();
+    let (bodies, _) = parts(&mut model);
+    let definitions = bodies.map(|body| PartDefinition {
+        model: &model,
+        body,
+    });
+    let instances = stack();
+    let d = vector(1, -1, 1);
+    let (shared, work) = run(&definitions, &instances, &d, TARGET);
+    // With no allowance around the call, a third of the work the whole view
+    // takes is enough for every part view and instance.
+    let part_work = work.used / 3;
+    let mut dec = Decider::default();
+    let alone = assembly_view(&definitions, &instances, &d, part_work, &mut dec).unwrap();
+    assert!(!marked(&alone, VIEW_UNCERTAIN_MARK));
+    assert_eq!(shown(&alone.value), shown(&shared.value));
+}
+
+#[test]
+fn a_shared_allowance_of_any_size_still_gives_every_instance_its_edges() {
+    let mut model = Model::new();
+    let (bodies, _) = parts(&mut model);
+    let definitions = bodies.map(|body| PartDefinition {
+        model: &model,
+        body,
+    });
+    // Turned 30 degrees: placing each instance then takes work too.
+    let mut dec = Decider::default();
+    let turn =
+        Isometry::around_axis(&RPoint3::origin(), &vector(0, 0, 1), &30.into(), &mut dec).unwrap();
+    let instances = stack().map(|i| PartInstance {
+        definition: i.definition,
+        placement: i.placement.then(&turn),
+    });
+    let d = vector(1, -2, 1);
+    let (full, work) = run(&definitions, &instances, &d, u64::MAX / 2);
+    let edges = |view: &AssemblyView| -> BTreeSet<(usize, StrokeSource)> {
+        let strokes = view.strokes.iter().map(|s| (s.instance, s.stroke.source));
+        strokes
+            .filter(|s| matches!(s.1, StrokeSource::Edge(_)))
+            .collect()
+    };
+    let limits = [0, 1, 100, 1_000].into_iter();
+    for limit in limits.chain((1..40).map(|k| work.used / 40 * k)) {
+        let (short, spent) = run(&definitions, &instances, &d, limit);
+        assert!(!spent.exhausted, "{limit}");
+        assert!(
+            edges(&full.value).is_subset(&edges(&short.value)),
+            "{limit}"
+        );
+        for (a, b) in full.value.instances.iter().zip(&short.value.instances) {
+            for (x, y) in a
+                .placement
+                .point([10.0; 3])
+                .iter()
+                .zip(b.placement.point([10.0; 3]))
+            {
+                assert!((x - y).abs() < 1e-9, "{limit}");
+            }
+        }
+        if limit == 0 {
+            let strokes = short.value.strokes.iter();
+            assert!({ strokes }.all(|s| s.stroke.visibility == Visibility::Uncertain));
+        }
     }
 }

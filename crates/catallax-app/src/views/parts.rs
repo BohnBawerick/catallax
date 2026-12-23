@@ -62,6 +62,17 @@ impl DrawingPlacement {
         })
     }
 
+    /// The placement without the work to refine it: each irrational entry is
+    /// the middle of the interval the number already carries.
+    pub(super) fn unrefined(map: &Isometry) -> Self {
+        let t = &map.translation;
+        Self {
+            matrix: std::array::from_fn(|r| std::array::from_fn(|c| map.matrix()[r][c].to_f64())),
+            translation: [t.x.to_f64(), t.y.to_f64(), t.z.to_f64()],
+            reversing: map.reversing(),
+        }
+    }
+
     /// A direction of the part, in the assembly.
     pub fn vector(&self, v: [f64; 3]) -> [f64; 3] {
         self.matrix.map(|m| m[0] * v[0] + m[1] * v[1] + m[2] * v[2])
@@ -231,6 +242,21 @@ fn edge_kind(
     })
 }
 
+/// The faces an edge bounds, and whether one face lies on both its sides.
+pub(super) fn edge_faces(model: &Model, edge: EdgeId) -> (Vec<FaceId>, bool) {
+    let uses = model.coedges_of_edge(edge);
+    let mut faces: Vec<FaceId> = Vec::new();
+    for &coedge in &uses {
+        if let Some((_, face)) = model.owner_of_coedge(coedge)
+            && !faces.contains(&face)
+        {
+            faces.push(face);
+        }
+    }
+    let seam = faces.len() == 1 && uses.len() >= 2;
+    (faces, seam)
+}
+
 fn part_edges(
     definition: PartDefinition,
     marks: &mut MarkLog,
@@ -241,15 +267,7 @@ fn part_edges(
     let mut edges = Vec::new();
     for edge in model.edges_of_body(body) {
         dec.check_deadline()?;
-        let uses = model.coedges_of_edge(edge);
-        let mut faces: Vec<FaceId> = Vec::new();
-        for &coedge in &uses {
-            if let Some((_, face)) = model.owner_of_coedge(coedge)
-                && !faces.contains(&face)
-            {
-                faces.push(face);
-            }
-        }
+        let (faces, seam) = edge_faces(model, edge);
         let drawn = match edge_drawn(model, edge, dec) {
             Ok(drawn) => {
                 marks.extend(&drawn.marks);
@@ -258,7 +276,7 @@ fn part_edges(
             Err(refusal) if stops_the_view(&refusal) => return Err(refusal),
             Err(refusal) => Err(refusal),
         };
-        let kind = if faces.len() == 1 && uses.len() >= 2 {
+        let kind = if seam {
             EdgeKind::Seam
         } else if drawn.as_ref().is_ok_and(|d| d.fit.is_none()) {
             match edge_kind(&mut scratch, edge, &faces, marks, dec) {

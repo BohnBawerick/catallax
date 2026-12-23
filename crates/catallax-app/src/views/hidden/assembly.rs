@@ -35,15 +35,15 @@ use catallax_shapes::{
 use catallax_topology::numerical::tolerance;
 use catallax_topology::{FaceId, Model};
 
-use super::super::drawing::{DrawnCurve, drawing_curve};
+use super::super::drawing::{DrawnCurve, drawing_curve, natural_ends};
 use super::super::float::{dot, rational, unit_direction};
-use super::super::parts::{DrawingPlacement, PartDefinition, PartInstance, checked};
+use super::super::parts::{DrawingPlacement, PartDefinition, PartInstance, checked, edge_faces};
 use super::super::stops_the_view;
 use super::geo::{self, Box3, Geo, Sheet, V3};
 use super::{
-    Cover, Cut, Form, HiddenLineView, Label, Notes, Part, Piece, Run, Start, Stroke, ViewStroke,
-    Visibility, carry_labels, cut_pair, hull_box, merge, pieces, point64, prepare, ray, ray_start,
-    resolve, sample, settle, shade, slack, split_covered, undecided,
+    Cover, Cut, Form, HiddenLineView, Label, Notes, Part, Piece, Run, Start, Stroke, StrokeSource,
+    ViewStroke, Visibility, carry_labels, charged, cut_pair, hull_box, merge, pieces, point64,
+    prepare, ray, ray_start, resolve, sample, settle, shade, slack, split_covered, undecided,
 };
 use crate::queries::{QueryRefusal, sign, unless_spent};
 
@@ -63,10 +63,12 @@ pub struct AssemblyStroke {
 /// How one instance takes part in a view.
 #[derive(Clone, Debug)]
 pub struct InstanceView {
-    /// Index into [`AssemblyView::views`], or why the part has no view, as
-    /// when it is not a solid. Such an instance has no strokes, and every
-    /// stroke it may cover is uncertain.
-    pub view: Result<usize, Refusal>,
+    /// Index into [`AssemblyView::views`].
+    pub view: usize,
+    /// Why the part's own view was not found, as when it is not a solid or
+    /// its work ran out. Such an instance's strokes are its edges alone, all
+    /// [`Visibility::Uncertain`], and every stroke it may cover is uncertain.
+    pub refused: Option<Refusal>,
     /// Where the part stands, in binary64.
     pub placement: DrawingPlacement,
 }
@@ -75,7 +77,8 @@ pub struct InstanceView {
 #[derive(Clone, Debug)]
 pub struct AssemblyView {
     /// Each part seen alone, once for each side its instances show. The models
-    /// also hold the cuts other parts make.
+    /// also hold the cuts other parts make. A part whose own view was not
+    /// found has its definition's model and its edges here.
     pub views: Vec<HiddenLineView>,
     /// The instances, in input order.
     pub instances: Vec<InstanceView>,
@@ -241,8 +244,47 @@ impl Extent {
     }
 }
 
+/// A part whose own view was not found: its edges as they stand in its model,
+/// undecided, and the faces beside each. Listing them takes no work.
+struct Bare {
+    view: HiddenLineView,
+    faces: Vec<Vec<FaceId>>,
+}
+
+impl Bare {
+    fn new(definition: PartDefinition) -> Self {
+        let PartDefinition { model, body } = definition;
+        let mut strokes = Vec::new();
+        let mut faces = Vec::new();
+        for edge in model.edges_of_body(body) {
+            let stored = model.edge(edge);
+            let (start, end) = natural_ends(model, stored);
+            let (beside, seam) = edge_faces(model, edge);
+            strokes.push(ViewStroke {
+                source: StrokeSource::Edge(edge),
+                curve: stored.curve,
+                start,
+                end,
+                visibility: Visibility::Uncertain,
+                smooth: false,
+                seam,
+                fit: None,
+            });
+            faces.push(beside);
+        }
+        let view = HiddenLineView {
+            model: model.clone(),
+            strokes,
+            unsupported: Vec::new(),
+        };
+        Bare { view, faces }
+    }
+}
+
 struct Placed {
     view: Option<usize>,
+    /// For an instance without a view, its index into [`Scene::bare`].
+    bare: usize,
     /// For an instance without a view, a box of its part.
     bounds: Option<Box3>,
     to_world: Isometry,
@@ -382,41 +424,42 @@ impl Pair {
             (s.sheet, far, tolerance(s))
         };
         let mut out = Vec::new();
-        let mut work = 0;
-        for j in 0..self.images.len() {
-            let Some(image) = &self.images[j] else {
-                continue;
-            };
-            let reach = margin + own + tolerance(&seen[b].part.strokes[j]);
-            let y = image.sheet;
-            if x[0] > y[2] + reach
-                || y[0] > x[2] + reach
-                || x[1] > y[3] + reach
-                || y[1] > x[3] + reach
-                || image.near < far - reach
-            {
-                continue;
+        charged(dec, |work, dec| {
+            for j in 0..self.images.len() {
+                let Some(image) = &self.images[j] else {
+                    continue;
+                };
+                let reach = margin + own + tolerance(&seen[b].part.strokes[j]);
+                let y = image.sheet;
+                if x[0] > y[2] + reach
+                    || y[0] > x[2] + reach
+                    || x[1] > y[3] + reach
+                    || y[1] > x[3] + reach
+                    || image.near < far - reach
+                {
+                    continue;
+                }
+                dec.check_deadline()?;
+                if self.placed[j].is_none() {
+                    self.placed[j] = Some(place(&self.map, image, seen, [a, b], j));
+                }
+                let other = self.placed[j].as_ref().expect("placed above");
+                let part = &mut seen[a].part;
+                cut_pair(
+                    &mut part.scratch,
+                    &part.sheet,
+                    [&part.strokes[i], other],
+                    &part.d,
+                    reach,
+                    (&part.fine, margin),
+                    &mut out,
+                    marks,
+                    work,
+                    dec,
+                )?;
             }
-            dec.check_deadline()?;
-            if self.placed[j].is_none() {
-                self.placed[j] = Some(place(&self.map, image, seen, [a, b], j));
-            }
-            let other = self.placed[j].as_ref().expect("placed above");
-            let part = &mut seen[a].part;
-            cut_pair(
-                &mut part.scratch,
-                &part.sheet,
-                [&part.strokes[i], other],
-                &part.d,
-                reach,
-                (&part.fine, margin),
-                &mut out,
-                marks,
-                &mut work,
-                dec,
-            )?;
-        }
-        dec.charge_work(work)?;
+            Ok(())
+        })?;
         self.pierce(seen, [a, b], i, margin, &mut out, marks, dec)?;
         let cuts = Rc::new(out);
         self.cuts.insert(i, cuts.clone());
@@ -577,6 +620,7 @@ fn owners(parts: &[Piece], own: &[Run]) -> Vec<usize> {
 /// An assembly view under way.
 struct Scene {
     seen: Vec<Seen>,
+    bare: Vec<Bare>,
     placed: Vec<Placed>,
     pairs: BTreeMap<PairKey, Pair>,
     /// What rays into each view found, by [`sight`].
@@ -813,12 +857,20 @@ impl Scene {
         &mut self,
         a: usize,
         strokes: &mut Vec<AssemblyStroke>,
-        spent: &mut bool,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let Some(va) = self.placed[a].view else {
+            let bare = &self.bare[self.placed[a].bare];
+            let edges = bare.view.strokes.iter().zip(&bare.faces);
+            strokes.extend(edges.map(|(stroke, faces)| AssemblyStroke {
+                instance: a,
+                faces: faces.clone(),
+                stroke: stroke.clone(),
+            }));
             return Ok(());
         };
+        // Spent work stops this instance and no other.
+        let mut spent = false;
         let margin = self.margin;
         let at = &self.placed[a].extent;
         let mut near: Vec<usize> = (0..self.placed.len())
@@ -845,7 +897,7 @@ impl Scene {
                 {
                     continue;
                 }
-                match attempt(spent, dec, |dec| {
+                match attempt(&mut spent, dec, |dec| {
                     self.hide(a, va, i, &runs, b, &mut starts, dec)
                 })? {
                     Ok(behind) => runs = behind,
@@ -887,6 +939,19 @@ fn buried(s: &Stroke, own: &[Run], t: f64, margin: f64) -> bool {
                 .iter()
                 .any(|t| *t > run.piece.2 + clear && *t < run.piece.3 - clear)
         })
+}
+
+/// An instance's placement in binary64. Every stroke of it is drawn there, so
+/// it is found also where the allowance cannot pay for the nearest value of an
+/// irrational entry.
+fn placement(map: &Isometry, dec: &mut Decider) -> Result<DrawingPlacement, Refusal> {
+    match unless_spent(|| DrawingPlacement::new(map, dec)) {
+        Ok(found) => found,
+        Err(_) => {
+            dec.check_deadline_if_set()?;
+            Ok(DrawingPlacement::unrefined(map))
+        }
+    }
 }
 
 /// Runs `run` unless the allowance is already `spent`. The inner `Err` says
@@ -931,10 +996,9 @@ fn under<T>(allowance: Option<u64>, run: impl FnOnce() -> T) -> T {
 fn look(
     definition: PartDefinition,
     d: &Vector3,
-    spent: &mut bool,
     dec: &mut Decider,
 ) -> Result<Result<Seen, Refusal>, Refusal> {
-    let part = attempt(spent, dec, |dec| {
+    let part = attempt(&mut false, dec, |dec| {
         prepare(definition.model, definition.body, d.clone(), dec)
     })?;
     Ok(part.map(|part| {
@@ -951,14 +1015,10 @@ fn look(
 impl Seen {
     /// Classifies the part's strokes alone. Without the work for it, or where
     /// a cut refuses, every stroke is there undecided.
-    fn classify(
-        &mut self,
-        notes: &mut Notes,
-        spent: &mut bool,
-        dec: &mut Decider,
-    ) -> Result<(), Refusal> {
+    fn classify(&mut self, notes: &mut Notes, dec: &mut Decider) -> Result<(), Refusal> {
         let part = &mut self.part;
-        self.runs = attempt(spent, dec, |dec| resolve(part, notes, dec))?.unwrap_or_else(|_| {
+        let found = attempt(&mut false, dec, |dec| resolve(part, notes, dec))?;
+        self.runs = found.unwrap_or_else(|_| {
             let drawn = part.strokes.iter().enumerate().filter(|(_, s)| s.drawn);
             drawn.map(|(i, s)| undecided(i, s)).collect()
         });
@@ -995,15 +1055,27 @@ fn body_box(definition: PartDefinition, dec: &mut Decider) -> Result<Option<Box3
 ///
 /// No stroke is dropped. A stroke that cannot be decided is
 /// [`Visibility::Uncertain`], and the answer carries a
-/// [`super::VIEW_UNCERTAIN_MARK`] mark. So is a stroke another part may hide
-/// once the caller's work allowance is spent. A part whose own view refuses is
-/// named in [`AssemblyView::instances`], and everything it may cover is
-/// uncertain. Cancellation refuses the view.
+/// [`super::VIEW_UNCERTAIN_MARK`] mark. A part whose own view refuses is
+/// marked in [`AssemblyView::instances`]; its edges are still strokes, all
+/// uncertain, without the contour generators its view would have found, and
+/// everything it may cover is uncertain. Cancellation refuses the view; a
+/// spent allowance does not.
 ///
-/// Each part's own view, and then each instance behind the others, has an
-/// allowance of `part_work` to itself, so one costly part cannot starve the
-/// rest; [`crate::TARGET_BUILD_WORK`] is what one part's view is held to.
-/// Inside a caller's allowance everything shares that allowance instead.
+/// Outside a caller's allowance, each part's own view, and then each instance
+/// behind the others, has an allowance of `part_work` to itself, so one costly
+/// part cannot starve the rest; [`crate::TARGET_BUILD_WORK`] is what one
+/// part's view is held to. So is the box of a part without a view. The whole
+/// call can therefore use (part views + parts without a view + instances) x
+/// `part_work`, at most twice the number of instances times `part_work`:
+/// 8,000M units for 200 instances at 20M.
+///
+/// Inside a caller's allowance everything shares that allowance instead. A
+/// part or instance that runs out gives back what it spent, so the next one
+/// still tries with what was left. Which strokes are then uncertain depends on
+/// the order of the parts: earlier ones spend first, and work two instances
+/// share, such as the cuts of one part on another, is charged to whichever
+/// asks first. With allowance enough for everything the order does not
+/// matter.
 pub fn assembly_view(
     definitions: &[PartDefinition],
     instances: &[PartInstance],
@@ -1013,7 +1085,7 @@ pub fn assembly_view(
 ) -> Result<Answer<AssemblyView>, QueryRefusal> {
     let allowance = (!operation_budget_active()).then_some(part_work);
     checked(definitions, instances, || {
-        dec.check_deadline()?;
+        dec.check_deadline_if_set()?;
         if direction.is_zero() {
             return Err(Refusal::new("app.view-direction", "view direction is zero"));
         }
@@ -1031,7 +1103,12 @@ pub fn assembly_view(
                 }
                 let same = match (own.rational_components(), other.rational_components()) {
                     (Some(a), Some(b)) => a == b,
-                    _ => sign(&own.minus(other).norm_squared(), dec)? == 0,
+                    // Where the two cannot be told apart for the work
+                    // left, each gets a view of its own.
+                    _ => attempt(&mut false, dec, |dec| {
+                        sign(&own.minus(other).norm_squared(), dec)
+                    })?
+                    .is_ok_and(|sign| sign == 0),
                 };
                 if same {
                     found = Some(k);
@@ -1053,53 +1130,58 @@ pub fn assembly_view(
         });
         let mut notes = Notes::default();
         let mut views: Vec<Option<Result<Seen, Refusal>>> = wanted.iter().map(|_| None).collect();
-        let mut spent = false;
         for &k in &order {
             let (definition, own) = &wanted[k];
             let definition = definitions[*definition];
             views[k] = Some(under(allowance, || {
-                let mut view = look(definition, own, &mut spent, dec)?;
+                let mut view = look(definition, own, dec)?;
                 // In a shared allowance every part is prepared before any
                 // spends it on visibility.
-                if allowance.is_some() {
-                    if let Ok(seen) = &mut view {
-                        seen.classify(&mut notes, &mut spent, dec)?;
-                    }
-                    spent = false;
+                if allowance.is_some()
+                    && let Ok(seen) = &mut view
+                {
+                    seen.classify(&mut notes, dec)?;
                 }
                 Ok::<_, Refusal>(view)
             })?);
         }
         if allowance.is_none() {
-            let mut spent = false;
             for &k in &order {
                 if let Some(Ok(seen)) = &mut views[k] {
-                    seen.classify(&mut notes, &mut spent, dec)?;
+                    seen.classify(&mut notes, dec)?;
                 }
             }
         }
         let mut seen: Vec<Seen> = Vec::new();
-        let index: Vec<Result<usize, Refusal>> = views
+        let mut bare: Vec<Bare> = Vec::new();
+        // Each wanted view's index into `seen`, or into `bare` with why.
+        let index: Vec<Result<usize, (usize, Refusal)>> = views
             .into_iter()
-            .map(|view| {
-                view.expect("every view was tried").map(|view| {
-                    seen.push(view);
-                    seen.len() - 1
-                })
-            })
+            .zip(&wanted)
+            .map(
+                |(view, &(definition, _))| match view.expect("every view was tried") {
+                    Ok(view) => {
+                        seen.push(view);
+                        Ok(seen.len() - 1)
+                    }
+                    Err(refusal) => {
+                        bare.push(Bare::new(definitions[definition]));
+                        Err((bare.len() - 1, refusal))
+                    }
+                },
+            )
             .collect();
 
         // Where every instance stands on the sheet.
         let d64 = unit_direction(&d, &tolerance::floor_minimum_mm(), dec)?;
         let sheet = Sheet::new(d64);
-        let mut spent = false;
         let mut boxes: BTreeMap<usize, Option<Box3>> = BTreeMap::new();
         let mut placed = Vec::with_capacity(instances.len());
         let mut shown = Vec::with_capacity(instances.len());
         let mut size = 0.0_f64;
         for (instance, &k) in instances.iter().zip(&uses) {
-            dec.check_deadline()?;
-            let placement = DrawingPlacement::new(&instance.placement, dec)?;
+            dec.check_deadline_if_set()?;
+            let placement = placement(&instance.placement, dec)?;
             let (m, t) = (placement.matrix, placement.translation);
             let frame = Frame {
                 axes: [sheet.e1, sheet.e2, d64]
@@ -1107,6 +1189,7 @@ pub fn assembly_view(
                 shift: [sheet.e1, sheet.e2, d64].map(|e| dot(e, t)),
             };
             let view = index[k].as_ref().ok().copied();
+            let without = index[k].as_ref().err().map_or(0, |(b, _)| *b);
             let mut bounds = None;
             let extent = match view {
                 Some(v) => {
@@ -1120,10 +1203,9 @@ pub fn assembly_view(
                         None => {
                             let definition = definitions[instance.definition];
                             let found = under(allowance, || {
-                                attempt(&mut spent, dec, |dec| body_box(definition, dec))
+                                attempt(&mut false, dec, |dec| body_box(definition, dec))
                             })?
                             .unwrap_or(None);
-                            spent &= allowance.is_none();
                             boxes.insert(instance.definition, found);
                             found
                         }
@@ -1133,15 +1215,24 @@ pub fn assembly_view(
             };
             placed.push(Placed {
                 view,
+                bare: without,
                 bounds,
                 to_world: instance.placement.clone(),
                 to_part: instance.placement.inverse(),
                 frame,
                 extent,
             });
-            shown.push(InstanceView {
-                view: index[k].clone(),
-                placement,
+            shown.push(match &index[k] {
+                Ok(v) => InstanceView {
+                    view: *v,
+                    refused: None,
+                    placement,
+                },
+                Err((b, refusal)) => InstanceView {
+                    view: seen.len() + b,
+                    refused: Some(refusal.clone()),
+                    placement,
+                },
             });
         }
 
@@ -1160,6 +1251,7 @@ pub fn assembly_view(
         }
         let mut scene = Scene {
             seen,
+            bare,
             placed,
             pairs: BTreeMap::new(),
             rays: BTreeMap::new(),
@@ -1168,14 +1260,13 @@ pub fn assembly_view(
             notes,
         };
         let mut strokes = Vec::new();
-        let mut spent = false;
         for a in 0..instances.len() {
-            under(allowance, || scene.show(a, &mut strokes, &mut spent, dec))?;
-            spent &= allowance.is_none();
+            under(allowance, || scene.show(a, &mut strokes, dec))?;
         }
 
         let Scene {
             seen,
+            bare,
             mut marks,
             notes,
             ..
@@ -1184,7 +1275,7 @@ pub fn assembly_view(
             .iter()
             .filter(|s| s.stroke.visibility == Visibility::Uncertain)
             .count();
-        let partial = shown.iter().any(|i| i.view.is_err())
+        let partial = shown.iter().any(|i| i.refused.is_some())
             || seen.iter().any(|s| !s.part.unsupported.is_empty());
         let fitted = seen
             .iter()
@@ -1193,7 +1284,11 @@ pub fn assembly_view(
         notes.mark(&mut marks, widest, fitted.as_ref(), uncertain, partial)?;
         Ok(Answer::with_marks(
             AssemblyView {
-                views: seen.into_iter().map(|s| s.part.view(&s.runs)).collect(),
+                views: seen
+                    .into_iter()
+                    .map(|s| s.part.view(&s.runs))
+                    .chain(bare.into_iter().map(|b| b.view))
+                    .collect(),
                 instances: shown,
                 strokes,
             },
@@ -1218,7 +1313,7 @@ pub fn assembly_drawing(
     } in &view.strokes
     {
         let instance = &view.instances[*instance];
-        let index = instance.view.clone()?;
+        let index = instance.view;
         let key = (index, stroke.curve, stroke.start, stroke.end);
         let drawn = match known.entry(key) {
             Entry::Occupied(drawn) => drawn.into_mut(),

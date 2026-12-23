@@ -1934,6 +1934,18 @@ fn cut_pair(
     Ok(())
 }
 
+/// Runs a step that counts crossing-search work and charges the count. It
+/// charges also where the step refuses: the search has run all the same.
+fn charged<T>(
+    dec: &mut Decider,
+    step: impl FnOnce(&mut u64, &mut Decider) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let mut work = 0;
+    let done = step(&mut work, dec);
+    dec.charge_work(work)?;
+    done
+}
+
 /// Cuts and classifies every drawn stroke of one solid seen alone, in stroke
 /// order.
 fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<Run>, Refusal> {
@@ -1955,80 +1967,77 @@ fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<
     let (d64, margin) = (*d64, *margin);
     // Cuts: every drawn stroke against every occluder whose sheet
     // bounds meet its own.
-    let mut work = 0_u64;
     let mut candidates: Vec<Vec<(PointId, Option<f64>)>> = vec![Vec::new(); strokes.len()];
     for i in 0..strokes.len() {
         if !strokes[i].drawn {
             continue;
         }
         dec.check_deadline()?;
-        let a = &strokes[i];
-        for fold in exact::folds(scratch, a, d, marks, dec)? {
-            candidates[i].push((fold, None));
-        }
-        if matches!(a.form, Form::Spline) {
-            for t in cross::slow_points(
-                sheet,
-                &a.geo,
-                a.range,
-                a.ends.is_none() || a.anchored,
-                &mut work,
-            ) {
-                let p = exact_point(scratch, a, t, dec)?;
-                let p = scratch
-                    .geom_mut()
-                    .add_point(catallax_shapes::PointDef::Explicit(p));
-                candidates[i].push((p, Some(0.0)));
+        charged(dec, |work, dec| {
+            let a = &strokes[i];
+            for fold in exact::folds(scratch, a, d, marks, dec)? {
+                candidates[i].push((fold, None));
             }
-            // Two stretches of one fitted carrier each lie within the
-            // fit's tolerance of the curve it stands for.
-            let reach = margin + 2.0 * a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
-            for c in cross::crossings(
-                sheet, &a.geo, a.range, &a.geo, a.range, true, reach, &mut work,
-            ) {
-                for t in [c.t, c.u] {
+            if matches!(a.form, Form::Spline) {
+                for t in
+                    cross::slow_points(sheet, &a.geo, a.range, a.ends.is_none() || a.anchored, work)
+                {
                     let p = exact_point(scratch, a, t, dec)?;
                     let p = scratch
                         .geom_mut()
                         .add_point(catallax_shapes::PointDef::Explicit(p));
-                    candidates[i].push((p, Some(c.residual)));
+                    candidates[i].push((p, Some(0.0)));
+                }
+                // Two stretches of one fitted carrier each lie within the
+                // fit's tolerance of the curve it stands for.
+                let reach = margin + 2.0 * a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
+                for c in
+                    cross::crossings(sheet, &a.geo, a.range, &a.geo, a.range, true, reach, work)
+                {
+                    for t in [c.t, c.u] {
+                        let p = exact_point(scratch, a, t, dec)?;
+                        let p = scratch
+                            .geom_mut()
+                            .add_point(catallax_shapes::PointDef::Explicit(p));
+                        candidates[i].push((p, Some(c.residual)));
+                    }
                 }
             }
-        }
-        for j in 0..strokes.len() {
-            let (a, b) = (&strokes[i], &strokes[j]);
-            if i == j || !b.occluder {
-                continue;
+            for j in 0..strokes.len() {
+                let (a, b) = (&strokes[i], &strokes[j]);
+                if i == j || !b.occluder {
+                    continue;
+                }
+                // A fitted carrier lies within its tolerance of the curve
+                // it stands for: an edge, or a generator whose ends lie on
+                // edges.
+                let reach = margin
+                    + a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm)
+                    + b.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
+                let (x, y) = (a.sheet, b.sheet);
+                if x[0] > y[2] + reach
+                    || y[0] > x[2] + reach
+                    || x[1] > y[3] + reach
+                    || y[1] > x[3] + reach
+                {
+                    continue;
+                }
+                dec.check_deadline()?;
+                cut_pair(
+                    scratch,
+                    sheet,
+                    [a, b],
+                    d,
+                    reach,
+                    (fine, margin),
+                    &mut candidates[i],
+                    marks,
+                    work,
+                    dec,
+                )?;
             }
-            // A fitted carrier lies within its tolerance of the curve
-            // it stands for: an edge, or a generator whose ends lie on
-            // edges.
-            let reach = margin
-                + a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm)
-                + b.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
-            let (x, y) = (a.sheet, b.sheet);
-            if x[0] > y[2] + reach
-                || y[0] > x[2] + reach
-                || x[1] > y[3] + reach
-                || y[1] > x[3] + reach
-            {
-                continue;
-            }
-            dec.check_deadline()?;
-            cut_pair(
-                scratch,
-                sheet,
-                [a, b],
-                d,
-                reach,
-                (fine, margin),
-                &mut candidates[i],
-                marks,
-                &mut work,
-                dec,
-            )?;
-        }
-        dec.charge_work(std::mem::take(&mut work))?;
+            Ok(())
+        })?;
     }
 
     // Pieces, classified and merged.
@@ -2201,5 +2210,24 @@ impl ApplicationBody {
         dec: &mut Decider,
     ) -> Result<Answer<HiddenLineView>, QueryRefusal> {
         hidden_line_view(&self.built.model, self.built.result, direction, dec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use catallax_numbers::{Decider, Refusal, with_operation_budget};
+
+    use super::charged;
+
+    #[test]
+    fn a_refused_step_is_still_charged_for_its_crossing_search() {
+        let (answer, work) = with_operation_budget(1_000, || {
+            charged(&mut Decider::default(), |searched, _| {
+                *searched += 400;
+                Err::<(), _>(Refusal::new("app.view-curve", "refused"))
+            })
+        });
+        assert_eq!(answer.unwrap_err().code, "app.view-curve");
+        assert!(work.used >= 400, "{}", work.used);
     }
 }

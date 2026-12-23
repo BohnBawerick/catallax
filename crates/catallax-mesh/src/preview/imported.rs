@@ -998,6 +998,11 @@ pub(super) fn finish_face(
                 // a hairline triangle between them is on that line too, and no
                 // number of centres shortens its long side. The sample that
                 // missed most does.
+                if off_carrier_nodes && off_carrier && longest < chord * 0.01 {
+                    return Err(failure(
+                        "the surface breaks off between neighbouring points of the face",
+                    ));
+                }
                 let next = if off_carrier_nodes && off_carrier {
                     worst.1
                 } else {

@@ -1367,6 +1367,10 @@ impl DisplaySurface {
     ) -> Result<Option<[f64; 3]>, Error> {
         self.0.sampled_normal(location, dec)
     }
+    /// The same place, on the turn of each period nearest to `reference`.
+    pub fn align_parameters(&self, parameters: [f64; 2], reference: [f64; 2]) -> [f64; 2] {
+        self.0.align_parameters(parameters, Some(reference))
+    }
     /// Fit source UV to a point and report the sampled residual.
     pub fn project(
         &self,

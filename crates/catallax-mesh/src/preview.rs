@@ -9,6 +9,8 @@ use crate::{Mesh, MeshOptions, Triangle};
 
 pub(crate) mod edges;
 mod imported;
+mod numerical;
+mod region;
 mod tolerant;
 pub use imported::{StepPreview, preview_step};
 pub use tolerant::preview_tolerant_body;
@@ -193,18 +195,7 @@ pub fn preview_numerical_body(
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     validate(options)?;
-    coarsen(options, dec, |divisions, tolerance, dec| {
-        let edges = body.definition().edges.len();
-        dec.charge_traversal(edges as u64)?;
-        let description = crate::float::describe_numerical_body(
-            body,
-            &crate::float::DisplayOptions {
-                chord_tolerance: tolerance,
-                max_edge_points: options.max_vertices.saturating_add(edges.saturating_mul(2)),
-            },
-        )?;
-        crate::float::grid::from_description(description, options, divisions, dec)
-    })
+    numerical::preview(body, options, dec)
 }
 
 fn coarsen<T>(

@@ -104,7 +104,7 @@ pub(crate) fn build(
     from_description(description, options, divisions, dec)
 }
 
-pub(crate) fn from_description<F: Clone, E>(
+fn from_description<F: Clone, E>(
     description: DisplayDescription<F, E>,
     options: &PreviewOptions,
     divisions: u32,

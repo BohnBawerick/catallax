@@ -7,7 +7,7 @@ use catallax_shapes::SurfaceId;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 
 mod edges;
-mod evaluate;
+pub(crate) mod evaluate;
 pub(crate) mod grid;
 mod numerical;
 mod sections;

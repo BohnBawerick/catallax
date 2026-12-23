@@ -618,8 +618,16 @@ pub(super) fn seed_rectangles(
             0
         } else if bent && bow[1] > bow[0] {
             1
-        } else if bent || (curved && sides[0].max(sides[1]) > 8.0 * sides[0].min(sides[1])) {
+        } else if bent {
             usize::from(sides[1] > sides[0])
+        } else if curved && sides[0].max(sides[1]) > 8.0 * sides[0].min(sides[1]) {
+            let axis = usize::from(sides[1] > sides[0]);
+            // Toward a pole both sides shrink alike: halving never evens them.
+            let ends = [[length(0, 1), length(3, 2)], [length(0, 3), length(1, 2)]][1 - axis];
+            if ends[0].min(ends[1]) <= 1e-6 * ends[0].max(ends[1]) {
+                continue;
+            }
+            axis
         } else {
             continue;
         };

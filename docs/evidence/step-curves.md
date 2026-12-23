@@ -12,7 +12,8 @@ Both revisions ran `apply_source` and `open_step` on every file at the default a
 | 822 census files | 277 | 464 | 500 | 0 |
 
 - The nut (nir-071) opens exact with a volume of 43.899402826 mm³. It has 11 faces and takes 10.4 million units of work.
-- No file that was exact before has another volume or repair record.
+- Main has the rounding repair since 8c7e31f95. This change was measured on top of it.
+- No public file that was exact on `123d6a38b` has another volume or repair record.
 - No file opens worse than before. Ten open better: nine with one more certified solid, and one as a solid where it was loose surfaces.
 - With the work limit off, every body of all 422 files opens as a solid. The slowest, an assembly of 34 bodies, takes 458 seconds on one thread.
 - The needle valve body (tur-004) now draws whole. Its display left out a sphere with six round openings, because the seam it was cut along ran through one of them.

@@ -11,7 +11,9 @@ use catallax_import::{ImportRefusal, Imported, apply, rebuild, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_topology::Model;
+use catallax_shapes::{Pose, RVector3, Rotation, Surface};
+use catallax_step::{StepOptions, write_step};
+use catallax_topology::{Model, block, cylinder};
 
 /// A corner of an outline and, where the side after it is an arc, the arc's
 /// centre and radius.
@@ -326,9 +328,9 @@ fn solid(source: &[u8], expected: f64) -> Imported {
     imported
 }
 
-#[test]
-fn a_failed_nearest_point_search_is_not_a_tolerance() {
-    let source = include_bytes!("fixtures/rounded/swept-dome-off-its-axis.step");
+/// Opens the swept dome inside the default allowance as an approximate solid,
+/// and gives its tolerance in millimetres.
+fn open_dome(source: &[u8]) -> Rational {
     let (opened, work) = with_operation_budget(20_000_000, || {
         opened::open_step(
             source,
@@ -343,15 +345,120 @@ fn a_failed_nearest_point_search_is_not_a_tolerance() {
     let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
         panic!("an approximate solid: {:?}", opened.first_refusal())
     };
-    // The dome's rims lie on it to within rounding. A search that settles on
-    // the far pass of the surface reads a gap of 0.02 mm instead.
-    let tolerance = import.bodies()[body].definition().maximum_tolerance_mm();
-    assert!(
-        *tolerance < Rational::parse("0.00001").unwrap(),
-        "{tolerance}"
-    );
     let mut warnings = import.evidence().warnings.iter();
     assert!(warnings.all(|warning| warning.code != "native-fit-unproved"));
+    let tolerance = import.bodies()[body].definition().maximum_tolerance_mm();
+    tolerance.clone()
+}
+
+const DOME: &str = include_str!("fixtures/rounded/swept-dome-off-its-axis.step");
+
+#[test]
+fn a_failed_nearest_point_search_is_not_a_tolerance() {
+    // The dome's rims lie on it to within rounding. A search that settles on
+    // the far pass of the surface reads a gap of 0.02 mm instead.
+    let tolerance = open_dome(DOME.as_bytes());
+    assert!(
+        tolerance < Rational::parse("0.00001").unwrap(),
+        "{tolerance}"
+    );
+}
+
+#[test]
+fn a_real_gap_opens_inside_the_allowance_as_its_own_width() {
+    // The dome's arc: its radius and its centre's distance from the axis. The
+    // upper rim is written at the height the arc has at radius 1.
+    let (arc, off) = (3.35f64, 0.034);
+    let height = (arc * arc - (1. + off) * (1. + off)).sqrt();
+    for radius in [1.002, 1.01, 1.02, 1.2, 0.98, 0.8] {
+        let source = DOME
+            .replace(
+                "#9=CARTESIAN_POINT('',(1.0,",
+                &format!("#9=CARTESIAN_POINT('',({radius:?},"),
+            )
+            .replace(
+                "#15=CIRCLE('',#14,1.0)",
+                &format!("#15=CIRCLE('',#14,{radius:?})"),
+            );
+        assert_eq!(source.matches(&format!("{radius:?}")).count(), 2);
+        // The arc passes the rim once on each side of its centre.
+        let gap = [radius + off, radius - off]
+            .map(|out| (out.hypot(height) - arc).abs())
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        let tolerance = open_dome(source.as_bytes()).to_f64_nearest();
+        assert!(
+            tolerance >= gap - 1e-9 && tolerance <= gap + 1e-5,
+            "rim {radius}: {tolerance} for a gap of {gap}"
+        );
+    }
+}
+
+#[test]
+fn a_refit_of_a_refused_attempt_is_not_left_out_of_the_record() {
+    // Two cylinders whose seam vertices are written 0.00015 mm sideways, and
+    // between them a box with noise on one corner. The written file cannot be
+    // refitted, because of the box; the cleaned one can.
+    let at = |x: i64| {
+        let offset = RVector3::new(Rational::from_i64(x), Rational::zero(), Rational::zero());
+        Pose::from_rational(Rotation::identity(), offset)
+    };
+    let [two, three, four, five] = [2, 3, 4, 5].map(Rational::from_i64);
+    let mut model = Model::new();
+    let bodies = [
+        cylinder(&mut model, two.clone(), five.clone(), &at(0)).unwrap(),
+        block(&mut model, [three, four, five.clone()], &at(20)).unwrap(),
+        cylinder(&mut model, two, five, &at(10)).unwrap(),
+    ];
+    let mut bytes = Vec::new();
+    write_step(
+        &model,
+        &bodies,
+        &StepOptions::default(),
+        &mut Decider::default(),
+        &mut bytes,
+    )
+    .unwrap();
+    let mut text = String::from_utf8(bytes).unwrap();
+    for (from, to) in [
+        ("(2.,0.,0.)", "(2.,0.0001500000000000,0.)"),
+        ("(2.,0.,5.)", "(2.,0.0001500000000000,5.)"),
+        ("(12.,0.,0.)", "(12.,0.0001500000000000,0.)"),
+        ("(12.,0.,5.)", "(12.,0.0001500000000000,5.)"),
+        ("(23.,4.,5.)", "(23.,4.,5.000000000000001)"),
+    ] {
+        assert!(text.contains(from), "{from}");
+        text = text.replace(from, to);
+    }
+    let (model, imported) = import(text.as_bytes()).unwrap();
+    assert_eq!(imported.bodies.len(), 3);
+    let moved = Rational::parse("0.00015").unwrap();
+    let wall = &Rational::from_i64(4) + &(&moved * &moved);
+    // Both walls moved by 5.6e-9 mm, and the record of each says at least so.
+    let change = Rational::parse("0.0000000056").unwrap();
+    for (name, body) in [&imported.bodies[0], &imported.bodies[2]] {
+        let mut walls = model.faces_of_body(*body).into_iter().filter_map(|face| {
+            match model.geom().surface(model.face(face).surface) {
+                Surface::Cylinder(cylinder) => cylinder.radius_sq.as_rational(),
+                _ => None,
+            }
+        });
+        assert_eq!(walls.next().as_ref(), Some(&wall), "{name}");
+        let records: Vec<_> = imported
+            .record
+            .face_tolerances
+            .iter()
+            .filter(|t| t.solid == *name)
+            .collect();
+        assert_eq!(records.len(), 3, "{name}");
+        for record in records {
+            assert_eq!(record.approved_tolerance_mm, "0.0000001", "{name}");
+            assert!(
+                Rational::parse(&record.deviation_upper_mm).unwrap() >= change,
+                "{name}: {record:?}"
+            );
+        }
+    }
 }
 
 #[test]

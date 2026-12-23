@@ -10,6 +10,7 @@ pub(super) struct Fit<'a> {
     pub maximum_residual: f64,
     pub samples: usize,
     pub converged: usize,
+    pub restarts: &'a mut Restarts,
 }
 
 impl Fit<'_> {
@@ -42,9 +43,9 @@ impl Fit<'_> {
             self.closed,
             dec,
         )?;
-        let projection = self
-            .surface
-            .search_again(target.point_mm, projection, dec)?;
+        let projection =
+            self.surface
+                .search_again(target.point_mm, projection, self.restarts, dec)?;
         let uv = self
             .surface
             .align_parameters(projection.location.parameters, Some(uv));

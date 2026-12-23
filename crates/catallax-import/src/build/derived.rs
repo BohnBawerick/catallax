@@ -71,8 +71,8 @@ pub(crate) fn widen([low, high]: [Vec3; 2]) -> [Vec3; 2] {
     ]
 }
 
-/// One solid's faces and what was rebuilt for them.
-type Kept = (Vec<StepFace>, Option<Rc<Derived>>);
+/// One solid's faces, what was rebuilt for them, and whether a refit gave it.
+type Kept = (Vec<StepFace>, Option<Rc<Derived>>, bool);
 
 thread_local! {
     static KEPT: RefCell<Option<Vec<Kept>>> = const { RefCell::new(None) };
@@ -114,8 +114,8 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
         let kept = kept.as_ref()?;
         Some(
             kept.iter()
-                .find(|(seen, _)| seen.as_slice() == faces)
-                .map(|(_, derived)| derived.clone()),
+                .find(|(seen, ..)| seen.as_slice() == faces)
+                .map(|(_, derived, _)| derived.clone()),
         )
     })?;
     if let Some(derived) = found {
@@ -126,18 +126,29 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
     let derived = derive(faces, &mut dec).ok().flatten().map(Rc::new);
     KEPT.with(|kept| {
         if let Some(kept) = kept.borrow_mut().as_mut() {
-            kept.push((faces.to_vec(), derived.clone()));
+            kept.push((faces.to_vec(), derived.clone(), false));
         }
     });
     derived
 }
 
-/// Builds these faces from `derived` until the outermost scope ends.
-pub(crate) fn keep(faces: &[StepFace], derived: Derived) {
+/// Builds these faces from their refit until [`forget_refits`] or the end of
+/// the outermost scope.
+pub(crate) fn keep_refit(faces: &[StepFace], derived: Derived) {
     KEPT.with(|kept| {
         if let Some(kept) = kept.borrow_mut().as_mut() {
-            kept.retain(|(seen, _)| seen.as_slice() != faces);
-            kept.push((faces.to_vec(), Some(Rc::new(derived))));
+            kept.retain(|(seen, ..)| seen.as_slice() != faces);
+            kept.push((faces.to_vec(), Some(Rc::new(derived)), true));
+        }
+    });
+}
+
+/// Drops every refit, so that a later attempt starts from the written faces
+/// and records each movement it makes.
+pub(crate) fn forget_refits() {
+    KEPT.with(|kept| {
+        if let Some(kept) = kept.borrow_mut().as_mut() {
+            kept.retain(|(.., refit)| !refit);
         }
     });
 }

@@ -19,6 +19,13 @@ use super::Error;
 
 const SAMPLE_BITS: u32 = 96;
 const NEWTON_STEPS: usize = 24;
+/// A nearest point farther than this, in millimetres, is looked for again from
+/// other starts.
+const FAR_MM: f64 = 0.001;
+/// Stations along each parameter of a chart's grid: the scan's own, and the
+/// finer one a search starts again from when the first leaves it far.
+const GRID: usize = 5;
+const FINE_GRID: usize = 9;
 /// The error a display sample may carry, from rounding and from a reduced
 /// periodic parameter together: a tenth of the width projection stops at. A
 /// sample binary64 cannot place this well is enclosed.
@@ -55,12 +62,11 @@ pub struct NativeProjection {
     pub iterations: usize,
     /// Whether the sampled residual reached the numerical stopping width.
     pub converged: bool,
-}
-
-/// The end of a Newton run, and whether it stopped at a foot point.
-struct Refined {
-    projection: NativeProjection,
-    foot: bool,
+    /// Whether the search ended at a nearest point: the residual is then a
+    /// distance between the two. A search that ended anywhere else measured
+    /// nothing, and its residual says only where it gave up.
+    #[serde(skip)]
+    pub settled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -578,6 +584,7 @@ impl Carrier {
             sample,
             iterations: 0,
             converged: residual_mm <= projection_stopping(target),
+            settled: residual_mm <= projection_stopping(target),
         }))
     }
 
@@ -588,7 +595,7 @@ impl Carrier {
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
         self.initial_projection(target, location, None, dec)?
-            .map(|initial| Ok(self.refine_from(target, initial, false, dec)?.projection))
+            .map(|initial| self.refine_from(target, initial, false, dec))
             .transpose()
     }
 
@@ -688,7 +695,7 @@ impl Carrier {
         mut best: NativeProjection,
         across: bool,
         dec: &mut Decider,
-    ) -> Result<Refined, Error> {
+    ) -> Result<NativeProjection, Error> {
         let stopping = projection_stopping(target);
         let mut foot = best.converged;
         for iteration in 0..NEWTON_STEPS {
@@ -769,6 +776,7 @@ impl Carrier {
                             residual_mm,
                             iterations: iteration + 1,
                             converged: residual_mm <= stopping,
+                            settled: residual_mm <= stopping,
                         };
                         foot = best.converged;
                         improved = true;
@@ -780,10 +788,8 @@ impl Carrier {
                 break;
             }
         }
-        Ok(Refined {
-            projection: best,
-            foot,
-        })
+        best.settled = foot;
+        Ok(best)
     }
 
     fn project(
@@ -836,10 +842,10 @@ impl Carrier {
             // The seed's own foot point answers: a target off the surface is
             // not scanned for another sample a rounding nearer.
             let refined = self.refine_from(target, initial, true, dec)?;
-            if refined.foot {
-                return Ok(refined.projection);
+            if refined.settled {
+                return Ok(refined);
             }
-            best = Some(refined.projection);
+            best = Some(refined);
         }
         if let Some(family) = family {
             let point = target.map(Rational::from_f64_exact);
@@ -865,6 +871,86 @@ impl Carrier {
         }
         self.scan(target, best, dec)?
             .ok_or_else(|| broken("no finite sample on any retained native chart"))
+    }
+
+    /// Searches again where `best` lies far off or is no foot point, from the
+    /// grid samples nearest the target over every chart. The first search
+    /// takes the seed's own foot point, or refines one sample of each chart
+    /// and stops on that chart's limits, so a surface that passes near a point
+    /// twice can hold it on the wrong side. For callers about to take the
+    /// residual as a measured gap.
+    fn search_again(
+        &self,
+        target: [f64; 3],
+        mut best: NativeProjection,
+        dec: &mut Decider,
+    ) -> Result<NativeProjection, Error> {
+        if best.converged || (best.settled && best.residual_mm <= FAR_MM) {
+            return Ok(best);
+        }
+        for count in [GRID, FINE_GRID] {
+            let mut starts = Vec::new();
+            for chart in 0..self.charts.len() {
+                for station in self.stations(chart, count, target, dec)? {
+                    starts.extend(self.initial_projection(target, station, None, dec)?);
+                }
+            }
+            starts.sort_by(|a, b| a.residual_mm.total_cmp(&b.residual_mm));
+            for start in starts {
+                let found = self.refine_from(target, start, true, dec)?;
+                if found.residual_mm < best.residual_mm {
+                    best = found;
+                }
+                if best.converged {
+                    return Ok(best);
+                }
+            }
+        }
+        best.settled = best.settled || self.at_limit(&best, target, dec)?;
+        Ok(best)
+    }
+
+    /// Whether a sample that is no foot point is the nearest because the
+    /// carrier ends there: each parameter either cannot move toward the target
+    /// or would not come nearer by moving.
+    fn at_limit(
+        &self,
+        best: &NativeProjection,
+        target: [f64; 3],
+        dec: &mut Decider,
+    ) -> Result<bool, Error> {
+        let stopping = projection_stopping(target);
+        let Some(jacobian) = self.jacobian(best.location, dec)? else {
+            return Ok(false);
+        };
+        let offset = difference(target, best.sample.point_mm);
+        for (axis, column) in jacobian.iter().enumerate().take(self.dimension) {
+            let speed = dot(*column, *column).sqrt();
+            let toward = dot(*column, offset);
+            if speed <= 0.0 || !speed.is_finite() || !toward.is_finite() {
+                return Ok(false);
+            }
+            if toward.abs() / speed <= stopping {
+                continue;
+            }
+            let at = best.location.parameters[axis];
+            let width = self.limits[best.location.chart].widths[axis].unwrap_or(1.0 + at.abs());
+            let step = (width * 1e-5).max(1e-8 * (1.0 + at.abs()));
+            // A closed carrier goes on at the other end of its period.
+            for turn in [0.0, self.period] {
+                let mut past = best.location.parameters;
+                past[axis] = at + (step - turn) * toward.signum();
+                if let Ok(past) = self.location(past)
+                    && let Some(sample) = self.try_sample(past, dec)?
+                {
+                    if distance(sample.point_mm, target) < best.residual_mm {
+                        return Ok(false);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The nearest of `best` and what each chart's scan offers: the first of
@@ -959,18 +1045,21 @@ impl Carrier {
     }
 
     fn station_grid(&self) -> [usize; 2] {
-        [5, if self.dimension == 1 { 1 } else { 5 }]
+        self.grid(GRID)
     }
 
-    /// What one chart's scan offers: its grid sample nearest the target,
-    /// refined.
-    fn chart_projection(
+    fn grid(&self, stations: usize) -> [usize; 2] {
+        [stations, if self.dimension == 1 { 1 } else { stations }]
+    }
+
+    /// One chart's grid, of `count` stations along each parameter.
+    fn stations(
         &self,
         chart: usize,
+        count: usize,
         target: [f64; 3],
-        enclosing: Option<&EnclosingChart>,
         dec: &mut Decider,
-    ) -> Result<Option<NativeProjection>, Error> {
+    ) -> Result<Vec<NativeLocation>, Error> {
         let data = &self.charts[chart];
         let limits = &self.limits[chart];
         let center = limits.middles.map(|middle| middle.unwrap_or(0.0));
@@ -1003,7 +1092,7 @@ impl Carrier {
                 }
             };
         }
-        let [first_count, second_count] = self.station_grid();
+        let [first_count, second_count] = self.grid(count);
         let mut stations = Vec::with_capacity(first_count * second_count);
         for first in 0..first_count {
             for second in 0..second_count {
@@ -1011,9 +1100,9 @@ impl Carrier {
                 for (axis, station) in [first, second].into_iter().enumerate().take(self.dimension)
                 {
                     let fraction = if data.domain()[axis].iter().all(Option::is_some) {
-                        station as f64 / 4.0
+                        station as f64 / (count - 1) as f64
                     } else {
-                        0.1 + station as f64 / 5.0
+                        0.5 / count as f64 + station as f64 / count as f64
                     };
                     parameters[axis] =
                         ranges[axis][0] + fraction * (ranges[axis][1] - ranges[axis][0]);
@@ -1021,6 +1110,19 @@ impl Carrier {
                 stations.push(NativeLocation { chart, parameters });
             }
         }
+        Ok(stations)
+    }
+
+    /// What one chart's scan offers: its grid sample nearest the target,
+    /// refined.
+    fn chart_projection(
+        &self,
+        chart: usize,
+        target: [f64; 3],
+        enclosing: Option<&EnclosingChart>,
+        dec: &mut Decider,
+    ) -> Result<Option<NativeProjection>, Error> {
+        let stations = self.stations(chart, GRID, target, dec)?;
         match self.nearest_station(&stations, target, enclosing, dec)? {
             Some(seed) => self.refine(target, seed, dec),
             None => Ok(None),
@@ -1279,6 +1381,33 @@ impl NativeSurface {
         }
         Ok(projection)
     }
+
+    /// The projection a tolerance may be measured from: [`Self::project`]'s,
+    /// looked for again from other starts where it is far off or no nearest
+    /// point. Where that finds none either, it is not `settled`.
+    pub(super) fn search_again(
+        &self,
+        point_mm: [f64; 3],
+        projection: NativeProjection,
+        dec: &mut Decider,
+    ) -> Result<NativeProjection, Error> {
+        #[cfg(test)]
+        if LOSE_SEARCHES.get() {
+            return Ok(NativeProjection {
+                residual_mm: 2.0,
+                converged: false,
+                settled: false,
+                ..projection
+            });
+        }
+        self.0.search_again(point_mm, projection, dec)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes every search on a surface end without a nearest point.
+    pub(crate) static LOSE_SEARCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A [`NativeSurface`] for display: the same charts, periods and seeds, with
@@ -1471,6 +1600,15 @@ impl NativeCurve {
         dec: &mut Decider,
     ) -> Result<NativeProjection, Error> {
         self.0.project(point_mm, seed, None, None, dec)
+    }
+    /// [`NativeSurface::search_again`] for a curve.
+    pub(super) fn search_again(
+        &self,
+        point_mm: [f64; 3],
+        projection: NativeProjection,
+        dec: &mut Decider,
+    ) -> Result<NativeProjection, Error> {
+        self.0.search_again(point_mm, projection, dec)
     }
 }
 

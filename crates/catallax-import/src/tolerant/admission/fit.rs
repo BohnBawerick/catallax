@@ -183,6 +183,19 @@ impl Accumulator {
     }
 }
 
+/// Names a place where no gap was measured, because the search for the nearest
+/// point found none.
+fn unproved(body: &str, scope: &str, lost: usize, points: usize) -> NativeWarning {
+    NativeWarning {
+        body: Some(body.into()),
+        scope: scope.into(),
+        code: "native-fit-unproved",
+        detail: format!(
+            "{lost} of {points} points found no nearest point here; the gap is not measured and no tolerance stands for it"
+        ),
+    }
+}
+
 fn id(name: &str) -> Option<u64> {
     name.strip_prefix('#')?.parse().ok()
 }
@@ -279,6 +292,7 @@ impl PlaneFrame {
                 + uncertainty,
             iterations: 1,
             converged: true,
+            settled: true,
         }
     }
 }
@@ -488,7 +502,10 @@ fn finite_edge(
     for (endpoint, &vertex) in edge.vertices.iter().enumerate() {
         let target = vertices[vertex];
         let fit = match &carrier {
-            PhysicalCurve::Native(curve) => curve.project(target.point_mm, None, dec)?,
+            PhysicalCurve::Native(curve) => {
+                let found = curve.project(target.point_mm, None, dec)?;
+                curve.search_again(target.point_mm, found, dec)?
+            }
             PhysicalCurve::Point(point) => NativeProjection {
                 location: NativeLocation {
                     chart: 0,
@@ -501,6 +518,7 @@ fn finite_edge(
                 residual_mm: norm(subtract(*point, target.point_mm)),
                 iterations: 0,
                 converged: true,
+                settled: true,
             },
             PhysicalCurve::Line { origin, direction } => {
                 let length = dot(*direction, *direction);
@@ -524,10 +542,18 @@ fn finite_edge(
                     residual_mm: norm(subtract(evaluated, target.point_mm)),
                     iterations: 1,
                     converged: true,
+                    settled: true,
                 }
             }
         };
         let residual = fit.residual_mm + target.uncertainty_mm;
+        if !fit.settled {
+            evidence
+                .warnings
+                .push(unproved(&body.name, &edge.name, 1, 1));
+            endpoint_fits.push(fit);
+            continue;
+        }
         vertex_tolerances[vertex].measure(residual)?;
         edge_tolerance.measure(residual)?;
         if !fit.converged {
@@ -1125,16 +1151,19 @@ fn check_body_under(
                     let projection = if let Some(plane) = &plane {
                         plane.project(target)
                     } else {
-                        surface.as_ref().expect("native surface").project(
-                            target.point_mm,
-                            None,
-                            dec,
-                        )?
+                        let surface = surface.as_ref().expect("native surface");
+                        let found = surface.project(target.point_mm, None, dec)?;
+                        surface.search_again(target.point_mm, found, dec)?
                     };
                     let residual = projection.residual_mm + target.uncertainty_mm;
-                    vertex_tolerances[vertex].measure(residual)?;
                     tolerance.measure(projection.sample.uncertainty_mm)?;
-                    fit_residual = fit_residual.max(residual);
+                    if projection.settled {
+                        vertex_tolerances[vertex].measure(residual)?;
+                        fit_residual = fit_residual.max(residual);
+                    } else {
+                        let scope = format!("{}:{}", face.name, body.vertices[vertex].source.name);
+                        evidence.warnings.push(unproved(&body.name, &scope, 1, 1));
+                    }
                     sample_count += 1;
                     converged_count += usize::from(projection.converged);
                 }
@@ -1219,6 +1248,10 @@ fn check_body_under(
                     }
                     let pcurve = pcurve.or(file.map(FaceCopy::File));
                     let mut preserve_pcurve = pcurve.is_some() && gap_rule.is_some();
+                    // Stations whose search found no nearest point on the face.
+                    // Their distances measure nothing, so no tolerance grows
+                    // from them.
+                    let mut lost = 0;
                     let mut samples = Vec::with_capacity(STATIONS + 1);
                     for station in 0..=STATIONS {
                         dec.charge_work(1)?;
@@ -1349,18 +1382,22 @@ fn check_body_under(
                                     )),
                                     iterations: 0,
                                     converged: true,
+                                    settled: true,
                                 }
                             }
                             _ if plane.is_some() => {
                                 plane.as_ref().expect("plane").project(fit_target)
                             }
-                            (Some(surface), _) => surface.project_for_trim(
-                                fit_target.point_mm,
-                                seed,
-                                None,
-                                closed,
-                                dec,
-                            )?,
+                            (Some(surface), _) => {
+                                let found = surface.project_for_trim(
+                                    fit_target.point_mm,
+                                    seed,
+                                    None,
+                                    closed,
+                                    dec,
+                                )?;
+                                surface.search_again(fit_target.point_mm, found, dec)?
+                            }
                             _ => unreachable!("face carrier established"),
                         };
                         if let Some(surface) = &surface
@@ -1432,7 +1469,11 @@ fn check_body_under(
                             + projection.sample.uncertainty_mm
                             + target.uncertainty_mm;
                         tolerance.measure(projection.sample.uncertainty_mm)?;
-                        edge_tolerances[usage.edge].measure(residual + tolerance.tolerance)?;
+                        if projection.settled {
+                            edge_tolerances[usage.edge].measure(residual + tolerance.tolerance)?;
+                        } else {
+                            lost += 1;
+                        }
                         let vertex_residual = vertex.map(|vertex| {
                             norm(subtract(
                                 projection.sample.point_mm,
@@ -1440,12 +1481,14 @@ fn check_body_under(
                             )) + projection.sample.uncertainty_mm
                                 + vertices[vertex].uncertainty_mm
                         });
-                        if let Some((vertex, residual)) = vertex.zip(vertex_residual) {
-                            vertex_tolerances[vertex].measure(residual)?;
+                        if projection.settled {
+                            if let Some((vertex, residual)) = vertex.zip(vertex_residual) {
+                                vertex_tolerances[vertex].measure(residual)?;
+                            }
+                            fit_residual = fit_residual
+                                .max(residual)
+                                .max(projection.residual_mm + fit_target.uncertainty_mm);
                         }
-                        fit_residual = fit_residual
-                            .max(residual)
-                            .max(projection.residual_mm + fit_target.uncertainty_mm);
                         sample_count += 1;
                         converged_count += usize::from(projection.converged);
                         previous = Some(projection.location);
@@ -1457,6 +1500,13 @@ fn check_body_under(
                             vertex_residual_mm: vertex_residual,
                             converged: projection.converged,
                         });
+                    }
+                    if lost > 0 {
+                        let scope = format!("{}:{}", face.name, body.edges[usage.edge].name);
+                        let points = STATIONS + 1;
+                        evidence
+                            .warnings
+                            .push(unproved(&body.name, &scope, lost, points));
                     }
                     // Longitude at a spherical pole is not determined by the
                     // 3D vertex. Keep each incident meridian's own limit even
@@ -1578,7 +1628,9 @@ fn check_body_under(
                         let maximum_residual = maximum_residual
                             .max(samples[0].residual_mm)
                             .max(samples.last().expect("finite trace").residual_mm);
-                        edge_tolerances[usage.edge].measure(maximum_residual)?;
+                        if lost == 0 {
+                            edge_tolerances[usage.edge].measure(maximum_residual)?;
+                        }
                         sample_count += trace_samples;
                         converged_count += trace_converged;
                         evidence

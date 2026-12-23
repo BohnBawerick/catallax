@@ -42,6 +42,9 @@ impl Fit<'_> {
             self.closed,
             dec,
         )?;
+        let projection = self
+            .surface
+            .search_again(target.point_mm, projection, dec)?;
         let uv = self
             .surface
             .align_parameters(projection.location.parameters, Some(uv));

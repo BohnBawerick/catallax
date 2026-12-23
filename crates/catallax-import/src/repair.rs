@@ -16,9 +16,9 @@ use catallax_topology::{BodyId, Model};
 use crate::exact::{cross, dot, is_zero, sub};
 use crate::gap::{Gap, ImportOptions, decimal, measure, proposals, sqrt_enclosure};
 use crate::{
-    Approval, Bounds, Change, Curve, Decision, DerivativeRef, Disposition, GapKind, ImportRefusal,
-    Placement, REPAIR_FORMAT, RepairRecord, Solid, SourceFormat, SourceRef, StepFile, Surface,
-    Vec3, build_solid, sha256_hex,
+    Approval, Bounds, Change, Curve, Decision, DerivativeRef, Disposition, FaceTolerance, GapKind,
+    ImportRefusal, Placement, REPAIR_FORMAT, RepairRecord, Solid, SourceFormat, SourceRef,
+    StepFile, Surface, Vec3, build_solid, sha256_hex,
 };
 
 /// What an import produced.
@@ -87,6 +87,10 @@ pub fn apply(
 /// attempt rebuilds the file's rounded edges and vertices there on the faces'
 /// exact carriers, within 1 nm of the written ones. The carriers are the file's
 /// own, so this changes nothing the file defines and adds nothing to the record.
+///
+/// A file none of these admits, whose flats and cylinders miss their own
+/// vertices, has them refitted through those vertices within the tolerance the
+/// file states. The record then bounds the movement of every face that moved.
 pub fn apply_source(
     model: &mut Model,
     format: SourceFormat,
@@ -110,7 +114,7 @@ pub fn apply_source(
             options,
             decisions,
             step,
-            None,
+            Attempt::Written,
         )
     });
     let error = match exact {
@@ -122,22 +126,35 @@ pub fn apply_source(
         exact => return exact,
     };
     // Keep the established cleanup first, including its records and work.
-    if let Ok(Some((file, cleaned))) = crate::clean::read(format, source)
-        && let Some((moved, feature)) = crate::clean::bound(&file, &cleaned)
-        && moved <= crate::gap::auto_cap()
-        && &(&moved * &moved) * &Rational::from_i64(100) <= feature
-    {
+    let cleaned = crate::clean::read(format, source)
+        .ok()
+        .flatten()
+        .and_then(|(file, cleaned)| {
+            let (moved, feature) = crate::clean::bound(&file, &cleaned)?;
+            (moved <= crate::gap::auto_cap()
+                && &(&moved * &moved) * &Rational::from_i64(100) <= feature)
+                .then_some((file, moved, feature))
+        });
+    if let Some((file, moved, feature)) = &cleaned {
         let mut candidate = model.clone();
         if let Ok(imported) = apply_file(
             &mut candidate,
-            file,
+            file.clone(),
             &sha,
             name,
             options,
             decisions,
             step,
-            Some((moved, feature)),
-        ) {
+            Attempt::Cleaned {
+                moved: moved.clone(),
+                feature: feature.clone(),
+            },
+        )
+            // Two movements are never added up: a cleanup that answers a refused
+            // planar repair must leave no planar repair to make.
+            && (!matches!(error, ImportRefusal::PlanarRepairNotVerified { .. })
+                || imported.record.source_incidence.is_empty())
+        {
             *model = candidate;
             return Ok(imported);
         }
@@ -154,7 +171,7 @@ pub fn apply_source(
             options,
             decisions,
             step,
-            None,
+            Attempt::Written,
         ).map_err(|error| match error {
             ImportRefusal::ResourceLimit => error,
             error => failed(&prepared.record.face, format!(
@@ -196,11 +213,86 @@ pub fn apply_source(
         *model = candidate;
         return Ok(imported);
     }
+    // The written file is refitted first, then the cleaned one, whose own
+    // movement counts towards the same limit.
+    let written = format
+        .read(source)
+        .ok()
+        .map(|file| (file, Rational::zero(), None));
+    let cleaned = cleaned.map(|(file, moved, feature)| (file, moved, Some(feature)));
+    for (file, moved, feature) in written.into_iter().chain(cleaned) {
+        if format != SourceFormat::Step {
+            break;
+        }
+        let Some(tolerances) = refit_file(&file, source, &moved) else {
+            continue;
+        };
+        let mut candidate = model.clone();
+        if let Ok(imported) = apply_file(
+            &mut candidate,
+            file,
+            &sha,
+            name,
+            options,
+            decisions,
+            step,
+            Attempt::Refitted {
+                tolerances,
+                cleaned: feature.map(|feature| (moved, feature)),
+            },
+        ) {
+            *model = candidate;
+            return Ok(imported);
+        }
+    }
     Err(error)
 }
 
-/// The repair of one read source. `cleaned` carries a binary-noise cleanup's
-/// proven movement and squared feature size, recorded for every face.
+/// Refits every solid of `file` that misses its own vertices, for the builds
+/// of the open scope, and gives the movement of each face. `None` unless every
+/// miss is refitted within the tolerance the file states, counting the distance
+/// a cleanup already `moved` its faces.
+fn refit_file(file: &StepFile, source: &[u8], moved: &Rational) -> Option<Vec<FaceTolerance>> {
+    if !file.surface_models.is_empty() {
+        return None;
+    }
+    let missing: Vec<&Solid> = file
+        .solids
+        .iter()
+        .filter(|solid| crate::build::check_incidence(solid).is_err())
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let stated = crate::recognize::stated_tolerance_mm(source)?;
+    let mut dec = crate::request::decider();
+    let mut tolerances = Vec::new();
+    for solid in missing {
+        let refit = crate::build::refit::refit(solid, &stated, moved, &mut dec)?;
+        crate::build::derived::keep(&solid.faces, refit.derived);
+        tolerances.extend(refit.tolerances);
+    }
+    Some(tolerances)
+}
+
+/// Which reading of a source [`apply_file`] is given.
+pub(crate) enum Attempt {
+    /// The written file, for a caller that continues a refusal numerically.
+    Continued,
+    /// The written file, or one with a cylinder's radius repaired.
+    Written,
+    /// A binary-noise cleanup, with its proven movement and squared feature
+    /// size, recorded for every face.
+    Cleaned { moved: Rational, feature: Rational },
+    /// The written or cleaned file, whose solids were refitted for this scope,
+    /// with the movement of each refitted face and the cleanup's own.
+    Refitted {
+        tolerances: Vec<FaceTolerance>,
+        cleaned: Option<(Rational, Rational)>,
+    },
+}
+
+/// The repair of one read source.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_file(
     model: &mut Model,
@@ -210,10 +302,32 @@ pub(crate) fn apply_file(
     options: &ImportOptions,
     decisions: &[Decision],
     step: Option<&StepId>,
-    cleaned: Option<(Rational, Rational)>,
+    attempt: Attempt,
 ) -> Result<Imported, ImportRefusal> {
     let sha = sha.to_string();
-    let prepared = crate::planar_incidence::prepare(&file, &sha)?;
+    let prepared = if matches!(attempt, Attempt::Refitted { .. }) {
+        // The refit already put every flat through its vertices.
+        crate::planar_incidence::Prepared {
+            file: file.clone(),
+            methods: BTreeMap::new(),
+            plans: Vec::new(),
+        }
+    } else {
+        crate::planar_incidence::prepare(&file, &sha)?
+    };
+    // A solid with no gap to close must be built as it stands, so an edge off
+    // its face refuses it whatever the face pairs do. That costs little to
+    // find. The pair proofs of near-tangent faces can cost the whole allowance,
+    // which the cleanup and the refit still need.
+    if matches!(attempt, Attempt::Written | Attempt::Cleaned { .. })
+        && measure(&prepared.file, &options.search_radius_mm).is_ok_and(|gaps| gaps.is_empty())
+    {
+        prepared
+            .file
+            .solids
+            .iter()
+            .try_for_each(crate::build::check_incidence)?;
+    }
     crate::check_self_intersection(&prepared.file)?;
     let gaps = measure(&prepared.file, &options.search_radius_mm)?;
     let props = proposals(&prepared.file, &sha, &gaps);
@@ -508,11 +622,26 @@ pub(crate) fn apply_file(
         ));
     }
 
+    let (refits, cleaned) = match attempt {
+        Attempt::Continued | Attempt::Written => (Vec::new(), None),
+        Attempt::Cleaned { moved, feature } => (Vec::new(), Some((moved, feature))),
+        Attempt::Refitted {
+            tolerances,
+            cleaned,
+        } => (tolerances, cleaned),
+    };
+    let refitted: BTreeSet<String> = refits.iter().map(|t| t.solid.clone()).collect();
     if let Some((moved, feature)) = &cleaned {
         // Outward: the recorded bound is never below the proven movement.
         let upper = moved.to_decimal_bounds(20).1;
         for solid in &work.solids {
             for face in &solid.faces {
+                if refits
+                    .iter()
+                    .any(|t| t.solid == solid.name && t.face == face.name)
+                {
+                    continue;
+                }
                 face_tolerances.push(crate::FaceTolerance {
                     solid: solid.name.clone(),
                     face: face.name.clone(),
@@ -524,6 +653,7 @@ pub(crate) fn apply_file(
             }
         }
     }
+    face_tolerances.extend(refits);
     let derivative = (!repaired.is_empty() || cleaned.is_some()).then(|| canonical_bytes(&work));
     let record = RepairRecord {
         format: if has_incidence {
@@ -553,6 +683,7 @@ pub(crate) fn apply_file(
         work,
         &bodies,
         &left_open,
+        &refitted,
         &built_model,
     );
     *model = built_model;

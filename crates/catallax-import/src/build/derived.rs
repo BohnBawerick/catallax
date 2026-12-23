@@ -43,7 +43,7 @@ use crate::{Curve, Face as StepFace, ImportRefusal, OrientedEdge, Placement, Sur
 const BITS: u32 = 128;
 
 /// 1 nm in millimetres.
-fn gap() -> Rational {
+pub(super) fn gap() -> Rational {
     Rational::from_ratio(1, 1_000_000).expect("nonzero")
 }
 
@@ -52,6 +52,8 @@ fn gap() -> Rational {
 pub(crate) struct Derived {
     /// Exact positions by written position.
     pub points: BTreeMap<Vec3, Point3>,
+    /// Refitted carriers by face name; see [`super::refit`].
+    pub surfaces: BTreeMap<String, catallax_shapes::Surface>,
     /// Exact lines by edge name, running the way the written lines run.
     pub curves: BTreeMap<String, GeomCurve>,
     /// Names of the faces with a rebuilt vertex or edge. Their written
@@ -128,6 +130,16 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
         }
     });
     derived
+}
+
+/// Builds these faces from `derived` until the outermost scope ends.
+pub(crate) fn keep(faces: &[StepFace], derived: Derived) {
+    KEPT.with(|kept| {
+        if let Some(kept) = kept.borrow_mut().as_mut() {
+            kept.retain(|(seen, _)| seen.as_slice() != faces);
+            kept.push((faces.to_vec(), Some(Rc::new(derived))));
+        }
+    });
 }
 
 /// Where each written edge and vertex is used.
@@ -492,6 +504,7 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
     }
     Ok(Some(Derived {
         points,
+        surfaces: BTreeMap::new(),
         curves,
         faces: touched
             .into_iter()

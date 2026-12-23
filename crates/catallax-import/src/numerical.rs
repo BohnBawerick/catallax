@@ -436,7 +436,7 @@ fn import_document(
         &Default::default(),
         &[],
         Some(step),
-        None,
+        crate::repair::Attempt::Continued,
     ) {
         Ok(imported) => imported,
         Err(error) if cones::eligible(parsed, &error, dec)? => {

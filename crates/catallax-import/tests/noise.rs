@@ -2,7 +2,7 @@
 
 use catallax_import::{ImportRefusal, apply, build_file, read_step};
 use catallax_numbers::{Decider, Rational};
-use catallax_shapes::{Pose, RVector3, Rotation};
+use catallax_shapes::{Pose, RVector3, Rotation, Surface};
 use catallax_step::{StepOptions, write_step};
 use catallax_topology::{Model, cylinder};
 
@@ -54,11 +54,9 @@ fn a_noisy_seam_vertex_imports_with_a_recorded_bound() {
 
 #[test]
 fn written_offsets_are_not_noise() {
-    // A deliberate 1 um offset written with ten digits is not snapped, and a
-    // short decimal never is: the exact refusal stands.
-    for y in ["0.0000010000000000", "1E-15"] {
+    let import = |y: &str| {
         let mut m = Model::new();
-        let error = apply(
+        apply(
             &mut m,
             &noisy(y),
             "offset.step",
@@ -66,12 +64,33 @@ fn written_offsets_are_not_noise() {
             &[],
             None,
         )
-        .unwrap_err();
-        assert!(
-            matches!(error, ImportRefusal::NotSolid { .. }),
-            "{y}: {error:?}"
-        );
+        .map(|imported| (m, imported))
+    };
+    // A deliberate 1 nm offset written with ten digits is not snapped, and a
+    // short decimal never is. The cylinder is refitted through the vertex as
+    // written, inside the 1e-7 mm the file states, and nothing is cleaned.
+    for y in ["0.0000010000000000", "1E-15"] {
+        let (m, imported) = import(y).unwrap();
+        assert!(imported.derivative.is_none(), "{y}");
+        let written = Rational::parse(y).unwrap();
+        let wall = &Rational::from_i64(4) + &(&written * &written);
+        let radii: Vec<_> = m
+            .faces_of_body(imported.bodies[0].1)
+            .into_iter()
+            .filter_map(|face| match m.geom().surface(m.face(face).surface) {
+                Surface::Cylinder(cylinder) => cylinder.radius_sq.as_rational(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(radii, [wall], "{y}");
+        let limit = Rational::from_ratio(1, 10_000_000).unwrap();
+        for tolerance in &imported.record.face_tolerances {
+            assert!(Rational::parse(&tolerance.deviation_upper_mm).unwrap() <= limit);
+        }
     }
+    // Past the stated tolerance the exact refusal stands.
+    let error = import("0.0100000000000").unwrap_err();
+    assert!(matches!(error, ImportRefusal::NotSolid { .. }), "{error:?}");
 }
 
 /// Two cylinders written as one file: the first exact at the origin, the
@@ -139,9 +158,9 @@ fn a_failed_exact_attempt_leaves_no_partial_geometry() {
 /// exact attempt may remain in the caller's model.
 #[test]
 fn a_refused_retry_leaves_the_caller_model_unchanged() {
-    // The second solid's seam sits one micrometre off, written with ten
-    // digits: not noise, so the exact refusal stands.
-    let bytes = two_noisy("0.0000010000000000");
+    // The second solid's seam sits 0.01 mm off, which moves its wall past the
+    // tolerance the file states: the exact refusal stands.
+    let bytes = two_noisy("0.0100000000000");
     let mut m = Model::new();
     let caller = cylinder(
         &mut m,

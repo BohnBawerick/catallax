@@ -497,6 +497,7 @@ pub(crate) fn imported(
         opened.file.clone(),
         &bodies,
         &[],
+        &std::collections::BTreeSet::new(),
         &candidate,
     );
     *model = candidate;

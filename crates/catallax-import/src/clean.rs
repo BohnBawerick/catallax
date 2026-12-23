@@ -8,8 +8,9 @@
 //! Shorter decimals are taken as written. The reading reports the largest
 //! change and the largest magnitude it read, from which the repair proves a
 //! whole-file bound on how far any face moved. The exact reading always comes
-//! first; a cleaned one is tried only after it refuses for incidence, an inexact
-//! rotation or a self-intersection, and only its own exact checks admit it.
+//! first; a cleaned one is tried only after it refuses for incidence, an
+//! unproved planar repair, an inexact rotation or a self-intersection, and only
+//! its own exact checks admit it.
 
 use std::cell::RefCell;
 
@@ -128,7 +129,8 @@ pub(crate) fn retries(error: &ImportRefusal) -> bool {
             type_name.contains("not exactly orthonormal")
         }
         ImportRefusal::SelfIntersecting { .. }
-        | ImportRefusal::SelfIntersectionNotVerified { .. } => true,
+        | ImportRefusal::SelfIntersectionNotVerified { .. }
+        | ImportRefusal::PlanarRepairNotVerified { .. } => true,
         _ => false,
     }
 }

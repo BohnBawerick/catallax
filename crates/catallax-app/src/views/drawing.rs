@@ -191,7 +191,7 @@ const OUTPUT_BITS: i64 = 60;
 
 /// The binary64 value of an exact number: the nearest one of a rational,
 /// otherwise the middle of an enclosure narrower than its last place.
-fn out(value: &Real, dec: &mut Decider) -> Result<f64, Refusal> {
+pub(super) fn out(value: &Real, dec: &mut Decider) -> Result<f64, Refusal> {
     if let Some(rational) = value.rational_ref() {
         return Ok(rational.to_f64_nearest());
     }
@@ -1014,7 +1014,7 @@ pub(super) fn drawing_form(
 }
 
 /// An edge drawn from its start vertex to its end vertex.
-fn edge_drawn(model: &Model, edge: EdgeId, dec: &mut Decider) -> Answered<DrawnCurve> {
+pub(super) fn edge_drawn(model: &Model, edge: EdgeId, dec: &mut Decider) -> Answered<DrawnCurve> {
     let stored = model.edge(edge);
     let (start, end) = match (stored.start, stored.end) {
         (Some(a), Some(b)) => {

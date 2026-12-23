@@ -258,6 +258,41 @@ impl Geo {
         }
     }
 
+    /// The image under the binary64 isometry `p -> m p + t`, with the same
+    /// parameter.
+    pub fn placed(&self, m: &[V3; 3], t: V3) -> Geo {
+        let turn = |v: V3| -> V3 { std::array::from_fn(|k| dot(m[k], v)) };
+        let shift = |p: V3| add(turn(p), t);
+        match self {
+            Geo::Line { o, v } => Geo::Line {
+                o: shift(*o),
+                v: turn(*v),
+            },
+            Geo::Conic { c, u, w } => Geo::Conic {
+                c: shift(*c),
+                u: turn(*u),
+                w: turn(*w),
+            },
+            Geo::Spline { spans } => Geo::Spline {
+                spans: spans
+                    .iter()
+                    .map(|span| Span {
+                        lo: span.lo,
+                        hi: span.hi,
+                        ctrl: span
+                            .ctrl
+                            .iter()
+                            .map(|h| {
+                                let p = add(turn([h[0], h[1], h[2]]), scale(t, h[3]));
+                                [p[0], p[1], p[2], h[3]]
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
     /// The parameter domain of a closed carrier's whole loop.
     pub fn whole(&self) -> [f64; 2] {
         match self {
@@ -416,6 +451,11 @@ pub(super) fn union(a: Box3, b: Box3) -> Box3 {
 
 pub(super) fn point_box(p: V3) -> Box3 {
     [p, p]
+}
+
+/// The corners of a box.
+pub(super) fn corners(b: &Box3) -> [V3; 8] {
+    std::array::from_fn(|k| std::array::from_fn(|c| b[k >> c & 1][c]))
 }
 
 /// The distance from `p` to the box, zero inside it.

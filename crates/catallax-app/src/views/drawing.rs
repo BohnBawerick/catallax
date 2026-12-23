@@ -31,7 +31,7 @@ use catallax_numbers::{
 };
 use catallax_shapes::{BSplineCurve, CurveId, Point3, PointId, Vector3};
 use catallax_topology::numerical::{gap, tolerance};
-use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
+use catallax_topology::{BodyId, Edge, EdgeId, FaceId, Loop, Model, Sense};
 
 use super::ContourFit;
 use super::fit::{self, Jet};
@@ -191,7 +191,7 @@ const OUTPUT_BITS: i64 = 60;
 
 /// The binary64 value of an exact number: the nearest one of a rational,
 /// otherwise the middle of an enclosure narrower than its last place.
-fn out(value: &Real, dec: &mut Decider) -> Result<f64, Refusal> {
+pub(super) fn out(value: &Real, dec: &mut Decider) -> Result<f64, Refusal> {
     if let Some(rational) = value.rational_ref() {
         return Ok(rational.to_f64_nearest());
     }
@@ -1013,10 +1013,10 @@ pub(super) fn drawing_form(
     curve_form(geom, curve, dec)
 }
 
-/// An edge drawn from its start vertex to its end vertex.
-fn edge_drawn(model: &Model, edge: EdgeId, dec: &mut Decider) -> Answered<DrawnCurve> {
-    let stored = model.edge(edge);
-    let (start, end) = match (stored.start, stored.end) {
+/// An edge's end points in its curve's natural direction; both `None` for an
+/// edge without vertices.
+pub(super) fn natural_ends(model: &Model, stored: &Edge) -> (Option<PointId>, Option<PointId>) {
+    match (stored.start, stored.end) {
         (Some(a), Some(b)) => {
             let (a, b) = (model.vertex(a).point, model.vertex(b).point);
             match stored.sense {
@@ -1025,7 +1025,13 @@ fn edge_drawn(model: &Model, edge: EdgeId, dec: &mut Decider) -> Answered<DrawnC
             }
         }
         _ => (None, None),
-    };
+    }
+}
+
+/// An edge drawn from its start vertex to its end vertex.
+pub(super) fn edge_drawn(model: &Model, edge: EdgeId, dec: &mut Decider) -> Answered<DrawnCurve> {
+    let stored = model.edge(edge);
+    let (start, end) = natural_ends(model, stored);
     let drawn = drawing_curve(model, stored.curve, start, end, dec)?;
     Ok(match stored.sense {
         Sense::Same => drawn,

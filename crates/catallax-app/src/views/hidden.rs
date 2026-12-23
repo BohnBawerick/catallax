@@ -54,6 +54,10 @@
 //! through an unsupported face without a crossing that proves it hidden, is
 //! uncertain too. The answer then carries a [`VIEW_UNCERTAIN_MARK`] mark.
 //! Only the operation's deadline and work allowance stop the whole view.
+//!
+//! `assembly.rs` lets several placed solids hide each other: it starts from
+//! the runs each solid shows alone and cuts and classifies them again against
+//! the others.
 
 use std::f64::consts::{PI, TAU};
 
@@ -77,6 +81,7 @@ use super::{ContourFit, Contours, UnsupportedFace, same_point};
 use crate::ApplicationBody;
 use crate::queries::{QueryRefusal, drawing_query, sign};
 
+mod assembly;
 mod cross;
 mod exact;
 mod generator;
@@ -85,6 +90,7 @@ mod open_conic;
 mod ray;
 mod surface;
 
+pub use assembly::{AssemblyStroke, AssemblyView, InstanceView, assembly_drawing, assembly_view};
 use geo::{Box3, Geo, Sheet, V3};
 use open_conic::OpenConic;
 
@@ -309,6 +315,13 @@ pub(super) struct Stroke {
     range: [f64; 2],
     /// Sheet bounds of the span.
     sheet: [f64; 4],
+}
+
+impl Stroke {
+    /// Drawn all the way round a closed carrier.
+    fn whole(&self) -> bool {
+        self.ends.is_none() || self.anchored
+    }
 }
 
 fn point64(p: &Point3, floor: &Rational, dec: &mut Decider) -> Result<V3, Refusal> {
@@ -1067,6 +1080,80 @@ enum Label {
     Uncertain,
 }
 
+/// Where the ray that classifies a piece starts.
+#[derive(Clone)]
+enum Start {
+    At(Point3),
+    /// Every face of the piece's edge faces away: they hide it themselves.
+    Behind,
+    /// No start lies within the piece's own ends; its length.
+    Short(f64),
+}
+
+/// The start of the ray of the piece over the binary64 interval `part`, at
+/// its sample point `p`; `sides` as for [`edge_start`].
+#[allow(clippy::too_many_arguments)]
+fn ray_start(
+    scratch: &mut Model,
+    s: &Stroke,
+    part: (f64, f64),
+    p: &Point3,
+    scene: &ray::Scene,
+    sides: &mut std::collections::BTreeMap<FaceId, f64>,
+    d: &Vector3,
+    d64: V3,
+    floor: &Rational,
+    dec: &mut Decider,
+) -> Result<Start, Refusal> {
+    if let (StrokeSource::Edge(_), Some(fit)) = (s.source, &s.fit) {
+        let p64 = point64(p, floor, dec)?;
+        let ends = [part.0, part.1].map(|t| geo::distance(p64, s.geo.point(within(s, t))));
+        // The carrier lies within the fit's tolerance of the edge (rule
+        // T4), and its binary64 images within the floor (rule T1): a point
+        // twice as far across the edge lies on the face's own side. The
+        // offset grows no farther from the edge than the piece's own ends,
+        // where an outline may change what the piece sees; a piece whose
+        // ends lie nearer than the first offset has no such point.
+        let start = 2.0 * fit.tolerance_mm.max(scene.margin);
+        let limit = ends[0].min(ends[1]);
+        if limit < start {
+            return Ok(Start::Short(ends[0] + ends[1]));
+        }
+        let Some(q) = edge_start(
+            scratch,
+            s,
+            part,
+            p64,
+            (start, limit),
+            scene,
+            sides,
+            d,
+            floor,
+            dec,
+        )?
+        else {
+            return Ok(Start::Behind);
+        };
+        return Ok(Start::At(q));
+    }
+    // A fitted generator's ray, and an exact one's on a spline face, starts
+    // from the face beside it.
+    Ok(Start::At(match s.source {
+        StrokeSource::Contour(face)
+            if s.fit.is_some()
+                || matches!(
+                    scratch.geom().surface(scratch.face(face).surface),
+                    Surface::BSpline(_)
+                ) =>
+        {
+            let p64 = point64(p, floor, dec)?;
+            let offset = s.fit.as_ref().map_or(scene.margin, |f| f.tolerance_mm);
+            surface::beside(scratch, face, p64, d64, d, offset, scene.size, floor, dec)?
+        }
+        _ => p.clone(),
+    }))
+}
+
 /// The label of one piece, over the binary64 interval `part`, at its sample
 /// point `p`; `sides` as for [`edge_start`].
 #[allow(clippy::too_many_arguments)]
@@ -1084,59 +1171,18 @@ fn classify(
     numeric: &mut bool,
     dec: &mut Decider,
 ) -> Result<Label, Refusal> {
-    // A fitted edge is never smooth: smoothness compares its faces' normals
-    // at an exact point of the edge, and a fitted edge has none at hand.
-    if let (StrokeSource::Edge(_), Some(fit)) = (s.source, &s.fit) {
-        let p64 = point64(p, floor, dec)?;
-        let ends = [part.0, part.1].map(|t| geo::distance(p64, s.geo.point(within(s, t))));
-        // The carrier lies within the fit's tolerance of the edge (rule
-        // T4), and its binary64 images within the floor (rule T1): a point
-        // twice as far across the edge lies on the face's own side. The
-        // offset grows no farther from the edge than the piece's own ends,
-        // where an outline may change what the piece sees; a piece whose
-        // ends lie nearer than the first offset has no such point.
-        let start = 2.0 * fit.tolerance_mm.max(scene.margin);
-        let limit = ends[0].min(ends[1]);
-        if limit < start {
-            return Ok(Label::Short(ends[0] + ends[1]));
-        }
-        let Some(q) = edge_start(
-            scratch,
-            s,
-            part,
-            p64,
-            (start, limit),
-            scene,
-            sides,
-            d,
-            floor,
-            dec,
-        )?
-        else {
-            return Ok(Label::Seen(false, false));
-        };
-        let q64 = point64(&q, floor, dec)?;
-        let hidden = ray::hidden(scratch, scene, &q, q64, d, d64, marks, numeric, dec)?;
-        return Ok(Label::Seen(!hidden, false));
-    }
-    // A fitted generator's ray, and an exact one's on a spline face, starts
-    // from the face beside it.
-    let start = match s.source {
-        StrokeSource::Contour(face)
-            if s.fit.is_some()
-                || matches!(
-                    scratch.geom().surface(scratch.face(face).surface),
-                    Surface::BSpline(_)
-                ) =>
-        {
-            let p64 = point64(p, floor, dec)?;
-            let offset = s.fit.as_ref().map_or(scene.margin, |f| f.tolerance_mm);
-            surface::beside(scratch, face, p64, d64, d, offset, scene.size, floor, dec)?
-        }
-        _ => p.clone(),
+    let start = match ray_start(scratch, s, part, p, scene, sides, d, d64, floor, dec)? {
+        Start::At(q) => q,
+        Start::Behind => return Ok(Label::Seen(false, false)),
+        Start::Short(length) => return Ok(Label::Short(length)),
     };
     let p64 = point64(&start, floor, dec)?;
     let hidden = ray::hidden(scratch, scene, &start, p64, d, d64, marks, numeric, dec)?;
+    // A fitted edge is never smooth: smoothness compares its faces' normals
+    // at an exact point of the edge, and a fitted edge has none at hand.
+    if matches!(s.source, StrokeSource::Edge(_)) && s.fit.is_some() {
+        return Ok(Label::Seen(!hidden, false));
+    }
     let smooth = match (s.source, s.faces.as_slice()) {
         (StrokeSource::Edge(_), &[f, g]) if f != g => {
             let surfaces = [scratch.face(f).surface, scratch.face(g).surface];
@@ -1234,8 +1280,12 @@ fn hull_box(
 /// margin; `None` covers the whole view.
 fn cover(bounds: Option<Box3>, sheet: &Sheet, d64: V3, margin: f64) -> Cover {
     let bounds = bounds?;
-    let low = bounds[0].map(|x| x - margin);
-    let high = bounds[1].map(|x| x + margin);
+    let wide = [bounds[0].map(|x| x - margin), bounds[1].map(|x| x + margin)];
+    Some(shade(&geo::corners(&wide), sheet, d64, margin))
+}
+
+/// The sheet box and nearest depth of a box's corners.
+fn shade(corners: &[V3; 8], sheet: &Sheet, d64: V3, margin: f64) -> ([f64; 4], f64) {
     let mut flat = [
         f64::INFINITY,
         f64::INFINITY,
@@ -1243,8 +1293,7 @@ fn cover(bounds: Option<Box3>, sheet: &Sheet, d64: V3, margin: f64) -> Cover {
         f64::NEG_INFINITY,
     ];
     let mut near = f64::NEG_INFINITY;
-    for k in 0..8 {
-        let corner: V3 = std::array::from_fn(|c| if k >> c & 1 == 0 { low[c] } else { high[c] });
+    for &corner in corners {
         let q = sheet.project(corner);
         flat = [
             flat[0].min(q[0]),
@@ -1254,7 +1303,7 @@ fn cover(bounds: Option<Box3>, sheet: &Sheet, d64: V3, margin: f64) -> Cover {
         ];
         near = near.max(corner[0] * d64[0] + corner[1] * d64[1] + corner[2] * d64[2]);
     }
-    Some((flat, near + margin))
+    (flat, near + margin)
 }
 
 /// Source: judgement. Stretches a piece is tried in against the covers of
@@ -1385,6 +1434,696 @@ fn covered(
     })
 }
 
+/// One solid's strokes seen along one direction, ready to cut and classify.
+struct Part {
+    scratch: Model,
+    /// Edges in edge order, then contour generators.
+    strokes: Vec<Stroke>,
+    scene: ray::Scene,
+    unsupported: Vec<UnsupportedFace>,
+    /// What each unsupported face may cover, and the box it comes from.
+    covers: Vec<Cover>,
+    cover_boxes: Vec<Option<Box3>>,
+    sheet: Sheet,
+    d: Vector3,
+    d64: V3,
+    /// Rule T1's smallest floor, for binary64 images.
+    fine: Rational,
+    /// Rule T1's floor for the body's coordinate size.
+    margin: f64,
+    marks: MarkLog,
+    /// The fit with the largest tolerance among fitted edges.
+    fitted_edges: Option<ContourFit>,
+}
+
+/// The strokes of `body` seen along `d`, with the scene its rays meet.
+fn prepare(model: &Model, body: BodyId, d: Vector3, dec: &mut Decider) -> Result<Part, Refusal> {
+    if model.body(body).kind != BodyKind::Solid {
+        return Err(Refusal::new(
+            "app.view-solid",
+            "a hidden-line view needs one solid body",
+        ));
+    }
+    let contours = super::generators(model, body, &d, true, dec)?;
+    let mut marks = contours.marks;
+    let (
+        Contours {
+            model: mut scratch,
+            arcs,
+        },
+        unsupported,
+    ) = contours.value;
+    let fine = tolerance::floor_minimum_mm();
+    let d64 = unit_direction(&d, &fine, dec)?;
+    let sheet = Sheet::new(d64);
+    let algebraic_trim = model.tolerant_entity(body).is_none()
+        && model.faces_of_body(body).iter().any(|&face| {
+            matches!(model.geom().surface(model.face(face).surface), Surface::Plane(plane)
+                if plane.origin.as_rational().is_none() || plane.normal.as_rational().is_none())
+        });
+
+    let mut strokes: Vec<Stroke> = Vec::new();
+    let mut edge_boxes = std::collections::BTreeMap::new();
+    // The fit with the largest tolerance among fitted edges.
+    let mut fitted_edges: Option<ContourFit> = None;
+    for edge in model.edges_of_body(body) {
+        dec.check_deadline()?;
+        let stored = scratch.edge(edge).clone();
+        let mut faces: Vec<FaceId> = Vec::new();
+        let uses = scratch.coedges_of_edge(edge);
+        for &coedge in &uses {
+            if let Some((_, face)) = scratch.owner_of_coedge(coedge)
+                && !faces.contains(&face)
+            {
+                faces.push(face);
+            }
+        }
+        let ends = match (stored.start, stored.end) {
+            (Some(a), Some(b)) => {
+                let (a, b) = (scratch.vertex(a).point, scratch.vertex(b).point);
+                Some(match stored.sense {
+                    Sense::Same => [a, b],
+                    Sense::Reversed => [b, a],
+                })
+            }
+            _ => None,
+        };
+        let (mut s, box3, on_sheet) = stroke(
+            &mut scratch,
+            StrokeSource::Edge(edge),
+            stored.curve,
+            ends,
+            &sheet,
+            &d,
+            &fine,
+            &mut marks,
+            dec,
+        )?;
+        edge_boxes.insert(edge, box3);
+        if let Some(fit) = &s.fit
+            && fitted_edges
+                .as_ref()
+                .is_none_or(|f: &ContourFit| f.tolerance_mm < fit.tolerance_mm)
+        {
+            fitted_edges = Some(fit.clone());
+        }
+        if !on_sheet {
+            continue;
+        }
+        s.exact_line_trim = algebraic_trim && matches!(s.form, Form::Line { .. });
+        s.seam = faces.len() == 1 && uses.len() >= 2;
+        if let [f, g] = faces.as_slice() {
+            let (a, b) = (
+                plane_facing(&scratch, *f, &d, dec)?,
+                plane_facing(&scratch, *g, &d, dec)?,
+            );
+            if let (Some(a), Some(b)) = (a, b)
+                && a == b
+                && a != 0
+            {
+                s.occluder = false;
+            }
+        }
+        s.faces = faces;
+        strokes.push(s);
+    }
+    for arc in &arcs {
+        dec.check_deadline()?;
+        let ends = match (arc.start, arc.end) {
+            (Some(a), Some(b)) => Some([a, b]),
+            _ => None,
+        };
+        let (mut s, _, on_sheet) = stroke(
+            &mut scratch,
+            StrokeSource::Contour(arc.face),
+            arc.curve,
+            ends,
+            &sheet,
+            &d,
+            &fine,
+            &mut marks,
+            dec,
+        )?;
+        if !on_sheet {
+            continue;
+        }
+        // A generator along an edge is drawn as that edge; it still
+        // bounds what it hides.
+        s.drawn = arc.on_faces.len() == 1;
+        s.faces = arc.on_faces.clone();
+        if arc.fit.is_some() {
+            s.fit = arc.fit.clone();
+        }
+        s.exact_line_trim =
+            algebraic_trim && s.fit.is_none() && matches!(s.form, Form::Line { .. });
+        strokes.push(s);
+    }
+
+    // Rule T1's floor for the body's coordinate size bounds every
+    // binary64 image above.
+    let mut size = 0.0_f64;
+    for b in edge_boxes.values() {
+        for corner in b {
+            size = corner.iter().fold(size, |m, x| m.max(x.abs()));
+        }
+    }
+    let mut faces = Vec::new();
+    for face in model.faces_of_body(body) {
+        let b = face_box(&scratch, face, &edge_boxes, &fine, dec)?;
+        if let Some(b) = b {
+            for corner in &b {
+                size = corner.iter().fold(size, |m, x| m.max(x.abs()));
+            }
+        }
+        faces.push((face, b));
+    }
+    let floor = tolerance::floor_mm(&rational(size.next_up())?);
+    let margin = floor.to_f64_nearest().next_up();
+    let mut vertices = Vec::new();
+    for vertex in model.vertices_of_body(body) {
+        let point = scratch.vertex(vertex).point;
+        vertices.push((point, point64(&scratch.geom().position(point), &fine, dec)?));
+    }
+    let mut patches = std::collections::BTreeMap::new();
+    for &(face, _) in &faces {
+        // A trimmed patch rejected by the contour pass is not a whole
+        // row chart for ray tests either. Its control hull below still
+        // bounds every stroke that might be hidden.
+        if unsupported.iter().any(|u| u.face == face) {
+            continue;
+        }
+        let cells = match scratch.geom().surface(scratch.face(face).surface) {
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_)) => vec![face],
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_)) => scratch
+                .face_chart_cover(face)
+                .map_or_else(|| vec![face], <[FaceId]>::to_vec),
+            _ => continue,
+        };
+        let mut charts = Vec::with_capacity(cells.len());
+        for cell in cells {
+            let chart = catallax_topology::RationalPatchFace::of_chart_face(&scratch, cell, dec)?
+                .ok_or_else(|| {
+                Refusal::new(
+                    "app.view-trim",
+                    "a hidden-line view of a rational spline face needs complete patch \
+                         charts",
+                )
+            })?;
+            let support = chart.support().clone();
+            // A positive-weight patch lies in its control hull (Piegl
+            // and Tiller, section 4.4), so its control box bounds it.
+            let mut bounds: Option<Box3> = None;
+            for c in support.carrier().controls() {
+                let b = geo::point_box(point64(c, &fine, dec)?);
+                bounds = Some(bounds.map_or(b, |a| geo::union(a, b)));
+            }
+            charts.push((support, bounds.expect("a patch has controls")));
+        }
+        patches.insert(face, charts);
+    }
+    // A spline face is bounded by its charts' boxes.
+    for (face, bounds) in &mut faces {
+        if let Some(charts) = patches.get(face) {
+            *bounds = charts.iter().map(|c| c.1).reduce(geo::union);
+        }
+    }
+    // An unsupported face's box bounds its rays and what it may cover.
+    let mut covers = Vec::with_capacity(unsupported.len());
+    let mut cover_boxes = Vec::with_capacity(unsupported.len());
+    for u in &unsupported {
+        let entry = faces
+            .iter_mut()
+            .find(|f| f.0 == u.face)
+            .expect("an unsupported face is a face of the body");
+        let bounds = hull_box(model, u.face, entry.1, &floor, dec)?;
+        entry.1 = bounds;
+        covers.push(cover(bounds, &sheet, d64, margin));
+        cover_boxes.push(bounds);
+    }
+    let scene = ray::Scene {
+        faces,
+        patches,
+        vertices,
+        edges: edge_boxes,
+        margin,
+        size,
+        unsupported: unsupported.iter().map(|u| u.face).collect(),
+    };
+    Ok(Part {
+        scratch,
+        strokes,
+        scene,
+        unsupported,
+        covers,
+        cover_boxes,
+        sheet,
+        d,
+        d64,
+        fine,
+        margin,
+        marks,
+        fitted_edges,
+    })
+}
+
+/// A piece of a stroke: its ends, `None` for a whole closed carrier, and its
+/// binary64 parameter interval.
+type Piece = (Option<PointId>, Option<PointId>, f64, f64);
+
+/// A run of pieces of one stroke with one label.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    /// Index of the stroke in [`Part::strokes`].
+    stroke: usize,
+    piece: Piece,
+    visibility: Visibility,
+    smooth: bool,
+}
+
+impl Run {
+    fn draw(&self, s: &Stroke) -> ViewStroke {
+        ViewStroke {
+            source: s.source,
+            curve: s.curve,
+            start: self.piece.0,
+            end: self.piece.1,
+            visibility: self.visibility,
+            smooth: self.smooth,
+            seam: s.seam,
+            fit: s.fit.clone(),
+        }
+    }
+}
+
+/// What the pieces of a view leave to say in its marks.
+#[derive(Default)]
+struct Notes {
+    /// A binary64 ray decided a piece.
+    numeric: bool,
+    /// The largest residual of a binary64 cut.
+    worst: Option<f64>,
+    /// The longest piece that took its neighbour's visibility.
+    short: Option<f64>,
+}
+
+impl Notes {
+    /// The view's own marks, after those of its strokes. `uncertain` counts
+    /// undecided pieces; `partial` says the view lacks some generators.
+    fn mark(
+        &self,
+        marks: &mut MarkLog,
+        margin: f64,
+        fitted_edges: Option<&ContourFit>,
+        uncertain: usize,
+        partial: bool,
+    ) -> Result<(), Refusal> {
+        if self.numeric {
+            marks.push(Mark::new(
+                VIEW_RAY_MARK,
+                BoundKind::Distance,
+                rational(margin)?,
+                "a visibility decided by a binary64 ray against a rational patch face: the \
+             tolerance its meetings were checked to, not a proof",
+            ));
+        }
+        if let Some(worst) = self.worst {
+            marks.push(Mark::new(
+                VIEW_SPLIT_MARK,
+                BoundKind::Distance,
+                rational(worst.next_up())?,
+                "a visibility change placed by a binary64 crossing search: the sheet distance \
+             left between the two curves there, not a proof",
+            ));
+        }
+        if let Some(length) = self.short {
+            marks.push(Mark::new(
+                VIEW_SHORT_PIECE_MARK,
+                BoundKind::Distance,
+                rational(length.next_up())?,
+                "a piece of a fitted edge too short to start a ray beside it took the visibility \
+             of the piece before it: the longest such piece, measured in binary64, not a \
+             proof",
+            ));
+        }
+        if let Some(fit) = fitted_edges {
+            marks.push(super::drawing::fit_mark(fit)?);
+        }
+        if uncertain > 0 || partial {
+            marks.push(Mark::new(
+                VIEW_UNCERTAIN_MARK,
+                BoundKind::Value,
+                Rational::from_i64(i64::try_from(uncertain).unwrap_or(i64::MAX)),
+                "pieces whose visibility the view could not decide, drawn apart from visible \
+             and hidden ones, and faces whose contour generators it could not find",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The whole of a drawn stroke, undecided.
+fn undecided(stroke: usize, s: &Stroke) -> Run {
+    let [from, to] = s.ends.map_or([None, None], |ends| ends.map(Some));
+    let [lo, hi] = s.range;
+    Run {
+        stroke,
+        piece: (from, if s.anchored { from } else { to }, lo, hi),
+        visibility: Visibility::Uncertain,
+        smooth: false,
+    }
+}
+
+/// Pushes runs of equal labels of a stroke's pieces; a closed loop starts
+/// where one run ends.
+fn merge(
+    stroke: usize,
+    s: &Stroke,
+    parts: &[Piece],
+    labels: &[(Visibility, bool)],
+    out: &mut Vec<Run>,
+) {
+    let mut push = |piece: Piece, label: (Visibility, bool)| {
+        out.push(Run {
+            stroke,
+            piece,
+            visibility: label.0,
+            smooth: label.1,
+        });
+    };
+    let n = parts.len();
+    let closed_loop = s.whole();
+    if closed_loop && labels.iter().all(|l| *l == labels[0]) {
+        let end = if s.anchored { parts[0].0 } else { None };
+        push((end, end, s.range[0], s.range[1]), labels[0]);
+        return;
+    }
+    let first = if closed_loop {
+        (0..n)
+            .find(|&k| labels[k] != labels[(k + n - 1) % n])
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let join = |start: usize, end: usize| {
+        // A run past a closed loop's start ends a turn on.
+        let turn = if end < start {
+            s.range[1] - s.range[0]
+        } else {
+            0.0
+        };
+        let (from, to) = (parts[start], parts[end]);
+        (from.0, to.1, from.2, to.3 + turn)
+    };
+    let mut run: Option<(usize, usize)> = None;
+    for step in 0..n {
+        let k = (first + step) % n;
+        if let Some((start, end)) = run
+            && labels[k] != labels[start]
+        {
+            push(join(start, end), labels[start]);
+            run = None;
+        }
+        run = Some(run.map_or((k, k), |(start, _)| (start, k)));
+    }
+    if let Some((start, end)) = run {
+        push(join(start, end), labels[start]);
+    }
+}
+
+/// The cuts `b`'s projection makes on `a`, pushed onto `out`. `reach` is the
+/// margin widened by both fits. `b` may be another part's stroke, placed in
+/// `a`'s frame and model.
+#[allow(clippy::too_many_arguments)]
+fn cut_pair(
+    scratch: &mut Model,
+    sheet: &Sheet,
+    [a, b]: [&Stroke; 2],
+    d: &Vector3,
+    reach: f64,
+    (fine, margin): (&Rational, f64),
+    out: &mut Vec<(PointId, Option<f64>)>,
+    marks: &mut MarkLog,
+    work: &mut u64,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let y = b.sheet;
+    match exact::cuts(scratch, a, b, d, marks, dec)? {
+        Some(points) => {
+            for p in points {
+                let q = sheet.project(point64(&scratch.geom().position(p), fine, dec)?);
+                if q[0] >= y[0] - margin
+                    && q[0] <= y[2] + margin
+                    && q[1] >= y[1] - margin
+                    && q[1] <= y[3] + margin
+                {
+                    out.push((p, None));
+                }
+            }
+        }
+        None => {
+            let found =
+                cross::crossings(sheet, &a.geo, a.range, &b.geo, b.range, false, reach, work);
+            // An end of another stroke on a fitted edge, within
+            // reach in space, is a T-junction: an outline ending
+            // on the edge, whose projection the edge's touches
+            // there. The leaf search can pass such a tangent
+            // meeting by, so the end cuts the carrier itself.
+            if a.fit.is_some() && matches!(a.source, StrokeSource::Edge(_)) {
+                for e in b.ends.into_iter().flatten() {
+                    let e64 = point64(&scratch.geom().position(e), fine, dec)?;
+                    let t = a.geo.param(e64);
+                    let gap = geo::distance(a.geo.point(t), e64);
+                    if gap <= reach {
+                        let p = exact_point(scratch, a, t, dec)?;
+                        let p = scratch
+                            .geom_mut()
+                            .add_point(catallax_shapes::PointDef::Explicit(p));
+                        out.push((p, Some(gap)));
+                    }
+                }
+            }
+            // A fitted carrier's exact ends that lie on A, a
+            // fitted edge's vertices or a fitted generator's
+            // boundary points, stand for the binary64 cuts near
+            // them.
+            let mut ends = Vec::new();
+            if b.fit.is_some() && !matches!(a.form, Form::Spline) {
+                for e in b.ends.into_iter().flatten() {
+                    if super::lies_on(scratch, a.curve, e, dec)? {
+                        ends.push((e, point64(&scratch.geom().position(e), fine, dec)?));
+                    }
+                }
+            }
+            for c in found {
+                let at = a.geo.point(c.t);
+                if let Some(&(e, _)) = ends
+                    .iter()
+                    .find(|(_, e64)| geo::distance(at, *e64) <= reach)
+                {
+                    out.push((e, None));
+                    continue;
+                }
+                let p = exact_point(scratch, a, c.t, dec)?;
+                let p = scratch
+                    .geom_mut()
+                    .add_point(catallax_shapes::PointDef::Explicit(p));
+                out.push((p, Some(c.residual)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs a step that counts crossing-search work and charges the count. It
+/// charges also where the step refuses: the search has run all the same.
+fn charged<T>(
+    dec: &mut Decider,
+    step: impl FnOnce(&mut u64, &mut Decider) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let mut work = 0;
+    let done = step(&mut work, dec);
+    dec.charge_work(work)?;
+    done
+}
+
+/// Cuts and classifies every drawn stroke of one solid seen alone, in stroke
+/// order.
+fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<Run>, Refusal> {
+    let Part {
+        scratch,
+        strokes,
+        scene,
+        covers,
+        sheet,
+        d,
+        d64,
+        fine,
+        margin,
+        marks,
+        ..
+    } = part;
+    let (strokes, scene, covers, sheet, d, fine) =
+        (&*strokes, &*scene, &*covers, &*sheet, &*d, &*fine);
+    let (d64, margin) = (*d64, *margin);
+    // Cuts: every drawn stroke against every occluder whose sheet
+    // bounds meet its own.
+    let mut candidates: Vec<Vec<(PointId, Option<f64>)>> = vec![Vec::new(); strokes.len()];
+    for i in 0..strokes.len() {
+        if !strokes[i].drawn {
+            continue;
+        }
+        dec.check_deadline()?;
+        charged(dec, |work, dec| {
+            let a = &strokes[i];
+            for fold in exact::folds(scratch, a, d, marks, dec)? {
+                candidates[i].push((fold, None));
+            }
+            if matches!(a.form, Form::Spline) {
+                for t in
+                    cross::slow_points(sheet, &a.geo, a.range, a.ends.is_none() || a.anchored, work)
+                {
+                    let p = exact_point(scratch, a, t, dec)?;
+                    let p = scratch
+                        .geom_mut()
+                        .add_point(catallax_shapes::PointDef::Explicit(p));
+                    candidates[i].push((p, Some(0.0)));
+                }
+                // Two stretches of one fitted carrier each lie within the
+                // fit's tolerance of the curve it stands for.
+                let reach = margin + 2.0 * a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
+                for c in
+                    cross::crossings(sheet, &a.geo, a.range, &a.geo, a.range, true, reach, work)
+                {
+                    for t in [c.t, c.u] {
+                        let p = exact_point(scratch, a, t, dec)?;
+                        let p = scratch
+                            .geom_mut()
+                            .add_point(catallax_shapes::PointDef::Explicit(p));
+                        candidates[i].push((p, Some(c.residual)));
+                    }
+                }
+            }
+            for j in 0..strokes.len() {
+                let (a, b) = (&strokes[i], &strokes[j]);
+                if i == j || !b.occluder {
+                    continue;
+                }
+                // A fitted carrier lies within its tolerance of the curve
+                // it stands for: an edge, or a generator whose ends lie on
+                // edges.
+                let reach = margin
+                    + a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm)
+                    + b.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
+                let (x, y) = (a.sheet, b.sheet);
+                if x[0] > y[2] + reach
+                    || y[0] > x[2] + reach
+                    || x[1] > y[3] + reach
+                    || y[1] > x[3] + reach
+                {
+                    continue;
+                }
+                dec.check_deadline()?;
+                cut_pair(
+                    scratch,
+                    sheet,
+                    [a, b],
+                    d,
+                    reach,
+                    (fine, margin),
+                    &mut candidates[i],
+                    marks,
+                    work,
+                    dec,
+                )?;
+            }
+            Ok(())
+        })?;
+    }
+
+    // Pieces, classified and merged.
+    let mut out = Vec::new();
+    let mut spent = false;
+    for (i, s) in strokes.iter().enumerate() {
+        if !s.drawn {
+            continue;
+        }
+        if spent {
+            dec.check_deadline_if_set()?;
+            out.push(undecided(i, s));
+            continue;
+        }
+        let cuts = settle(
+            scratch,
+            s,
+            std::mem::take(&mut candidates[i]),
+            margin,
+            fine,
+            dec,
+        )?;
+        for cut in &cuts {
+            if let Some(r) = cut.2 {
+                notes.worst = Some(notes.worst.map_or(r, |w| w.max(r)));
+            }
+        }
+        let mut parts = Vec::new();
+        let mut under = Vec::new();
+        for part in pieces(s, &cuts) {
+            split_covered(
+                scratch,
+                s,
+                part,
+                (covers, sheet, d64, margin),
+                &mut parts,
+                &mut under,
+                dec,
+            )?;
+        }
+        let mut labels = Vec::with_capacity(parts.len());
+        let mut sides = std::collections::BTreeMap::new();
+        for (&part, &covered) in parts.iter().zip(&under) {
+            let label = crate::queries::unless_spent(|| {
+                dec.check_deadline()?;
+                // An unsupported face's missing contour may cut this piece.
+                if covered {
+                    return Ok(Label::Uncertain);
+                }
+                sample(scratch, s, part, margin, dec).and_then(|p| {
+                    classify(
+                        scratch,
+                        s,
+                        (part.2, part.3),
+                        &p,
+                        scene,
+                        &mut sides,
+                        d,
+                        d64,
+                        fine,
+                        marks,
+                        &mut notes.numeric,
+                        dec,
+                    )
+                })
+            });
+            labels.push(match label {
+                Ok(Ok(label)) => label,
+                Ok(Err(refusal)) if super::stops_the_view(&refusal) => return Err(refusal),
+                Ok(Err(_)) => Label::Uncertain,
+                Err(_) => {
+                    // Only this abandoned ray is refunded. Don't spend its
+                    // allowance again. Unsplit later strokes merge to one run.
+                    dec.check_deadline_if_set()?;
+                    spent = true;
+                    labels.resize(parts.len(), Label::Uncertain);
+                    break;
+                }
+            });
+        }
+        let labels = carry_labels(&labels, s.whole(), &mut notes.short);
+        merge(i, s, &parts, &labels, &mut out);
+    }
+    Ok(out)
+}
+
 /// Hidden-line view of `body` seen along `direction`, which points toward
 /// the viewer.
 ///
@@ -1431,539 +2170,36 @@ pub fn hidden_line_view(
         if direction.is_zero() {
             return Err(Refusal::new("app.view-direction", "view direction is zero"));
         }
-        if model.body(body).kind != BodyKind::Solid {
-            return Err(Refusal::new(
-                "app.view-solid",
-                "a hidden-line view needs one solid body",
-            ));
-        }
-        let d = direction.to_real();
-        let contours = super::generators(model, body, &d, true, dec)?;
-        let mut marks = contours.marks;
-        let (
-            Contours {
-                model: mut scratch,
-                arcs,
-            },
-            unsupported,
-        ) = contours.value;
-        let fine = tolerance::floor_minimum_mm();
-        let d64 = unit_direction(&d, &fine, dec)?;
-        let sheet = Sheet::new(d64);
-        let algebraic_trim = model.tolerant_entity(body).is_none()
-            && model.faces_of_body(body).iter().any(|&face| {
-                matches!(model.geom().surface(model.face(face).surface), Surface::Plane(plane)
-                    if plane.origin.as_rational().is_none() || plane.normal.as_rational().is_none())
-            });
-
-        let mut strokes: Vec<Stroke> = Vec::new();
-        let mut edge_boxes = std::collections::BTreeMap::new();
-        // The fit with the largest tolerance among fitted edges.
-        let mut fitted_edges: Option<ContourFit> = None;
-        for edge in model.edges_of_body(body) {
-            dec.check_deadline()?;
-            let stored = scratch.edge(edge).clone();
-            let mut faces: Vec<FaceId> = Vec::new();
-            let uses = scratch.coedges_of_edge(edge);
-            for &coedge in &uses {
-                if let Some((_, face)) = scratch.owner_of_coedge(coedge)
-                    && !faces.contains(&face)
-                {
-                    faces.push(face);
-                }
-            }
-            let ends = match (stored.start, stored.end) {
-                (Some(a), Some(b)) => {
-                    let (a, b) = (scratch.vertex(a).point, scratch.vertex(b).point);
-                    Some(match stored.sense {
-                        Sense::Same => [a, b],
-                        Sense::Reversed => [b, a],
-                    })
-                }
-                _ => None,
-            };
-            let (mut s, box3, on_sheet) = stroke(
-                &mut scratch,
-                StrokeSource::Edge(edge),
-                stored.curve,
-                ends,
-                &sheet,
-                &d,
-                &fine,
-                &mut marks,
-                dec,
-            )?;
-            edge_boxes.insert(edge, box3);
-            if let Some(fit) = &s.fit
-                && fitted_edges
-                    .as_ref()
-                    .is_none_or(|f: &ContourFit| f.tolerance_mm < fit.tolerance_mm)
-            {
-                fitted_edges = Some(fit.clone());
-            }
-            if !on_sheet {
-                continue;
-            }
-            s.exact_line_trim = algebraic_trim && matches!(s.form, Form::Line { .. });
-            s.seam = faces.len() == 1 && uses.len() >= 2;
-            if let [f, g] = faces.as_slice() {
-                let (a, b) = (
-                    plane_facing(&scratch, *f, &d, dec)?,
-                    plane_facing(&scratch, *g, &d, dec)?,
-                );
-                if let (Some(a), Some(b)) = (a, b)
-                    && a == b
-                    && a != 0
-                {
-                    s.occluder = false;
-                }
-            }
-            s.faces = faces;
-            strokes.push(s);
-        }
-        for arc in &arcs {
-            dec.check_deadline()?;
-            let ends = match (arc.start, arc.end) {
-                (Some(a), Some(b)) => Some([a, b]),
-                _ => None,
-            };
-            let (mut s, _, on_sheet) = stroke(
-                &mut scratch,
-                StrokeSource::Contour(arc.face),
-                arc.curve,
-                ends,
-                &sheet,
-                &d,
-                &fine,
-                &mut marks,
-                dec,
-            )?;
-            if !on_sheet {
-                continue;
-            }
-            // A generator along an edge is drawn as that edge; it still
-            // bounds what it hides.
-            s.drawn = arc.on_faces.len() == 1;
-            s.faces = arc.on_faces.clone();
-            if arc.fit.is_some() {
-                s.fit = arc.fit.clone();
-            }
-            s.exact_line_trim =
-                algebraic_trim && s.fit.is_none() && matches!(s.form, Form::Line { .. });
-            strokes.push(s);
-        }
-
-        // Rule T1's floor for the body's coordinate size bounds every
-        // binary64 image above.
-        let mut size = 0.0_f64;
-        for b in edge_boxes.values() {
-            for corner in b {
-                size = corner.iter().fold(size, |m, x| m.max(x.abs()));
-            }
-        }
-        let mut faces = Vec::new();
-        for face in model.faces_of_body(body) {
-            let b = face_box(&scratch, face, &edge_boxes, &fine, dec)?;
-            if let Some(b) = b {
-                for corner in &b {
-                    size = corner.iter().fold(size, |m, x| m.max(x.abs()));
-                }
-            }
-            faces.push((face, b));
-        }
-        let floor = tolerance::floor_mm(&rational(size.next_up())?);
-        let margin = floor.to_f64_nearest().next_up();
-        let mut vertices = Vec::new();
-        for vertex in model.vertices_of_body(body) {
-            let point = scratch.vertex(vertex).point;
-            vertices.push((point, point64(&scratch.geom().position(point), &fine, dec)?));
-        }
-        let mut patches = std::collections::BTreeMap::new();
-        for &(face, _) in &faces {
-            // A trimmed patch rejected by the contour pass is not a whole
-            // row chart for ray tests either. Its control hull below still
-            // bounds every stroke that might be hidden.
-            if unsupported.iter().any(|u| u.face == face) {
-                continue;
-            }
-            let cells = match scratch.geom().surface(scratch.face(face).surface) {
-                Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_)) => vec![face],
-                Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_)) => scratch
-                    .face_chart_cover(face)
-                    .map_or_else(|| vec![face], <[FaceId]>::to_vec),
-                _ => continue,
-            };
-            let mut charts = Vec::with_capacity(cells.len());
-            for cell in cells {
-                let chart =
-                    catallax_topology::RationalPatchFace::of_chart_face(&scratch, cell, dec)?
-                        .ok_or_else(|| {
-                            Refusal::new(
-                                "app.view-trim",
-                                "a hidden-line view of a rational spline face needs complete patch \
-                             charts",
-                            )
-                        })?;
-                let support = chart.support().clone();
-                // A positive-weight patch lies in its control hull (Piegl
-                // and Tiller, section 4.4), so its control box bounds it.
-                let mut bounds: Option<Box3> = None;
-                for c in support.carrier().controls() {
-                    let b = geo::point_box(point64(c, &fine, dec)?);
-                    bounds = Some(bounds.map_or(b, |a| geo::union(a, b)));
-                }
-                charts.push((support, bounds.expect("a patch has controls")));
-            }
-            patches.insert(face, charts);
-        }
-        // A spline face is bounded by its charts' boxes.
-        for (face, bounds) in &mut faces {
-            if let Some(charts) = patches.get(face) {
-                *bounds = charts.iter().map(|c| c.1).reduce(geo::union);
-            }
-        }
-        // An unsupported face's box bounds its rays and what it may cover.
-        let mut covers = Vec::with_capacity(unsupported.len());
-        for u in &unsupported {
-            let entry = faces
-                .iter_mut()
-                .find(|f| f.0 == u.face)
-                .expect("an unsupported face is a face of the body");
-            let bounds = hull_box(model, u.face, entry.1, &floor, dec)?;
-            entry.1 = bounds;
-            covers.push(cover(bounds, &sheet, d64, margin));
-        }
-        let scene = ray::Scene {
-            faces,
-            patches,
-            vertices,
-            edges: edge_boxes,
-            margin,
-            size,
-            unsupported: unsupported.iter().map(|u| u.face).collect(),
-        };
-
-        // Cuts: every drawn stroke against every occluder whose sheet
-        // bounds meet its own.
-        let mut work = 0_u64;
-        let mut candidates: Vec<Vec<(PointId, Option<f64>)>> = vec![Vec::new(); strokes.len()];
-        for i in 0..strokes.len() {
-            if !strokes[i].drawn {
-                continue;
-            }
-            dec.check_deadline()?;
-            let a = &strokes[i];
-            for fold in exact::folds(&mut scratch, a, &d, &mut marks, dec)? {
-                candidates[i].push((fold, None));
-            }
-            if matches!(a.form, Form::Spline) {
-                for t in cross::slow_points(
-                    &sheet,
-                    &a.geo,
-                    a.range,
-                    a.ends.is_none() || a.anchored,
-                    &mut work,
-                ) {
-                    let p = exact_point(&scratch, a, t, dec)?;
-                    let p = scratch
-                        .geom_mut()
-                        .add_point(catallax_shapes::PointDef::Explicit(p));
-                    candidates[i].push((p, Some(0.0)));
-                }
-                // Two stretches of one fitted carrier each lie within the
-                // fit's tolerance of the curve it stands for.
-                let reach = margin + 2.0 * a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
-                for c in cross::crossings(
-                    &sheet, &a.geo, a.range, &a.geo, a.range, true, reach, &mut work,
-                ) {
-                    for t in [c.t, c.u] {
-                        let p = exact_point(&scratch, a, t, dec)?;
-                        let p = scratch
-                            .geom_mut()
-                            .add_point(catallax_shapes::PointDef::Explicit(p));
-                        candidates[i].push((p, Some(c.residual)));
-                    }
-                }
-            }
-            for j in 0..strokes.len() {
-                let (a, b) = (&strokes[i], &strokes[j]);
-                if i == j || !b.occluder {
-                    continue;
-                }
-                // A fitted carrier lies within its tolerance of the curve
-                // it stands for: an edge, or a generator whose ends lie on
-                // edges.
-                let reach = margin
-                    + a.fit.as_ref().map_or(0.0, |f| f.tolerance_mm)
-                    + b.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
-                let (x, y) = (a.sheet, b.sheet);
-                if x[0] > y[2] + reach
-                    || y[0] > x[2] + reach
-                    || x[1] > y[3] + reach
-                    || y[1] > x[3] + reach
-                {
-                    continue;
-                }
-                dec.check_deadline()?;
-                match exact::cuts(&mut scratch, a, b, &d, &mut marks, dec)? {
-                    Some(points) => {
-                        for p in points {
-                            let q =
-                                sheet.project(point64(&scratch.geom().position(p), &fine, dec)?);
-                            if q[0] >= y[0] - margin
-                                && q[0] <= y[2] + margin
-                                && q[1] >= y[1] - margin
-                                && q[1] <= y[3] + margin
-                            {
-                                candidates[i].push((p, None));
-                            }
-                        }
-                    }
-                    None => {
-                        let found = cross::crossings(
-                            &sheet, &a.geo, a.range, &b.geo, b.range, false, reach, &mut work,
-                        );
-                        // An end of another stroke on a fitted edge, within
-                        // reach in space, is a T-junction: an outline ending
-                        // on the edge, whose projection the edge's touches
-                        // there. The leaf search can pass such a tangent
-                        // meeting by, so the end cuts the carrier itself.
-                        if a.fit.is_some() && matches!(a.source, StrokeSource::Edge(_)) {
-                            for e in b.ends.into_iter().flatten() {
-                                let e64 = point64(&scratch.geom().position(e), &fine, dec)?;
-                                let t = a.geo.param(e64);
-                                let gap = geo::distance(a.geo.point(t), e64);
-                                if gap <= reach {
-                                    let p = exact_point(&scratch, a, t, dec)?;
-                                    let p = scratch
-                                        .geom_mut()
-                                        .add_point(catallax_shapes::PointDef::Explicit(p));
-                                    candidates[i].push((p, Some(gap)));
-                                }
-                            }
-                        }
-                        // A fitted carrier's exact ends that lie on A, a
-                        // fitted edge's vertices or a fitted generator's
-                        // boundary points, stand for the binary64 cuts near
-                        // them.
-                        let mut ends = Vec::new();
-                        if b.fit.is_some() && !matches!(a.form, Form::Spline) {
-                            for e in b.ends.into_iter().flatten() {
-                                if super::lies_on(&scratch, a.curve, e, dec)? {
-                                    ends.push((
-                                        e,
-                                        point64(&scratch.geom().position(e), &fine, dec)?,
-                                    ));
-                                }
-                            }
-                        }
-                        for c in found {
-                            let at = a.geo.point(c.t);
-                            if let Some(&(e, _)) = ends
-                                .iter()
-                                .find(|(_, e64)| geo::distance(at, *e64) <= reach)
-                            {
-                                candidates[i].push((e, None));
-                                continue;
-                            }
-                            let p = exact_point(&scratch, a, c.t, dec)?;
-                            let p = scratch
-                                .geom_mut()
-                                .add_point(catallax_shapes::PointDef::Explicit(p));
-                            candidates[i].push((p, Some(c.residual)));
-                        }
-                    }
-                }
-            }
-            dec.charge_work(std::mem::take(&mut work))?;
-        }
-
-        // Pieces, classified and merged.
-        let mut numeric = false;
-        let mut out = Vec::new();
-        let mut worst: Option<f64> = None;
-        let mut spent = false;
-        let mut short: Option<f64> = None;
-        for (i, s) in strokes.iter().enumerate() {
-            if !s.drawn {
-                continue;
-            }
-            let emit = |from: Option<PointId>, to: Option<PointId>, label: (Visibility, bool)| {
-                ViewStroke {
-                    source: s.source,
-                    curve: s.curve,
-                    start: from,
-                    end: to,
-                    visibility: label.0,
-                    smooth: label.1,
-                    seam: s.seam,
-                    fit: s.fit.clone(),
-                }
-            };
-            if spent {
-                dec.check_deadline_if_set()?;
-                let [from, to] = s.ends.map_or([None, None], |ends| ends.map(Some));
-                out.push(emit(
-                    from,
-                    if s.anchored { from } else { to },
-                    (Visibility::Uncertain, false),
-                ));
-                continue;
-            }
-            let cuts = settle(
-                &mut scratch,
-                s,
-                std::mem::take(&mut candidates[i]),
-                margin,
-                &fine,
-                dec,
-            )?;
-            for cut in &cuts {
-                if let Some(r) = cut.2 {
-                    worst = Some(worst.map_or(r, |w: f64| w.max(r)));
-                }
-            }
-            let mut parts = Vec::new();
-            let mut under = Vec::new();
-            for part in pieces(s, &cuts) {
-                split_covered(
-                    &mut scratch,
-                    s,
-                    part,
-                    (&covers, &sheet, d64, margin),
-                    &mut parts,
-                    &mut under,
-                    dec,
-                )?;
-            }
-            let mut labels = Vec::with_capacity(parts.len());
-            let mut sides = std::collections::BTreeMap::new();
-            for (&part, &covered) in parts.iter().zip(&under) {
-                let label = crate::queries::unless_spent(|| {
-                    dec.check_deadline()?;
-                    // An unsupported face's missing contour may cut this piece.
-                    if covered {
-                        return Ok(Label::Uncertain);
-                    }
-                    sample(&mut scratch, s, part, margin, dec).and_then(|p| {
-                        classify(
-                            &mut scratch,
-                            s,
-                            (part.2, part.3),
-                            &p,
-                            &scene,
-                            &mut sides,
-                            &d,
-                            d64,
-                            &fine,
-                            &mut marks,
-                            &mut numeric,
-                            dec,
-                        )
-                    })
-                });
-                labels.push(match label {
-                    Ok(Ok(label)) => label,
-                    Ok(Err(refusal)) if super::stops_the_view(&refusal) => return Err(refusal),
-                    Ok(Err(_)) => Label::Uncertain,
-                    Err(_) => {
-                        // Only this abandoned ray is refunded. Don't spend its
-                        // allowance again. Unsplit later strokes merge to one run.
-                        dec.check_deadline_if_set()?;
-                        spent = true;
-                        labels.resize(parts.len(), Label::Uncertain);
-                        break;
-                    }
-                });
-            }
-            let closed_loop = s.ends.is_none() || s.anchored;
-            let labels = carry_labels(&labels, closed_loop, &mut short);
-            let n = parts.len();
-            if closed_loop && labels.iter().all(|l| *l == labels[0]) {
-                let (from, to) = if s.anchored {
-                    (parts[0].0, parts[0].0)
-                } else {
-                    (None, None)
-                };
-                out.push(emit(from, to, labels[0]));
-                continue;
-            }
-            // Runs of equal labels; a closed loop starts where one run ends.
-            let first = if closed_loop {
-                (0..n)
-                    .find(|&k| labels[k] != labels[(k + n - 1) % n])
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let mut run: Option<(usize, usize)> = None;
-            for step in 0..n {
-                let k = (first + step) % n;
-                if let Some((start, end)) = run
-                    && labels[k] != labels[start]
-                {
-                    out.push(emit(parts[start].0, parts[end].1, labels[start]));
-                    run = None;
-                }
-                run = Some(run.map_or((k, k), |(start, _)| (start, k)));
-            }
-            if let Some((start, end)) = run {
-                out.push(emit(parts[start].0, parts[end].1, labels[start]));
-            }
-        }
-        if numeric {
-            marks.push(Mark::new(
-                VIEW_RAY_MARK,
-                BoundKind::Distance,
-                rational(margin)?,
-                "a visibility decided by a binary64 ray against a rational patch face: the \
-                 tolerance its meetings were checked to, not a proof",
-            ));
-        }
-        if let Some(worst) = worst {
-            marks.push(Mark::new(
-                VIEW_SPLIT_MARK,
-                BoundKind::Distance,
-                rational(worst.next_up())?,
-                "a visibility change placed by a binary64 crossing search: the sheet distance \
-                 left between the two curves there, not a proof",
-            ));
-        }
-        if let Some(length) = short {
-            marks.push(Mark::new(
-                VIEW_SHORT_PIECE_MARK,
-                BoundKind::Distance,
-                rational(length.next_up())?,
-                "a piece of a fitted edge too short to start a ray beside it took the visibility \
-                 of the piece before it: the longest such piece, measured in binary64, not a \
-                 proof",
-            ));
-        }
-        if let Some(fit) = &fitted_edges {
-            marks.push(super::drawing::fit_mark(fit)?);
-        }
-        let uncertain = out
+        let mut part = prepare(model, body, direction.to_real(), dec)?;
+        let mut notes = Notes::default();
+        let runs = resolve(&mut part, &mut notes, dec)?;
+        let uncertain = runs
             .iter()
-            .filter(|s| s.visibility == Visibility::Uncertain)
+            .filter(|r| r.visibility == Visibility::Uncertain)
             .count();
-        if uncertain > 0 || !unsupported.is_empty() {
-            marks.push(Mark::new(
-                VIEW_UNCERTAIN_MARK,
-                BoundKind::Value,
-                Rational::from_i64(i64::try_from(uncertain).unwrap_or(i64::MAX)),
-                "pieces whose visibility the view could not decide, drawn apart from visible \
-                 and hidden ones, and faces whose contour generators it could not find",
-            ));
-        }
-        Ok(Answer::with_marks(
-            HiddenLineView {
-                model: scratch,
-                strokes: out,
-                unsupported,
-            },
-            marks,
-        ))
+        let mut marks = std::mem::take(&mut part.marks);
+        notes.mark(
+            &mut marks,
+            part.margin,
+            part.fitted_edges.as_ref(),
+            uncertain,
+            !part.unsupported.is_empty(),
+        )?;
+        Ok(Answer::with_marks(part.view(&runs), marks))
     })
+}
+
+impl Part {
+    fn view(self, runs: &[Run]) -> HiddenLineView {
+        HiddenLineView {
+            strokes: runs
+                .iter()
+                .map(|r| r.draw(&self.strokes[r.stroke]))
+                .collect(),
+            model: self.scratch,
+            unsupported: self.unsupported,
+        }
+    }
 }
 
 impl ApplicationBody {
@@ -1974,5 +2210,24 @@ impl ApplicationBody {
         dec: &mut Decider,
     ) -> Result<Answer<HiddenLineView>, QueryRefusal> {
         hidden_line_view(&self.built.model, self.built.result, direction, dec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use catallax_numbers::{Decider, Refusal, with_operation_budget};
+
+    use super::charged;
+
+    #[test]
+    fn a_refused_step_is_still_charged_for_its_crossing_search() {
+        let (answer, work) = with_operation_budget(1_000, || {
+            charged(&mut Decider::default(), |searched, _| {
+                *searched += 400;
+                Err::<(), _>(Refusal::new("app.view-curve", "refused"))
+            })
+        });
+        assert_eq!(answer.unwrap_err().code, "app.view-curve");
+        assert!(work.used >= 400, "{}", work.used);
     }
 }

@@ -35,6 +35,11 @@
 //! change and marks each piece visible, hidden or uncertain (`hidden.rs`). A
 //! face whose generators refuse is listed there instead of refusing the view.
 //!
+//! [`assembly_view`](crate::views::assembly_view) does the same for several
+//! placed parts that hide each other (`hidden/assembly.rs`), and
+//! [`assembly_edges`](crate::views::assembly_edges) gives a viewer each part's
+//! edges once (`parts.rs`).
+//!
 //! [`drawing_curve`](crate::views::drawing_curve) and its companions turn edges, face loops, hidden-line
 //! strokes and section pieces into the binary64 lines, arcs, circles and
 //! NURBS a drawing takes (`drawing.rs`). Plane sections, cut face by face
@@ -63,6 +68,7 @@ mod drawing;
 mod fit;
 mod float;
 mod hidden;
+mod parts;
 pub(crate) mod section;
 mod spline;
 mod torus;
@@ -72,8 +78,13 @@ pub use drawing::{
     face_drawing_loops, stroke_drawing,
 };
 pub use hidden::{
-    HiddenLineView, StrokeSource, VIEW_RAY_MARK, VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK,
-    VIEW_UNCERTAIN_MARK, ViewStroke, Visibility, hidden_line_view,
+    AssemblyStroke, AssemblyView, HiddenLineView, InstanceView, StrokeSource, VIEW_RAY_MARK,
+    VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, ViewStroke, Visibility,
+    assembly_drawing, assembly_view, hidden_line_view,
+};
+pub use parts::{
+    AssemblyEdges, DrawingPlacement, EdgeKind, PartDefinition, PartEdge, PartInstance, PlacedEdges,
+    assembly_edges,
 };
 
 /// Code of the mark a [`Contours`] answer carries when any arc is fitted. Its

@@ -92,6 +92,12 @@ fn in_plane(
         let points = open.plane_points(&plane.origin, &plane.normal, dec)?;
         return Ok(points.map(|points| {
             let geom = scratch.geom_mut();
+            if open.placed {
+                return points
+                    .into_iter()
+                    .map(|point| geom.add_point(PointDef::Explicit(point)))
+                    .collect();
+            }
             let surface = geom.add_surface(Surface::Plane(plane));
             points
                 .into_iter()

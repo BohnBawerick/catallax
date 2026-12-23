@@ -644,3 +644,26 @@ fn a_shared_allowance_of_any_size_still_gives_every_instance_its_edges() {
         }
     }
 }
+
+#[test]
+fn an_instance_that_runs_out_leaves_the_next_its_try() {
+    let mut model = Model::new();
+    let (bodies, _) = parts(&mut model);
+    let definitions = bodies.map(|body| PartDefinition {
+        model: &model,
+        body,
+    });
+    // The stack, and after it a block behind another well away from it.
+    let mut instances = stack().to_vec();
+    instances.push(at(1, (1, 0), [500, 0, 0]));
+    instances.push(at(2, (1, 0), [501, 20, 0]));
+    let d = vector(1, -2, 1);
+    let (full, work) = run(&definitions, &instances, &d, u64::MAX / 2);
+    let (short, _) = run(&definitions, &instances, &d, work.used / 2);
+    let pair =
+        |view: &AssemblyView| -> Vec<_> { shown(view).into_iter().filter(|s| s.0 >= 6).collect() };
+    let uncertain = |s: &(usize, StrokeSource, Visibility)| s.2 == Visibility::Uncertain;
+    assert!(shown(&short.value).iter().any(|s| s.0 < 6 && uncertain(s)));
+    assert!(pair(&full.value).iter().any(|s| s.2 == Visibility::Hidden));
+    assert_eq!(pair(&short.value), pair(&full.value));
+}

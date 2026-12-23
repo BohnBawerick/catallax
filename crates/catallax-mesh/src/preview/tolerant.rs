@@ -18,8 +18,8 @@ use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use spade::Triangulation;
 
 use super::imported::{
-    Cdt, FaceOutput, GRID_TRIM_REFUSAL, Node, SourceChart, SurfaceSamples, finish_face, grid_face,
-    insert, off_chord, push, seed_rectangles,
+    Cdt, FaceOutput, Node, SourceChart, SurfaceSamples, finish_face, insert, off_chord, push,
+    seed_rectangles,
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -256,31 +256,6 @@ fn edge_samples(
     Ok(output)
 }
 
-fn grid_edge(
-    carrier: &EdgeCarrier,
-    ends: [usize; 2],
-    divisions: u32,
-    mesh: &mut PreviewMesh<String, String>,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<Vec<(f64, usize)>, Refusal> {
-    let divisions = match carrier {
-        EdgeCarrier::Line(_) => 1,
-        EdgeCarrier::Native(..) if ends[0] == ends[1] => divisions.max(4),
-        EdgeCarrier::Native(..) => divisions.max(2),
-    };
-    dec.charge_traversal(u64::from(divisions))?;
-    let mut output = Vec::with_capacity(divisions as usize + 1);
-    output.push((0.0, ends[0]));
-    for i in 1..divisions {
-        let fraction = f64::from(i) / f64::from(divisions);
-        let index = push(mesh, carrier.sample(fraction, dec)?, options)?;
-        output.push((fraction, index));
-    }
-    output.push((1.0, ends[1]));
-    Ok(output)
-}
-
 fn trim_seed(trim: &NativeTrim, fraction: f64) -> NativeLocation {
     let next = trim
         .samples
@@ -352,7 +327,7 @@ fn cut_to_pole(
     body: &mut PreviewMesh<String, String>,
     rim: Vec<Node>,
     source: &NativeSurface,
-    (periods, steps): ([Option<f64>; 2], Option<u32>),
+    periods: [Option<f64>; 2],
     carrier: &Carrier,
     closure: (bool, Option<(usize, f64)>),
     options: &PreviewOptions,
@@ -421,55 +396,45 @@ fn cut_to_pole(
         None if on_oriented_side => push(body, pole, options)?,
         None => return Err(failure()),
     };
-    close_rim(rim, axis, pole_v, mesh, carrier, steps, body, options, dec)
+    close_rim(rim, axis, pole_v, mesh, carrier, body, options, dec)
 }
 
 /// Carrier points strictly between two parameter points of one seam line, as
-/// new mesh points: at `steps` equal steps, or without a count as many as the
-/// chord target asks for.
+/// new mesh points: as many as the chord target asks for.
 fn seam_line(
     carrier: &Carrier,
     [from, to]: [Uv; 2],
-    steps: Option<u32>,
     body: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
     let at = |t: f64| -> Uv { std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t) };
-    let fractions = match steps {
-        Some(steps) => (1..steps)
-            .map(|step| f64::from(step) / f64::from(steps))
-            .collect(),
-        None => {
-            let target = options.chord_tolerance.to_f64_nearest() * 0.5;
-            let mut fractions = Vec::new();
-            let points = [
-                carrier.position(from, dec)?,
-                carrier.position(at(0.5), dec)?,
-                carrier.position(to, dec)?,
-            ];
-            let mut stack = vec![(0.0, 1.0, points, 0)];
-            while let Some((a, b, [first, actual, last], depth)) = stack.pop() {
-                dec.charge_work(1)?;
-                let mid = (a + b) * 0.5;
-                let quarters = [
-                    carrier.position(at((a + mid) * 0.5), dec)?,
-                    carrier.position(at((mid + b) * 0.5), dec)?,
-                ];
-                if follows([first, last], actual, quarters, target) {
-                    if b < 1.0 {
-                        fractions.push(b);
-                    }
-                } else if depth == 24 {
-                    return Err(failure("seam subdivision reached its sampling limit"));
-                } else {
-                    stack.push((mid, b, [actual, quarters[1], last], depth + 1));
-                    stack.push((a, mid, [first, quarters[0], actual], depth + 1));
-                }
+    let target = options.chord_tolerance.to_f64_nearest() * 0.5;
+    let mut fractions = Vec::new();
+    let points = [
+        carrier.position(from, dec)?,
+        carrier.position(at(0.5), dec)?,
+        carrier.position(to, dec)?,
+    ];
+    let mut stack = vec![(0.0, 1.0, points, 0)];
+    while let Some((a, b, [first, actual, last], depth)) = stack.pop() {
+        dec.charge_work(1)?;
+        let mid = (a + b) * 0.5;
+        let quarters = [
+            carrier.position(at((a + mid) * 0.5), dec)?,
+            carrier.position(at((mid + b) * 0.5), dec)?,
+        ];
+        if follows([first, last], actual, quarters, target) {
+            if b < 1.0 {
+                fractions.push(b);
             }
-            fractions
+        } else if depth == 24 {
+            return Err(failure("seam subdivision reached its sampling limit"));
+        } else {
+            stack.push((mid, b, [actual, quarters[1], last], depth + 1));
+            stack.push((a, mid, [first, quarters[0], actual], depth + 1));
         }
-    };
+    }
     fractions
         .into_iter()
         .map(|t| {
@@ -498,8 +463,8 @@ fn turned(nodes: &[Node], axis: usize, turn: f64) -> impl DoubleEndedIterator<It
 /// at the pole's one mesh vertex, and down the seam to the rim's first
 /// station. Both seam sides are one row of carrier points, and the pole line
 /// is split column by column. A side or pole line left as one chord makes
-/// the grid triangulation fan whole rows of stations to its two ends, and on
-/// a curved surface such a fan stands up as a fin.
+/// the triangulation fan whole rows of stations to its two ends, and on a
+/// curved surface such a fan stands up as a fin.
 #[allow(clippy::too_many_arguments)]
 fn close_rim(
     mut rim: Vec<Node>,
@@ -507,7 +472,6 @@ fn close_rim(
     pole: f64,
     mesh: usize,
     carrier: &Carrier,
-    steps: Option<u32>,
     body: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
@@ -515,7 +479,7 @@ fn close_rim(
     let [first, last] = [rim[0].uv, rim.last().unwrap().uv];
     let mut top = first;
     top[1 - axis] = pole;
-    let side = seam_line(carrier, [first, top], steps, body, options, dec)?;
+    let side = seam_line(carrier, [first, top], body, options, dec)?;
     let turn = last[axis] - first[axis];
     // A rim may turn back on itself; the pole line runs straight home.
     let under: Vec<Node> = stations(&rim, axis, [last[axis], first[axis]])
@@ -697,7 +661,7 @@ fn seams(
 fn close_at_vertex(
     body: &mut PreviewMesh<String, String>,
     rim: Vec<Node>,
-    (periods, steps): ([Option<f64>; 2], Option<u32>),
+    periods: [Option<f64>; 2],
     source: &NativeSurface,
     carrier: &Carrier,
     (vertex, tolerance): (usize, f64),
@@ -772,7 +736,7 @@ fn close_at_vertex(
         }
     }
     let (pole, _) = best.ok_or_else(unreached)?;
-    close_rim(rim, axis, pole, vertex, carrier, steps, body, options, dec)
+    close_rim(rim, axis, pole, vertex, carrier, body, options, dec)
 }
 
 /// Whether every edge loop of a face runs out along its edges and straight
@@ -1019,7 +983,6 @@ fn cut_band(
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-    grid: Option<u32>,
 ) -> Result<Vec<Node>, Refusal> {
     if rims.len() != 2 {
         return Err(failure(format!(
@@ -1092,14 +1055,7 @@ fn cut_band(
     let second = rims.remove(0);
     // The seam between the rims is one row of carrier points on both sides
     // of the region, as at a pole (see `close_rim`).
-    let side = seam_line(
-        carrier,
-        [second[0].uv, first[0].uv],
-        grid,
-        mesh,
-        options,
-        dec,
-    )?;
+    let side = seam_line(carrier, [second[0].uv, first[0].uv], mesh, options, dec)?;
     first.extend(turned(&side, axis, period).rev());
     first.extend(second.into_iter().rev());
     first.extend(side);
@@ -1113,14 +1069,11 @@ struct Omission {
 }
 
 fn omit(
-    omissions: &mut Option<&mut Vec<Omission>>,
+    omissions: &mut Vec<Omission>,
     kind: &'static str,
     name: &str,
     reason: Refusal,
 ) -> Result<(), Refusal> {
-    let Some(omissions) = omissions.as_mut() else {
-        return Err(reason);
-    };
     if control(&reason) {
         return Err(reason);
     }
@@ -1171,53 +1124,61 @@ pub fn preview_tolerant_body(
     preview
 }
 
+/// Draws the body at the chord target, or where the caller's limits do not
+/// reach that far, at the finest of a few coarser targets they do reach. Every
+/// pass measures its triangles against its own target, and a face it cannot
+/// cover once is left out with the reason.
 fn preview_body(
     import: &TolerantImport,
     index: usize,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
-    if let Ok(mesh) = refund_on_refusal(|| build(import, index, options, None, None, dec)) {
+    let mut limit = None;
+    for scale in [1, 4, 16, 64] {
+        dec.check_deadline()?;
+        let coarser = PreviewOptions {
+            chord_tolerance: &options.chord_tolerance * &Rational::from(scale),
+            ..options.clone()
+        };
+        let mut omissions = Vec::new();
+        let drawn = refund_on_refusal(|| build(import, index, &coarser, &mut omissions, dec));
+        let mesh = match drawn {
+            Ok(mesh) => mesh,
+            Err(reason) => {
+                limit.get_or_insert(reason);
+                continue;
+            }
+        };
+        if mesh.triangles.is_empty()
+            && !mesh.edges.iter().any(|edge| {
+                edge.vertices
+                    .windows(2)
+                    .any(|pair| distance(mesh.positions[pair[0]], mesh.positions[pair[1]]) > 0.0)
+            })
+            && let Some(omitted) = omissions.pop()
+        {
+            return Err(omitted.reason);
+        }
+        let mut log = std::io::stderr().lock();
+        if let Some(reason) = &limit {
+            let _ = writeln!(
+                log,
+                "native preview drawn at {scale} times the chord target: {}: {}",
+                reason.code, reason.detail,
+            );
+        }
+        for omitted in omissions {
+            let _ = writeln!(
+                log,
+                "native preview omitted {} {}: {}: {}",
+                omitted.kind, omitted.name, omitted.reason.code, omitted.reason.detail,
+            );
+        }
         return Ok(mesh);
     }
-    let complete = refund_on_refusal(|| {
-        super::coarsen(options, dec, |divisions, _, dec| {
-            build(import, index, options, Some(divisions), None, dec)
-        })
-    });
-    if complete.is_ok() {
-        return complete;
-    }
-    let mut omissions = Vec::new();
-    let mesh = super::coarsen(options, dec, |divisions, _, dec| {
-        omissions.clear();
-        build(
-            import,
-            index,
-            options,
-            Some(divisions),
-            Some(&mut omissions),
-            dec,
-        )
-    })?;
-    if mesh.triangles.is_empty()
-        && !mesh.edges.iter().any(|edge| {
-            edge.vertices
-                .windows(2)
-                .any(|pair| distance(mesh.positions[pair[0]], mesh.positions[pair[1]]) > 0.0)
-        })
-    {
-        return complete;
-    }
-    let mut log = std::io::stderr().lock();
-    for omitted in omissions {
-        let _ = writeln!(
-            log,
-            "native preview omitted {} {}: {}: {}",
-            omitted.kind, omitted.name, omitted.reason.code, omitted.reason.detail,
-        );
-    }
-    Ok(mesh)
+    dec.check_deadline()?;
+    Err(limit.unwrap_or_else(|| failure("body has no drawable target")))
 }
 
 /// A body's source trims: the first for each edge, and each face boundary's
@@ -1249,33 +1210,28 @@ fn body_trims<'a>(
 /// Rounds of chord splitting a pass may spend on its trims.
 const SPLIT_ROUNDS: usize = 8;
 
-/// Builds the body's display. The detailed pass, and the last one, which
-/// omits what it cannot draw, first split trim chords: those that cross, and
-/// in the detailed pass those that bend away from their edge on a face's
-/// carrier. Each round adds the source curve's own midpoint to every such
-/// chord of a shared edge and builds again, until no chord is left or none
-/// can be split.
+/// Builds the body's display, without what it cannot draw. It first splits
+/// trim chords that cross, and those that bend away from their edge on a
+/// face's carrier: each round adds the source curve's own midpoint to every
+/// such chord of a shared edge and builds again, until no chord is left or
+/// none can be split.
 fn build(
     import: &TolerantImport,
     index: usize,
     options: &PreviewOptions,
-    grid: Option<u32>,
-    mut omissions: Option<&mut Vec<Omission>>,
+    omissions: &mut Vec<Omission>,
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     let mut refined = BTreeMap::<String, Vec<f64>>::new();
     for round in 0.. {
-        if let Some(omissions) = omissions.as_deref_mut() {
-            omissions.clear();
-        }
+        omissions.clear();
         let mut requests = BTreeMap::new();
-        let splitting = (grid.is_none() || omissions.is_some()) && round < SPLIT_ROUNDS;
+        let splitting = round < SPLIT_ROUNDS;
         let mesh = build_once(
             import,
             index,
             options,
-            grid,
-            omissions.as_deref_mut(),
+            omissions,
             (&refined, splitting.then_some(&mut requests)),
             dec,
         )?;
@@ -1370,8 +1326,7 @@ fn build_once(
     import: &TolerantImport,
     index: usize,
     options: &PreviewOptions,
-    grid: Option<u32>,
-    mut omissions: Option<&mut Vec<Omission>>,
+    omissions: &mut Vec<Omission>,
     (refined, mut requests): Splits<'_>,
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
@@ -1423,18 +1378,14 @@ fn build_once(
                     },
                 )
             };
-            let mut samples = if let Some(divisions) = grid {
-                grid_edge(&carrier, ends, divisions, mesh, options, dec)
-            } else {
-                edge_samples(
-                    &carrier,
-                    ends,
-                    options.chord_tolerance.to_f64_nearest(),
-                    mesh,
-                    options,
-                    dec,
-                )
-            }?;
+            let mut samples = edge_samples(
+                &carrier,
+                ends,
+                options.chord_tolerance.to_f64_nearest(),
+                mesh,
+                options,
+                dec,
+            )?;
             // Points of the source curve itself where trim chords crossed.
             for &fraction in refined.get(edge.name.as_str()).into_iter().flatten() {
                 let at = samples.partition_point(|(f, _)| *f < fraction);
@@ -1451,7 +1402,7 @@ fn build_once(
         let samples = match sample(&mut mesh, dec) {
             Ok(samples) => samples,
             Err(reason) => {
-                omit(&mut omissions, "edge", &edge.name, reason)?;
+                omit(omissions, "edge", &edge.name, reason)?;
                 mesh.positions.truncate(position_start);
                 continue;
             }
@@ -1587,15 +1538,8 @@ fn build_once(
                                 1.0 - fraction
                             },
                         );
-                        // A coarse pass reads parameters off the trim evidence,
-                        // except on an edge split where trims crossed. Read off
-                        // the evidence, a split sample would land on the chord
-                        // between two evidence samples, so it is projected onto
-                        // the carrier instead.
                         let mut uv = match &carrier {
-                            Carrier::Native(surface, _)
-                                if grid.is_none() || refined.contains_key(edge.name.as_str()) =>
-                            {
+                            Carrier::Native(surface, _) => {
                                 let projection = surface
                                     .project(mesh.positions[index], Some(seed), dec)
                                     .map_err(source_error)?;
@@ -1633,8 +1577,8 @@ fn build_once(
                         // A chord straight in space can bend on the carrier: the
                         // face would then end off its edge, and triangles pile
                         // up between the two. Both faces take the split.
-                        if let (None, false, Some(requests), Some((start, from))) =
-                            (grid, edge.degenerate, requests.as_deref_mut(), before)
+                        if let (false, Some(requests), Some((start, from))) =
+                            (edge.degenerate, requests.as_deref_mut(), before)
                         {
                             let middle = std::array::from_fn(|i| (from[i] + uv[i]) * 0.5);
                             let ends = [carrier.position(from, dec)?, carrier.position(uv, dec)?];
@@ -1663,7 +1607,7 @@ fn build_once(
                 let vertex = body.edges()[first_usage.edge].vertices
                     [usize::from(first_usage.forward != boundary.orientation)];
                 let tolerance = body.vertices()[vertex].tolerance_mm().to_f64_nearest();
-                for endpoint in [first, last].into_iter().filter(|_| grid.is_none()) {
+                for endpoint in [first, last] {
                     if distance(
                         carrier.position(endpoint.uv, dec)?,
                         mesh.positions[first.mesh],
@@ -1682,13 +1626,6 @@ fn build_once(
                             turns.abs() >= 1.0 && (delta - turns * period).abs() <= period * 1e-6
                         })
                     }),
-                    Carrier::Inferred(surface) if grid.is_some() => surface
-                        .periodic()
-                        .into_iter()
-                        .enumerate()
-                        .any(|(axis, periodic)| {
-                            periodic && (last.uv[axis] - first.uv[axis]).abs() > 0.5
-                        }),
                     Carrier::Inferred(_) => {
                         (first.uv[0] - last.uv[0]).hypot(first.uv[1] - last.uv[1]) > 1e-8
                     }
@@ -1704,7 +1641,7 @@ fn build_once(
                 }
             }
             // Every face is built again with the splits asked for so far.
-            if grid.is_none() && requests.as_ref().is_some_and(|asked| !asked.is_empty()) {
+            if requests.as_ref().is_some_and(|asked| !asked.is_empty()) {
                 return Ok(());
             }
             let natural = import
@@ -1736,7 +1673,7 @@ fn build_once(
                     mesh,
                     rim.clone(),
                     source,
-                    (periods, grid),
+                    periods,
                     &carrier,
                     (face.same_sense, explicit),
                     &face_options,
@@ -1747,7 +1684,7 @@ fn build_once(
                     (Err(reason), Some(vertex)) if !control(&reason) => close_at_vertex(
                         mesh,
                         rim,
-                        (periods, grid),
+                        periods,
                         source,
                         &carrier,
                         vertex,
@@ -1757,7 +1694,7 @@ fn build_once(
                     (Err(reason), _) => return Err(reason),
                 });
             } else if !winding.is_empty() {
-                let ring = cut_band(winding, &loops, &carrier, mesh, &face_options, dec, grid)?;
+                let ring = cut_band(winding, &loops, &carrier, mesh, &face_options, dec)?;
                 loops.push(ring);
             }
             gather(&mut loops, periods);
@@ -1771,27 +1708,6 @@ fn build_once(
                     bounds[0][axis] = bounds[0][axis].min(node.uv[axis]);
                     bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
                 }
-            }
-            if let Some(divisions) = grid {
-                let trims = requests.is_some().then(|| loops.clone());
-                let drawn = grid_face(
-                    &face.name,
-                    face.same_sense,
-                    &carrier,
-                    bounds,
-                    &mut loops,
-                    mesh,
-                    divisions,
-                    &face_options,
-                    dec,
-                );
-                if let (Err(reason), Some(requests), Some(trims)) =
-                    (&drawn, requests.as_deref_mut(), trims)
-                    && reason.code == GRID_TRIM_REFUSAL
-                {
-                    request_splits(&trims, &edges, &curved, requests, dec)?;
-                }
-                return drawn;
             }
             let even = Even::new(&carrier, bounds, dec)?;
             for node in loops.iter_mut().flatten() {
@@ -1847,7 +1763,7 @@ fn build_once(
             covered_once(&borders, natural.is_some(), start.1, mesh, dec)
         };
         if let Err(reason) = draw(&mut mesh, dec) {
-            omit(&mut omissions, "face", &face.name, reason)?;
+            omit(omissions, "face", &face.name, reason)?;
             mesh.positions.truncate(start.0);
             mesh.triangles.truncate(start.1);
             mesh.faces.truncate(start.2);
@@ -1920,16 +1836,17 @@ END-ISO-10303-21;";
         assert_eq!(boundary.edges.len(), 2);
         assert_eq!(boundary.edges[0].edge, boundary.edges[1].edge);
         assert!(sliver(&import, body.name(), face, &trims));
-        // The detailed first pass draws the body: its edge and no face.
+        // The first pass draws the body: its edge and no face.
+        let mut omissions = Vec::new();
         let mesh = build(
             &import,
             0,
             &PreviewOptions::default(),
-            None,
-            None,
+            &mut omissions,
             &mut Decider::default(),
         )
         .unwrap();
+        assert!(omissions.is_empty());
         assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
         assert_eq!(mesh.edges.len(), 1);
     }

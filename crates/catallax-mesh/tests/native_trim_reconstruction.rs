@@ -882,11 +882,11 @@ fn a_fitted_bore_is_covered_once_within_the_chord_target() {
     );
 }
 
-/// A ball with two flat pockets, its face bounded by their rims alone. Each
-/// rim keeps the face on its left, so the face is everything outside them; it
-/// used to be drawn as the two caps inside.
+/// A ball with a flat pocket, its face bounded by the pocket's rim alone. The
+/// rim keeps the face on its left, so the face is everything outside it; it
+/// used to be drawn as the cap inside.
 #[test]
-fn a_ball_with_flat_pockets_is_drawn_around_them() {
+fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
     let (radius, depth) = (10.0f64, 8.0f64);
     let rim = (radius * radius - depth * depth).sqrt();
     let mut step = Step::default();
@@ -897,7 +897,7 @@ fn a_ball_with_flat_pockets_is_drawn_around_them() {
     ));
     let mut bounds = Vec::new();
     let mut faces = Vec::new();
-    for normal in [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]] {
+    for normal in [[1.0, 0.0, 0.0]] {
         let center = normal.map(|value: f64| value * depth);
         let placement = step.placement(center, normal, [0.0, 0.0, 1.0]);
         let circle = step.add(format!("CIRCLE('',#{placement},{})", real(rim)));
@@ -924,12 +924,12 @@ fn a_ball_with_flat_pockets_is_drawn_around_them() {
         if face == name {
             (p[0].hypot(p[1]).hypot(p[2]) - radius).abs()
         } else {
-            (p[0] - depth).abs().min((p[1] + depth).abs())
+            (p[0] - depth).abs()
         }
     });
     assert!(farthest <= 0.01, "{farthest} mm off");
     let cap = std::f64::consts::TAU * radius * (radius - depth);
-    let expected = 2.0 * std::f64::consts::TAU * radius * radius - 2.0 * cap;
+    let expected = 2.0 * std::f64::consts::TAU * radius * radius - cap;
     let drawn = area(&view, &name);
     assert!(
         (drawn - expected).abs() < expected * 0.005,

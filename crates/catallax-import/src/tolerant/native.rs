@@ -63,6 +63,54 @@ struct Refined {
     foot: bool,
 }
 
+/// A chart compiled for display, and compiled again about the middle of its
+/// domain where the source's own powers cancel past
+/// [`DISPLAY_ROUNDING_MM`].
+#[derive(Clone, Debug)]
+struct DisplayChart {
+    source: Binary64Chart,
+    centred: Option<Binary64Chart>,
+}
+impl DisplayChart {
+    fn new(chart: &ParameterChart, dec: &mut Decider) -> Result<Self, Error> {
+        let source = chart.binary64(dec).map_err(mapped)?;
+        let limits = Limits::of(chart);
+        // The powers are largest, and cancel most, at the domain's corners.
+        let ends = limits
+            .bounds
+            .map(|[low, high]| [low, high].map(|end| end.unwrap_or(0.0)));
+        let cancels = [[0, 0], [0, 1], [1, 0], [1, 1]].into_iter().any(|[u, v]| {
+            let (_, bound) = source.evaluate(&[ends[0][u], ends[1][v]], &[0.0; 2]);
+            bound.is_nan() || bound > DISPLAY_ROUNDING_MM
+        });
+        let centred = if cancels {
+            chart.binary64_centred(dec).map_err(mapped)?
+        } else {
+            None
+        };
+        Ok(Self { source, centred })
+    }
+
+    /// The point, and how far rounding may have moved it, from the first
+    /// reading that places it within [`DISPLAY_ROUNDING_MM`].
+    fn evaluate(
+        &self,
+        parameters: &[f64],
+        radii: &[f64],
+        dec: &mut Decider,
+    ) -> Result<([f64; 3], f64), Error> {
+        dec.charge_work(self.source.work())?;
+        let read = self.source.evaluate(parameters, radii);
+        match &self.centred {
+            Some(centred) if read.1.is_nan() || read.1 > DISPLAY_ROUNDING_MM => {
+                dec.charge_work(centred.work())?;
+                Ok(centred.evaluate(parameters, radii))
+            }
+            _ => Ok(read),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Carrier {
     source: EntityId,
@@ -72,7 +120,7 @@ struct Carrier {
     dimension: usize,
     period: f64,
     /// The charts compiled for binary64, in a carrier made for display.
-    display: Option<Vec<Binary64Chart>>,
+    display: Option<Vec<DisplayChart>>,
     filters: Filters,
 }
 
@@ -262,7 +310,7 @@ impl Carrier {
         let display = self
             .charts
             .iter()
-            .map(|chart| chart.binary64(dec).map_err(mapped))
+            .map(|chart| DisplayChart::new(chart, dec))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             display: Some(display),
@@ -447,8 +495,7 @@ impl Carrier {
                         0.0
                     };
             }
-            dec.charge_work(display[chart].work())?;
-            let (point_mm, bound) = display[chart].evaluate(&parameters, &radii);
+            let (point_mm, bound) = display[chart].evaluate(&parameters, &radii, dec)?;
             // Past this bound binary64 has lost the carrier to cancellation,
             // or the reduction leaves the point too loosely known, or the
             // point is singular: the enclosing evaluation below answers, at

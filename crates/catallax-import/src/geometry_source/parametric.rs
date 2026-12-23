@@ -364,6 +364,78 @@ impl ParameterChart {
         })
     }
 
+    /// [`Self::binary64`] with each parameter read from the middle of the
+    /// chart's domain, in units of half its width. A spline span is written in
+    /// powers of its source parameter, and at a high degree far from zero
+    /// those powers cancel past what binary64 holds. The same polynomials
+    /// about the span's middle, taken exactly, do not. `None` for a chart
+    /// with no limits, or whose coordinates are not such polynomials.
+    pub(crate) fn binary64_centred(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<Option<Binary64Chart>, MappingError> {
+        let axes = self.dimension.min(2);
+        let mut frames = [None, None];
+        let mut local = [Expr::integer(0), Expr::integer(0)];
+        for axis in 0..axes {
+            let [Some(low), Some(high)] = &self.domain[axis] else {
+                return Ok(None);
+            };
+            let (middle, half) = ((low + high).mul_pow2(-1), (high - low).mul_pow2(-1));
+            if half.is_zero() {
+                return Ok(None);
+            }
+            local[axis] = Expr::parameter(axis)
+                .sub(&Expr::rational(middle.clone()))
+                .div(&Expr::rational(half.clone()));
+            frames[axis] = Some((middle, half));
+        }
+        let Some(spans) = ex::spans(&self.coordinates, &frames, dec)? else {
+            return Ok(None);
+        };
+        let nested = |terms: &[([usize; 2], Rational)]| {
+            let zero = Expr::integer(0);
+            let mut rows = std::collections::BTreeMap::<usize, Vec<(usize, &Rational)>>::new();
+            for ([u, v], coefficient) in terms {
+                rows.entry(*v).or_default().push((*u, coefficient));
+            }
+            // Horner's rule from the highest power, one row of powers of the
+            // first parameter for each power of the second.
+            let horner = |terms: Vec<(usize, Expr)>, x: &Expr| {
+                let highest = terms.iter().map(|(power, _)| *power).max().unwrap_or(0);
+                (0..=highest).rev().fold(zero.clone(), |sum, power| {
+                    let sum = sum.mul(x);
+                    terms
+                        .iter()
+                        .filter(|(each, _)| *each == power)
+                        .fold(sum, |sum, (_, term)| sum.add(term))
+                })
+            };
+            let rows = rows
+                .into_iter()
+                .map(|(v, row)| {
+                    let row = row
+                        .into_iter()
+                        .map(|(u, coefficient)| (u, Expr::rational(coefficient.clone())))
+                        .collect();
+                    (v, horner(row, &local[0]))
+                })
+                .collect();
+            horner(rows, &local[1])
+        };
+        let coordinates = spans.map(|(terms, divisor)| {
+            let value = nested(&terms);
+            match divisor {
+                Some(divisor) => value.div(&nested(&divisor)),
+                None => value,
+            }
+        });
+        Ok(Some(Binary64Chart {
+            program: ex::Program::compile(&coordinates, dec)?,
+            dimension: self.dimension,
+        }))
+    }
+
     fn evaluate_expressions(
         &self,
         parameters: &[Ball],

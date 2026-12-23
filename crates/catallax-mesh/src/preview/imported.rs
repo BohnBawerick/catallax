@@ -905,6 +905,36 @@ fn needs_point(off_carrier: bool, turned: bool, longest: f64, chord: f64) -> boo
     off_carrier || (turned && longest > chord)
 }
 
+/// How far a point is from a segment.
+pub(super) fn off_chord(point: P, [a, b]: [P; 2]) -> f64 {
+    let along = sub(b, a);
+    let length = dot(along, along);
+    let t = if length > 0.0 {
+        (dot(sub(point, a), along) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    norm(sub(
+        point,
+        std::array::from_fn(|axis| a[axis] + t * along[axis]),
+    ))
+}
+
+/// How far a point is from a triangle.
+fn off_triangle(point: P, [a, b, c]: [P; 3]) -> f64 {
+    let normal = cross(sub(b, a), sub(c, a));
+    let within = [[a, b], [b, c], [c, a]]
+        .into_iter()
+        .all(|[a, b]| dot(cross(sub(b, a), sub(point, a)), normal) >= 0.0);
+    if within && norm(normal) > 0.0 {
+        (dot(sub(point, a), normal) / norm(normal)).abs()
+    } else {
+        off_chord(point, [a, b])
+            .min(off_chord(point, [b, c]))
+            .min(off_chord(point, [c, a]))
+    }
+}
+
 pub(super) struct FaceOutput<'a> {
     pub name: &'a str,
     pub same_sense: bool,
@@ -937,14 +967,22 @@ pub(super) fn finish_face(
     let start = mesh.triangles.len();
     // The carrier's point at each node, by the node's parameters.
     let mut carried = BTreeMap::new();
-    for _ in 0..32 {
+    for _ in 0..256 {
         let mut pending = BTreeMap::new();
         let mut triangles = Vec::new();
+        // Crossing the trim constraints from outside tells the region apart.
+        // A trim that runs straight in the chart carries rounding, so hairline
+        // triangles lie between it and the chart's hull, and a test of their
+        // centres against the trim's own coordinates picks a side at random.
+        let labels = crate::float::trim::label_triangles(&cdt);
         for triangle in cdt.inner_faces() {
             dec.check_deadline()?;
             let nodes = triangle.vertices().map(|v| *v.data());
             let center = std::array::from_fn(|i| nodes.iter().map(|n| n.uv[i] / 3.0).sum());
-            if !inside(center, loops) {
+            if !labels.as_ref().map_or_else(
+                |_| inside(center, loops),
+                |labels| labels[triangle.index()] == Some(true),
+            ) {
                 continue;
             }
             let drawn = nodes.map(|n| mesh.positions[n.mesh]);
@@ -959,8 +997,9 @@ pub(super) fn finish_face(
             }
             let normal = cross(sub(p[1], p[0]), sub(p[2], p[0]));
             // What is drawn must have an area, and so must what is measured.
-            if norm(normal) == 0.0
-                || norm(cross(sub(drawn[1], drawn[0]), sub(drawn[2], drawn[0]))) == 0.0
+            if !off_carrier_nodes
+                && (norm(normal) == 0.0
+                    || norm(cross(sub(drawn[1], drawn[0]), sub(drawn[2], drawn[0]))) == 0.0)
             {
                 if skip_collapsed {
                     continue;
@@ -989,6 +1028,7 @@ pub(super) fn finish_face(
                 .map(|side| side.is_constraint_edge());
             let mut off_carrier = false;
             let mut turned = false;
+            let mut worst = (0.0, center);
             for (sample, weights) in [
                 [0.5, 0.5, 0.0],
                 [0.0, 0.5, 0.5],
@@ -1003,7 +1043,18 @@ pub(super) fn finish_face(
                 }
                 let uv = std::array::from_fn(|i| (0..3).map(|j| weights[j] * nodes[j].uv[i]).sum());
                 let linear = std::array::from_fn(|i| (0..3).map(|j| weights[j] * p[j][i]).sum());
-                off_carrier |= norm(sub(chart.position(uv, dec)?, linear)) > chord;
+                let actual = chart.position(uv, dec)?;
+                let mut miss = norm(sub(actual, linear));
+                // Uneven parameters slide a sample along the triangle, which is
+                // no distance from it. A slide short of the triangle's own
+                // size leaves the sample near the part it stands for.
+                if off_carrier_nodes && miss > chord && miss <= longest * 0.25 {
+                    miss = off_triangle(actual, p);
+                }
+                off_carrier |= miss > chord;
+                if miss > worst.0 {
+                    worst = (miss, uv);
+                }
                 if let Some(angle) = angle
                     && !thin
                 {
@@ -1013,7 +1064,23 @@ pub(super) fn finish_face(
                 }
             }
             if needs_point(off_carrier, turned, longest, chord) {
-                pending.insert(chart::key(center), center);
+                // Where a face's own nodes line up along a curve, the centre of
+                // a hairline triangle between them is on that line too, and no
+                // number of centres shortens its long side. The sample that
+                // missed most does.
+                let next = if off_carrier_nodes && off_carrier {
+                    worst.1
+                } else {
+                    center
+                };
+                pending.insert(chart::key(next), next);
+                continue;
+            }
+            // Two nodes at one pole, or one seam point, draw nothing.
+            if nodes[0].mesh == nodes[1].mesh
+                || nodes[1].mesh == nodes[2].mesh
+                || nodes[2].mesh == nodes[0].mesh
+            {
                 continue;
             }
             let mut vertices = nodes.map(|n| n.mesh);

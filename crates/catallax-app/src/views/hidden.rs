@@ -2002,7 +2002,7 @@ fn resolve(part: &mut Part, notes: &mut Notes, dec: &mut Decider) -> Result<Vec<
                     a.range,
                     &a.geo,
                     a.range,
-                    Some(&turns),
+                    Some((&turns, a.whole())),
                     reach,
                     work,
                 ) {

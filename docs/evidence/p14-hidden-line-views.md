@@ -67,7 +67,7 @@ A drawing of a ring could show a hidden stretch as visible, or a visible one as 
 - **Crossing itself.** A chain of crossings that run together keeps only its ends. The test for running together compared the stroke with itself and always passed, so a ring outline's own crossings between its cusps were dropped.
 - **Touching itself.** Where an outline only touches itself the two sides run parallel. Newton's method then left the crossing for the outline's own start point, or gave two cuts a few micrometres apart with a stray visible dash between them.
 
-A touch is now one cut, and crossings right beside a cusp, which is a cut already, are left out.
+A touch is now one cut, and crossings right beside a cusp, which is a cut already, are left out. A closed outline is read round its loop, so a touch at its start point is one cut too.
 
 An independent judge (rays against signed distances of the exact solids, 41 points on every stroke) looked at random scenes of two or three parts, at least one of them a ring, both as one body and as placed parts. One seed of 6,000 was left out because the union of its parts did not finish in 60 seconds, before and after alike.
 
@@ -81,4 +81,4 @@ The stroke still counted wrong is the same before and after: one judged point of
 
 Two strokes that were rightly hidden are now partly uncertain, and marked so. They are cut at a crossing that was missing before, and the ray of one new piece spends the allowance.
 
-Every view the test suites compute gives the same strokes, marks and cuts as before. `rings_hide_and_show_exactly_what_the_judge_sees` holds four of the scenes.
+Every view the test suites compute gives the same strokes, marks and cuts as before. `rings_hide_and_show_exactly_what_the_judge_sees` holds four of the scenes, and `a_touch_at_the_start_of_a_closed_outline_is_one_cut` five rings that touch there.

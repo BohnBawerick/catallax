@@ -332,9 +332,11 @@ fn polish(
 
 /// Crossings of `a` over `ra` with `b` over `rb` on the sheet, within twice
 /// `tol`: rule T1's floor, widened by the fits of fitted carriers. With
-/// `turns`, the stroke against itself: each pair of distinct pieces, and each
+/// `itself`, the stroke against itself: each pair of distinct pieces, and each
 /// piece against itself through [`self_search`], with both parameters cuts.
-/// `turns` are the stroke's cuts at its own cusps, from [`slow_points`].
+/// `itself` holds the stroke's cuts at its own cusps, from [`slow_points`],
+/// and whether it is drawn all the way round, so that `ra`'s ends are one
+/// point and its crossings are read round the loop.
 /// Where the two run together on the sheet, only the ends of each common
 /// stretch count, with the matching end of the other as `u`; against itself
 /// a fold that lies along itself counts, as a curve symmetric about a plane
@@ -346,11 +348,19 @@ pub(super) fn crossings(
     ra: [f64; 2],
     b: &Geo,
     rb: [f64; 2],
-    turns: Option<&[f64]>,
+    itself: Option<(&[f64], bool)>,
     tol: f64,
     work: &mut u64,
 ) -> Vec<Crossing> {
-    let same = turns.is_some();
+    let same = itself.is_some();
+    let turns = itself.map_or(&[][..], |x| x.0);
+    let period = itself.filter(|x| x.1).map(|_| ra[1] - ra[0]);
+    // Round a closed stroke, a parameter a turn off `ra` is the same point.
+    let home = |t: f64| match period {
+        Some(p) if t < ra[0] => t + p,
+        Some(p) if t > ra[1] => t - p,
+        _ => t,
+    };
     let pa = a.pieces(ra[0], ra[1]);
     let pb = b.pieces(rb[0], rb[1]);
     let mut starts = Vec::new();
@@ -485,37 +495,72 @@ pub(super) fn crossings(
     // common stretch at this tolerance, such as two fitted copies of curves
     // that run together, or stretches the leaves above found in parts: only
     // its ends count. Against itself, `a` between two crossings is compared
-    // only with what comes after it, since `a` always lies on the whole of
-    // itself.
+    // only with what comes after it, up to `end`, since `a` always lies on
+    // the whole of itself.
+    let link = |c: &Crossing, e: &Crossing, end: f64, work: &mut u64| {
+        let rest = if same { [e.t.max(ra[0]), end] } else { rb };
+        (!same || c.u.min(e.u) >= e.t) && {
+            let p = a.point(home((c.t + e.t) / 2.0));
+            foot(sheet, b, rest, p, (c.u + e.u) / 2.0, work).1 <= 2.0 * tol
+        }
+    };
+    // A closed stroke has no first crossing. One whose later point, near the
+    // stroke's end, runs together with the first crossing comes before it,
+    // read from that point, a turn back.
+    let mut end = rb[1];
+    if let Some(period) = period {
+        for moved in 0..found.len().saturating_sub(1) {
+            let latest =
+                (moved.max(1)..found.len()).max_by(|&i, &j| found[i].u.total_cmp(&found[j].u));
+            let Some(k) = latest else { break };
+            let c = found[k];
+            let before = Crossing {
+                t: c.u - period,
+                u: c.t,
+                residual: c.residual,
+            };
+            if !link(&before, &found[0], c.u, work) {
+                break;
+            }
+            found.remove(k);
+            found.insert(0, before);
+            end = c.u;
+        }
+    }
     let mut links: Vec<bool> = found
         .windows(2)
-        .map(|w| {
-            let (c, e) = (&w[0], &w[1]);
-            let rest = if same { [e.t, rb[1]] } else { rb };
-            (!same || c.u.min(e.u) >= e.t) && {
-                let p = a.point((c.t + e.t) / 2.0);
-                foot(sheet, b, rest, p, (c.u + e.u) / 2.0, work).1 <= 2.0 * tol
-            }
-        })
+        .map(|w| link(&w[0], &w[1], end, work))
         .collect();
     links.push(false);
     let [x0, y0, x1, y1] = sheet.bounds(a, ra[0], ra[1]);
     let near = (tol * (x1 - x0).max(y1 - y0)).sqrt();
     let apart = |s: f64, t: f64| {
-        let d = sub2(sheet.project(a.point(s)), sheet.project(a.point(t)));
+        let d = sub2(
+            sheet.project(a.point(home(s))),
+            sheet.project(a.point(home(t))),
+        );
         dot2(d, d).sqrt()
     };
     // The two sides of one turn of `a` pass within reach of each other next to
     // it, and the turn is a cut already. A real crossing that close closes a
     // loop with two turns (a swallowtail).
     let turning = |c: &Crossing| {
-        let span = c.u - c.t;
-        let mut inside = turns
-            .into_iter()
-            .flatten()
-            .filter(|&&s| c.t - span < s && s < c.u + span);
+        // Round a closed stroke, the two sides of a turn are the shorter way
+        // apart, and the turn may lie a turn of the parameter away.
+        let (from, to, shifts) = match period {
+            Some(p) if c.u - c.t > p / 2.0 => (c.u - p, c.t, [0.0, -p, p]),
+            Some(p) => (c.t, c.u, [0.0, -p, p]),
+            None => (c.t, c.u, [0.0; 3]),
+        };
+        let span = to - from;
+        let mut inside = turns.iter().filter_map(|&s| {
+            shifts
+                .iter()
+                .map(|k| s + k)
+                .find(|&s| from - span < s && s < to + span)
+        });
         match (inside.next(), inside.next()) {
-            (Some(&turn), None) => [c.t, (c.t + turn) / 2.0, (turn + c.u) / 2.0, c.u]
+            (Some(turn), None) => [from, (from + turn) / 2.0, (turn + to) / 2.0, to]
                 .iter()
                 .all(|&t| apart(t, turn) <= near),
             _ => false,
@@ -545,6 +590,9 @@ pub(super) fn crossings(
         }
     }
     cuts.retain(|c| !turning(c));
+    for cut in &mut cuts {
+        cut.t = home(cut.t);
+    }
     cuts
 }
 
@@ -889,7 +937,7 @@ mod tests {
             [0.0, 1.0],
             &geo,
             [0.0, 1.0],
-            Some(&[]),
+            Some((&[], false)),
             1e-7,
             &mut work,
         );
@@ -916,7 +964,7 @@ mod tests {
             [0.0, 1.0],
             &arc,
             [0.0, 1.0],
-            Some(&[]),
+            Some((&[], false)),
             1e-7,
             &mut work,
         );

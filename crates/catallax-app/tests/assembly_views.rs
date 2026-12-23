@@ -468,22 +468,29 @@ fn rings_hide_and_show_exactly_what_the_judge_sees() {
                 (ring(8.0, 2.0), [1, 0, 1, 0], [0, -4, -8]),
             ],
             [3, 4, 0],
+            8,
         ),
         // The hole's outline crosses itself between its cusps.
-        (vec![(ring(6.0, 3.0), [2, 1, 0, 0], [-7, -6, 9])], [1, 1, 0]),
+        (
+            vec![(ring(6.0, 3.0), [2, 1, 0, 0], [-7, -6, 9])],
+            [1, 1, 0],
+            5,
+        ),
         // The hole just closes: its near and far outlines touch at one point.
         (
             vec![(ring(3.0, 1.0), [1, 1, 0, 0], [12, -3, 12])],
             [2, -1, 2],
+            3,
         ),
-        // The far outline is hidden on both sides of a touch.
+        // The far outline is hidden on both sides of a touch, as one stroke.
         (
             vec![(ring(3.0, 2.0), [1, 0, 0, 0], [-1, 0, -11])],
             [2, -1, 2],
+            3,
         ),
     ];
     let steps: Vec<f64> = (0..20).map(|k| (f64::from(k) + 0.37) / 20.0).collect();
-    for (parts, d) in scenes {
+    for (parts, d, strokes) in scenes {
         let mut model = Model::new();
         let mut bodies = Vec::new();
         let mut standing = Vec::new();
@@ -527,6 +534,45 @@ fn rings_hide_and_show_exactly_what_the_judge_sees() {
         let (answer, _) = steady(&definitions, &instances, &vector(d[0], d[1], d[2]));
         let decided = judged(&answer.value, &standing, d.map(|x| x as f64), &steps);
         assert_eq!(decided, answer.value.strokes.len(), "{d:?}");
+        // A stray piece at a touch can be too shallow for the judge to see.
+        assert_eq!(decided, strokes, "{d:?}");
+    }
+}
+
+/// A ring's far outline touches itself where its stroke starts and ends: it
+/// is one hidden stroke there, with no dash between two cuts at the touch.
+#[test]
+fn a_touch_at_the_start_of_a_closed_outline_is_one_cut() {
+    for (around, tube, d) in [
+        (15_i64, 9_i64, [4, 0, 3]),
+        (20, 12, [4, 0, 3]),
+        (25, 20, [3, 0, 4]),
+        (30, 24, [3, 0, 4]),
+        (17, 8, [15, 0, 8]),
+    ] {
+        let mut model = Model::new();
+        let body = torus(&mut model, around.into(), tube.into(), &Pose::identity()).unwrap();
+        let definitions = [PartDefinition {
+            model: &model,
+            body,
+        }];
+        let (answer, _) = steady(
+            &definitions,
+            &[at(0, (1, 0), [0; 3])],
+            &vector(d[0], d[1], d[2]),
+        );
+        let seen: Vec<Visibility> = answer
+            .value
+            .strokes
+            .iter()
+            .map(|s| s.stroke.visibility)
+            .collect();
+        // The near outline, then the far one in its hidden and visible parts.
+        assert_eq!(
+            seen,
+            [Visibility::Visible, Visibility::Hidden, Visibility::Visible],
+            "ring {around}/{tube} along {d:?}"
+        );
     }
 }
 

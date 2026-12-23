@@ -559,7 +559,11 @@ fn a_round_face_draws_with_an_opening_on_its_seam() {
     let faces: Vec<String> = faces.iter().map(|face| format!("#{face}")).collect();
     let shell = add(format!("CLOSED_SHELL('',({}))", faces.join(",")));
     add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-    add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+    let unit = add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+    add(format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit}))\
+         REPRESENTATION_CONTEXT('',''))"
+    ));
     let mut source =
         String::from("ISO-10303-21;HEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;\n");
     for (i, line) in lines.iter().enumerate() {

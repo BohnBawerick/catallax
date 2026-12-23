@@ -1645,14 +1645,30 @@ mod tests {
             ),
             Some(false)
         );
-        // Any other circle orientation is outside the supported pair set.
+        // Neither a parallel, a meridian nor a slanted circle of the ring.
         assert_eq!(
             on(
                 torus(),
                 &circle(["3", "4", "0"], ["1", "0", "1"], ["0", "1", "0"], "5/2")
             ),
-            None
+            Some(false)
         );
+        // A flat that touches a 5 by 3 ring at two points meets it in two
+        // circles of radius 5, whose centres are 3 either side of its own.
+        for (radius, ok) in [("5", true), ("4", false)] {
+            assert_eq!(
+                on(
+                    Surface::Torus(
+                        placement(["0", "0", "0"], ["0", "0", "3"], ["1", "0", "0"]),
+                        q("5"),
+                        q("3"),
+                    ),
+                    &circle(["0", "3", "0"], ["-3", "0", "4"], ["0", "1", "0"], radius)
+                ),
+                Some(ok),
+                "{radius}"
+            );
+        }
     }
 
     #[test]

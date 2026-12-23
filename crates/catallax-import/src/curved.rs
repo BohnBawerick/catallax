@@ -16,7 +16,7 @@ use catallax_numbers::{Decider, Outcome, Rational, Refusal, Sign, StrictOrder};
 use catallax_shapes::{CurveId, PointDef, PointId};
 use catallax_topology::{EdgeId, FaceId, Loop, Model, Sense};
 
-use crate::exact::{cross, dot, is_zero, sub};
+use crate::exact::{cross, dot, is_zero, sub, unit};
 use crate::{Curve, Face, OrientedEdge, Placement, Surface, Vec3};
 
 /// Why a pair could not be decided: the engine's refusal, which keeps the
@@ -400,6 +400,10 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
     if face.loops.is_empty() {
         return None;
     }
+    let axial = match &face.surface {
+        Surface::Cylinder(p, _) | Surface::Cone45(p, _) => Some(p),
+        _ => None,
+    };
     let mut boxes = Vec::new();
     for e in face.loops.iter().flat_map(|l| &l.edges) {
         match &e.curve {
@@ -409,22 +413,83 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
                     boxes.push([p.clone(), p.clone()]);
                 }
             }
-            Curve::Circle(c, r) => boxes.push(arc_box(e, c, r)),
-            Curve::Ellipse(c, ..) => {
+            Curve::Circle(c, _) | Curve::Ellipse(c, ..) => {
                 boxes.push(around(&c.origin, &half_width(&e.curve)));
             }
-            Curve::Hyperbola(c, a, b) => boxes.push(crate::hyperbola::bounds(
+            // Only a cone's flats and the cone itself end on a hyperbola.
+            Curve::Hyperbola(c, a, b) if axial.is_none() => boxes.push(crate::hyperbola::bounds(
                 c,
                 [a, b],
                 [&e.start.point, &e.end.point],
             )),
+            Curve::Hyperbola(..) => return None,
         }
     }
-    // A flat lies in the hull of its edges. So do a cylinder and a cone: every
-    // straight line of theirs enters and leaves the face at an edge, or ends at
-    // the apex, which a vertex loop or a seam names.
-    for v in face.loops.iter().filter_map(|l| l.vertex.as_ref()) {
-        boxes.push([v.point.clone(), v.point.clone()]);
+    let planar = matches!(face.surface, Surface::Plane(_));
+    if planar {
+        return hull(boxes);
+    }
+    if matches!(face.surface, Surface::Cone(..)) {
+        // A rim-defined cone runs straight between its rims, or from its rim to
+        // its apex, so it lies in the hull of those.
+        for v in face.loops.iter().filter_map(|l| l.vertex.as_ref()) {
+            boxes.push([v.point.clone(), v.point.clone()]);
+        }
+        return hull(boxes);
+    }
+    let a = axial?;
+    let (tmin, tmax) = axial_range(face, a)?;
+    let radius = match &face.surface {
+        Surface::Cylinder(_, r) => r.clone(),
+        Surface::Cone45(_, r) => {
+            // Radius grows with the unit-axis distance from the placement.
+            let u = unit(&a.axis)?;
+            let len = &dot(&a.axis, &u) / &dot(&u, &u);
+            let (r0, r1) = (r + &(&tmin * &len), r + &(&tmax * &len));
+            r0.abs().max(r1.abs())
+        }
+        _ => return None,
+    };
+    let at = |t: &Rational| -> Vec3 { std::array::from_fn(|i| &a.origin[i] + &(&a.axis[i] * t)) };
+    let (p0, p1) = (at(&tmin), at(&tmax));
+    hull([around(&p0, &radius), around(&p1, &radius)])
+}
+
+/// A box around the face as its edges bound it. A flat lies in the hull of its
+/// edges. So do a cylinder and a cone: every straight line of theirs enters and
+/// leaves the face at an edge, or ends at the apex, which a vertex loop or a
+/// seam names. This is no wider than [`face_bounds`], which other faces keep.
+pub(crate) fn edge_bounds(face: &Face) -> Option<Bounds> {
+    if face.loops.is_empty()
+        || !matches!(
+            face.surface,
+            Surface::Plane(_) | Surface::Cylinder(..) | Surface::Cone(..) | Surface::Cone45(..)
+        )
+    {
+        return face_bounds(face);
+    }
+    let mut boxes = Vec::new();
+    for bound in &face.loops {
+        for e in &bound.edges {
+            boxes.push(match &e.curve {
+                Curve::Retained(_) | Curve::BSpline(_) => return face_bounds(face),
+                Curve::Line(..) => {
+                    let ends = [&e.start.point, &e.end.point].map(|p| [p.clone(), p.clone()]);
+                    hull(ends)?
+                }
+                Curve::Circle(c, r) => arc_box(e, c, r),
+                Curve::Ellipse(c, ..) => around(&c.origin, &half_width(&e.curve)),
+                Curve::Hyperbola(c, a, b) => {
+                    crate::hyperbola::bounds(c, [a, b], [&e.start.point, &e.end.point])
+                }
+            });
+        }
+        boxes.extend(
+            bound
+                .vertex
+                .iter()
+                .map(|v| [v.point.clone(), v.point.clone()]),
+        );
     }
     hull(boxes)
 }
@@ -620,14 +685,14 @@ mod tests {
                 })
                 .into(),
         };
-        // Rims square to the axis span it exactly.
+        // Rims square to the axis span it exactly; the box adds the radius.
         let square = super::face_bounds(&band("0")).unwrap();
-        assert_eq!(square, [v("-1", "-1", "0"), v("1", "1", "2")]);
+        assert_eq!(square, [v("-1", "-1", "-1"), v("1", "1", "3")]);
         // Rims a rotated copy writes are rarely exactly square to the axis.
-        // Each rim's axial span grows by its own tilt.
-        let [low, high] = super::face_bounds(&band("1/1000")).unwrap();
-        assert!(low[2] < q("-0.000999") && low[2] > q("-0.001001"));
-        assert!(high[2] > q("2.000999") && high[2] < q("2.001001"));
+        // Each rim's axial span grows by the reach of its radius-1 cube along
+        // the unit axis, 1 either way, instead of the box being lost.
+        let tilted = super::face_bounds(&band("1/1000")).unwrap();
+        assert_eq!(tilted, [v("-1", "-1", "-2"), v("1", "1", "4")]);
     }
 
     /// Quarter arcs of a radius-5 circle, whose ends are the exact points

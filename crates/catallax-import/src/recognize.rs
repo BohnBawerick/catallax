@@ -828,8 +828,10 @@ impl<'a> Reader<'a> {
             "TOROIDAL_SURFACE" => {
                 let (major, minor) = (self.positive(a, 2)?, self.positive(a, 3)?);
                 // Equal radii leave one sheet. A larger tube leaves two, and
-                // only the degenerate surface says which.
-                if self.built && minor == major {
+                // only the degenerate surface says which. Radii written equal
+                // can come back apart by a rounding, whose inner sheet is one too.
+                let rounding = Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero");
+                if self.built && minor >= major && &minor - &major <= rounding {
                     return Ok(Surface::TorusSheet(pl()?, major, minor));
                 }
                 if minor >= major {

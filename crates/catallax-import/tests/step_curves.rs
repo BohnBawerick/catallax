@@ -407,6 +407,11 @@ fn a_ring_that_touches_itself_imports_exactly() {
     assert!(opens_certified(&crossing));
     let touching = wide_round(3., 3., |f| (f.on("TOROIDAL_SURFACE", base, "3.,3."), true));
     close(exact_volume(&touching), rounded_disc(3., 3.));
+    // Radii that were equal before the writer rounded them.
+    let nearly = wide_round(2.999999999999999, 3., |f| {
+        (f.on("TOROIDAL_SURFACE", base, "2.999999999999999,3."), true)
+    });
+    close(exact_volume(&nearly), rounded_disc(3., 3.));
     // The inner part of the same ring is another surface.
     let inner = wide_round(1., 3., |f| {
         (f.on("DEGENERATE_TOROIDAL_SURFACE", base, "1.,3.,.F."), true)

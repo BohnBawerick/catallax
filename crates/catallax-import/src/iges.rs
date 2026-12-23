@@ -1443,6 +1443,7 @@ impl Reader<'_> {
         Ok(Solid {
             name: format!("D{sequence}"),
             faces: self.shell_faces(shell, agrees)?,
+            voids: Vec::new(),
         })
     }
 

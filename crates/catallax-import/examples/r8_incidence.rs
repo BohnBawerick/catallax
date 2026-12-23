@@ -23,6 +23,9 @@ fn curve(c: &Curve) -> Value {
         Curve::Ellipse(p, a, b) => {
             json!({"kind":"ellipse","placement":placement(p),"radii":[a.to_string(),b.to_string()]})
         }
+        Curve::Hyperbola(p, a, b) => {
+            json!({"kind":"hyperbola","placement":placement(p),"radii":[a.to_string(),b.to_string()]})
+        }
         Curve::BSpline(s) => json!({"kind":"spline","degree":s.geometry.degree(),
             "knots":s.geometry.knots().iter().map(ToString::to_string).collect::<Vec<_>>(),
             "controls":s.geometry.controls().iter().map(point).collect::<Vec<_>>(),
@@ -47,6 +50,9 @@ fn surface(s: &Surface) -> Value {
         }
         Surface::Cone(p, r, a) => {
             json!({"kind":"cone","placement":placement(p),"radius":r.to_string(),"angle":a.value.to_string(),"degrees":a.degrees})
+        }
+        Surface::TorusSheet(p, a, b) => {
+            json!({"kind":"torus_sheet","placement":placement(p),"radii":[a.to_string(),b.to_string()]})
         }
         Surface::Torus(p, a, b) => {
             json!({"kind":"torus","placement":placement(p),"radii":[a.to_string(),b.to_string()]})

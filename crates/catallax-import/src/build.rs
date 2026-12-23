@@ -14,7 +14,7 @@ use catallax_recipe::{Origin, Role, StepId};
 use catallax_shapes::{
     Circle, Cone, Curve as GeomCurve, CurveId, Cylinder, Ellipse, GeomKey, IntersectionCurve, Line,
     Meet, MeetOf, Plane, Point3, PointDef, Position, RPoint3, RVector3, Sphere,
-    Surface as GeomSurface, SurfaceId, Torus, Vector3,
+    Surface as GeomSurface, SurfaceId, Torus, TorusSheet, Vector3,
 };
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, LumpId, Model, Sense, Shell,
@@ -28,6 +28,7 @@ use crate::{
 };
 
 pub(crate) mod derived;
+mod voids;
 
 #[derive(Debug)]
 pub(crate) struct BuildRefusal {
@@ -365,11 +366,20 @@ fn build_solid_exact(
     marks: &MarkLog,
     deadline: Option<Instant>,
 ) -> Result<BodyId, BuildRefusal> {
-    let faces = build_source_faces(model, &solid.name, &solid.faces, step, deadline)?;
-    let shell = model.add_shell(Shell { faces });
-    let lump = model.add_lump(Lump {
-        shells: vec![shell],
-    });
+    if !solid.voids.is_empty() {
+        voids::check(solid, deadline)?;
+    }
+    let mut faces =
+        build_source_faces(model, &solid.name, &solid.faces, step, deadline)?.into_iter();
+    let shells = solid
+        .shells()
+        .map(|shell| {
+            model.add_shell(Shell {
+                faces: faces.by_ref().take(shell.len()).collect(),
+            })
+        })
+        .collect();
+    let lump = model.add_lump(Lump { shells });
     let body = model.add_body(Body {
         kind: BodyKind::Solid,
         lumps: vec![lump],
@@ -578,6 +588,13 @@ impl Builder<'_> {
                 ref_dir: vector(&p.ref_dir),
             }),
             Surface::Torus(p, major, minor) => GeomSurface::Torus(Torus {
+                center: point(&p.origin),
+                axis: vector(&p.axis),
+                major: major.clone().into(),
+                minor: minor.clone().into(),
+                ref_dir: vector(&p.ref_dir),
+            }),
+            Surface::TorusSheet(p, major, minor) => GeomSurface::TorusSheet(TorusSheet {
                 center: point(&p.origin),
                 axis: vector(&p.axis),
                 major: major.clone().into(),
@@ -1188,22 +1205,35 @@ fn check_on_surface(face: &StepFace, e: &OrientedEdge) -> Result<(), ImportRefus
             let d = sub(&c.origin, &p.origin);
             is_zero(&cross(&d, &c.axis)) && &dot(&d, &d) + &(cr * cr) == r * r
         }
-        (Surface::Torus(p, major, minor), Curve::Circle(c, cr))
-            if is_zero(&cross(&c.axis, &p.axis)) =>
-        {
+        (
+            Surface::Torus(p, major, minor) | Surface::TorusSheet(p, major, minor),
+            Curve::Circle(c, cr),
+        ) if is_zero(&cross(&c.axis, &p.axis)) => {
             // A parallel: centred on the axis, at height h, radius major +- sqrt(minor^2 - h^2).
             let (h2, _) = height_and_distance(p, &c.origin);
             let offset = cr - major;
             on_axis(p, &c.origin) && &(&offset * &offset) + &h2 == minor * minor
         }
-        (Surface::Torus(p, major, minor), Curve::Circle(c, cr))
-            if dot(&c.axis, &p.axis).is_zero()
-                && dot(&c.axis, &sub(&c.origin, &p.origin)).is_zero() =>
-        {
-            // A meridian: centred on the spine circle, in a plane through the axis.
+        (Surface::Torus(p, major, minor), Curve::Circle(c, cr)) => {
+            // Besides the parallels a ring holds two kinds of circle. A meridian
+            // is centred on the spine circle, in a plane through the axis. A
+            // Villarceau circle is centred on the ring with the major radius,
+            // its plane leaning by the angle whose sine is minor / major.
             let (h2, d2) = height_and_distance(p, &c.origin);
-            h2.is_zero() && d2 == major * major && cr == minor
+            let lean = dot(&c.axis, &p.axis);
+            let norms = &dot(&c.axis, &c.axis) * &dot(&p.axis, &p.axis);
+            let meridian = lean.is_zero()
+                && dot(&c.axis, &sub(&c.origin, &p.origin)).is_zero()
+                && h2.is_zero()
+                && d2 == major * major
+                && cr == minor;
+            let villarceau = d2.is_zero()
+                && cr == major
+                && &(&lean * &lean) * &(major * major)
+                    == &norms * &(&(major * major) - &(minor * minor));
+            meridian || villarceau
         }
+        (Surface::TorusSheet(..), Curve::Circle(..)) => false,
         _ => {
             return Err(unsupported(
                 &e.edge,

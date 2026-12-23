@@ -269,7 +269,8 @@ fn cleanup_suffices(faces: &[StepFace]) -> bool {
                 clean(major);
                 clean(minor);
             }
-            Surface::BSpline(_) | Surface::Retained(_) => {}
+            // Neither is ever rebuilt here.
+            Surface::TorusSheet(..) | Surface::BSpline(_) | Surface::Retained(_) => {}
         }
         for e in face.loops.iter_mut().flat_map(|bound| &mut bound.edges) {
             match &mut e.curve {

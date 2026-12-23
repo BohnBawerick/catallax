@@ -36,7 +36,7 @@ type Balls = [Ball; 3];
 /// Whether a solid has an edge or face that only this module can place exactly.
 fn applies(faces: &[StepFace]) -> bool {
     faces.iter().any(|face| {
-        matches!(face.surface, Surface::Torus(..))
+        matches!(face.surface, Surface::Torus(..) | Surface::TorusSheet(..))
             || face
                 .loops
                 .iter()
@@ -417,9 +417,10 @@ fn corner(
             ) {
                 Ok(answer) if answer.is_exact() => answer,
                 Ok(_) => continue,
-                Err(refusal) => match spent::<()>(refusal)? {
-                    _ => continue,
-                },
+                Err(refusal) => {
+                    spent::<()>(refusal)?;
+                    continue;
+                }
             };
             let CurveSurface::Meets(hits) = answer.value else {
                 continue;

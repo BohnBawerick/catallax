@@ -266,6 +266,150 @@ pub(crate) struct AxialEllipse {
 }
 
 impl Reader<'_> {
+    /// The sphere or ring a revolved circular arc sweeps, and whether its
+    /// outward normal is opposite to the revolution's. `None` when the profile
+    /// is not a circle.
+    ///
+    /// The arc must lie exactly in a plane through the axis. Its centre's
+    /// distance from the axis, taken towards the arc's own side, is the ring's
+    /// major radius. An arc past the axis from its centre sweeps the inner part
+    /// of a ring that crosses itself, which has a point on the axis and no
+    /// smooth surface there; it stays unsupported.
+    pub(super) fn revolved_arc(&self, id: u64) -> Result<Option<(Surface, bool)>, ImportRefusal> {
+        let args = self.args(id, "SURFACE_OF_REVOLUTION")?;
+        let profile = reference(args, 1)?;
+        let entity = self.entity(profile)?;
+        let (Ok(Curve::Circle(circle, radius)), [(kind, trim)]) =
+            (self.curve(profile), entity.parts.as_slice())
+        else {
+            return Ok(None);
+        };
+        let refused = |why: &str| ImportRefusal::Unsupported {
+            entity: format!("#{id}"),
+            type_name: format!("SURFACE_OF_REVOLUTION ({why})"),
+        };
+        let (origin, axis) = self.axis(reference(args, 2)?)?;
+        let arm = sub(&circle.origin, &origin);
+        if !dot(&circle.axis, &axis).is_zero() || !dot(&circle.axis, &arm).is_zero() {
+            return Err(refused(
+                "its arc is not exactly in a plane through the axis",
+            ));
+        }
+        let height = &dot(&arm, &axis) / &dot(&axis, &axis);
+        let offset: Vec3 = std::array::from_fn(|i| &arm[i] - &(&axis[i] * &height));
+        let distance = crate::exact::rational_sqrt(&dot(&offset, &offset))
+            .ok_or_else(|| refused("its major radius is not rational"))?;
+        // Which side of the axis the arc is on: its middle point's.
+        let outwards = cross(&circle.axis, &axis);
+        let side = if kind == "TRIMMED_CURVE" {
+            let middle = self
+                .arc_middle(trim)?
+                .ok_or_else(|| refused("its arc is not trimmed by angles"))?;
+            // A trim that runs backwards turned the circle's axis over.
+            let mut across = cross(&circle.axis, &circle.ref_dir);
+            if !boolean(trim, 4)? {
+                across = across.map(|c| -c);
+            }
+            let unit = |v: &Vec3| {
+                let length = dot(v, v).to_f64_nearest().sqrt();
+                dot(v, &outwards).to_f64_nearest() / length
+            };
+            dot(&offset, &outwards).to_f64_nearest()
+                + radius.to_f64_nearest()
+                    * (middle.cos() * unit(&circle.ref_dir) + middle.sin() * unit(&across))
+        } else if distance > radius {
+            dot(&offset, &outwards).to_f64_nearest()
+        } else {
+            return Err(refused("its whole circle crosses the axis"));
+        };
+        let outwards = if side < 0.0 {
+            outwards.map(|c| -c)
+        } else {
+            outwards
+        };
+        let turn = cross(&axis, &outwards);
+        let opposite = dot(&circle.axis, &turn).sign() == catallax_numbers::Sign::Positive;
+        let frame = |origin: Vec3| {
+            Ok::<_, ImportRefusal>(Placement {
+                origin,
+                ref_dir: placement_reference(&axis, None)
+                    .ok_or_else(|| malformed("revolution axis must not be zero"))?,
+                axis: axis.clone(),
+            })
+        };
+        if distance.is_zero() {
+            return Ok(Some((
+                Surface::Sphere(frame(circle.origin)?, radius),
+                opposite,
+            )));
+        }
+        if dot(&offset, &outwards).sign() == catallax_numbers::Sign::Negative {
+            return Err(refused("its arc is past the axis from its centre"));
+        }
+        let center = sub(&circle.origin, &offset);
+        let surface = if distance > radius {
+            Surface::Torus(frame(center)?, distance, radius)
+        } else {
+            Surface::TorusSheet(frame(center)?, distance, radius)
+        };
+        Ok(Some((surface, opposite)))
+    }
+
+    /// The middle angle, in radians, of a circle trimmed by two angles. It only
+    /// tells which side of an axis an arc is on.
+    fn arc_middle(&self, trim: &[Param]) -> Result<Option<f64>, ImportRefusal> {
+        let angle = |i: usize| -> Result<Option<f64>, ImportRefusal> {
+            let Some(Param::List(items)) = trim.get(i) else {
+                return Ok(None);
+            };
+            for item in items {
+                if let Param::Typed(name, value) = item
+                    && name == "PARAMETER_VALUE"
+                    && let Some(value) = value.first()
+                {
+                    return Ok(Some(number(value)?.to_f64_nearest()));
+                }
+            }
+            Ok(None)
+        };
+        let (Some(first), Some(second)) = (angle(2)?, angle(3)?) else {
+            return Ok(None);
+        };
+        let unit = if degree_context(self.g, self.body)? {
+            std::f64::consts::PI / 180.0
+        } else {
+            1.0
+        };
+        // The trim runs forwards from the first angle, or backwards from it.
+        let turn = if boolean(trim, 4)? {
+            (second - first) * unit
+        } else {
+            (first - second) * unit
+        }
+        .rem_euclid(std::f64::consts::TAU);
+        let turn = if turn == 0.0 {
+            std::f64::consts::TAU
+        } else {
+            turn
+        };
+        let start = if boolean(trim, 4)? { first } else { second } * unit;
+        Ok(Some(start + turn * 0.5))
+    }
+
+    /// The point and direction of an `AXIS1_PLACEMENT`.
+    fn axis(&self, id: u64) -> Result<(Vec3, Vec3), ImportRefusal> {
+        let placement = self.args(id, "AXIS1_PLACEMENT")?;
+        if placement.len() != 3 {
+            return Err(malformed("AXIS1_PLACEMENT requires three fields"));
+        }
+        let origin = self.point(reference(placement, 1)?)?;
+        let axis = match optional_ref(placement, 2)? {
+            Some(id) => self.direction(id)?,
+            None => [Rational::zero(), Rational::zero(), Rational::one()],
+        };
+        Ok((origin, axis))
+    }
+
     pub(super) fn revolution(&self, id: u64) -> Result<Surface, ImportRefusal> {
         Ok(Surface::BSpline(
             self.revolution_source(id)?.surface(self.dec)?,
@@ -280,15 +424,7 @@ impl Reader<'_> {
         let Curve::BSpline(profile) = self.curve(reference(args, 1)?)? else {
             return Err(unsupported(id, self.entity(id)?));
         };
-        let placement = self.args(reference(args, 2)?, "AXIS1_PLACEMENT")?;
-        if placement.len() != 3 {
-            return Err(malformed("AXIS1_PLACEMENT requires three fields"));
-        }
-        let origin = self.point(reference(placement, 1)?)?;
-        let axis = match optional_ref(placement, 2)? {
-            Some(id) => self.direction(id)?,
-            None => [Rational::zero(), Rational::zero(), Rational::one()],
-        };
+        let (origin, axis) = self.axis(reference(args, 2)?)?;
         Ok(Revolution {
             profile,
             origin,

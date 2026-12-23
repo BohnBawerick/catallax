@@ -125,7 +125,7 @@ pub(crate) fn retries(error: &ImportRefusal) -> bool {
     match error {
         ImportRefusal::NotSolid { detail } => detail.contains("exactly"),
         ImportRefusal::Unsupported { type_name, .. } => {
-            type_name.contains("not exactly orthonormal")
+            type_name.contains("not exactly")
                 // Built only where the faces meet, which noise can spoil.
                 || matches!(type_name.as_str(), "ELLIPSE" | "HYPERBOLA")
         }
@@ -163,7 +163,7 @@ pub(crate) fn bound(file: &StepFile, cleaned: &Cleaned) -> Option<(Rational, Rat
                 directions.extend([&p.axis, &p.ref_dir]);
                 smaller(r * r);
             }
-            Surface::Torus(p, major, minor) => {
+            Surface::Torus(p, major, minor) | Surface::TorusSheet(p, major, minor) => {
                 directions.extend([&p.axis, &p.ref_dir]);
                 smaller(major * major);
                 smaller(minor * minor);

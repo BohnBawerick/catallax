@@ -465,6 +465,11 @@ impl Metric {
             | Surface::Cone45(p, r)
             | Surface::Cone(p, r, _) => (p, r.clone()),
             Surface::Torus(p, r, _) => (p, r.clone()),
+            Surface::TorusSheet(..) => {
+                return Err(error(
+                    "a ring that touches itself has no certified distance here",
+                ));
+            }
             Surface::BSpline(_) => {
                 return Err(error(
                     "spline surface distance needs a certified closest-point chart",

@@ -951,7 +951,9 @@ fn piece_box(piece: &Piece) -> Option<Bounds3> {
 fn face_box(patch: &SourcePatch, pieces: &[Piece]) -> Option<Bounds3> {
     let support = match patch.surface.as_ref().map(|read| &read.surface) {
         Ok(Surface::Sphere(place, radius)) => Some(around(&place.origin, radius)),
-        Ok(Surface::Torus(place, major, minor)) => Some(around(&place.origin, &(major + minor))),
+        Ok(Surface::Torus(place, major, minor) | Surface::TorusSheet(place, major, minor)) => {
+            Some(around(&place.origin, &(major + minor)))
+        }
         Ok(Surface::BSpline(spline)) => points_box(spline.geometry.controls()),
         _ => None,
     };

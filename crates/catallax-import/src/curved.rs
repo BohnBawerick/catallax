@@ -24,7 +24,7 @@ use crate::{Curve, Face, Surface, Vec3};
 /// `import.pair-undecided` where the pair is outside what this check covers.
 pub(crate) type NotVerified = Refusal;
 
-fn uncovered(detail: impl Into<String>) -> NotVerified {
+pub(crate) fn uncovered(detail: impl Into<String>) -> NotVerified {
     Refusal::new("import.pair-undecided", detail)
 }
 
@@ -189,6 +189,14 @@ pub(crate) fn pair_intersects(
                 "an unbounded face has no boundary to trim against",
             ));
         }
+    }
+    if let Some(circles) = crate::sheet::circles(model, [sa, sb], dec)? {
+        for circle in circles {
+            if curve_pieces_intersect(model, fa, fb, circle, dec)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     let pair = intersect_surfaces(model.geom_mut(), sa, sb, dec)?;
     match exact(pair, "surface intersection")? {
@@ -384,7 +392,9 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
             );
         }
         Surface::Sphere(p, r) => return Some(around(&p.origin, r)),
-        Surface::Torus(p, major, minor) => return Some(around(&p.origin, &(major + minor))),
+        Surface::Torus(p, major, minor) | Surface::TorusSheet(p, major, minor) => {
+            return Some(around(&p.origin, &(major + minor)));
+        }
         _ => {}
     }
     if face.loops.is_empty() {

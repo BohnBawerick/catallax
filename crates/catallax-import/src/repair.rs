@@ -825,6 +825,9 @@ pub fn canonical_bytes(file: &StepFile) -> Vec<u8> {
     for solid in &file.solids {
         out.push_str(&format!("solid {}\n", solid.name));
         canonical_faces(&mut out, &solid.faces);
+        for start in &solid.voids {
+            out.push_str(&format!("void {start}\n"));
+        }
     }
     for surface in &file.surface_models {
         out.push_str(&format!("surface {}\n", surface.name));
@@ -851,6 +854,7 @@ fn canonical_faces(out: &mut String, faces: &[crate::Face]) {
             ),
             Surface::Sphere(p, r) => format!("sphere {} {r}", placement(p)),
             Surface::Torus(p, a, b) => format!("torus {} {a} {b}", placement(p)),
+            Surface::TorusSheet(p, a, b) => format!("torus-sheet {} {a} {b}", placement(p)),
             Surface::BSpline(s) => format!(
                 "spline {} {} {} {} {} {}|{}",
                 s.geometry.degrees()[0],

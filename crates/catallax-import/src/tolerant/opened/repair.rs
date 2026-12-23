@@ -196,6 +196,7 @@ pub(super) fn manifold_part(
     let mut core = crate::Solid {
         name: solid.name.clone(),
         faces: Vec::new(),
+        voids: Vec::new(),
     };
     let mut surfaces = Vec::new();
     for (face, outside) in solid.faces.iter().zip(peeled) {

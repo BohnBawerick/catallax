@@ -60,6 +60,7 @@ mod repair;
 mod request;
 /// Open scans as reference data, never solids.
 pub mod scan;
+mod sheet;
 mod spline_build;
 mod spline_embedding;
 mod step_text;

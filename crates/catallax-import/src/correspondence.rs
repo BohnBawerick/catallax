@@ -154,6 +154,7 @@ fn signature(mut face: Face, dec: &mut Decider) -> Result<Vec<u8>, Refusal> {
         solids: vec![Solid {
             name: String::new(),
             faces: vec![face],
+            voids: Vec::new(),
         }],
     });
     // Charge the complete representation, including large rational operands

@@ -27,6 +27,7 @@ use crate::{
 };
 
 pub(crate) mod derived;
+pub(crate) mod refit;
 
 #[derive(Debug)]
 pub(crate) struct BuildRefusal {
@@ -425,6 +426,33 @@ fn build_source_faces(
     Ok(faces)
 }
 
+/// Whether every line and circle of an analytic solid lies on its faces and
+/// ends on its vertices: what the builder asks of each edge, asked before the
+/// costly face-pair proofs. Seams are left out, as the builder leaves them out.
+pub(crate) fn check_incidence(solid: &Solid) -> Result<(), ImportRefusal> {
+    if has_spline(solid) || derived::for_faces(&solid.faces, None).is_some() {
+        return Ok(());
+    }
+    for face in &solid.faces {
+        for bound in &face.loops {
+            // A bound that does not close is the builder's to refuse.
+            let Ok(chains) = chains(&face.name, bound.orientation, &bound.edges) else {
+                continue;
+            };
+            for (edge, _) in chains.into_iter().flatten() {
+                if !matches!(edge.curve, Curve::Line(..) | Curve::Circle(..)) {
+                    continue;
+                }
+                if let Err(error @ ImportRefusal::NotSolid { .. }) = check_on_surface(face, edge) {
+                    return Err(error);
+                }
+                check_on_curve(edge, |_| false)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 type Joined = (EdgeId, [Option<VertexId>; 2]);
 
 struct Builder<'a> {
@@ -696,7 +724,14 @@ impl Builder<'_> {
         origins: Vec<Origin>,
     ) -> Result<catallax_topology::FaceId, BuildRefusal> {
         let at_face = |error| BuildRefusal::at_face(error, face);
-        let geom = self.surface(face).map_err(at_face)?;
+        let refitted = self
+            .derived
+            .as_ref()
+            .and_then(|derived| derived.surfaces.get(&face.name).cloned());
+        let geom = match refitted {
+            Some(surface) => surface,
+            None => self.surface(face).map_err(at_face)?,
+        };
         let surface = self.model.geom_mut().add_surface(geom);
         // Spheres and tori are closed. A face on one whose bounds reduce to
         // seams, or to one vertex loop, is the complete surface: no loops.

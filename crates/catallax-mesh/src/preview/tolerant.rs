@@ -116,8 +116,10 @@ impl EdgeCarrier {
     }
 }
 
-/// Samples an edge until its chords follow the curve within half of `target`,
-/// at `pieces` chords or more, each sample by its fraction along the edge.
+/// Samples an edge until its chords follow the curve within an eighth of the
+/// chord target, at `pieces` chords or more, each sample by its fraction along
+/// the edge. A straight-walled face takes no other points, so its edges alone
+/// say how closely it is drawn.
 /// The miss is measured between the curve's own points. An edge's end
 /// vertices may lie off the curve by the tolerance recorded for them, which
 /// no subdivision removes and which says nothing about the chords between.
@@ -127,7 +129,7 @@ fn edge_samples(
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<(f64, P)>, Refusal> {
-    let target = options.chord_tolerance.to_f64_nearest() * 0.5;
+    let target = options.chord_tolerance.to_f64_nearest() * 0.125;
     let points = [
         carrier.sample(0.0, dec)?,
         carrier.sample(0.5, dec)?,

@@ -84,7 +84,7 @@ fn within(
         let description = describe_numerical_body(
             body,
             &DisplayOptions {
-                chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.5
+                chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.125
                     / f64::from(1 << (2 * round)),
                 max_edge_points: options.max_vertices.saturating_add(count.saturating_mul(2)),
             },

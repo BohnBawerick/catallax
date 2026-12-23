@@ -551,6 +551,14 @@ fn seed(
 }
 
 pub(super) trait SurfaceSamples {
+    /// Whether the chart is scaled so that its own proportions, not lengths
+    /// in space, say which cells are too long.
+    const EVEN: bool = false;
+    /// How far a side may run along each axis. Round a full turn, two points
+    /// joined both ways would be one side in space for two in the chart.
+    fn reach(&self) -> Uv {
+        [f64::INFINITY; 2]
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
@@ -565,8 +573,8 @@ impl SurfaceSamples for SourceChart {
 
 // Donor rectangle stack and midpoint bisection, without mutable knot rescaling
 // or legacy status/sentinel arrays. Flatness samples are preview heuristics.
-pub(super) fn seed_rectangles(
-    chart: &impl SurfaceSamples,
+pub(super) fn seed_rectangles<C: SurfaceSamples>(
+    chart: &C,
     bounds: [Uv; 2],
     loops: &[Vec<Node>],
     cdt: &mut Cdt,
@@ -619,6 +627,12 @@ pub(super) fn seed_rectangles(
         } else if bent && bow[1] > bow[0] {
             1
         } else if bent {
+            usize::from(sides[1] > sides[0])
+        } else if C::EVEN {
+            let sides = [hi[0] - lo[0], hi[1] - lo[1]];
+            if !curved || sides[0].max(sides[1]) <= 8.0 * sides[0].min(sides[1]) {
+                continue;
+            }
             usize::from(sides[1] > sides[0])
         } else if curved && sides[0].max(sides[1]) > 8.0 * sides[0].min(sides[1]) {
             let axis = usize::from(sides[1] > sides[0]);
@@ -959,6 +973,15 @@ pub(super) fn finish_face(
             let mut off_carrier = false;
             let mut turned = false;
             let mut worst = (0.0, center);
+            let mut wide = None;
+            // The misses of a face that bends one way all add up to one side.
+            // Drawn at the whole target, its volume would be off by the target
+            // over all of its area.
+            let target = if off_carrier_nodes {
+                chord * 0.25
+            } else {
+                chord
+            };
             for (sample, weights) in [
                 [0.5, 0.5, 0.0],
                 [0.0, 0.5, 0.5],
@@ -973,15 +996,22 @@ pub(super) fn finish_face(
                 }
                 let uv = std::array::from_fn(|i| (0..3).map(|j| weights[j] * nodes[j].uv[i]).sum());
                 let linear = std::array::from_fn(|i| (0..3).map(|j| weights[j] * p[j][i]).sum());
+                if sample < 3 {
+                    let [a, b] = [nodes[sample].uv, nodes[(sample + 1) % 3].uv];
+                    let reach = chart.reach();
+                    if (0..2).any(|i| (a[i] - b[i]).abs() > reach[i]) {
+                        wide = Some(uv);
+                    }
+                }
                 let actual = chart.position(uv, dec)?;
                 let mut miss = norm(sub(actual, linear));
                 // Uneven parameters slide a sample along the triangle, which is
                 // no distance from it. A slide short of the triangle's own
                 // size leaves the sample near the part it stands for.
-                if off_carrier_nodes && miss > chord && miss <= longest * 0.25 {
+                if off_carrier_nodes && miss > target && miss <= longest * 0.25 {
                     miss = off_triangle(actual, p);
                 }
-                off_carrier |= miss > chord;
+                off_carrier |= miss > target;
                 if miss > worst.0 {
                     worst = (miss, uv);
                 }
@@ -992,6 +1022,10 @@ pub(super) fn finish_face(
                     let cosine = dot(normal, actual) / (norm(normal) * norm(actual));
                     turned |= !cosine.is_finite() || cosine.clamp(-1.0, 1.0).acos() > angle;
                 }
+            }
+            if let Some(next) = wide {
+                pending.insert(chart::key(next), next);
+                continue;
             }
             if needs_point(off_carrier, turned, longest, chord) {
                 // Where a face's own nodes line up along a curve, the centre of

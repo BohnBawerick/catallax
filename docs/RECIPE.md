@@ -1954,10 +1954,16 @@ options, cancellation, or a limit too small for the coarsest picture can still
 refuse. The revision controller keeps the current preview visible when certified
 display refuses and exposes the typed refusal through `Snapshot::status()`.
 
-For an admitted native STEP body, `catallax_mesh::preview_tolerant_body` can
-return the drawable faces when another face has no usable trim. Draw its shared
-edge polylines even when no face triangles are available. Omitted geometry is
-logged; neither partial faces nor wire-only previews certify or export the body.
+For an approximate STEP body, `catallax_mesh::preview_tolerant_body` and
+`preview_numerical_body` draw each face within the chord target and check that
+its triangles cover it once: every chord of its boundary carries one triangle,
+on the face's side, every other side joins two, none is folded over its
+neighbour, and their area agrees with the carrier's. Where the caller's limits
+do not reach the chord target, the whole body is drawn at 4, 16 or 64 times it,
+under the same checks. A native body can return its drawable faces when another
+face fails; a fitted body refuses. Draw the shared edge polylines even when no
+face triangles are available. Omitted geometry and a coarser target are logged;
+neither partial faces nor wire-only previews certify or export the body.
 
 The no-display build and each later display request spend the current caller
 allowance without resetting or enlarging it. Without an active caller allowance,

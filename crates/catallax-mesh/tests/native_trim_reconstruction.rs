@@ -1,6 +1,10 @@
 //! Native faces whose coarse display needs its trim rebuilt from the source
 //! geometry. Each fixture is a small public shape of the kind the display
 //! used to leave out, with the reason in its test's comment.
+#[path = "../../catallax-topology/tests/common/periodic.rs"]
+#[allow(dead_code)]
+mod bore;
+
 use catallax_import::{sha256_hex, tolerant};
 use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_tolerant_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -724,5 +728,211 @@ fn a_closed_polynomial_spline_cap_closes_at_its_declared_vertex() {
     assert!(
         volume > disk_area * radius / 4.0 && volume < disk_area * radius,
         "volume {volume} over a base of {disk_area}"
+    );
+}
+
+/// Whether a mesh is closed with no two neighbours of a face folded together,
+/// and how far the middles of its sides and triangles are from a face's
+/// surface at most, by the surface's own distance.
+fn assert_covered_once(mesh: &PreviewMesh<String, String>, away: &dyn Fn(&str, P) -> f64) -> f64 {
+    use std::collections::BTreeMap;
+    let mut sides = BTreeMap::<(usize, usize), Vec<usize>>::new();
+    let mut farthest = 0.0f64;
+    let normals: Vec<P> = mesh
+        .triangles
+        .iter()
+        .enumerate()
+        .map(|(i, triangle)| {
+            let points = corners(mesh, triangle);
+            for (k, a) in triangle.vertices.into_iter().enumerate() {
+                sides
+                    .entry((a, triangle.vertices[(k + 1) % 3]))
+                    .or_default()
+                    .push(i);
+                let b = points[(k + 1) % 3];
+                farthest = farthest.max(away(
+                    &triangle.face,
+                    std::array::from_fn(|axis| (points[k][axis] + b[axis]) * 0.5),
+                ));
+            }
+            let middle =
+                std::array::from_fn(|axis| points.iter().map(|p| p[axis]).sum::<f64>() / 3.0);
+            farthest = farthest.max(away(&triangle.face, middle));
+            let u: P = std::array::from_fn(|axis| points[1][axis] - points[0][axis]);
+            let v: P = std::array::from_fn(|axis| points[2][axis] - points[0][axis]);
+            std::array::from_fn(|axis| {
+                u[(axis + 1) % 3] * v[(axis + 2) % 3] - u[(axis + 2) % 3] * v[(axis + 1) % 3]
+            })
+        })
+        .collect();
+    for ((a, b), run) in &sides {
+        let back = sides.get(&(*b, *a)).map_or(0, Vec::len);
+        assert_eq!((run.len(), back), (1, 1), "side {a}-{b}");
+        let [one, other] = [run[0], sides[&(*b, *a)][0]];
+        if mesh.triangles[one].face == mesh.triangles[other].face {
+            let facing: f64 = (0..3).map(|i| normals[one][i] * normals[other][i]).sum();
+            assert!(facing >= 0.0, "triangles {one} and {other} fold together");
+        }
+    }
+    farthest
+}
+
+/// Tapered plugs of odd sizes. Their rims run straight in the wall's chart but
+/// for the rounding of their angles, and the hairline triangles between a rim
+/// and the chart's edge used to be drawn as part of the wall: chords across
+/// the whole plug. The body then fell back to sixteen steps a turn, whatever
+/// distance the caller asked for.
+#[test]
+fn tapered_plugs_are_covered_once_within_the_chord_target() {
+    for (low, high, height) in [
+        (6.227318_f64, 8.7249_f64, 2.6011_f64),
+        (0.7506, 1.9, 1.0),
+        (35.271, 38.0127, 1.2),
+        (5.537386, 5.0, 11.1033),
+        (12.5, 12.5, 7.3),
+    ] {
+        let mut step = Step::default();
+        let taper = ((high - low) / height).atan();
+        let wall = {
+            let placement = step.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            step.add(if taper == 0.0 {
+                format!("CYLINDRICAL_SURFACE('',#{placement},{})", real(low))
+            } else {
+                format!(
+                    "CONICAL_SURFACE('',#{placement},{},{})",
+                    real(low),
+                    real(taper)
+                )
+            })
+        };
+        let rims = [(low, 0.0), (high, height)].map(|(radius, z)| {
+            let circle = step.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], radius);
+            // The two rims start at different places round the plug.
+            let start = if z == 0.0 {
+                [radius, 0.0, z]
+            } else {
+                [0.0, radius, z]
+            };
+            let vertex = step.vertex(start);
+            step.edge(vertex, vertex, circle)
+        });
+        let bounds = [
+            step.bound(&[(rims[0], true)], true),
+            step.bound(&[(rims[1], false)], false),
+        ];
+        let side = step.face(&bounds, wall, true);
+        let below = step.plane([0.0; 3], [0.0, 0.0, -1.0]);
+        let below_bound = step.bound(&[(rims[0], false)], true);
+        let below = step.face(&[below_bound], below, true);
+        let above = step.plane([0.0, 0.0, height], [0.0, 0.0, 1.0]);
+        let above_bound = step.bound(&[(rims[1], true)], true);
+        let above = step.face(&[above_bound], above, true);
+        let import = import(&step.solid(&[side, below, above], false));
+        let view = preview(&import, &PreviewOptions::default());
+        let name = format!("#{side}");
+        let away = |face: &str, p: P| {
+            if face == name {
+                let radius = low + (high - low) * p[2] / height;
+                (p[0].hypot(p[1]) - radius).abs() * taper.cos()
+            } else {
+                p[2].abs().min((p[2] - height).abs())
+            }
+        };
+        let farthest = assert_covered_once(&view, &away);
+        assert!(farthest <= 0.01, "{low} to {high}: {farthest} mm off");
+        let expected = std::f64::consts::PI * height * (low * low + low * high + high * high) / 3.0;
+        let volume = volume(&view);
+        assert!(
+            (volume - expected).abs() < expected * 0.03,
+            "{low} to {high}: volume {volume}, expected {expected}"
+        );
+    }
+}
+
+/// A fitted body: a square plate with a round bore. It used to be drawn at
+/// sixteen steps a turn, 0.019 mm off the bore's wall.
+#[test]
+fn a_fitted_bore_is_covered_once_within_the_chord_target() {
+    use catallax_topology::numerical::{NumericalOptions, build};
+    let body = build(
+        bore::bore(),
+        NumericalOptions::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let view = catallax_mesh::preview_numerical_body(
+        &body,
+        &PreviewOptions::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let farthest = assert_covered_once(&view, &|_, p| {
+        if p[2] > 1e-9 && p[2] < 1.0 - 1e-9 && p[0].abs().max(p[1].abs()) < 1.5 {
+            (p[0].hypot(p[1]) - 1.0).abs()
+        } else {
+            0.0
+        }
+    });
+    assert!(farthest <= 0.01, "{farthest} mm off");
+    let expected = 16.0 - std::f64::consts::PI;
+    let volume = volume(&view);
+    assert!(
+        (volume - expected).abs() < 0.04,
+        "volume {volume}, expected {expected}"
+    );
+}
+
+/// A ball with two flat pockets, its face bounded by their rims alone. Each
+/// rim keeps the face on its left, so the face is everything outside them; it
+/// used to be drawn as the two caps inside.
+#[test]
+fn a_ball_with_flat_pockets_is_drawn_around_them() {
+    let (radius, depth) = (10.0f64, 8.0f64);
+    let rim = (radius * radius - depth * depth).sqrt();
+    let mut step = Step::default();
+    let placement = step.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let sphere = step.add(format!(
+        "SPHERICAL_SURFACE('',#{placement},{})",
+        real(radius)
+    ));
+    let mut bounds = Vec::new();
+    let mut faces = Vec::new();
+    for normal in [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]] {
+        let center = normal.map(|value: f64| value * depth);
+        let placement = step.placement(center, normal, [0.0, 0.0, 1.0]);
+        let circle = step.add(format!("CIRCLE('',#{placement},{})", real(rim)));
+        let vertex = step.vertex([center[0], center[1], rim]);
+        let edge = step.edge(vertex, vertex, circle);
+        bounds.push(step.bound(&[(edge, false)], false));
+        let plane = step.add(format!("PLANE('',#{placement})"));
+        let bound = step.bound(&[(edge, true)], true);
+        faces.push(step.face(&[bound], plane, true));
+    }
+    let ball = step.face(&bounds, sphere, true);
+    faces.push(ball);
+    let source = step.solid(&faces, false);
+    let import = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let view = preview(&import, &PreviewOptions::default());
+    let name = format!("#{ball}");
+    let farthest = assert_covered_once(&view, &|face, p| {
+        if face == name {
+            (p[0].hypot(p[1]).hypot(p[2]) - radius).abs()
+        } else {
+            (p[0] - depth).abs().min((p[1] + depth).abs())
+        }
+    });
+    assert!(farthest <= 0.01, "{farthest} mm off");
+    let cap = std::f64::consts::TAU * radius * (radius - depth);
+    let expected = 2.0 * std::f64::consts::TAU * radius * radius - 2.0 * cap;
+    let drawn = area(&view, &name);
+    assert!(
+        (drawn - expected).abs() < expected * 0.005,
+        "area {drawn}, expected {expected}"
     );
 }

@@ -185,7 +185,8 @@ cylinder's cut, which keeps an arc's circle parameter equal on both faces.
 as [`write_step`](#writing) does and adds its manufacturing information as AP242
 PMI. A `pmi::Pmi<FaceId>` carries face-attached items, part notes and saved views.
 `write_step_assembly` takes the same input for each single-body part through
-`assembly::Part::pmi`.
+`assembly::Part::pmi`. [STEP assemblies](09-step-assemblies.md) covers the
+application's entries, which place part files instead of kernel models.
 An empty `Pmi` writes the bytes `write_step` writes. The entity forms follow the
 CAx-IF recommended practices for the representation of PMI in AP242, version 4.1.
 

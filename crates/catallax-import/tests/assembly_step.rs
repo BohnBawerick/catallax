@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroUsize, path::PathBuf};
 
-use catallax_import::assembly::read_step_assembly;
+use catallax_import::assembly::{StepContent, read_step_assembly, split_step_assembly};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{Role, StepId};
 use catallax_shapes::{Pose, RVector3, Rotation, Surface};
@@ -1090,6 +1090,15 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
         }
         assert!(second_faces.next().is_none());
         assert!(!directly_owned || third_faces.next().is_none());
+        // Splitting gives each of the two the solid they share.
+        let split = split_step_assembly(shared.as_bytes(), &mut Decider::default()).unwrap();
+        for definition in &split.definitions {
+            if let StepContent::Part { step, .. } = &definition.content {
+                let file = catallax_import::read_step(step).unwrap();
+                assert_eq!(file.solids.len(), 1, "{}", definition.name);
+            }
+        }
+        assert_eq!(split.definitions.len(), 4);
         let read = read_step_assembly(shared.as_bytes(), &mut Decider::default()).unwrap();
         let ProductContent::Assembly(occurrences) = &read.products[read.root].content else {
             panic!("expected an assembly");

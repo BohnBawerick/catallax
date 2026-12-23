@@ -61,6 +61,7 @@ pub use preview::{
     ProgressiveOptions, build_preview, construction_preview, preview_body,
 };
 pub mod soliddraft;
+pub mod step_assembly;
 pub use certified::{CertifiedApplicationBody, build_certified, certify_built};
 pub use outcome::{EvaluatedApplicationOutcome, NumericalApplicationBody};
 

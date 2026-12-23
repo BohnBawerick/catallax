@@ -2,8 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use catallax_numbers::{Decider, Refusal};
+
 use crate::step_text::{StepText, tidy};
 
+use super::back::{Rim, between};
 use super::curves::{Curve, Spline, meet, onto, trace};
 use super::linalg::{V, add, dot, mul, norm, perpendicular, sub, unit};
 use super::segment::{Limits, Region, Shape, facing};
@@ -33,7 +36,7 @@ pub(super) struct Problem {
     pub reason: String,
 }
 
-fn regions_of(shape: &Shape, regions: &[Region]) -> Vec<u32> {
+pub(super) fn regions_of(shape: &Shape, regions: &[Region]) -> Vec<u32> {
     let mut of = vec![0u32; shape.normals.len()];
     for (r, region) in regions.iter().enumerate() {
         for &t in &region.triangles {
@@ -163,7 +166,8 @@ pub(super) fn build<'a>(
     regions: &'a [Region],
     topology: Topology,
     limits: Limits,
-) -> Result<Solid<'a>, Vec<Problem>> {
+    dec: &mut Decider,
+) -> Result<Result<Solid<'a>, Vec<Problem>>, Refusal> {
     let surface = |r: u32| &regions[r as usize].surface;
     let flat = |r: u32| matches!(surface(r), FittedSurface::Plane { .. });
     let near = 1e-7 * shape.extent.max(1.0);
@@ -268,7 +272,7 @@ pub(super) fn build<'a>(
     }
 
     if !problems.is_empty() {
-        return Err(problems);
+        return Ok(Err(problems));
     }
 
     // A corner lies on every curve and surface that reaches it.
@@ -336,11 +340,13 @@ pub(super) fn build<'a>(
         }
     }
     if !problems.is_empty() {
-        return Err(problems);
+        return Ok(Err(problems));
     }
     for (chain, edge) in topology.chains.iter().zip(&mut edges) {
         if matches!(edge.curve, Curve::Traced) {
             let [a, b] = chain.sides;
+            // The spline through the points takes a dense solve.
+            dec.charge_work((chain.vertices.len() as u64).pow(2) + 64)?;
             let mut points: Vec<V> = chain
                 .vertices
                 .iter()
@@ -351,24 +357,46 @@ pub(super) fn build<'a>(
             points[last] = corners[&edge.ends[1]];
             edge.spline = trace(surface(a), surface(b), &points, 1e-6);
             if edge.spline.is_none() {
-                return Err(vec![Problem {
+                return Ok(Err(vec![Problem {
                     regions: vec![a, b],
                     corners: Vec::new(),
                     reason: "its edge is too long or too bent to trace".into(),
-                }]);
+                }]));
             }
         }
     }
-    Ok(Solid {
+    Ok(Ok(Solid {
         regions,
         topology,
         edges,
         corners,
         edge_deviation,
-    })
+    }))
 }
 
 impl Solid<'_> {
+    /// Points of every curved edge between the mesh's vertices.
+    pub fn rims(&self, shape: &Shape) -> Vec<Rim> {
+        let mut rims = Vec::new();
+        for (chain, edge) in self.topology.chains.iter().zip(&self.edges) {
+            if matches!(edge.curve, Curve::Line { .. }) {
+                continue;
+            }
+            let sides = chain.sides.map(|r| &self.regions[r as usize].surface);
+            for ends in chain.vertices.windows(2) {
+                let ends = [ends[0], ends[1]];
+                let [a, b] = ends.map(|v| shape.points[v as usize]);
+                rims.extend(between(a, b).map(|was| Rim {
+                    sides: chain.sides,
+                    ends,
+                    was,
+                    now: edge.curve.nearest(was).unwrap_or_else(|| onto(&sides, was)),
+                }));
+            }
+        }
+        rims
+    }
+
     /// Writes the solid. Each lump becomes one solid with its cavities as voids.
     /// Also gives each region's face as a STEP reference.
     pub fn step(&self, shape: &Shape) -> (Vec<u8>, Vec<String>) {

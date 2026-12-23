@@ -7,9 +7,11 @@
 //! so nothing here is a proof and no fitted face skips a check. A region that
 //! fits no surface stays as flat facets and is reported with the reason.
 //!
-//! One tolerance covers every point of the mesh: a face replaces its triangles
-//! only while a grid of points on each of them lies within it.
+//! One tolerance covers the distance both ways: a face replaces its triangles
+//! only while a grid of points on each of them lies within it, and while the
+//! edges it gets stay as close to the mesh between the mesh's own vertices.
 
+mod back;
 mod curves;
 mod linalg;
 mod segment;
@@ -28,15 +30,16 @@ use crate::tolerant::opened::OpenedStep;
 use segment::{Limits, Region, Shape};
 pub use surface::FittedSurface;
 
-/// The most flat facets a fitted solid may keep. Checking a solid compares its
-/// faces pair by pair, and a mesh with more is better kept whole.
-pub const MAX_FACETS: usize = 2_000;
+/// The most faces a fitted solid may have, fitted ones and flat facets
+/// together. Checking a solid compares its faces pair by pair, and a mesh with
+/// more is better kept whole.
+pub const MAX_FACES: usize = 2_000;
 
 /// How a mesh may be fitted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitOptions {
-    /// The farthest any point of a triangle may lie from the face that replaces
-    /// it, in millimetres.
+    /// The farthest the mesh and the faces that replace it may lie apart,
+    /// measured both ways, in millimetres.
     pub tolerance_mm: f64,
     /// The largest turn between neighbouring facets of one curved face, in
     /// degrees. A coarser polygon is taken as meant.
@@ -61,7 +64,7 @@ pub struct FittedFace {
     pub surface: FittedSurface,
     /// The mesh triangles it replaces.
     pub triangles: Vec<u32>,
-    /// The largest distance found between those triangles and the surface.
+    /// The largest distance found between the face and the mesh, both ways.
     pub deviation_mm: f64,
     /// Whether it is one of the flat facets of an area no surface fits.
     pub facet: bool,
@@ -89,16 +92,17 @@ pub struct FittedSolid {
     pub pose: Pose,
     /// The checked opening of `step`; every body in it is a solid.
     pub opened: OpenedStep,
-    /// Whether an `import_step` step takes it, so that features can follow. A
-    /// solid with a cavity or a traced edge can be measured and shown but not
-    /// yet built on.
+    /// Whether an `import_step` step takes it, so that features can follow. It
+    /// is set for one exact solid only; `catallax_app::scene` asks the importer
+    /// about the others.
     pub takes_features: bool,
     /// Every face, in the file's order.
     pub faces: Vec<FittedFace>,
     /// The areas that kept flat facets.
     pub unfitted: Vec<Unfitted>,
-    /// The largest distance found between the mesh and the solid: over a grid
-    /// of points on every triangle, and over the vertices along every edge.
+    /// The largest distance found between the mesh and the solid: from a grid of
+    /// points on every triangle to the solid, and from points along every edge
+    /// of the solid to the mesh.
     pub deviation_mm: f64,
 }
 
@@ -190,9 +194,10 @@ fn faceted_areas(shape: &Shape, regions: &[Region]) -> Vec<Vec<usize>> {
 ///
 /// Refuses with `mesh-fit.tolerance` for a tolerance that is not positive,
 /// `mesh-fit.no-curved-face` when only flat faces fit, in which case the plain
-/// mesh import already gives the exact solid, `mesh-fit.free-form` when more
-/// than [`MAX_FACETS`] flat facets would remain, and `mesh-fit.not-solid` when
-/// the fitted faces do not pass the checks.
+/// mesh import already gives the exact solid, `mesh-fit.free-form` when the
+/// solid would have more than [`MAX_FACES`] faces, and `mesh-fit.not-solid` when
+/// the fitted faces do not pass the checks. A deadline or a work allowance that
+/// ends first refuses with the `numbers` code.
 pub fn fit_solid(
     mesh: &ClosedMesh,
     options: &FitOptions,
@@ -245,6 +250,10 @@ pub fn fit_solid(
     readings.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut last = None;
     for (_, limits, noisy, regions) in readings {
+        if let Some(refusal) = too_many(&regions) {
+            last = last.or(Some(refusal));
+            continue;
+        }
         // A part turned in its file is fitted square to its own faces, so its
         // numbers come out round, and the turn goes into the pose.
         let solved = match own_frame(&shape, &regions, limits) {
@@ -372,6 +381,35 @@ fn flat(r: &Region) -> bool {
     matches!(r.surface, FittedSurface::Plane { .. })
 }
 
+fn too_many(regions: &[Region]) -> Option<Refusal> {
+    let count = regions.len();
+    (count > MAX_FACES).then(|| {
+        refuse(
+            "mesh-fit.free-form",
+            format!(
+                "it would have {count} faces, more than the {MAX_FACES} a fitted solid may have"
+            ),
+        )
+    })
+}
+
+/// Takes a region's surface away and keeps its flat facets.
+fn give_up(
+    shape: &Shape,
+    regions: &mut Vec<Region>,
+    unfitted: &mut Vec<Unfitted>,
+    (r, reason): (usize, String),
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let region = regions.remove(r);
+    regions.extend(flatten(shape, &region.triangles, dec)?);
+    unfitted.push(Unfitted {
+        reason,
+        triangles: region.triangles,
+    });
+    Ok(())
+}
+
 fn assemble(
     shape: &Shape,
     mut regions: Vec<Region>,
@@ -405,47 +443,40 @@ fn assemble(
     });
     regions.extend(facets);
     regions.sort_by_key(|r| r.triangles[0]);
+    if let Some(refusal) = too_many(&regions) {
+        return Ok(Err(refusal));
+    }
+    // Settling compares every region with the directions known so far.
+    dec.charge_work((shape.normals.len() + regions.len().pow(2) / 64) as u64)?;
     snap::settle(shape, &mut regions, limits);
     let mut corners: BTreeSet<u32> = BTreeSet::new();
-    let mut give_up = |regions: &mut Vec<Region>, r: usize, reason: String, dec: &mut Decider| {
-        let region = regions.remove(r);
-        regions.extend(flatten(shape, &region.triangles, dec)?);
-        unfitted.push(Unfitted {
-            reason,
-            triangles: region.triangles,
-        });
-        Ok::<(), Refusal>(())
-    };
+    let free_form = unfitted.len();
+    let tree = back::tree(shape);
     // Settling may not cost the stated tolerance.
     for r in (0..regions.len()).rev() {
         let region = &regions[r];
         dec.charge_work(region.triangles.len() as u64)?;
         if !region.facet && deviation(shape, region) > limits.whole {
             let reason = format!("its {} is too far from the mesh", region.surface.kind());
-            give_up(&mut regions, r, reason, dec)?;
+            give_up(shape, &mut regions, &mut unfitted, (r, reason), dec)?;
         }
     }
     regions.sort_by_key(|r| r.triangles[0]);
     loop {
         dec.charge_work(shape.normals.len() as u64)?;
         if regions.iter().all(flat) {
-            return Ok(Err(refuse(
-                "mesh-fit.no-curved-face",
+            // Say what took the last curved faces.
+            let why = unfitted[free_form..].last().map_or(
                 "no curved face meets its neighbours where the mesh does",
-            )));
+                |u| u.reason.as_str(),
+            );
+            return Ok(Err(refuse("mesh-fit.no-curved-face", why)));
         }
-        let facets = regions.iter().filter(|r| r.facet).count();
-        if facets > MAX_FACETS {
-            return Ok(Err(refuse(
-                "mesh-fit.free-form",
-                format!(
-                    "{facets} flat facets fit no plane, cylinder, cone, sphere or torus within {} mm",
-                    limits.whole
-                ),
-            )));
+        if let Some(refusal) = too_many(&regions) {
+            return Ok(Err(refusal));
         }
         let topology = solid::topology(shape, &regions, &corners);
-        let solid = match solid::build(shape, &regions, topology, limits) {
+        let solid = match solid::build(shape, &regions, topology, limits, dec)? {
             Ok(solid) => solid,
             Err(problems) => {
                 // Of two curved faces that do not meet, the smaller goes back
@@ -477,12 +508,20 @@ fn assemble(
                     }
                 }
                 for (r, reason) in lost.into_iter().rev() {
-                    give_up(&mut regions, r, reason, dec)?;
+                    give_up(shape, &mut regions, &mut unfitted, (r, reason), dec)?;
                 }
                 regions.sort_by_key(|r| r.triangles[0]);
                 continue;
             }
         };
+        let back = back::check(shape, &tree, &regions, &solid, limits, dec)?;
+        if !back.lost.is_empty() {
+            for lost in back.lost.into_iter().rev() {
+                give_up(shape, &mut regions, &mut unfitted, lost, dec)?;
+            }
+            regions.sort_by_key(|r| r.triangles[0]);
+            continue;
+        }
         let (step, keys) = solid.step(shape);
         let admitted = match admit(&step, dec)? {
             Ok(admitted) => admitted,
@@ -491,8 +530,7 @@ fn assemble(
         let mut largest = solid.edge_deviation;
         let mut faces = Vec::new();
         for (r, region) in regions.iter().enumerate() {
-            dec.charge_work(region.triangles.len() as u64)?;
-            let worst = deviation(shape, region);
+            let worst = back.deviations[r];
             largest = largest.max(worst);
             faces.push(FittedFace {
                 key: keys[r].clone(),

@@ -102,17 +102,21 @@ impl<'a> Shape<'a> {
 
     /// Largest distance from the surface over a grid of points on the triangle.
     pub fn triangle_deviation(&self, t: u32, surface: &FittedSurface) -> f64 {
+        self.grid(t)
+            .map(|p| surface.distance(p).abs())
+            .fold(0.0, f64::max)
+    }
+
+    /// The grid of points on the triangle at which it is measured.
+    pub fn grid(&self, t: u32) -> impl Iterator<Item = V> {
         let [a, b, c] = self.corners(t);
         let n = SAMPLES;
-        let mut worst = 0.0f64;
-        for i in 0..=n {
-            for j in 0..=n - i {
+        (0..=n).flat_map(move |i| {
+            (0..=n - i).map(move |j| {
                 let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
-                let p = add(a, add(mul(sub(b, a), u), mul(sub(c, a), v)));
-                worst = worst.max(surface.distance(p).abs());
-            }
-        }
-        worst
+                add(a, add(mul(sub(b, a), u), mul(sub(c, a), v)))
+            })
+        })
     }
 
     /// A triangle so thin that its normal says nothing at this vertex limit.
@@ -435,6 +439,7 @@ fn merge(
     };
     let mut refused = std::collections::BTreeSet::new();
     'again: loop {
+        dec.charge_work(shape.normals.len() as u64 / 8 + 1)?;
         let mut of = vec![usize::MAX; shape.normals.len()];
         for (r, region) in regions.iter().enumerate() {
             for &t in &region.triangles {

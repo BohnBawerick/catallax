@@ -7,8 +7,11 @@
 //! NVIDIA's public `BrepArray` schema, whose curves and surfaces follow STEP's
 //! own parameters. Trim curves in face parameters (`brep:curveUv`) are not
 //! needed and not taken.
+//!
+//! Which way a whole solid faces and whether two of them overlap take its
+//! triangles, so `catallax_app::scene` checks those on top.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Refusal};
 
@@ -186,9 +189,12 @@ pub struct BrepSolid {
     /// The checked opening of `step`; every body in it is a solid.
     pub opened: OpenedStep,
     /// Whether an `import_step` step takes it, so that features can follow.
+    /// [`solids`] sets it for one exact solid only; `catallax_app::scene` asks
+    /// the importer about the others.
     pub takes_features: bool,
     /// Each face's key in the imported solid, the `key` of its `imported`
-    /// origin, with its index in the prim's face arrays. A face between two solid regions appears once for each.
+    /// origin, with its index in the prim's face arrays. A face between two
+    /// solid regions appears once for each.
     pub faces: Vec<(String, u32)>,
     /// What the solid leaves out, in plain words.
     pub skipped: Vec<String>,
@@ -277,6 +283,10 @@ struct Layout<'a> {
     surface_poles: Vec<std::ops::Range<usize>>,
     surface_u: Vec<std::ops::Range<usize>>,
     surface_v: Vec<std::ops::Range<usize>>,
+    /// Whether each face bounds a solid region.
+    in_solid: Vec<bool>,
+    /// Whether each face bounds any region.
+    named: Vec<bool>,
 }
 
 fn spline_order(order: u32, count: u32) -> bool {
@@ -396,6 +406,17 @@ impl<'a> Layout<'a> {
             "edge:vertexIndices",
         )?;
 
+        // A face has two sides, each the boundary of one region.
+        let mut sides = vec![[false; 2]; faces];
+        for (&f, &same) in a.faceuse_face.iter().zip(&a.faceuse_same) {
+            if std::mem::replace(&mut sides[f as usize][usize::from(same)], true) {
+                return Err(refuse(
+                    "brep-array.face-uses",
+                    format!("face {f} is used twice the same way round"),
+                ));
+            }
+        }
+
         let c = &a.spline_curves;
         length(
             c.vertex_count.len(),
@@ -452,61 +473,69 @@ impl<'a> Layout<'a> {
                 ))
             }
         };
-        let numbers = [
+        let lengths = [
             a.vertices.as_flattened(),
             a.planes.origin.as_flattened(),
+            a.cylinders.origin.as_flattened(),
+            a.cones.origin.as_flattened(),
+            a.spheres.origin.as_flattened(),
+            a.tori.origin.as_flattened(),
+            a.line_origin.as_flattened(),
+            a.circles.origin.as_flattened(),
+            a.ellipses.origin.as_flattened(),
+            c.control_vertices.as_flattened(),
+            s.control_vertices.as_flattened(),
+            &a.cone_radius,
+        ];
+        let directions = [
             a.planes.axis.as_flattened(),
             a.planes.ref_direction.as_flattened(),
-            a.cylinders.origin.as_flattened(),
             a.cylinders.axis.as_flattened(),
             a.cylinders.ref_direction.as_flattened(),
-            a.cones.origin.as_flattened(),
             a.cones.axis.as_flattened(),
             a.cones.ref_direction.as_flattened(),
-            a.spheres.origin.as_flattened(),
             a.spheres.axis.as_flattened(),
             a.spheres.ref_direction.as_flattened(),
-            a.tori.origin.as_flattened(),
             a.tori.axis.as_flattened(),
             a.tori.ref_direction.as_flattened(),
-            a.line_origin.as_flattened(),
             a.line_direction.as_flattened(),
-            a.circles.origin.as_flattened(),
             a.circles.axis.as_flattened(),
             a.circles.ref_direction.as_flattened(),
-            a.ellipses.origin.as_flattened(),
             a.ellipses.axis.as_flattened(),
             a.ellipses.ref_direction.as_flattened(),
-            &a.edge_range,
+        ];
+        let plain = [
+            a.edge_range.as_slice(),
             &a.cone_semi_angle,
-            &a.cone_radius,
-            c.control_vertices.as_flattened(),
             &c.knots,
-            s.control_vertices.as_flattened(),
             &s.u_knots,
             &s.v_knots,
         ];
-        let sizes = [
-            &a.cylinder_radius,
+        let radii = [
+            a.cylinder_radius.as_slice(),
             &a.sphere_radius,
             &a.torus_major,
             &a.torus_minor,
             &a.circle_radius,
             &a.ellipse_x_radius,
             &a.ellipse_y_radius,
-            &c.weights,
-            &s.weights,
         ];
-        if !numbers.iter().copied().flatten().all(|x| x.is_finite())
-            || !sizes
-                .iter()
-                .copied()
-                .flatten()
-                .all(|&x| x.is_finite() && x > 0.0)
+        let weights = [c.weights.as_slice(), &s.weights];
+        // Lengths are checked in millimetres, as they are written.
+        let mm = |x: &f64| x * scale;
+        let all = |arrays: &[&[f64]], holds: &dyn Fn(&f64) -> bool| {
+            arrays.iter().copied().flatten().all(holds)
+        };
+        if !(all(&lengths, &|x| mm(x).is_finite())
+            // Products of two directions stay finite too.
+            && all(&directions, &|x| x.abs() <= 1e100)
+            && all(&plain, &|x| x.is_finite())
+            && all(&radii, &|x| mm(x).is_finite() && mm(x) > 0.0)
+            && all(&weights, &|x| x.is_finite() && *x > 0.0))
         {
             return Err(refuse(
                 "brep-array.number",
-                "a coordinate is not finite, or a radius or weight is not positive",
+                "a coordinate is not finite or too large, or a radius or weight is not positive",
             ));
         }
         let nets = s
@@ -514,22 +543,34 @@ impl<'a> Layout<'a> {
             .iter()
             .zip(&s.v_vertex_count)
             .map(|(&u, &v)| (u as usize).saturating_mul(v as usize));
+        let shells = cut(
+            &a.region_shell_count,
+            a.shell_faceuse_count.len(),
+            "shell:faceuseCount",
+        )?;
+        let faceuses = cut(
+            &a.shell_faceuse_count,
+            a.faceuse_face.len(),
+            "faceuse:faceIndex",
+        )?;
+        let mut in_solid = vec![false; faces];
+        for (shells, _) in shells
+            .iter()
+            .zip(&a.region_solid)
+            .filter(|(_, solid)| **solid)
+        {
+            for at in faceuses[shells.clone()].iter().cloned().flatten() {
+                in_solid[a.faceuse_face[at] as usize] = true;
+            }
+        }
         Ok(Self {
             regions: cut(
                 &a.region_count,
                 a.region_shell_count.len(),
                 "region:shellCount",
             )?,
-            shells: cut(
-                &a.region_shell_count,
-                a.shell_faceuse_count.len(),
-                "shell:faceuseCount",
-            )?,
-            faceuses: cut(
-                &a.shell_faceuse_count,
-                a.faceuse_face.len(),
-                "faceuse:faceIndex",
-            )?,
+            shells,
+            faceuses,
             loops: cut(
                 &a.face_loop_count,
                 a.loop_edgeuse_count.len(),
@@ -553,6 +594,8 @@ impl<'a> Layout<'a> {
             surface_poles: spans(nets, s.control_vertices.len(), "surface controlVertices")?,
             surface_u: knots(&s.u_vertex_count, &s.u_order, &s.u_knots, "surface uKnots")?,
             surface_v: knots(&s.v_vertex_count, &s.v_order, &s.v_knots, "surface vKnots")?,
+            in_solid,
+            named: sides.iter().map(|side| side[0] || side[1]).collect(),
             a,
             scale,
         })
@@ -697,19 +740,36 @@ impl<'a> Layout<'a> {
         }
     }
 
-    fn write(&self, brep: usize) -> Result<Written, Refusal> {
+    fn write(&self, brep: usize, dec: &mut Decider) -> Result<Written, Refusal> {
         let a = self.a;
         let mut w = StepText::new("solid from a USD BrepArray");
         let mut solids = Vec::new();
         let mut names = Vec::new();
         let mut wires = 0u64;
+        // Faces that bound no solid region and so are left out.
+        let mut sheets: BTreeSet<usize> = BTreeSet::new();
+        if brep + 1 == self.regions.len() {
+            sheets.extend((0..self.named.len()).filter(|&f| !self.named[f]));
+        }
         for region in self.regions[brep].clone() {
             for shell in self.shells[region].clone() {
                 wires += u64::from(a.shell_wire_edge_count.get(shell).copied().unwrap_or(0));
             }
             if !a.region_solid[region] {
+                for at in self.faceuses[self.shells[region].clone()]
+                    .iter()
+                    .cloned()
+                    .flatten()
+                {
+                    let f = a.faceuse_face[at] as usize;
+                    if !self.in_solid[f] {
+                        sheets.insert(f);
+                    }
+                }
                 continue;
             }
+            // How often the region's outside runs along each edge, and against it.
+            let mut runs: BTreeMap<usize, [u32; 2]> = BTreeMap::new();
             // Solids share no entities, so each has its own vertices and edges.
             let mut vertices: BTreeMap<u32, u32> = BTreeMap::new();
             let mut edges: BTreeMap<usize, u32> = BTreeMap::new();
@@ -728,6 +788,9 @@ impl<'a> Layout<'a> {
                     // The region lies on one side of the face; the solid's
                     // outside is the other.
                     let outward = !a.faceuse_same[at];
+                    let spline = a.face_surface[f] == SurfaceKind::Spline;
+                    let poles = poles_in(spline, &self.surface_poles, self.face_rank[f]);
+                    dec.charge_work(ENTITY_WORK * (poles + 1))?;
                     let mut corners = Vec::new();
                     let mut bounds = Vec::new();
                     for lp in self.loops[f].clone() {
@@ -737,11 +800,17 @@ impl<'a> Layout<'a> {
                             if self.is_point(e) {
                                 continue;
                             }
+                            runs.entry(e).or_default()
+                                [usize::from(a.edgeuse_same[use_] == outward)] += 1;
                             let ends = a.edge_vertices[e];
                             corners.extend(ends.map(|v| self.point(a.vertices[v as usize])));
                             let edge = match edges.get(&e) {
                                 Some(&edge) => edge,
                                 None => {
+                                    let spline = a.edge_curve[e] == CurveKind::Spline;
+                                    let poles =
+                                        poles_in(spline, &self.curves.poles, self.edge_rank[e]);
+                                    dec.charge_work(ENTITY_WORK * (poles + 1))?;
                                     let ends = ends.map(|v| {
                                         *vertices.entry(v).or_insert_with(|| {
                                             w.vertex(self.point(a.vertices[v as usize]))
@@ -801,6 +870,20 @@ impl<'a> Layout<'a> {
                     "a solid region has a shell with no faces",
                 ));
             }
+            for (e, [against, along]) in runs {
+                if against + along == 1 {
+                    return Err(refuse(
+                        "brep-array.not-solid",
+                        format!("its faces do not close into a solid: only one meets edge {e}"),
+                    ));
+                }
+                if against != along {
+                    return Err(refuse(
+                        "brep-array.inside-out",
+                        format!("the faces that meet at edge {e} do not face the same way"),
+                    ));
+                }
+            }
             let Some((outer, cavities)) = shells.split_first() else {
                 return Err(refuse("brep-array.shell", "a solid region has no shell"));
             };
@@ -817,12 +900,28 @@ impl<'a> Layout<'a> {
         if wires > 0 {
             skipped.push(format!("{wires} loose edges"));
         }
+        if !sheets.is_empty() {
+            let list: Vec<String> = sheets.iter().map(usize::to_string).collect();
+            skipped.push(match &list[..] {
+                [one] => format!("face {one}, which bounds no solid"),
+                _ => format!("faces {}, which bound no solid", list.join(", ")),
+            });
+        }
         Ok(Written {
             step: w.finish(&solids),
             faces: names,
             skipped,
         })
     }
+}
+
+/// Work units for one written entity or control vertex, so that the allowance
+/// also bounds the size of the file.
+const ENTITY_WORK: u64 = 16;
+
+/// Control vertices a curve or surface writes out, given its rank in its kind.
+fn poles_in(spline: bool, packed: &[std::ops::Range<usize>], rank: usize) -> u64 {
+    if spline { packed[rank].len() as u64 } else { 0 }
 }
 
 /// The weights in `range` when they are not all one.
@@ -837,7 +936,8 @@ fn uneven(weights: &[f64], range: std::ops::Range<usize>) -> Option<&[f64]> {
 /// The outer refusal is for arrays that do not fit together. Each inner one is
 /// for one boundary representation, so the others still come through:
 /// `brep-array.no-solid` when it has no solid region, `brep-array.sheet` when a
-/// face has the same solid on both sides, and `brep-array.not-solid` when its
+/// face has the same solid on both sides, `brep-array.inside-out` when
+/// neighbouring faces face opposite ways, and `brep-array.not-solid` when its
 /// faces do not pass the checks.
 pub fn solids(
     array: &BrepArray,
@@ -858,8 +958,9 @@ pub fn solids(
                 step,
                 faces,
                 skipped,
-            } = match layout.write(brep) {
+            } = match layout.write(brep, dec) {
                 Ok(written) => written,
+                Err(refusal) if refusal.code.starts_with("numbers.") => return Err(refusal),
                 Err(refusal) => return Ok(Err(refusal)),
             };
             Ok(match admit(&step, dec)? {

@@ -11,7 +11,9 @@
 5. Each edge is the curve where its two surfaces meet beside the mesh's own edge. Curves with no closed form are traced to 1e-6 mm.
 6. The result is written as STEP and opened by the ordinary importer. Fitted faces get no shortcut past its checks.
 
-A curved face that does not meet its neighbours goes back to flat facets with that reason. More than 2,000 facets, or 500 failed starts inside smooth areas, keep the whole mesh flat.
+A curved face goes back to flat facets, with the reason, when it does not meet its neighbours, when its edge leaves the mesh by more than the tolerance between the mesh's vertices, or when it would pass through another face. The last check compares points of each fitted face with the faces near it that it does not touch, so a cavity's face is compared with the outside too. More than 2,000 faces of any kind, or 500 failed starts inside smooth areas, keep the whole mesh flat.
+
+For a `BrepArray` the solid's display triangles answer three more questions. Which way each closed surface faces: outer ones out, cavities in. Whether a solid that is not exact passes through itself. Whether two solids share material, beyond 0.02 mm of depth or twice what the triangles can be off by. An exact solid's volume is also proved positive.
 
 ## Checked parts
 
@@ -34,5 +36,6 @@ The tests are in [`scene_solids.rs`](../../crates/catallax-app/tests/scene_solid
 
 - Only the five analytic families fit. Free-form areas stay flat; organic fitting is outside this step.
 - A solid with a cavity or a traced edge opens and measures but takes no recipe features, because the exact importer refuses both.
-- The deviation is measured at points, not proved over the whole surface.
-- The `BrepArray` cases are generated: a drum with a seam and a box with a spline face. No `BrepArray` written by another program was tested.
+- The deviation is measured at points, not proved over the whole surface. So are crossings, which can be missed where a face passes another by about 1/64 of its distance from the mesh.
+- Fitting and checking stop at 20 million work units. A dome of 216 triangles ends there after 4 s, and a block with 320 pyramids beside a rod too; both come back flat.
+- The `BrepArray` cases are generated: a drum with a seam, a box with a spline face, and pairs of boxes and drums. No `BrepArray` written by another program was tested.

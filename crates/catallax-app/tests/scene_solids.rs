@@ -8,7 +8,7 @@ use catallax_app::scene::{
 use catallax_features::{Built, ImportFiles, evaluate, evaluate_with_files};
 use catallax_measure::{Accuracy, volume};
 use catallax_mesh::{MeshOptions, mesh_body};
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
 
@@ -258,6 +258,212 @@ fn box_mesh(size: [f64; 3]) -> Mesh {
     (points, triangles)
 }
 
+fn join(a: &mut Mesh, b: Mesh, by: [f64; 3]) {
+    let first = a.0.len() as u32;
+    let moved = |p: &[f64; 3]| std::array::from_fn(|i| p[i] + by[i]);
+    a.0.extend(b.0.iter().map(moved));
+    a.1.extend(b.1.iter().map(|t| t.map(|v| v + first)));
+}
+
+/// Turns a profile of radii and heights, run upwards on the outside, about z.
+fn revolve(profile: &[[f64; 2]], sides: usize) -> Mesh {
+    // Half a step off the axes, so no vertex of a ball reaches its full radius on x.
+    let at = |p: [f64; 2], i: usize| {
+        let t = (i % sides) as f64 + 0.5;
+        let t = t * std::f64::consts::TAU / sides as f64;
+        [p[0] * t.cos(), p[0] * t.sin(), p[1]]
+    };
+    let mut mesh = Mesh::default();
+    for i in 0..sides {
+        for w in profile.windows(2) {
+            let quad = [at(w[0], i), at(w[0], i + 1), at(w[1], i + 1), at(w[1], i)];
+            // On the axis two of the corners are one.
+            for (corners, radius) in [([0, 1, 2], w[0][0]), ([0, 2, 3], w[1][0])] {
+                if radius > 0.0 {
+                    let first = mesh.0.len() as u32;
+                    mesh.0.extend(corners.map(|k| quad[k]));
+                    mesh.1.push([first, first + 1, first + 2]);
+                }
+            }
+        }
+    }
+    mesh
+}
+
+/// A small mesh whose checks would run for minutes comes back when its time or
+/// its work allowance ends, and a mesh with too many faces is not tried.
+#[test]
+fn a_fit_that_runs_out_still_gives_a_solid() {
+    let mut dome = vec![[0.0, 0.0], [5.0, 0.0]];
+    dome.extend([1, 2, 3].map(|i| {
+        let t = f64::from(i) * std::f64::consts::FRAC_PI_6;
+        [4.5 + 0.5 * t.cos(), 0.5 * t.sin()]
+    }));
+    dome.extend((1..=6).map(|i| {
+        let t = f64::from(i) * std::f64::consts::PI / 12.0;
+        [
+            if i == 6 { 0.0 } else { 4.5 * t.cos() },
+            0.5 + 4.5 * t.sin(),
+        ]
+    }));
+    let dome = revolve(&dome, 12);
+    let start = std::time::Instant::now();
+    for limit in [None, Some(std::time::Duration::from_millis(500))] {
+        let mut dec = Decider::default();
+        dec.set_deadline(limit.map(|limit| std::time::Instant::now() + limit));
+        let mesh = SceneMesh {
+            points: &dome.0,
+            triangles: &dome.1,
+            millimetres_per_unit: 1.0,
+        };
+        let made = solid_from_mesh(&mesh, Some(&FitOptions::default()), &mut dec).unwrap();
+        // The flat solid says why; a fitted one makes no promise it cannot keep.
+        let late = "fitting its faces took too long";
+        match made.kind {
+            SolidFile::Mesh => assert_eq!(made.unfitted[0].reason, late),
+            SolidFile::Step => assert!(!made.takes_features),
+        }
+    }
+    assert!(start.elapsed().as_secs() < 100);
+
+    let mut cubes = revolve(&[[0.0, 0.0], [3.0, 0.0], [3.0, 9.0], [0.0, 9.0]], 32);
+    for i in 0..400 {
+        let by = [10.0 + 2.0 * f64::from(i % 20), 2.0 * f64::from(i / 20), 0.0];
+        join(&mut cubes, box_mesh([1.0; 3]), by);
+    }
+    let flat = solid(&cubes, 1.0).unwrap();
+    assert!(
+        flat.unfitted[0]
+            .reason
+            .starts_with("it would have 2403 faces")
+    );
+}
+
+/// The importer's answer counts only when it finishes: a solid whose allowance
+/// ends there is still a solid.
+#[test]
+fn an_importer_that_runs_out_means_no_features() {
+    let mut pair = revolve(&[[0.0, 0.0], [3.0, 0.0], [3.0, 9.0], [0.0, 9.0]], 32);
+    join(&mut pair, box_mesh([4.0, 3.0, 2.0]), [10.0, 0.0, 0.0]);
+    let run = |limit: u64| {
+        let (made, work) = with_operation_budget(limit, || solid(&pair, 1.0).unwrap());
+        assert!(!work.exhausted);
+        (made, work.used)
+    };
+    let (full, used) = run(20_000_000);
+    assert_eq!((full.kind, full.takes_features), (SolidFile::Step, true));
+    let (short, _) = run(used - 1);
+    assert_eq!((short.kind, short.takes_features), (SolidFile::Step, false));
+    assert_eq!(short.file, full.file);
+}
+
+/// The ball that fits this cavity reaches 0.025 mm past the wall beside it,
+/// though no triangle of the mesh does.
+#[test]
+fn a_face_that_would_cross_another_stays_flat_and_says_so() {
+    let ball: Vec<[f64; 2]> = (0..=17)
+        .map(|i| {
+            let t = f64::from(i) * std::f64::consts::PI / 17.0;
+            [
+                if i % 17 == 0 { 0.0 } else { 5.0 * t.sin() },
+                -5.0 * t.cos(),
+            ]
+        })
+        .collect();
+    let mut cavity = revolve(&ball, 32);
+    for t in &mut cavity.1 {
+        t.swap(1, 2);
+    }
+    let block = |wall: f64| {
+        let mut mesh = box_mesh([wall + 8.0, 16.0, 16.0]);
+        for p in &mut mesh.0 {
+            *p = p.map(|x| x - 8.0);
+        }
+        join(&mut mesh, cavity.clone(), [0.0; 3]);
+        solid(&mesh, 1.0).unwrap()
+    };
+    let clear = block(5.5);
+    assert_eq!(
+        (kinds(&clear).as_str(), clear.kind),
+        ("6 0 0 1 0", SolidFile::Step)
+    );
+    let crossing = block(4.975);
+    assert_eq!(crossing.kind, SolidFile::Mesh);
+    let reason = &crossing.unfitted[0].reason;
+    assert_eq!(
+        reason,
+        "its sphere would pass through a plane of the same part"
+    );
+}
+
+/// The rim of a shallow cone bulges past the mesh's polygon almost along the
+/// cone, so only the distance from the solid to the mesh shows it.
+#[test]
+fn the_deviation_counts_the_solid_s_own_edges() {
+    let cone = revolve(&[[0.0, 0.0], [20.0, 0.0], [0.0, 0.62]], 16);
+    let fit = |tolerance_mm: f64| {
+        let mesh = SceneMesh {
+            points: &cone.0,
+            triangles: &cone.1,
+            millimetres_per_unit: 1.0,
+        };
+        let options = FitOptions {
+            tolerance_mm,
+            ..FitOptions::default()
+        };
+        solid_from_mesh(&mesh, Some(&options), &mut Decider::default()).unwrap()
+    };
+    assert_eq!(fit(0.05).kind, SolidFile::Mesh);
+    let loose = fit(0.5);
+    assert_eq!(kinds(&loose), "1 0 1 0 0");
+    let bulge = 20.0 * (1.0 - (std::f64::consts::PI / 16.0).cos());
+    assert!((loose.deviation_mm - bulge).abs() < 0.01 * bulge);
+}
+
+/// A part turned in its file is written square to its own faces: [`MeshSolid::pose`]
+/// is what puts it back, also for a caller that opens the file itself.
+#[test]
+fn the_pose_puts_a_turned_part_back() {
+    let turned = json!({"rotation": ["5", "1", "2", "3"], "translation": ["1/3", "2", "3"]});
+    let steps = [json!({"id": "a", "op": "cone", "base_radius": "10",
+        "top_radius": "0", "height": "12", "pose": turned})];
+    let source = evaluate(&recipe(&steps), &mut Decider::default()).unwrap();
+    let mesh = scene_mesh(&source);
+    let solid = solid(&mesh, 1000.0).unwrap();
+    let apex = solid.faces.iter().find_map(|f| match f.surface {
+        catallax_app::scene::FittedSurface::Cone { apex, .. } => Some(apex),
+        _ => None,
+    });
+    let turn = |[x, y, z]: [f64; 3], q: [f64; 4]| {
+        let [w, a, b, c] = q;
+        let n = w * w + a * a + b * b + c * c;
+        [
+            ((w * w + a * a - b * b - c * c) * x
+                + 2.0 * (a * b - w * c) * y
+                + 2.0 * (a * c + w * b) * z)
+                / n,
+            (2.0 * (a * b + w * c) * x
+                + (w * w - a * a + b * b - c * c) * y
+                + 2.0 * (b * c - w * a) * z)
+                / n,
+            (2.0 * (a * c - w * b) * x
+                + 2.0 * (b * c + w * a) * y
+                + (w * w - a * a - b * b + c * c) * z)
+                / n,
+        ]
+    };
+    let rotation = solid
+        .pose
+        .rotation
+        .each_ref()
+        .map(|x| x.value().to_f64_nearest());
+    let placed = turn(apex.unwrap(), rotation);
+    let tip = turn([0.0, 0.0, 12.0], [5.0, 1.0, 2.0, 3.0]);
+    let tip = [tip[0] + 1.0 / 3.0, tip[1] + 2.0, tip[2] + 3.0];
+    let apart = |p: [f64; 3]| (0..3).map(|i| (p[i] - tip[i]).abs()).fold(0.0, f64::max);
+    assert!(apart(placed) < 1e-4 && apart(apex.unwrap()) > 1.0);
+}
+
 #[test]
 fn a_mesh_that_bounds_no_solid_is_refused_with_the_reason() {
     let code = |m: &Mesh| solid(m, 1.0).unwrap_err().code;
@@ -490,4 +696,185 @@ fn brep_array_data_that_makes_no_solid_is_refused() {
     let mut gap = drum();
     gap.planes.origin[1][2] = 4.0;
     assert_eq!(inner(&gap), "brep-array.not-solid");
+}
+
+fn brep(a: &BrepArray, scale: f64) -> Result<catallax_app::scene::BrepSolid, Refusal> {
+    solids_from_brep_array(a, scale, &mut Decider::default())?.remove(0)
+}
+
+#[test]
+fn a_brep_array_solid_that_faces_inwards_is_refused() {
+    for mut array in [drum(), spline_topped_box()] {
+        for same in &mut array.faceuse_same {
+            *same = !*same;
+        }
+        let refusal = brep(&array, 1.0).unwrap_err();
+        assert_eq!(
+            (refusal.code, &*refusal.detail),
+            ("brep-array.inside-out", "solid 1 faces inwards")
+        );
+    }
+    // One face turned over, on both of its sides.
+    let mut one = drum();
+    one.faceuse_same[2] = false;
+    one.faceuse_same[5] = true;
+    assert_eq!(brep(&one, 1.0).unwrap_err().code, "brep-array.inside-out");
+}
+
+/// A face has two sides, so naming one again for every region cannot multiply
+/// the file.
+#[test]
+fn a_brep_array_face_bounds_two_regions_at_most() {
+    let mut array = drum();
+    array.region_count = vec![3];
+    array.region_shell_count.push(1);
+    array.region_solid.push(true);
+    array.shell_faceuse_count.push(3);
+    array.faceuse_face.extend([0, 1, 2]);
+    array.faceuse_same.extend([false; 3]);
+    assert_eq!(brep(&array, 1.0).unwrap_err().code, "brep-array.face-uses");
+}
+
+#[test]
+fn a_brep_array_number_is_checked_in_millimetres() {
+    let k = 0.5f64.sqrt();
+    let mut array = spline_topped_box();
+    array.planes.axis[0] = [k, k, 0.0];
+    array.vertices[0] = [1e306, 0.0, 0.0];
+    assert_eq!(brep(&array, 1000.0).unwrap_err().code, "brep-array.number");
+}
+
+/// Two boxes 2 long, the second `apart` along x from the first, as two solid
+/// regions that may share the face between them.
+fn two_boxes(apart: f64, shared: bool) -> BrepArray {
+    let mut a = BrepArray::default();
+    let mut quads: Vec<[[f64; 3]; 4]> = Vec::new();
+    let mut uses: [Vec<(u32, bool)>; 2] = Default::default();
+    for (solid, uses) in uses.iter_mut().enumerate() {
+        let (points, _) = box_mesh([2.0, 2.0, 2.0]);
+        let loops: [[usize; 4]; 6] = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [1, 3, 7, 5],
+            [0, 4, 6, 2],
+        ];
+        for (f, lp) in loops.iter().enumerate() {
+            // The second box's face at its start is the first one's at its end.
+            if shared && solid == 1 && f == 5 {
+                uses.push((4, true));
+                continue;
+            }
+            uses.push((quads.len() as u32, false));
+            quads.push(lp.map(|v| {
+                [
+                    points[v][0] + solid as f64 * apart,
+                    points[v][1],
+                    points[v][2],
+                ]
+            }));
+        }
+    }
+    for quad in &quads {
+        let ids = quad.map(|p| {
+            let found = a.vertices.iter().position(|v| {
+                let near = |k: usize| (v[k] - p[k]).abs() < 1e-9;
+                (0..3).all(near)
+            });
+            found.unwrap_or_else(|| {
+                a.vertices.push(p);
+                a.vertices.len() - 1
+            }) as u32
+        });
+        for i in 0..4 {
+            let (p, q) = (ids[i], ids[(i + 1) % 4]);
+            let ends = [p.min(q), p.max(q)];
+            let e = a.edge_vertices.iter().position(|e| *e == ends);
+            let e = e.unwrap_or_else(|| {
+                let [s, t] = ends.map(|v| a.vertices[v as usize]);
+                a.edge_vertices.push(ends);
+                a.edge_curve.push(CurveKind::Line);
+                a.edge_range.extend([0.0, 2.0]);
+                a.line_origin.push(s);
+                a.line_direction
+                    .push(std::array::from_fn(|k| (t[k] - s[k]) / 2.0));
+                a.edge_vertices.len() - 1
+            });
+            a.edgeuse_edge.push(e as u32);
+            a.edgeuse_same.push(p < q);
+        }
+        let side =
+            |i: usize| -> [f64; 3] { std::array::from_fn(|k| (quad[i][k] - quad[0][k]) / 2.0) };
+        let (u, v) = (side(1), side(3));
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        a.face_surface.push(SurfaceKind::Plane);
+        frame(quad[0], normal, u, &mut a.planes);
+        a.face_loop_count.push(1);
+        a.loop_edgeuse_count.push(4);
+        a.loop_vertex.push(0);
+    }
+    a.region_count = vec![2];
+    a.region_shell_count = vec![1, 1];
+    a.region_solid = vec![true, true];
+    for uses in uses {
+        a.shell_faceuse_count.push(uses.len() as u32);
+        a.faceuse_face.extend(uses.iter().map(|u| u.0));
+        a.faceuse_same.extend(uses.iter().map(|u| u.1));
+    }
+    a
+}
+
+#[test]
+fn solids_that_overlap_are_refused_and_ones_that_touch_open_without_features() {
+    assert!(brep(&two_boxes(3.0, false), 1.0).unwrap().takes_features);
+    let touching = brep(&two_boxes(2.0, true), 1.0).unwrap();
+    assert_eq!(
+        (touching.opened.bodies().len(), touching.takes_features),
+        (2, false)
+    );
+    let refusal = brep(&two_boxes(1.0, false), 1.0).unwrap_err();
+    assert_eq!(
+        (refusal.code, &*refusal.detail),
+        ("brep-array.overlap", "solids 1 and 2 overlap")
+    );
+}
+
+/// The drum with one more disc that only the space around it names, then the
+/// drum without its top.
+#[test]
+fn what_a_brep_array_leaves_out_or_lacks_is_said_in_plain_words() {
+    let mut sheet = drum();
+    sheet.shell_faceuse_count = vec![4, 3];
+    sheet.faceuse_face = vec![0, 1, 2, 3, 0, 1, 2];
+    sheet.faceuse_same.insert(3, true);
+    sheet.face_loop_count.push(1);
+    sheet.face_surface.push(SurfaceKind::Plane);
+    sheet.loop_edgeuse_count.push(1);
+    sheet.loop_vertex.push(0);
+    sheet.edgeuse_edge.push(1);
+    sheet.edgeuse_same.push(true);
+    frame(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        &mut sheet.planes,
+    );
+    let solid = brep(&sheet, 1.0).unwrap();
+    assert_eq!(solid.skipped, ["face 3, which bounds no solid"]);
+
+    let mut open = drum();
+    open.shell_faceuse_count = vec![2, 2];
+    open.faceuse_face = vec![0, 1, 0, 1];
+    open.faceuse_same = vec![true, true, false, false];
+    let refusal = brep(&open, 1.0).unwrap_err();
+    assert_eq!(refusal.code, "brep-array.not-solid");
+    assert_eq!(
+        &*refusal.detail,
+        "its faces do not close into a solid: only one meets edge 1"
+    );
 }

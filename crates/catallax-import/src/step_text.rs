@@ -3,13 +3,12 @@
 
 use std::fmt::Write as _;
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::StepId;
-use catallax_topology::Model;
 
-use crate::SourceFormat;
+use crate::ImportRefusal;
 use crate::tolerant::{
-    ToleranceOptions,
+    Error, ToleranceOptions,
     opened::{BodyView, OpenedStep, Tier, open_step},
 };
 
@@ -299,29 +298,59 @@ impl StepText {
 pub(crate) struct Admitted {
     pub sha256: String,
     pub opened: OpenedStep,
-    /// Whether an `import_step` step takes it, so that features can follow.
+    /// Whether it is one exact solid, which an `import_step` step takes. The
+    /// step may take others too; it has to be asked.
     pub takes_features: bool,
 }
 
+fn out_of_work() -> Refusal {
+    Refusal::new(
+        "numbers.operation-budget",
+        "the work allowance ended before the solid was checked",
+    )
+}
+
+/// Why the importer refused, in words for a user. Its own message names
+/// checks and entities of a file nobody has seen.
+fn plain(error: &Error) -> String {
+    match error {
+        Error::Source(ImportRefusal::SelfIntersecting { .. }) => {
+            "some of its faces pass through each other"
+        }
+        Error::Source(ImportRefusal::NotSolid { .. }) => "its faces do not close into a solid",
+        Error::Numerical(r) if r.detail.contains("shell.") => "its faces do not close into a solid",
+        _ => "its faces, edges and corners do not fit together",
+    }
+    .into()
+}
+
 /// Opens written bytes and demands that every body is a checked solid. The
-/// inner error says in words why one is not.
+/// inner error says in words why one is not. The outer one is for a deadline
+/// or a work allowance that ended first.
 pub(crate) fn admit(step: &[u8], dec: &mut Decider) -> Result<Result<Admitted, String>, Refusal> {
     let sha256 = crate::sha256_hex(step);
     let id = StepId::new("solid").expect("a valid step name");
-    let opened = open_step(step, &sha256, &id, ToleranceOptions::default(), dec);
+    let opened = crate::with_deadline(dec.deadline(), || {
+        open_step(step, &sha256, &id, ToleranceOptions::default(), dec)
+    });
     dec.check_deadline()?;
+    let exhausted = current_operation_work().exhausted;
     let opened = match opened {
         Ok(opened) => opened,
-        Err(e) => return Ok(Err(format!("{e:?}"))),
+        Err(_) if exhausted => return Err(out_of_work()),
+        Err(e) => return Ok(Err(plain(&e))),
     };
     let open = opened
         .bodies()
         .iter()
         .find(|b| b.tier() == Tier::SurfaceBody);
     if let Some(body) = open {
+        if exhausted {
+            return Err(out_of_work());
+        }
         let why = body.refusal().or(body.checked_refusal());
         return Ok(Err(
-            why.map_or("a body did not close".into(), |e| format!("{e:?}"))
+            why.map_or("its faces do not close into a solid".into(), plain)
         ));
     }
     // The tolerant reader closes any gap by widening an edge's tolerance and
@@ -337,22 +366,9 @@ pub(crate) fn admit(step: &[u8], dec: &mut Decider) -> Result<Result<Admitted, S
             }
         }
     }
-    let exact = (0..opened.bodies().len()).all(|i| {
-        !opened.bodies()[i].approximate()
-            && matches!(opened.body(i), Some(BodyView::Certified { .. }))
-    });
-    let takes_features = exact
-        || crate::apply_source(
-            &mut Model::new(),
-            SourceFormat::Step,
-            step,
-            "solid.step",
-            &Default::default(),
-            &[],
-            Some(&id),
-        )
-        .is_ok_and(|imported| imported.left_open.is_empty());
-    dec.check_deadline()?;
+    let takes_features = opened.bodies().len() == 1
+        && !opened.bodies()[0].approximate()
+        && matches!(opened.body(0), Some(BodyView::Certified { .. }));
     Ok(Ok(Admitted {
         sha256,
         opened,

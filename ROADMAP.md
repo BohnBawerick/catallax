@@ -417,7 +417,7 @@ Each step below is useful on its own.
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| G1 Write the problem down | The AI turns a problem in plain words into written requirements, loads, limits and assumptions. The person can correct them before the run. | On the agreed problems, the sheet covers every requirement an engineer listed separately, and marks each value as given or assumed. No run starts until the person accepts the sheet, and a correction changes the checks that run. |
+| G1 Write the problem down | The AI turns a problem in plain words into written requirements, loads, limits and assumptions. The person can correct the sheet before the run, or let the run start with the sheet as it is. | On the agreed problems, the sheet covers every requirement an engineer listed separately, and marks each value as given or assumed. A correction changes the checks that run. A run on an uncorrected sheet starts without waiting and marks the sheet "not confirmed", and the morning review shows that first. |
 | G2 Many different concepts | The AI writes many concepts as scripts, both parts and assemblies. They differ in how they work, not only in size. | For each agreed problem, a run gives at least the agreed number of concepts that a reviewer calls different. Every concept opens as a normal part or assembly, or is recorded as failed. |
 | G3 Judge every candidate | Run exact checks, cheapest first: valid solid, saved checks, clash and motion, can it be made, mass, strength. Keep a candidate that fails, with its reason. | Planted bad candidates each fail at the right check with the right reason, and planted good ones pass. Judging the same candidates again gives the same answers. No candidate disappears, and a check that could not run does not count as a pass. |
 | G4 Improve the survivors | Optimise the sizes of the survivors and keep the best trade-offs, such as lighter against stiffer, inside a set limit of time and money. | On agreed problems with known trade-offs, the kept designs come within the agreed distance of the best ones. Every kept design passes all of G3 again. The run stops at its limit and still returns the best designs so far, with the time and money spent. |
@@ -426,7 +426,7 @@ Each step below is useful on its own.
 
 G1 can start when 9.2 lands, and G2 when 9.5 lands. G3 can start with the checks that exist and add strength when it is ready. G4 needs G3, G5 needs G3 and is better with G4, and G6 needs all of them. Until strength lands, a run says that strength was not checked. G6's bracket needs 11.1 and its mechanism needs 11.2.
 
-The main risk is a wrong requirement, because it gives a confident wrong design. That is why the person accepts the G1 sheet and the review repeats every assumption. An optimiser also finds the gaps in its checks, so a design that passes can still be wrong. A person signs off every result before anyone makes it.
+The main risk is a wrong requirement, because it gives a confident wrong design. The person may not have corrected the G1 sheet before the run, so the review first says when the sheet is "not confirmed" and repeats every assumption. An optimiser also finds the gaps in its checks, so a design that passes can still be wrong. A person signs off every result before anyone makes it.
 
 ## Working rules
 

@@ -468,6 +468,9 @@ fn check_pairs(
             {
                 continue;
             }
+            if crate::curved::bands_apart(&faces[i], &faces[j]) {
+                continue;
+            }
             match crate::hull::apart(&faces[i], &faces[j], &mut dec) {
                 Ok(true) => continue,
                 Ok(false) => {}

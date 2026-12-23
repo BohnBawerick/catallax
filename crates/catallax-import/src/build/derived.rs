@@ -43,7 +43,7 @@ use crate::{Curve, Face as StepFace, ImportRefusal, OrientedEdge, Placement, Sur
 const BITS: u32 = 128;
 
 /// 1 nm in millimetres.
-fn gap() -> Rational {
+pub(super) fn gap() -> Rational {
     Rational::from_ratio(1, 1_000_000).expect("nonzero")
 }
 
@@ -52,6 +52,8 @@ fn gap() -> Rational {
 pub(crate) struct Derived {
     /// Exact positions by written position.
     pub points: BTreeMap<Vec3, Point3>,
+    /// Refitted carriers by face name; see [`super::refit`].
+    pub surfaces: BTreeMap<String, catallax_shapes::Surface>,
     /// Exact lines by edge name, running the way the written lines run.
     pub curves: BTreeMap<String, GeomCurve>,
     /// Names of the faces with a rebuilt vertex or edge. Their written
@@ -69,8 +71,8 @@ pub(crate) fn widen([low, high]: [Vec3; 2]) -> [Vec3; 2] {
     ]
 }
 
-/// One solid's faces and what was rebuilt for them.
-type Kept = (Vec<StepFace>, Option<Rc<Derived>>);
+/// One solid's faces, what was rebuilt for them, and whether a refit gave it.
+type Kept = (Vec<StepFace>, Option<Rc<Derived>>, bool);
 
 thread_local! {
     static KEPT: RefCell<Option<Vec<Kept>>> = const { RefCell::new(None) };
@@ -112,8 +114,8 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
         let kept = kept.as_ref()?;
         Some(
             kept.iter()
-                .find(|(seen, _)| seen.as_slice() == faces)
-                .map(|(_, derived)| derived.clone()),
+                .find(|(seen, ..)| seen.as_slice() == faces)
+                .map(|(_, derived, _)| derived.clone()),
         )
     })?;
     if let Some(derived) = found {
@@ -124,10 +126,31 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
     let derived = derive(faces, &mut dec).ok().flatten().map(Rc::new);
     KEPT.with(|kept| {
         if let Some(kept) = kept.borrow_mut().as_mut() {
-            kept.push((faces.to_vec(), derived.clone()));
+            kept.push((faces.to_vec(), derived.clone(), false));
         }
     });
     derived
+}
+
+/// Builds these faces from their refit until [`forget_refits`] or the end of
+/// the outermost scope.
+pub(crate) fn keep_refit(faces: &[StepFace], derived: Derived) {
+    KEPT.with(|kept| {
+        if let Some(kept) = kept.borrow_mut().as_mut() {
+            kept.retain(|(seen, ..)| seen.as_slice() != faces);
+            kept.push((faces.to_vec(), Some(Rc::new(derived)), true));
+        }
+    });
+}
+
+/// Drops every refit, so that a later attempt starts from the written faces
+/// and records each movement it makes.
+pub(crate) fn forget_refits() {
+    KEPT.with(|kept| {
+        if let Some(kept) = kept.borrow_mut().as_mut() {
+            kept.retain(|(.., refit)| !refit);
+        }
+    });
 }
 
 /// Where each written edge and vertex is used.
@@ -492,6 +515,7 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
     }
     Ok(Some(Derived {
         points,
+        surfaces: BTreeMap::new(),
         curves,
         faces: touched
             .into_iter()

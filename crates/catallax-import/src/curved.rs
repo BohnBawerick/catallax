@@ -395,45 +395,17 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
         _ => None,
     };
     let mut boxes = Vec::new();
-    let mut ts: Vec<Rational> = Vec::new();
     for e in face.loops.iter().flat_map(|l| &l.edges) {
         match &e.curve {
-            Curve::Retained(_) => return None,
+            Curve::Retained(_) | Curve::BSpline(_) => return None,
             Curve::Line(..) => {
                 for p in [&e.start.point, &e.end.point] {
                     boxes.push([p.clone(), p.clone()]);
-                    if let Some(a) = axial {
-                        ts.push(&dot(&sub(p, &a.origin), &a.axis) / &dot(&a.axis, &a.axis));
-                    }
                 }
             }
-            Curve::Circle(c, r) | Curve::Ellipse(c, r, _) => {
-                let radius = match &e.curve {
-                    Curve::Ellipse(_, a, b) => a.clone().max(b.clone()),
-                    _ => r.clone(),
-                };
-                boxes.push(around(&c.origin, &radius));
-                if let Some(a) = axial {
-                    let norm = dot(&a.axis, &a.axis);
-                    let t = &dot(&sub(&c.origin, &a.origin), &a.axis) / &norm;
-                    if is_zero(&cross(&c.axis, &a.axis)) {
-                        // A section square to the axis has one axial position.
-                        ts.push(t);
-                    } else {
-                        // Any other section lies in the cube of half-width
-                        // `radius` about its centre, so its axial positions
-                        // lie within that cube's projection on the axis.
-                        let reach = a
-                            .axis
-                            .iter()
-                            .fold(Rational::zero(), |sum, v| &sum + &v.abs());
-                        let spread = &(&radius * &reach) / &norm;
-                        ts.push(&t - &spread);
-                        ts.push(&t + &spread);
-                    }
-                }
+            Curve::Circle(c, _) | Curve::Ellipse(c, ..) => {
+                boxes.push(around(&c.origin, &half_width(&e.curve)));
             }
-            Curve::BSpline(_) => return None,
         }
     }
     let planar = matches!(face.surface, Surface::Plane(_));
@@ -449,7 +421,7 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
         return hull(boxes);
     }
     let a = axial?;
-    let (tmin, tmax) = (ts.iter().min()?.clone(), ts.iter().max()?.clone());
+    let (tmin, tmax) = axial_range(face, a)?;
     let radius = match &face.surface {
         Surface::Cylinder(_, r) => r.clone(),
         Surface::Cone45(_, r) => {
@@ -464,6 +436,74 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
     let at = |t: &Rational| -> Vec3 { std::array::from_fn(|i| &a.origin[i] + &(&a.axis[i] * t)) };
     let (p0, p1) = (at(&tmin), at(&tmax));
     hull([around(&p0, &radius), around(&p1, &radius)])
+}
+
+/// The radius of a circle, or an ellipse's longer half-axis.
+fn half_width(curve: &Curve) -> Rational {
+    match curve {
+        Curve::Circle(_, r) => r.clone(),
+        Curve::Ellipse(_, a, b) => a.clone().max(b.clone()),
+        _ => Rational::zero(),
+    }
+}
+
+/// Where a face's edges run along the axis of `a`, as multiples of its axis
+/// vector from its origin.
+fn axial_range(face: &Face, a: &crate::Placement) -> Option<(Rational, Rational)> {
+    let norm = dot(&a.axis, &a.axis);
+    if norm.is_zero() {
+        return None;
+    }
+    let at = |p: &Vec3| &dot(&sub(p, &a.origin), &a.axis) / &norm;
+    let mut ts: Vec<Rational> = Vec::new();
+    for e in face.loops.iter().flat_map(|l| &l.edges) {
+        match &e.curve {
+            Curve::Retained(_) | Curve::BSpline(_) => return None,
+            Curve::Line(..) => ts.extend([at(&e.start.point), at(&e.end.point)]),
+            Curve::Circle(c, _) | Curve::Ellipse(c, ..) => {
+                let t = at(&c.origin);
+                if is_zero(&cross(&c.axis, &a.axis)) {
+                    // A section square to the axis has one axial position.
+                    ts.push(t);
+                } else {
+                    // Any other section lies in the cube of half-width
+                    // `half_width` about its centre, so its axial positions
+                    // lie within that cube's projection on the axis.
+                    let reach = a
+                        .axis
+                        .iter()
+                        .fold(Rational::zero(), |sum, v| &sum + &v.abs());
+                    let spread = &(&half_width(&e.curve) * &reach) / &norm;
+                    ts.push(&t - &spread);
+                    ts.push(&t + &spread);
+                }
+            }
+        }
+    }
+    Some((ts.iter().min()?.clone(), ts.iter().max()?.clone()))
+}
+
+/// Whether two bands of parallel cylinders lie in separate slabs across their
+/// axis. A cylinder face runs along its axis no further than its edges do, so
+/// such bands share no point, however close their radii. A box cannot show
+/// this: it reaches a radius past each rim. The 4 nm between the slabs covers
+/// faces whose edges were rebuilt up to 1 nm from the written ones.
+pub(crate) fn bands_apart(a: &Face, b: &Face) -> bool {
+    let (Surface::Cylinder(p, _), Surface::Cylinder(q, _)) = (&a.surface, &b.surface) else {
+        return false;
+    };
+    if !is_zero(&cross(&p.axis, &q.axis)) {
+        return false;
+    }
+    let (Some(x), Some(y)) = (axial_range(a, p), axial_range(b, p)) else {
+        return false;
+    };
+    let clear = |gap: Rational| {
+        gap.sign() == catallax_numbers::Sign::Positive
+            && &(&gap * &gap) * &dot(&p.axis, &p.axis)
+                > Rational::from_ratio(16, 1_000_000_000_000).expect("nonzero")
+    };
+    clear(&y.0 - &x.1) || clear(&x.0 - &y.1)
 }
 
 /// Whether two sound boxes are strictly apart.

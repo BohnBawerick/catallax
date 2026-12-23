@@ -4,12 +4,13 @@
 
 ## Checks
 
-`crates/catallax-app/tests/assembly_views.rs` holds five tests. Its judge knows the parts only as boxes and cylinders, and casts its own binary64 rays at five points along every stroke.
+`crates/catallax-app/tests/assembly_views.rs` holds eight tests. Its judge knows the parts only as boxes and cylinders, and casts its own binary64 rays at five points along every stroke.
 
 - **Touching stack.** A plate, three copies of a block, a pin and a mirrored pin, touching or overlapping in the view, from five directions. Every stroke is decided and agrees with the judge. From the front, a block 10 mm high hides exactly the lower 10 mm of the pin's right outline, with a rational cut.
 - **Parts that run into each other.** Three scenes of 15 scattered blocks and pins that overlap in space, from three directions each. Every stroke is decided and agrees with the judge. A scratch scan of 280 such views, not in the repository, found two faults that are now fixed: strokes were not cut where they enter another part, and a stretch that passes a closed curve's start was read backwards. The third scene fails without the second fix.
 - **Generated assembly.** 200 parts: a plate, 99 blocks of two sizes in four turns and 100 pins. Two views are decided in full inside one 20M allowance. With a quarter of the work, every stroke is still there, the undecided ones are marked, and the decided ones agree with the judge.
-- **Undecided parts.** The P5 housing has faces without contour generators, so what they may cover is uncertain. With too little work for its own view, the housing is named as missing and nothing behind it is shown as visible.
+- **Undecided parts.** The P5 housing has faces without contour generators, so what they may cover is uncertain. With too little work for its own view, the housing is marked, its edges are all uncertain strokes, and nothing behind it is shown as visible.
+- **Allowance.** With no allowance around the call, a third of the whole view's work for each part view and instance decides every stroke. Inside a shared allowance, 43 limits from nothing to the full work, on the stack turned 30 degrees, all answer with every edge of every instance. At half the work a block and the block behind it, listed last, are decided although the stack before them has run out.
 - **Viewer edges.** 50 copies of the P1 bracket cost the same work as one.
 
 Strokes, marks and work are the same at 1 and 4 threads.
@@ -35,3 +36,6 @@ The generated views spend 16.6M and 3.5M work units. The 210 real parts were run
 - Placements with irrational rotations cost much more. Fifteen of those real parts, turned by 30 degrees, left 17 of 542 strokes undecided in the angled view, 1 of 383 from the top and 50 of 509 from the front, at 20M for each part and instance.
 - Where two parts overlap in space, no curve is drawn along their crossing. A stroke whose crossing with the other part's surface has no exact answer is uncertain.
 - A line of sight that runs exactly between two touching faces hides nothing. The outline in front of it draws at the same place.
+- With no allowance around the call, each part view and instance has its own, so the total for 200 instances can reach 8,000M units.
+- Inside a shared allowance, which strokes are uncertain depends on the order of the instances.
+- A part whose own view fails is drawn by its edges alone, without contour generators.

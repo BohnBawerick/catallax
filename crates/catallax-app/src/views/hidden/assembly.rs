@@ -1075,7 +1075,7 @@ fn body_box(definition: PartDefinition, dec: &mut Decider) -> Result<Option<Box3
 /// the order of the parts: earlier ones spend first, and work two instances
 /// share, such as the cuts of one part on another, is charged to whichever
 /// asks first. With allowance enough for everything the order does not
-/// matter.
+/// matter. Given-back work still takes time, which only a deadline bounds.
 pub fn assembly_view(
     definitions: &[PartDefinition],
     instances: &[PartInstance],

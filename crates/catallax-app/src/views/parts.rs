@@ -35,7 +35,9 @@ pub struct PartInstance {
 }
 
 /// A placement in binary64, for drawing curves and display meshes. Each entry
-/// is the nearest binary64 value of the exact one.
+/// is the nearest binary64 value of the exact one. An assembly view whose
+/// allowance cannot pay for that of an irrational entry takes the middle of the
+/// number's own error bounds instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrawingPlacement {
     /// Orthogonal matrix, by rows.

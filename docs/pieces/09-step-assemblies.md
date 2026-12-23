@@ -50,9 +50,9 @@ with its error. The other parts open.
 Placements are rigid. A mirrored or scaled copy is never built as distorted
 geometry: it is left out and named. So is an occurrence whose position cannot
 be read, a part without geometry, every copy of a definition with nothing left
-in it, and an occurrence that would make an assembly contain itself. An assembly whose parts are in other files is refused. PMI that
-belongs to an assembly, tessellated STEP and per-occurrence colours are not
-read.
+in it, and an occurrence that would make an assembly contain itself. An
+assembly whose parts are in other files is refused. PMI that belongs to an
+assembly, tessellated STEP and per-occurrence colours are not read.
 
 ## Writing
 

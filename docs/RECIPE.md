@@ -1957,8 +1957,9 @@ display refuses and exposes the typed refusal through `Snapshot::status()`.
 For an approximate STEP body, `catallax_mesh::preview_tolerant_body` and
 `preview_numerical_body` draw each face within the chord target and check that
 its triangles cover it once: every chord of its boundary carries one triangle,
-on the face's side, every other side joins two, none is folded over its
-neighbour, and their area agrees with the carrier's. Where the caller's limits
+on the face's side, every other side joins two, no triangle higher than the
+chord target is folded over its neighbours, and their area agrees with the
+carrier's. Where the caller's limits
 do not reach the chord target, the whole body is drawn at 4, 16 or 64 times it,
 under the same checks. A native body can return its drawable faces when another
 face fails; a fitted body refuses. Draw the shared edge polylines even when no

@@ -15,6 +15,7 @@
 pub mod boolean;
 pub(crate) mod bvh;
 pub mod decimate;
+pub mod fit;
 pub(crate) mod parse;
 mod predicates;
 

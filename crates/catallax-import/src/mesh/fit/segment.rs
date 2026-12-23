@@ -1,0 +1,654 @@
+//! Splits a closed mesh into regions, each on one plane, cylinder, cone,
+//! sphere or torus.
+//!
+//! Coplanar neighbours join first. Curved surfaces then grow over those flat
+//! pieces from small patches, keeping a piece only while every vertex and a
+//! grid of points on every triangle stay within the limits. Everything runs in
+//! index order, so the answer does not depend on threads or hashing.
+
+use catallax_numbers::{Decider, Refusal};
+
+use super::linalg::{V, add, cross, dot, mul, norm, sub, unit};
+use super::surface::{Facet, FittedSurface, candidates};
+use crate::mesh::ClosedMesh;
+
+/// Binary64 view of the mesh with what the fits need per triangle.
+pub(super) struct Shape<'a> {
+    pub mesh: &'a ClosedMesh,
+    pub points: Vec<V>,
+    pub normals: Vec<V>,
+    pub areas: Vec<f64>,
+    /// The diagonal of the mesh's box.
+    pub extent: f64,
+    /// Largest facet-to-facet turn that can belong to one curved face.
+    pub turn_cos: f64,
+}
+
+/// The limits one segmentation runs at.
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    /// How far a vertex may lie from its surface.
+    pub vertex: f64,
+    /// How far any point of a triangle may lie from its surface.
+    pub whole: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Region {
+    pub triangles: Vec<u32>,
+    pub surface: FittedSurface,
+    /// One flat facet of an area no surface fits.
+    pub facet: bool,
+}
+
+/// Failed starts in the middle of smooth areas after which the rest of the mesh
+/// is taken as free-form. A modelled part has few faces with no sharp edge.
+const MAX_MISSES: usize = 500;
+
+/// Points per triangle side at which the deviation is measured.
+const SAMPLES: usize = 8;
+
+impl<'a> Shape<'a> {
+    pub fn new(mesh: &'a ClosedMesh, turn: f64) -> Option<Self> {
+        let points: Vec<V> = (0..mesh.vertex_count() as u32)
+            .map(|v| mesh.vertex(v).each_ref().map(|x| x.to_f64_nearest()))
+            .collect();
+        let mut used = vec![false; points.len()];
+        let (mut normals, mut areas) = (Vec::new(), Vec::new());
+        for t in mesh.triangles() {
+            let [a, b, c] = t.map(|v| {
+                used[v as usize] = true;
+                points[v as usize]
+            });
+            let n = cross(sub(b, a), sub(c, a));
+            areas.push(norm(n) / 2.0);
+            // A triangle too thin for binary64 still has positive exact area.
+            normals.push(unit(n).unwrap_or([0.0; 3]));
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for (p, _) in points.iter().zip(&used).filter(|(_, used)| **used) {
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+        let extent = norm(sub(hi, lo));
+        (extent.is_finite() && extent > 0.0).then(|| Self {
+            mesh,
+            points,
+            normals,
+            areas,
+            extent,
+            turn_cos: libm::cos(turn),
+        })
+    }
+
+    /// The same mesh turned by a rotation matrix given by rows.
+    pub fn turned(&self, rows: [V; 3]) -> Self {
+        let turn = |p: &V| rows.map(|r| dot(r, *p));
+        Self {
+            mesh: self.mesh,
+            points: self.points.iter().map(turn).collect(),
+            normals: self.normals.iter().map(turn).collect(),
+            areas: self.areas.clone(),
+            extent: self.extent,
+            turn_cos: self.turn_cos,
+        }
+    }
+
+    pub fn corners(&self, t: u32) -> [V; 3] {
+        self.mesh.triangles()[t as usize].map(|v| self.points[v as usize])
+    }
+
+    /// Largest distance from the surface over a grid of points on the triangle.
+    pub fn triangle_deviation(&self, t: u32, surface: &FittedSurface) -> f64 {
+        let [a, b, c] = self.corners(t);
+        let n = SAMPLES;
+        let mut worst = 0.0f64;
+        for i in 0..=n {
+            for j in 0..=n - i {
+                let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                let p = add(a, add(mul(sub(b, a), u), mul(sub(c, a), v)));
+                worst = worst.max(surface.distance(p).abs());
+            }
+        }
+        worst
+    }
+
+    /// A triangle so thin that its normal says nothing at this vertex limit.
+    fn thin(&self, t: u32, limit: f64) -> bool {
+        let [a, b, c] = self.corners(t);
+        let longest = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
+        2.0 * self.areas[t as usize] <= 20.0 * limit * longest
+    }
+
+    /// Whether the triangle lies on the surface within both limits, facing `side`.
+    fn fits(&self, t: u32, surface: &FittedSurface, limits: Limits, side: f64) -> bool {
+        let corners = self.corners(t);
+        if corners
+            .iter()
+            .any(|&p| surface.distance(p).abs() > limits.vertex)
+        {
+            return false;
+        }
+        let middle = mul(add(add(corners[0], corners[1]), corners[2]), 1.0 / 3.0);
+        let facing = side * dot(self.normals[t as usize], surface.gradient(middle));
+        (facing > 0.9 || self.thin(t, limits.vertex))
+            && self.triangle_deviation(t, surface) <= limits.whole
+    }
+}
+
+/// Flat pieces: edge-connected triangles on one plane.
+struct Pieces {
+    of: Vec<u32>,
+    triangles: Vec<Vec<u32>>,
+    planes: Vec<FittedSurface>,
+    areas: Vec<f64>,
+    /// Neighbouring pieces met at a turn small enough for a curved face.
+    smooth: Vec<Vec<u32>>,
+    /// Pieces met at a sharper turn somewhere.
+    sharp: Vec<bool>,
+}
+
+fn plane_of(shape: &Shape, triangles: &[u32]) -> FittedSurface {
+    let (mut normal, mut middle, mut area) = ([0.0; 3], [0.0; 3], 0.0);
+    for &t in triangles {
+        let a = shape.areas[t as usize];
+        normal = add(normal, mul(shape.normals[t as usize], a));
+        let [p, q, r] = shape.corners(t);
+        middle = add(middle, mul(add(add(p, q), r), a / 3.0));
+        area += a;
+    }
+    FittedSurface::Plane {
+        origin: if area > 0.0 {
+            mul(middle, 1.0 / area)
+        } else {
+            shape.corners(triangles[0])[0]
+        },
+        normal: unit(normal).unwrap_or([0.0, 0.0, 1.0]),
+    }
+}
+
+fn flat_pieces(shape: &Shape, limits: Limits, dec: &mut Decider) -> Result<Pieces, Refusal> {
+    let n = shape.normals.len();
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_by(|&a, &b| {
+        shape.areas[b as usize]
+            .total_cmp(&shape.areas[a as usize])
+            .then(a.cmp(&b))
+    });
+    let mut of = vec![u32::MAX; n];
+    let mut triangles: Vec<Vec<u32>> = Vec::new();
+    for &seed in &order {
+        if of[seed as usize] != u32::MAX {
+            continue;
+        }
+        let id = triangles.len() as u32;
+        let mut plane = plane_of(shape, &[seed]);
+        let mut members = vec![seed];
+        // A second pass uses the plane of everything the first one reached.
+        for pass in 0..2 {
+            for &t in &members {
+                of[t as usize] = u32::MAX;
+            }
+            members = vec![seed];
+            of[seed as usize] = id;
+            let mut next = 0;
+            while next < members.len() {
+                let t = members[next];
+                next += 1;
+                for slot in 0..3 {
+                    let u = shape.mesh.twin(t, slot);
+                    if of[u as usize] == u32::MAX && shape.fits(u, &plane, limits, 1.0) {
+                        of[u as usize] = id;
+                        members.push(u);
+                    }
+                }
+            }
+            dec.charge_work(members.len() as u64)?;
+            if pass == 0 {
+                plane = plane_of(shape, &members);
+            }
+        }
+        triangles.push(members);
+    }
+    let planes: Vec<_> = triangles.iter().map(|m| plane_of(shape, m)).collect();
+    let areas = triangles
+        .iter()
+        .map(|m| m.iter().map(|&t| shape.areas[t as usize]).sum())
+        .collect();
+    let mut smooth = vec![Vec::new(); triangles.len()];
+    let mut sharp = vec![false; triangles.len()];
+    for t in 0..n as u32 {
+        for slot in 0..3 {
+            let (p, q) = (of[t as usize], of[shape.mesh.twin(t, slot) as usize]);
+            if p != q {
+                let (a, b) = (
+                    plane_normal(&planes[p as usize]),
+                    plane_normal(&planes[q as usize]),
+                );
+                if dot(a, b) >= shape.turn_cos {
+                    smooth[p as usize].push(q);
+                } else {
+                    sharp[p as usize] = true;
+                }
+            }
+        }
+    }
+    for list in &mut smooth {
+        list.sort_unstable();
+        list.dedup();
+    }
+    Ok(Pieces {
+        of,
+        triangles,
+        planes,
+        areas,
+        smooth,
+        sharp,
+    })
+}
+
+fn plane_normal(s: &FittedSurface) -> V {
+    match *s {
+        FittedSurface::Plane { normal, .. } => normal,
+        _ => unreachable!("a flat piece has a plane"),
+    }
+}
+
+/// At most `limit` of the distinct vertices of these pieces, evenly spread.
+fn vertices(shape: &Shape, pieces: &Pieces, members: &[u32], limit: usize) -> Vec<V> {
+    let mut ids: Vec<u32> = members
+        .iter()
+        .flat_map(|&p| &pieces.triangles[p as usize])
+        .flat_map(|&t| shape.mesh.triangles()[t as usize])
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let step = ids.len().div_ceil(limit).max(1);
+    ids.iter()
+        .step_by(step)
+        .map(|&v| shape.points[v as usize])
+        .collect()
+}
+
+struct Grown {
+    members: Vec<u32>,
+    surface: FittedSurface,
+    area: f64,
+}
+
+/// Grows `surface` from `seed` over free pieces, refitting as it spreads.
+fn grow(
+    shape: &Shape,
+    pieces: &Pieces,
+    free: &[bool],
+    seed: u32,
+    mut surface: FittedSurface,
+    limits: Limits,
+    dec: &mut Decider,
+) -> Result<Option<Grown>, Refusal> {
+    let mut best: Option<Grown> = None;
+    for _ in 0..8 {
+        let first = pieces.triangles[seed as usize][0];
+        let [a, b, c] = shape.corners(first);
+        let middle = mul(add(add(a, b), c), 1.0 / 3.0);
+        let side = dot(
+            plane_normal(&pieces.planes[seed as usize]),
+            surface.gradient(middle),
+        )
+        .signum();
+        let fits = |p: u32| {
+            pieces.triangles[p as usize]
+                .iter()
+                .all(|&t| shape.fits(t, &surface, limits, side))
+        };
+        if !fits(seed) {
+            break;
+        }
+        let mut seen = std::collections::BTreeSet::from([seed]);
+        let mut members = vec![seed];
+        let mut next = 0;
+        while next < members.len() {
+            for &q in &pieces.smooth[members[next] as usize] {
+                if free[q as usize] && seen.insert(q) {
+                    dec.charge_work(pieces.triangles[q as usize].len() as u64)?;
+                    if fits(q) {
+                        members.push(q);
+                    }
+                }
+            }
+            next += 1;
+        }
+        let area: f64 = members.iter().map(|&p| pieces.areas[p as usize]).sum();
+        if best
+            .as_ref()
+            .is_some_and(|b| members.len() <= b.members.len())
+        {
+            break;
+        }
+        let refit = surface.refine(&vertices(shape, pieces, &members, 600), shape.extent);
+        best = Some(Grown {
+            members,
+            surface,
+            area,
+        });
+        match refit {
+            Some(s) => surface = s,
+            None => break,
+        }
+    }
+    // The last refit is the better surface when it still holds every member.
+    if let Some(b) = &mut best
+        && let Some(s) = b
+            .surface
+            .refine(&vertices(shape, pieces, &b.members, 2000), shape.extent)
+    {
+        let side = {
+            let t = pieces.triangles[seed as usize][0];
+            let [p, q, r] = shape.corners(t);
+            let middle = mul(add(add(p, q), r), 1.0 / 3.0);
+            dot(
+                plane_normal(&pieces.planes[seed as usize]),
+                s.gradient(middle),
+            )
+            .signum()
+        };
+        if b.members.iter().all(|&p| {
+            pieces.triangles[p as usize]
+                .iter()
+                .all(|&t| shape.fits(t, &s, limits, side))
+        }) {
+            b.surface = s;
+        }
+    }
+    Ok(best)
+}
+
+/// Whether the mesh really shows this surface: enough flat pieces and enough
+/// distinct points that a chance fit is unlikely.
+fn supported(shape: &Shape, pieces: &Pieces, grown: &Grown, noisy: bool) -> bool {
+    let (strips, points) = match grown.surface {
+        FittedSurface::Plane { .. } => return false,
+        FittedSurface::Cylinder { .. } | FittedSurface::Cone { .. } => (3, 6),
+        FittedSurface::Sphere { .. } => (6, 7),
+        FittedSurface::Torus { .. } => (8, 10),
+    };
+    let strips = if noisy { strips + 2 } else { strips };
+    // A flat face with a thin strip on each side lies on a very wide cylinder.
+    let largest = grown
+        .members
+        .iter()
+        .map(|&p| pieces.areas[p as usize])
+        .fold(0.0, f64::max);
+    grown.members.len() >= strips
+        && largest <= 0.6 * grown.area
+        && vertices(shape, pieces, &grown.members, 4 * points).len() >= points
+}
+
+/// Which way a region faces against its surface's own normal.
+pub(super) fn facing(shape: &Shape, triangles: &[u32], surface: &FittedSurface) -> f64 {
+    triangles
+        .iter()
+        .map(|&t| {
+            let [a, b, c] = shape.corners(t);
+            let middle = mul(add(add(a, b), c), 1.0 / 3.0);
+            shape.areas[t as usize] * dot(shape.normals[t as usize], surface.gradient(middle))
+        })
+        .sum::<f64>()
+        .signum()
+}
+
+/// Joins neighbouring curved regions that one surface holds. Growth from a
+/// narrow patch can stop short of the whole face.
+fn merge(
+    shape: &Shape,
+    regions: &mut Vec<Region>,
+    limits: Limits,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let rank = |s: &FittedSurface| match s {
+        FittedSurface::Plane { .. } => 0,
+        FittedSurface::Cylinder { .. } => 1,
+        FittedSurface::Cone { .. } => 2,
+        FittedSurface::Sphere { .. } => 3,
+        FittedSurface::Torus { .. } => 4,
+    };
+    let points = |triangles: &[u32]| {
+        let mut ids: Vec<u32> = triangles
+            .iter()
+            .flat_map(|&t| shape.mesh.triangles()[t as usize])
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let step = ids.len().div_ceil(2000).max(1);
+        ids.iter()
+            .step_by(step)
+            .map(|&v| shape.points[v as usize])
+            .collect::<Vec<V>>()
+    };
+    // A part of a face can hold a sliver of its neighbour, which the whole
+    // face's surface then misses by a little more than the limit.
+    let loose = Limits {
+        vertex: 4.0 * limits.vertex,
+        whole: limits.whole,
+    };
+    let mut refused = std::collections::BTreeSet::new();
+    'again: loop {
+        let mut of = vec![usize::MAX; shape.normals.len()];
+        for (r, region) in regions.iter().enumerate() {
+            for &t in &region.triangles {
+                of[t as usize] = r;
+            }
+        }
+        let mut pairs = std::collections::BTreeSet::new();
+        for t in 0..of.len() as u32 {
+            for slot in 0..3 {
+                let (a, b) = (of[t as usize], of[shape.mesh.twin(t, slot) as usize]);
+                if a < b && b != usize::MAX {
+                    pairs.insert((a, b));
+                }
+            }
+        }
+        for (a, b) in pairs {
+            let key = [&regions[a], &regions[b]].map(|r| (r.triangles[0], r.triangles.len()));
+            if refused.contains(&key) {
+                continue;
+            }
+            let mut triangles = regions[a].triangles.clone();
+            triangles.extend(&regions[b].triangles);
+            triangles.sort_unstable();
+            dec.charge_work(triangles.len() as u64)?;
+            let mut starts = [regions[a].surface, regions[b].surface];
+            starts.sort_by_key(rank);
+            let sample = points(&triangles);
+            let one = starts.iter().find_map(|s| {
+                let s = s.refine(&sample, shape.extent)?;
+                let side = facing(shape, &triangles, &s);
+                triangles
+                    .iter()
+                    .all(|&t| shape.fits(t, &s, loose, side))
+                    .then_some(s)
+            });
+            if let Some(surface) = one {
+                regions[a] = Region {
+                    triangles,
+                    surface,
+                    facet: false,
+                };
+                regions.remove(b);
+                continue 'again;
+            }
+            refused.insert(key);
+        }
+        return Ok(());
+    }
+}
+
+/// Gives free triangles to the curved regions beside them that hold them.
+fn spread(
+    shape: &Shape,
+    regions: &mut [Region],
+    left: &mut [bool],
+    limits: Limits,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    for region in regions {
+        let side = facing(shape, &region.triangles, &region.surface);
+        let mut next = 0;
+        while next < region.triangles.len() {
+            for slot in 0..3 {
+                let u = shape.mesh.twin(region.triangles[next], slot);
+                if left[u as usize] && shape.fits(u, &region.surface, limits, side) {
+                    left[u as usize] = false;
+                    region.triangles.push(u);
+                }
+            }
+            next += 1;
+        }
+        dec.charge_work(region.triangles.len() as u64)?;
+        region.triangles.sort_unstable();
+    }
+    Ok(())
+}
+
+/// Every triangle in one region: curved surfaces where the mesh supports them,
+/// planes elsewhere.
+pub(super) fn segment(
+    shape: &Shape,
+    limits: Limits,
+    noisy: bool,
+    dec: &mut Decider,
+) -> Result<Vec<Region>, Refusal> {
+    let pieces = flat_pieces(shape, limits, dec)?;
+    let count = pieces.triangles.len();
+    let mut free = vec![true; count];
+    let mut tried = vec![false; count];
+    let mut order: Vec<u32> = (0..count as u32).collect();
+    order.sort_by(|&a, &b| {
+        pieces.areas[b as usize]
+            .total_cmp(&pieces.areas[a as usize])
+            .then(a.cmp(&b))
+    });
+    let mut regions = Vec::new();
+    let mut misses = 0;
+    for &seed in &order {
+        if !free[seed as usize] || tried[seed as usize] {
+            continue;
+        }
+        if misses >= MAX_MISSES {
+            break;
+        }
+        tried[seed as usize] = true;
+        // Breadth-first patch over smooth joins.
+        let mut patch = vec![seed];
+        let mut next = 0;
+        while next < patch.len() && patch.len() < 33 {
+            for &q in &pieces.smooth[patch[next] as usize] {
+                if free[q as usize] && !patch.contains(&q) {
+                    patch.push(q);
+                }
+            }
+            next += 1;
+        }
+        let mut best: Option<Grown> = None;
+        for size in [3, 5, 9, 17, 33] {
+            if patch.len() < size {
+                break;
+            }
+            let part = &patch[..size];
+            let points = vertices(shape, &pieces, part, 200);
+            let facets: Vec<Facet> = part
+                .iter()
+                .map(|&p| {
+                    let FittedSurface::Plane { origin, normal } = pieces.planes[p as usize] else {
+                        unreachable!("a flat piece has a plane")
+                    };
+                    Facet {
+                        at: origin,
+                        normal,
+                        area: pieces.areas[p as usize],
+                    }
+                })
+                .collect();
+            dec.charge_work(64 * points.len() as u64)?;
+            for start in candidates(&points, &facets, shape.extent) {
+                let Some(surface) = start.refine(&points, shape.extent) else {
+                    continue;
+                };
+                let Some(grown) = grow(shape, &pieces, &free, seed, surface, limits, dec)? else {
+                    continue;
+                };
+                // Families come simplest first; a later one must cover more.
+                if supported(shape, &pieces, &grown, noisy)
+                    && best.as_ref().is_none_or(|b| grown.area > b.area * 1.0001)
+                {
+                    best = Some(grown);
+                }
+            }
+        }
+        match best {
+            Some(grown) => {
+                let mut triangles = Vec::new();
+                for &p in &grown.members {
+                    free[p as usize] = false;
+                    triangles.extend(&pieces.triangles[p as usize]);
+                }
+                triangles.sort_unstable();
+                regions.push(Region {
+                    triangles,
+                    surface: grown.surface,
+                    facet: false,
+                });
+            }
+            // Free-form areas would try every piece; its near neighbours see
+            // almost the same patch.
+            None if patch.len() >= 33 => {
+                misses += usize::from(!pieces.sharp[seed as usize]);
+                for &p in &patch[..5] {
+                    tried[p as usize] = true;
+                }
+            }
+            None => {}
+        }
+    }
+    // A flat piece can straddle a smooth join when its triangles are thin, so
+    // what is left goes to the curved faces beside it triangle by triangle.
+    let mut left = vec![false; shape.normals.len()];
+    for p in (0..count).filter(|&p| free[p]) {
+        for &t in &pieces.triangles[p] {
+            left[t as usize] = true;
+        }
+    }
+    merge(shape, &mut regions, limits, dec)?;
+    spread(shape, &mut regions, &mut left, limits, dec)?;
+    merge(shape, &mut regions, limits, dec)?;
+    for p in (0..count).filter(|&p| free[p]) {
+        for &t in &pieces.triangles[p] {
+            if !left[t as usize] {
+                continue;
+            }
+            left[t as usize] = false;
+            let mut triangles = vec![t];
+            let mut next = 0;
+            while next < triangles.len() {
+                for slot in 0..3 {
+                    let u = shape.mesh.twin(triangles[next], slot);
+                    if left[u as usize] && pieces.of[u as usize] == p as u32 {
+                        left[u as usize] = false;
+                        triangles.push(u);
+                    }
+                }
+                next += 1;
+            }
+            triangles.sort_unstable();
+            regions.push(Region {
+                surface: plane_of(shape, &triangles),
+                triangles,
+                facet: false,
+            });
+        }
+    }
+    regions.sort_by_key(|r| r.triangles[0]);
+    Ok(regions)
+}

@@ -58,6 +58,7 @@ mod repair;
 pub mod scan;
 mod spline_build;
 mod spline_embedding;
+mod step_text;
 /// Source topology with individual, capped vertex and edge tolerances.
 pub mod tolerant;
 

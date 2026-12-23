@@ -11,6 +11,7 @@ publish.workspace = true
 catallax-boolean.workspace = true
 catallax-features.workspace = true
 catallax-field.workspace = true
+catallax-import.workspace = true
 catallax-intersect.workspace = true
 catallax-mesh.workspace = true
 catallax-measure.workspace = true
@@ -22,9 +23,6 @@ catallax-topology.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libm = "0.2"
-
-[dev-dependencies]
-catallax-import.workspace = true
 
 [[bench]]
 name = "display"

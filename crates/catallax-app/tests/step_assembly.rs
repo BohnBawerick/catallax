@@ -116,24 +116,25 @@ fn rig(plate: &[u8], pin: &[u8]) -> StepAssembly {
     }
 }
 
+fn turn([x, y, z, w]: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let q = [x, y, z];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let t = cross(q, v).map(|c| 2. * c);
+    let u = cross(q, t);
+    std::array::from_fn(|i| v[i] + w * t[i] + u[i])
+}
+
 /// Every occurrence as its path of instance names, with its definition's name,
 /// part number and world position of the origin and the x and z unit points.
 type Occurrences = BTreeMap<String, (String, String, [[f64; 3]; 3])>;
 
 fn occurrences(assembly: &StepAssembly) -> Occurrences {
-    fn turn([x, y, z, w]: [f64; 4], v: [f64; 3]) -> [f64; 3] {
-        let q = [x, y, z];
-        let cross = |a: [f64; 3], b: [f64; 3]| {
-            [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ]
-        };
-        let t = cross(q, v).map(|c| 2. * c);
-        let u = cross(q, t);
-        std::array::from_fn(|i| v[i] + w * t[i] + u[i])
-    }
     fn walk(
         assembly: &StepAssembly,
         definition: usize,
@@ -389,4 +390,200 @@ fn other_writers_units_and_unplaceable_copies() {
         panic!("expected the broken part: {:?}", opened.assembly.problems)
     };
     assert_eq!(problem.name, "Broken pin");
+}
+
+#[test]
+fn a_frame_without_an_x_axis_takes_the_part_readers_default() {
+    let [_, pin] = parts();
+    // A frame and an operator about a tilted axis near +X, and an operator
+    // about +X itself, all without their x axis.
+    let mut file = String::from_utf8(mapped_assembly(&pin)).unwrap();
+    for (from, to) in [
+        ("(0.,-1.,0.)", "(0.95,0.,0.31224989991992)"),
+        ("#9002,#9003,#9005);", "#9002,#9004,$);"),
+        ("#9003,#9004,#9002,1.,#9005);", "$,$,#9002,1.,#9004);"),
+        ("$,$,#9002,2.,$);", "$,$,#9002,1.,#9003);"),
+    ] {
+        assert!(file.contains(from), "{from}");
+        file = file.replacen(from, to, 1);
+    }
+    let assembly = open(file.as_bytes(), &mut Decider::default())
+        .unwrap()
+        .assembly;
+    assert!(assembly.problems.is_empty(), "{:?}", assembly.problems);
+    let StepContent::Assembly(components) = &assembly.definitions[assembly.root].content else {
+        panic!("expected an assembly")
+    };
+    let c = 0.312_249_899_919_92;
+    let tilted = [[c, 0., -0.95], [0.95, 0., c]];
+    let along = [[0., 1., 0.], [1., 0., 0.]];
+    assert_eq!(components.len(), 3);
+    for (component, expected) in components.iter().zip([tilted, tilted, along]) {
+        let found = [[1., 0., 0.], [0., 0., 1.]].map(|axis| turn(component.rotation, axis));
+        for (a, b) in found.as_flattened().iter().zip(expected.as_flattened()) {
+            assert!((a - b).abs() < 1e-12, "{}: {found:?}", component.name);
+        }
+    }
+}
+
+/// The numbers of the entities of `kind` in a file.
+fn entities(file: &str, kind: &str) -> Vec<String> {
+    file.lines()
+        .filter_map(|line| {
+            let (id, record) = line.split_once('=')?;
+            record.starts_with(kind).then(|| id.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn a_list_that_covers_every_part_is_trimmed_to_each_parts_own_entries() {
+    let [plate, pin] = parts();
+    let mut dec = Decider::default();
+    let source = StepAssembly {
+        root: 0,
+        definitions: vec![
+            group(
+                "Pair",
+                "P-1",
+                vec![
+                    place("plate", 1, [0., 0., 0.], STILL),
+                    place("pin", 2, [0., 0., 50.], STILL),
+                ],
+            ),
+            part("Plate", "PL", &plate, None),
+            part("Pin", "PIN", &pin, None),
+        ],
+        problems: Vec::new(),
+    };
+    let file = String::from_utf8(write(&source, &mut dec).unwrap()).unwrap();
+    // One presentation list and one layer over the faces of both parts, as
+    // some writers lay them out.
+    let faces = entities(&file, "ADVANCED_FACE(");
+    assert_eq!(faces.len(), 6 + 3);
+    let context = entities(&file, "(GEOMETRIC_REPRESENTATION_CONTEXT(");
+    let styled: Vec<String> = (0..faces.len()).map(|i| format!("#{}", 9100 + i)).collect();
+    let mut added = String::from(
+        "#9000=COLOUR_RGB('',1.,0.,0.);
+#9001=FILL_AREA_STYLE_COLOUR('',#9000);
+#9002=FILL_AREA_STYLE('',(#9001));
+#9003=SURFACE_STYLE_FILL_AREA(#9002);
+#9004=SURFACE_SIDE_STYLE('',(#9003));
+#9005=SURFACE_STYLE_USAGE(.BOTH.,#9004);
+#9006=PRESENTATION_STYLE_ASSIGNMENT((#9005));
+",
+    );
+    for (id, face) in styled.iter().zip(&faces) {
+        added += &format!("{id}=STYLED_ITEM('',(#9006),{face});\n");
+    }
+    added += &format!(
+        "#9007=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),{});
+#9008=PRESENTATION_LAYER_ASSIGNMENT('faces','',({}));
+ENDSEC;
+END-ISO",
+        styled.join(","),
+        context[0],
+        faces.join(",")
+    );
+    let file = file.replacen("ENDSEC;\nEND-ISO", &added, 1);
+
+    let opened = open(file.as_bytes(), &mut dec).unwrap();
+    assert!(
+        opened.assembly.problems.is_empty(),
+        "{:?}",
+        opened.assembly.problems
+    );
+    assert_eq!(opened.parts.len(), 2);
+    for definition in &opened.assembly.definitions {
+        let StepContent::Part { step, colour } = &definition.content else {
+            continue;
+        };
+        let own = if definition.name == "Plate" { 6 } else { 3 };
+        let step = std::str::from_utf8(step).unwrap();
+        for kind in ["ADVANCED_FACE(", "STYLED_ITEM("] {
+            assert_eq!(
+                entities(step, kind).len(),
+                own,
+                "{} {kind}",
+                definition.name
+            );
+        }
+        assert_eq!(entities(step, "CLOSED_SHELL(").len(), 1);
+        for kind in [
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION(",
+            "PRESENTATION_LAYER_ASSIGNMENT(",
+        ] {
+            let [list] = entities(step, kind).try_into().unwrap();
+            let line = step
+                .lines()
+                .find(|line| line.starts_with(&format!("{list}=")))
+                .unwrap();
+            let members = line.split_once(",(").unwrap().1.split_once(')').unwrap().0;
+            assert_eq!(members.split(',').count(), own, "{line}");
+        }
+        assert_eq!(*colour, Some([1., 0., 0.]));
+    }
+    let again = String::from_utf8(write(&opened.assembly, &mut dec).unwrap()).unwrap();
+    assert_eq!(entities(&again, "ADVANCED_FACE(").len(), faces.len());
+}
+
+#[test]
+fn an_entity_number_too_large_to_renumber_is_refused() {
+    let [_, pin] = parts();
+    let file = String::from_utf8(pin).unwrap();
+    let point = entity(&file, "CARTESIAN_POINT(");
+    // Renumber every mention of one point, and nothing that starts like it.
+    let mut huge = file.clone();
+    for end in ["=", ",", ")"] {
+        huge = huge.replace(
+            &format!("{point}{end}"),
+            &format!("#18446744073709551615{end}"),
+        );
+    }
+    assert_ne!(huge, file);
+    let source = StepAssembly {
+        root: 0,
+        definitions: vec![
+            group("One", "O-1", vec![place("pin", 1, [0.; 3], STILL)]),
+            part("Huge pin", "HP", huge.as_bytes(), None),
+        ],
+        problems: Vec::new(),
+    };
+    let refused = write(&source, &mut Decider::default()).unwrap_err();
+    assert!(refused.to_string().contains("Huge pin"), "{refused}");
+}
+
+#[test]
+fn every_copy_of_an_empty_subassembly_is_named() {
+    let [_, pin] = parts();
+    let mut dec = Decider::default();
+    let source = StepAssembly {
+        root: 0,
+        definitions: vec![
+            group(
+                "Top",
+                "T-1",
+                vec![
+                    place("first", 1, [0.; 3], STILL),
+                    place("second", 1, [0., 0., 50.], STILL),
+                    place("pin", 2, [0., 0., 100.], STILL),
+                ],
+            ),
+            group("Sub", "S-1", vec![place("inner", 2, [0.; 3], STILL)]),
+            part("Pin", "PIN", &pin, None),
+        ],
+        problems: Vec::new(),
+    };
+    // The subassembly is written first, so its placement is the first one.
+    // Without it the subassembly holds nothing that can be placed.
+    let file = String::from_utf8(write(&source, &mut dec).unwrap()).unwrap();
+    let placed = entity(&file, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(");
+    let file: String = file
+        .lines()
+        .filter(|line| !line.starts_with(&format!("{placed}=")))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let problems = open(file.as_bytes(), &mut dec).unwrap().assembly.problems;
+    let names: Vec<_> = problems.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["inner", "Sub", "second"], "{problems:?}");
 }

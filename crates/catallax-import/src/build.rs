@@ -12,8 +12,9 @@ use std::time::Instant;
 use catallax_numbers::{Fact, FactKind, FactOrigin, MarkLog, Rational};
 use catallax_recipe::{Origin, Role, StepId};
 use catallax_shapes::{
-    Circle, Cone, Curve as GeomCurve, Cylinder, Ellipse, GeomKey, Line, Plane, Point3, PointDef,
-    RPoint3, RVector3, Sphere, Surface as GeomSurface, Torus, Vector3,
+    Circle, Cone, Curve as GeomCurve, CurveId, Cylinder, Ellipse, GeomKey, IntersectionCurve, Line,
+    Meet, MeetOf, Plane, Point3, PointDef, Position, RPoint3, RVector3, Sphere,
+    Surface as GeomSurface, SurfaceId, Torus, Vector3,
 };
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, LumpId, Model, Sense, Shell,
@@ -439,6 +440,8 @@ struct Builder<'a> {
     segments: BTreeMap<(VertexId, VertexId), Joined>,
     /// Rounded vertices and edges rebuilt on their exact carriers.
     derived: Option<std::rc::Rc<derived::Derived>>,
+    /// Faces whose carriers already stand in the model, by name.
+    placed: BTreeMap<String, SurfaceId>,
 }
 
 /// One use of an edge in a loop, before seams are removed.
@@ -459,6 +462,7 @@ impl<'a> Builder<'a> {
             edges: BTreeMap::new(),
             segments: BTreeMap::new(),
             derived: None,
+            placed: BTreeMap::new(),
         }
     }
 
@@ -505,6 +509,17 @@ impl Builder<'_> {
         });
         self.vertices.insert(p.clone(), v);
         v
+    }
+
+    /// The carrier of a face that a section names, placed once.
+    fn carrier(&mut self, face: &str, derived: &derived::Derived) -> SurfaceId {
+        if let Some(id) = self.placed.get(face) {
+            return *id;
+        }
+        let carrier = derived.surfaces[face].clone();
+        let id = self.model.geom_mut().add_surface(carrier);
+        self.placed.insert(face.to_owned(), id);
+        id
     }
 
     fn fact(&mut self, a: GeomKey, b: GeomKey) {
@@ -593,7 +608,12 @@ impl Builder<'_> {
             )));
         }
         let closed_form = matches!(e.curve, Curve::Circle(..))
-            || (self.scratch && matches!(e.curve, Curve::Ellipse(..)));
+            || (self.scratch && matches!(e.curve, Curve::Ellipse(..)))
+            || (matches!(e.curve, Curve::Ellipse(..))
+                && self
+                    .derived
+                    .as_ref()
+                    .is_some_and(|derived| derived.replaces(&e.edge)));
         if ring && !closed_form {
             return Err(unsupported(
                 &e.edge,
@@ -608,6 +628,26 @@ impl Builder<'_> {
             }
         } else if let Some((id, ends)) = self.edges.get(&e.edge) {
             return Ok((*id, *ends, false));
+        }
+        let section = self
+            .derived
+            .clone()
+            .and_then(|derived| Some((derived.sections.get(&e.edge)?.clone(), derived)));
+        if let Some((section, derived)) = section {
+            let [a, b] = section
+                .faces
+                .each_ref()
+                .map(|face| self.carrier(face, &derived));
+            let geom = self.model.geom_mut();
+            let witness = geom.add_point(PointDef::Meet(Meet {
+                of: MeetOf::Surfaces(vec![a, b]),
+                position: Position::Closed(section.witness),
+            }));
+            let curve = geom.add_curve(GeomCurve::Intersection(IntersectionCurve {
+                surfaces: [a, b],
+                witness,
+            }));
+            return Ok(self.placed_edge(e, curve, sense, [start, end], line));
         }
         let curve = match &e.curve {
             Curve::Retained(source) => return Err(source.admission_refusal()),
@@ -655,6 +695,9 @@ impl Builder<'_> {
                 Some(rebuilt) => rebuilt.clone(),
                 None => return Err(unsupported(&e.edge, "ELLIPSE")),
             },
+            // A cone and a flat meet in a hyperbola that no decimal holds, so a
+            // written one is only ever built from its two faces.
+            Curve::Hyperbola(..) => return Err(unsupported(&e.edge, "HYPERBOLA")),
             Curve::BSpline(_) => crate::spline_build::curve(e, &mut self.dec)?,
         };
         // A line or ellipse rebuilt on its faces' carriers replaces the
@@ -670,7 +713,19 @@ impl Builder<'_> {
             return Ok((*id, *ends, ends[0] != Some(start)));
         }
         let curve = self.model.geom_mut().add_curve(curve);
-        let ends = if ring {
+        Ok(self.placed_edge(e, curve, sense, [start, end], line))
+    }
+
+    /// Adds an edge on a curve that stands in the model.
+    fn placed_edge(
+        &mut self,
+        e: &OrientedEdge,
+        curve: CurveId,
+        sense: Sense,
+        [start, end]: [VertexId; 2],
+        line: bool,
+    ) -> (EdgeId, [Option<VertexId>; 2], bool) {
+        let ends = if start == end {
             [None, None]
         } else {
             [Some(start), Some(end)]
@@ -683,11 +738,12 @@ impl Builder<'_> {
             tolerance: None,
         });
         if line {
-            self.segments.insert(key, (id, ends));
+            self.segments
+                .insert((start.min(end), start.max(end)), (id, ends));
         } else {
             self.edges.insert(e.edge.clone(), (id, ends));
         }
-        Ok((id, ends, false))
+        (id, ends, false)
     }
 
     fn face(
@@ -696,8 +752,17 @@ impl Builder<'_> {
         origins: Vec<Origin>,
     ) -> Result<catallax_topology::FaceId, BuildRefusal> {
         let at_face = |error| BuildRefusal::at_face(error, face);
-        let geom = self.surface(face).map_err(at_face)?;
-        let surface = self.model.geom_mut().add_surface(geom);
+        let rebuilt = self
+            .derived
+            .clone()
+            .filter(|derived| derived.surfaces.contains_key(&face.name));
+        let surface = match rebuilt {
+            Some(derived) => self.carrier(&face.name, &derived),
+            None => {
+                let geom = self.surface(face).map_err(at_face)?;
+                self.model.geom_mut().add_surface(geom)
+            }
+        };
         // Spheres and tori are closed. A face on one whose bounds reduce to
         // seams, or to one vertex loop, is the complete surface: no loops.
         let closed = matches!(face.surface, Surface::Sphere(..) | Surface::Torus(..));
@@ -751,7 +816,7 @@ impl Builder<'_> {
                     let rebuilt_curve = self
                         .derived
                         .as_ref()
-                        .is_some_and(|derived| derived.curves.contains_key(&e.edge));
+                        .is_some_and(|derived| derived.replaces(&e.edge));
                     let spline_surface = matches!(face.surface, Surface::BSpline(_));
                     let spline_edge = matches!(e.curve, Curve::BSpline(_));
                     if !self.scratch || spline_surface || spline_edge {
@@ -1164,7 +1229,7 @@ fn on_written_curve(curve: &Curve, p: &Vec3) -> bool {
             let rel = sub(p, &c.origin);
             dot(&rel, &c.axis).is_zero() && dot(&rel, &rel) == r * r
         }
-        Curve::Ellipse(..) | Curve::BSpline(_) | Curve::Retained(_) => false,
+        Curve::Ellipse(..) | Curve::Hyperbola(..) | Curve::BSpline(_) | Curve::Retained(_) => false,
     }
 }
 

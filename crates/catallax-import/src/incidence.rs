@@ -185,7 +185,9 @@ fn point_curve(p: &Vec3, curve: &Curve, dec: &mut Decider) -> Result<Bounds, Ref
             (Real::from_rational(h2) + radial.square()).sqrt()
         }
         Curve::BSpline(s) => return point_spline(p, &s.geometry.to_curve(dec)?, dec),
-        Curve::Ellipse(..) => return Err(error("ellipse endpoint distance is not covered")),
+        Curve::Ellipse(..) | Curve::Hyperbola(..) => {
+            return Err(error("conic endpoint distance is not covered"));
+        }
     };
     let enclosure = dec.enclose_budgeted_at(&value, BITS)?;
     Ok(Bounds {
@@ -430,7 +432,9 @@ fn spans(edge: &OrientedEdge, dec: &mut Decider) -> Result<(Vec<Span>, bool), Re
             }
             Ok((spans, false))
         }
-        Curve::Ellipse(..) => Err(error("ellipse/surface distance is not covered")),
+        Curve::Ellipse(..) | Curve::Hyperbola(..) => {
+            Err(error("conic/surface distance is not covered"))
+        }
     }
 }
 

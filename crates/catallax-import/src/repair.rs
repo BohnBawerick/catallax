@@ -99,6 +99,9 @@ pub fn apply_source(
     // Every attempt below may rebuild rounded vertices and edges on their
     // exact carriers; see `build::derived`.
     let _rebuild = crate::build::derived::scope();
+    // The faces are checked before the repairs and again by the build. Their
+    // pairs are proved once.
+    let _verdicts = crate::intersect::verdict_scope();
     let sha = sha256_hex(source);
     let mut candidate = model.clone();
     let exact = format.read(source).and_then(|file| {
@@ -874,6 +877,9 @@ fn canonical_faces(out: &mut String, faces: &[crate::Face]) {
                     Curve::Line(o, d) => format!("line {}|{}", v3(o), v3(d)),
                     Curve::Circle(p, r) => format!("circle {} {r}", placement(p)),
                     Curve::Ellipse(p, a, b) => format!("ellipse {} {a} {b}", placement(p)),
+                    Curve::Hyperbola(p, a, b) => {
+                        format!("hyperbola {} {a} {b}", placement(p))
+                    }
                     Curve::BSpline(c) => format!(
                         "spline {} {} {} {}|{}",
                         c.geometry.degree(),

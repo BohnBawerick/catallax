@@ -433,7 +433,13 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
                     }
                 }
             }
-            Curve::BSpline(_) => return None,
+            // Only a cone's flats and the cone itself end on a hyperbola.
+            Curve::Hyperbola(c, a, b) if axial.is_none() => boxes.push(crate::hyperbola::bounds(
+                c,
+                [a, b],
+                [&e.start.point, &e.end.point],
+            )),
+            Curve::Hyperbola(..) | Curve::BSpline(_) => return None,
         }
     }
     let planar = matches!(face.surface, Surface::Plane(_));

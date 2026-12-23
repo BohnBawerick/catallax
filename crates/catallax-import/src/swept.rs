@@ -35,6 +35,15 @@ fn curve_range(
             .expect("two endpoints"),
         Curve::BSpline(curve) => projection_range(curve.geometry.controls(), direction, dec)?
             .expect("validated source controls"),
+        Curve::Hyperbola(placement, a, b) => {
+            dec.charge_work(3).map_err(spline::source_error)?;
+            crate::hyperbola::range(
+                placement,
+                [a, b],
+                [&edge.start.point, &edge.end.point],
+                direction,
+            )
+        }
         Curve::Circle(placement, radius) | Curve::Ellipse(placement, radius, _) => {
             let radius = if let Curve::Ellipse(_, a, b) = &edge.curve {
                 a.max(b)

@@ -22,7 +22,8 @@
 //! refitted cylinder rims keep their recorded repairs. A solid that the
 //! binary-noise cleanup alone would bring onto its carriers is left to that
 //! cleanup, which records its change. A solid with a miss this cannot rebuild
-//! is left as written.
+//! is left as written, unless [`meeting`] rebuilds the whole of it: a solid
+//! with hyperbolas, ellipses or ring faces.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +36,8 @@ use catallax_shapes::{
     Circle, Curve as GeomCurve, CurveId, Ellipse, Line, Point3, SurfaceId, Vector3,
 };
 use catallax_topology::Model;
+
+mod meeting;
 
 use super::{Builder, check_on_surface, on_written_curve, point, vector};
 use crate::{Curve, Face as StepFace, ImportRefusal, OrientedEdge, Placement, Surface, Vec3};
@@ -52,11 +55,37 @@ fn gap() -> Rational {
 pub(crate) struct Derived {
     /// Exact positions by written position.
     pub points: BTreeMap<Vec3, Point3>,
+    /// Carriers by face name, for a face that must stand in the model before
+    /// its neighbour's edges do.
+    pub surfaces: BTreeMap<String, catallax_shapes::Surface>,
     /// Exact lines by edge name, running the way the written lines run.
     pub curves: BTreeMap<String, GeomCurve>,
+    /// Edges held as one component of their two faces' intersection, by edge
+    /// name.
+    pub sections: BTreeMap<String, Section>,
+    /// Whether every edge and vertex of the solid lies exactly on its faces, so
+    /// that no face needs a repair.
+    pub whole: bool,
     /// Names of the faces with a rebuilt vertex or edge. Their written
     /// boundaries lie within 1 nm of the built ones, not on them.
     pub faces: BTreeSet<String>,
+}
+
+impl Derived {
+    /// Whether this edge's written curve is replaced.
+    pub(crate) fn replaces(&self, edge: &str) -> bool {
+        self.curves.contains_key(edge) || self.sections.contains_key(edge)
+    }
+}
+
+/// The component of two faces' intersection through one of its points. It runs
+/// the way the intersection of the first face with the second does.
+#[derive(Clone, Debug)]
+pub(crate) struct Section {
+    /// Names of the two faces.
+    pub faces: [String; 2],
+    /// A point of the component.
+    pub witness: Point3,
 }
 
 /// A box grown by 1 nm on every side, for a face whose written boundary may
@@ -121,7 +150,11 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
     }
     let mut dec = Decider::default();
     dec.set_deadline(crate::request::or_import(deadline));
-    let derived = derive(faces, &mut dec).ok().flatten().map(Rc::new);
+    let derived = derive(faces, &mut dec)
+        .ok()
+        .flatten()
+        .or_else(|| meeting::derive(faces, &mut dec).ok().flatten())
+        .map(Rc::new);
     KEPT.with(|kept| {
         if let Some(kept) = kept.borrow_mut().as_mut() {
             kept.push((faces.to_vec(), derived.clone()));
@@ -247,7 +280,10 @@ fn cleanup_suffices(faces: &[StepFace]) -> bool {
                     placement(p);
                     clean(r);
                 }
-                Curve::Ellipse(..) | Curve::BSpline(_) | Curve::Retained(_) => {}
+                Curve::Ellipse(..)
+                | Curve::Hyperbola(..)
+                | Curve::BSpline(_)
+                | Curve::Retained(_) => {}
             }
             e.start
                 .point
@@ -492,7 +528,10 @@ fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refu
     }
     Ok(Some(Derived {
         points,
+        surfaces: BTreeMap::new(),
         curves,
+        sections: BTreeMap::new(),
+        whole: false,
         faces: touched
             .into_iter()
             .map(|index| faces[index].name.clone())

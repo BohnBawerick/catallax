@@ -28,6 +28,7 @@ mod gap;
 /// Retained STEP geometry declarations for tolerant import.
 pub mod geometry_source;
 mod hull;
+mod hyperbola;
 mod iges;
 /// The explicit IGES repair route: a caller's policy, the record and the derived bodies.
 pub mod iges_repair;

@@ -936,6 +936,11 @@ fn piece_box(piece: &Piece) -> Option<Bounds3> {
         Curve::Line(..) => points_box([&piece.start, &piece.end]),
         Curve::Circle(place, radius) => Some(around(&place.origin, radius)),
         Curve::Ellipse(place, a, b) => Some(around(&place.origin, &a.clone().max(b.clone()))),
+        Curve::Hyperbola(place, a, b) => Some(crate::hyperbola::bounds(
+            place,
+            [a, b],
+            [&piece.start, &piece.end],
+        )),
         Curve::BSpline(spline) => points_box(spline.geometry.controls()),
         Curve::Retained(_) => None,
     }

@@ -101,6 +101,9 @@ pub enum Curve {
     Circle(Placement, Rational),
     /// `ELLIPSE` with semi-axes along the reference direction and perpendicular to it.
     Ellipse(Placement, Rational, Rational),
+    /// `HYPERBOLA`: the branch that opens along the reference direction, with
+    /// its semi-axes along that direction and perpendicular to it.
+    Hyperbola(Placement, Rational, Rational),
     /// Exact finite B-spline source data.
     BSpline(StepSplineCurve),
 }
@@ -317,6 +320,7 @@ pub(crate) fn source_curve(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .curve(id)
 }
@@ -331,6 +335,7 @@ pub(crate) fn source_placement(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .placement(id)
 }
@@ -346,6 +351,7 @@ pub(crate) fn source_revolution(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .revolution_source(id)
 }
@@ -361,6 +367,7 @@ pub(crate) fn source_axial_ellipse(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .axial_ellipse(id)
 }
@@ -380,6 +387,7 @@ pub(crate) fn source_surface(
         scale: scale.clone(),
         dec,
         body,
+        built: false,
     };
     if reader
         .entity(id)?
@@ -411,6 +419,9 @@ struct Reader<'a> {
     dec: &'a Decider,
     /// The model being read. Its representation context sets the plane-angle unit.
     body: Option<u64>,
+    /// Whether geometry that only an exact build can place is read too. The
+    /// checked and numerical admissions keep it as its source carrier.
+    built: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -420,6 +431,7 @@ impl<'a> Reader<'a> {
             scale: length_scale(g, dec)?,
             dec,
             body: None,
+            built: true,
         })
     }
 
@@ -430,6 +442,7 @@ impl<'a> Reader<'a> {
             scale: self.scale.clone(),
             dec: self.dec,
             body: Some(body),
+            built: self.built,
         }
     }
 
@@ -753,6 +766,11 @@ impl<'a> Reader<'a> {
             }
             "CIRCLE" => Curve::Circle(self.placement(reference(a, 1)?)?, self.positive(a, 2)?),
             "ELLIPSE" => Curve::Ellipse(
+                self.placement(reference(a, 1)?)?,
+                self.positive(a, 2)?,
+                self.positive(a, 3)?,
+            ),
+            "HYPERBOLA" if self.built => Curve::Hyperbola(
                 self.placement(reference(a, 1)?)?,
                 self.positive(a, 2)?,
                 self.positive(a, 3)?,

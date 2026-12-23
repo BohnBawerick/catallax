@@ -599,3 +599,73 @@ fn a_turned_block_with_a_bore_imports_exactly() {
     let source = f.solid(&faces);
     close(exact_volume(&source), 12. * 9. * 6. - PI * 4. * 6.);
 }
+
+/// A half-round bar at no particular angle. Its ends are flats with two edges,
+/// whose rounded lines and arcs meet a hair off both common corners. The
+/// approximate reading must not take the second corner for a crossing.
+#[test]
+fn a_loop_of_two_edges_is_not_a_crossing() {
+    for turn in [0.3f64, 1.1, 2.7] {
+        let (radius, height) = (2.7, 5.);
+        let (s, c) = turn.sin_cos();
+        let mut f = File::default();
+        let ends: Vec<[(usize, P); 2]> = [0., height]
+            .iter()
+            .map(|&z| {
+                [1., -1.].map(|side| {
+                    let p = [side * radius * c, side * radius * s, z];
+                    (f.vertex(p), p)
+                })
+            })
+            .collect();
+        let rims: Vec<[usize; 2]> = ends
+            .iter()
+            .map(|[a, b]| {
+                let circle = f.on("CIRCLE", [[0., 0., a.1[2]], Z, X], &format!("{radius:?}"));
+                [f.edge(a.0, b.0, circle), f.segment(*b, *a)]
+            })
+            .collect();
+        let posts = [0, 1].map(|i| f.segment(ends[0][i], ends[1][i]));
+        let round = f.on(
+            "CYLINDRICAL_SURFACE",
+            [[0., 0., 0.], Z, X],
+            &format!("{radius:?}"),
+        );
+        let flat = f.on("PLANE", [ends[0][0].1, [s, -c, 0.], Z], "");
+        let bottom = f.on("PLANE", [[0., 0., 0.], DOWN, X], "");
+        let top = f.on("PLANE", [[0., 0., height], Z, X], "");
+        let [low, high] = [rims[0], rims[1]];
+        let faces = [
+            f.face(
+                round,
+                &[vec![
+                    (low[0], true),
+                    (posts[1], true),
+                    (high[0], false),
+                    (posts[0], false),
+                ]],
+                true,
+            ),
+            f.face(
+                flat,
+                &[vec![
+                    (low[1], true),
+                    (posts[0], true),
+                    (high[1], false),
+                    (posts[1], false),
+                ]],
+                true,
+            ),
+            f.face(bottom, &[vec![(low[1], false), (low[0], false)]], true),
+            f.face(top, &[vec![(high[0], true), (high[1], true)]], true),
+        ];
+        let source = f.solid(&faces);
+        let read = catallax_import::tolerant::admission::import_step(
+            &source,
+            &sha256_hex(&source),
+            Default::default(),
+            &mut Decider::default(),
+        );
+        assert_eq!(read.unwrap().bodies().len(), 1, "turned by {turn}");
+    }
+}

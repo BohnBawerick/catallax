@@ -289,7 +289,7 @@ impl StepFile {
 
 /// Reads and recognizes a Part 21 file.
 pub fn read_step(bytes: &[u8]) -> Result<StepFile, ImportRefusal> {
-    read_step_with_decider(bytes, &Decider::default())
+    read_step_with_decider(bytes, &crate::request::decider())
 }
 
 /// Reads exact source geometry using caller-owned cancellation and work policy.

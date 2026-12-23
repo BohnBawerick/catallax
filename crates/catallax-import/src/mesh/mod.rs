@@ -15,8 +15,10 @@
 pub mod boolean;
 pub(crate) mod bvh;
 pub mod decimate;
+pub mod fit;
 pub(crate) mod parse;
 mod predicates;
+pub mod skin;
 
 use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 
@@ -224,6 +226,50 @@ fn perturbed_yz(a: P, b: P, q: P) -> Sign {
         Sign::Zero => (&b.e[1] - &a.e[1]).sign(),
         s => s,
     }
+}
+
+/// The winding number at `q` counted in binary64 along a perturbed ray towards
+/// +x. It carries no proof and may be wrong near the surface.
+fn count_along_x(tree: &Bvh, q: [f64; 3], corners: impl Fn(u32) -> [[f64; 3]; 3]) -> i64 {
+    let query = ([q[0], q[1], q[2]], [f64::INFINITY, q[1], q[2]]);
+    let sign = |x: f64| i32::from(x > 0.0) - i32::from(x < 0.0);
+    let orient = |a: [f64; 3], b: [f64; 3]| {
+        let base = sign((b[1] - a[1]) * (q[2] - a[2]) - (b[2] - a[2]) * (q[1] - a[1]));
+        match (base, sign(a[2] - b[2])) {
+            (0, 0) => sign(b[1] - a[1]),
+            (0, tie) => tie,
+            (base, _) => base,
+        }
+    };
+    let mut winding = 0;
+    tree.query(&query, |t| {
+        let [a, b, c] = corners(t);
+        let area = sign((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]));
+        if area == 0
+            || [(a, b), (b, c), (c, a)]
+                .iter()
+                .any(|&(x, y)| orient(x, y) != area)
+        {
+            return true;
+        }
+        let n: [f64; 3] = {
+            let (u, v) = (
+                std::array::from_fn::<f64, 3, _>(|i| b[i] - a[i]),
+                std::array::from_fn::<f64, 3, _>(|i| c[i] - a[i]),
+            );
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        let side = (q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1] + (q[2] - a[2]) * n[2];
+        if sign(side) == -area {
+            winding += i64::from(area);
+        }
+        true
+    });
+    winding
 }
 
 /// The result of the boundary-or-crossing walk along one ray.
@@ -899,45 +945,9 @@ impl ClosedMesh {
     pub fn fast_winding(&self, p: [f64; 3]) -> i64 {
         let s = self.scale.to_f64_nearest();
         let q = p.map(|x| x / s);
-        let query = ([q[0], q[1], q[2]], [f64::INFINITY, q[1], q[2]]);
-        let sign = |x: f64| i32::from(x > 0.0) - i32::from(x < 0.0);
-        let orient = |a: [f64; 3], b: [f64; 3]| {
-            let base = sign((b[1] - a[1]) * (q[2] - a[2]) - (b[2] - a[2]) * (q[1] - a[1]));
-            match (base, sign(a[2] - b[2])) {
-                (0, 0) => sign(b[1] - a[1]),
-                (0, tie) => tie,
-                (base, _) => base,
-            }
-        };
-        let mut winding = 0;
-        self.tree.query(&query, |t| {
-            let [a, b, c] = self.triangles[t as usize].map(|v| self.approx[v as usize]);
-            let area = sign((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]));
-            if area == 0
-                || [(a, b), (b, c), (c, a)]
-                    .iter()
-                    .any(|&(x, y)| orient(x, y) != area)
-            {
-                return true;
-            }
-            let n: [f64; 3] = {
-                let (u, v) = (
-                    std::array::from_fn::<f64, 3, _>(|i| b[i] - a[i]),
-                    std::array::from_fn::<f64, 3, _>(|i| c[i] - a[i]),
-                );
-                [
-                    u[1] * v[2] - u[2] * v[1],
-                    u[2] * v[0] - u[0] * v[2],
-                    u[0] * v[1] - u[1] * v[0],
-                ]
-            };
-            let side = (q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1] + (q[2] - a[2]) * n[2];
-            if sign(side) == -area {
-                winding += i64::from(area);
-            }
-            true
-        });
-        winding
+        count_along_x(&self.tree, q, |t| {
+            self.triangles[t as usize].map(|v| self.approx[v as usize])
+        })
     }
 
     /// Exact squared distance from a point in scaled mesh coordinates to the

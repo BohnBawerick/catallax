@@ -1,5 +1,5 @@
 //! A full cylindrical band refitted to two unchanged, complete circular rims.
-use catallax_numbers::{Decider, Rational, Sign};
+use catallax_numbers::{Rational, Sign};
 
 use crate::exact::is_zero;
 use crate::planar_arithmetic as a;
@@ -33,7 +33,7 @@ pub(crate) fn prepare(file: &StepFile) -> Result<Option<Prepared>, ImportRefusal
     let [(index, frame, radius)] = cylinders.as_slice() else {
         return Ok(None);
     };
-    let mut dec = Decider::default();
+    let mut dec = crate::request::decider();
     let normal2 = a::dot(&frame.axis, &frame.axis, &mut dec)?;
     if normal2.is_zero() {
         return Ok(None);

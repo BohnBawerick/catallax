@@ -268,6 +268,7 @@ pub(crate) fn check_faces_with_deadline(
     prepared: Option<crate::curved::Scratch>,
     deadline: Option<std::time::Instant>,
 ) -> Result<(), BuildRefusal> {
+    let deadline = crate::request::or_import(deadline);
     let built = prepared.is_some();
     if let Some(verdict) = verdicts::find(name, built, faces) {
         return verdict;
@@ -414,7 +415,11 @@ fn check_pairs(
             poly(face).map_err(|error| BuildRefusal::at_face(error, face))
         })
         .collect::<Result<_, _>>()?;
+    let mut dec = catallax_numbers::Decider::default();
+    dec.set_deadline(deadline);
     for i in 0..polys.len() {
+        dec.check_deadline_if_set()
+            .map_err(|_| ImportRefusal::ResourceLimit)?;
         for j in i + 1..polys.len() {
             if let (Some(a), Some(b)) = (&polys[i], &polys[j])
                 && faces_intersect(a, b)
@@ -439,8 +444,6 @@ fn check_pairs(
         })
         .collect();
     let mut scratch = prepared.map(Ok);
-    let mut dec = catallax_numbers::Decider::default();
-    dec.set_deadline(deadline);
     let mut unverified: Option<(usize, usize, crate::curved::NotVerified)> = None;
     for i in 0..polys.len() {
         for j in i + 1..polys.len() {

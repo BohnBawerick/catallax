@@ -170,7 +170,7 @@ pub fn apply_source(
                 &candidate,
                 *body,
                 &Accuracy::default(),
-                &mut Decider::default(),
+                &mut crate::request::decider(),
             )
             .map_err(|_| {
                 failed(
@@ -486,7 +486,7 @@ pub(crate) fn apply_file(
                 &scratch,
                 body,
                 &Accuracy::default(),
-                &mut Decider::default(),
+                &mut crate::request::decider(),
             )
             .map_err(|_| failed(id, "the repaired volume could not be measured"))?;
             if v.value.lo.sign() != catallax_numbers::Sign::Positive {
@@ -545,7 +545,7 @@ pub(crate) fn apply_file(
         cylinder_radius: Vec::new(),
         iges_repair: None,
     };
-    Decider::default()
+    crate::request::decider()
         .check_deadline()
         .map_err(|_| ImportRefusal::ResourceLimit)?;
     let comparison = crate::correspondence::SourceSnapshot::new(

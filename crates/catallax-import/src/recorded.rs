@@ -28,7 +28,7 @@
 //! Nothing binds the record to the geometry under it: the file is trusted as
 //! Parasolid trusts the edge and vertex tolerances of an XT file.
 
-use catallax_numbers::{Decider, Rational, Sign};
+use catallax_numbers::{Rational, Sign};
 
 /// The stamp every numerical export begins its description with.
 const STAMP: &str = "catallax numerical approximate";
@@ -148,7 +148,8 @@ pub(crate) fn in_graph(
     written: &WrittenTolerance,
     graph: &crate::part21::Graph,
 ) -> Option<RecordedTolerance> {
-    let mm_per_unit = crate::recognize::source_length_scale(graph, &Decider::default()).ok()?;
+    let mm_per_unit =
+        crate::recognize::source_length_scale(graph, &crate::request::decider()).ok()?;
     written.in_millimetres(&mm_per_unit)
 }
 

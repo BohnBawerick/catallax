@@ -32,7 +32,7 @@ pub(crate) fn refused(
 ) -> ImportRefusal {
     let reason = reason.into();
     let measured = (|| -> Result<_, ImportRefusal> {
-        let mut d = Decider::default();
+        let mut d = crate::request::decider();
         a::checkpoint(&mut d)?;
         let mut residual = None;
         if distance2.is_none()
@@ -89,11 +89,11 @@ pub(crate) fn refused(
 }
 
 fn budget() -> Result<(), ImportRefusal> {
-    a::checkpoint(&mut Decider::default())
+    a::checkpoint(&mut crate::request::decider())
 }
 
 fn off_plane(face: &Face) -> Result<bool, ImportRefusal> {
-    let mut d = Decider::default();
+    let mut d = crate::request::decider();
     a::checkpoint(&mut d)?;
     if !linear(face) {
         return Ok(false);
@@ -115,7 +115,7 @@ fn off_plane(face: &Face) -> Result<bool, ImportRefusal> {
 }
 
 fn refit_lines(solid: &Solid, result: &mut Solid) -> Result<(), ImportRefusal> {
-    let mut d = Decider::default();
+    let mut d = crate::request::decider();
     for (before, face) in solid.faces.iter().zip(&mut result.faces) {
         for edge in face.loops.iter_mut().flat_map(|b| &mut b.edges) {
             a::checkpoint(&mut d)?;
@@ -236,7 +236,7 @@ fn refit_face(face: &mut Face, d: &mut Decider) -> Result<bool, ImportRefusal> {
 }
 
 fn refit(solid: &Solid) -> Result<Solid, ImportRefusal> {
-    let mut d = Decider::default();
+    let mut d = crate::request::decider();
     let mut result = solid.clone();
     for (before, face) in solid.faces.iter().zip(&mut result.faces) {
         a::checkpoint(&mut d)?;
@@ -256,7 +256,7 @@ fn refit(solid: &Solid) -> Result<Solid, ImportRefusal> {
 }
 
 fn project(point: &Vec3, planes: &[&Placement]) -> Result<Option<Vec3>, ImportRefusal> {
-    let mut d = Decider::default();
+    let mut d = crate::request::decider();
     let planes: Vec<_> = planes.iter().map(|p| (*p).clone()).collect();
     let result = match crate::incidence_repair::project(point, &planes, &mut d) {
         Ok(p) => p,
@@ -274,7 +274,7 @@ fn project(point: &Vec3, planes: &[&Placement]) -> Result<Option<Vec3>, ImportRe
 }
 
 fn snap(solid: &Solid) -> Result<Solid, ImportRefusal> {
-    let mut d = Decider::default();
+    let mut d = crate::request::decider();
     let mut uses: BTreeMap<Vec3, Vec<usize>> = BTreeMap::new();
     let mut fixed = BTreeSet::new();
     for (fi, face) in solid.faces.iter().enumerate() {

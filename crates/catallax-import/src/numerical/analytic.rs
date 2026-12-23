@@ -1357,7 +1357,7 @@ pub(super) fn import(
         .into());
     }
     dec.charge_work(parsed.byte_len())?;
-    let file = parsed.certified_view(&Decider::default())?;
+    let file = parsed.certified_view(&crate::request::decider())?;
     admit_definition(
         cap,
         &file,

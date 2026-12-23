@@ -120,7 +120,7 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
         return derived;
     }
     let mut dec = Decider::default();
-    dec.set_deadline(deadline);
+    dec.set_deadline(crate::request::or_import(deadline));
     let derived = derive(faces, &mut dec).ok().flatten().map(Rc::new);
     KEPT.with(|kept| {
         if let Some(kept) = kept.borrow_mut().as_mut() {

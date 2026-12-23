@@ -330,7 +330,7 @@ pub(crate) fn prepare(
         return crate::incidence_curved::prepare(source, deadline);
     }
     let mut dec = Decider::default();
-    dec.set_deadline(deadline);
+    dec.set_deadline(crate::request::or_import(deadline));
     checkpoint(&mut dec)?;
     let mut vertices: BTreeMap<Vec3, Vec<Placement>> = BTreeMap::new();
     let mut planes: BTreeMap<String, Vec<Placement>> = BTreeMap::new();

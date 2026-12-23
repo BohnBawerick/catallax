@@ -710,7 +710,7 @@ fn measure_faces<'a>(
             detail: "saved incidence entities are absent from source".into(),
         })?;
     let mut dec = Decider::default();
-    dec.set_deadline(deadline);
+    dec.set_deadline(crate::request::or_import(deadline));
     let measured = (|| {
         if step == "vertex_surface_incidence" {
             let mut lower = Rational::zero();

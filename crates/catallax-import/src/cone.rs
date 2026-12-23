@@ -169,7 +169,7 @@ pub(crate) fn rim_cone(face: &Face) -> Result<Option<RimCone>, ImportRefusal> {
         // without a complete rim, repeated seam or explicit vertex loop.
         let mut candidates = Vec::new();
         let mut generators = BTreeMap::<Vec3, Vec<&Vec3>>::new();
-        let mut dec = catallax_numbers::Decider::default();
+        let mut dec = crate::request::decider();
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
             dec.charge_work(1)
                 .map_err(|_| ImportRefusal::ResourceLimit)?;

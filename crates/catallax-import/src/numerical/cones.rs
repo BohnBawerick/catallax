@@ -17,7 +17,7 @@ pub(super) fn eligible(
         _ => return Ok(false),
     };
     dec.charge_work(parsed.byte_len())?;
-    let file = parsed.certified_view(&Decider::default())?;
+    let file = parsed.certified_view(&crate::request::decider())?;
     in_file(&file, entity, dec)
 }
 

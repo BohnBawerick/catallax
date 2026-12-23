@@ -1257,21 +1257,20 @@ fn check_on_surface(face: &StepFace, e: &OrientedEdge) -> Result<(), ImportRefus
         (Surface::Torus(p, major, minor), Curve::Circle(c, cr)) => {
             // Besides the parallels a ring holds two kinds of circle. A meridian
             // is centred on the spine circle, in a plane through the axis. A
-            // Villarceau circle is centred on the ring with the major radius,
-            // its plane leaning by the angle whose sine is minor / major.
+            // Villarceau circle has the major radius. Its plane goes through
+            // the ring's centre and leans by the angle whose sine is
+            // minor / major. Its own centre is the minor radius away, where
+            // that plane cuts the ring's middle plane.
             let (h2, d2) = height_and_distance(p, &c.origin);
             let lean = dot(&c.axis, &p.axis);
             let norms = &dot(&c.axis, &c.axis) * &dot(&p.axis, &p.axis);
-            let meridian = lean.is_zero()
-                && dot(&c.axis, &sub(&c.origin, &p.origin)).is_zero()
-                && h2.is_zero()
-                && d2 == major * major
-                && cr == minor;
-            let villarceau = d2.is_zero()
+            let level = h2.is_zero() && dot(&c.axis, &sub(&c.origin, &p.origin)).is_zero();
+            let meridian = lean.is_zero() && d2 == major * major && cr == minor;
+            let villarceau = d2 == minor * minor
                 && cr == major
                 && &(&lean * &lean) * &(major * major)
                     == &norms * &(&(major * major) - &(minor * minor));
-            meridian || villarceau
+            level && (meridian || villarceau)
         }
         (Surface::TorusSheet(..), Curve::Circle(..)) => false,
         _ => {
@@ -1655,7 +1654,8 @@ mod tests {
         );
         // A flat that touches a 5 by 3 ring at two points meets it in two
         // circles of radius 5, whose centres are 3 either side of its own.
-        for (radius, ok) in [("5", true), ("4", false)] {
+        // The circle of that size and lean about the ring's centre is off it.
+        for (y, radius, ok) in [("3", "5", true), ("3", "4", false), ("0", "5", false)] {
             assert_eq!(
                 on(
                     Surface::Torus(
@@ -1663,10 +1663,10 @@ mod tests {
                         q("5"),
                         q("3"),
                     ),
-                    &circle(["0", "3", "0"], ["-3", "0", "4"], ["0", "1", "0"], radius)
+                    &circle(["0", y, "0"], ["-3", "0", "4"], ["0", "1", "0"], radius)
                 ),
                 Some(ok),
-                "{radius}"
+                "{y} {radius}"
             );
         }
     }

@@ -1,6 +1,10 @@
-//! Scene meshes become checked solids that take measurements, fillets and cuts.
+//! Scene meshes and USD `BrepArray` data become checked solids that take
+//! measurements, fillets and cuts.
 
-use catallax_app::scene::{FitOptions, MeshSolid, SceneMesh, SolidFile, solid_from_mesh};
+use catallax_app::scene::{
+    BrepArray, CurveKind, FitOptions, Frames, MeshSolid, SceneMesh, SolidFile, SplineSurfaces,
+    SurfaceKind, solid_from_mesh, solids_from_brep_array,
+};
 use catallax_features::{Built, ImportFiles, evaluate, evaluate_with_files};
 use catallax_measure::{Accuracy, volume};
 use catallax_mesh::{MeshOptions, mesh_body};
@@ -322,4 +326,168 @@ fn a_noisy_mesh_fits_within_the_tolerance() {
     let solid = solid(&(points, triangles), 1000.0).unwrap();
     assert_eq!(kinds(&solid), "6 1 0 0 0");
     assert!(solid.deviation_mm > 0.001 && solid.deviation_mm <= 0.05);
+}
+
+fn frame(origin: [f64; 3], axis: [f64; 3], x: [f64; 3], into: &mut Frames) {
+    into.origin.push(origin);
+    into.axis.push(axis);
+    into.ref_direction.push(x);
+}
+
+/// A drum 4 cm across and 3 cm tall: one wall with its seam and two caps.
+fn drum() -> BrepArray {
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut a = BrepArray {
+        region_count: vec![2],
+        region_shell_count: vec![1, 1],
+        region_solid: vec![false, true],
+        shell_faceuse_count: vec![3, 3],
+        faceuse_face: vec![0, 1, 2, 0, 1, 2],
+        faceuse_same: vec![true, true, true, false, false, false],
+        face_loop_count: vec![1, 1, 1],
+        face_surface: vec![
+            SurfaceKind::Cylinder,
+            SurfaceKind::Plane,
+            SurfaceKind::Plane,
+        ],
+        loop_edgeuse_count: vec![4, 1, 1],
+        loop_vertex: vec![0, 0, 0],
+        // The wall: bottom rim, up the seam, top rim back, down the seam.
+        edgeuse_edge: vec![0, 2, 1, 2, 0, 1],
+        edgeuse_same: vec![true, true, false, false, false, true],
+        edge_curve: vec![CurveKind::Circle, CurveKind::Circle, CurveKind::Line],
+        edge_range: vec![
+            0.0,
+            std::f64::consts::TAU,
+            0.0,
+            std::f64::consts::TAU,
+            0.0,
+            3.0,
+        ],
+        edge_vertices: vec![[0, 0], [1, 1], [0, 1]],
+        vertices: vec![[2.0, 0.0, 0.0], [2.0, 0.0, 3.0]],
+        cylinder_radius: vec![2.0],
+        circle_radius: vec![2.0, 2.0],
+        line_origin: vec![[2.0, 0.0, 0.0]],
+        line_direction: vec![z],
+        ..BrepArray::default()
+    };
+    frame([0.0; 3], z, x, &mut a.cylinders);
+    frame([0.0; 3], [0.0, 0.0, -1.0], x, &mut a.planes);
+    frame([0.0, 0.0, 3.0], z, x, &mut a.planes);
+    frame([0.0; 3], z, x, &mut a.circles);
+    frame([0.0, 0.0, 3.0], z, x, &mut a.circles);
+    a
+}
+
+/// A 2 by 3 by 4 box whose top is a bilinear spline patch.
+fn spline_topped_box() -> BrepArray {
+    let (vertices, _) = box_mesh([2.0, 3.0, 4.0]);
+    // Outward loops of corners: bottom, top, then the sides.
+    let loops: [[u32; 4]; 6] = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let mut a = BrepArray {
+        region_count: vec![2],
+        region_shell_count: vec![1, 1],
+        region_solid: vec![false, true],
+        shell_faceuse_count: vec![6, 6],
+        faceuse_face: (0..6).chain(0..6).collect(),
+        faceuse_same: [[true; 6], [false; 6]].concat(),
+        face_loop_count: vec![1; 6],
+        loop_edgeuse_count: vec![4; 6],
+        loop_vertex: vec![0; 6],
+        vertices: vertices.clone(),
+        ..BrepArray::default()
+    };
+    for (f, lp) in loops.iter().enumerate() {
+        for i in 0..4 {
+            let (p, q) = (lp[i], lp[(i + 1) % 4]);
+            let ends = [p.min(q), p.max(q)];
+            let e = a.edge_vertices.iter().position(|e| *e == ends);
+            let e = e.unwrap_or_else(|| {
+                let [s, t] = ends.map(|v| vertices[v as usize]);
+                let d: [f64; 3] = std::array::from_fn(|k| t[k] - s[k]);
+                let long = d.iter().sum::<f64>();
+                a.edge_vertices.push(ends);
+                a.edge_curve.push(CurveKind::Line);
+                a.edge_range.extend([0.0, long]);
+                a.line_origin.push(s);
+                a.line_direction.push(d.map(|x| x / long));
+                a.edge_vertices.len() - 1
+            });
+            a.edgeuse_edge.push(e as u32);
+            a.edgeuse_same.push(p < q);
+        }
+        if f == 1 {
+            a.face_surface.push(SurfaceKind::Spline);
+            a.spline_surfaces = SplineSurfaces {
+                control_vertices: [4, 6, 5, 7].map(|v: usize| vertices[v]).into(),
+                u_vertex_count: vec![2],
+                v_vertex_count: vec![2],
+                u_order: vec![2],
+                v_order: vec![2],
+                u_knots: vec![0.0, 0.0, 1.0, 1.0],
+                v_knots: vec![0.0, 0.0, 1.0, 1.0],
+                weights: vec![1.0; 4],
+            };
+        } else {
+            let axis = f / 2;
+            let k = [2, 1, 0][axis];
+            let mut normal = [0.0; 3];
+            normal[k] = if f % 2 == 0 { -1.0 } else { 1.0 };
+            let mut x = [0.0; 3];
+            x[(k + 1) % 3] = 1.0;
+            a.face_surface.push(SurfaceKind::Plane);
+            frame(vertices[lp[0] as usize], normal, x, &mut a.planes);
+        }
+    }
+    a
+}
+
+#[test]
+fn brep_array_data_gives_checked_solids() {
+    let pi = std::f64::consts::PI;
+    for (array, scale, want) in [
+        (drum(), 10.0, pi * 400.0 * 30.0),
+        (spline_topped_box(), 1.0, 24.0),
+    ] {
+        let mut made = solids_from_brep_array(&array, scale, &mut Decider::default()).unwrap();
+        let solid = made.remove(0).unwrap();
+        assert!(made.is_empty() && solid.takes_features && solid.skipped.is_empty());
+        let faces: Vec<u32> = solid.faces.iter().map(|f| f.1).collect();
+        assert_eq!(
+            faces,
+            (0..array.face_surface.len() as u32).collect::<Vec<_>>()
+        );
+        let step = json!({"id": "a", "op": "import_step", "pose": at("0", "0", "0"),
+            "file": {"name": "a.step", "sha256": solid.sha256}});
+        let files = ImportFiles::from([(solid.sha256.clone(), solid.step.as_slice())]);
+        let built = evaluate_with_files(&recipe(&[step]), &files, &mut Decider::default()).unwrap();
+        assert!((cubic_mm(&built) / want - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn brep_array_data_that_makes_no_solid_is_refused() {
+    let run = |a: &BrepArray| solids_from_brep_array(a, 1.0, &mut Decider::default());
+    let mut short = drum();
+    short.circle_radius.pop();
+    assert_eq!(run(&short).unwrap_err().code, "brep-array.size");
+    let mut stray = drum();
+    stray.edgeuse_edge[0] = 9;
+    assert_eq!(run(&stray).unwrap_err().code, "brep-array.index");
+    let inner = |a: &BrepArray| run(a).unwrap().remove(0).unwrap_err().code;
+    let mut sheet = drum();
+    sheet.region_solid = vec![false, false];
+    assert_eq!(inner(&sheet), "brep-array.no-solid");
+    // The top cap 1 unit above the wall's rim.
+    let mut gap = drum();
+    gap.planes.origin[1][2] = 4.0;
+    assert_eq!(inner(&gap), "brep-array.not-solid");
 }

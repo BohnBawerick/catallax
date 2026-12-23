@@ -1,4 +1,4 @@
-//! Checked solids from the closed meshes of a scene.
+//! Checked solids from scene geometry: closed meshes and USD `BrepArray` data.
 //!
 //! The caller reads the scene file. These entries take plain arrays, in the
 //! part's own frame, and answer with a file the recipe can import. Keep each
@@ -22,6 +22,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+pub use catallax_import::brep_array::{
+    BrepArray, BrepSolid, CurveKind, Frames, SplineCurves, SplineSurfaces, SurfaceKind,
+};
 use catallax_import::mesh::ClosedMesh;
 use catallax_import::mesh::fit::fit_solid;
 pub use catallax_import::mesh::fit::{FitOptions, FittedFace, FittedSurface, Unfitted};
@@ -239,4 +242,19 @@ pub fn solid_from_mesh(
         deviation_mm: 0.0,
         empty_triangles,
     })
+}
+
+/// Turns the arrays of a USD `BrepArray` prim into checked solids, one answer
+/// for each boundary representation it holds.
+///
+/// [`BrepSolid::step`] goes to an `import_step` step, and its faces are keyed
+/// with their index in the prim, so per-face materials can follow. Arrays that
+/// do not fit together refuse the whole prim. See
+/// [`solids`](catallax_import::brep_array::solids) for the refusals.
+pub fn solids_from_brep_array(
+    array: &BrepArray,
+    millimetres_per_unit: f64,
+    dec: &mut Decider,
+) -> Result<Vec<Result<BrepSolid, Refusal>>, Refusal> {
+    catallax_import::brep_array::solids(array, millimetres_per_unit, dec)
 }

@@ -10,6 +10,8 @@ mod wire;
 pub use wire::*;
 /// AP242 product definitions, occurrence placements, colour and semantic PMI.
 pub mod assembly;
+/// Solids from the arrays of a USD `BrepArray` prim.
+pub mod brep_array;
 mod build;
 mod clean;
 mod cone;

@@ -168,6 +168,46 @@ impl StepText {
         }
     }
 
+    /// A spline surface: rows of poles along u, each running along v.
+    pub fn spline_surface(
+        &mut self,
+        rows: &[&[Point]],
+        knots: [&[f64]; 2],
+        weights: Option<Vec<&[f64]>>,
+    ) -> u32 {
+        let degrees = format!(
+            "{},{}",
+            knots[0].len() - rows.len() - 1,
+            knots[1].len() - rows[0].len() - 1
+        );
+        let net: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let ids: Vec<u32> = row.iter().map(|&p| self.point(p)).collect();
+                list(&ids)
+            })
+            .collect();
+        let net = net.join(",");
+        let [(cu, ku), (cv, kv)] = knots.map(Self::knots);
+        let flags = ".UNSPECIFIED.,.F.,.F.,.F.";
+        match weights {
+            None => self.add(&format!(
+                "B_SPLINE_SURFACE_WITH_KNOTS('',{degrees},({net}),{flags},\
+                 {cu},{cv},{ku},{kv},.UNSPECIFIED.)"
+            )),
+            Some(w) => {
+                let w: Vec<String> = w.into_iter().map(Self::numbers).collect();
+                self.add(&format!(
+                    "(BOUNDED_SURFACE() B_SPLINE_SURFACE({degrees},({net}),{flags}) \
+                     B_SPLINE_SURFACE_WITH_KNOTS({cu},{cv},{ku},{kv},.UNSPECIFIED.) \
+                     GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({})) \
+                     REPRESENTATION_ITEM('') SURFACE())",
+                    w.join(",")
+                ))
+            }
+        }
+    }
+
     /// A bound that is one point: a whole sphere or torus, or a cone's tip.
     pub fn point_bound(&mut self, vertex: u32) -> u32 {
         let lp = self.add(&format!("VERTEX_LOOP('',#{vertex})"));

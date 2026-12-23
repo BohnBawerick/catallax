@@ -60,7 +60,7 @@ pub use preview::{
     ConstructionDisplay, ConstructionOptions, PreviewApplicationBody, PreviewDisplay,
     ProgressiveOptions, build_preview, construction_preview, preview_body,
 };
-/// Checked solids from scene meshes.
+/// Checked solids from scene meshes and USD `BrepArray` data.
 pub mod scene;
 pub mod soliddraft;
 pub mod step_assembly;

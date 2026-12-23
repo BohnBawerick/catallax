@@ -108,11 +108,14 @@ impl SourceSnapshot {
         file: StepFile,
         bodies: &[(String, BodyId)],
         left_open: &[String],
+        refitted: &BTreeSet<String>,
         model: &Model,
     ) -> Self {
         let unverified = left_open
             .iter()
             .cloned()
+            // A refitted solid is built on carriers its file does not hold.
+            .chain(refitted.iter().cloned())
             // Spline incidence repair currently returns marks but keeps
             // its accepted derivative private inside the strict builder.
             // Raw source definitions must not stand in for that result.
@@ -400,6 +403,7 @@ mod tests {
                 file,
                 &bodies,
                 &[],
+                &BTreeSet::new(),
                 &model,
             );
             compare_inner(&snapshot, &snapshot, &mut Decider::default())

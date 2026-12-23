@@ -562,6 +562,57 @@ fn an_unread_use_has_spent_its_work_on_the_edge() {
     assert_eq!(second_use(2 * once), Ok(once));
 }
 
+/// A place whose nearest-point search fails still opens and is named. The
+/// distance found bounds the gap there, so it is the tolerance, up to the
+/// import cap. Past the cap no tolerance is claimed.
+#[test]
+fn a_lost_search_is_named_and_bounds_its_gap_up_to_the_cap() {
+    use crate::tolerant::native::LOSE_SEARCHES;
+    use crate::tolerant::opened::{self, BodyView};
+    let dome = include_str!("../../../../tests/fixtures/rounded/swept-dome-off-its-axis.step");
+    // The first search leaves the upper rim 0.02 mm off as written, and
+    // 0.0094 mm off where the rim is 0.03 mm wider.
+    for (rim, claimed, tolerance) in [("1.0", 1, 0.0..1e-5), ("1.03", 2, 0.009..0.01)] {
+        let source = dome
+            .replace(
+                "#9=CARTESIAN_POINT('',(1.0,",
+                &format!("#9=CARTESIAN_POINT('',({rim},"),
+            )
+            .replace(
+                "#15=CIRCLE('',#14,1.0)",
+                &format!("#15=CIRCLE('',#14,{rim})"),
+            );
+        LOSE_SEARCHES.set(true);
+        let opened = opened::open_step(
+            source.as_bytes(),
+            &crate::sha256_hex(source.as_bytes()),
+            &catallax_recipe::StepId::new("dome").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        );
+        LOSE_SEARCHES.set(false);
+        let opened = opened.unwrap();
+        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+            panic!("an approximate solid: {:?}", opened.first_refusal())
+        };
+        // The dome meets both of its rims at places no search settled.
+        let named: Vec<_> = import
+            .evidence()
+            .warnings
+            .iter()
+            .filter(|warning| warning.code == "native-fit-unproved")
+            .collect();
+        assert_eq!(named.len(), 2, "{named:?}");
+        let claims = named
+            .iter()
+            .filter(|warning| warning.detail.contains("counts as its tolerance"));
+        assert_eq!(claims.count(), claimed, "{named:?}");
+        let found = import.bodies()[body].definition().maximum_tolerance_mm();
+        let found = found.to_f64_nearest();
+        assert!(tolerance.contains(&found), "rim {rim}: {found}");
+    }
+}
+
 /// Section 4.2 step 8 across the rounds of a body, where sewing replaced
 /// one edge by another: the retained edge starts a round with what both
 /// counted, and a later round does not count any of it twice.

@@ -201,6 +201,7 @@ fn geometry_fields(
         "CYLINDRICAL_SURFACE",
         "CONICAL_SURFACE",
         "SPHERICAL_SURFACE",
+        "DEGENERATE_TOROIDAL_SURFACE",
         "TOROIDAL_SURFACE",
         "SURFACE_OF_LINEAR_EXTRUSION",
         "SURFACE_OF_REVOLUTION",
@@ -372,6 +373,24 @@ fn declaration(
             } else {
                 Surface::Torus(values.0, values.1, values.2)
             })
+        }
+        // A ring that touches itself. The outer part of its tube is the same
+        // carrier as a torus of the same radii; the inner part is another.
+        "DEGENERATE_TOROIDAL_SURFACE" => {
+            let own = component(e, "TOROIDAL_SURFACE", id).unwrap_or(a);
+            let offset = if named == 1 { 2 } else { 0 };
+            let outer = if named == 1 { offset + 2 } else { 0 };
+            if !boolean(a, outer, id)? {
+                return Err(ImportRefusal::Unsupported {
+                    entity: format!("#{id}"),
+                    type_name: "DEGENERATE_TOROIDAL_SURFACE (inner part)".into(),
+                });
+            }
+            Geometry::Surface(Surface::Torus(
+                elementary()?,
+                real(own, offset, id)?,
+                real(own, offset + 1, id)?,
+            ))
         }
         "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => {
             let values = (sweep()?, reference(a, if named == 1 { 2 } else { 0 }, id)?);

@@ -461,7 +461,7 @@ pub(crate) fn prepare(
     deadline: Option<std::time::Instant>,
 ) -> Result<Prepared, String> {
     let mut dec = Decider::default();
-    dec.set_deadline(deadline);
+    dec.set_deadline(crate::request::or_import(deadline));
     checkpoint(&mut dec)?;
     if source.faces.len() != 3 {
         return Err("curved feature certificate: this step requires one cylinder and two perpendicular planar caps".into());

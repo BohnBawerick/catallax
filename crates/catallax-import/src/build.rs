@@ -450,7 +450,7 @@ struct Use {
 impl<'a> Builder<'a> {
     fn with_deadline(model: &'a mut Model, scratch: bool, deadline: Option<Instant>) -> Self {
         let mut dec = catallax_numbers::Decider::default();
-        dec.set_deadline(deadline);
+        dec.set_deadline(crate::request::or_import(deadline));
         Self {
             model,
             scratch,

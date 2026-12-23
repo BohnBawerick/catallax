@@ -134,7 +134,7 @@ fn split_at_contact(
 /// joined boundary may have one shared endpoint. Every other nonadjacent pair
 /// must remain separated by a positive distance between finite segments.
 pub(crate) fn feature_size2(face: &Face, stationary_join: bool) -> Result<Rational, String> {
-    let mut dec = Decider::default();
+    let mut dec = crate::request::decider();
     checkpoint(&mut dec)?;
     let Surface::Plane(plane) = &face.surface else {
         return Err("the boundary feature proof needs a plane".into());

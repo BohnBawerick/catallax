@@ -380,7 +380,7 @@ fn import_document(
     let recorded = recorded.map(|record| &record.tolerance_mm);
     let mut model = Model::new();
     let strict = parsed
-        .certified_view(&Decider::default())
+        .certified_view(&crate::request::decider())
         .and_then(|file| crate::consume::build_step_file(&mut model, &file, step));
     let strict_refusal = match strict {
         Ok(built) => {
@@ -424,7 +424,7 @@ fn import_document(
         )
         .into());
     }
-    let file = parsed.certified_view(&Decider::default())?;
+    let file = parsed.certified_view(&crate::request::decider())?;
     if cones::in_file(&file, None, dec)? {
         return analytic::import(cap, parsed, strict_refusal, options, recorded, dec);
     }

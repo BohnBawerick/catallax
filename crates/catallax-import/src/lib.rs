@@ -56,6 +56,7 @@ mod recognize;
 /// The tolerance a Catallax numerical export records in its file.
 pub mod recorded;
 mod repair;
+mod request;
 /// Open scans as reference data, never solids.
 pub mod scan;
 mod spline_build;
@@ -83,5 +84,6 @@ pub use pmi::{
 };
 pub use recognize::*;
 pub use repair::{Imported, apply, apply_source, canonical_bytes, rebuild, rebuild_source};
+pub use request::with_deadline;
 
 catallax_numbers::transfer_json!(RepairRecord);

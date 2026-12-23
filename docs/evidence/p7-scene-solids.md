@@ -23,19 +23,19 @@ Each part was built from a recipe, meshed at 0.01 mm, rounded to binary32 and fi
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Block, all edges rounded 3 mm | 19,288 | 26 | 0.0132 | 23,340.849375 | 23,340.849375 | yes |
 | Block with a bore | 1,040 | 7 | 0.0007 | 21,738.053289 | 21,738.053289 | yes |
-| Frustum | 7,604 | 3 | 0.0008 | 1,960.353816 | 1,960.353816 | yes |
-| Cone | 12,506 | 2 | 0.0007 | 1,256.637061 | 1,256.637061 | yes |
+| Frustum | 7,604 | 3 | 0.0009 | 1,960.353816 | 1,960.353816 | yes |
+| Cone | 12,506 | 2 | 0.0009 | 1,256.637061 | 1,256.637061 | yes |
 | Domed cylinder | 34,458 | 3 | 0.0015 | 8,377.580410 | 8,377.580410 | yes |
 | Cylinder with a rounded rim | 12,100 | 4 | 0.0034 | 3,980.499822 | 3,980.499822 | yes |
 | Cylinder with a spherical cavity | 18,164 | 4 | 0.0018 | 672.300828 | 672.300828 (214π) | no |
 | Cylinder with a boss on its side | 27,080 | 5 | 0.0062 | 13,581.945244 | not compared | no |
 
-The tests are in [`scene_solids.rs`](../../crates/catallax-app/tests/scene_solids.rs). They also round and cut a fitted part, fit a mesh with 4 µm of noise, and refuse open and crossing meshes. An ellipsoid of 65,024 triangles stays flat after 6.5 s on the shared build station.
+The tests are in [`scene_solids.rs`](../../crates/catallax-app/tests/scene_solids.rs). They also round and cut a fitted part, fit a mesh with 4 µm of noise, and refuse open and crossing meshes. An ellipsoid of 65,024 triangles stays flat after 12 s on the shared build station.
 
 ## Limits
 
 - Only the five analytic families fit. Free-form areas stay flat; organic fitting is outside this step.
 - A solid with a cavity or a traced edge opens and measures but takes no recipe features, because the exact importer refuses both.
 - The deviation is measured at points, not proved over the whole surface. So are crossings, which can be missed where a face passes another by about 1/64 of its distance from the mesh.
-- Fitting and checking stop at 20 million work units. A dome of 216 triangles ends there after 4 s, and a block with 320 pyramids beside a rod too; both come back flat.
+- Fitting and checking stop at 20 million work units. A dome of 216 triangles ends there after 4 s, and a block with 324 pyramids beside a rod too; both come back flat.
 - The `BrepArray` cases are generated: a drum with a seam, a box with a spline face, and pairs of boxes and drums. No `BrepArray` written by another program was tested.

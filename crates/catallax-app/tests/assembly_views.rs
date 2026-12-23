@@ -1,5 +1,5 @@
 //! Hidden-line views and viewer edges of several placed parts, checked by an
-//! independent judge that knows the parts only as boxes and cylinders.
+//! independent judge that knows the parts only as boxes, cylinders and rings.
 
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
@@ -11,10 +11,10 @@ use catallax_app::views::{
     assembly_edges, assembly_view, hidden_line_view,
 };
 use catallax_features::evaluate;
-use catallax_numbers::{Answer, Decider, OperationWork, set_threads, with_operation_budget};
+use catallax_numbers::{Answer, Decider, OperationWork, Real, set_threads, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
-use catallax_topology::{BodyId, Model, block, cylinder};
+use catallax_topology::{BodyId, Model, block, cylinder, torus};
 
 const TARGET: u64 = 20_000_000;
 
@@ -41,14 +41,41 @@ enum Solid {
     Box(V3),
     /// About z, by radius and height.
     Cylinder(f64, f64),
+    /// About z, by the radii of its circle and of its tube.
+    Ring(f64, f64),
 }
 
 /// Shrinks every solid, so that a ray along a face or an edge passes by.
 const SKIN: f64 = 1e-6;
 
+/// How deep in a ring a ray must pass to count: a fitted outline starts it a
+/// few nanometres off the ring.
+const RING_SKIN: f64 = 1e-5;
+
+/// Whether the ray passes inside a ring. The depth in the tube changes no
+/// faster than the ray runs, which rules out whole stretches at once.
+fn meets_ring([around, tube]: [f64; 2], p: V3, d: V3) -> bool {
+    let mut left = vec![(0.0, 100.0)];
+    while let Some((from, to)) = left.pop() {
+        let (middle, half) = ((from + to) / 2.0, (to - from) / 2.0);
+        let q: V3 = std::array::from_fn(|k| p[k] + middle * d[k]);
+        let depth = tube - (q[0].hypot(q[1]) - around).hypot(q[2]);
+        if depth > RING_SKIN {
+            return true;
+        }
+        if depth + half > RING_SKIN {
+            left.extend([(from, middle), (middle, to)]);
+        }
+    }
+    false
+}
+
 impl Solid {
     /// Whether the ray from `p` along `d` passes inside.
     fn meets(self, p: V3, d: V3) -> bool {
+        if let Solid::Ring(around, tube) = self {
+            return meets_ring([around, tube], p, d);
+        }
         let (mut near, mut far) = (0.0_f64, f64::INFINITY);
         let mut slab = |p: f64, d: f64, lo: f64, hi: f64| {
             if d.abs() < 1e-12 {
@@ -86,6 +113,7 @@ impl Solid {
                     far = far.min((-b + root.sqrt()) / a);
                 }
             }
+            Solid::Ring(..) => unreachable!("answered above"),
         }
         far > near + SKIN
     }
@@ -101,7 +129,21 @@ fn back(m: &DrawingPlacement, p: V3, point: bool) -> V3 {
     std::array::from_fn(|c| (0..3).map(|r| m.matrix[r][c] * q[r]).sum())
 }
 
-/// The point of a line, arc or circle a fraction `s` of the way along.
+/// A B-spline basis function by its definition (Piegl and Tiller, "The NURBS
+/// Book", equation 2.5).
+fn basis(knots: &[f64], i: usize, degree: usize, u: f64) -> f64 {
+    if degree == 0 {
+        return f64::from(u8::from(knots[i] <= u && u < knots[i + 1]));
+    }
+    let share = |part: f64, whole: f64| if whole > 0.0 { part / whole } else { 0.0 };
+    share(u - knots[i], knots[i + degree] - knots[i]) * basis(knots, i, degree - 1, u)
+        + share(
+            knots[i + degree + 1] - u,
+            knots[i + degree + 1] - knots[i + 1],
+        ) * basis(knots, i + 1, degree - 1, u)
+}
+
+/// The point of a drawn curve a fraction `s` of the way along.
 fn along(curve: &DrawingCurve, s: f64) -> V3 {
     let turn = |c: &V3, n: &V3, x: V3, r: f64, angle: f64| {
         let y = [
@@ -130,17 +172,51 @@ fn along(curve: &DrawingCurve, s: f64) -> V3 {
             normal,
             radius,
         } => {
-            // Every circle here lies level.
-            assert!(normal[2].abs() > 0.99);
+            let k = usize::from(normal[0].abs() > 0.9);
+            let side: V3 =
+                std::array::from_fn(|c| f64::from(u8::from(c == k)) - normal[k] * normal[c]);
+            let size = dot(side, side).sqrt();
             let angle = std::f64::consts::TAU * s;
-            turn(center, normal, [1.0, 0.0, 0.0], *radius, angle)
+            turn(center, normal, side.map(|x| x / size), *radius, angle)
         }
-        DrawingCurve::Nurbs { .. } => panic!("no fitted curve here"),
+        DrawingCurve::Nurbs {
+            degree,
+            knots,
+            points,
+            weights,
+        } => {
+            assert!(weights.is_empty());
+            let (lo, hi) = (knots[*degree], knots[points.len()]);
+            let u = lo + s * (hi - lo);
+            let shares: Vec<f64> = (0..points.len())
+                .map(|i| basis(knots, i, *degree, u))
+                .collect();
+            std::array::from_fn(|k| shares.iter().zip(points).map(|(n, p)| n * p[k]).sum())
+        }
     }
 }
 
 /// Every decided stroke agrees with the judge along its whole length.
 fn agrees(view: &AssemblyView, solids: &[Solid], instances: &[PartInstance], d: V3) -> usize {
+    let standing: Vec<_> = view
+        .instances
+        .iter()
+        .zip(instances)
+        .map(|(shown, i)| (solids[i.definition], shown.placement))
+        .collect();
+    // Fractions off the round coordinates where one part's outline meets
+    // another's and a single ray slips between them.
+    judged(view, &standing, d, &[0.013, 0.31, 0.47, 0.83, 0.991])
+}
+
+/// As [`agrees`], with each solid and where it stands, at these fractions of
+/// every stroke.
+fn judged(
+    view: &AssemblyView,
+    standing: &[(Solid, DrawingPlacement)],
+    d: V3,
+    steps: &[f64],
+) -> usize {
     let n = dot(d, d).sqrt();
     let d = d.map(|x| x / n);
     let drawn = assembly_drawing(view, &mut Decider::default())
@@ -153,14 +229,11 @@ fn agrees(view: &AssemblyView, solids: &[Solid], instances: &[PartInstance], d: 
             continue;
         }
         let curve = &drawn.as_ref().unwrap().curve;
-        // Fractions off the round coordinates where one part's outline meets
-        // another's and a single ray slips between them.
-        for step in [0.013, 0.31, 0.47, 0.83, 0.991] {
+        for &step in steps {
             let p = along(curve, step);
-            let by = view.instances.iter().zip(instances).position(|(shown, i)| {
-                let m = &shown.placement;
-                solids[i.definition].meets(back(m, p, true), back(m, d, false))
-            });
+            let by = standing
+                .iter()
+                .position(|(solid, m)| solid.meets(back(m, p, true), back(m, d, false)));
             assert_eq!(
                 by.is_some(),
                 s.stroke.visibility == Visibility::Hidden,
@@ -375,6 +448,131 @@ fn scattered_parts_that_run_into_each_other_agree_with_the_judge() {
             let judged = agrees(&answer.value, &solids, &instances, d64);
             assert_eq!(judged, answer.value.strokes.len());
         }
+    }
+}
+
+/// Rings whose outlines and edges turn back, cross and touch on the sheet.
+#[test]
+fn rings_hide_and_show_exactly_what_the_judge_sees() {
+    let pose = |[w, x, y, z]: [i64; 4], t: [i64; 3]| {
+        let turn = Rotation::from_quaternion(w.into(), x.into(), y.into(), z.into()).unwrap();
+        Pose::from_rational(turn, vector(t[0], t[1], t[2]))
+    };
+    let ring = Solid::Ring;
+    let scenes = [
+        // The pin's lower rim is seen edge on and turns back in front of the
+        // ring, which hides part of it.
+        (
+            vec![
+                (Solid::Cylinder(3.0, 25.0), [1, 0, 0, 1], [-12, -4, -8]),
+                (ring(8.0, 2.0), [1, 0, 1, 0], [0, -4, -8]),
+            ],
+            [3, 4, 0],
+            8,
+        ),
+        // The hole's outline crosses itself between its cusps.
+        (
+            vec![(ring(6.0, 3.0), [2, 1, 0, 0], [-7, -6, 9])],
+            [1, 1, 0],
+            5,
+        ),
+        // The hole just closes: its near and far outlines touch at one point.
+        (
+            vec![(ring(3.0, 1.0), [1, 1, 0, 0], [12, -3, 12])],
+            [2, -1, 2],
+            3,
+        ),
+        // The far outline is hidden on both sides of a touch, as one stroke.
+        (
+            vec![(ring(3.0, 2.0), [1, 0, 0, 0], [-1, 0, -11])],
+            [2, -1, 2],
+            3,
+        ),
+    ];
+    let steps: Vec<f64> = (0..20).map(|k| (f64::from(k) + 0.37) / 20.0).collect();
+    for (parts, d, strokes) in scenes {
+        let mut model = Model::new();
+        let mut bodies = Vec::new();
+        let mut standing = Vec::new();
+        for (solid, turn, t) in parts {
+            let place = pose(turn, t);
+            #[allow(clippy::cast_possible_truncation)]
+            let size = |x: f64| (x as i64).into();
+            bodies.push(
+                match solid {
+                    Solid::Ring(around, tube) => {
+                        torus(&mut model, size(around), size(tube), &place)
+                    }
+                    Solid::Cylinder(radius, height) => {
+                        cylinder(&mut model, size(radius), size(height), &place)
+                    }
+                    Solid::Box(_) => unreachable!("no box here"),
+                }
+                .unwrap(),
+            );
+            let turned = Isometry::from(&place);
+            let stands = DrawingPlacement {
+                matrix: turned
+                    .matrix()
+                    .each_ref()
+                    .map(|row| row.each_ref().map(Real::to_f64)),
+                translation: t.map(|x| x as f64),
+                reversing: false,
+            };
+            standing.push((solid, stands));
+        }
+        // The parts stand in place already: the search runs where they are.
+        let definitions: Vec<PartDefinition> = bodies
+            .iter()
+            .map(|&body| PartDefinition {
+                model: &model,
+                body,
+            })
+            .collect();
+        let instances: Vec<PartInstance> =
+            (0..bodies.len()).map(|k| at(k, (1, 0), [0; 3])).collect();
+        let (answer, _) = steady(&definitions, &instances, &vector(d[0], d[1], d[2]));
+        let decided = judged(&answer.value, &standing, d.map(|x| x as f64), &steps);
+        assert_eq!(decided, answer.value.strokes.len(), "{d:?}");
+        // A stray piece at a touch can be too shallow for the judge to see.
+        assert_eq!(decided, strokes, "{d:?}");
+    }
+}
+
+/// A ring's far outline touches itself where its stroke starts and ends: it
+/// is one hidden stroke there, with no dash between two cuts at the touch.
+#[test]
+fn a_touch_at_the_start_of_a_closed_outline_is_one_cut() {
+    for (around, tube, d) in [
+        (15_i64, 9_i64, [4, 0, 3]),
+        (20, 12, [4, 0, 3]),
+        (25, 20, [3, 0, 4]),
+        (30, 24, [3, 0, 4]),
+        (17, 8, [15, 0, 8]),
+    ] {
+        let mut model = Model::new();
+        let body = torus(&mut model, around.into(), tube.into(), &Pose::identity()).unwrap();
+        let definitions = [PartDefinition {
+            model: &model,
+            body,
+        }];
+        let (answer, _) = steady(
+            &definitions,
+            &[at(0, (1, 0), [0; 3])],
+            &vector(d[0], d[1], d[2]),
+        );
+        let seen: Vec<Visibility> = answer
+            .value
+            .strokes
+            .iter()
+            .map(|s| s.stroke.visibility)
+            .collect();
+        // The near outline, then the far one in its hidden and visible parts.
+        assert_eq!(
+            seen,
+            [Visibility::Visible, Visibility::Hidden, Visibility::Visible],
+            "ring {around}/{tube} along {d:?}"
+        );
     }
 }
 

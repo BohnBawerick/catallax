@@ -58,3 +58,27 @@ At the rounded loft the earlier subtraction refused `intersect.unsupported-pair`
 `ruled_loft_section_meets_both_original_rails_between_nodes` clips the same part at z = 1. Strict Bernstein differences prove one crossing per rail. Isolating the root in its span gives an exact parameter, not a new fit node. The section keeps the old rail curves, shortens their topological intervals and replaces the discarded end with a five-edge cap. The test checks both endpoint plane identities without a separation bound and verifies the shared rail IDs.
 
 The section took 248,181 units. Implicit differentiation of the plane equation supplies tangents for the drawing fit. The regression also checks that all five cap edges appear in the axial view within 100M. Trimmed sides without whole-patch rows keep their unsupported-face covers. This result is a section and drawing, not a new mesh guarantee: the ordinary mesh exhausted 100M on this solid.
+
+## Lost crossings of ring outlines (23 Dec 2026)
+
+A drawing of a ring could show a hidden stretch as visible, or a visible one as hidden, without a mark. The binary64 crossing search (`crates/catallax-app/src/views/hidden/cross.rs`) lost real crossings in three ways, so a stroke was not cut where its visibility changed:
+
+- **Turning back.** A curve seen edge on runs out along a line and back. The flatness test measured control points against that line, not against the chord, so the piece round the turn passed as its chord and crossings beyond the chord's end were lost.
+- **Crossing itself.** A chain of crossings that run together keeps only its ends. The test for running together compared the stroke with itself and always passed, so a ring outline's own crossings between its cusps were dropped.
+- **Touching itself.** Where an outline only touches itself the two sides run parallel. Newton's method then left the crossing for the outline's own start point, or gave two cuts a few micrometres apart with a stray visible dash between them.
+
+A touch is now one cut, and crossings right beside a cusp, which is a cut already, are left out. A closed outline is read round its loop, so a touch at its start point is one cut too.
+
+An independent judge (rays against signed distances of the exact solids, 41 points on every stroke) looked at random scenes of two or three parts, at least one of them a ring, both as one body and as placed parts. One seed of 6,000 was left out because the union of its parts did not finish in 60 seconds, before and after alike.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Views | 10,318 | 10,318 |
+| Wrong strokes | 234 | 1 |
+| Work of the single-body views | 11,473M | 10,026M |
+
+The stroke still counted wrong is the same before and after: one judged point of an edge between two balls, 0.0045 mm deep, next to a cut.
+
+Two strokes that were rightly hidden are now partly uncertain, and marked so. They are cut at a crossing that was missing before, and the ray of one new piece spends the allowance.
+
+Every view the test suites compute gives the same strokes, marks and cuts as before. `rings_hide_and_show_exactly_what_the_judge_sees` holds four of the scenes, and `a_touch_at_the_start_of_a_closed_outline_is_one_cut` five rings that touch there.

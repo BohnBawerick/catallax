@@ -533,6 +533,9 @@ pub(crate) fn source_body(
 
 /// Moves the borders of closed patches off their faces. A file may let a face
 /// run across them, but a path on a patch stops at its borders.
+///
+/// A border may stand where no edge crosses it: in a gap between the edges,
+/// or at a corner that edges start from, where a loop goes all the way round.
 pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
     const STEPS: usize = 24;
     let edges = &solid.edges;
@@ -546,33 +549,61 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
             }
             let [from, to] = patch.domain()[i];
             let turn = to - from;
-            let mut crosses = false;
-            let mut all = Vec::new();
+            // Each edge's path in this parameter, unbroken.
+            let mut paths: Vec<Vec<f64>> = Vec::new();
             for u in face.loops.iter().flatten() {
                 dec.charge_work(8 * STEPS as u64)?;
                 let e = &edges[u.edge];
-                let path: Vec<f64> = (0..=STEPS)
-                    .map(|k| {
-                        let s = k as f64 / STEPS as f64;
-                        let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
-                        face.surface.foot(p, None).uv[i]
-                    })
-                    .collect();
-                crosses |= path.windows(2).any(|w| {
-                    (w[1] - w[0]).abs() > 0.5 * turn && w.iter().all(|x| *x > from && *x < to)
-                });
-                all.extend(path);
+                let mut path: Vec<f64> = Vec::with_capacity(STEPS + 1);
+                for k in 0..=STEPS {
+                    let s = k as f64 / STEPS as f64;
+                    let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+                    let x = face.surface.foot(p, None).uv[i];
+                    path.push(match path.last() {
+                        Some(last) => x + ((last - x) / turn).round() * turn,
+                        None => x,
+                    });
+                }
+                paths.push(path);
             }
-            if !crosses {
+            // How many edges cross a border at `cut`, and how far the nearest
+            // edge stays from it.
+            let slack = 1e-6 * turn;
+            let read = |cut: f64| -> (usize, f64) {
+                let mut crossed = 0;
+                let mut clear = f64::INFINITY;
+                for path in &paths {
+                    let low = path.iter().copied().fold(f64::INFINITY, f64::min);
+                    let high = path.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let first = cut + ((low - cut) / turn).ceil() * turn;
+                    let inside = (0..)
+                        .map(|k| first + f64::from(k) * turn)
+                        .take_while(|at| *at <= high)
+                        .any(|at| at > low + slack && at < high - slack);
+                    crossed += usize::from(inside);
+                    clear = path
+                        .iter()
+                        .map(|x| ((x - cut) / turn - ((x - cut) / turn).round()).abs() * turn)
+                        .fold(clear, f64::min);
+                }
+                (crossed, clear)
+            };
+            if read(from).0 == 0 {
                 continue;
             }
+            let into = |x: f64| from + (x - from).rem_euclid(turn);
+            let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
-            let widest = all
-                .windows(2)
-                .map(|w| (w[1] - w[0], 0.5 * (w[0] + w[1])))
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((gap, cut)) = widest
-                && gap > 1e-3 * turn
+            let gaps = all.windows(2).map(|w| 0.5 * (w[0] + w[1]));
+            let corners = paths.iter().map(|path| into(path[0]));
+            let best = gaps
+                .chain(corners)
+                .map(|cut| (read(cut), cut))
+                .filter(|((crossed, _), _)| *crossed == 0)
+                .max_by(|a, b| a.0.1.total_cmp(&b.0.1));
+            if let Some((_, cut)) = best
+                && cut > from
+                && cut < to
             {
                 face.surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
             }

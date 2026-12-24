@@ -375,13 +375,7 @@ fn trace(
     };
     let read = |t: f64, seed: Uv| -> Uv {
         let p = e.curve.point(inside(t));
-        let mut foot = surface.foot(p, Some(seed));
-        // The edge is on the face, so a foot far from it is on the wrong
-        // sheet, or held at a pole.
-        if foot.signed.abs() > 1e-5 + 2.0 * e.tol {
-            foot = surface.foot(p, None);
-        }
-        near(foot.uv, seed)
+        near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
     // Follow the path in steps small enough to keep to one sheet.
     let steps = 32;

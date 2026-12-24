@@ -482,11 +482,8 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
                 let mut seed = None;
                 for q in &chords[u.edge].p {
                     // The last foot leads to the next along one edge.
-                    let mut foot = face.surface.foot(*q, seed);
-                    if foot.signed.abs() > 1e-4 + 2.0 * solid.edges[u.edge].tol {
-                        foot = face.surface.foot(*q, None);
-                    }
-                    let uv = foot.uv;
+                    let tol = solid.edges[u.edge].tol;
+                    let uv = face.surface.foot_on(*q, seed, tol).uv;
                     seed = Some(uv);
                     for i in 0..2 {
                         range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
@@ -878,7 +875,7 @@ impl Solid {
                 let mut seed = None;
                 for k in 0..=16 {
                     let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
-                    let foot = surface.foot(e.curve.point(t), seed);
+                    let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);
                     }

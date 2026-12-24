@@ -612,6 +612,7 @@ fn trace(
                 && dist(step.p, start.p) < 1.5 * h
                 && dot(sub(start.p, at.p), at.t) > 0.0
                 && dot(sub(start.p, step.p), step.t) <= 1e-9
+                && walk.follows(at, start, way)
             {
                 whole.extend(path);
                 whole.push(start);

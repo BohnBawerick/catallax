@@ -24,22 +24,24 @@ An edge's gap from a plane, cylinder, cone, sphere or torus is a bound over its 
 
 The parts are 88 public STEP files that open with a numerical body and two test blocks. The plain set drills up to eight flat faces of each part, tilted ones included. The hard set puts drills over edges, on corners, tangent to edges and older bores, level with faces, and into curved faces.
 
-| Set | Holes | Built | Volume within 1 part in 10,000 | Called invalid by OpenCASCADE |
-| --- | ---: | ---: | ---: | ---: |
-| Plain | 3,570 | 3,554 | 3,554 | 0 |
-| Hard | 6,563 | 6,520 | 6,509 | 79 |
+| Set | Holes | Built | Volume within 1 part in 10,000 | Volume off | Called invalid by OpenCASCADE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain | 3,570 | 3,559 | 3,559 | 0 | 0 |
+| Hard | 6,565 | 6,537 | 6,524 | 9 | 79 |
+
+OpenCASCADE ran out of time on 4 hard holes of one part, so they are not compared. 283 hard holes split a part, and each gives the same number of pieces as OpenCASCADE.
 
 Every part takes a through hole, a slanted hole, a blind hole, a drill point, a counterbore and a countersink. Every result is marked tolerant and states its tolerance. The costliest hole used 8.6M work units, and writing and opening it 3.8M. The median hole took 0.06 s.
 
-@@OFF@@
+The 9 volumes that differ were looked at one by one. Six were settled by random points in the drill, tested against the source part: they agree with this result and not with OpenCASCADE, which on a pipe cut one wall of two. In the other three OpenCASCADE's cut leaves a body of no volume. They were not sampled.
 
-Of the 43 hard holes that refuse, 13 leave nothing of the body. OpenCASCADE built the other cases it was asked to cut.
+Of the 28 hard holes that refuse, 13 leave nothing of the body.
 
 ## What still refuses or is disputed
 
-- **A spline patch that closes on itself.** On two parts a hole through such a patch does not always close (19 hard and 5 plain cases).
-- **Curves with a sharp bend beside a cone's apex.** The curve of a drill point or countersink with a round face cannot always be followed (10 hard and 11 plain cases).
-- **Rims that touch at a point.** OpenCASCADE calls 79 results invalid where two boundaries of a face touch. Their volumes agree to 7 parts in 100 million. One such file is valid when its coordinates are rounded to 12 digits.
+- **Curves with a sharp bend beside a cone's apex.** The curve a drill point or countersink shares with a round face cannot always be followed (9 hard cases and 11 plain ones).
+- **Six single cases.** Four are countersinks into round faces of two parts that also have a spline face. None is traced yet.
+- **Rims that touch at a point.** OpenCASCADE calls 79 results invalid, nearly all where two boundaries of a face touch at one corner. Their volumes agree to 7 parts in 100 million. One such file is valid when its coordinates are rounded to 12 digits.
 
 ## Holes after a numerical fillet
 

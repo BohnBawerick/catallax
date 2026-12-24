@@ -1830,7 +1830,7 @@ fn marched(
 /// cut into charts.
 pub(super) struct PhysicalTrace {
     /// The target's face and the tool's face.
-    faces: [usize; 2],
+    pub faces: [usize; 2],
     points: Vec<V>,
     /// The rim crossings at its two ends, by their places among the
     /// crossings. `None` for a closed curve, which crosses no rim.

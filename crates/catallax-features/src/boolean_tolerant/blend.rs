@@ -500,7 +500,7 @@ fn off(path: &Path, p: V) -> Option<f64> {
                 height,
             ))
         }
-        Path::Spline { .. } => None,
+        Path::Ellipse { .. } | Path::Spline { .. } => None,
     }
 }
 
@@ -516,7 +516,7 @@ fn along(path: &Path, p: V, near: f64) -> Option<f64> {
             let phase = circle.phase(p);
             Some(phase + ((near - phase) / turn).round() * turn)
         }
-        Path::Spline { .. } => None,
+        Path::Ellipse { .. } | Path::Spline { .. } => None,
     }
 }
 

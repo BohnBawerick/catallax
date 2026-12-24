@@ -303,6 +303,12 @@ impl<'a> Read<'a> {
     /// A point inside a face, away from its boundary, with the outward
     /// normal there.
     pub fn inside(&self, face: usize) -> Option<(V, V)> {
+        let q = self.points_in(face).into_iter().next()?;
+        Some((q, self.normal(face, q)))
+    }
+
+    /// Points inside a face, those with the most room first.
+    pub fn points_in(&self, face: usize) -> Vec<V> {
         let f = &self.solid.faces[face];
         let mut uses = f.loops.iter().flatten();
         if uses.all(|u| self.is_seam(face, u.edge)) {
@@ -321,7 +327,7 @@ impl<'a> Read<'a> {
                     _ => f.surface.point([0.3, 0.2]),
                 },
             };
-            return Some((q, self.normal(face, q)));
+            return vec![q];
         }
         let sides: Vec<Side> = f
             .loops
@@ -329,8 +335,7 @@ impl<'a> Read<'a> {
             .flatten()
             .map(|u| (u.edge, u.forward))
             .collect();
-        let q = self.chart(face).interior(&sides)?;
-        Some((q, self.normal(face, q)))
+        self.chart(face).interiors(&sides)
     }
 
     /// Whether separate sheets of the boundary meet at a point: faces there

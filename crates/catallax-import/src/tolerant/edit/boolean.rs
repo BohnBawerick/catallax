@@ -852,11 +852,7 @@ fn grouped(
 /// Points inside a region, those with the most room first.
 fn points_in(read: &Read<'_>, region: &Region) -> Vec<V> {
     let Some(chart) = &region.chart else {
-        return read
-            .inside(region.face)
-            .map(|(p, _)| p)
-            .into_iter()
-            .collect();
+        return read.points_in(region.face);
     };
     let sides: Vec<Side> = region.loops.iter().flatten().map(|d| d.side()).collect();
     chart.interiors(&sides)

@@ -503,8 +503,16 @@ fn native_edges_remain_drawable_when_no_face_has_a_finite_trim() {
 
 /// A ball cut flat above, below and on one side. The seam of its round face
 /// starts where the top cut's edge does, and there it runs through the side cut.
+/// With the two cuts' circles started a quarter turn round, the seam is clear
+/// and the side cut lies a whole turn away from the band that is drawn.
 #[test]
 fn a_round_face_draws_with_an_opening_on_its_seam() {
+    for across in [[1., 0., 0.], [0., 1., 0.]] {
+        a_ball_with_three_cuts_draws_whole(across);
+    }
+}
+
+fn a_ball_with_three_cuts_draws_whole(across: [f64; 3]) {
     let mut lines: Vec<String> = Vec::new();
     let mut add = |entity: String| {
         lines.push(entity);
@@ -529,8 +537,8 @@ fn a_round_face_draws_with_an_opening_on_its_seam() {
         (placement, start)
     };
     let cuts = [
-        frame([0., 0., 4.], [0., 0., 1.], [1., 0., 0.]),
-        frame([0., 0., -4.], [0., 0., -1.], [1., 0., 0.]),
+        frame([0., 0., 4.], [0., 0., 1.], across),
+        frame([0., 0., -4.], [0., 0., -1.], across),
         frame([4., 0., 0.], [1., 0., 0.], [0., 1., 0.]),
     ];
     let centre = frame([0., 0., 0.], [0., 0., 1.], [1., 0., 0.]).0;
@@ -600,6 +608,6 @@ fn a_round_face_draws_with_an_opening_on_its_seam() {
     let expected = 70. * std::f64::consts::PI;
     assert!(
         (area / expected - 1.).abs() < 0.02,
-        "{area} is not {expected}"
+        "{area} is not {expected} with the cuts started toward {across:?}"
     );
 }

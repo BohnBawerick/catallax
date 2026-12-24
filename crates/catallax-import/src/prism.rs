@@ -48,7 +48,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, Sign};
 use catallax_shapes::spline_tools::RationalSplineCurve;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve as GeomCurve, Point3, SplineSupport,
@@ -197,18 +197,18 @@ impl Table {
         let mut at = [Rational::zero(), Rational::zero()];
         for (value, coordinate) in at.iter_mut().zip(&point) {
             let ball = dec.enclose_at(coordinate, 160)?;
-            *value = nearby(&ball.mid());
-            if ball.hi() > &*value + &slack() || ball.lo() < &*value - &slack() {
+            let Some(short) = dec.charge_counted(|_| held(&ball))? else {
                 return Ok(None);
-            }
+            };
+            *value = short;
         }
         let apart = slack().mul_pow2(1);
         for (place, (known, near)) in self.irrational.iter().enumerate() {
-            if (0..2).any(|c| (&near[c] - &at[c]).abs() > apart) {
+            if dec.charge_counted(|_| (0..2).any(|c| (&near[c] - &at[c]).abs() > apart))? {
                 continue;
             }
             for (a, b) in known.iter().zip(&point) {
-                if !same(a, b, dec) {
+                if !same(a, b, dec)? {
                     return Ok(None);
                 }
             }
@@ -225,8 +225,19 @@ impl Table {
     }
 }
 
-fn same(a: &Real, b: &Real, dec: &mut Decider) -> bool {
-    a.same_definition(b) || matches!(dec.sign(&(a - b)), Outcome::ProvenCoincident(_))
+fn same(a: &Real, b: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+    if a.same_definition(b) {
+        return Ok(true);
+    }
+    let gap = dec.charge_counted(|_| a - b)?;
+    Ok(matches!(dec.sign(&gap), Outcome::ProvenCoincident(_)))
+}
+
+/// The short number that stands for an enclosed value, when the enclosure is
+/// within [`slack`] of it.
+fn held(ball: &Ball) -> Option<Rational> {
+    let value = nearby(&ball.mid());
+    (ball.hi() <= &value + &slack() && ball.lo() >= &value - &slack()).then_some(value)
 }
 
 /// A short rational number next to a long one.
@@ -332,9 +343,10 @@ impl End {
         dec: &mut Decider,
     ) -> Result<Option<Self>, Refusal> {
         if let Some(point) = rational_point(point) {
-            let height = frame.height(&point);
+            let (height, flat) =
+                dec.charge_counted(|_| (frame.height(&point), frame.flat(&point)))?;
             return Ok(Some(Self {
-                spot: Spot::exact(frame.flat(&point)),
+                spot: Spot::exact(flat),
                 height: [height.clone(), height],
                 exact: true,
                 point,
@@ -343,12 +355,12 @@ impl End {
         let mut near = [Rational::zero(), Rational::zero(), Rational::zero()];
         for (value, coordinate) in near.iter_mut().zip([&point.x, &point.y, &point.z]) {
             let ball = dec.enclose_at(coordinate, 160)?;
-            *value = nearby(&ball.mid());
-            if ball.hi() > &*value + &slack() || ball.lo() < &*value - &slack() {
+            let Some(short) = dec.charge_counted(|_| held(&ball))? else {
                 return Ok(None);
-            }
+            };
+            *value = short;
         }
-        let (flat, height) = frame.view(point);
+        let (flat, height) = dec.charge_counted(|_| frame.view(point))?;
         let height = match height.rational_ref() {
             Some(height) => [height.clone(), height.clone()],
             None => {
@@ -470,12 +482,6 @@ impl Conic {
         self.form(&y, &y) == Rational::one()
     }
 
-    /// Whether a point of it lies strictly inside the arc that runs
-    /// counter-clockwise between two others.
-    fn inside(&self, p: &Flat, x: &Flat, q: &Flat) -> bool {
-        turn(&flat_sub(x, p), &flat_sub(q, x)) == Sign::Positive
-    }
-
     /// A rational point of it near `center + target`, off by a small part of
     /// `width`.
     fn point_near(&self, target: [f64; 2], width: f64) -> Option<Flat> {
@@ -487,11 +493,11 @@ impl Conic {
             start = start.map(|c| -c);
         }
         let aim = [target[0] - start[0], target[1] - start[1]];
-        let ratio = aim[0].hypot(aim[1]) / width;
+        let ratio = libm::hypot(aim[0], aim[1]) / width;
         if !ratio.is_finite() {
             return None;
         }
-        let bits = (ratio.log2().ceil().max(0.0) as i32 + 6).min(60);
+        let bits = (libm::log2(ratio).ceil().max(0.0) as i32 + 6).min(60);
         let aim = rounded(aim, bits)?;
         let step = &(&self.form(&from, &aim) * &Rational::from_i64(-2))
             .checked_div(&self.form(&aim, &aim))?;
@@ -528,7 +534,7 @@ impl Conic {
         let side = if finish { step } else { -step };
         let x = self.point_near(
             [start[0] + side * ahead[0], start[1] + side * ahead[1]],
-            step * start[0].hypot(start[1]),
+            step * libm::hypot(start[0], start[1]),
         )?;
         // It lies on the outer side of every point of the square.
         let u = flat_sub(&x, &self.center);
@@ -690,7 +696,8 @@ impl Span {
     }
 
     /// A point of the curve strictly between its ends. On a straight piece with an
-    /// end that is not rational it is within [`slack`] of one.
+    /// end that is not rational it is within [`slack`] of one. `None` where an
+    /// arc is too short to find such a point.
     fn middle(&self) -> Option<Flat> {
         match &self.shape {
             Shape::Straight => {
@@ -705,14 +712,10 @@ impl Span {
                 let size =
                     (xx * sum[0] * sum[0] + 2.0 * xy * sum[0] * sum[1] + yy * sum[1] * sum[1])
                         .sqrt();
-                let width = (b[0] - a[0]).hypot(b[1] - a[1]);
+                let width = libm::hypot(b[0] - a[0], b[1] - a[1]);
                 let x = conic.point_near(sum.map(|c| c / size), width)?;
-                let (y, m, z) = (
-                    flat_sub(&self.hull[0], &conic.center),
-                    flat_sub(&x, &conic.center),
-                    flat_sub(&self.hull[2], &conic.center),
-                );
-                (turn(&y, &m) == Sign::Positive && turn(&m, &z) == Sign::Positive).then_some(x)
+                let [p, q] = &self.ends;
+                (turn_at(p, &Spot::exact(x.clone()), q) == Some(Sign::Positive)).then_some(x)
             }
             Shape::Spline(_) => self.halves().map(|[first, _]| first.ends[1].at.clone()),
         }
@@ -728,7 +731,8 @@ impl Span {
         let exact = [p, x, q].iter().all(|spot| spot.irrational.is_none());
         match &self.shape {
             Shape::Straight => {
-                let (before, after) = (flat_sub(&x.at, &p.at), flat_sub(&q.at, &x.at));
+                let (before, after) =
+                    dec.charge_counted(|_| (flat_sub(&x.at, &p.at), flat_sub(&q.at, &x.at)))?;
                 if exact {
                     return dec.charge_counted(|_| {
                         turn(&before, &after) == Sign::Zero
@@ -737,38 +741,44 @@ impl Span {
                 }
                 // Well inside, and so close to the line that it may lie on it.
                 let ([a, b], [c, d]) = (near(&before), near(&after));
-                let lengths = a.hypot(b) * c.hypot(d);
+                let lengths = libm::hypot(a, b) * libm::hypot(c, d);
                 if a * c + b * d < 0.5 * lengths || (a * d - b * c).abs() > 1e-14 * lengths {
                     return Ok(false);
                 }
-                let [p, x, q] = [p, x, q].map(|spot| table.reals(spot));
-                let left = &(&x[0] - &p[0]) * &(&q[1] - &x[1]);
-                let right = &(&x[1] - &p[1]) * &(&q[0] - &x[0]);
-                Ok(same(&left, &right, dec))
+                let [left, right] = dec.charge_counted(|_| {
+                    let [p, x, q] = [p, x, q].map(|spot| table.reals(spot));
+                    [
+                        &(&x[0] - &p[0]) * &(&q[1] - &x[1]),
+                        &(&x[1] - &p[1]) * &(&q[0] - &x[0]),
+                    ]
+                })?;
+                same(&left, &right, dec)
             }
             Shape::Arc(conic) => {
-                let (first, last) = (
-                    Spot::exact(self.hull[0].clone()),
-                    Spot::exact(self.hull[2].clone()),
-                );
+                // Between the real ends. The hull runs past an end that is not
+                // rational, over points that are not on the piece.
                 let between = dec.charge_counted(|_| {
-                    turn_at(&first, x, &last) == Some(Sign::Positive)
+                    turn_at(p, x, q) == Some(Sign::Positive)
                         && (x.irrational.is_some() || conic.holds(&x.at))
                 })?;
                 if !between || x.irrational.is_none() {
                     return Ok(between);
                 }
-                let y = flat_sub(&x.at, &conic.center);
-                if (conic.form(&y, &y).to_f64_nearest() - 1.0).abs() > 1e-14 {
+                let near_it = dec.charge_counted(|_| {
+                    let y = flat_sub(&x.at, &conic.center);
+                    (conic.form(&y, &y).to_f64_nearest() - 1.0).abs() <= 1e-14
+                })?;
+                if !near_it {
                     return Ok(false);
                 }
-                let [u, v] = table.reals(x);
-                let [a, b] = conic.center.clone().map(Real::from);
-                let (u, v) = (&u - &a, &v - &b);
-                let [xx, xy, yy] = conic.q.clone().map(Real::from);
-                let form =
-                    &(&(&xx * &(&u * &u)) + &(&(&xy + &xy) * &(&u * &v))) + &(&yy * &(&v * &v));
-                Ok(same(&form, &Real::one(), dec))
+                let form = dec.charge_counted(|_| {
+                    let [u, v] = table.reals(x);
+                    let [a, b] = conic.center.clone().map(Real::from);
+                    let (u, v) = (&u - &a, &v - &b);
+                    let [xx, xy, yy] = conic.q.clone().map(Real::from);
+                    &(&(&xx * &(&u * &u)) + &(&(&xy + &xy) * &(&u * &v))) + &(&yy * &(&v * &v))
+                })?;
+                same(&form, &Real::one(), dec)
             }
             Shape::Spline(_) => Ok(false),
         }
@@ -808,7 +818,7 @@ impl Span {
         }
         let [a, b] = self.chord().map(|at| self.near[at]);
         let chord = [b[0] - a[0], b[1] - a[1]];
-        let length = chord[0].hypot(chord[1]);
+        let length = libm::hypot(chord[0], chord[1]);
         self.near
             .iter()
             .map(|p| {
@@ -816,7 +826,7 @@ impl Span {
                 if length > 0.0 {
                     (chord[0] * y[1] - chord[1] * y[0]).abs() / length
                 } else {
-                    y[0].hypot(y[1])
+                    libm::hypot(y[0], y[1])
                 }
             })
             .fold(0.0, f64::max)
@@ -920,7 +930,7 @@ fn separated(a: &Span, b: &Span) -> bool {
         for i in 0..hull.len() {
             for j in i + 1..hull.len() {
                 let side = [hull[j][0] - hull[i][0], hull[j][1] - hull[i][1]];
-                let length = side[0].hypot(side[1]);
+                let length = libm::hypot(side[0], side[1]);
                 if length <= 0.0 {
                     continue;
                 }
@@ -986,7 +996,7 @@ fn hinged(a: &Span, b: &Span, corner: &Spot) -> bool {
         .iter()
         .map(|arm| {
             let v = near(arm);
-            let length = v[0].hypot(v[1]);
+            let length = libm::hypot(v[0], v[1]);
             v.map(|c| c / length)
         })
         .collect();
@@ -1002,7 +1012,7 @@ fn hinged(a: &Span, b: &Span, corner: &Spot) -> bool {
         }
     }
     let lean = widest.1;
-    let bits = if lean[0].hypot(lean[1]) > 1e-4 {
+    let bits = if libm::hypot(lean[0], lean[1]) > 1e-4 {
         24
     } else {
         52
@@ -1435,7 +1445,7 @@ fn path_edges(
         for &coedge in coedges {
             let id = model.coedge(coedge).edge;
             let edge = model.edge(id);
-            let Some(path) = path(model.geom().curve(edge.curve)) else {
+            let Some(path) = dec.charge_counted(|_| path(model.geom().curve(edge.curve)))? else {
                 return Ok(None);
             };
             let ends = match (edge.start, edge.end) {
@@ -1522,28 +1532,28 @@ fn arc_spans(conic: &Rc<Conic>, ends: Option<[Spot; 2]>) -> Option<Vec<Span>> {
             return None;
         }
     }
-    let start = (from, p.clone());
-    let finish = (to, q.clone());
-    let mut cuts = vec![start];
+    let mut cuts = vec![(from.clone(), p.clone())];
     let little = Rational::from_ratio(-1, 8).expect("nonzero");
     let short = open && turn(&y, &z) == Sign::Positive && conic.form(&y, &z) >= little;
     if !short {
         // Quarter turns from the start, as many as the arc holds.
         let ahead = conic.ahead(&y);
         let start = near(&y);
-        let width = start[0].hypot(start[1]);
+        let width = libm::hypot(start[0], start[1]);
         let quarters = [
             conic.point_near(ahead, width)?,
             flat_sub(&conic.center, &y),
             conic.point_near(ahead.map(|v| -v), width)?,
         ];
         for x in quarters {
-            if !open || conic.inside(&p, &x, &q) {
-                cuts.push((Spot::exact(x.clone()), x));
+            let spot = Spot::exact(x.clone());
+            // Between the real ends, so that no piece runs backwards.
+            if !open || turn_at(&from, &spot, &to) == Some(Sign::Positive) {
+                cuts.push((spot, x));
             }
         }
     }
-    cuts.push(finish);
+    cuts.push((to.clone(), q));
     let count = cuts.len() - 1;
     cuts.windows(2)
         .enumerate()
@@ -1609,7 +1619,17 @@ fn level_spans(frame: &Frame, edge: &PathEdge, seams: &[Flat], dec: &Decider) ->
             });
             arc_spans(&conic, ends)
         }
-        Path::Spline(path) => path.spans(frame, None, true, dec),
+        // An edge may use only part of its curve, between two points inside
+        // it. Its pieces are known only when it uses the whole curve: from the
+        // curve's first point to its last, or round a closed curve from one
+        // vertex back to it.
+        Path::Spline(path) => {
+            let spans = path.spans(frame, None, true, dec)?;
+            let [p, q] = ends?;
+            let (first, last) = (&spans.first()?.ends[0], &spans.last()?.ends[1]);
+            let whole = (*first == p && *last == q) || (p == q && first == last);
+            whole.then_some(spans)
+        }
     }
 }
 
@@ -2478,6 +2498,93 @@ mod tests {
             mark(&mut cut, corner, &table, &mut dec).unwrap();
         }
         assert!(proved(&outer, &cut));
+    }
+
+    /// Two arcs end at irrational corners a picoradian apart or closer, inside
+    /// the run that each arc's hull makes past its end.
+    #[test]
+    fn a_gap_between_two_irrational_corners_is_not_covered() {
+        let circle = conic(at("0", "0"), "1", "1");
+        for past in ["0.000000000001", "0.000000000000001"] {
+            let mut table = Table::default();
+            let mut dec = Decider::default();
+            let mut corner = |x: Rational| {
+                let y = Real::from(&Rational::one() - &(&x * &x)).sqrt();
+                table.spot([Real::from(x), y], &mut dec).unwrap().unwrap()
+            };
+            let first = corner(half());
+            let second = corner(&half() - &n(past));
+            let arc =
+                |p: &Spot, q: &Spot| arc_spans(&circle, Some([p.clone(), q.clone()])).unwrap();
+            let edges = [
+                arc(&Spot::exact(at("1", "0")), &first),
+                arc(&second, &Spot::exact(at("-1", "0"))),
+            ];
+            let edges: Vec<&Span> = edges.iter().flatten().collect();
+            let mut under =
+                |piece: Vec<Span>| covered(&piece[0], &edges, &table, &mut dec).unwrap();
+            assert!(!under(arc(&first, &second)), "a gap of {past}");
+            assert!(under(arc(&second, &Spot::exact(at("0", "1")))));
+        }
+    }
+
+    /// Where a curve is split decides the work charged, so the split points come
+    /// from one maths library on every platform.
+    #[test]
+    fn split_points_do_not_use_the_platform_maths_library() {
+        let code = include_str!("prism.rs");
+        let code = code.split("#[cfg(test)]").next().unwrap();
+        for call in [".hypot(", ".log2(", ".ln(", ".powf(", ".sin(", ".cos("] {
+            assert!(!code.contains(call), "{call}");
+        }
+    }
+
+    /// Reading a tilted cylinder's faces, and placing an arc's irrational corner
+    /// on it, leaves no exact arithmetic off the meter.
+    #[test]
+    fn the_exact_arithmetic_of_faces_and_corners_is_charged() {
+        use crate::incidence_features::common::{Caps, Soup};
+        use catallax_numbers::with_operation_budget;
+
+        let mut source = Soup::new();
+        source.cylinder(["0.1", "0.2", "0.3"], 2, "2", "1", Caps::Both);
+        let solid = crate::read_step(source.finish().as_bytes())
+            .unwrap()
+            .solids
+            .remove(0);
+        let scratch = crate::curved::scratch(&solid.faces, None).unwrap();
+        let mut axis = Axis {
+            frame: Frame::new(&[n("0"), n("0"), n("1")]).unwrap(),
+            table: Table::default(),
+            roles: BTreeMap::new(),
+        };
+        let mut dec = Decider::default();
+        for (at, face) in scratch.faces.iter().copied().enumerate() {
+            let (role, work) = with_operation_budget(1_000_000, || {
+                axis.role(&scratch.model, &solid.faces[at], (at, face), &mut dec)
+            });
+            assert!(role.unwrap().is_some());
+            assert_eq!(work.uncharged, 0, "face {at}");
+        }
+
+        let root = Real::from(n("0.75")).sqrt();
+        let corner = axis
+            .table
+            .spot([Real::from(half()), root], &mut dec)
+            .unwrap()
+            .unwrap();
+        let circle = conic(at("0", "0"), "1", "1");
+        let spans = arc_spans(&circle, None).unwrap();
+        let chord = Span::straight(corner.clone(), Spot::exact(at("-1", "0")), [true, true]);
+        let (found, work) = with_operation_budget(1_000_000, || {
+            let mut held = false;
+            for span in spans.iter().chain([&chord]) {
+                held |= span.holds_inside(&corner, &axis.table, &mut dec)?;
+            }
+            Ok::<_, Refusal>(held)
+        });
+        assert!(found.unwrap());
+        assert_eq!(work.uncharged, 0);
     }
 
     /// Arcs and segments against the crossings binary64 finds in closed form.

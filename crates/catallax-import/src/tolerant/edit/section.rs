@@ -521,9 +521,8 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
                 })
                 .into_iter()
                 .fold(0.0, f64::max);
-            if off > bound
-                && let Some(mut step) = walk.settle(q, curve.tangent(middle))
-            {
+            if off > bound {
+                let mut step = walk.settle(q, curve.tangent(middle))?;
                 if dot(step.t, steps[i].t) < 0.0 {
                     step.t = mul(step.t, -1.0);
                 }

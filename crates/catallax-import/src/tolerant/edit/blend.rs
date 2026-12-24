@@ -578,6 +578,7 @@ fn fitted(
             }
         }
         more.push(nodes[nodes.len() - 1]);
+        if std::env::var("DEBUG").is_ok() { eprintln!("fit nodes {} grown {grown} range {range:?} wide {wide:?} curve {}", nodes.len(), &format!("{:?}", side.curve())[..200]); }
         if !grown {
             let rail = |at: usize| {
                 Arc::new(Curve::Spline(Spline {
@@ -651,6 +652,7 @@ pub(crate) fn blend(
     // Joining may have renumbered nothing: it only drops edges.
     chosen.retain(|(e, _)| users(&out)[*e].len() == 2);
     let runs = runs(&out, &chosen, &kind)?;
+    if std::env::var("DEBUG").is_ok() { eprintln!("runs {:?} used {}", runs.iter().map(Vec::len).collect::<Vec<_>>(), catallax_numbers::current_operation_work().used); }
     let mut fresh: BTreeSet<usize> = BTreeSet::new();
     for run in runs {
         dec.charge_work(200 * run.len() as u64)?;
@@ -660,6 +662,7 @@ pub(crate) fn blend(
         kind.end(format!("the faces round the edge do not close again: {why}"))
     })?;
     out.measure(&|e| fresh.contains(&e), dec)?;
+    if std::env::var("DEBUG").is_ok() { eprintln!("done used {}", catallax_numbers::current_operation_work().used); }
     out.compact();
     Ok(out)
 }

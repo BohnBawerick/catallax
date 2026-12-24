@@ -637,6 +637,7 @@ pub(crate) fn between(
         seeds: [None, None],
     };
     let Some(mut start) = walk.settle(p, None) else {
+        if std::env::var("DEBUG").is_ok() { let f = walk.feet(p); eprintln!("no start {p:?} {f:?}"); }
         return Ok(None);
     };
     let whole = dist(p, near) + dist(near, q);
@@ -678,7 +679,10 @@ pub(crate) fn between(
             walk.seeds = [None, None];
             h *= 0.5;
         }
-        let Some(step) = next else { return Ok(None) };
+        let Some(step) = next else {
+            if std::env::var("DEBUG").is_ok() { let f = walk.feet(at.p); eprintln!("stuck {at:?} {f:?} h {h} whole {whole} p {p:?} q {q:?} near {near:?} n {}", steps.len()); }
+            return Ok(None);
+        };
         length += dist(step.p, at.p);
         steps.push(step);
         at = step;

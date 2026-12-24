@@ -95,7 +95,8 @@ fn main() {
         let mut chosen: Vec<&Place> = all.iter().filter(|p| !p.tilted).take(most).collect();
         chosen.extend(all.iter().filter(|p| p.tilted).take(most));
         let largest = body.tolerances().largest_mm().to_f64_nearest();
-        println!("{}", json!({"id": id, "body": index, "faces": body.counts().faces, "flat": all.len(), "tilted": all.iter().filter(|p| p.tilted).count(), "tolerance": largest, "open_s": open_s}));
+        let (base, wrote) = with_operation_budget(2_000_000_000, || catallax_step::numerical::build(body, &Default::default(), &mut Decider::default()));
+        println!("{}", json!({"id": id, "body": index, "base_step": base.err().map(|e| e.code), "base_wrote": wrote.used, "faces": body.counts().faces, "flat": all.len(), "tilted": all.iter().filter(|p| p.tilted).count(), "tolerance": largest, "open_s": open_s}));
         for (k, place) in chosen.into_iter().enumerate() {
             let r = (place.room * 0.45).min(2.0);
             if r < 0.02 { continue }
@@ -135,7 +136,9 @@ fn main() {
                         row["faults"] = drilled.body.topology_faults().len().into();
                         row["tolerance"] = drilled.body.tolerances().largest_mm().to_f64_nearest().into();
                         let mut dec = Decider::default();
-                        match catallax_step::numerical::build(&drilled.body, &Default::default(), &mut dec) {
+                        let (written, wrote) = with_operation_budget(2_000_000_000, || catallax_step::numerical::build(&drilled.body, &Default::default(), &mut dec));
+                        row["wrote"] = wrote.used.into();
+                        match written {
                             Ok(step) => { let name = format!("{out}/{id}-{index}-{k}-{kind}.step"); std::fs::write(&name, step.bytes()).unwrap(); row["step"] = name.into(); }
                             Err(e) => { row["step_code"] = format!("{}: {}", e.code, e.detail).into(); }
                         }

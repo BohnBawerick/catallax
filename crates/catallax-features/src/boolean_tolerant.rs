@@ -682,10 +682,15 @@ fn combine(
         }
     }
     let operands = [&target, &tool];
+    let trace = |what: &str| if std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG stage {what} {}", catallax_numbers::current_operation_work().used) };
+    trace("read");
     let contacts = section::contacts(operands, &settings, dec)?;
     let physical = section::crossings(operands, &contacts, &found, &settings, dec)?;
+    trace("crossings");
     let mut traces = section::physical_traces(operands, &physical, &found, &settings, dec)?;
+    trace("traces");
     section::unseen(operands, &contacts, &found, &mut traces, &settings, dec)?;
+    trace("unseen");
     let touched = |operand: &Operand, side: Side| -> Option<BTreeSet<usize>> {
         settings.measured.then(|| {
             traces
@@ -1039,8 +1044,11 @@ fn combine(
             &settings,
             dec,
         )?;
+        trace("assembled");
+        let body = admit(definition, native_trims, dec);
+        trace("admitted");
         return Ok(Built {
-            body: admit(definition, native_trims, dec)?,
+            body: body?,
             origins,
         });
     }

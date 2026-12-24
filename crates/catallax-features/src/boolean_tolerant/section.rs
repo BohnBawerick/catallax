@@ -2377,8 +2377,10 @@ pub(super) fn unseen(
             let mut pending = vec![(lerp(low, high, 0.5), mul(sub(high, low), 0.5))];
             for visited in 0.. {
                 let Some((centre, half)) = pending.pop() else {
+                    if std::env::var_os("BORE_DEBUG").is_some() && visited > 20_000 { eprintln!("DEBUG unseen {} {:?} / {} cells {visited} fine {fine}", target_face.key, first, tool_face.key); }
                     break;
                 };
+                if visited == 200_000 && std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG unseen long {} {:?} / {} {:?} fine {fine} finest {finest} at {centre:?} half {half:?}", target_face.key, first, tool_face.key, second); }
                 if visited == 1_000_000 {
                     return Err(refuse(
                         "boolean.tolerant-section",

@@ -1584,7 +1584,7 @@ fn cap_on(
                 kind.end("the strip does not meet the face at its end along one curve")
             });
     }
-    let found = sections(strip, end, &place, &ends, &mut Vec::new(), dec)?;
+    let found = sections(strip, end, &place, &ends, dec)?.curves;
     let mut best: Option<(f64, Curve, [f64; 2], bool)> = None;
     for s in found {
         let at = ends.map(|p| s.curve.project(p, 0.5 * (s.range[0] + s.range[1])));

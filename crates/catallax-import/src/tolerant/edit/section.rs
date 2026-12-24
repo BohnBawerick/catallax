@@ -3,12 +3,23 @@
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::boolean::{chord_gap, meet};
 use super::geom::{
-    Bounds, Curve, Frame, Node, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm,
-    sub, unit,
+    Bounds, Curve, Frame, Node, Spline, Surface, Uv, V, add, along, cross, dist, dot, mid, mul,
+    norm, square_to, sub, unit,
 };
-use super::solid::{Chords, Edge, refuse};
+use super::roots::bisect;
+use super::solid::refuse;
+
+/// What two surfaces share inside a box.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shared {
+    pub curves: Vec<Section>,
+    /// Where curves meet: points at which both surfaces have one normal, and
+    /// the apex of a cone. A curve that was walked ends at each.
+    pub corners: Vec<V>,
+    /// Points where the surfaces only touch.
+    pub touch: Vec<V>,
+}
 
 /// A shared curve and the part of it that was found. A closed one starts and
 /// ends at one point.
@@ -27,39 +38,10 @@ impl Section {
             closed: true,
         }
     }
-    /// The points where this curve crosses another.
-    pub fn crossings(&self, other: &Self) -> Vec<V> {
-        let edge = |s: &Self| Edge {
-            curve: std::sync::Arc::new(s.curve.clone()),
-            range: s.range,
-            ends: [0, 0],
-            tol: 0.0,
-        };
-        let (a, b) = (edge(self), edge(other));
-        let (p, q) = (Chords::of(&a, 1e-3), Chords::of(&b, 1e-3));
-        let mut out: Vec<V> = Vec::new();
-        if !p.bounds.meets(&q.bounds) {
-            return out;
-        }
-        for i in 0..p.p.len() - 1 {
-            for j in 0..q.p.len() - 1 {
-                let (gap, s, t) = chord_gap([p.p[i], p.p[i + 1]], [q.p[j], q.p[j + 1]]);
-                if gap > 5e-3 {
-                    continue;
-                }
-                let start = [
-                    p.t[i] + s * (p.t[i + 1] - p.t[i]),
-                    q.t[j] + t * (q.t[j + 1] - q.t[j]),
-                ];
-                if let Some([s, _]) = meet(&a, &b, start, 4e-6) {
-                    let at = a.curve.point(s);
-                    if out.iter().all(|p| dist(*p, at) > 1e-5) {
-                        out.push(at);
-                    }
-                }
-            }
-        }
-        out
+    /// The nearest point of the curve.
+    fn near(&self, p: V) -> V {
+        let t = self.curve.project(p, 0.5 * (self.range[0] + self.range[1]));
+        self.curve.point(t)
     }
     fn line(o: V, d: V, bounds: &Bounds) -> Option<Self> {
         let d = unit(d)?;
@@ -457,6 +439,8 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
 /// Two surfaces while a point is walked on both.
 struct Walk<'a> {
     surfaces: [&'a Surface; 2],
+    /// The size of the place.
+    size: f64,
     seeds: [Option<[f64; 2]>; 2],
 }
 
@@ -465,8 +449,23 @@ struct Walk<'a> {
 struct Step {
     p: V,
     t: V,
-    /// The sine of the angle the surfaces meet at.
+    /// The sine of the angle the surfaces meet at. It is signed: along one
+    /// curve it changes sign where the surfaces have one normal.
     sine: f64,
+}
+impl Step {
+    /// The step with its direction on the side of another.
+    fn facing(self, way: V) -> Self {
+        if dot(self.t, way) < 0.0 {
+            Self {
+                t: mul(self.t, -1.0),
+                sine: -self.sine,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
 }
 
 impl Walk<'_> {
@@ -481,8 +480,7 @@ impl Walk<'_> {
 
     /// Whether the shared curve runs from one point to the next, and has not
     /// been left for another branch: near a place where the surfaces nearly
-    /// touch, two branches pass each other closely. Where they do touch, the
-    /// branches cross and either goes straight on.
+    /// touch, two branches pass each other closely.
     fn follows(&mut self, from: Step, to: Step, way: f64) -> bool {
         let long = dist(from.p, to.p);
         let bend = if dot(to.t, from.t) < 0.0 {
@@ -490,23 +488,171 @@ impl Walk<'_> {
         } else {
             sub(from.t, to.t)
         };
-        let middle = along(super::geom::mid(from.p, to.p), bend, way * long / 8.0);
-        let [a, b] = self.feet(middle);
-        if a.signed.abs().max(b.signed.abs()) <= TOUCH {
-            return true;
-        }
+        let middle = along(mid(from.p, to.p), bend, way * long / 8.0);
         self.settle(middle, Some(from.t)).is_some_and(|step| {
             dist(step.p, middle) <= 0.05 * long && dot(step.t, from.t).abs() > 0.99
         })
     }
 
-    /// Whether the shared direction turned back over a step because the
-    /// surfaces touch on the way. The sine falls evenly to nothing there and
-    /// rises again, so it is small halfway. Beside a cone's apex it is not:
-    /// that step went over the apex to the cone's other half.
-    fn past_touch(&mut self, from: Step, to: Step) -> bool {
-        self.settle(super::geom::mid(from.p, to.p), Some(from.t))
-            .is_none_or(|m| m.sine <= 0.6 * from.sine.max(to.sine))
+    /// The point near another where both surfaces have one normal, if they
+    /// touch there. Their curves cross at such a point or it is alone
+    /// (Patrikalakis and Maekawa, "Shape Interrogation for Computer Aided
+    /// Design and Manufacturing", 2002, section 5.8). Gauss-Newton steps bring
+    /// the distance from the first surface and the cross product of the normals
+    /// to nothing, no farther than `reach` away.
+    fn one_normal(&mut self, start: V, reach: f64) -> Option<V> {
+        let size = self.size;
+        let mut read = |p: V| -> Option<(f64, V, V, f64)> {
+            let [a, b] = self.feet(p);
+            (!a.border && !b.border)
+                .then(|| (a.signed, a.normal, cross(a.normal, b.normal), b.signed))
+        };
+        let h = 1e-5 * size;
+        let mut p = start;
+        for _ in 0..40 {
+            let (off, n, turn, _) = read(p)?;
+            // The rows of the derivative: the distance, then the product's
+            // three parts as lengths over the size of the place.
+            let mut rows: Vec<(V, f64)> = vec![(n, off)];
+            let mut slopes = [[0.0; 3]; 3];
+            for (k, slope) in slopes.iter_mut().enumerate() {
+                let mut e = [0.0; 3];
+                e[k] = h;
+                let (more, less) = (read(add(p, e))?.2, read(sub(p, e))?.2);
+                *slope = mul(sub(more, less), 0.5 * size / h);
+            }
+            for i in 0..3 {
+                rows.push((slopes.map(|slope| slope[i]), size * turn[i]));
+            }
+            let mut m = [[0.0; 3]; 3];
+            let mut rhs = [0.0; 3];
+            for (row, value) in &rows {
+                for i in 0..3 {
+                    rhs[i] -= row[i] * value;
+                    for j in 0..3 {
+                        m[i][j] += row[i] * row[j];
+                    }
+                }
+            }
+            // Along a line of contact every point will do, so the nearest does.
+            let least = 1e-12 * (m[0][0] + m[1][1] + m[2][2]);
+            for (i, row) in m.iter_mut().enumerate() {
+                row[i] += least;
+            }
+            let det = dot(m[0], cross(m[1], m[2]));
+            if det.is_nan() || det <= 0.0 {
+                return None;
+            }
+            let columns = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
+            let step: V =
+                std::array::from_fn(|i| (0..3).map(|k| columns[k][i] * rhs[k]).sum::<f64>() / det);
+            p = add(p, step);
+            if dist(p, start) > reach {
+                return None;
+            }
+            if norm(step) < 1e-12 {
+                break;
+            }
+        }
+        let (off, n, turn, gap) = read(p)?;
+        // Halfway between the two surfaces.
+        (off.abs() <= TOUCH && gap.abs() <= TOUCH && norm(turn) * size <= TOUCH)
+            .then(|| along(p, n, -0.5 * (off + gap)))
+    }
+
+    /// The point at which the surfaces touch round a point of both, if its
+    /// place is no more than a touch.
+    ///
+    /// The surfaces part as the square of the way from such a point, and the
+    /// sine of their angle grows evenly. So where the way is more than twice the
+    /// touch over the sine, they are more than a touch apart in between.
+    fn touching(&mut self, step: &Step) -> Option<V> {
+        self.one_normal(step.p, 2.0 * TOUCH / step.sine.abs())
+    }
+
+    /// The point with one normal that a step runs into or over. The sine of
+    /// the angle between the surfaces falls evenly to nothing there and goes on
+    /// past it with the other sign, so two readings say where it is.
+    fn corner_ahead(&mut self, from: Step, to: Step) -> Option<V> {
+        let fall = 1.0 - to.sine / from.sine;
+        if fall < 0.5 {
+            return None;
+        }
+        let long = dist(from.p, to.p);
+        let start = along(from.p, sub(to.p, from.p), 1.0 / fall);
+        let p = self.one_normal(start, long)?;
+        // The curve has hardly turned on the way to it.
+        let way = unit(sub(p, from.p))?;
+        (dot(way, unit(sub(to.p, from.p))?) > 0.98).then_some(p)
+    }
+
+    /// The steps that the shared curves take away from a point at which both
+    /// surfaces have one normal.
+    ///
+    /// On a small circle about the point, one surface's height over the other
+    /// changes sign once for each. The circle is as wide as it must be for the
+    /// height to be more than a touch on both sides.
+    fn arms(&mut self, p: V) -> Vec<Step> {
+        let size = self.size;
+        let n = self.feet(p)[0].normal;
+        let x = square_to(n);
+        let y = cross(n, x);
+        let ray = |angle: f64| {
+            let (s, c) = libm::sincos(angle);
+            add(mul(x, c), mul(y, s))
+        };
+        const TURN: f64 = std::f64::consts::TAU;
+        const N: usize = 16;
+        let mut radius = 1e-3 * size;
+        let (angles, radius) = loop {
+            if radius > 0.125 * size {
+                return Vec::new();
+            }
+            let mut height = |angle: f64| self.height(along(p, ray(angle), radius));
+            let even: Vec<f64> = (0..N).map(|k| TURN * k as f64 / N as f64).collect();
+            let read: Vec<Option<f64>> = even.iter().map(|a| height(*a)).collect();
+            // The height goes twice up and down round the circle; where it is
+            // greatest and least, however narrow, follows from its second
+            // harmonic.
+            let part = |of: fn(f64) -> f64| -> f64 {
+                even.iter()
+                    .zip(&read)
+                    .map(|(a, h)| h.unwrap_or(0.0) * of(2.0 * a))
+                    .sum()
+            };
+            let top = 0.5 * libm::atan2(part(libm::sin), part(libm::cos));
+            let mut angles = even;
+            angles.extend((0..4).map(|k| (top + 0.25 * TURN * f64::from(k)).rem_euclid(TURN)));
+            angles.sort_by(f64::total_cmp);
+            let all: Vec<f64> = angles.iter().filter_map(|a| height(*a)).collect();
+            let most = all.iter().copied().fold(0.0, f64::max);
+            let least = all.iter().copied().fold(0.0, f64::min);
+            if most >= 10.0 * TOUCH && least <= -10.0 * TOUCH {
+                break (angles, radius);
+            }
+            radius *= 2.0;
+        };
+        let mut out = Vec::new();
+        for (k, a) in angles.iter().enumerate() {
+            let b = angles.get(k + 1).copied().unwrap_or(angles[0] + TURN);
+            let mut height = |angle: f64| self.height(along(p, ray(angle), radius));
+            let Some(angle) = bisect(&mut height, [*a, b]) else {
+                continue;
+            };
+            let way = ray(angle);
+            self.seeds = [None, None];
+            if let Some(step) = self.settle(along(p, way, radius), Some(way)) {
+                out.push(step.facing(way));
+            }
+        }
+        out
+    }
+
+    /// The height of the first surface over the second, near a point.
+    fn height(&mut self, p: V) -> Option<f64> {
+        let [a, _] = self.feet(p);
+        let [on, b] = self.feet(along(p, a.normal, -a.signed));
+        (!on.border && !b.border).then_some(b.signed)
     }
 
     /// The nearest point of both surfaces in the plane through `p` square to
@@ -564,12 +710,14 @@ fn on_way(from: &Step, p: V, h: f64) -> bool {
     dist(p, ahead) <= 0.1 * h
 }
 
-/// Walks from a point until the curve closes or leaves the box.
+/// Walks from a point until the curve closes, comes to a corner or leaves the
+/// box. A corner that is not in `corners` yet is added.
 fn trace(
     walk: &mut Walk<'_>,
     start: Step,
     bounds: &Bounds,
     largest: f64,
+    corners: &mut Vec<V>,
     dec: &mut Decider,
 ) -> Result<(Vec<Step>, bool), Refusal> {
     const MOST: usize = 4000;
@@ -587,20 +735,19 @@ fn trace(
                 ));
             }
             let mut next = None;
+            let mut corner = None;
             while h > 1e-7 {
                 let ahead = along(at.p, at.t, way * h);
-                if let Some(mut step) = walk.settle(ahead, Some(at.t)) {
-                    // Past a point where the surfaces touch, their shared
-                    // direction points back.
-                    let back = dot(step.t, at.t) < 0.0;
-                    if back {
-                        step.t = mul(step.t, -1.0);
+                if let Some(step) = walk.settle(ahead, Some(at.t)) {
+                    let step = step.facing(at.t);
+                    corner = walk.corner_ahead(at, step);
+                    if corner.is_some() {
+                        break;
                     }
+                    // A direction that turned back with no such point between
+                    // is that of the other half of a cone.
                     let turn = dot(step.t, at.t);
-                    if turn > 0.995
-                        && (!back || walk.past_touch(at, step))
-                        && walk.follows(at, step, way)
-                    {
+                    if turn > 0.995 && step.sine * at.sine > 0.0 && walk.follows(at, step, way) {
                         next = Some((step, turn));
                         break;
                     }
@@ -608,27 +755,23 @@ fn trace(
                 walk.seeds = [None, None];
                 h *= 0.5;
             }
-            // Where the two surfaces touch, their curves cross and have no
-            // direction, but each goes straight on past the point.
-            if next.is_none() && at.sine < 1e-3 {
-                h = largest / 256.0;
-                while h <= largest {
-                    if let Some(step) = walk.settle(along(at.p, at.t, way * h), Some(at.t))
-                        && dot(step.t, at.t).abs() > 0.9
-                        && dot(sub(step.p, at.p), at.t) * way > 0.5 * h
-                        && walk.follows(at, step, way)
-                    {
-                        let t = if dot(step.t, at.t) < 0.0 {
-                            mul(step.t, -1.0)
-                        } else {
-                            step.t
-                        };
-                        next = Some((Step { t, ..step }, 1.0));
-                        break;
+            if let Some(p) = corner {
+                let p = match corners.iter().find(|q| dist(**q, p) <= 10.0 * TOUCH) {
+                    Some(known) => *known,
+                    None => {
+                        corners.push(p);
+                        p
                     }
-                    walk.seeds = [None, None];
-                    h *= 2.0;
-                }
+                };
+                // The tangent of the arc that leaves the last step.
+                let chord = unit(sub(p, at.p)).unwrap_or(at.t);
+                let t = sub(mul(chord, 2.0 * dot(chord, at.t)), at.t);
+                path.push(Step {
+                    p,
+                    t: unit(t).unwrap_or(at.t),
+                    sine: 0.0,
+                });
+                break;
             }
             let Some((step, turn)) = next else { break };
             if way > 0.0
@@ -877,26 +1020,41 @@ fn dips(
     Ok(found)
 }
 
-/// The curves two surfaces share inside a box. `known` are points already
-/// found on both. Points where they only touch are added to `touch`.
+/// What two surfaces share inside a box. `known` are points already found on
+/// both.
 pub(crate) fn sections(
     a: &Surface,
     b: &Surface,
     bounds: &Bounds,
     known: &[V],
-    touch: &mut Vec<V>,
     dec: &mut Decider,
-) -> Result<Vec<Section>, Refusal> {
+) -> Result<Shared, Refusal> {
     dec.charge_work(4)?;
-    if let Some(found) = closed_form(a, b, bounds) {
-        touch.extend(touches(a, b, bounds));
-        return Ok(found);
+    if let Some(curves) = closed_form(a, b, bounds) {
+        let apex = |s: &Surface| match s {
+            Surface::Cone { f, r, slope } => Some(along(f.o, f.z, -r / slope)),
+            _ => None,
+        };
+        // Lines of one plane and one cone meet at its apex.
+        let corners = if curves.len() > 1 {
+            let on = |p: &V| (0..2).all(|i| dist(curves[i].near(*p), *p) <= TOUCH);
+            [a, b].into_iter().filter_map(apex).filter(on).collect()
+        } else {
+            Vec::new()
+        };
+        return Ok(Shared {
+            curves,
+            corners,
+            touch: touches(a, b, bounds),
+        });
     }
+    let mut touch = Vec::new();
     let size = bounds.size();
     let bound = (1e-4 * size).clamp(5e-7, super::boolean::FIT);
     let mut walk = Walk {
         surfaces: [a, b],
         seeds: [None, None],
+        size,
     };
     let mut starts: Vec<V> = known.to_vec();
     // A curve that no edge crosses is found from a change of side over the
@@ -966,28 +1124,69 @@ pub(crate) fn sections(
             }
         }
     }
-    starts.extend(dips(over, other, &rows, &signs, touch, dec)?);
+    starts.extend(dips(over, other, &rows, &signs, &mut touch, dec)?);
     let largest = (size / 12.0).max(1e-4);
     let mut out: Vec<Section> = Vec::new();
+    let mut corners: Vec<V> = Vec::new();
     let wide = bounds.grown(1e-3 * size + 1e-6);
-    for start in starts {
+    // The curves from a new corner come next.
+    let mut arms: Vec<Step> = Vec::new();
+    let mut starts = starts.into_iter();
+    loop {
         walk.seeds = [None, None];
-        let Some(step) = walk.settle(start, None) else {
-            continue;
+        let step = match arms.pop() {
+            Some(step) => step,
+            None => {
+                let Some(start) = starts.next() else { break };
+                let Some(step) = walk.settle(start, None) else {
+                    continue;
+                };
+                // Where the surfaces go no deeper into each other than a touch,
+                // what leaves the point is found from the point.
+                if let Some(p) = walk.touching(&step) {
+                    if corners
+                        .iter()
+                        .chain(&touch)
+                        .all(|q| dist(*q, p) > 10.0 * TOUCH)
+                    {
+                        dec.charge_work(64)?;
+                        let found = walk.arms(p);
+                        if found.is_empty() {
+                            touch.push(p);
+                        } else {
+                            corners.push(p);
+                            arms.extend(found);
+                        }
+                    }
+                    continue;
+                }
+                step
+            }
         };
         if !wide.holds(step.p) {
             continue;
         }
+        // A curve that is off the surfaces by its bound is off to the side by
+        // that much over the sine of their angle.
+        let aside = 2.5 * bound / step.sine.abs();
         let met = out.iter().any(|s| {
             let t = s.curve.project(step.p, s.range[0]);
-            dist(s.curve.point(t), step.p) < 20.0 * bound
+            dist(s.curve.point(t), step.p) < aside
         });
         if met {
             continue;
         }
-        let (steps, closed) = trace(&mut walk, step, &wide, largest, dec)?;
+        let known = corners.len();
+        let (steps, closed) = trace(&mut walk, step, &wide, largest, &mut corners, dec)?;
+        for corner in &corners[known..] {
+            dec.charge_work(64)?;
+            arms.extend(walk.arms(*corner));
+        }
         if steps.len() < 2 {
-            continue;
+            return Err(refuse(
+                "tolerant.section",
+                "two faces meet along a curve that could not be followed",
+            ));
         }
         let Some(found) = fit(&mut walk, steps, closed, bound) else {
             return Err(refuse(
@@ -1003,7 +1202,11 @@ pub(crate) fn sections(
             ));
         }
     }
-    Ok(out)
+    Ok(Shared {
+        curves: out,
+        corners,
+        touch,
+    })
 }
 
 /// The curve two surfaces share from one point to another, by way of a third.
@@ -1017,6 +1220,7 @@ pub(crate) fn between(
     let mut walk = Walk {
         surfaces: [a, b],
         seeds: [None, None],
+        size: dist(p, near) + dist(near, q),
     };
     let Some(mut start) = walk.settle(p, None) else {
         return Ok(None);

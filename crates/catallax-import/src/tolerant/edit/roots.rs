@@ -10,6 +10,30 @@ pub(crate) struct Hit {
     pub t: f64,
     /// Whether the curve changes sides there.
     pub through: bool,
+    /// The stretch over which it stays within the tolerance, for a touch that
+    /// was found as one. Both ends are `t` for any other meeting.
+    pub over: [f64; 2],
+}
+impl Hit {
+    fn at(t: f64, through: bool) -> Self {
+        Self {
+            t,
+            through,
+            over: [t; 2],
+        }
+    }
+    fn along(over: [f64; 2]) -> Self {
+        Self {
+            t: 0.5 * (over[0] + over[1]),
+            through: false,
+            over,
+        }
+    }
+    /// Whether the curve keeps to the surface over all of a range.
+    pub fn covers(&self, range: [f64; 2]) -> bool {
+        let slack = 1e-9 * (range[1] - range[0]);
+        self.over[0] <= range[0] + slack && self.over[1] >= range[1] - slack
+    }
 }
 
 /// What a curve reads of a surface at one parameter.
@@ -50,17 +74,17 @@ pub(crate) fn crossings(
         let speed = dot(*d, f.z);
         let height = f.local(*o)[2];
         if speed.abs() > 1e-9 {
-            let t = -height / speed;
-            if t >= range[0] && t <= range[1] {
-                hits.push(Hit { t, through: true });
+            // The part of the line within the tolerance.
+            let (mid, half) = (-height / speed, (tol / speed).abs());
+            if mid - half <= range[0] && mid + half >= range[1] {
+                hits.push(Hit::along(range));
+            } else if mid >= range[0] && mid <= range[1] {
+                hits.push(Hit::at(mid, true));
             }
             return Ok(hits);
         }
         if height.abs() <= tol {
-            hits.push(Hit {
-                t: 0.5 * (range[0] + range[1]),
-                through: false,
-            });
+            hits.push(Hit::along(range));
         }
         return Ok(hits);
     }
@@ -175,10 +199,7 @@ pub(crate) fn crossings(
                 let turn = read(0.5 * (low.t + high.t));
                 let through = |x: &Reading| (x.signed > 0.0) != (turn.signed > 0.0);
                 if turn.signed.abs() <= tol && through(&a) == through(&b) {
-                    hits.push(Hit {
-                        t: turn.t,
-                        through: false,
-                    });
+                    hits.push(Hit::at(turn.t, false));
                 } else {
                     hits.extend(change(&mut |t| read(t).signed, [a, turn], tol));
                     hits.extend(change(&mut |t| read(t).signed, [turn, b], tol));
@@ -197,14 +218,12 @@ pub(crate) fn crossings(
         stack.push([m, b]);
         stack.push([a, m]);
     }
-    hits.extend(flat.into_iter().map(|[a, b]| Hit {
-        t: 0.5 * (a + b),
-        through: false,
-    }));
+    hits.extend(flat.into_iter().map(Hit::along));
     hits.sort_by(|a, b| a.t.total_cmp(&b.t));
     let speed = ends.iter().map(|r| r.speed).fold(0.0, f64::max);
     hits.dedup_by(|b, a| {
-        let same = (b.t - a.t) * speed <= 1e-9;
+        let one = |hit: &Hit| hit.over[0] >= hit.over[1];
+        let same = one(a) && one(b) && (b.t - a.t) * speed <= 1e-9;
         if same {
             // Two changes of side at one point are a touch.
             a.through ^= b.through;
@@ -227,7 +246,7 @@ fn change(value: &mut dyn FnMut(f64) -> f64, [a, b]: [Reading; 2], tol: f64) -> 
     if (a.signed > 0.0) == (b.signed > 0.0) {
         return None;
     }
-    cross_at(value, [a.t, b.t], [a.signed, b.signed], tol).map(|t| Hit { t, through: true })
+    cross_at(value, [a.t, b.t], [a.signed, b.signed], tol).map(|t| Hit::at(t, true))
 }
 
 /// A root between two values of opposite sign, by the Illinois rule with a

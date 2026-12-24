@@ -613,71 +613,89 @@ pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refu
 }
 
 /// The shells as separate solids: each outer shell with the voids in it.
+///
+/// One line through a shell tells all there is to know of it: the shell is a
+/// void where the line leaves it into material, and lies in every other shell
+/// the line is inside of. A void belongs to the innermost outer shell round it,
+/// the one that itself lies in all the others.
 pub(crate) fn lumps(
     solid: &Solid,
     shells: &[Vec<usize>],
     dec: &mut Decider,
 ) -> Result<Vec<(usize, Vec<usize>)>, Refusal> {
-    // A shell with the material outside it is a void.
-    let mut outers: Vec<(usize, Vec<usize>)> = Vec::new();
-    let mut voids: Vec<usize> = Vec::new();
-    let mut parts: Vec<Solid> = Vec::new();
-    for faces in shells {
-        let mut part = Solid {
-            vertices: solid.vertices.clone(),
-            edges: solid.edges.clone(),
-            faces: faces.iter().map(|f| solid.faces[*f].clone()).collect(),
-            ..Solid::default()
-        };
-        part.compact();
-        parts.push(part);
+    let read = Read::new(solid, dec)?;
+    let mut shell_of = vec![0; solid.faces.len()];
+    for (i, faces) in shells.iter().enumerate() {
+        for face in faces {
+            shell_of[*face] = i;
+        }
     }
-    for (i, part) in parts.iter().enumerate() {
-        let read = Read::new(part, dec)?;
-        let mut void = false;
-        for face in 0..part.faces.len() {
-            let Some((p, n)) = read.inside(face) else {
-                continue;
-            };
-            let step = (1e-4 * read.bounds.size()).min(1e-3);
-            match read.contains(along(p, n, step), dec) {
-                Ok(inside) => {
-                    void = inside;
-                    break;
+    let mut voids = vec![false; shells.len()];
+    let mut within: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
+    for (i, faces) in shells.iter().enumerate() {
+        let mut found = None;
+        'faces: for face in faces {
+            for p in read.points_in(*face).into_iter().take(4) {
+                for dir in super::solid::rays() {
+                    let Some(passes) = read.passes(p, dir, f64::NEG_INFINITY, dec)? else {
+                        continue;
+                    };
+                    let of = |shell: usize| -> Vec<super::solid::Pass> {
+                        let own = passes.iter().filter(|pass| shell_of[pass.face] == shell);
+                        own.copied().collect()
+                    };
+                    // A shell that touches this one here says nothing of it.
+                    let touched = passes
+                        .iter()
+                        .any(|pass| shell_of[pass.face] != i && pass.t.abs() <= 1e-5);
+                    let Some(last) = of(i).last().copied() else {
+                        continue;
+                    };
+                    if touched {
+                        continue;
+                    }
+                    let round = (0..shells.len())
+                        .filter(|j| *j != i && super::solid::depth(&of(*j), 0.0) != 0)
+                        .collect();
+                    found = Some((last.lean < 0.0, round));
+                    break 'faces;
                 }
-                Err(e) if e.code == "tolerant.side" => {}
-                Err(e) => return Err(e),
             }
         }
-        if void {
-            voids.push(i);
-        } else {
-            outers.push((i, Vec::new()));
-        }
+        (voids[i], within[i]) = found.ok_or_else(|| {
+            refuse(
+                "tolerant.void",
+                "no line crosses a shell of the body cleanly, so its inside is not known",
+            )
+        })?;
     }
-    for void in voids {
-        let p = parts[void]
-            .vertices
-            .first()
-            .map(|v| v.p)
-            .or_else(|| {
-                Read::new(&parts[void], dec)
-                    .ok()
-                    .and_then(|r| r.inside(0))
-                    .map(|(p, _)| p)
-            })
-            .ok_or_else(|| refuse("tolerant.void", "a hollow has no boundary"))?;
-        let mut home = None;
-        for (k, (outer, _)) in outers.iter().enumerate() {
-            if Read::new(&parts[*outer], dec)?.contains(p, dec)? {
-                home = Some(k);
-                break;
-            }
+    let mut out: Vec<(usize, Vec<usize>)> = (0..shells.len())
+        .filter(|i| !voids[*i])
+        .map(|i| (i, Vec::new()))
+        .collect();
+    for i in (0..shells.len()).filter(|i| voids[*i]) {
+        let round: Vec<usize> = within[i].iter().copied().filter(|j| !voids[*j]).collect();
+        if round.is_empty() {
+            return Err(refuse("tolerant.void", "a hollow lies outside the body"));
         }
-        let k = home.ok_or_else(|| refuse("tolerant.void", "a hollow lies outside the body"))?;
-        outers[k].1.push(void);
+        let inmost = round.iter().find(|j| {
+            round
+                .iter()
+                .all(|other| other == *j || within[**j].contains(other))
+        });
+        let home = inmost.ok_or_else(|| {
+            refuse(
+                "tolerant.void",
+                "a hollow lies in two bodies that run into each other",
+            )
+        })?;
+        out.iter_mut()
+            .find(|(outer, _)| outer == home)
+            .expect("an outer shell")
+            .1
+            .push(i);
     }
-    Ok(outers)
+    Ok(out)
 }
 
 /// Writes the solid's shells as solids of one part, each void in the solid

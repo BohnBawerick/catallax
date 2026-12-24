@@ -34,6 +34,7 @@ mod blend;
 mod boolean;
 mod bound;
 mod chart;
+mod check;
 mod drill;
 mod geom;
 mod iges;

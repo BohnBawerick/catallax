@@ -1002,8 +1002,9 @@ pub(crate) fn model(
                 let mut through: Vec<V> = known.iter().map(|v| solid.vertices[*v].p).collect();
                 through.push(witness);
                 let found =
-                    super::section::sections(&a, &b, &place, &through, &mut Vec::new(), dec)?;
+                    super::section::sections(&a, &b, &place, &through, dec)?;
                 let curve = found
+                    .curves
                     .into_iter()
                     .find(|s| {
                         through

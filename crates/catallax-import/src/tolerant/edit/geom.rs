@@ -92,6 +92,17 @@ impl Bounds {
             high: std::array::from_fn(|i| self.high[i].min(other.high[i])),
         }
     }
+    pub fn corners(&self) -> [V; 8] {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|k| {
+                if i >> k & 1 == 1 {
+                    self.high[k]
+                } else {
+                    self.low[k]
+                }
+            })
+        })
+    }
     pub fn holds(&self, p: V) -> bool {
         (0..3).all(|i| p[i] >= self.low[i] && p[i] <= self.high[i])
     }
@@ -636,12 +647,26 @@ impl Patch {
     /// Whether the patch meets itself along the two borders of each direction.
     pub fn closed(&self) -> [bool; 2] {
         *self.samples.closed.get_or_init(|| {
+            // Both borders of a direction are splines on the same knots, so
+            // they are one curve where they meet in every smooth piece.
             let d = self.domain();
             [0, 1].map(|i| {
-                [0.2, 0.5, 0.8].into_iter().all(|s| {
-                    let t = d[1 - i][0] + s * (d[1 - i][1] - d[1 - i][0]);
-                    let at = |x: f64| if i == 0 { [x, t] } else { [t, x] };
-                    dist(self.at(at(d[i][0])).0, self.at(at(d[i][1])).0) < 1e-6
+                let j = 1 - i;
+                let mut breaks = vec![d[j][0]];
+                breaks.extend(
+                    self.knots[j]
+                        .iter()
+                        .filter(|k| **k > d[j][0] && **k < d[j][1]),
+                );
+                breaks.push(d[j][1]);
+                breaks.dedup();
+                let steps = self.degree[j] + 1;
+                breaks.windows(2).all(|w| {
+                    (0..=steps).all(|k| {
+                        let t = w[0] + (w[1] - w[0]) * k as f64 / steps as f64;
+                        let at = |x: f64| if i == 0 { [x, t] } else { [t, x] };
+                        dist(self.at(at(d[i][0])).0, self.at(at(d[i][1])).0) < 1e-6
+                    })
                 })
             })
         })
@@ -1029,6 +1054,66 @@ impl Surface {
             _ => None,
         }
     }
+    /// Whether this surface keeps within a distance of another of its kind all
+    /// over a box. `None` for two kinds, and where one is a spline or turned
+    /// curve.
+    pub fn same_over(&self, other: &Self, bounds: &Bounds, tol: f64) -> Option<bool> {
+        // The largest distance of an axis from another over the box.
+        let axis = |f: &Frame, g: &Frame| {
+            bounds
+                .corners()
+                .into_iter()
+                .map(|c| {
+                    let l = g.local(along(f.o, f.z, f.local(c)[2]));
+                    l[0].hypot(l[1])
+                })
+                .fold(0.0, f64::max)
+        };
+        Some(match (self, other) {
+            (Self::Plane(f), Self::Plane(g)) => bounds
+                .corners()
+                .into_iter()
+                .all(|c| g.local(along(c, f.z, -f.local(c)[2]))[2].abs() <= tol),
+            (Self::Cylinder { f, r }, Self::Cylinder { f: g, r: s }) => {
+                axis(f, g) + (r - s).abs() <= tol
+            }
+            (
+                Self::Cone { f, r, slope },
+                Self::Cone {
+                    f: g,
+                    r: s,
+                    slope: t,
+                },
+            ) => {
+                let radii = bounds
+                    .corners()
+                    .into_iter()
+                    .map(|c| {
+                        ((r + slope * f.local(c)[2]).abs() - (s + t * g.local(c)[2]).abs()).abs()
+                    })
+                    .fold(0.0, f64::max);
+                axis(f, g) + radii <= tol
+            }
+            (Self::Sphere { f, r }, Self::Sphere { f: g, r: s }) => {
+                dist(f.o, g.o) + (r - s).abs() <= tol
+            }
+            (
+                Self::Torus { f, major, minor },
+                Self::Torus {
+                    f: g,
+                    major: other_major,
+                    minor: other_minor,
+                },
+            ) => {
+                dist(f.o, g.o)
+                    + norm(cross(f.z, g.z)) * major
+                    + (major - other_major).abs()
+                    + (minor - other_minor).abs()
+                    <= tol
+            }
+            _ => return None,
+        })
+    }
     pub fn periods(&self) -> [Option<f64>; 2] {
         match self {
             Self::Plane(_) | Self::Patch(_) => [None, None],
@@ -1141,14 +1226,18 @@ impl Surface {
         let off = sub(p, q);
         let height = dot(off, normal);
         let gap = norm(off);
-        // At a border the foot is not under the point, so the whole gap is
-        // the distance.
-        let aside = border && gap > 1e-9 && height.abs() < 0.999 * gap;
+        // At a border or a crease the foot is not under the point, so the
+        // whole gap is the distance, and it grows straight away from the foot.
+        let aside = gap > 1e-9 && height.abs() < 0.999 * gap;
         Foot {
             uv,
             signed: if aside { gap.copysign(height) } else { height },
-            normal,
-            border: aside,
+            normal: if aside && !border {
+                mul(off, 1.0_f64.copysign(height) / gap)
+            } else {
+                normal
+            },
+            border: aside && border,
         }
     }
     /// The foot of a point. `seed` starts the search on a spline and picks

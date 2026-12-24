@@ -264,11 +264,13 @@ impl numerical_fillet::Context {
                 let mut solid = self.solid_of(target, bodies, model, dec)?;
                 crate::hole::validate(diameter.value(), depth, tip, head.as_ref())?;
                 for placement in at {
+                    let [point, axis] = [&placement.point.0, &placement.direction.0]
+                        .map(|v| v.each_ref().map(|x| x.value().to_f64_nearest()));
+                    // As far as the farthest corner of the body's box, from
+                    // wherever the hole starts.
                     let [low, high] = solid.bounds(dec)?;
-                    let reach = low
-                        .iter()
-                        .zip(&high)
-                        .map(|(a, b)| a.abs().max(b.abs()))
+                    let reach = (0..3)
+                        .map(|i| (low[i] - point[i]).abs().max((high[i] - point[i]).abs()))
                         .sum::<f64>();
                     let bands = bands(diameter, depth, tip, head.as_ref(), reach, &|part| Origin {
                         step: step.id.clone(),
@@ -277,8 +279,6 @@ impl numerical_fillet::Context {
                             part,
                         },
                     });
-                    let [point, axis] = [&placement.point.0, &placement.direction.0]
-                        .map(|v| v.each_ref().map(|x| x.value().to_f64_nearest()));
                     let drill = EditSolid::drill(point, axis, &bands).ok_or_else(|| {
                         Refusal::new("hole.zero-direction", "drilling direction must not be zero")
                     })?;
@@ -410,7 +410,8 @@ impl numerical_fillet::Context {
 }
 
 /// A hole's tool as bands about its axis, from above the body down
-/// (RECIPE.md section 4.2). `reach` is the size of the body about the origin.
+/// (RECIPE.md section 4.2). `reach` is farther than any part of the body is
+/// from the placement point.
 fn bands(
     diameter: &catallax_recipe::Number,
     depth: &HoleDepth,
@@ -423,7 +424,7 @@ fn bands(
     // The radius a full angle gains over a unit of depth.
     let slope = |angle: &catallax_recipe::Number| libm::tan(0.5 * size(angle).to_radians());
     let r = 0.5 * size(diameter);
-    let far = 2.0 * reach + 1.0;
+    let far = 1.1 * reach;
     let bottom = match depth {
         HoleDepth::Through => far,
         HoleDepth::Blind(h) => size(h),

@@ -154,8 +154,8 @@ impl<'a> Read<'a> {
             bounds.take(v.p);
         }
         for e in &solid.edges {
-            for s in [0.25, 0.5, 0.75] {
-                bounds.take(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])));
+            for t in e.curve.samples(e.range) {
+                bounds.take(e.curve.point(t));
             }
         }
         let sag = (bounds.size() * 1e-4).clamp(1e-4, 0.02);
@@ -223,15 +223,25 @@ impl<'a> Read<'a> {
             let uses = || self.solid.faces[face].loops.iter().flatten();
             let pieces = uses().map(|u| {
                 let e = &self.solid.edges[u.edge];
-                (u.edge, &*e.curve, e.range)
+                (u.edge, Arc::clone(&e.curve), e.range)
             });
             let sides = uses().map(|u| (u.edge, u.forward)).collect();
             Chart::new(&self.solid.faces[face], pieces, sides)
         })
     }
 
+    /// Where a point of a face's surface is against the face's boundary, with
+    /// the tolerance stored on each edge beside the one given.
+    pub fn beside(&self, face: usize, q: V, tol: f64) -> Place {
+        self.place_by(face, q, tol, &|edge| self.solid.edges[edge].tol)
+    }
+
     /// Where a point of a face's surface is against the face's boundary.
     pub fn place(&self, face: usize, q: V, tol: f64) -> Place {
+        self.place_by(face, q, tol, &|_| 0.0)
+    }
+
+    fn place_by(&self, face: usize, q: V, tol: f64, own: &dyn Fn(usize) -> f64) -> Place {
         let f = &self.solid.faces[face];
         let mut uses: Vec<(f64, Use)> = Vec::new();
         for u in f.loops.iter().flatten() {
@@ -250,7 +260,7 @@ impl<'a> Read<'a> {
             .collect();
         found.sort_by(|a, b| a.0.gap.total_cmp(&b.0.gap));
         let (near, first) = found[0];
-        if near.gap <= tol {
+        if near.gap <= tol + own(first.edge) {
             return Place::On(first.edge);
         }
         // Farther out than the chart's chords leave the boundary, a path tells.
@@ -298,13 +308,6 @@ impl<'a> Read<'a> {
         } else {
             Place::Out
         }
-    }
-
-    /// A point inside a face, away from its boundary, with the outward
-    /// normal there.
-    pub fn inside(&self, face: usize) -> Option<(V, V)> {
-        let q = self.points_in(face).into_iter().next()?;
-        Some((q, self.normal(face, q)))
     }
 
     /// Points inside a face, those with the most room first.
@@ -374,6 +377,50 @@ impl<'a> Read<'a> {
         sheets.len() > 1
     }
 
+    /// Where a line goes through the boundary after a parameter, in order.
+    /// `None` where it grazes a face or comes within an edge's tolerance of
+    /// the edge, where nothing says which face it meets.
+    pub fn passes(
+        &self,
+        o: V,
+        dir: V,
+        after: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Pass>>, Refusal> {
+        let path = Curve::Line { o, d: dir };
+        let mut out: Vec<Pass> = Vec::new();
+        for (face, f) in self.solid.faces.iter().enumerate() {
+            let Some([low, high]) = self.boxes[face].grown(1e-6).clip(o, dir) else {
+                continue;
+            };
+            if high < after {
+                continue;
+            }
+            dec.charge_work(4)?;
+            let range = [low.max(after) - 1e-6, high + 1e-6];
+            for hit in super::roots::crossings(&path, range, &f.surface, 1e-7, dec)? {
+                if hit.t < after {
+                    continue;
+                }
+                let p = path.point(hit.t);
+                match self.beside(face, p, 1e-6) {
+                    Place::Out => {}
+                    Place::In if hit.through => {
+                        let lean = dot(self.normal(face, p), dir);
+                        out.push(Pass {
+                            t: hit.t,
+                            face,
+                            lean,
+                        });
+                    }
+                    _ => return Ok(None),
+                }
+            }
+        }
+        out.sort_by(|a, b| a.t.total_cmp(&b.t));
+        Ok(Some(out))
+    }
+
     /// The parts of a line inside the solid, in order. `None` where the line
     /// grazes a face or meets an edge.
     pub fn spans_inside(
@@ -385,73 +432,63 @@ impl<'a> Read<'a> {
         let Some(dir) = unit(dir) else {
             return Ok(None);
         };
-        let path = Curve::Line { o, d: dir };
-        let mut at: Vec<f64> = Vec::new();
-        for (i, face) in self.solid.faces.iter().enumerate() {
-            let Some([from, to]) = self.boxes[i].grown(1e-6).clip(o, dir) else {
-                continue;
-            };
-            let range = [from - 1e-6, to + 1e-6];
-            for hit in super::roots::crossings(&path, range, &face.surface, 1e-7, dec)? {
-                match self.place(i, path.point(hit.t), 1e-6) {
-                    Place::Out => {}
-                    Place::In if hit.through => at.push(hit.t),
-                    _ => return Ok(None),
-                }
-            }
-        }
-        at.sort_by(f64::total_cmp);
+        let at = self.passes(o, dir, f64::NEG_INFINITY, dec)?;
         Ok(at
-            .len()
-            .is_multiple_of(2)
-            .then(|| at.chunks(2).map(|pair| [pair[0], pair[1]]).collect()))
+            .filter(|at| at.len().is_multiple_of(2))
+            .map(|at| at.chunks(2).map(|pair| [pair[0].t, pair[1].t]).collect()))
     }
 
     /// Whether a point is inside the solid, from the faces a ray crosses.
     pub fn contains(&self, q: V, dec: &mut Decider) -> Result<bool, Refusal> {
-        const RAYS: [V; 7] = [
-            [0.537_7, 0.291_3, 0.791_1],
-            [-0.301_9, 0.863_1, 0.404_9],
-            [0.713_9, -0.604_2, 0.353_6],
-            [-0.433_8, -0.250_1, -0.865_6],
-            [0.127_1, 0.441_9, -0.888_0],
-            [-0.811_3, 0.377_7, 0.446_1],
-            [0.061_7, -0.947_3, -0.314_1],
-        ];
-        let reach = 2.0 * self.bounds.size() + dist(q, self.bounds.low) + 1.0;
-        'rays: for ray in RAYS {
-            let dir = unit(ray).expect("a ray direction");
-            let path = Curve::Line { o: q, d: dir };
-            let mut count = 0usize;
-            for (i, face) in self.solid.faces.iter().enumerate() {
-                let Some([low, high]) = self.boxes[i].grown(1e-6).clip(q, dir) else {
-                    continue;
-                };
-                if high < 0.0 {
-                    continue;
-                }
-                dec.charge_work(4)?;
-                let range = [low.max(0.0) - 1e-6, high.min(reach) + 1e-6];
-                for hit in super::roots::crossings(&path, range, &face.surface, 1e-7, dec)? {
-                    if hit.t < 0.0 {
-                        continue;
-                    }
-                    let at = path.point(hit.t);
-                    match self.place(i, at, 1e-6) {
-                        Place::Out => {}
-                        Place::On(_) => continue 'rays,
-                        Place::In if hit.through && hit.t > 1e-7 => count += 1,
-                        Place::In => continue 'rays,
-                    }
-                }
+        for dir in rays() {
+            // A point this near a face is on neither side of it.
+            if let Some(passes) = self.passes(q, dir, -1e-7, dec)?
+                && passes.first().is_none_or(|first| first.t > 1e-7)
+            {
+                return Ok(depth(&passes, 0.0) > 0);
             }
-            return Ok(count % 2 == 1);
         }
         Err(refuse(
             "tolerant.side",
             "no line from a point of one body crosses the other body cleanly",
         ))
     }
+}
+
+/// A line going through a face.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pass {
+    pub t: f64,
+    pub face: usize,
+    /// The cosine between the line and the outward normal: positive where the
+    /// line leaves the material.
+    pub lean: f64,
+}
+
+/// How many bodies deep a place on a line is, from the passes after it. A
+/// boundary the right way out gives one inside and none outside, and any other
+/// number where it runs through itself or is inside out.
+pub(crate) fn depth(passes: &[Pass], t: f64) -> i32 {
+    passes
+        .iter()
+        .filter(|pass| pass.t > t)
+        .map(|pass| if pass.lean > 0.0 { 1 } else { -1 })
+        .sum()
+}
+
+/// Directions that are square to nothing in particular.
+pub(crate) fn rays() -> impl Iterator<Item = V> {
+    [
+        [0.537_7, 0.291_3, 0.791_1],
+        [-0.301_9, 0.863_1, 0.404_9],
+        [0.713_9, -0.604_2, 0.353_6],
+        [-0.433_8, -0.250_1, -0.865_6],
+        [0.127_1, 0.441_9, -0.888_0],
+        [-0.811_3, 0.377_7, 0.446_1],
+        [0.061_7, -0.947_3, -0.314_1],
+    ]
+    .into_iter()
+    .filter_map(unit)
 }
 
 /// A box round a face: its boundary, and for a curved surface the parts that

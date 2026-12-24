@@ -6,7 +6,7 @@
 //! be taken for the near one, as it can when the nearest boundary decides.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::geom::{Curve, Surface, Uv, V, dist, norm};
 use super::solid::Face;
@@ -25,6 +25,11 @@ pub(crate) struct Chart {
     scale: [f64; 2],
     rows: BTreeMap<usize, Row>,
     sides: BTreeSet<Side>,
+    /// What the rows were read from, and how finely: the share of a piece's
+    /// length that its chords may leave it by.
+    pieces: Vec<(usize, Arc<Curve>, [f64; 2])>,
+    share: f64,
+    finer: OnceLock<Option<Box<Chart>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +48,16 @@ pub(crate) struct Crossing {
     pub to: Side,
 }
 
+/// A path with its crossings in order.
+struct Path {
+    crossings: Vec<Crossing>,
+    /// How clearly each stretch of the path is told: the one before the first
+    /// crossing, those between two, and the one after the last. At 1 and
+    /// above, by more than the chords may be off. A stretch says nothing of
+    /// another, so a path that is unclear at one place still tells the rest.
+    clear: Vec<f64>,
+}
+
 /// The `k`th pair of `m` things and `n` others: every thing comes early, with
 /// another partner each time round.
 fn pick(k: usize, m: usize, n: usize) -> (usize, usize) {
@@ -57,19 +72,59 @@ fn less(a: Uv, b: Uv) -> Uv {
 }
 
 impl Chart {
-    pub fn new<'a>(
+    pub fn new(
         face: &Face,
-        pieces: impl Iterator<Item = (usize, &'a Curve, [f64; 2])>,
+        pieces: impl Iterator<Item = (usize, Arc<Curve>, [f64; 2])>,
         sides: BTreeSet<Side>,
     ) -> Self {
-        let pieces: Vec<(usize, &Curve, [f64; 2])> = pieces.collect();
+        let pieces: Vec<(usize, Arc<Curve>, [f64; 2])> = pieces.collect();
         let points: Vec<V> = pieces
             .iter()
             .flat_map(|(_, curve, [a, b])| {
                 (0..=48).map(move |k| curve.point(a + (b - a) * f64::from(k) / 48.0))
             })
             .collect();
-        let surface = &Arc::new(face.surface.away_from(&points));
+        let surface = Arc::new(face.surface.away_from(&points));
+        Self::read(surface, face.same, pieces, sides, 1e-3)
+    }
+
+    /// The same boundary with chords a hundred times closer to it, down to the
+    /// last digits.
+    fn finer(&self) -> Option<&Self> {
+        self.finer
+            .get_or_init(|| {
+                (self.share > 1e-8).then(|| {
+                    Box::new(Self::read(
+                        Arc::clone(&self.surface),
+                        self.same,
+                        self.pieces.clone(),
+                        self.sides.clone(),
+                        0.01 * self.share,
+                    ))
+                })
+            })
+            .as_deref()
+    }
+
+    /// The answer of the coarsest chords that give one.
+    fn told<T>(&self, answer: impl Fn(&Self) -> Option<T>) -> Option<T> {
+        let mut chart = self;
+        loop {
+            if let Some(found) = answer(chart) {
+                return Some(found);
+            }
+            chart = chart.finer()?;
+        }
+    }
+
+    fn read(
+        surface: Arc<Surface>,
+        same: bool,
+        pieces: Vec<(usize, Arc<Curve>, [f64; 2])>,
+        sides: BTreeSet<Side>,
+        share: f64,
+    ) -> Self {
+        let surface = &surface;
         let mut periods = surface.periods();
         if let Surface::Patch(p) = &**surface {
             let (closed, d) = (p.closed(), p.domain());
@@ -77,13 +132,17 @@ impl Chart {
         }
         let mut out = Self {
             surface: Arc::clone(surface),
-            same: face.same,
+            same,
             periods,
             scale: [0.0; 2],
             rows: BTreeMap::new(),
             sides,
+            pieces: Vec::new(),
+            share,
+            finer: OnceLock::new(),
         };
-        for (id, curve, range) in pieces {
+        for (id, curve, range) in &pieces {
+            let (id, range) = (*id, *range);
             if out.rows.contains_key(&id) {
                 continue;
             }
@@ -95,7 +154,7 @@ impl Chart {
                 })
                 .sum();
             let mut at: Vec<Uv> = Vec::new();
-            for pair in curve.stations(range, 1e-3 * length).windows(2) {
+            for pair in curve.stations(range, share * length).windows(2) {
                 for k in 0..8 {
                     let t = pair[0] + (pair[1] - pair[0]) * f64::from(k) / 8.0;
                     at.push(out.uv(curve.point(t), at.last().copied()));
@@ -117,6 +176,7 @@ impl Chart {
             out.rows.insert(id, Row { at, off });
         }
         out.scale = out.scale.map(|s| if s > 0.0 { s } else { 1.0 });
+        out.pieces = pieces;
         out
     }
 
@@ -147,16 +207,17 @@ impl Chart {
         std::array::from_fn(|c| row[i][c] + s * (row[i + 1][c] - row[i][c]))
     }
 
-    /// The crossings of a straight path in the parameters, in order, and how
-    /// clearly they are told apart: at 1 and above, by more than the chords
-    /// may be off.
-    fn crossings(&self, from: Uv, to: Uv) -> (Vec<Crossing>, f64) {
+    /// The crossings of a straight path in the parameters.
+    fn crossings(&self, from: Uv, to: Uv) -> Path {
         let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
         let (a, b) = (flat(from), flat(to));
         let way = less(b, a);
         let whole = way[0].hypot(way[1]);
         if whole <= 0.0 {
-            return (Vec::new(), 0.0);
+            return Path {
+                crossings: Vec::new(),
+                clear: vec![0.0],
+            };
         }
         // The turns of a row that the path can meet.
         let shifts = |i: usize, row: &[Uv]| -> Vec<f64> {
@@ -171,7 +232,9 @@ impl Chart {
             let last = ((from[i].max(to[i]) - low) / period).floor() as i64;
             (first..=last).map(|k| k as f64 * period).collect()
         };
-        let mut clear = f64::INFINITY;
+        // Places where the path is told by too little: where, how far to
+        // either side, and how clearly.
+        let mut doubts: Vec<[f64; 3]> = Vec::new();
         let mut found: Vec<(Crossing, f64)> = Vec::new();
         for (&piece, Row { at: row, off }) in &self.rows {
             let reach = 4.0 * off + 1e-9;
@@ -196,7 +259,7 @@ impl Chart {
                     let ends = k == 0 || k + 1 == points.len();
                     let turns = !ends && (points[k - 1].1 - h) * (points[k + 1].1 - h) > 0.0;
                     if (ends || turns) && (-reach..=whole + reach).contains(&along(*p)) {
-                        clear = clear.min(h.abs() / reach);
+                        doubts.push([along(*p), reach, h.abs() / reach]);
                     }
                 }
                 for pair in points.windows(2) {
@@ -210,7 +273,10 @@ impl Chart {
                     // Flat crossings are placed as badly as they are flat.
                     let steep = (h - g).abs() / chord[0].hypot(chord[1]);
                     let reach = reach / steep.max(1e-9);
-                    clear = clear.min(at.abs() / reach).min((whole - at).abs() / reach);
+                    // Whether a crossing at an end of the path is on it.
+                    for end in [0.0, whole] {
+                        doubts.push([end, 0.0, (end - at).abs() / reach]);
+                    }
                     if !(0.0..=whole).contains(&at) {
                         continue;
                     }
@@ -227,38 +293,59 @@ impl Chart {
             }
         }
         found.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
-        for pair in found.windows(2) {
-            clear = clear.min((pair[1].0.at - pair[0].0.at) / (pair[0].1 + pair[1].1));
+        let clear = (0..=found.len())
+            .map(|i| {
+                let before = i.checked_sub(1).map(|k| &found[k]);
+                let after = found.get(i);
+                let gap = match (before, after) {
+                    (Some(x), Some(y)) => (y.0.at - x.0.at) / (x.1 + y.1),
+                    _ => f64::INFINITY,
+                };
+                let low = before.map_or(0.0, |x| x.0.at);
+                let high = after.map_or(whole, |x| x.0.at);
+                doubts
+                    .iter()
+                    .filter(|[at, reach, _]| *at >= low - reach && *at <= high + reach)
+                    .map(|doubt| doubt[2])
+                    .fold(gap, f64::min)
+            })
+            .collect();
+        Path {
+            crossings: found.into_iter().map(|f| f.0).collect(),
+            clear,
         }
-        (found.into_iter().map(|f| f.0).collect(), clear)
     }
 
-    /// The clearest of several paths that cross what they have to.
-    fn clearest(
+    /// The answer of the clearest of several paths. Each gives an answer and
+    /// how clearly it is told.
+    fn clearest<T>(
         &self,
         paths: impl Iterator<Item = [Uv; 2]>,
-        crosses: impl Fn(&[Crossing]) -> bool,
-    ) -> Option<Vec<Crossing>> {
-        let mut best: Option<(Vec<Crossing>, f64)> = None;
+        answer: impl Fn(Path) -> Option<(f64, T)>,
+    ) -> Option<T> {
+        let mut best: Option<(f64, T)> = None;
         for [a, b] in paths {
-            let found = self.crossings(a, b);
-            let clear = found.1;
-            if !crosses(&found.0) {
+            let Some(found) = answer(self.crossings(a, b)) else {
                 continue;
-            }
-            if best.as_ref().is_none_or(|b| clear > b.1) {
+            };
+            let clear = found.0;
+            if best.as_ref().is_none_or(|b| clear > b.0) {
                 best = Some(found);
             }
             if clear >= 4.0 {
                 break;
             }
         }
-        best.filter(|b| b.1 >= 1.0).map(|b| b.0)
+        best.filter(|b| b.0 >= 1.0).map(|b| b.1)
     }
 
     /// The side of the boundary that a point off it sees: `Some(None)` where
     /// the face is not on that side, and `None` where no path tells.
     pub fn seen(&self, p: V) -> Option<Option<Side>> {
+        self.told(|chart| chart.seen_by(p))
+    }
+
+    fn seen_by(&self, p: V) -> Option<Option<Side>> {
         let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None);
         // Past the apex is the other half of a cone, which no face is on.
@@ -266,21 +353,24 @@ impl Chart {
         if (0..2).any(|i| own[i] < limits[i][0] - 1e-9 || own[i] > limits[i][1] + 1e-9) {
             return Some(None);
         }
-        let path = self.clearest(
+        let first = self.clearest(
             (0..64).map(|k| {
                 let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
                 // Past the boundary, so that it is crossed.
                 [own, std::array::from_fn(|i| b[i] + 0.05 * (b[i] - own[i]))]
             }),
-            |path| !path.is_empty(),
+            |path| Some((path.clear[0], path.crossings.first()?.from)),
         )?;
-        let first = path.first()?.from;
         Some(self.sides.contains(&first).then_some(first))
     }
 
     /// Paths from one row of boundary to another, each way round a surface
     /// that has two ways.
     pub fn between(&self, a: &[Side], b: &[Side]) -> Option<Vec<Vec<Crossing>>> {
+        self.told(|chart| chart.joined(a, b))
+    }
+
+    fn joined(&self, a: &[Side], b: &[Side]) -> Option<Vec<Vec<Crossing>>> {
         let ways: &[Uv] = if self.periods.iter().all(Option::is_some) {
             &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
         } else {
@@ -295,11 +385,28 @@ impl Chart {
         // latitude, have a path along it and none across, so some paths
         // start on one side of the line and end on the other.
         let aside = [0.0, 0.25, -0.25, 1.0, -1.0];
-        let crosses = |path: &[Crossing]| {
-            [a, b].iter().all(|row| {
-                path.iter()
-                    .any(|c| row.contains(&c.from) || row.contains(&c.to))
-            })
+        // The shortest clear part of a path that goes from one row to the other.
+        let joins = |path: Path| {
+            let on = |row: &[Side], c: &Crossing| row.contains(&c.from) || row.contains(&c.to);
+            let mut best: Option<(f64, [usize; 2])> = None;
+            for (i, c) in path.crossings.iter().enumerate() {
+                let Some(other) = [(a, b), (b, a)]
+                    .into_iter()
+                    .find(|(row, _)| on(row, c))
+                    .map(|(_, other)| other)
+                else {
+                    continue;
+                };
+                let Some(j) = (i..path.crossings.len()).find(|j| on(other, &path.crossings[*j]))
+                else {
+                    continue;
+                };
+                let clear = path.clear[i + 1..=j].iter().copied().fold(4.0, f64::min);
+                if best.is_none_or(|b| clear > b.0) {
+                    best = Some((clear, [i, j]));
+                }
+            }
+            best.map(|(clear, [i, j])| (clear, path.crossings[i..=j].to_vec()))
         };
         ways.iter()
             .map(|way| {
@@ -335,7 +442,7 @@ impl Chart {
                         held([to[0] + more[0], to[1] + more[1]]),
                     ]
                 });
-                self.clearest(paths, crosses)
+                self.clearest(paths, joins)
             })
             .collect()
     }
@@ -368,37 +475,35 @@ impl Chart {
         }
     }
 
-    /// A point well inside the part of the face on the left of some sides.
-    pub fn interior(&self, mine: &[Side]) -> Option<V> {
-        self.interiors(mine).into_iter().next()
-    }
-
     /// Points inside the part of the face on the left of some sides, those
     /// with the most room first.
     pub fn interiors(&self, mine: &[Side]) -> Vec<V> {
+        self.told(|chart| Some(chart.inside(mine)).filter(|found| !found.is_empty()))
+            .unwrap_or_default()
+    }
+
+    fn inside(&self, mine: &[Side]) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits();
         let n = mine.len();
         let mut found: Vec<(f64, Uv)> = Vec::new();
         let mut take = |a: Uv, b: Uv, open: bool| {
-            let (path, clear) = self.crossings(a, b);
-            if clear < 1.0 {
-                return;
-            }
+            let Path { crossings, clear } = self.crossings(a, b);
             let way = less(b, a);
             let whole = (way[0] * self.scale[0]).hypot(way[1] * self.scale[1]);
             let mut consider = |from: f64, to: f64| {
                 let s = 0.5 * (from + to) / whole;
                 found.push((to - from, [a[0] + s * way[0], a[1] + s * way[1]]));
             };
-            for pair in path.windows(2) {
-                if own.contains(&pair[0].to) && own.contains(&pair[1].from) {
+            for (pair, clear) in crossings.windows(2).zip(&clear[1..]) {
+                if *clear >= 1.0 && own.contains(&pair[0].to) && own.contains(&pair[1].from) {
                     consider(pair[0].at, pair[1].at);
                 }
             }
             // Past the last crossing, up to a pole or a border.
             if open
-                && let Some(last) = path.last()
+                && let Some(last) = crossings.last()
+                && clear[crossings.len()] >= 1.0
                 && own.contains(&last.to)
             {
                 consider(last.at, whole);

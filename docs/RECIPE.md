@@ -1427,6 +1427,30 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 - **The same step shape as STEP import.** A separate operation names the format in the saved recipe, so no reader guesses a file's format from its bytes. The alternative, one `import` step with a format field, would change every saved `import_step`.
 
+#### 4.18.3 Steps after a part that is not exact
+
+An imported part whose file gives it no exact model still takes the steps after it. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before.
+
+**What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `mirror` and `pattern`, one after another. Split, shell, offset, thicken and draft refuse with `features.tolerant-input`.
+
+**The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap measured between an edge or corner and its faces, at four points in every smooth piece of the edge, with a tenth more. It is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. Faces keep their origins.
+
+**What the steps decide by.** Two corners, edges or faces closer than the sum of their tolerances and 0.000001 mm are one. These are the contacts of two bodies and what a Boolean makes of them:
+
+| Contact | Rule |
+|---|---|
+| corner on corner, edge or face | One corner. The edge or face is cut there where something else crosses it. |
+| edge along edge | One shared edge over the length they have in common. |
+| edge in a face | The edge cuts the face where it runs from boundary to boundary. A piece with a free end separates nothing and is dropped. |
+| face on face, in one surface | The part they share is kept once, by a union on the same side and by a cut on opposite sides, and dropped otherwise. |
+| faces that cross | They are cut along the curve they share: a line, circle or ellipse where it is one, and otherwise a curve walked on both and fitted within 0.000002 mm. |
+| faces that touch at a point, along a line or round a circle | No cut. Surfaces that go no deeper than 0.000001 mm into each other only touch. |
+| faces whose shared curves cross each other, such as two bores of one size | A corner where they cross. |
+
+Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line.
+
+A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees.
+
 ### 4.19 Mesh import
 
 | Parameter | Value |

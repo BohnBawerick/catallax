@@ -107,12 +107,11 @@ impl Chart {
             out.scale[1] = out.scale[1].max(norm(dv));
             // Every other point against the chord past it, then the chords
             // through all of them are four times closer.
-            let off = at
-                .chunks_exact(2)
-                .zip(at.iter().skip(2).step_by(2))
-                .map(|(pair, next)| {
-                    let middle = std::array::from_fn(|i| 0.5 * (pair[0][i] + next[i]));
-                    dist(surface.point(middle), surface.point(pair[1])) / 4.0
+            let off = (2..at.len())
+                .step_by(2)
+                .map(|k| {
+                    let middle = std::array::from_fn(|i| 0.5 * (at[k - 2][i] + at[k][i]));
+                    dist(surface.point(middle), surface.point(at[k - 1])) / 4.0
                 })
                 .fold(0.0, f64::max);
             out.rows.insert(id, Row { at, off });

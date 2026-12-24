@@ -858,7 +858,8 @@ impl Solid {
 
     /// Measures the edges and vertices that `fresh` names against their faces
     /// and stores the largest gap of each with a tenth more. Returns the
-    /// largest value stored for them.
+    /// largest value stored for them. The gap is read at points, four in every
+    /// smooth piece of an edge; it is no proved bound.
     pub fn measure(
         &mut self,
         fresh: &dyn Fn(usize) -> bool,
@@ -875,14 +876,28 @@ impl Solid {
             if faces.is_empty() || !fresh(i) {
                 continue;
             }
-            dec.charge_work(20)?;
             let e = &self.edges[i];
+            // Between two of its knots a spline is one smooth piece, so each
+            // piece is read, however short.
+            let pieces = match &*e.curve {
+                Curve::Spline(s) => s.breaks(e.range),
+                _ => (0..=4)
+                    .map(|k| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 4.0)
+                    .collect(),
+            };
+            let stations: Vec<f64> = pieces
+                .windows(2)
+                .flat_map(|w| {
+                    (0..4).map(|k| w[0] + (w[1] - w[0]) * f64::from(k) / 4.0).collect::<Vec<_>>()
+                })
+                .chain([e.range[1]])
+                .collect();
+            dec.charge_work(4 + stations.len() as u64)?;
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
                 let mut seed = None;
-                for k in 0..=16 {
-                    let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
+                for &t in &stations {
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);

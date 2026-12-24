@@ -246,3 +246,125 @@ fn wave(count: i64) -> String {
 fn many_walls_are_answered_in_a_small_allowance() {
     assert_clear("a wave of 60 walls", &wave(60));
 }
+
+/// A sector prism of radius 15 from (12, -9) to (12, 9), z 0 to 2, with a blind
+/// pocket of radius 0.25 drilled from its bottom face at (10.5, 0). Each cap's
+/// arc is written as a longer spline, from (9, -12) to (9, 12), of which the
+/// edge uses only the middle.
+fn pocketed_sector(depth: &str) -> String {
+    let mut s = Soup::new();
+    s.hole_wall(["10.5", "0", "0"], 2, depth, "0.25");
+    let up = ["0", "0", "1"];
+    let across = ["1", "0", "0"];
+    let ring = ["0", "2"].map(|z| {
+        let ends = [["12", "-9", z], ["12", "9", z]];
+        s.arc_edge(["0", "0", z], up, across, "15", ends)
+    });
+    let posts =
+        [["0", "0"], ["12", "-9"], ["12", "9"]].map(|[x, y]| s.line_use([x, y, "0"], [x, y, "2"]));
+    let o_a = ["0", "2"].map(|z| s.line_use(["0", "0", z], ["12", "-9", z]));
+    let b_o = ["0", "2"].map(|z| s.line_use(["12", "9", z], ["0", "0", z]));
+    let back = |u: (u64, bool)| (u.0, !u.1);
+    let wall = s.cylinder_surface(["0", "0", "0"], up, across, "15");
+    let uses = [(ring[0], true), posts[2], (ring[1], false), back(posts[1])];
+    s.face(&uses, wall, true);
+    let right = s.plane_surface(["0", "0", "0"], ["-0.6", "-0.8", "0"], ["0.8", "-0.6", "0"]);
+    s.face(
+        &[o_a[0], posts[1], back(o_a[1]), back(posts[0])],
+        right,
+        true,
+    );
+    let left = s.plane_surface(["0", "0", "0"], ["-0.6", "0.8", "0"], ["-0.8", "-0.6", "0"]);
+    s.face(
+        &[b_o[0], posts[0], back(b_o[1]), back(posts[2])],
+        left,
+        true,
+    );
+    let top = s.plane_surface(["0", "0", "2"], up, across);
+    s.face(&[o_a[1], (ring[1], true), b_o[1]], top, true);
+    let bottom = s.plane_surface(["0", "0", "0"], up, across);
+    s.face(
+        &[back(b_o[0]), (ring[0], false), back(o_a[0])],
+        bottom,
+        false,
+    );
+    let text = s.finish_product();
+
+    // The pocket's floor, and its rim as a hole in the bottom face.
+    let of = |name: &str| -> Vec<&str> {
+        let name = format!("={name}(");
+        text.lines().filter(|l| l.contains(&name)).collect()
+    };
+    let id = |line: &str| line.split('=').next().unwrap().to_owned();
+    let rims: Vec<String> = of("CIRCLE")
+        .iter()
+        .filter(|circle| circle.ends_with(",0.25);"))
+        .map(|circle| {
+            let on = format!(",{},.T.);", id(circle));
+            id(of("EDGE_CURVE").iter().find(|e| e.ends_with(&on)).unwrap())
+        })
+        .collect();
+    // The pocket wall comes first and the bottom face last.
+    let bottom_face = of("ADVANCED_FACE")[5];
+    assert!(bottom_face.ends_with(",.F.);"), "{bottom_face}");
+    let floor = format!(
+        "#80001=ORIENTED_EDGE('',*,*,{low},.T.);\n\
+         #80002=EDGE_LOOP('',(#80001));\n\
+         #80003=FACE_BOUND('',#80002,.T.);\n\
+         #80004=CARTESIAN_POINT('',(10.5,0.,{depth}.));\n\
+         #80005=DIRECTION('',(0.,0.,1.));\n\
+         #80006=DIRECTION('',(1.,0.,0.));\n\
+         #80007=AXIS2_PLACEMENT_3D('',#80004,#80005,#80006);\n\
+         #80008=PLANE('',#80007);\n\
+         #80009=ORIENTED_EDGE('',*,*,{high},.F.);\n\
+         #80010=EDGE_LOOP('',(#80009));\n\
+         #80011=FACE_OUTER_BOUND('',#80010,.T.);\n\
+         #80012=ADVANCED_FACE('',(#80011),#80008,.F.);\n",
+        low = rims[0],
+        high = rims[1],
+    );
+    let holed = bottom_face.replacen("),#", ",#80003),#", 1);
+    let mut arcs = 0;
+    text.replace(bottom_face, &holed)
+        .lines()
+        .map(|line| {
+            if line.contains("=CLOSED_SHELL(") {
+                format!("{floor}{}\n", line.replace("));", ",#80012));"))
+            } else if line.contains("=CIRCLE(") && line.ends_with(",15);") {
+                let z = ["0.", "2."][arcs];
+                arcs += 1;
+                let points = [("9.", "-12."), ("25.", "0."), ("9.", "12.")];
+                let first = 90000 + 10 * arcs;
+                let written: String = points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (x, y))| {
+                        format!("#{}=CARTESIAN_POINT('',({x},{y},{z}));\n", first + i)
+                    })
+                    .collect();
+                format!(
+                    "{written}{}=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.) \
+                     B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.) CURVE() \
+                     GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,0.6,1.)) \
+                     REPRESENTATION_ITEM(''));\n",
+                    id(line),
+                    first,
+                    first + 1,
+                    first + 2,
+                )
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect()
+}
+
+/// The pocket is clear inside the part and crosses the top face once it is a unit
+/// deeper than the part is thick. The unused ends of the spline bound nothing.
+#[test]
+fn a_cap_edge_that_uses_part_of_its_spline_hides_no_crossing() {
+    assert_clear("a shallow pocket", &pocketed_sector("1"));
+    for result in check(&pocketed_sector("3"), 20_000_000) {
+        assert!(result.is_err(), "a pocket through the cap: {result:?}");
+    }
+}

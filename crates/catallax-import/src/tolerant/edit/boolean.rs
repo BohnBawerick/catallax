@@ -1304,6 +1304,7 @@ fn pair(
             loops: region
                 .loops
                 .iter()
+                .flat_map(|row| simple_loops(row, &work.pieces))
                 .map(|row| {
                     row.iter()
                         .map(|d| Use {
@@ -1351,6 +1352,32 @@ fn pair(
         ));
     }
     Ok(Outcome::Joined(out))
+}
+
+/// Cuts a boundary that comes back to a corner into boundaries that touch
+/// there, as OpenCASCADE's `BOPAlgo_WireSplitter` does. A boundary with a seam
+/// goes along it both ways and is one.
+fn simple_loops(row: &[Dart], pieces: &[Piece]) -> Vec<Vec<Dart>> {
+    let ways: BTreeSet<Dart> = row.iter().copied().collect();
+    let seam = |d: &Dart| {
+        ways.contains(&Dart {
+            piece: d.piece,
+            forward: !d.forward,
+        })
+    };
+    if row.iter().any(seam) {
+        return vec![row.to_vec()];
+    }
+    let mut out = Vec::new();
+    let mut path: Vec<Dart> = Vec::new();
+    for d in row {
+        path.push(*d);
+        let end = ends(pieces, *d)[1];
+        if let Some(start) = path.iter().position(|d| ends(pieces, *d)[0] == end) {
+            out.push(path.split_off(start));
+        }
+    }
+    out
 }
 
 /// Whether a piece runs along another from end to end, and if so whether both

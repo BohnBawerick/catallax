@@ -184,7 +184,7 @@ pub(super) fn pass(
         let mut uses = face.loops.iter().flat_map(|trim| &trim.uses);
         let near = uses.find_map(|usage| Some(usage.samples.first()?.uv));
         let near = near.unwrap_or(face.bounds.map(|[low, _]| low));
-        let closure = Closure::of(carrier, *charts, tolerance, near, dec)?;
+        let closure = Closure::of(*charts, tolerance, near);
         let surface = Turning {
             carrier,
             closure: &closure,

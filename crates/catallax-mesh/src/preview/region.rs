@@ -75,7 +75,7 @@ pub(super) fn bends<C: SurfaceSamples>(
     // A pole's own longitude says nothing. The chord leaves it along the
     // meridian of its other end.
     for [mut pole, other] in [[from, to], [to, from]] {
-        if let Some(axis) = surface.at_pole(pole, dec)? {
+        if let Some(axis) = surface.at_pole([pole, other], dec)? {
             pole[axis] = other[axis];
             return strays(middle(pole, other), dec);
         }
@@ -102,8 +102,20 @@ fn outline<C: SurfaceSamples>(
     let read =
         |sense: bool, dec: &mut Decider| surface.read(&boundaries, sense, vertex, options, dec);
     let told = read(sense, dec)?;
-    let other = if turns { read(!sense, dec)? } else { None };
-    let choice = told.is_some() && other.is_some() && surface.closed();
+    // Only where the surface closes on itself is there another part, and then
+    // the one boundary of a patch always has it on its other side.
+    let choice = match &told {
+        Some(reading) if turns && surface.closed(dec)? => {
+            let patch = matches!(reading.part, Part::Inside) && boundaries.len() == 1;
+            patch || read(!sense, dec)?.is_some()
+        }
+        _ => false,
+    };
+    let other = if told.is_none() && turns {
+        read(!sense, dec)?
+    } else {
+        None
+    };
     let (reading, sense) = match (told, other) {
         (Some(reading), _) => (reading, sense),
         (None, Some(reading)) => (reading, !sense),
@@ -240,7 +252,7 @@ pub(super) fn draw(
         // All of the surface, facing either way.
         Some(bounds) => {
             let ring = domain_loop(carrier, bounds, mesh, options, dec)?;
-            (vec![ring], told, surface.closed())
+            (vec![ring], told, surface.closed(dec)?)
         }
         None => outline(region, surface, told, mesh, options, dec)?,
     };
@@ -1092,7 +1104,7 @@ mod tests {
             boundaries,
             vertex: None,
             natural: None,
-            closure: Closure::of(&carrier, charts, 0.0, [0.0; 2], dec).unwrap(),
+            closure: Closure::of(charts, 0.0, [0.0; 2]),
         };
         let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
         let drawn = draw(

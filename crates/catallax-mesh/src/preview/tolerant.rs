@@ -849,7 +849,7 @@ fn build_once(
                         Some(seed?.surface.parameters)
                     });
                     let near = near.unwrap_or_default();
-                    let closure = Closure::of(&carrier, carrier.charts(), recorded, near, dec)?;
+                    let closure = Closure::of(carrier.charts(), recorded, near);
                     entry.insert((carrier, closure))
                 }
             };

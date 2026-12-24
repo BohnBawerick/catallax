@@ -913,7 +913,7 @@ fn face_mesh<'a>(
         boundaries,
         vertex: None,
         natural: None,
-        closure: Closure::of(&chart, (periods, chart.limits()), 0.0, near, dec)?,
+        closure: Closure::of((periods, chart.limits()), 0.0, near),
     };
     let found = draw(&region, &chart, false, |_, _| Ok(false), mesh, options, dec)?
         .ok_or_else(|| failure("a face was left for a finer pass"))?;

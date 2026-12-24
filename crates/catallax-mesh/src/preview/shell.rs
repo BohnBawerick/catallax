@@ -135,10 +135,11 @@ pub(super) fn settle(
         }
         let sides: Vec<&Side> = whole.iter().map(|&face| &chosen[face]).collect();
         let state = vec![true; sides.len()];
-        let sight = Sight::new(&scratch.positions, &sides, dec)?;
+        let asked = |side: usize| drawn[sides[side].face].choice;
+        let sight = Sight::new(&scratch.positions, &sides, asked, dec)?;
         let mut doubted = Vec::new();
         for (probes, side) in sight.probes.iter().zip(&sides) {
-            if drawn[side.face].choice && probes.iter().any(|probe| probe.wrong(&state)) {
+            if probes.iter().any(|probe| probe.wrong(&state)) {
                 doubted.push(side.face);
             }
         }
@@ -336,21 +337,14 @@ struct Sight {
     probes: Vec<Vec<Probe>>,
 }
 
-/// A triangle seen along the ray, by its corners in sight and in depth.
-struct Seen {
-    side: usize,
-    corners: [usize; 3],
-}
-
-/// A box round some triangles in sight, and how deep they reach.
-struct Bounds {
-    low: [f64; 2],
-    high: [f64; 2],
-    deep: f64,
-}
-
 impl Sight {
-    fn new(positions: &[P], sides: &[&Side], dec: &mut Decider) -> Result<Self, Refusal> {
+    /// Looks from the sides that are `asked` for at all of them.
+    fn new(
+        positions: &[P],
+        sides: &[&Side],
+        asked: impl Fn(usize) -> bool,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let norm = RAY.iter().fold(0.0f64, |norm, v| norm.hypot(*v));
         let ray = RAY.map(|v| v / norm);
         let level = ray[0].hypot(ray[1]);
@@ -360,48 +354,116 @@ impl Sight {
             ray[j] * right[k] - ray[k] * right[j]
         });
         let dot = |a: P, b: P| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+        // Every point across the ray in the first two places, along it in the
+        // third.
         let seen: Vec<P> = positions
             .iter()
             .map(|p| [dot(*p, right), dot(*p, up), dot(*p, ray)])
             .collect();
-        let mut triangles: Vec<Seen> = sides
-            .iter()
-            .enumerate()
-            .flat_map(|(side, face)| {
-                face.triangles.iter().map(move |corners| Seen {
-                    side,
-                    corners: *corners,
-                })
-            })
-            .collect();
-        dec.charge_traversal(triangles.len() as u64)?;
-        let tree = Tree::new(&mut triangles, &seen);
-        let mut probes = Vec::with_capacity(sides.len());
+        let mut probes: Vec<Vec<Probe>> = Vec::with_capacity(sides.len());
+        let mut places = Vec::new();
         for (side, face) in sides.iter().enumerate() {
-            let mut row = Vec::with_capacity(PROBES);
-            for corners in spread(positions, &face.triangles) {
+            let mut row = Vec::new();
+            let looked_from = if asked(side) {
+                spread(positions, &face.triangles)
+            } else {
+                Vec::new()
+            };
+            for corners in looked_from {
                 let [a, b, c] = corners.map(|at| seen[at]);
-                let at: P = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
                 let facing = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
                 if facing == 0.0 || !facing.is_finite() {
                     continue;
                 }
-                let mut crossed: BTreeMap<usize, i32> = BTreeMap::new();
-                let visited = tree.look(&triangles, &seen, at, |triangle, way| {
-                    if triangle.corners != corners || triangle.side != side {
-                        *crossed.entry(triangle.side).or_default() += way;
-                    }
-                });
-                dec.charge_traversal(visited)?;
+                let at: P = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+                places.push((at, corners, [side, row.len()]));
                 row.push(Probe {
                     own: if facing > 0.0 { 0 } else { -1 },
                     side,
-                    crossed: crossed.into_iter().filter(|(_, way)| *way != 0).collect(),
+                    crossed: Vec::new(),
                 });
             }
             probes.push(row);
         }
+        let grid = Grid::new(places.iter().map(|(at, ..)| [at[0], at[1]]));
+        let mut looked = 0u64;
+        for (side, face) in sides.iter().enumerate() {
+            for corners in &face.triangles {
+                let triangle = corners.map(|at| seen[at]);
+                for cell in grid.cells(triangle) {
+                    looked += 1;
+                    for &place in cell {
+                        let (at, own, [from, number]) = &places[place];
+                        if own == corners && *from == side {
+                            continue;
+                        }
+                        let way = faces(*corners, &seen, *at);
+                        if way != 0 && ahead(triangle, *at) {
+                            let crossed = &mut probes[*from][*number].crossed;
+                            match crossed.last_mut() {
+                                Some((last, sum)) if *last == side => *sum += way,
+                                _ => crossed.push((side, way)),
+                            }
+                        }
+                    }
+                    looked += cell.len() as u64;
+                }
+            }
+            dec.charge_traversal(face.triangles.len() as u64 + std::mem::take(&mut looked))?;
+        }
         Ok(Self { probes })
+    }
+}
+
+/// Places in sight by the squares of a grid they lie in, about one to each.
+struct Grid {
+    low: [f64; 2],
+    scale: [f64; 2],
+    size: usize,
+    cells: Vec<Vec<usize>>,
+}
+impl Grid {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn new(places: impl ExactSizeIterator<Item = [f64; 2]> + Clone) -> Self {
+        let size = (places.len() as f64).sqrt().ceil().max(1.0) as usize;
+        let low = places.clone().fold([f64::INFINITY; 2], |low, at| {
+            [low[0].min(at[0]), low[1].min(at[1])]
+        });
+        let high = places.clone().fold([f64::NEG_INFINITY; 2], |high, at| {
+            [high[0].max(at[0]), high[1].max(at[1])]
+        });
+        let scale = [0, 1].map(|i| {
+            let scale = size as f64 / (high[i] - low[i]);
+            if scale.is_finite() { scale } else { 0.0 }
+        });
+        let mut grid = Self {
+            low,
+            scale,
+            size,
+            cells: vec![Vec::new(); size * size],
+        };
+        for (place, at) in places.enumerate() {
+            let [u, v] = [0, 1].map(|i| grid.line(i, at[i]));
+            grid.cells[u * size + v].push(place);
+        }
+        grid
+    }
+    /// The row or column of a place, which rounds the same way for a triangle as
+    /// for the places inside it.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn line(&self, axis: usize, at: f64) -> usize {
+        (((at - self.low[axis]) * self.scale[axis]) as usize).min(self.size - 1)
+    }
+    /// The squares a triangle's box reaches.
+    fn cells(&self, triangle: [P; 3]) -> impl Iterator<Item = &[usize]> {
+        let [u, v] = [0, 1].map(|i| {
+            let [a, b, c] = triangle.map(|corner| corner[i]);
+            self.line(i, a.min(b).min(c))..=self.line(i, a.max(b).max(c))
+        });
+        u.flat_map(move |u| {
+            v.clone()
+                .map(move |v| self.cells[u * self.size + v].as_slice())
+        })
     }
 }
 
@@ -424,83 +486,6 @@ fn spread(positions: &[P], triangles: &[[usize; 3]]) -> Vec<[usize; 3]> {
         }
     }
     found
-}
-
-/// Triangles in halves of halves, by where they are in sight.
-struct Tree {
-    bounds: Vec<Bounds>,
-}
-const LEAF: usize = 4;
-impl Tree {
-    fn new(triangles: &mut [Seen], seen: &[P]) -> Self {
-        let mut tree = Self { bounds: Vec::new() };
-        tree.split(triangles, seen, 0);
-        tree
-    }
-    fn split(&mut self, triangles: &mut [Seen], seen: &[P], at: usize) {
-        if self.bounds.len() <= at {
-            self.bounds.resize_with(at + 1, || Bounds {
-                low: [f64::INFINITY; 2],
-                high: [f64::NEG_INFINITY; 2],
-                deep: f64::NEG_INFINITY,
-            });
-        }
-        let bounds = &mut self.bounds[at];
-        for corner in triangles.iter().flat_map(|triangle| triangle.corners) {
-            let p = seen[corner];
-            for axis in 0..2 {
-                bounds.low[axis] = bounds.low[axis].min(p[axis]);
-                bounds.high[axis] = bounds.high[axis].max(p[axis]);
-            }
-            bounds.deep = bounds.deep.max(p[2]);
-        }
-        if triangles.len() <= LEAF {
-            return;
-        }
-        let axis = usize::from(bounds.high[1] - bounds.low[1] > bounds.high[0] - bounds.low[0]);
-        let middle = |triangle: &Seen| {
-            let [a, b, c] = triangle.corners.map(|corner| seen[corner][axis]);
-            a + b + c
-        };
-        let half = triangles.len() / 2;
-        triangles.select_nth_unstable_by(half, |a, b| middle(a).total_cmp(&middle(b)));
-        let (low, high) = triangles.split_at_mut(half);
-        self.split(low, seen, 2 * at + 1);
-        self.split(high, seen, 2 * at + 2);
-    }
-    /// Calls for each triangle ahead of a place, with the way it faces, and
-    /// counts the boxes looked into.
-    fn look(
-        &self,
-        triangles: &[Seen],
-        seen: &[P],
-        from: P,
-        mut found: impl FnMut(&Seen, i32),
-    ) -> u64 {
-        let mut visited = 0;
-        let mut stack = vec![(0usize, 0usize, triangles.len())];
-        while let Some((at, start, end)) = stack.pop() {
-            visited += 1;
-            let bounds = &self.bounds[at];
-            let within = (0..2).all(|i| (bounds.low[i]..=bounds.high[i]).contains(&from[i]));
-            if !within || bounds.deep < from[2] {
-                continue;
-            }
-            if end - start > LEAF {
-                let half = start + (end - start) / 2;
-                stack.push((2 * at + 1, start, half));
-                stack.push((2 * at + 2, half, end));
-                continue;
-            }
-            for triangle in &triangles[start..end] {
-                let way = faces(triangle.corners, seen, from);
-                if way != 0 && ahead(triangle.corners.map(|corner| seen[corner]), from) {
-                    found(triangle, way);
-                }
-            }
-        }
-        visited
-    }
 }
 
 /// Which way a triangle over a place in sight faces along the ray, or zero where
@@ -545,7 +530,7 @@ fn choose(
     dec: &mut Decider,
 ) -> Result<Vec<bool>, Refusal> {
     let all: Vec<&Side> = sides.iter().copied().chain(others).collect();
-    let sight = Sight::new(positions, &all, dec)?;
+    let sight = Sight::new(positions, &all, |_| true, dec)?;
     let mut state: Vec<bool> = (0..all.len()).map(|side| side < sides.len()).collect();
     let pairs: Vec<[usize; 2]> = others
         .iter()

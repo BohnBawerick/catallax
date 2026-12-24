@@ -174,7 +174,7 @@ impl numerical_fillet::Context {
             }
             // The numerical constructions first. A refusal of theirs returns
             // what it charged, and this path takes the step.
-            let built = catallax_numbers::refund_on_refusal(|| {
+            let built = catallax_numbers::refund_on_refusal(|| -> Result<bool, Refusal> {
                 let built = self.numerical_step(recipe, step, bodies, model, dec)?;
                 // A later step must be able to go on from it here.
                 if built {

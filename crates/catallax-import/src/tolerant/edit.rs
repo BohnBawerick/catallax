@@ -36,7 +36,7 @@ mod bound;
 mod chart;
 mod check;
 mod drill;
-mod geom;
+pub(super) mod geom;
 mod iges;
 mod read;
 mod roots;

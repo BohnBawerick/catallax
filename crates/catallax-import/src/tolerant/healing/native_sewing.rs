@@ -70,6 +70,7 @@ fn sample_edge(
             [a.location.parameters[0], b.location.parameters[0]],
             edge.curve_same_sense,
             edge.vertices[0] == edge.vertices[1],
+            dec,
         )?;
         let evaluate = |station: usize, dec: &mut Decider| {
             let parameter = sample_station(range, station, STATIONS);

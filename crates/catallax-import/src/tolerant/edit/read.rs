@@ -1,6 +1,6 @@
 //! Reads an opened body, or a numerical definition, as a binary64 solid.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
@@ -8,319 +8,19 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
-use super::geom::{
-    Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, norm, sub, unit,
-};
+use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, sub};
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
-use crate::geometry_source::{self as source, AngleUnit, EntityId, Geometry, KnotData, ParsedStep};
+use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep};
 use crate::tolerant::TolerantBody;
+use crate::tolerant::plain::{Meter, PlainReader, PlainSurface};
 
 fn unread(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.geometry", detail)
 }
 
-/// Geometry instances of one parsed file, in millimetres and radians.
-struct Carriers<'a> {
-    parsed: &'a ParsedStep,
-    scale: f64,
-    angle: f64,
-}
-
 fn number(value: &Rational) -> f64 {
     value.to_f64_nearest()
-}
-
-impl Carriers<'_> {
-    fn geometry(&self, id: EntityId, dec: &mut Decider) -> Result<Geometry, Refusal> {
-        self.parsed
-            .geometry(id, dec)
-            .map_err(|e| unread(format!("#{id}: {e:?}")))
-    }
-    fn point(&self, id: EntityId, dec: &mut Decider) -> Result<V, Refusal> {
-        match self.geometry(id, dec)? {
-            Geometry::Point(p) if p.len() == 3 => {
-                Ok(std::array::from_fn(|i| number(&p[i]) * self.scale))
-            }
-            _ => Err(unread(format!("#{id} is not a point in space"))),
-        }
-    }
-    fn direction(&self, id: EntityId, dec: &mut Decider) -> Result<V, Refusal> {
-        match self.geometry(id, dec)? {
-            Geometry::Direction(d) if d.len() == 3 => unit(std::array::from_fn(|i| number(&d[i])))
-                .ok_or_else(|| unread(format!("#{id} has no direction"))),
-            _ => Err(unread(format!("#{id} is not a direction in space"))),
-        }
-    }
-    fn placement(&self, id: EntityId, dec: &mut Decider) -> Result<Frame, Refusal> {
-        let (origin, axis, x) = match self.geometry(id, dec)? {
-            Geometry::Axis2Placement3d(o, z, x) => (o, z, x),
-            Geometry::Axis1Placement(o, z) => (o, z, None),
-            _ => return Err(unread(format!("#{id} is not a placement"))),
-        };
-        let o = self.point(origin, dec)?;
-        let z = axis
-            .map(|z| self.direction(z, dec))
-            .transpose()?
-            .unwrap_or([0.0, 0.0, 1.0]);
-        let x = x.map(|x| self.direction(x, dec)).transpose()?;
-        // STEP takes the X axis where no reference direction is written.
-        let x = x.unwrap_or(if norm(cross(z, [1.0, 0.0, 0.0])) > 1e-9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        });
-        Frame::new(o, z, Some(x)).ok_or_else(|| unread(format!("#{id} has no frame")))
-    }
-    /// The curve and whether it runs the way the instance says.
-    fn curve(
-        &self,
-        id: EntityId,
-        dec: &mut Decider,
-    ) -> Result<(Curve, bool, Option<[f64; 2]>), Refusal> {
-        let Geometry::Curve(curve) = self.geometry(id, dec)? else {
-            return Err(unread(format!("#{id} is not a curve")));
-        };
-        let plain = |curve| Ok((curve, true, None));
-        match curve {
-            source::Curve::Line(origin, vector) => {
-                let Geometry::Vector(direction, size) = self.geometry(vector, dec)? else {
-                    return Err(unread(format!("#{id} has no vector")));
-                };
-                plain(Curve::Line {
-                    o: self.point(origin, dec)?,
-                    d: mul(self.direction(direction, dec)?, number(&size) * self.scale),
-                })
-            }
-            source::Curve::Circle(at, r) => plain(Curve::circle(
-                self.placement(at, dec)?,
-                number(&r) * self.scale,
-            )),
-            source::Curve::Ellipse(at, a, b) => plain(Curve::Ellipse {
-                f: self.placement(at, dec)?,
-                a: number(&a) * self.scale,
-                b: number(&b) * self.scale,
-            }),
-            source::Curve::Hyperbola(at, a, b) => plain(Curve::Hyperbola {
-                f: self.placement(at, dec)?,
-                a: number(&a) * self.scale,
-                b: number(&b) * self.scale,
-            }),
-            source::Curve::Parabola(at, focal) => plain(Curve::Parabola {
-                f: self.placement(at, dec)?,
-                focal: number(&focal) * self.scale,
-            }),
-            source::Curve::BSpline(s) => {
-                let controls = s
-                    .controls
-                    .iter()
-                    .map(|p| self.point(*p, dec))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let knots = knots(&s.knots, s.degree, controls.len())
-                    .ok_or_else(|| unread(format!("#{id} has no readable knots")))?;
-                plain(Curve::Spline(Spline {
-                    degree: s.degree,
-                    knots,
-                    controls,
-                    weights: s.weights.map(|w| w.iter().map(number).collect()),
-                }))
-            }
-            source::Curve::SurfaceCurve(basis, ..) => self.curve(basis, dec),
-            source::Curve::Polyline(points) => {
-                let controls = points
-                    .iter()
-                    .map(|p| self.point(*p, dec))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let last = controls.len() as f64 - 1.0;
-                let mut knots = vec![0.0];
-                knots.extend((0..controls.len()).map(|i| i as f64));
-                knots.push(last);
-                plain(Curve::Spline(Spline {
-                    degree: 1,
-                    knots,
-                    controls,
-                    weights: None,
-                }))
-            }
-            source::Curve::Trimmed(basis, trims, sense, _) => {
-                let (curve, forward, _) = self.curve(basis, dec)?;
-                let turn = curve.period().map_or(1.0, |_| self.angle);
-                let mut ends = [0.0; 2];
-                for (end, trim) in ends.iter_mut().zip(&trims) {
-                    let mut value = None;
-                    for select in trim {
-                        match select {
-                            source::TrimSelect::Parameter(t) => value = Some(number(t) * turn),
-                            source::TrimSelect::Point(p) if value.is_none() => {
-                                value = Some(curve.project(self.point(*p, dec)?, 0.0));
-                            }
-                            source::TrimSelect::Point(_) => {}
-                        }
-                    }
-                    *end = value.ok_or_else(|| unread(format!("#{id} has no trim")))?;
-                }
-                if !sense {
-                    ends.swap(0, 1);
-                }
-                if let Some(period) = curve.period() {
-                    while ends[1] <= ends[0] + 1e-12 {
-                        ends[1] += period;
-                    }
-                }
-                Ok((curve, forward == sense, Some(ends)))
-            }
-            _ => Err(unread(format!(
-                "#{id} is a curve of a kind that cannot be edited"
-            ))),
-        }
-    }
-    fn surface(&self, id: EntityId, dec: &mut Decider) -> Result<Surface, Refusal> {
-        let Geometry::Surface(surface) = self.geometry(id, dec)? else {
-            return Err(unread(format!("#{id} is not a surface")));
-        };
-        Ok(match surface {
-            source::Surface::Plane(at) => Surface::Plane(self.placement(at, dec)?),
-            source::Surface::Cylinder(at, r) => Surface::Cylinder {
-                f: self.placement(at, dec)?,
-                r: number(&r) * self.scale,
-            },
-            source::Surface::Cone(at, r, half) => Surface::Cone {
-                f: self.placement(at, dec)?,
-                r: number(&r) * self.scale,
-                slope: libm::tan(number(&half) * self.angle),
-            },
-            source::Surface::Sphere(at, r) => Surface::Sphere {
-                f: self.placement(at, dec)?,
-                r: number(&r) * self.scale,
-            },
-            source::Surface::Torus(at, major, minor) => Surface::Torus {
-                f: self.placement(at, dec)?,
-                major: number(&major) * self.scale,
-                minor: number(&minor) * self.scale,
-            },
-            source::Surface::BSpline(s) => {
-                let mut controls = Vec::with_capacity(s.controls.len());
-                for row in &s.controls {
-                    controls.push(
-                        row.iter()
-                            .map(|p| self.point(*p, dec))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    );
-                }
-                let count = [controls.len(), controls[0].len()];
-                let bad = || unread(format!("#{id} has no readable knots"));
-                Surface::Patch(Patch {
-                    degree: s.degree,
-                    knots: [
-                        knots(&s.knots[0], s.degree[0], count[0]).ok_or_else(bad)?,
-                        knots(&s.knots[1], s.degree[1], count[1]).ok_or_else(bad)?,
-                    ],
-                    controls,
-                    weights: s.weights.map(|w| {
-                        w.iter()
-                            .map(|row| row.iter().map(number).collect())
-                            .collect()
-                    }),
-                    samples: Default::default(),
-                })
-            }
-            source::Surface::Extrusion(basis, vector) => {
-                let (curve, ..) = self.curve(basis, dec)?;
-                let Geometry::Vector(direction, _) = self.geometry(vector, dec)? else {
-                    return Err(unread(format!("#{id} has no vector")));
-                };
-                extrusion(&curve, self.direction(direction, dec)?).ok_or_else(|| {
-                    unread(format!("#{id} is a swept surface that cannot be edited"))
-                })?
-            }
-            source::Surface::Revolution(basis, axis) => {
-                let (curve, _, range) = self.curve(basis, dec)?;
-                let f = self.placement(axis, dec)?;
-                let range = range
-                    .or_else(|| match &curve {
-                        Curve::Spline(s) => Some(s.domain()),
-                        Curve::Ellipse { .. } => Some([0.0, std::f64::consts::TAU]),
-                        _ => None,
-                    })
-                    .ok_or_else(|| unread(format!("#{id} turns a curve without ends")))?;
-                Surface::Revolution {
-                    curve: Box::new(curve),
-                    f,
-                    range,
-                }
-            }
-            source::Surface::RectangularTrim(basis, ..) => self.surface(basis, dec)?,
-            _ => {
-                return Err(unread(format!(
-                    "#{id} is a surface of a kind that cannot be edited"
-                )));
-            }
-        })
-    }
-}
-
-/// A line or circle swept along a direction is a plane or a cylinder where
-/// the direction allows; a spline gives a ruled patch.
-fn extrusion(curve: &Curve, d: V) -> Option<Surface> {
-    match curve {
-        Curve::Line { o, d: along } => {
-            let x = unit(*along)?;
-            Some(Surface::Plane(Frame::new(*o, cross(x, d), Some(x))?))
-        }
-        Curve::Ellipse { f, a, .. } if curve.radius().is_some() && norm(cross(f.z, d)) < 1e-12 => {
-            Some(Surface::Cylinder {
-                f: Frame::new(f.o, d, Some(f.x))?,
-                r: *a,
-            })
-        }
-        Curve::Spline(s) => {
-            // Long enough for any part, and trimmed by its boundary.
-            let reach = 1e4;
-            Some(Surface::Patch(Patch {
-                degree: [s.degree, 1],
-                knots: [s.knots.clone(), vec![-reach, -reach, reach, reach]],
-                controls: s
-                    .controls
-                    .iter()
-                    .map(|p| {
-                        vec![
-                            super::geom::along(*p, d, -reach),
-                            super::geom::along(*p, d, reach),
-                        ]
-                    })
-                    .collect(),
-                weights: s
-                    .weights
-                    .as_ref()
-                    .map(|w| w.iter().map(|w| vec![*w, *w]).collect()),
-                samples: Default::default(),
-            }))
-        }
-        _ => None,
-    }
-}
-
-fn knots(data: &KnotData, degree: usize, count: usize) -> Option<Vec<f64>> {
-    let whole = count + degree + 1;
-    let out: Vec<f64> = match data {
-        KnotData::Explicit(times, values, _) => times
-            .iter()
-            .zip(values)
-            .flat_map(|(times, value)| std::iter::repeat_n(number(value), *times))
-            .collect(),
-        KnotData::Uniform => (0..whole).map(|i| i as f64 - degree as f64).collect(),
-        KnotData::QuasiUniform | KnotData::Bezier => {
-            let repeated = if *data == KnotData::Bezier { degree } else { 1 };
-            let inner = (count - degree - 1) / repeated;
-            let mut out = vec![0.0; degree + 1];
-            for i in 1..=inner {
-                out.extend(std::iter::repeat_n(i as f64, repeated));
-            }
-            out.extend(std::iter::repeat_n(inner as f64 + 1.0, degree + 1));
-            out
-        }
-    };
-    (out.len() == whole && count > degree).then_some(out)
 }
 
 /// An edge from its curve and its two ends in the direction it is travelled.
@@ -419,15 +119,8 @@ pub(crate) fn source_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    let carriers = Carriers {
-        parsed,
-        scale: number(mm_per_unit),
-        angle: match angles {
-            AngleUnit::Radians => 1.0,
-            AngleUnit::Degrees => std::f64::consts::PI / 180.0,
-            AngleUnit::ScaledRadians(scale) => number(scale),
-        },
-    };
+    let mut carriers = PlainReader::new(parsed, mm_per_unit, angles);
+    let mut meter = Meter::default();
     let mut solid = Solid {
         vertices: body
             .vertices()
@@ -442,7 +135,18 @@ pub(crate) fn source_body(
     // Each source edge's place in the table, and whether it is travelled with
     // its own parameter. A collapsed edge has none.
     let mut places: BTreeMap<usize, Option<(usize, bool)>> = BTreeMap::new();
-    let mut surfaces: BTreeMap<EntityId, Arc<Surface>> = BTreeMap::new();
+    let mut surfaces: BTreeMap<EntityId, (Arc<PlainSurface>, Arc<Surface>)> = BTreeMap::new();
+    // Every surface reaches as far as the body can.
+    let mut place = Bounds::EMPTY;
+    for v in &solid.vertices {
+        place.take(v.p);
+    }
+    let place = if solid.vertices.is_empty() {
+        place
+    } else {
+        place.grown(place.size() + 1e-3)
+    };
+    let mut fitted: BTreeSet<usize> = BTreeSet::new();
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
         dec.charge_work(4)?;
         let id = entity(&face.name)
@@ -456,14 +160,21 @@ pub(crate) fn source_body(
         else {
             return Err(unread(format!("face {} has no surface", face.name)));
         };
-        let surface = match surfaces.get(&carrier) {
-            Some(surface) => Arc::clone(surface),
-            None => {
-                let surface = Arc::new(carriers.surface(carrier, dec)?);
-                surfaces.insert(carrier, Arc::clone(&surface));
-                surface
-            }
-        };
+        if let std::collections::btree_map::Entry::Vacant(slot) = surfaces.entry(carrier) {
+            let refused = || {
+                unread(format!(
+                    "#{carrier} is a surface that could not be followed closely enough to edit"
+                ))
+            };
+            let plain = carriers
+                .surface(carrier, dec)
+                .map_err(super::from_import)?
+                .ok_or_else(refused)?;
+            let surface = plain.carried(&place, &mut meter);
+            meter.charge(dec).map_err(super::from_import)?;
+            slot.insert((plain, Arc::new(surface.ok_or_else(refused)?)));
+        }
+        let (plain, surface) = &surfaces[&carrier];
         let mut loops = Vec::new();
         let mut points = Vec::new();
         for boundary in &face.loops {
@@ -489,14 +200,24 @@ pub(crate) fn source_body(
                         else {
                             return Err(unread(format!("edge {} has no curve", e.name)));
                         };
-                        let (curve, with, _) = carriers.curve(carrier, dec)?;
+                        let plain = carriers.curve(carrier, dec).map_err(super::from_import)?;
+                        let curve = plain.as_ref().and_then(|plain| plain.carried(&mut meter));
+                        meter.charge(dec).map_err(super::from_import)?;
+                        let (Some(plain), Some(curve)) = (plain, curve) else {
+                            return Err(unread(format!(
+                                "#{carrier} is a curve that could not be followed closely enough to edit"
+                            )));
+                        };
                         let (edge, along) = edge_between(
                             curve,
                             e.vertices,
-                            with == e.curve_same_sense,
+                            plain.runs_back() != e.curve_same_sense,
                             &solid.vertices,
                             number(e.tolerance_mm()),
                         )?;
+                        if plain.is_fitted() {
+                            fitted.insert(solid.edges.len());
+                        }
                         slot.insert(Some((solid.edges.len(), along)));
                         solid.edges.push(edge);
                     }
@@ -518,9 +239,16 @@ pub(crate) fn source_body(
                 loops.push(row);
             }
         }
+        let same = facing(plain, surface, &solid, &loops, &mut meter)
+            .ok_or_else(|| unread(format!("face {} has no normal", face.name)))?
+            == face.same_sense;
+        meter.charge(dec).map_err(super::from_import)?;
+        if plain.is_fitted() {
+            fitted.extend(loops.iter().flatten().map(|u| u.edge));
+        }
         solid.faces.push(Face {
-            surface,
-            same: face.same_sense,
+            surface: Arc::clone(surface),
+            same,
             loops,
             points,
             origins: origin(&face.name),
@@ -528,8 +256,48 @@ pub(crate) fn source_body(
         });
     }
     settle(&mut solid)?;
+    // A fitted carrier is off the file's own by the error of its fit.
+    solid.measure(&|edge| fitted.contains(&edge), dec)?;
     seams(&mut solid, dec)?;
     Ok(solid)
+}
+
+/// Whether a surface's own normal is the one its file means, read at the
+/// clearest of some points of a face.
+///
+/// What a file can write to turn a normal round (the sense of a trim or of a
+/// profile, the way of a sweep, a circle about the other axis, a copy that
+/// mirrors) is told by the reader of its forms. The normals of the two are
+/// compared, so no form needs a rule here.
+fn facing(
+    plain: &PlainSurface,
+    surface: &Surface,
+    solid: &Solid,
+    loops: &[Vec<Use>],
+    meter: &mut Meter,
+) -> Option<bool> {
+    let on_edges = loops.iter().flatten().flat_map(|u| {
+        let e = &solid.edges[u.edge];
+        [0.5, 0.21, 0.83].map(|s| e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
+    });
+    let mut best = 0.0f64;
+    for p in on_edges
+        .collect::<Vec<_>>()
+        .into_iter()
+        .chain([plain.somewhere(meter)])
+    {
+        let Some((point, normal)) = plain.outward(p, meter) else {
+            continue;
+        };
+        let lean = dot(surface.foot(point, None).normal, normal);
+        if lean.abs() > best.abs() {
+            best = lean;
+        }
+        if best.abs() > 0.99 {
+            break;
+        }
+    }
+    (best.abs() > 0.5).then_some(best > 0.0)
 }
 
 /// Moves the borders of closed patches off their faces. A file may let a face
@@ -1001,8 +769,7 @@ pub(crate) fn model(
                 let place = place.grown(1.0 + place.size());
                 let mut through: Vec<V> = known.iter().map(|v| solid.vertices[*v].p).collect();
                 through.push(witness);
-                let found =
-                    super::section::sections(&a, &b, &place, &through, dec)?;
+                let found = super::section::sections(&a, &b, &place, &through, dec)?;
                 let curve = found
                     .curves
                     .into_iter()

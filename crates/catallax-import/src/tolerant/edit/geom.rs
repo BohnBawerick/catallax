@@ -493,6 +493,81 @@ impl Curve {
             }
         }
     }
+    /// The curve grown about the origin, at the same parameters.
+    pub fn scaled(&self, s: f64) -> Self {
+        let at = |f: &Frame| Frame {
+            o: mul(f.o, s),
+            ..*f
+        };
+        match self {
+            Self::Line { o, d } => Self::Line {
+                o: mul(*o, s),
+                d: mul(*d, s),
+            },
+            Self::Ellipse { f, a, b } => Self::Ellipse {
+                f: at(f),
+                a: a * s,
+                b: b * s,
+            },
+            Self::Hyperbola { f, a, b } => Self::Hyperbola {
+                f: at(f),
+                a: a * s,
+                b: b * s,
+            },
+            Self::Parabola { f, focal } => Self::Parabola {
+                f: at(f),
+                focal: focal * s,
+            },
+            Self::Spline(spline) => Self::Spline(Spline {
+                controls: spline.controls.iter().map(|c| mul(*c, s)).collect(),
+                ..spline.clone()
+            }),
+        }
+    }
+    /// The curve over a range as a spline through the same points, which may
+    /// run through them at another speed. `None` for a line.
+    pub fn as_spline(&self, [low, high]: [f64; 2]) -> Option<Spline<3>> {
+        // A conic between two of its points is a rational quadratic (Piegl and
+        // Tiller, "The NURBS Book", section 7.3).
+        let conic = |step: f64, middle: &dyn Fn(f64, f64) -> (V, f64)| {
+            let n = ((high - low) / step).ceil().max(1.0) as usize;
+            let at = |k: usize| low + (high - low) * k as f64 / n as f64;
+            let mut out = Spline {
+                degree: 2,
+                knots: vec![low; 3],
+                controls: vec![self.point(low)],
+                weights: None,
+            };
+            let mut weights = vec![1.0];
+            for k in 0..n {
+                let (p, w) = middle(at(k), at(k + 1));
+                out.controls.extend([p, self.point(at(k + 1))]);
+                weights.extend([w, 1.0]);
+                out.knots.extend([at(k + 1); 2]);
+            }
+            out.knots.push(high);
+            out.weights = Some(weights);
+            out
+        };
+        Some(match self {
+            Self::Line { .. } => return None,
+            Self::Spline(s) => s.clone(),
+            Self::Ellipse { f, a, b } => conic(std::f64::consts::FRAC_PI_2, &|s, t| {
+                let ((sin, cos), w) = (libm::sincos(0.5 * (s + t)), libm::cos(0.5 * (t - s)));
+                (f.point([a * cos / w, b * sin / w, 0.0]), w)
+            }),
+            Self::Hyperbola { f, a, b } => conic(1.0, &|s, t| {
+                let (m, w) = (0.5 * (s + t), libm::cosh(0.5 * (t - s)));
+                (
+                    f.point([a * libm::cosh(m) / w, b * libm::sinh(m) / w, 0.0]),
+                    w,
+                )
+            }),
+            Self::Parabola { f, focal } => conic(f64::INFINITY, &|s, t| {
+                (f.point([focal * s * t, focal * (s + t), 0.0]), 1.0)
+            }),
+        })
+    }
     /// Parameters to measure a curve's part at: 17 evenly spaced, and for a
     /// spline four steps to every span.
     pub fn samples(&self, range: [f64; 2]) -> Vec<f64> {
@@ -1052,6 +1127,42 @@ impl Surface {
         match self {
             Self::Plane(f) => Some(f),
             _ => None,
+        }
+    }
+    /// The surface grown about the origin.
+    pub fn scaled(&self, s: f64) -> Self {
+        let at = |f: &Frame| Frame {
+            o: mul(f.o, s),
+            ..*f
+        };
+        match self {
+            Self::Plane(f) => Self::Plane(at(f)),
+            Self::Cylinder { f, r } => Self::Cylinder { f: at(f), r: r * s },
+            Self::Cone { f, r, slope } => Self::Cone {
+                f: at(f),
+                r: r * s,
+                slope: *slope,
+            },
+            Self::Sphere { f, r } => Self::Sphere { f: at(f), r: r * s },
+            Self::Torus { f, major, minor } => Self::Torus {
+                f: at(f),
+                major: major * s,
+                minor: minor * s,
+            },
+            Self::Patch(p) => Self::Patch(Patch {
+                controls: p
+                    .controls
+                    .iter()
+                    .map(|row| row.iter().map(|c| mul(*c, s)).collect())
+                    .collect(),
+                samples: Samples::default(),
+                ..p.clone()
+            }),
+            Self::Revolution { curve, f, range } => Self::Revolution {
+                curve: Box::new(curve.scaled(s)),
+                f: at(f),
+                range: *range,
+            },
         }
     }
     /// Whether this surface keeps within a distance of another of its kind all

@@ -69,12 +69,11 @@ fn edge(
     let ends = edge
         .vertices
         .map(|vertex| curve.project(vertices[vertex].point_mm, meter));
+    meter.charge(dec)?;
     let closed = edge.vertices[0] == edge.vertices[1];
     let range = match &edge.source_range {
         Some(range) => range.each_ref().map(Rational::to_f64_nearest),
-        None => curve
-            .finite_range(ends, edge.curve_same_sense, closed, meter)
-            .ok_or_else(|| unread(&edge.name, "closed curve"))?,
+        None => curve.finite_range(ends, edge.curve_same_sense, closed, meter),
     };
     let points = (0..=STATIONS)
         .map(|station| {
@@ -169,12 +168,10 @@ fn trace(
     } else {
         0
     };
-    let mut held: f64 = 0.0;
     let mut place = |station: usize, seed: Option<[f64; 2]>| {
         let (_, target) = edge.points[if forward { station } else { STATIONS - station }];
-        let nearest = surface.project(target.point_mm, seed, held, meter);
+        let nearest = surface.project(target.point_mm, seed, meter);
         let there = sample((nearest.point, surface.rounding(nearest.point)));
-        held = held.max(norm(subtract(there.point_mm, target.point_mm)));
         (nearest.uv, there)
     };
     let mut found = vec![place(start, previous.filter(|_| start == 0))];
@@ -350,7 +347,8 @@ pub(in super::super) fn check_body(
         for (boundary_index, boundary) in face.loops.iter().enumerate() {
             if let Some(vertex) = boundary.vertex {
                 let target = vertices[vertex];
-                let found = surface.project(target.point_mm, None, 0.0, &mut meter);
+                let found = surface.project(target.point_mm, None, &mut meter);
+                meter.charge(dec)?;
                 let found = sample((found.point, surface.rounding(found.point)));
                 let residual = gap(found, target);
                 tolerance.measure(found.uncertainty_mm)?;
@@ -363,10 +361,12 @@ pub(in super::super) fn check_body(
             for usage in &boundary.edges {
                 let edge = edges[usage.edge].as_ref().expect("active source edge");
                 let trace = trace(&surface, edge, usage.forward, previous, &mut meter);
+                // What was not paid for is not measured.
+                meter.charge(dec)?;
                 previous = trace.uv.last().copied();
                 traces.push(trace);
             }
-            let leftwards = boundary.orientation == face.same_sense;
+            let leftwards = boundary.orientation == (face.same_sense != surface.faces_back());
             if join(&surface, &mut traces, leftwards, &mut meter) {
                 pole_faces.insert(face.name.clone());
             }
@@ -426,6 +426,7 @@ pub(in super::super) fn check_body(
                     body.options.initial_mm.to_f64_nearest(),
                     &mut meter,
                 );
+                meter.charge(dec)?;
                 let residual = widest.gap;
                 tolerances.edges[usage.edge].measure(residual + tolerance.tolerance)?;
                 fit_residual = fit_residual.max(residual);

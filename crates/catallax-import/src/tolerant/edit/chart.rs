@@ -43,6 +43,12 @@ pub(crate) struct Crossing {
     pub to: Side,
 }
 
+/// The `k`th pair of `m` things and `n` others: every thing comes early, with
+/// another partner each time round.
+fn pick(k: usize, m: usize, n: usize) -> (usize, usize) {
+    (k % m, (k + k / m + n / 2) % n)
+}
+
 fn turn(a: Uv, b: Uv) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
@@ -243,7 +249,7 @@ impl Chart {
         let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None);
         let path = self.clearest((0..64).map(|k| {
-            let b = self.onto(self.spot(pieces[k * 7 % pieces.len()], k), own);
+            let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
             // Past the boundary, so that it is crossed.
             [own, std::array::from_fn(|i| b[i] + 0.05 * (b[i] - own[i]))]
         }))?;
@@ -262,9 +268,9 @@ impl Chart {
         ways.iter()
             .map(|way| {
                 self.clearest((0..64).map(|k| {
-                    let from = self.spot(a[k * 7 % a.len()].0, k);
+                    let from = self.spot(a[pick(k, a.len(), b.len()).0].0, k);
                     let mut to =
-                        self.onto(self.spot(b[(3 * k + 1) * 5 % b.len()].0, 3 * k + 1), from);
+                        self.onto(self.spot(b[pick(k, a.len(), b.len()).1].0, 3 * k + 1), from);
                     for i in 0..2 {
                         if let Some(turn) = self.periods[i] {
                             to[i] += if to[i] > from[i] { -turn } else { turn } * way[i];
@@ -309,6 +315,7 @@ impl Chart {
     pub fn interior(&self, mine: &[Side]) -> Option<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits();
+        let n = mine.len();
         let mut best: Option<(f64, Uv)> = None;
         let mut take = |a: Uv, b: Uv, open: bool| {
             let (path, clear) = self.crossings(a, b);
@@ -338,17 +345,14 @@ impl Chart {
             }
         };
         for k in 0..24 {
-            let a = self.spot(mine[k * 7 % mine.len()].0, k);
-            let b = self.onto(
-                self.spot(mine[(3 * k + 1) * 5 % mine.len()].0, 3 * k + 1),
-                a,
-            );
+            let a = self.spot(mine[pick(k, n, n).0].0, k);
+            let b = self.onto(self.spot(mine[pick(k, n, n).1].0, 3 * k + 1), a);
             let more: Uv = std::array::from_fn(|i| 0.05 * (b[i] - a[i]));
             take(less(a, more), [b[0] + more[0], b[1] + more[1]], false);
         }
         // Straight along each parameter: to its limit, or all the way round.
         for k in 0..8 {
-            let a = self.spot(mine[k * 5 % mine.len()].0, 2 * k);
+            let a = self.spot(mine[k % n].0, 2 * k);
             for i in 0..2 {
                 for (end, sign) in [(0, -1.0), (1, 1.0)] {
                     let mut b = a;

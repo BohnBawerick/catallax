@@ -24,6 +24,10 @@ use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 /// How far a fitted strip may stray from its sections, in millimetres.
 const FIT: f64 = 2e-6;
 
+/// How far two strips of one run may miss each other where they meet, in
+/// millimetres: half of what an imported edge may stray. The gap is stored.
+const JOINT: f64 = 5e-3;
+
 /// What replaces a chosen edge.
 #[derive(Clone, Copy, Debug)]
 pub enum Blend {
@@ -484,7 +488,10 @@ impl Strip {
                 });
                 (surface, rails)
             }
-            None => fitted(side, range, spare)?,
+            // The faces may end, or bend, close past the edge.
+            None => fitted(side, range, spare)
+                .or_else(|_| fitted(side, range, 0.1 * spare))
+                .or_else(|_| fitted(side, range, 0.0))?,
         };
         // Outward is away from the ball where the material is round it.
         let p = middle.m;
@@ -562,8 +569,10 @@ fn fitted(
         let d = [before.or(after)?, after.or(before)?];
         Some(Node { t, p: m, d })
     };
-    let inner = [wide[0] + 2e-5 * span, wide[1] - 2e-5 * span];
-    let wide = if spare > 0.0 { inner } else { wide };
+    let wide = [
+        if wide[0] < a { wide[0] + 2e-5 * span } else { a },
+        if wide[1] > b { wide[1] - 2e-5 * span } else { b },
+    ];
     let mut stops: Vec<f64> = match side.curve() {
         Curve::Spline(s) => s.breaks(wide),
         _ => (0..=4)
@@ -581,7 +590,7 @@ fn fitted(
         .map(|t| node(*t))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(lost)?;
-    for _ in 0..8 {
+    for _ in 0..16 {
         let fit = Spline::hermite(&nodes);
         let mut more = Vec::with_capacity(nodes.len());
         let mut grown = false;
@@ -825,6 +834,8 @@ fn replace(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let before = solid.clone();
+    // An end may miss its neighbours by what the part itself does.
+    let slack = 1e-5 + 2.0 * before.tolerance().min(0.01);
     let read = Read::new(&before, dec)?;
     let closed_edge = run.len() == 1 && {
         let e = &before.edges[run[0].0];
@@ -977,7 +988,7 @@ fn replace(
                             dist(solid.vertices[*a].p, p).total_cmp(&dist(solid.vertices[*b].p, p))
                         })
                         .expect("two points");
-                    if dist(solid.vertices[w].p, p) > 1e-4 {
+                    if dist(solid.vertices[w].p, p) > JOINT {
                         return Err(kind.end("the edges of the run do not go on smoothly"));
                     }
                     parts[n].ends[k][i] = (t, w);
@@ -1044,6 +1055,7 @@ fn replace(
                                 end,
                                 beside,
                                 v,
+                                slack,
                                 &kind,
                             )?;
                             moved.push(beside);
@@ -1062,7 +1074,7 @@ fn replace(
                 let rail = &parts[n].strip.rails[i];
                 let at = rail.project(p, t);
                 let gap = dist(rail.point(at), p);
-                if gap > 1e-5 {
+                if gap > if joint { JOINT } else { slack } {
                     return Err(kind.end(format!(
                         "the strip misses the edge beside it by {gap:.2e} mm"
                     )));
@@ -1347,6 +1359,7 @@ fn end_on(
     end: &Surface,
     edge: usize,
     v: usize,
+    slack: f64,
     kind: &Blend,
 ) -> Result<usize, Refusal> {
     let mut t = from;
@@ -1375,7 +1388,7 @@ fn end_on(
     let (own, far) = (e.range[k], e.range[1 - k]);
     let at = e.curve.refine(p, e.curve.project(p, own), None);
     let gap = dist(e.curve.point(at), p);
-    if gap > 1e-5 + 2.0 * (e.tol + before.vertices[v].tol) {
+    if gap > slack {
         return Err(kind.end(format!(
             "the strip misses the edge beside it by {gap:.2e} mm"
         )));

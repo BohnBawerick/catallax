@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Curve, Frame, Node, Patch, Spline, Surface, Uv, V, along, cross, dist, dot, mul, norm, unit};
+use super::geom::{Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm, unit};
 use super::solid::{Read, Solid, Use, refuse};
 
 /// The bytes, and the ADVANCED_FACE written for each face.
@@ -162,19 +162,11 @@ impl Text {
             }
             Surface::Torus { f, major, minor } => {
                 let p = self.placement(f);
-                if minor < major {
-                    self.add(&format!(
-                        "TOROIDAL_SURFACE('',#{p},{},{})",
-                        number(*major),
-                        number(*minor)
-                    ))
-                } else {
-                    self.add(&format!(
-                        "DEGENERATE_TOROIDAL_SURFACE('',#{p},{},{},.T.)",
-                        number(*major),
-                        number(*minor)
-                    ))
-                }
+                self.add(&format!(
+                    "TOROIDAL_SURFACE('',#{p},{},{})",
+                    number(*major),
+                    number(*minor)
+                ))
             }
             Surface::Patch(p) => self.patch(p),
             Surface::Revolution { curve, f, range } => {
@@ -251,12 +243,32 @@ impl Trace {
     }
 }
 
-/// The surface as it is written: a cone may have been turned over.
+/// The surface as it is written: a cone may have been turned over, and a
+/// torus that reaches its own axis is its outer sheet, an arc turned round it.
 fn as_written(s: &Surface) -> Surface {
     match s {
         Surface::Cone { f, r, slope } => {
             let (f, r, slope) = cone_frame(f, *r, *slope);
             Surface::Cone { f, r, slope }
+        }
+        Surface::Torus { f, major, minor } if minor >= major => {
+            let half = libm::acos(-major / minor);
+            let (s, c) = libm::sincos(half);
+            let x = add(mul(f.x, c), mul(f.z, -s));
+            let y = add(mul(f.x, s), mul(f.z, c));
+            Surface::Revolution {
+                curve: Box::new(Curve::circle(
+                    Frame {
+                        o: along(f.o, f.x, *major),
+                        x,
+                        y,
+                        z: cross(x, y),
+                    },
+                    *minor,
+                )),
+                f: *f,
+                range: [0.0, 2.0 * half],
+            }
         }
         _ => s.clone(),
     }
@@ -621,7 +633,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
         let written = as_written(&face.surface);
-        let surface = out.surface(&face.surface);
+        let surface = out.surface(&written);
         surfaces.push(surface);
         if matches!(written, Surface::Plane(_)) {
             continue;

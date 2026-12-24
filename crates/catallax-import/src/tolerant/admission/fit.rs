@@ -2009,7 +2009,7 @@ pub(super) fn check_recorded_body(
                                     Err(error) if super::super::native::control(&error) => {
                                         return Err(error);
                                     }
-                                    Err(_) => surface.location(written)?,
+                                    Err(_) => surface.location_at_border(written)?,
                                 }
                             }
                             _ => {
@@ -2177,7 +2177,7 @@ fn keep_written_sheet(
     if apart {
         for (trim, uvs) in trims.iter_mut().zip(written) {
             for (sample, uv) in trim.samples.iter_mut().zip(uvs) {
-                sample.surface = surface.location(*uv)?;
+                sample.surface = surface.location_at_border(*uv)?;
             }
         }
     }

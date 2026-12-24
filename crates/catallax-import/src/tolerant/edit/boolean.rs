@@ -13,7 +13,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::chart::{Chart, Side};
-use super::geom::{Bounds, Curve, V, along, dist, dot, sub};
+use super::geom::{Curve, V, along, dist, dot, sub};
 use super::roots;
 use super::section::sections;
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};

@@ -1293,7 +1293,7 @@ fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<O
                 partners.entry((1, b)).or_default().push(a);
                 continue;
             }
-            let both: Vec<usize> = on[0][a].intersection(&on[1][b]).copied().collect();
+            let mut both: Vec<usize> = on[0][a].intersection(&on[1][b]).copied().collect();
             let known: Vec<V> = both.iter().map(|v| work.vertices[*v].p).collect();
             let bounds = work.reads[0].boxes[a]
                 .overlap(&work.reads[1].boxes[b])
@@ -1305,6 +1305,14 @@ fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<O
                 &known,
                 dec,
             )?;
+            // Curves of one pair cross each other where the surfaces touch.
+            for (i, one) in found.iter().enumerate() {
+                for two in &found[i + 1..] {
+                    for p in one.crossings(two) {
+                        both.push(work.vertex_at(p, 0.0));
+                    }
+                }
+            }
             for s in found {
                 let curve = Arc::new(s.curve);
                 let period = curve.period();

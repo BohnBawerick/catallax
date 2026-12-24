@@ -222,6 +222,211 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
     }
 }
 
+/// A tool may touch the part, share a face or an edge with it, or be tangent
+/// to it, whatever its surfaces are. Bodies that share no more than a point,
+/// a line or a circle stay apart. The volumes follow from the shapes.
+#[test]
+fn a_tool_may_touch_the_part_in_any_way() {
+    use std::f64::consts::PI;
+    let part = part(SAMPLED);
+    let turned = |rotation: [i32; 4], at: [&str; 3]| json!({"rotation": rotation.map(|x| x.to_string()), "translation": at});
+    let up = [1, 0, 0, 0];
+    let cube = |at: [&str; 3], size: [&str; 3]| json!({"id": "tool", "op": "block", "size": size, "pose": turned(up, at)});
+    let knife = json!({"id": "tool", "op": "block", "size": ["3", "3", "3"],
+        "pose": turned([2, 1, 0, 0], ["5", "6", "6"])});
+    let rod = |rotation, at, radius: &str, height: &str| {
+        json!({"id": "tool", "op": "cylinder", "radius": radius, "height": height,
+            "pose": turned(rotation, at)})
+    };
+    let pin = |x: &str, y: &str, radius: &str| rod(up, [x, y, "0"], radius, "6");
+    let ball = |at, radius: &str| json!({"id": "tool", "op": "sphere", "radius": radius, "pose": turned(up, at)});
+    let cone = |rotation, at, base: &str, top: &str, height: &str| {
+        json!({"id": "tool", "op": "cone", "base_radius": base, "top_radius": top,
+            "height": height, "pose": turned(rotation, at)})
+    };
+    let ring = |z: &str, major: &str| {
+        json!({"id": "tool", "op": "torus", "major": major, "minor": "1",
+            "pose": turned(up, ["0", "0", z])})
+    };
+    for (name, tool, kind, change, lumps) in [
+        (
+            "resting on a face",
+            cube(["5", "3", "6"], ["3", "3", "4"]),
+            "union",
+            36.0,
+            1,
+        ),
+        (
+            "resting on a face",
+            cube(["5", "3", "6"], ["3", "3", "4"]),
+            "subtract",
+            0.0,
+            1,
+        ),
+        (
+            "three faces in common",
+            cube(["5", "-8", "3"], ["5", "4", "3"]),
+            "subtract",
+            -60.0,
+            1,
+        ),
+        (
+            "three faces in common",
+            cube(["5", "-8", "3"], ["5", "4", "3"]),
+            "union",
+            0.0,
+            1,
+        ),
+        (
+            "one edge",
+            cube(["10", "-2", "6"], ["3", "4", "2"]),
+            "union",
+            24.0,
+            2,
+        ),
+        (
+            "one corner",
+            cube(["10", "8", "6"], ["2", "2", "2"]),
+            "union",
+            8.0,
+            2,
+        ),
+        ("an edge on a face", knife, "union", 27.0, 2),
+        (
+            "a plug in the bore",
+            pin("0", "0", "3"),
+            "union",
+            54.0 * PI,
+            1,
+        ),
+        ("a plug in the bore", pin("0", "0", "3"), "subtract", 0.0, 1),
+        (
+            "half a plug",
+            rod(up, ["0", "0", "0"], "3", "3"),
+            "union",
+            27.0 * PI,
+            1,
+        ),
+        (
+            "a bore tangent to a side",
+            pin("6", "-7", "1"),
+            "subtract",
+            -6.0 * PI,
+            1,
+        ),
+        (
+            "a rod beside the part",
+            pin("6", "-9", "1"),
+            "union",
+            6.0 * PI,
+            2,
+        ),
+        (
+            "a pin against the bore",
+            pin("2", "0", "1"),
+            "union",
+            6.0 * PI,
+            2,
+        ),
+        (
+            "a bore round the bore",
+            pin("1", "0", "4"),
+            "subtract",
+            -42.0 * PI,
+            1,
+        ),
+        (
+            "a cone from the bore",
+            cone(up, ["0", "0", "3"], "3", "4", "3"),
+            "subtract",
+            -10.0 * PI,
+            1,
+        ),
+        (
+            "a cone on its point",
+            cone([0, 1, 0, 0], ["6", "0", "10"], "2", "0", "4"),
+            "union",
+            16.0 * PI / 3.0,
+            2,
+        ),
+        (
+            "a ball on a face",
+            ball(["6", "0", "8"], "2"),
+            "union",
+            32.0 * PI / 3.0,
+            2,
+        ),
+        (
+            "a ball in the bore",
+            ball(["0", "0", "3"], "3"),
+            "union",
+            36.0 * PI,
+            2,
+        ),
+        (
+            "a ball in the bore",
+            ball(["0", "0", "3"], "3"),
+            "subtract",
+            0.0,
+            1,
+        ),
+        (
+            "a ball round the bore",
+            ball(["0", "0", "3"], "4"),
+            "subtract",
+            -24.0 * PI,
+            1,
+        ),
+        (
+            "a ring half in a face",
+            ring("6", "5"),
+            "subtract",
+            -5.0 * PI * PI,
+            1,
+        ),
+        (
+            "a ring on a face",
+            ring("7", "5"),
+            "union",
+            10.0 * PI * PI,
+            2,
+        ),
+        (
+            "a ring round the bore",
+            ring("3", "4"),
+            "subtract",
+            -8.0 * PI * PI,
+            1,
+        ),
+    ] {
+        let name = format!("{name}, {kind}");
+        let result = part.tolerant(&name, &[tool, boolean("result", kind, "part", "tool")]);
+        assert_eq!(result.opened().bodies().len(), lumps, "{name}");
+        let found = volume(&result) - BLOCK;
+        assert!(
+            (found - change).abs() < 0.3,
+            "{name}: {found}, not {change}"
+        );
+    }
+    // Two bores of one size that cross, whose walls touch at two points.
+    let along = json!({"id": "along", "op": "cylinder", "radius": "2", "height": "30",
+        "pose": turned([1, 0, 1, 0], ["-15", "5.5", "3"])});
+    let across = json!({"id": "across", "op": "cylinder", "radius": "2", "height": "7.5",
+        "pose": turned([1, 1, 0, 0], ["6", "10", "3"])});
+    let result = part.tolerant(
+        "two equal bores",
+        &[
+            along,
+            boolean("first", "subtract", "part", "along"),
+            across,
+            boolean("result", "subtract", "first", "across"),
+        ],
+    );
+    let found = volume(&result) - BLOCK;
+    let change = 128.0 / 3.0 - 102.0 * PI;
+    assert!((found - change).abs() < 0.3, "{found}, not {change}");
+}
+
 /// Features follow each other, and later ones find earlier faces by name.
 #[test]
 fn features_go_on_from_each_other() {

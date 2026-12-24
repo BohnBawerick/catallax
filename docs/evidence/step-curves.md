@@ -15,7 +15,7 @@ Both revisions ran `apply_source` and `open_step` on every file at the default a
 - Main has the rounding repair since 8c7e31f95. This change was measured on top of it.
 - No public file that was exact on `123d6a38b` has another volume or repair record.
 - No file opens worse than before. Ten open better: nine with one more certified solid, and one as a solid where it was loose surfaces.
-- With the work limit off, every body of all 422 files opens as a solid. The slowest, an assembly of 34 bodies, takes 458 seconds on one thread.
+- At the default allowance, `open_step` still leaves loose surfaces in 176 of the 422 files. 24 of those import exactly, and the other 152 run out of work. With the limit off, every body of all 422 files opens as a solid. The slowest, an assembly of 34 bodies, takes 458 seconds on one thread.
 - The needle valve body (tur-004) now draws whole. Its display left out a sphere with six round openings, because the seam it was cut along ran through one of them.
 
 The volumes of the 54 newly exact public files and of 222 of the 223 newly exact census files agree with OpenCASCADE 8.0.1.1 to within 5e-9 of their value, except on two. (Measuring census file 00004229 needs more than the default allowance.) Where the usual integration was off, on aut-014 and the four aet files, its adaptive one was used. The nut differs by 8e-9 and umb-017 by 3.3e-8. OpenCASCADE records the nut's edges as loose by up to 1e-5 mm and umb-017's by up to 4.6e-4 mm, which is enough to explain both. The tests compare a nut and a bar cut on the slant with volumes worked out by hand, to 1e-9.

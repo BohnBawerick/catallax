@@ -371,7 +371,28 @@ fn trace(
             Some(last) => last,
             None => surface.foot(along(p, left, reach), None).uv,
         };
-        near(raw, start)
+        let mut first = near(raw, start);
+        if let Some(patch) = patch {
+            // On a border where the patch meets itself, the edge starts on the
+            // side it goes on into, wherever the last one ended.
+            let t = ends[0] + (ends[1] - ends[0]) / 256.0;
+            let next = surface
+                .foot_on(e.curve.point(inside(t)), Some(raw), e.tol)
+                .uv;
+            for i in 0..2 {
+                let [low, high] = patch.domain()[i];
+                let turn = high - low;
+                let on = |x: f64| (x - low).min(high - x);
+                if closed[i] && on(first[i]) < 1e-7 * turn && on(next[i]) > 1e-7 * turn {
+                    first[i] = if next[i] - low < high - next[i] {
+                        low
+                    } else {
+                        high
+                    };
+                }
+            }
+        }
+        first
     };
     let read = |t: f64, seed: Uv| -> Uv {
         let p = e.curve.point(inside(t));

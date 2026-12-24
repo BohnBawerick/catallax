@@ -477,6 +477,27 @@ impl Walk<'_> {
         })
     }
 
+    /// Whether the shared curve runs from one point to the next, and has not
+    /// been left for another branch: near a place where the surfaces nearly
+    /// touch, two branches pass each other closely. Where they do touch, the
+    /// branches cross and either goes straight on.
+    fn follows(&mut self, from: Step, to: Step, way: f64) -> bool {
+        let long = dist(from.p, to.p);
+        let bend = if dot(to.t, from.t) < 0.0 {
+            add(from.t, to.t)
+        } else {
+            sub(from.t, to.t)
+        };
+        let middle = along(super::geom::mid(from.p, to.p), bend, way * long / 8.0);
+        let [a, b] = self.feet(middle);
+        if a.signed.abs().max(b.signed.abs()) <= TOUCH {
+            return true;
+        }
+        self.settle(middle, Some(from.t)).is_some_and(|step| {
+            dist(step.p, middle) <= 0.05 * long && dot(step.t, from.t).abs() > 0.99
+        })
+    }
+
     /// The nearest point of both surfaces in the plane through `p` square to
     /// `t`, or square to the shared direction.
     fn settle(&mut self, start: V, t: Option<V>) -> Option<Step> {
@@ -555,7 +576,7 @@ fn trace(
                         step.t = mul(step.t, -1.0);
                     }
                     let turn = dot(step.t, at.t);
-                    if turn > 0.995 {
+                    if turn > 0.995 && walk.follows(at, step, way) {
                         next = Some((step, turn));
                         break;
                     }
@@ -571,6 +592,7 @@ fn trace(
                     if let Some(step) = walk.settle(along(at.p, at.t, way * h), Some(at.t))
                         && dot(step.t, at.t).abs() > 0.9
                         && dot(sub(step.p, at.p), at.t) * way > 0.5 * h
+                        && walk.follows(at, step, way)
                     {
                         let t = if dot(step.t, at.t) < 0.0 {
                             mul(step.t, -1.0)

@@ -18,6 +18,7 @@ pub use definitions::*;
 pub(crate) use enclosure::{EnclosingChart, KEPT, Patch};
 pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
+pub(crate) use mapping::{KnotReading, readable_knots};
 pub(crate) use parametric::AnalyticProjection;
 pub use parametric::{AngleUnit, Binary64Chart, CoordinateSpace, ParameterChart};
 pub(crate) use tolerant_step::{

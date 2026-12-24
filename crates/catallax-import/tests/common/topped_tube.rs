@@ -76,6 +76,7 @@ pub fn spline_topped_tube() -> NumericalBody {
 /// that traces the same segment at another speed: its middle control sits
 /// four tenths of the way along, so the copy lags its edge by up to a
 /// twentieth of the segment at the same parameter.
+#[allow(dead_code)]
 pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
     let curve = text
         .lines()
@@ -131,21 +132,4 @@ pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
             middle[0], middle[1]
         ),
     )
-}
-
-/// The last straight u/v curve of the spline face, written over half its
-/// edge's interval. The gap rule for imports does not read a u/v curve whose
-/// interval does not hold its edge's parameter range, so as written the body
-/// is refused for it.
-#[allow(dead_code)]
-pub fn with_one_uv_curve_over_half_its_interval(text: &str) -> String {
-    let curve = text
-        .lines()
-        .rfind(|line| {
-            line.contains("=B_SPLINE_CURVE_WITH_KNOTS('',1,") && line.contains("(2,2),(0.,1.),")
-        })
-        .expect("a straight u/v curve over the edge's interval");
-    let halved = curve.replace("(2,2),(0.,1.),", "(2,2),(0.,0.5),");
-    assert_ne!(halved, curve);
-    text.replace(curve, &halved)
 }

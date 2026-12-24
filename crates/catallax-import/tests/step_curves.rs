@@ -5,146 +5,19 @@
 //! The files are generated here from binary64 numbers, the way public parts
 //! are written. No published file is copied.
 
+#[path = "common/step_file.rs"]
+mod step_file;
+
 use std::f64::consts::PI;
 
-use catallax_import::tolerant::admission::NativeWarning;
+use catallax_import::tolerant::admission::{self, NativeWarning};
 use catallax_import::tolerant::opened::{self, BodyView, Tier};
 use catallax_import::{ImportRefusal, Imported, apply, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_topology::Model;
-
-type P = [f64; 3];
-
-const Z: P = [0., 0., 1.];
-const DOWN: P = [0., 0., -1.];
-const X: P = [1., 0., 0.];
-
-/// A STEP file, its numbers written as binary64 prints them.
-#[derive(Default)]
-struct File {
-    lines: Vec<String>,
-}
-
-impl File {
-    fn add(&mut self, entity: String) -> usize {
-        self.lines.push(entity);
-        self.lines.len()
-    }
-
-    fn point(&mut self, p: P) -> usize {
-        self.add(format!(
-            "CARTESIAN_POINT('',({:?},{:?},{:?}))",
-            p[0], p[1], p[2]
-        ))
-    }
-
-    fn direction(&mut self, p: P) -> usize {
-        self.add(format!("DIRECTION('',({:?},{:?},{:?}))", p[0], p[1], p[2]))
-    }
-
-    fn vertex(&mut self, p: P) -> usize {
-        let at = self.point(p);
-        self.add(format!("VERTEX_POINT('',#{at})"))
-    }
-
-    fn frame(&mut self, origin: P, axis: P, reference: P) -> usize {
-        let (origin, axis, reference) = (
-            self.point(origin),
-            self.direction(axis),
-            self.direction(reference),
-        );
-        self.add(format!(
-            "AXIS2_PLACEMENT_3D('',#{origin},#{axis},#{reference})"
-        ))
-    }
-
-    /// A surface or curve on a frame, such as `CIRCLE` with its radius.
-    fn on(&mut self, kind: &str, frame: [P; 3], sizes: &str) -> usize {
-        let frame = self.frame(frame[0], frame[1], frame[2]);
-        let comma = if sizes.is_empty() { "" } else { "," };
-        self.add(format!("{kind}('',#{frame}{comma}{sizes})"))
-    }
-
-    fn edge(&mut self, from: usize, to: usize, curve: usize) -> usize {
-        self.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
-    }
-
-    fn segment(&mut self, from: (usize, P), to: (usize, P)) -> usize {
-        let d: P = std::array::from_fn(|i| to.1[i] - from.1[i]);
-        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let origin = self.point(from.1);
-        let direction = self.direction(d.map(|c| c / length));
-        let vector = self.add(format!("VECTOR('',#{direction},1.)"));
-        let line = self.add(format!("LINE('',#{origin},#{vector})"));
-        self.edge(from.0, to.0, line)
-    }
-
-    /// A whole circle about the z axis.
-    fn rim(&mut self, z: f64, radius: f64) -> usize {
-        let at = self.vertex([radius, 0., z]);
-        let circle = self.on("CIRCLE", [[0., 0., z], Z, X], &format!("{radius:?}"));
-        self.edge(at, at, circle)
-    }
-
-    fn face(&mut self, surface: usize, bounds: &[Vec<(usize, bool)>], same: bool) -> usize {
-        let mut list = Vec::new();
-        for bound in bounds {
-            let uses: Vec<String> = bound
-                .iter()
-                .map(|&(edge, forward)| {
-                    let id = self.add(format!("ORIENTED_EDGE('',*,*,#{edge},{})", flag(forward)));
-                    format!("#{id}")
-                })
-                .collect();
-            let ring = self.add(format!("EDGE_LOOP('',({}))", uses.join(",")));
-            let bound = self.add(format!("FACE_BOUND('',#{ring},.T.)"));
-            list.push(format!("#{bound}"));
-        }
-        self.add(format!(
-            "ADVANCED_FACE('',({}),#{surface},{})",
-            list.join(","),
-            flag(same)
-        ))
-    }
-
-    fn shell(&mut self, faces: &[usize]) -> usize {
-        let faces: Vec<String> = faces.iter().map(|face| format!("#{face}")).collect();
-        self.add(format!("CLOSED_SHELL('',({}))", faces.join(",")))
-    }
-
-    fn solid(mut self, faces: &[usize]) -> Vec<u8> {
-        let shell = self.shell(faces);
-        self.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-        self.finish()
-    }
-
-    fn finish(mut self) -> Vec<u8> {
-        let unit = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
-        let angle = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
-        let spread = self.add(format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#{unit},'distance_accuracy_value','')"
-        ));
-        self.add(format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{spread}))\
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit},#{angle}))REPRESENTATION_CONTEXT('',''))"
-        ));
-        let mut out = String::from(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
-             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
-        );
-        for (i, line) in self.lines.iter().enumerate() {
-            out.push_str(&format!("#{}={line};\n", i + 1));
-        }
-        out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-        out.into_bytes()
-    }
-}
-
-fn flag(yes: bool) -> &'static str {
-    if yes { ".T." } else { ".F." }
-}
+use step_file::{DOWN, File, P, X, Z, flag};
 
 /// Imports under the ordinary 20M allowance.
 fn import(source: &[u8]) -> (Model, Result<Imported, ImportRefusal>) {
@@ -338,7 +211,7 @@ fn a_chamfered_hex_nut_imports_exactly() {
 }
 
 /// The nut's exact proofs take 10 million units. With a hundredth of that it
-/// still opens as a solid, on the work kept back for the last pass.
+/// still opens as a solid, because its tolerant one comes first.
 #[test]
 fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
     let nut = hex_nut();
@@ -361,8 +234,8 @@ fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
     let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
         panic!("a tolerant nut");
     };
-    let last_pass = |warning: &NativeWarning| warning.code == "binary64-pass";
-    assert!(import.evidence().warnings.iter().any(last_pass));
+    let plain = |warning: &NativeWarning| warning.code == "binary64-pass";
+    assert!(import.evidence().warnings.iter().any(plain));
     let solid = &import.bodies()[body];
     let counts = solid.counts();
     assert_eq!((counts.faces, counts.edges, counts.vertices), (11, 22, 16));
@@ -375,12 +248,182 @@ fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
         Tier::TolerantSolid
     );
 
-    // A chamfer edge half a millimetre off its faces is no solid's.
+    // With a chamfer edge moved off its faces, the nut says how far.
     let text = String::from_utf8(nut).unwrap();
     let size = format!("{:?},{NUT_FLAT:?}", NUT_CHAMFER.1 * NUT_FLAT);
     let moved = text.replacen(&size, &format!("{:?},{NUT_FLAT:?}", 2.), 1);
     assert_ne!(moved, text);
-    assert_eq!(open(moved.as_bytes()).bodies()[0].tier(), Tier::SurfaceBody);
+    let opened = open(moved.as_bytes());
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant nut");
+    };
+    let stated = import.bodies()[body].definition().maximum_tolerance_mm();
+    assert!(stated.to_f64_nearest() > 0.1, "{stated}");
+}
+
+fn open(source: &[u8]) -> opened::OpenedStep {
+    let (opened, work) = with_operation_budget(20_000_000, || {
+        opened::open_step(
+            source,
+            &sha256_hex(source),
+            &StepId::new("part").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap()
+    });
+    assert!(!work.exhausted);
+    opened
+}
+
+/// A cone cut by a plane along one of its sides, as a drafted wall cuts a
+/// drafted round: the cut's edge is a parabola.
+#[test]
+fn a_cone_cut_along_its_side_opens_as_a_solid() {
+    let s = 0.5f64.sqrt();
+    let y = 84f64.sqrt();
+    let (a, b) = ([4., -y, 0.], [4., y, 0.]);
+    let mut f = File::default();
+    let ends = [f.vertex(a), f.vertex(b)];
+    let parabola = f.on(
+        "PARABOLA",
+        [[-3., 0., 7.], [s, 0., s], [s, 0., -s]],
+        &format!("{:?}", 3. * s),
+    );
+    let rim = f.on("CIRCLE", [[0., 0., 0.], Z, X], "10.");
+    let cut = f.edge(ends[0], ends[1], parabola);
+    let arc = f.edge(ends[1], ends[0], rim);
+    let chord = f.segment((ends[0], a), (ends[1], b));
+    let wall = f.on(
+        "CONICAL_SURFACE",
+        [[0., 0., 0.], DOWN, X],
+        &format!("10.,{:?}", PI / 4.),
+    );
+    let bottom = f.on("PLANE", [[0., 0., 0.], DOWN, X], "");
+    let flat = f.on("PLANE", [[4., 0., 0.], [s, 0., s], [s, 0., -s]], "");
+    let faces = [
+        f.face(wall, &[vec![(arc, true), (cut, true)]], true),
+        f.face(bottom, &[vec![(arc, false), (chord, false)]], true),
+        f.face(flat, &[vec![(chord, true), (cut, false)]], true),
+    ];
+    let source = f.solid(&faces);
+    let opened = open(&source);
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant solid: {:?}", opened.first_refusal());
+    };
+    let solid = &import.bodies()[body];
+    let counts = solid.counts();
+    assert_eq!((counts.faces, counts.edges, counts.vertices), (3, 3, 2));
+    assert!(solid.definition().maximum_tolerance_mm().to_f64_nearest() < 1e-6);
+    let written = import.export_body(body, &mut Decider::default()).unwrap();
+    assert!(String::from_utf8_lossy(written.bytes()).contains("PARABOLA("));
+    assert_ne!(open(written.bytes()).bodies()[0].tier(), Tier::SurfaceBody);
+}
+
+/// A 10 mm cube with one edge written as a spline of 160 pieces. One of its
+/// controls is `off` mm out of the front face, so the edge leaves that face
+/// by two thirds of it, between two of the 17 stations.
+fn cube_with_a_bump(off: f64) -> Vec<u8> {
+    let mut f = File::default();
+    let corner = |i: usize| -> P { [0, 1, 2].map(|axis| 10. * ((i >> axis) & 1) as f64) };
+    let at: Vec<usize> = (0..8).map(|i| f.vertex(corner(i))).collect();
+    let mut edges = std::collections::BTreeMap::new();
+    for i in 0..8usize {
+        for axis in 0..3 {
+            let j = i | (1 << axis);
+            if j != i && (i, j) != (4, 5) {
+                edges.insert((i, j), f.segment((at[i], corner(i)), (at[j], corner(j))));
+            }
+        }
+    }
+    const PIECES: i32 = 160;
+    let knot = |i: i32| f64::from(i.clamp(0, PIECES)) / f64::from(PIECES);
+    let controls: Vec<String> = (0..PIECES + 3)
+        .map(|i| {
+            let x = 10. * (knot(i - 2) + knot(i - 1) + knot(i)) / 3.;
+            // The knot at 85 of 160 is midway between two stations.
+            let y = if i == 86 { -off } else { 0. };
+            format!("#{}", f.point([x, y, 10.]))
+        })
+        .collect();
+    let repeats: Vec<&str> = (0..=PIECES)
+        .map(|i| if i == 0 || i == PIECES { "4" } else { "1" })
+        .collect();
+    let knots: Vec<String> = (0..=PIECES).map(|i| format!("{:?}", knot(i))).collect();
+    let spline = f.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)",
+        controls.join(","),
+        repeats.join(","),
+        knots.join(",")
+    ));
+    edges.insert((4, 5), f.edge(at[4], at[5], spline));
+    let sides: [([usize; 4], P, P); 6] = [
+        ([0, 2, 3, 1], DOWN, X),
+        ([4, 5, 7, 6], Z, X),
+        ([0, 1, 5, 4], [0., -1., 0.], X),
+        ([2, 6, 7, 3], [0., 1., 0.], X),
+        ([0, 4, 6, 2], [-1., 0., 0.], Z),
+        ([1, 3, 7, 5], X, Z),
+    ];
+    let faces: Vec<usize> = sides
+        .iter()
+        .map(|(ring, normal, reference)| {
+            let plane = f.on("PLANE", [corner(ring[0]), *normal, *reference], "");
+            let uses: Vec<(usize, bool)> = (0..4)
+                .map(|n| {
+                    let (a, b) = (ring[n], ring[(n + 1) % 4]);
+                    (edges[&(a.min(b), a.max(b))], a < b)
+                })
+                .collect();
+            f.face(plane, &[uses], true)
+        })
+        .collect();
+    f.solid(&faces)
+}
+
+/// A unit factor with its type left out, and a name in Latin-1.
+#[test]
+fn a_file_in_untyped_inches_with_a_latin_name_imports() {
+    let text = String::from_utf8(cube_with_a_bump(0.)).unwrap();
+    let metric = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    let inches = format!(
+        "(CONVERSION_BASED_UNIT('INCH',#9001)LENGTH_UNIT()NAMED_UNIT(#9003));\n\
+         #9001=LENGTH_MEASURE_WITH_UNIT(25.4,#9002);\n#9002={metric}\n\
+         #9003=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);"
+    );
+    let named = text
+        .replace(metric, &inches)
+        .replace("MANIFOLD_SOLID_BREP('',", "MANIFOLD_SOLID_BREP('W?rfel',");
+    assert!(named.contains(&inches) && named.contains("W?rfel"));
+    let mut source = named.into_bytes();
+    let at = source.windows(2).position(|pair| pair == b"W?").unwrap() + 1;
+    source[at] = 0xfc;
+    close(exact_volume(&source), 254f64.powi(3));
+}
+
+/// The tolerance a solid states is the widest gap along its whole edges, in
+/// an opening and in the measured import.
+#[test]
+fn an_edge_that_leaves_its_face_between_the_stations_says_by_how_much() {
+    for off in [0.09, 0.3] {
+        let source = cube_with_a_bump(off);
+        let opened = open(&source);
+        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+            panic!("a tolerant solid: {:?}", opened.first_refusal());
+        };
+        let measured = admission::import_step(
+            &source,
+            &sha256_hex(&source),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        for solid in [&import.bodies()[body], &measured.bodies()[0]] {
+            let stated = solid.definition().maximum_tolerance_mm().to_f64_nearest();
+            let gap = off * 2. / 3.;
+            assert!((gap - 1e-6..1.003 * gap).contains(&stated), "{stated}");
+        }
+    }
 }
 
 /// A round bar cut square at the bottom and on the slant at the top, so its

@@ -52,6 +52,21 @@ fn malformed(detail: impl Into<String>) -> ImportRefusal {
     }
 }
 
+/// The file's text. Only names go past ASCII. The standard writes those as
+/// UTF-8 or as escapes, and older writers put them down in Latin-1, where each
+/// byte is a character.
+fn decoded(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.into(),
+        Err(_) => bytes
+            .iter()
+            .copied()
+            .map(char::from)
+            .collect::<String>()
+            .into(),
+    }
+}
+
 /// Parses every DATA section of a Part 21 file, respecting quoted delimiters.
 pub(crate) fn parse(bytes: &[u8]) -> Result<Graph, ImportRefusal> {
     Ok(parse_document(bytes)?.graph)
@@ -70,8 +85,8 @@ pub(crate) fn parse_count() -> usize {
 pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
     #[cfg(test)]
     PARSE_COUNT.with(|count| count.set(count.get() + 1));
-    let text = std::str::from_utf8(bytes).map_err(|_| malformed("file is not UTF-8 text"))?;
-    let text = strip_comments(text)?;
+    let text = decoded(bytes);
+    let text = strip_comments(&text)?;
     let (mut in_data, mut seen_data) = (false, false);
     let mut graph = Graph::new();
     let mut schemas = Vec::new();
@@ -181,11 +196,9 @@ pub(crate) fn header_description(bytes: &[u8]) -> Vec<String> {
             b'\'' => quoted = !quoted,
             b'*' if !quoted && index > 0 && bytes[index - 1] == b'/' => comment = true,
             b';' if !quoted => {
-                let Ok(text) = std::str::from_utf8(&bytes[start..index]) else {
-                    return Vec::new();
-                };
+                let text = decoded(&bytes[start..index]);
                 start = index + 1;
-                let Ok(statement) = strip_comments(text) else {
+                let Ok(statement) = strip_comments(&text) else {
                     return Vec::new();
                 };
                 let mut cursor = Cursor::new(statement.trim());

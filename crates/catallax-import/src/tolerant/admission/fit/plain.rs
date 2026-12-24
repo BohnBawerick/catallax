@@ -1,24 +1,22 @@
-//! The last pass over a body: every edge read in binary64 and nothing rebuilt.
+//! The first pass over a body: its topology, and every edge against its faces
+//! in binary64.
 //!
-//! The passes before it enclose each sample, read the gap rule on each u/v
-//! curve and rebuild traces to the starting tolerance. A file of a few
-//! thousand edges can spend the whole allowance on that, or on the exact
-//! attempts before it, and its body would then stay a set of surfaces. This
-//! pass needs a small part of the allowance ([`super::super::plain_work`]),
-//! which the opening keeps back for it.
+//! What this costs grows with the edges and not with their shape
+//! ([`crate::tolerant::plain`]), so an opening can have a tolerant solid for
+//! every body before it spends anything on proofs. The measured passes compile
+//! a chart for each knot span and enclose each sample. On a file of a few
+//! thousand edges they can spend a whole allowance and leave no solid.
 //!
-//! It checks the same discrete topology and the same 17 stations on every
-//! edge use. At each station it takes the surface point nearest to the edge,
-//! or the one at the file's u/v curve where every station of that curve is
-//! within the import cap. The distance found, with what binary64 loses there,
-//! goes into the tolerances of the edge, its vertices and the face, as the
-//! measured passes put theirs.
+//! The checks are theirs: the same discrete topology, the same 17 stations on
+//! every edge use, and the widest gap between them
+//! ([`crate::tolerant::plain::widest`]). The distances, with what binary64
+//! loses in them, are the tolerances of the edge, its vertices and the face. A file's own u/v curves are not read, so none is kept
+//! unmeasured (decision Q9): every trace comes from the 3D curve.
 
 use super::*;
-use crate::tolerant::plain::{Meter, PlainCurve, PlainReader, PlainSurface};
+use crate::tolerant::plain::{Meter, Place, PlainCurve, PlainReader, PlainSurface, Widest, widest};
 
 struct Edge {
-    source_curve: Option<u64>,
     curve: Arc<PlainCurve>,
     points: Vec<(f64, NativeSample)>,
 }
@@ -26,22 +24,13 @@ struct Edge {
 fn unread(name: &str, what: &str) -> Error {
     invalid(
         "import.tolerant-broken-reference",
-        format!("{name}: the last pass has no binary64 form for this {what}"),
+        format!("{name}: the plain pass has no form for this {what}"),
     )
 }
 
-/// A gap no tolerance may stand for: over what a caller may opt in to.
-fn covered(gap: f64, place: &str) -> Result<f64, Error> {
-    if gap <= n::tolerance::import_opt_in_limit_mm().to_f64_nearest() {
-        Ok(gap)
-    } else {
-        Err(invalid(
-            "import.tolerant-fit",
-            format!("{place} lies {gap:.3e} mm off its carrier"),
-        ))
-    }
-}
-
+/// The distance of two points, with what binary64 lost in both. Any width is
+/// a tolerance: how far a body's own edges are off its faces is for the reader
+/// of the body to judge, and the body says it.
 fn gap(a: NativeSample, b: NativeSample) -> f64 {
     norm(subtract(a.point_mm, b.point_mm)) + a.uncertainty_mm + b.uncertainty_mm
 }
@@ -94,86 +83,213 @@ fn edge(
         })
         .collect();
     meter.charge(dec)?;
-    Ok(Edge {
-        source_curve,
-        curve,
-        points,
+    Ok(Edge { curve, points })
+}
+
+/// The face's surface, by its source entity or as the plane of a polygon.
+fn surface_of(
+    reader: &mut PlainReader<'_>,
+    face: &super::super::super::TolerantFace,
+    entity: Option<u64>,
+    dec: &mut Decider,
+) -> Result<Option<Arc<PlainSurface>>, Error> {
+    Ok(match (entity, &face.surface) {
+        (Some(entity), _) => reader.surface(entity, dec)?,
+        (None, Surface::Plane(plane)) => PlainSurface::plane(
+            point(&plane.origin)?.point_mm,
+            point(&plane.axis)?.point_mm,
+            point(&plane.ref_dir)?.point_mm,
+        )
+        .map(Arc::new),
+        _ => None,
     })
 }
 
-/// The file's u/v curve at every station, where each is within the cap.
-fn written(
-    surface: &PlainSurface,
-    file: &PlainCurve,
-    edge: &Edge,
-    forward: bool,
-    mut previous: Option<[f64; 2]>,
-    meter: &mut Meter,
-) -> Option<Vec<([f64; 2], NativeSample)>> {
-    let cap = crate::gap::auto_cap().to_f64_nearest();
-    (0..=STATIONS)
-        .map(|station| {
-            let (t, target) = edge.points[if forward { station } else { STATIONS - station }];
-            let ([u, v, _], _) = file.point(t, meter);
-            let uv = surface.align([u, v], previous);
-            let found = sample(surface.point(uv, meter));
-            previous = Some(uv);
-            (gap(found, target) <= cap).then_some((uv, found))
+/// The widest gap of a use the measured pass fitted, between its stations.
+/// `None` where the plain reader has no form for the edge or the face.
+pub(super) fn between_stations(
+    reader: &mut PlainReader<'_>,
+    face: &super::super::super::TolerantFace,
+    entity: Option<u64>,
+    edge: &EdgeSamples,
+    samples: &[UvSample],
+    floor: f64,
+    dec: &mut Decider,
+) -> Result<Option<Widest>, Error> {
+    let curve = match &edge.carrier {
+        PhysicalCurve::Native(_) => match edge.source_curve {
+            Some(curve) => reader.curve(curve, dec)?,
+            None => None,
+        },
+        PhysicalCurve::Line { origin, direction } => {
+            PlainCurve::line(*origin, *direction).map(Arc::new)
+        }
+        PhysicalCurve::Point(_) => return Ok(Some(Widest::default())),
+    };
+    let (Some(curve), Some(surface)) = (curve, surface_of(reader, face, entity, dec)?) else {
+        return Ok(None);
+    };
+    let places: Vec<Place> = samples
+        .iter()
+        .map(|sample| Place {
+            t: sample.curve.parameters[0],
+            uv: sample.surface.parameters,
+            gap: sample.residual_mm,
         })
-        .collect()
+        .collect();
+    let mut meter = Meter::default();
+    let found = widest(&curve, &surface, &places, floor, &mut meter);
+    meter.charge(dec)?;
+    Ok(Some(found))
 }
 
-/// The nearest point of the surface at every station. Where the edge ends on
-/// the axis of the surface any angle is u, and the station beside it says
-/// which one the edge has there.
-fn nearest(
+/// One edge use on its face: the surface's nearest point to each station.
+struct Trace {
+    uv: Vec<[f64; 2]>,
+    points: Vec<NativeSample>,
+}
+
+/// Follows the edge along the surface, each station's search starting from the
+/// one before it and the first from `previous`, where the last use ended.
+///
+/// On a surface that closes without a period one point has two places, at
+/// either limit. There the search goes outwards from the middle of the edge,
+/// which is on the seam only if the edge runs along it, and `previous` does
+/// not count. Where the edge ends on the axis of the surface any angle is u,
+/// and the station beside it says which one the edge has there.
+fn trace(
     surface: &PlainSurface,
     edge: &Edge,
     forward: bool,
     previous: Option<[f64; 2]>,
     meter: &mut Meter,
-) -> Vec<([f64; 2], NativeSample)> {
-    let mut seed = previous;
+) -> Trace {
+    let start = if surface.closes(meter).contains(&true) {
+        STATIONS / 2
+    } else {
+        0
+    };
     let mut held: f64 = 0.0;
-    let mut found: Vec<([f64; 2], NativeSample)> = (0..=STATIONS)
-        .map(|station| {
-            let (_, target) = edge.points[if forward { station } else { STATIONS - station }];
-            let nearest = surface.project(target.point_mm, seed, held, meter);
-            let there = sample((nearest.point, surface.rounding(nearest.point)));
-            held = held.max(norm(subtract(there.point_mm, target.point_mm)));
-            seed = Some(nearest.uv);
-            (nearest.uv, there)
-        })
-        .collect();
+    let mut place = |station: usize, seed: Option<[f64; 2]>| {
+        let (_, target) = edge.points[if forward { station } else { STATIONS - station }];
+        let nearest = surface.project(target.point_mm, seed, held, meter);
+        let there = sample((nearest.point, surface.rounding(nearest.point)));
+        held = held.max(norm(subtract(there.point_mm, target.point_mm)));
+        (nearest.uv, there)
+    };
+    let mut found = vec![place(start, previous.filter(|_| start == 0))];
+    for station in start + 1..=STATIONS {
+        let seed = found.last().map(|(uv, _)| *uv);
+        found.push(place(station, seed));
+    }
+    let mut before = Vec::with_capacity(STATIONS + 1);
+    let mut seed = found[0].0;
+    for station in (0..start).rev() {
+        let placed = place(station, Some(seed));
+        seed = placed.0;
+        before.push(placed);
+    }
+    before.reverse();
+    before.extend(found);
+    let (mut uv, points): (Vec<_>, Vec<_>) = before.into_iter().unzip();
+    straighten(surface, &mut uv, &points);
     for (at, beside) in [(0, 1), (STATIONS, STATIONS - 1)] {
-        if surface.on_axis(found[at].1.point_mm) && !surface.on_axis(found[beside].1.point_mm) {
-            found[at].0[0] = found[beside].0[0];
+        if surface.on_axis(points[at].point_mm) && !surface.on_axis(points[beside].point_mm) {
+            uv[at][0] = uv[beside][0];
         }
     }
-    found
+    Trace { uv, points }
 }
 
-/// Closes a loop that runs through the axis of its surface. Each use starts on
-/// the sheet the one before it ended on, but at the axis it may start on any:
-/// a loop round a sphere comes down the seam to the pole and goes back up it a
-/// turn away. `through` says which uses start on the axis. The uses after the
-/// first of them move by the turns the loop is off by, and
-/// [`poles::insert`] then puts an edge in the gap at the axis.
-fn close_at_axis(trims: &mut [NativeTrim], through: &[bool], period: f64) {
-    let Some(after) = (1..trims.len()).find(|&index| through[index]) else {
+/// Gives stations the angle of one beside them where they cannot tell the two
+/// apart, starting from the station that knows its own best. Near the axis of
+/// a surface a point says little of its angle, and an edge that runs straight
+/// to a pole would arrive askew.
+fn straighten(surface: &PlainSurface, uv: &mut [[f64; 2]], points: &[NativeSample]) {
+    let widths: Vec<f64> = points
+        .iter()
+        .map(|point| surface.turn_width(point.point_mm).unwrap_or(0.0))
+        .collect();
+    let known = |&at: &usize| widths[at] > 0.0;
+    let Some(best) = (0..uv.len())
+        .filter(known)
+        .min_by(|&a, &b| widths[a].total_cmp(&widths[b]))
+    else {
         return;
     };
-    let start = trims[0].samples[0].surface.parameters[0];
-    let end = trims[trims.len() - 1].samples[STATIONS].surface.parameters[0];
-    let turns = ((end - start) / period).round();
-    if turns != 0.0 && !through[0] {
-        for sample in trims[after..].iter_mut().flat_map(|trim| &mut trim.samples) {
-            sample.surface.parameters[0] -= turns * period;
+    let mut carry = |stations: &mut dyn Iterator<Item = usize>| {
+        let mut from = best;
+        for at in stations.filter(known) {
+            if (uv[at][0] - uv[from][0]).abs() <= widths[at] + widths[from] {
+                uv[at][0] = uv[from][0];
+            } else {
+                from = at;
+            }
         }
-    }
+    };
+    carry(&mut (best + 1..points.len()));
+    carry(&mut (0..best).rev());
 }
 
-/// [`super::check_body`] for the last pass.
+/// Puts a loop's traces on one sheet of the surface, so that each starts where
+/// the one before it ends. Returns whether the loop meets the surface's axis.
+///
+/// A trace along the seam of a surface that closes takes the side its
+/// neighbours reach. A periodic parameter moves by whole turns to continue.
+/// Where the loop passes through the axis, u jumps from the angle it arrives
+/// at to the one it leaves by, along a side of the parameter rectangle that is
+/// all one point. The face lies to the left of its loop, so the jump runs
+/// forwards in u along the lower side and backwards along the upper one.
+/// `leftwards` is `false` where the loop is written the other way round.
+fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &mut Meter) -> bool {
+    let count = traces.len();
+    let closes = surface.closes(meter);
+    for axis in (0..2).filter(|&axis| closes[axis]) {
+        let seam: Vec<_> = traces
+            .iter()
+            .map(|trace| surface.on_seam(axis, &trace.uv))
+            .collect();
+        let Some(first) = seam.iter().position(Option::is_none) else {
+            continue;
+        };
+        for index in (1..count).map(|step| (first + step) % count) {
+            let Some(limits) = seam[index] else { continue };
+            let end = traces[(index + count - 1) % count].uv[STATIONS][axis];
+            let side = usize::from((limits[1] - end).abs() < (end - limits[0]).abs());
+            for uv in &mut traces[index].uv {
+                uv[axis] = limits[side];
+            }
+        }
+    }
+    for (axis, period) in surface.periods().into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        for index in 0..count {
+            let start = traces[index].uv[0][axis];
+            let turns = if index == 0 {
+                -(start / period + 1e-12).floor()
+            } else {
+                let last = &traces[index - 1];
+                let end = last.uv[STATIONS][axis];
+                if axis == 0 && surface.on_axis(last.points[STATIONS].point_mm) {
+                    let lower = last.uv[STATIONS - 1][1] > last.uv[STATIONS][1];
+                    let way = if lower == leftwards { 1.0 } else { -1.0 };
+                    // From just over none to one whole turn, that way.
+                    way * (1.0 - ((start - end) * way / period - 1e-9).ceil())
+                } else {
+                    ((end - start) / period).round()
+                }
+            };
+            for uv in &mut traces[index].uv {
+                uv[axis] += turns * period;
+            }
+        }
+    }
+    traces
+        .iter()
+        .any(|trace| surface.on_axis(trace.points[0].point_mm))
+}
+
+/// [`super::check_body`] for the plain pass.
 pub(in super::super) fn check_body(
     context: &mut Context<'_>,
     reader: &mut PlainReader<'_>,
@@ -200,7 +316,7 @@ pub(in super::super) fn check_body(
             accumulator.measure(sample.uncertainty_mm)?;
         }
         for (end, vertex) in [0, STATIONS].into_iter().zip(body.edges[index].vertices) {
-            let residual = covered(gap(read.points[end].1, vertices[vertex]), name)?;
+            let residual = gap(read.points[end].1, vertices[vertex]);
             accumulator.measure(residual)?;
             tolerances.vertices[vertex].measure(residual)?;
         }
@@ -216,6 +332,7 @@ pub(in super::super) fn check_body(
     }
     context.stage = super::super::NativeStage::SurfaceFit;
     let mut pole_faces = std::collections::BTreeSet::new();
+    let mut measured = 0;
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         dec.check_deadline()?;
         let entity = match id(&face.name) {
@@ -225,69 +342,52 @@ pub(in super::super) fn check_body(
             },
             None => None,
         };
-        let surface = match (entity, &face.surface) {
-            (Some(entity), _) => reader.surface(entity, dec)?,
-            (None, Surface::Plane(plane)) => PlainSurface::plane(
-                point(&plane.origin)?.point_mm,
-                point(&plane.axis)?.point_mm,
-                point(&plane.ref_dir)?.point_mm,
-            )
-            .map(Arc::new),
-            _ => None,
-        }
-        .ok_or_else(|| unread(&face.name, "surface"))?;
+        let surface =
+            surface_of(reader, face, entity, dec)?.ok_or_else(|| unread(&face.name, "surface"))?;
         let mut tolerance = Accumulator::new(body.options.initial_mm.to_f64_nearest());
         let mut fit_residual: f64 = 0.0;
         let mut sample_count = 0;
-        let mut repeated = BTreeMap::<usize, usize>::new();
         for (boundary_index, boundary) in face.loops.iter().enumerate() {
             if let Some(vertex) = boundary.vertex {
                 let target = vertices[vertex];
                 let found = surface.project(target.point_mm, None, 0.0, &mut meter);
                 let found = sample((found.point, surface.rounding(found.point)));
-                let residual = covered(gap(found, target), &face.name)?;
+                let residual = gap(found, target);
                 tolerance.measure(found.uncertainty_mm)?;
                 tolerances.vertices[vertex].measure(residual)?;
                 fit_residual = fit_residual.max(residual);
                 sample_count += 1;
             }
             let mut previous: Option<[f64; 2]> = None;
-            let first_trim = evidence.native_trims.len();
-            let mut through = Vec::with_capacity(boundary.edges.len());
-            for (use_index, usage) in boundary.edges.iter().enumerate() {
+            let mut traces = Vec::with_capacity(boundary.edges.len());
+            for usage in &boundary.edges {
                 let edge = edges[usage.edge].as_ref().expect("active source edge");
-                let associated = match (edge.source_curve, entity) {
-                    (Some(curve), Some(surface)) => pcurves(context, curve, surface, dec)?,
-                    _ => Vec::new(),
-                };
-                let occurrence = repeated.entry(usage.edge).or_default();
-                let file = associated
-                    .get(*occurrence % associated.len().max(1))
-                    .copied();
-                *occurrence += 1;
-                let copy = file
-                    .map(|entity| reader.uv_curve(entity, dec))
-                    .transpose()?
-                    .flatten()
-                    .and_then(|curve| {
-                        written(&surface, &curve, edge, usage.forward, previous, &mut meter)
-                    });
-                let source_pcurve = file.filter(|_| copy.is_some());
-                let found = copy.unwrap_or_else(|| {
-                    nearest(&surface, edge, usage.forward, previous, &mut meter)
-                });
-                previous = found.last().map(|(uv, _)| *uv);
-                through.push(surface.on_axis(found[0].1.point_mm));
+                let trace = trace(&surface, edge, usage.forward, previous, &mut meter);
+                previous = trace.uv.last().copied();
+                traces.push(trace);
+            }
+            let leftwards = boundary.orientation == face.same_sense;
+            if join(&surface, &mut traces, leftwards, &mut meter) {
+                pole_faces.insert(face.name.clone());
+            }
+            for (use_index, (usage, trace)) in std::iter::zip(&boundary.edges, traces).enumerate() {
+                let edge = edges[usage.edge].as_ref().expect("active source edge");
                 let scope = &body.edges[usage.edge].name;
                 let mut samples = Vec::with_capacity(STATIONS + 1);
-                for (station, (uv, there)) in found.into_iter().enumerate() {
+                let mut places = Vec::with_capacity(STATIONS + 1);
+                for (station, (uv, there)) in std::iter::zip(trace.uv, trace.points).enumerate() {
                     let index = if usage.forward {
                         station
                     } else {
                         STATIONS - station
                     };
                     let (t, target) = edge.points[index];
-                    let residual = covered(gap(there, target), scope)?;
+                    let residual = gap(there, target);
+                    places.push(Place {
+                        t,
+                        uv,
+                        gap: residual,
+                    });
                     tolerance.measure(there.uncertainty_mm)?;
                     tolerances.edges[usage.edge].measure(residual + tolerance.tolerance)?;
                     fit_residual = fit_residual.max(residual);
@@ -319,7 +419,19 @@ pub(in super::super) fn check_body(
                         converged: true,
                     });
                 }
-                sample_count += samples.len();
+                let widest = widest(
+                    &edge.curve,
+                    &surface,
+                    &places,
+                    body.options.initial_mm.to_f64_nearest(),
+                    &mut meter,
+                );
+                let residual = widest.gap;
+                tolerances.edges[usage.edge].measure(residual + tolerance.tolerance)?;
+                fit_residual = fit_residual.max(residual);
+                tolerances.edges[usage.edge].samples += widest.places;
+                measured += samples.len() + widest.places;
+                sample_count += samples.len() + widest.places;
                 evidence.native_trims.push(NativeTrim {
                     body: body.name.clone(),
                     face: face.name.clone(),
@@ -327,18 +439,12 @@ pub(in super::super) fn check_body(
                     use_index,
                     edge: scope.clone(),
                     forward: usage.forward,
-                    source_pcurve,
+                    source_pcurve: None,
                     samples,
                     reconstructed: false,
                     projected: None,
                     reparametrised: None,
                 });
-            }
-            if through.contains(&true) {
-                pole_faces.insert(face.name.clone());
-                if let Some(period) = surface.periods()[0] {
-                    close_at_axis(&mut evidence.native_trims[first_trim..], &through, period);
-                }
             }
         }
         meter.charge(dec)?;
@@ -371,7 +477,9 @@ pub(in super::super) fn check_body(
         body: Some(body.name.clone()),
         scope: "body".into(),
         code: "binary64-pass",
-        detail: "The measured passes did not finish this body in the work allowed. Its edges were compared with its faces in binary64 at 17 points each.".into(),
+        detail: format!(
+            "The tolerances are the widest gaps measured, at {measured} points of the body's edges. Nothing is proved between the points."
+        ),
     });
-    tolerances.commit(context, body, evidence, &pole_faces, counts, dec)
+    tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)
 }

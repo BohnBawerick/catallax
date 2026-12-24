@@ -105,20 +105,15 @@ impl ParsedStep {
         };
         let p = self.cartesian_point(origin, &std::array::from_fn(|_| length_mm.clone()), dec)?;
         let [px, py, pz] = p.map(Real::from_rational);
-        let z = match z {
+        let axis = match z {
             Some(id) => self.direction_ratios(id, dec)?,
             None => [Rational::zero(), Rational::zero(), Rational::one()],
         };
-        // Judged on the written ratios: a unit vector along x need not reduce
-        // to a rational one.
-        let along_x = z[1].is_zero() && z[2].is_zero();
-        let z = unit(vector(z), dec)?;
-        let x = match x {
-            Some(id) => self.unit_direction(id, dec)?,
-            None if along_x => vector([Rational::zero(), Rational::one(), Rational::zero()]),
-            None => vector([Rational::one(), Rational::zero(), Rational::zero()]),
-        };
-        let x = unit(x.minus(&z.scaled(&x.dot(&z))), dec)?;
+        let reference = x.map(|id| self.direction_ratios(id, dec)).transpose()?;
+        let reference = crate::recognize::placement_reference(&axis, reference)
+            .ok_or_else(|| invalid("zero placement direction"))?;
+        let z = unit(vector(axis), dec)?;
+        let x = unit(vector(reference), dec)?;
         let y = z.cross(&x);
         Ok(Frame {
             origin: Point3::new(px, py, pz),
@@ -192,16 +187,8 @@ impl ParsedStep {
         if s.controls.iter().any(|row| row.len() != count[1]) {
             return Err(invalid("ragged spline control grid"));
         }
-        let readings = [0, 1].map(|axis| {
-            expanded_knots(&s.knots[axis], s.degree[axis], count[axis], dec).map(|knots| {
-                read_loose_knots(
-                    s.degree[axis],
-                    written_multiplicities(&s.knots[axis]),
-                    knots,
-                    count[axis],
-                )
-            })
-        });
+        let readings =
+            [0, 1].map(|axis| readable_knots(&s.knots[axis], s.degree[axis], count[axis], dec));
         let [u, v] = readings;
         let [u, v] = [u?, v?];
         if let Some(rows) = &s.weights
@@ -542,9 +529,26 @@ impl ParsedStep {
 ///
 /// Any other knot vector is left as it was written, for the spline rules to
 /// refuse.
-struct KnotReading {
-    knots: Vec<Rational>,
-    kept: Vec<usize>,
+pub(crate) struct KnotReading {
+    pub knots: Vec<Rational>,
+    pub kept: Vec<usize>,
+}
+
+/// The full knot vector of any written encoding, and the control points it
+/// keeps.
+pub(crate) fn readable_knots(
+    data: &KnotData,
+    degree: usize,
+    count: usize,
+    dec: &mut Decider,
+) -> Result<KnotReading, MappingError> {
+    let knots = expanded_knots(data, degree, count, dec)?;
+    Ok(read_loose_knots(
+        degree,
+        written_multiplicities(data),
+        knots,
+        count,
+    ))
 }
 
 fn read_loose_knots(

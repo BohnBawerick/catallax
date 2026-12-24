@@ -244,8 +244,8 @@ fn translated_bore() -> String {
 #[test]
 fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
     let source = translated_bore();
-    // The measured passes refuse this translation: their sampled self-loop
-    // endpoints cannot prove closure within 1e-7 mm. The last pass takes the
+    // Sampled at the initial precision, the self-loop endpoints of this
+    // translation cannot prove closure within 1e-7 mm. The opening takes the
     // loop at the width binary64 has there, so the numerical body that
     // replaces it has a native one behind it.
     let mut dec = Decider::default();
@@ -422,8 +422,11 @@ fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
     });
     let native = native.unwrap();
     assert!(!price.exhausted);
+    // The export above has read some of its source already, so this one gets an
+    // opening of its own, as the priced one did.
+    let fresh = open_for_selected_export(&source);
     let (coarse, work) = with_operation_budget(price.used, || {
-        opened.compose_selected_step(&mut Decider::default(), Some(1), &[])
+        fresh.compose_selected_step(&mut Decider::default(), Some(1), &[])
     });
     let coarse = coarse.unwrap();
     assert!(!work.exhausted);

@@ -36,23 +36,6 @@ pub(super) struct Context<'a> {
     surfaces64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
-    pub(super) repair_boundaries: bool,
-    /// The work allowance of each edge for the gap rule: the checker's cap
-    /// (`gap::EDGE_WORK`). Only a test of the cap gives less.
-    pub(super) edge_work: u64,
-    /// What the edges of the source body now being checked have counted
-    /// against their allowances in the rounds before this one, by the name
-    /// of their `EDGE_CURVE`. Section 4.2 step 8: "A hard per-edge work cap
-    /// refuses by name." A round that fails for another reason is followed
-    /// by another round on the same source body, and an edge that both
-    /// rounds read has one allowance for the two. The admission puts a
-    /// body's ledger here before its check and takes it back after, on
-    /// either outcome.
-    pub(super) edge_spent: BTreeMap<String, u64>,
-    /// The edges sewing replaced in this candidate, each with the edge that
-    /// was kept in its place: `(replaced, retained)` by `EDGE_CURVE` name.
-    /// What a replaced edge has counted is the retained edge's.
-    pub(super) sewn: Vec<(String, String)>,
     /// What searching again for nearest points has used in this file.
     restarts: Restarts,
 }
@@ -81,11 +64,7 @@ impl<'a> Context<'a> {
             surfaces64: BTreeMap::new(),
             repair_cap,
             stage: super::NativeStage::BodyBuild,
-            repair_boundaries: true,
-            edge_work: n::gap::EDGE_WORK,
             restarts: Restarts::default(),
-            edge_spent: BTreeMap::new(),
-            sewn: Vec::new(),
         }
     }
     pub fn into_carriers(self) -> Carriers {
@@ -299,13 +278,14 @@ impl Tolerances {
         raise(face, tolerance, &mut self.vertices, &mut self.edges);
     }
 
-    /// Records what was measured and gives it to the body.
+    /// Records what was measured and gives it to the body. `pole_faces` are
+    /// the faces whose loops may meet a pole, or `None` for every face.
     fn commit(
         mut self,
         context: &mut Context<'_>,
         body: &mut TolerantBody,
         evidence: &mut TolerantEvidence,
-        pole_faces: &std::collections::BTreeSet<String>,
+        pole_faces: Option<&std::collections::BTreeSet<String>>,
         mut counts: TolerantCounts,
         dec: &mut Decider,
     ) -> Result<TolerantCounts, Error> {
@@ -352,9 +332,7 @@ impl Tolerances {
                 })?;
         }
         context.stage = super::NativeStage::PoleBoundary;
-        if context.repair_boundaries || !pole_faces.is_empty() {
-            counts.edges += poles::insert(context, body, evidence, pole_faces, dec)?;
-        }
+        counts.edges += poles::insert(context, body, evidence, pole_faces, dec)?;
         let attained = evidence
             .tolerances
             .iter()
@@ -552,11 +530,13 @@ fn chart_at(curve: &NativeCurve, parameter: f64, preferred: usize) -> usize {
 }
 
 /// The source curve of an edge and the carrier its points are read from.
+/// `as_written` keeps the parameters the file gives a line.
 fn edge_carrier(
     context: &mut Context<'_>,
     body: &TolerantBody,
     edge_index: usize,
     vertices: &[NativeSample],
+    as_written: bool,
     dec: &mut Decider,
 ) -> Result<(Option<u64>, PhysicalCurve), Error> {
     let edge = &body.edges[edge_index];
@@ -567,8 +547,7 @@ fn edge_carrier(
         },
         None => None,
     };
-    // Main's source-admission path uses written source parameters.
-    let carrier = if let Some(entity) = source_curve.filter(|_| !context.repair_boundaries) {
+    let carrier = if let Some(entity) = source_curve.filter(|_| as_written) {
         PhysicalCurve::Native(context.curve(entity, dec)?)
     } else if edge.degenerate {
         PhysicalCurve::Point(vertices[edge.vertices[0]].point_mm)
@@ -606,7 +585,7 @@ fn recorded_edge(
     dec: &mut Decider,
 ) -> Result<EdgeSamples, Error> {
     let edge = &body.edges[edge_index];
-    let (source_curve, carrier) = edge_carrier(context, body, edge_index, vertices, dec)?;
+    let (source_curve, carrier) = edge_carrier(context, body, edge_index, vertices, true, dec)?;
     let (parameters, mut preferred) = match (&carrier, &edge.source_range) {
         (PhysicalCurve::Native(curve), Some(range)) => {
             let parameters = range.each_ref().map(Rational::to_f64_nearest);
@@ -677,7 +656,7 @@ fn finite_edge(
 ) -> Result<(EdgeSamples, Accumulator), Error> {
     let edge = &body.edges[edge_index];
     let mut edge_tolerance = Accumulator::new(edge.tolerance_mm().to_f64_nearest());
-    let (source_curve, carrier) = edge_carrier(context, body, edge_index, vertices, dec)?;
+    let (source_curve, carrier) = edge_carrier(context, body, edge_index, vertices, false, dec)?;
     let mut endpoint_fits = Vec::with_capacity(2);
     for (endpoint, &vertex) in edge.vertices.iter().enumerate() {
         let target = vertices[vertex];
@@ -1144,62 +1123,13 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
 
 pub(super) fn check_body(
     context: &mut Context<'_>,
+    reader: &mut super::super::plain::PlainReader<'_>,
     body: &mut TolerantBody,
     evidence: &mut TolerantEvidence,
-    dec: &mut Decider,
-) -> Result<TolerantCounts, Error> {
-    let mut gap_allowances = import_gap::EdgeAllowances::of(context.edge_work);
-    let checked = check_body_under(context, body, evidence, &mut gap_allowances, dec);
-    // What each edge has counted stays with its name on either outcome, for
-    // a later round on this source body. A round that ended before its
-    // edges were given their allowances has counted nothing and leaves the
-    // ledger as it was.
-    for (edge, counted) in gap_allowances.counted() {
-        keep(
-            &mut context.edge_spent,
-            &context.sewn,
-            &body.edges[edge].name,
-            counted,
-        );
-    }
-    checked
-}
-
-/// What an edge starts a round with: what it counted in the rounds before,
-/// and what each edge that sewing replaced by it counted there. `spent` is
-/// by `EDGE_CURVE` name and `sewn` is `(replaced, retained)`.
-fn carried(spent: &BTreeMap<String, u64>, sewn: &[(String, String)], name: &str) -> u64 {
-    let of = |name: &str| spent.get(name).copied().unwrap_or(0);
-    sewn.iter()
-        .filter(|(_, retained)| retained == name)
-        .fold(of(name), |sum, (replaced, _)| {
-            sum.saturating_add(of(replaced))
-        })
-}
-
-/// Keeps what a round added to an edge under the edge's own name. `counted`
-/// is the edge's whole count at the end of the round, what it started with
-/// included. Only the round's own part is added, so the count of an edge
-/// sewing replaced stays under that edge's name and is carried once however
-/// a later round sews.
-fn keep(spent: &mut BTreeMap<String, u64>, sewn: &[(String, String)], name: &str, counted: u64) {
-    let added = counted.saturating_sub(carried(spent, sewn, name));
-    let own = spent.entry(name.to_owned()).or_default();
-    *own = own.saturating_add(added);
-}
-
-/// [`check_body`] on allowances its caller keeps, so that what the edges
-/// counted is known whatever this returns.
-fn check_body_under(
-    context: &mut Context<'_>,
-    body: &mut TolerantBody,
-    evidence: &mut TolerantEvidence,
-    gap_allowances: &mut import_gap::EdgeAllowances,
     dec: &mut Decider,
 ) -> Result<TolerantCounts, Error> {
     context.stage = super::NativeStage::ManifoldIncidence;
     let counts = manifold(body, dec)?;
-    let mut pole_faces = std::collections::BTreeSet::new();
     context.stage = super::NativeStage::CurveFit;
     let Tolerances {
         points: mut vertices,
@@ -1225,34 +1155,25 @@ fn check_body_under(
             None
         });
     }
-    if context.repair_boundaries {
-        context.stage = super::NativeStage::CrossingCut;
-        crossing::cut(
-            context,
-            body,
-            crossing::State {
-                vertices: &mut vertices,
-                edges: &mut edges,
-                vertex_tolerances: &mut vertex_tolerances,
-                edge_tolerances: &mut edge_tolerances,
-            },
-            evidence,
-            dec,
-        )?;
-    }
+    context.stage = super::NativeStage::CrossingCut;
+    crossing::cut(
+        context,
+        body,
+        crossing::State {
+            vertices: &mut vertices,
+            edges: &mut edges,
+            vertex_tolerances: &mut vertex_tolerances,
+            edge_tolerances: &mut edge_tolerances,
+        },
+        evidence,
+        dec,
+    )?;
     // The one work allowance of each edge for the gap rule (section 4.2 step
     // 8: "A hard per-edge work cap refuses by name"). The edge is the
     // topological edge, so its uses on different faces draw on the same
-    // allowance, in the order the faces are read. An edge an earlier round
-    // of this admission read starts with what it counted there, and an edge
-    // that stands for one sewing replaced starts with that one's count too.
-    for (index, edge) in body.edges.iter().enumerate() {
-        dec.charge_work(1)?;
-        gap_allowances.carry(
-            index,
-            carried(&context.edge_spent, &context.sewn, &edge.name),
-        );
-    }
+    // allowance, in the order the faces are read.
+    dec.charge_work(body.edges.len() as u64)?;
+    let mut gap_allowances = import_gap::EdgeAllowances::of(n::gap::EDGE_WORK);
     // A face whose surface cannot be read refuses the body, so every face's
     // surface is read before any face is fitted: a body is not fitted face
     // by face up to the surface that refuses it.
@@ -1390,16 +1311,6 @@ fn check_body_under(
                                 pcurve = read.copy.clone().map(FaceCopy::Reparametrised);
                                 gap_rule = Some((source, read));
                             }
-                            Err(why) if !context.repair_boundaries => {
-                                context.stage = super::NativeStage::TraceRebuild;
-                                return Err(invalid(
-                                    "import.tolerant-inconsistent-trace",
-                                    format!(
-                                        "the gap rule for imports does not read the file's u/v curve of {} on {}: {why}; an unread copy is not kept",
-                                        body.edges[usage.edge].name, face.name
-                                    ),
-                                ));
-                            }
                             Err(why) => evidence.warnings.push(NativeWarning {
                                 body: Some(body.name.clone()),
                                 scope: format!("{}:{}", face.name, body.edges[usage.edge].name),
@@ -1429,23 +1340,7 @@ fn check_body_under(
                             STATIONS => Some(body.edges[usage.edge].vertices[1]),
                             _ => None,
                         };
-                        let fit_target = if context.repair_boundaries {
-                            target
-                        } else {
-                            vertex.map_or(target, |vertex| vertices[vertex])
-                        };
-                        let seed = if !context.repair_boundaries {
-                            match &surface {
-                                Some(surface) => pcurve_seed(
-                                    surface,
-                                    pcurve.as_ref(),
-                                    curve_location.parameters[0],
-                                    previous,
-                                    dec,
-                                )?,
-                                None => previous,
-                            }
-                        } else if station == 0 {
+                        let seed = if station == 0 {
                             match &pcurve {
                                 Some(curve) => {
                                     let sampled = curve.sample(curve_location.parameters[0], dec);
@@ -1499,8 +1394,7 @@ fn check_body_under(
                         let mut pole_seed = false;
                         let seed = match (&surface, seed) {
                             (Some(surface), Some(seed)) => {
-                                pole_seed = context.repair_boundaries
-                                    && station == 0
+                                pole_seed = station == 0
                                     && previous.is_some()
                                     && poles::collapsed(
                                         surface,
@@ -1508,7 +1402,7 @@ fn check_body_under(
                                             previous.expect("previous trace").parameters,
                                             seed.parameters,
                                         ],
-                                        fit_target,
+                                        target,
                                         body.options.initial_mm.to_f64_nearest(),
                                         dec,
                                     )?
@@ -1539,28 +1433,23 @@ fn check_body_under(
                                 NativeProjection {
                                     location: seed,
                                     sample,
-                                    residual_mm: norm(subtract(
-                                        sample.point_mm,
-                                        fit_target.point_mm,
-                                    )),
+                                    residual_mm: norm(subtract(sample.point_mm, target.point_mm)),
                                     iterations: 0,
                                     converged: true,
                                     settled: true,
                                 }
                             }
-                            _ if plane.is_some() => {
-                                plane.as_ref().expect("plane").project(fit_target)
-                            }
+                            _ if plane.is_some() => plane.as_ref().expect("plane").project(target),
                             (Some(surface), _) => {
                                 let found = surface.project_for_trim(
-                                    fit_target.point_mm,
+                                    target.point_mm,
                                     seed,
                                     None,
                                     closed,
                                     dec,
                                 )?;
                                 let restarts = &mut context.restarts;
-                                surface.search_again(fit_target.point_mm, found, restarts, dec)?
+                                surface.search_again(target.point_mm, found, restarts, dec)?
                             }
                             _ => unreachable!("face carrier established"),
                         };
@@ -1580,7 +1469,7 @@ fn check_body_under(
                                     projection.sample = surface.sample(location, dec)?;
                                 }
                                 projection.residual_mm =
-                                    norm(subtract(projection.sample.point_mm, fit_target.point_mm))
+                                    norm(subtract(projection.sample.point_mm, target.point_mm))
                                         + projection.sample.uncertainty_mm;
                             }
                         }
@@ -1621,14 +1510,6 @@ fn check_body_under(
                                 Err(_) => false,
                             };
                         }
-                        if !context.repair_boundaries && source_pcurve.is_some() && !preserve_pcurve
-                        {
-                            context.stage = super::NativeStage::TraceRebuild;
-                            return Err(invalid(
-                                "import.tolerant-inconsistent-trace",
-                                "authored pcurve does not match the sampled edge on its surface",
-                            ));
-                        }
                         let residual = norm(subtract(projection.sample.point_mm, target.point_mm))
                             + projection.sample.uncertainty_mm
                             + target.uncertainty_mm;
@@ -1650,7 +1531,7 @@ fn check_body_under(
                             }
                             fit_residual = fit_residual
                                 .max(residual)
-                                .max(projection.residual_mm + fit_target.uncertainty_mm);
+                                .max(projection.residual_mm + target.uncertainty_mm);
                         }
                         sample_count += 1;
                         converged_count += usize::from(projection.converged);
@@ -1668,30 +1549,7 @@ fn check_body_under(
                     evidence
                         .warnings
                         .extend(unproved.warning(&body.name, &scope, STATIONS + 1));
-                    // Longitude at a spherical pole is not determined by the
-                    // 3D vertex. Keep each incident meridian's own limit even
-                    // when this body did not need a general boundary repair.
-                    let at_pole = |sample: &UvSample| {
-                        surface.as_ref().is_some_and(|carrier| {
-                            let quarter = carrier.angular_period() / 4.;
-                            (sample.surface.parameters[1].abs() - quarter).abs() <= quarter * 1e-9
-                        })
-                    };
-                    let spherical_pole = !context.repair_boundaries
-                        && (at_pole(&samples[0]) || at_pole(&samples[STATIONS]))
-                        && surface_entity.is_some_and(|entity| {
-                            context
-                                .parsed
-                                .source_graph()
-                                .get(&entity)
-                                .is_some_and(|source| source.part("SPHERICAL_SURFACE").is_some())
-                        });
-                    if (context.repair_boundaries || spherical_pole)
-                        && let Some(surface) = &surface
-                    {
-                        if spherical_pole {
-                            pole_faces.insert(face.name.clone());
-                        }
+                    if let Some(surface) = &surface {
                         let endpoints = body.edges[usage.edge].vertices;
                         let endpoints = if usage.forward {
                             endpoints
@@ -1742,8 +1600,35 @@ fn check_body_under(
                             sample_count += 1;
                         }
                     }
-                    let reconstructed =
-                        context.repair_boundaries && !preserve_pcurve && surface.is_some();
+                    // The stations do not see what the edge does between them.
+                    let between = plain::between_stations(
+                        reader,
+                        face,
+                        surface_entity,
+                        edge,
+                        &samples,
+                        body.options.initial_mm.to_f64_nearest(),
+                        dec,
+                    )?;
+                    match between {
+                        Some(between) if unproved.beyond == 0 => {
+                            edge_tolerances[usage.edge].measure(between.gap)?;
+                            fit_residual = fit_residual.max(between.gap);
+                            sample_count += between.places;
+                            converged_count += between.places;
+                        }
+                        Some(_) => {}
+                        None => evidence.warnings.push(NativeWarning {
+                            body: Some(body.name.clone()),
+                            scope: scope.clone(),
+                            code: "native-gap-unproved",
+                            detail: format!(
+                                "the gap was measured at {} points and is not known between them",
+                                STATIONS + 1
+                            ),
+                        }),
+                    }
+                    let reconstructed = !preserve_pcurve && surface.is_some();
                     let projected = if reconstructed {
                         context.stage = super::NativeStage::TraceRebuild;
                         trace::planar::project(
@@ -1913,7 +1798,7 @@ fn check_body_under(
         edges: edge_tolerances,
         active,
     }
-    .commit(context, body, evidence, &pole_faces, counts, dec)
+    .commit(context, body, evidence, None, counts, dec)
 }
 
 /// A body of a file that records its tolerance (check once, roadmap item
@@ -1926,7 +1811,7 @@ fn check_body_under(
 /// compared with a limit. A use with no u/v curve on a curved face, one
 /// whose u/v curve leaves its surface's charts, or an edge that runs past the
 /// interval of its u/v curve by more than the recorded tolerance refuses
-/// here, and the measured passes then admit the body as they do any import.
+/// here, and the next pass then admits the body as it does any import.
 pub(super) fn check_recorded_body(
     context: &mut Context<'_>,
     body: &mut TolerantBody,

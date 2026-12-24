@@ -1,13 +1,12 @@
 //! Source curves and surfaces read straight into binary64.
 //!
-//! The last pass of the tolerant admission (`admission::fit::plain`) opens a
-//! body the measured passes had no work left for. It asks each carrier only
-//! for points and for the nearest point to a point, so it reads the file's
-//! numbers as doubles and evaluates the textbook forms: placements for the
-//! elementary carriers, and the basis functions of Piegl and Tiller, "The
-//! NURBS Book", algorithms A2.1 to A2.3, for splines. The charts the measured
-//! passes compile, one program for each knot span, cost a hundred times more
-//! than the points this pass reads.
+//! The plain pass of the tolerant admission (`admission::fit::plain`) asks a
+//! carrier only for points and for the nearest point to a point, so this reads
+//! the file's numbers as doubles and evaluates the textbook forms: placements
+//! for the elementary carriers, and the basis functions of Piegl and Tiller,
+//! "The NURBS Book", algorithms A2.1 to A2.3, for splines. Points are
+//! projected as its section 6.1 does, by Newton's method, started on a spline in
+//! each span that could hold a nearer point ([`boxes`]).
 //!
 //! Parameters are in the file's own units, as [`super::native`] states them,
 //! so a location found here is a location there. A carrier this reader has no
@@ -22,27 +21,44 @@ use std::sync::{Arc, OnceLock};
 use catallax_numbers::{Decider, Rational};
 
 use super::Error;
+use super::native::{control, mapped};
 use crate::geometry_source::{
-    AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, SplineCurve,
-    SplineSurface, Surface as SourceSurface, TrimSelect,
+    AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, KnotReading, ParsedStep,
+    SplineCurve, SplineSurface, Surface as SourceSurface, TrimSelect, readable_knots,
 };
+
+mod boxes;
+mod gap;
+mod pieces;
+use boxes::Boxes;
+pub(super) use gap::{Place, Widest, widest};
+pub(crate) use pieces::Piece;
+use pieces::{Patch, Stretch};
 
 type V3 = [f64; 3];
 /// How far out a spline's controls reach, and each times its weight, with the
 /// weight.
 type Controls = (f64, Vec<[f64; 4]>);
 
-/// The highest spline degree this reader evaluates.
-const DEGREE: usize = 15;
+/// The highest spline degree this reader evaluates: OpenCASCADE's
+/// `Geom_BSplineCurve::MaxDegree`, so what it writes is read.
+const DEGREE: usize = 25;
 const NEWTON_STEPS: usize = 16;
+/// The step that shows an offset's slope, as a share of its parameter's width.
+const SLOPE_STEP: f64 = 1e-6;
+/// Searches started where the samples of a carrier come nearest.
+const SEARCHES: usize = 6;
+/// Wrappers one carrier may have around another.
+const WRAPPERS: usize = 32;
 /// A search that starts from a neighbour and ends this near needs no other
 /// start, in millimetres.
 const NEAR_MM: f64 = 1e-4;
 /// This near the axis of a surface any angle places the same point, in
 /// millimetres: the tolerance a body starts with.
 const AXIS_MM: f64 = 1e-7;
-/// Starting points along one parameter of a spline, at most.
-const GRID: usize = 64;
+/// A distance this small from a seeded search is the nearest there is, in
+/// millimetres. A wider one may be another pass of the carrier.
+const SURE_MM: f64 = 1e-6;
 
 /// Binary64 steps taken and not yet charged.
 #[derive(Default)]
@@ -116,36 +132,42 @@ struct Knots {
     spans: Vec<usize>,
 }
 impl Knots {
-    fn read(degree: usize, data: &KnotData, count: usize) -> Option<Self> {
-        let KnotData::Explicit(multiplicities, values, _) = data else {
-            return None;
+    /// The knots as the exact reader takes them, whatever encoding the file
+    /// uses, and the control points they keep.
+    fn read(
+        degree: usize,
+        data: &KnotData,
+        count: usize,
+        dec: &mut Decider,
+    ) -> Result<Option<(Self, Vec<usize>)>, Error> {
+        let KnotReading { knots, kept } = match readable_knots(data, degree, count, dec) {
+            Ok(read) if degree <= DEGREE => read,
+            Err(error) => match mapped(error) {
+                error if control(&error) => return Err(error),
+                _ => return Ok(None),
+            },
+            Ok(_) => return Ok(None),
         };
-        if degree == 0 || degree > DEGREE || count <= degree || multiplicities.len() != values.len()
-        {
-            return None;
-        }
-        let mut knots = Vec::with_capacity(count + degree + 1);
-        for (multiplicity, value) in multiplicities.iter().zip(values) {
-            if knots.len() + multiplicity > count + degree + 1 {
-                return None;
-            }
-            knots.extend(std::iter::repeat_n(value.to_f64_nearest(), *multiplicity));
-        }
+        let knots: Vec<f64> = knots.iter().map(Rational::to_f64_nearest).collect();
+        let count = kept.len();
         if knots.len() != count + degree + 1
             || knots.iter().any(|knot| !knot.is_finite())
             || knots.windows(2).any(|pair| pair[1] < pair[0])
         {
-            return None;
+            return Ok(None);
         }
         let spans: Vec<usize> = (degree..count)
             .filter(|&index| knots[index] < knots[index + 1])
             .collect();
-        (!spans.is_empty()).then_some(Self {
-            degree,
-            knots,
-            count,
-            spans,
-        })
+        Ok((!spans.is_empty()).then_some((
+            Self {
+                degree,
+                knots,
+                count,
+                spans,
+            },
+            kept,
+        )))
     }
     fn domain(&self) -> [f64; 2] {
         [self.knots[self.degree], self.knots[self.count]]
@@ -199,18 +221,10 @@ impl Knots {
         }
         [values, slopes]
     }
-    /// Parameters to start a search from: a few in every span, fewer where
-    /// there are many spans.
+    /// Parameters to start a search from, in every span.
     fn starts(&self) -> Vec<f64> {
-        let each = (GRID / self.spans.len()).clamp(1, self.degree + 1);
-        let stride = self.spans.len().div_ceil(GRID);
         let mut starts = vec![self.domain()[0]];
-        for &span in self.spans.iter().step_by(stride) {
-            let [low, high] = [self.knots[span], self.knots[span + 1]];
-            starts.extend(
-                (0..each).map(|part| low + (high - low) * (part as f64 + 0.5) / each as f64),
-            );
-        }
+        starts.extend((0..self.spans.len()).flat_map(|span| self.spread(span)));
         starts.push(self.domain()[1]);
         starts
     }
@@ -223,11 +237,38 @@ enum CurveForm {
     Ellipse(V3, V3, V3),
     /// Centre, real and imaginary semi-axes as vectors.
     Hyperbola(V3, V3, V3),
+    /// Vertex, and what the square of the parameter and the parameter add.
+    Parabola(V3, V3, V3),
     /// Controls times their weight, and the weight.
     Spline(Knots, Vec<[f64; 4]>),
+    /// A copy of another curve, moved.
+    Moved(Box<PlainCurve>, Motion),
+    /// Every point of another curve set off square to it and to a direction.
+    Offset(Box<PlainCurve>, V3, f64),
+    /// The segments of a composite, each on its stretch of the whole.
+    Pieces(Vec<(PlainCurve, Stretch)>),
 }
 
-/// A curve in space, or a u/v curve with a zero third coordinate.
+/// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` as the native charts read it: a
+/// turn about its axes, its origin added, and all of it over its scale.
+#[derive(Clone, Copy, Debug)]
+struct Motion {
+    frame: Frame,
+    size: f64,
+}
+impl Motion {
+    fn point(&self, p: V3) -> V3 {
+        scale(self.frame.point(p[0], p[1], p[2]), self.size)
+    }
+    fn direction(&self, d: V3) -> V3 {
+        scale(self.frame.direction(d[0], d[1], d[2]), self.size)
+    }
+    fn back(&self, p: V3) -> V3 {
+        self.frame.local(scale(p, 1.0 / self.size))
+    }
+}
+
+/// A curve in space.
 #[derive(Debug)]
 pub(super) struct PlainCurve {
     form: CurveForm,
@@ -239,6 +280,7 @@ pub(super) struct PlainCurve {
     trimmed: bool,
     trim: Option<[f64; 2]>,
     starts: OnceLock<Vec<(f64, V3)>>,
+    boxes: OnceLock<Boxes<f64>>,
 }
 impl PlainCurve {
     pub(super) fn line(origin: V3, direction: V3) -> Option<Self> {
@@ -249,32 +291,44 @@ impl PlainCurve {
             trimmed: false,
             trim: None,
             starts: OnceLock::new(),
+            boxes: OnceLock::new(),
         })
     }
     fn steps(&self) -> usize {
         match &self.form {
             CurveForm::Line(..) => 8,
             CurveForm::Ellipse(..) | CurveForm::Hyperbola(..) => 64,
+            CurveForm::Parabola(..) => 16,
             CurveForm::Spline(knots, _) => knots.steps() + 16 * (knots.degree + 1),
+            // The one inside counts itself.
+            CurveForm::Moved(..) => 32,
+            CurveForm::Offset(..) | CurveForm::Pieces(_) => 48,
         }
     }
     pub(super) fn period(&self) -> Option<f64> {
-        (!self.trimmed && matches!(self.form, CurveForm::Ellipse(..)))
-            .then(|| std::f64::consts::TAU / self.angle)
+        match &self.form {
+            _ if self.trimmed => None,
+            CurveForm::Ellipse(..) => Some(std::f64::consts::TAU / self.angle),
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.period(),
+            _ => None,
+        }
     }
     fn limits(&self) -> Option<[f64; 2]> {
         match &self.form {
             CurveForm::Spline(knots, _) => Some(knots.domain()),
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => {
+                self.trim.or_else(|| curve.limits())
+            }
+            CurveForm::Pieces(parts) => parts.last().map(|(_, on)| [0.0, on.whole[1]]),
             _ => self.trim,
         }
     }
     /// The span `t` lies in, counted as the native charts are.
     pub(super) fn chart(&self, t: f64) -> usize {
         match &self.form {
-            CurveForm::Spline(knots, _) => {
-                let span = knots.span(t);
-                knots.spans.partition_point(|&s| s < span)
-            }
+            CurveForm::Spline(knots, _) => knots.place(t),
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.chart(t),
+            CurveForm::Pieces(parts) => pieces::piece_chart(parts, t),
             _ => 0,
         }
     }
@@ -296,6 +350,34 @@ impl PlainCurve {
                     std::array::from_fn(|i| centre[i] + cosh * a[i] + sinh * b[i]),
                     std::array::from_fn(|i| cosh * b[i] + sinh * a[i]),
                 ]
+            }
+            CurveForm::Parabola(vertex, square, linear) => [
+                std::array::from_fn(|i| vertex[i] + t * (t * square[i] + linear[i])),
+                std::array::from_fn(|i| 2.0 * t * square[i] + linear[i]),
+            ],
+            CurveForm::Moved(curve, motion) => {
+                let [point, slope] = curve.evaluate(t, meter);
+                [motion.point(point), motion.direction(slope)]
+            }
+            CurveForm::Pieces(parts) => {
+                let (curve, on) = &parts[pieces::part(parts, t)];
+                let [point, slope] = curve.evaluate(on.own(t), meter);
+                [point, scale(slope, on.slope())]
+            }
+            CurveForm::Offset(curve, reference, distance) => {
+                let mut at = |t: f64| {
+                    let [point, slope] = curve.evaluate(t, meter);
+                    let aside = unit(cross(slope, *reference)).unwrap_or([0.0; 3]);
+                    add(point, scale(aside, *distance))
+                };
+                let point = at(t);
+                let limits = self.limits();
+                let width = limits.map(|[low, high]| high - low).or(self.period());
+                let mut step = SLOPE_STEP * width.unwrap_or(1.0);
+                if limits.is_some_and(|[_, high]| t + step > high) {
+                    step = -step;
+                }
+                [point, scale(sub(at(t + step), point), 1.0 / step)]
             }
             CurveForm::Spline(knots, controls) => {
                 let [low, high] = knots.domain();
@@ -321,25 +403,37 @@ impl PlainCurve {
     }
     fn starts(&self, meter: &mut Meter) -> &[(f64, V3)] {
         if self.starts.get().is_none() {
-            let starts = match &self.form {
-                CurveForm::Spline(knots, _) => knots.starts(),
-                CurveForm::Ellipse(..) => {
-                    let [low, high] = self
-                        .trim
-                        .unwrap_or([0.0, std::f64::consts::TAU / self.angle]);
-                    (0..=16)
-                        .map(|part| low + (high - low) * part as f64 / 16.0)
-                        .collect()
-                }
-                _ => vec![0.0],
-            };
-            let starts = starts
+            let starts = self
+                .samples()
                 .into_iter()
                 .map(|t| (t, self.evaluate(t, meter)[0]))
                 .collect();
             let _ = self.starts.set(starts);
         }
         self.starts.get().expect("starts were just set")
+    }
+    /// Parameters to start a search from.
+    fn samples(&self) -> Vec<f64> {
+        match &self.form {
+            CurveForm::Spline(knots, _) => knots.starts(),
+            CurveForm::Ellipse(..) => {
+                let [low, high] = self
+                    .trim
+                    .unwrap_or([0.0, std::f64::consts::TAU / self.angle]);
+                (0..=16)
+                    .map(|part| low + (high - low) * f64::from(part) / 16.0)
+                    .collect()
+            }
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.samples(),
+            CurveForm::Pieces(parts) => parts
+                .iter()
+                .flat_map(|(_, on)| {
+                    let [low, high] = on.whole;
+                    (0..=8).map(move |part| low + (high - low) * f64::from(part) / 8.0)
+                })
+                .collect(),
+            _ => vec![0.0],
+        }
     }
     /// The parameter of the point nearest to `target`.
     pub(super) fn project(&self, target: V3, meter: &mut Meter) -> f64 {
@@ -366,7 +460,13 @@ impl PlainCurve {
                 }
             }
             CurveForm::Hyperbola(centre, a, b) => libm::asinh(relative(centre, a, b)[1]),
-            CurveForm::Spline(knots, _) => {
+            CurveForm::Parabola(vertex, square, linear) => relative(vertex, square, linear)[1],
+            CurveForm::Moved(curve, motion) => return curve.project(motion.back(target), meter),
+            // A point of the offset is nearest to the point it was set off
+            // from.
+            CurveForm::Offset(curve, ..) => curve.project(target, meter),
+            CurveForm::Pieces(parts) => pieces::nearest_piece(parts, target, meter),
+            CurveForm::Spline(knots, controls) => {
                 // An edge most often ends where its curve does.
                 for end in knots.domain() {
                     if norm(sub(self.evaluate(end, meter)[0], target))
@@ -375,23 +475,38 @@ impl PlainCurve {
                         return end;
                     }
                 }
-                let mut starts: Vec<(f64, f64)> = self
-                    .starts(meter)
-                    .iter()
-                    .map(|(t, point)| (norm(sub(*point, target)), *t))
-                    .collect();
-                meter.add(8 * starts.len());
-                starts.sort_by(|a, b| a.0.total_cmp(&b.0));
-                return starts
-                    .iter()
-                    .take(3)
-                    .map(|(_, start)| self.refine(target, *start, meter))
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .expect("a spline has starts")
-                    .1;
+                return self.search(target, knots, controls, meter);
             }
         };
         self.refine(target, start, meter).1
+    }
+    /// The nearest of what a spline's spans hold.
+    fn search(&self, target: V3, knots: &Knots, controls: &[[f64; 4]], meter: &mut Meter) -> f64 {
+        let boxes = self.boxes.get_or_init(|| {
+            let spans = (0..knots.spans.len()).map(|span| controls[knots.window(span)].iter());
+            Boxes::of(spans, meter)
+        });
+        let stop = 4.0 * rounding(self.size + norm(target));
+        let mut best = (f64::INFINITY, knots.domain()[0]);
+        for (near, span) in boxes.order(target, meter) {
+            if near >= best.0 || best.0 <= stop {
+                break;
+            }
+            let mut samples = Vec::new();
+            if boxes.unread(span) {
+                samples = knots
+                    .spread(span)
+                    .map(|t| (t, self.evaluate(t, meter)[0]))
+                    .collect();
+            }
+            for start in boxes.starts(span, knots.each(), target, || samples, meter) {
+                let found = self.refine(target, start, meter);
+                if found.0 < best.0 {
+                    best = found;
+                }
+            }
+        }
+        best.1
     }
     /// Gauss-Newton from `t`: the distance reached and where.
     fn refine(&self, target: V3, mut t: f64, meter: &mut Meter) -> (f64, f64) {
@@ -457,8 +572,13 @@ impl PlainCurve {
             return Some(ends);
         }
         let limits = self.limits();
-        if closed && !self.trimmed {
-            return limits.map(|[low, high]| if same_sense { [low, high] } else { [high, low] });
+        // One vertex at both ends is a whole turn of a curve with limits. On a
+        // curve without them, such as a line, it is an edge of no length.
+        if closed
+            && !self.trimmed
+            && let Some([low, high]) = limits
+        {
+            return Some(if same_sense { [low, high] } else { [high, low] });
         }
         if let Some([low, high]) = limits
             && (ends[0] < ends[1]) != same_sense
@@ -511,6 +631,12 @@ enum SurfaceForm {
     /// The profile, a point of the axis and its unit direction.
     Revolution(Arc<PlainCurve>, V3, V3),
     Spline([Knots; 2], Vec<[f64; 4]>),
+    /// A copy of another surface, moved.
+    Moved(Box<PlainSurface>, Motion),
+    /// Every point of another surface set off along its normal.
+    Offset(Box<PlainSurface>, f64),
+    /// The patches of a composite, each on its cell of the whole.
+    Patches(Vec<Patch>),
 }
 
 /// A nearest point found on a surface.
@@ -529,7 +655,8 @@ pub(super) struct PlainSurface {
     /// Millimetres for one of the file's lengths.
     length: f64,
     size: f64,
-    starts: OnceLock<Vec<([f64; 2], V3)>>,
+    boxes: OnceLock<Boxes<[f64; 2]>>,
+    closes: OnceLock<[bool; 2]>,
 }
 impl PlainSurface {
     /// A plane whose parameters are millimetres, for a face the file gives as
@@ -544,20 +671,36 @@ impl PlainSurface {
             angle,
             length,
             size,
-            starts: OnceLock::new(),
+            boxes: OnceLock::new(),
+            closes: OnceLock::new(),
         }
+    }
+    /// How far a point of the surface is from the axis it turns about.
+    fn arm(&self, point: V3) -> Option<f64> {
+        let (origin, axis) = match &self.form {
+            SurfaceForm::Cylinder(frame, _)
+            | SurfaceForm::Cone(frame, ..)
+            | SurfaceForm::Sphere(frame, _)
+            | SurfaceForm::Torus(frame, ..) => (frame.origin, frame.z),
+            SurfaceForm::Revolution(_, origin, axis) => (*origin, *axis),
+            SurfaceForm::Moved(surface, motion) => {
+                return Some(surface.arm(motion.back(point))? * motion.size.abs());
+            }
+            SurfaceForm::Offset(surface, _) => return surface.arm(point),
+            _ => return None,
+        };
+        Some(norm(cross(sub(point, origin), axis)))
     }
     /// Whether a point of the surface is on the axis it turns about, where u
     /// is any angle.
     pub(super) fn on_axis(&self, point: V3) -> bool {
-        let (origin, axis) = match &self.form {
-            SurfaceForm::Cone(frame, ..)
-            | SurfaceForm::Sphere(frame, _)
-            | SurfaceForm::Torus(frame, ..) => (frame.origin, frame.z),
-            SurfaceForm::Revolution(_, origin, axis) => (*origin, *axis),
-            _ => return false,
-        };
-        norm(cross(sub(point, origin), axis)) <= AXIS_MM
+        self.arm(point).is_some_and(|arm| arm <= AXIS_MM)
+    }
+    /// How well a point tells u where the surface turns about an axis: what
+    /// binary64 loses in the point, seen from the axis.
+    pub(super) fn turn_width(&self, point: V3) -> Option<f64> {
+        let arm = self.arm(point).filter(|arm| *arm > AXIS_MM)?;
+        Some(4.0 * self.rounding(point) / (arm * self.angle))
     }
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         let turn = Some(std::f64::consts::TAU / self.angle);
@@ -568,7 +711,8 @@ impl PlainSurface {
             SurfaceForm::Torus(..) => [turn; 2],
             SurfaceForm::Extrusion(curve, _) => [curve.period(), None],
             SurfaceForm::Revolution(curve, ..) => [turn, curve.period()],
-            SurfaceForm::Plane(_) | SurfaceForm::Spline(..) => [None; 2],
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.periods(),
+            SurfaceForm::Plane(_) | SurfaceForm::Spline(..) | SurfaceForm::Patches(_) => [None; 2],
         }
     }
     fn limits(&self) -> [Option<[f64; 2]>; 2] {
@@ -580,22 +724,75 @@ impl PlainSurface {
                 let pole = (std::f64::consts::FRAC_PI_2 / self.angle).next_down();
                 [None, Some([-pole, pole])]
             }
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.limits(),
+            SurfaceForm::Patches(patches) => {
+                let [u, v] = patches.last().map_or([0.0; 2], Patch::end);
+                [Some([0.0, u]), Some([0.0, v])]
+            }
             _ => [None; 2],
         }
+    }
+    /// The parameters that have no period and end where they start: a closed
+    /// spline names one point at both limits.
+    pub(super) fn closes(&self, meter: &mut Meter) -> [bool; 2] {
+        *self.closes.get_or_init(|| {
+            let periods = self.periods();
+            let limits = match &self.form {
+                // The poles of a sphere are two points.
+                SurfaceForm::Sphere(..) => [None; 2],
+                SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => {
+                    return surface.closes(meter);
+                }
+                _ => self.limits(),
+            };
+            std::array::from_fn(|axis| {
+                let Some(ends) = limits[axis].filter(|_| periods[axis].is_none()) else {
+                    return false;
+                };
+                let across = limits[1 - axis].unwrap_or([0.0, 1.0]);
+                (0..=4).all(|part| {
+                    let other = across[0] + (across[1] - across[0]) * f64::from(part) / 4.0;
+                    let [a, b] = ends.map(|end| {
+                        let mut uv = [other; 2];
+                        uv[axis] = end;
+                        self.evaluate(uv, meter)[0]
+                    });
+                    norm(sub(a, b)) <= NEAR_MM
+                })
+            })
+        })
+    }
+    /// The limits of a parameter where a whole trace lies on them.
+    pub(super) fn on_seam(&self, axis: usize, trace: &[[f64; 2]]) -> Option<[f64; 2]> {
+        let [low, high] = self.limits()[axis]?;
+        let slack = 1e-9 * (high - low);
+        trace
+            .iter()
+            .all(|uv| uv[axis] - low <= slack || high - uv[axis] <= slack)
+            .then_some([low, high])
     }
     /// The patch a location lies in, counted as the native charts are.
     pub(super) fn chart(&self, uv: [f64; 2]) -> usize {
         match &self.form {
             SurfaceForm::Extrusion(curve, _) => curve.chart(uv[0]),
             SurfaceForm::Revolution(curve, ..) => curve.chart(uv[1]),
-            SurfaceForm::Spline([u, v], _) => {
-                let place = |knots: &Knots, t: f64| {
-                    let span = knots.span(t);
-                    knots.spans.partition_point(|&s| s < span)
-                };
-                place(u, uv[0]) * v.spans.len() + place(v, uv[1])
-            }
+            SurfaceForm::Spline([u, v], _) => u.place(uv[0]) * v.spans.len() + v.place(uv[1]),
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.chart(uv),
+            SurfaceForm::Patches(patches) => pieces::patch_chart(patches, uv),
             _ => 0,
+        }
+    }
+    /// How many patches [`Self::chart`] counts.
+    fn charts(&self) -> usize {
+        const ALL: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+        match &self.form {
+            SurfaceForm::Extrusion(curve, _) | SurfaceForm::Revolution(curve, ..) => {
+                curve.spans_within(ALL)[1]
+            }
+            SurfaceForm::Spline([u, v], _) => u.spans.len() * v.spans.len(),
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.charts(),
+            SurfaceForm::Patches(patches) => patches.iter().map(|p| p.charts()).sum(),
+            _ => 1,
         }
     }
     /// Equivalent parameters on the sheet of `reference`, or on the first. One
@@ -633,6 +830,8 @@ impl PlainSurface {
             SurfaceForm::Plane(_) => 24,
             SurfaceForm::Extrusion(curve, _) => curve.steps() + 8,
             SurfaceForm::Revolution(curve, ..) => curve.steps() + 128,
+            // The one inside counts itself.
+            SurfaceForm::Moved(..) | SurfaceForm::Offset(..) | SurfaceForm::Patches(_) => 64,
             SurfaceForm::Spline([u, v], _) => {
                 u.steps() + v.steps() + 24 * (u.degree + 1) * (v.degree + 1) + 24
             }
@@ -682,6 +881,37 @@ impl PlainSurface {
                 let over = frame.direction(-up * cos, -up * sin, out);
                 [point, along, scale(over, minor * angle)]
             }
+            SurfaceForm::Moved(surface, motion) => {
+                let [point, along, over] = surface.evaluate([u, v], meter);
+                [
+                    motion.point(point),
+                    motion.direction(along),
+                    motion.direction(over),
+                ]
+            }
+            SurfaceForm::Patches(patches) => pieces::patch_point(patches, [u, v], meter),
+            SurfaceForm::Offset(surface, distance) => {
+                let mut at = |uv: [f64; 2]| {
+                    let [point, along, over] = surface.evaluate(uv, meter);
+                    let normal = unit(cross(along, over)).unwrap_or([0.0; 3]);
+                    add(point, scale(normal, *distance))
+                };
+                let point = at([u, v]);
+                // Its slopes need the parent's curvature, which a small step
+                // shows.
+                let (limits, periods) = (self.limits(), self.periods());
+                let [along, over] = std::array::from_fn(|axis| {
+                    let mut beside = [u, v];
+                    let width = limits[axis].map(|[low, high]| high - low).or(periods[axis]);
+                    let mut step = SLOPE_STEP * width.unwrap_or(1.0);
+                    if limits[axis].is_some_and(|[_, high]| beside[axis] + step > high) {
+                        step = -step;
+                    }
+                    beside[axis] += step;
+                    scale(sub(at(beside), point), 1.0 / step)
+                });
+                [point, along, over]
+            }
             SurfaceForm::Extrusion(curve, direction) => {
                 let [point, along] = curve.evaluate(u, meter);
                 [add(point, scale(*direction, v)), along, *direction]
@@ -730,11 +960,7 @@ impl PlainSurface {
             }
         }
     }
-    /// A point of the surface and a bound on what binary64 loses there.
-    pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> (V3, f64) {
-        let [point, ..] = self.evaluate(uv, meter);
-        (point, self.rounding(point))
-    }
+    /// A bound on what binary64 loses at a point of the surface.
     pub(super) fn rounding(&self, point: V3) -> f64 {
         rounding(self.size + norm(point))
     }
@@ -809,6 +1035,26 @@ impl PlainSurface {
                     [u, turn(local[2], out - major)]
                 }
             }
+            // Both keep the parameters of the surface inside, and a point of
+            // an offset is nearest to the point it was set off from.
+            SurfaceForm::Moved(surface, motion) => {
+                let found = surface.project(motion.back(target), seed, held, meter);
+                return Nearest {
+                    point: motion.point(found.point),
+                    ..found
+                };
+            }
+            // The parent's own search leaves a width along it that does not
+            // show in a distance, so the offset ends the search.
+            SurfaceForm::Offset(surface, distance) => {
+                // The parent is one offset away wherever the edge is on it.
+                let found = surface.project(target, seed, held + distance.abs(), meter);
+                return self.refine(target, found.uv, meter).1;
+            }
+            SurfaceForm::Patches(patches) => {
+                let start = pieces::nearest_patch(patches, target, meter);
+                return self.refine(target, start, meter).1;
+            }
             _ => return self.search(target, seed, held, meter),
         };
         let uv = self.align(uv, seed);
@@ -823,23 +1069,27 @@ impl PlainSurface {
         let mut best: Option<(f64, Nearest)> = None;
         if let Some(seed) = seed {
             let found = self.refine(target, seed, meter);
-            if found.1.settled && found.0 <= NEAR_MM.max(1.5 * held) {
+            if found.1.settled && found.0 <= SURE_MM.max(1.5 * held) {
                 return found.1;
             }
             best = Some(found);
         }
-        let mut starts: Vec<(f64, [f64; 2])> = match &self.form {
+        // One for each sheet of the surface, so that none hides another.
+        let sheets: Vec<Sheet<[f64; 2]>> = match &self.form {
             // One parameter follows from the other: only the profile's is
             // searched.
-            SurfaceForm::Extrusion(curve, direction) => curve
-                .starts(meter)
-                .iter()
-                .map(|(u, point)| {
-                    let d = sub(target, *point);
-                    let v = dot(d, *direction) / dot(*direction, *direction);
-                    (norm(sub(d, scale(*direction, v))), [*u, v])
-                })
-                .collect(),
+            SurfaceForm::Extrusion(curve, direction) => {
+                let row: Vec<_> = curve
+                    .starts(meter)
+                    .iter()
+                    .map(|(u, point)| {
+                        let d = sub(target, *point);
+                        let v = dot(d, *direction) / dot(*direction, *direction);
+                        (norm(sub(d, scale(*direction, v))), [*u, v])
+                    })
+                    .collect();
+                vec![(row.len(), row)]
+            }
             SurfaceForm::Revolution(curve, origin, axis) => {
                 let split = |p: V3| {
                     let d = sub(p, *origin);
@@ -847,53 +1097,80 @@ impl PlainSurface {
                     (up, sub(d, scale(*axis, up)))
                 };
                 let (up, out) = split(target);
-                curve
-                    .starts(meter)
-                    .iter()
-                    .flat_map(|(v, point)| {
-                        let (there, arm) = split(*point);
-                        let u = libm::atan2(dot(*axis, cross(arm, out)), dot(arm, out));
-                        [(u, 1.0), (u + std::f64::consts::PI, -1.0)].map(|(u, side)| {
-                            let gap = libm::hypot(up - there, norm(out) - side * norm(arm));
-                            (gap, [u / self.angle, *v])
-                        })
+                let samples = curve.starts(meter);
+                [(0.0, 1.0), (std::f64::consts::PI, -1.0)]
+                    .into_iter()
+                    .map(|(turned, side)| {
+                        let row: Vec<_> = samples
+                            .iter()
+                            .map(|(v, point)| {
+                                let (there, arm) = split(*point);
+                                let u = libm::atan2(dot(*axis, cross(arm, out)), dot(arm, out));
+                                let gap = libm::hypot(up - there, norm(out) - side * norm(arm));
+                                (gap, [(u + turned) / self.angle, *v])
+                            })
+                            .collect();
+                        (row.len(), row)
                     })
                     .collect()
             }
-            _ => self
-                .grid(meter)
-                .iter()
-                .map(|(uv, point)| (norm(sub(target, *point)), *uv))
-                .collect(),
+            SurfaceForm::Spline(knots, controls) => {
+                return self.search_patches(target, seed, best, knots, controls, meter);
+            }
+            _ => unreachable!("the other forms are solved or hold one of these"),
         };
-        meter.add(16 * starts.len());
-        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, start) in starts.into_iter().take(4) {
+        meter.add(24 * sheets.iter().map(|(_, sheet)| sheet.len()).sum::<usize>());
+        for start in nearest_starts(&sheets, 3) {
             let found = self.refine(target, self.align(start, seed), meter);
-            if best.as_ref().is_none_or(|(gap, held)| {
-                found.0 < gap - NEAR_MM * 1e-2 && (found.1.settled || !held.settled)
-            }) {
+            if nearer(&found, best.as_ref()) {
                 best = Some(found);
             }
         }
         best.expect("a surface has starts").1
     }
-    fn grid(&self, meter: &mut Meter) -> &[([f64; 2], V3)] {
-        if self.starts.get().is_none() {
-            let starts = match &self.form {
-                SurfaceForm::Spline([u, v], _) => {
-                    let v = v.starts();
-                    u.starts()
-                        .into_iter()
-                        .flat_map(|u| v.iter().map(move |v| [u, *v]))
-                        .map(|uv| (uv, self.evaluate(uv, meter)[0]))
-                        .collect()
+    /// The nearest of what a spline's patches hold, and of `best`.
+    fn search_patches(
+        &self,
+        target: V3,
+        seed: Option<[f64; 2]>,
+        mut best: Option<(f64, Nearest)>,
+        [u, v]: &[Knots; 2],
+        controls: &[[f64; 4]],
+        meter: &mut Meter,
+    ) -> Nearest {
+        let across = v.spans.len();
+        let boxes = self.boxes.get_or_init(|| {
+            let patches = (0..u.spans.len() * across).map(|patch| {
+                let columns = v.window(patch % across);
+                u.window(patch / across)
+                    .flat_map(move |row| columns.clone().map(move |column| row * v.count + column))
+                    .map(|index| &controls[index])
+            });
+            Boxes::of(patches, meter)
+        });
+        let stop = 4.0 * self.rounding(target);
+        for (near, patch) in boxes.order(target, meter) {
+            if let Some((gap, held)) = &best
+                && (near >= *gap || held.settled && *gap <= stop)
+            {
+                break;
+            }
+            let mut samples = Vec::new();
+            if boxes.unread(patch) {
+                for u in u.spread(patch / across) {
+                    for v in v.spread(patch % across) {
+                        samples.push(([u, v], self.evaluate([u, v], meter)[0]));
+                    }
                 }
-                _ => Vec::new(),
-            };
-            let _ = self.starts.set(starts);
+            }
+            for start in boxes.starts(patch, v.each(), target, || samples, meter) {
+                let found = self.refine(target, self.align(start, seed), meter);
+                if nearer(&found, best.as_ref()) {
+                    best = Some(found);
+                }
+            }
         }
-        self.starts.get().expect("starts were just set")
+        best.expect("a spline has patches").1
     }
     /// Damped Gauss-Newton inside the surface's limits: the distance reached
     /// and the point there.
@@ -974,19 +1251,64 @@ impl PlainSurface {
     }
 }
 
+/// Whether a search came nearer than the best so far, by more than rounding:
+/// where a surface closes, both sides of its seam are as near.
+fn nearer(found: &(f64, Nearest), best: Option<&(f64, Nearest)>) -> bool {
+    best.is_none_or(|(gap, held)| {
+        found.0 < gap - 1e-3 * SURE_MM && (found.1.settled || !held.settled)
+    })
+}
+
+/// Samples in rows of the length given, each with its distance.
+type Sheet<T> = (usize, Vec<(f64, T)>);
+
+/// Where to start searches from: every sample no neighbour is nearer than, so
+/// that each place the carrier comes near is searched, and the nearest samples
+/// where those are few. Nearest first.
+fn nearest_starts<T: Copy>(sheets: &[Sheet<T>], least: usize) -> Vec<T> {
+    let mut starts: Vec<(bool, f64, T)> = Vec::new();
+    for (row, samples) in sheets {
+        for (index, &(gap, start)) in samples.iter().enumerate() {
+            let (line, place) = (index / row, index % row);
+            let beaten = (line.saturating_sub(1)..=line + 1).any(|line| {
+                (place.saturating_sub(1)..=(place + 1).min(row - 1)).any(|place| {
+                    samples
+                        .get(line * row + place)
+                        .is_some_and(|(beside, _)| *beside < gap)
+                })
+            });
+            starts.push((beaten, gap, start));
+        }
+    }
+    starts.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let dips = starts.iter().filter(|(beaten, ..)| !beaten).count();
+    starts
+        .into_iter()
+        .take(dips.clamp(least, SEARCHES))
+        .map(|(_, _, start)| start)
+        .collect()
+}
+
+fn keep<T: Clone>(items: &[T], kept: &[usize]) -> Vec<T> {
+    kept.iter()
+        .filter_map(|&index| items.get(index).cloned())
+        .collect()
+}
+/// The kept weights. Ones that do not match the controls stay so, and
+/// [`PlainReader::controls`] refuses them.
+fn keep_weights(weights: Option<Vec<Rational>>, kept: &[usize]) -> Option<Vec<Rational>> {
+    weights.map(|weights| keep(&weights, kept))
+}
+
 fn frame(origin: V3, axis: V3, reference: Option<V3>) -> Option<Frame> {
     let z = unit(axis)?;
-    let x = match reference {
-        Some(x) => x,
-        None if z[1] == 0.0 && z[2] == 0.0 => [0.0, 1.0, 0.0],
-        None => [1.0, 0.0, 0.0],
-    };
-    let across = sub(x, scale(z, dot(x, z)));
-    // A reference along the axis leaves only its rounding.
-    if norm(across) <= 1e-12 * norm(x) {
-        return None;
-    }
-    let x = unit(across)?;
+    // As `crate::recognize::placement_reference` chooses it.
+    let x = reference
+        .into_iter()
+        .chain([[1.0, 0.0, 0.0]])
+        .find(|x| norm(cross(z, *x)) > crate::recognize::PARALLEL * norm(*x))
+        .unwrap_or([0.0, 1.0, 0.0]);
+    let x = unit(sub(x, scale(z, dot(x, z))))?;
     Some(Frame {
         origin,
         x,
@@ -996,16 +1318,15 @@ fn frame(origin: V3, axis: V3, reference: Option<V3>) -> Option<Frame> {
 }
 
 /// Reads one file's carriers, each once.
-pub(super) struct PlainReader<'a> {
+pub(crate) struct PlainReader<'a> {
     source: &'a ParsedStep,
     length: f64,
     angle: f64,
     curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
-    uv_curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
     surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
 }
 impl<'a> PlainReader<'a> {
-    pub(super) fn new(source: &'a ParsedStep, length_mm: &Rational, angles: &AngleUnit) -> Self {
+    pub(crate) fn new(source: &'a ParsedStep, length_mm: &Rational, angles: &AngleUnit) -> Self {
         Self {
             source,
             length: length_mm.to_f64_nearest(),
@@ -1015,18 +1336,17 @@ impl<'a> PlainReader<'a> {
                 AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
             },
             curves: BTreeMap::new(),
-            uv_curves: BTreeMap::new(),
             surfaces: BTreeMap::new(),
         }
     }
     pub(super) fn source(&self) -> &'a ParsedStep {
         self.source
     }
-    /// The physical curves and surfaces read so far.
-    pub(super) fn read(&self) -> [Vec<EntityId>; 2] {
+    /// The physical curves and surfaces read, which it lets go of.
+    pub(super) fn release(&mut self) -> [Vec<EntityId>; 2] {
         [
-            self.curves.keys().copied().collect(),
-            self.surfaces.keys().copied().collect(),
+            std::mem::take(&mut self.curves).into_keys().collect(),
+            std::mem::take(&mut self.surfaces).into_keys().collect(),
         ]
     }
 
@@ -1038,31 +1358,8 @@ impl<'a> PlainReader<'a> {
         if let Some(curve) = self.curves.get(&entity) {
             return Ok(curve.clone());
         }
-        let curve = self
-            .read_curve(entity, [self.length, self.angle], dec)?
-            .map(Arc::new);
+        let curve = self.read_curve(entity, 0, dec)?.map(Arc::new);
         self.curves.insert(entity, curve.clone());
-        Ok(curve)
-    }
-    /// The curve a `PCURVE` draws in its surface's parameters.
-    pub(super) fn uv_curve(
-        &mut self,
-        entity: EntityId,
-        dec: &mut Decider,
-    ) -> Result<Option<Arc<PlainCurve>>, Error> {
-        if let Some(curve) = self.uv_curves.get(&entity) {
-            return Ok(curve.clone());
-        }
-        let mut curve = None;
-        if let Geometry::Curve(SourceCurve::Pcurve(_, representation)) =
-            self.source.geometry(entity, dec)?
-            && let [item] = self.source.representation(representation)?.items.as_slice()
-        {
-            // Its coordinates are surface parameters, not lengths, and its own
-            // angles are radians, as the native charts read them.
-            curve = self.read_curve(*item, [1.0; 2], dec)?.map(Arc::new);
-        }
-        self.uv_curves.insert(entity, curve.clone());
         Ok(curve)
     }
     pub(super) fn surface(
@@ -1073,7 +1370,7 @@ impl<'a> PlainReader<'a> {
         if let Some(surface) = self.surfaces.get(&entity) {
             return Ok(surface.clone());
         }
-        let surface = self.read_surface(entity, dec)?.map(Arc::new);
+        let surface = self.read_surface(entity, 0, dec)?.map(Arc::new);
         self.surfaces.insert(entity, surface.clone());
         Ok(surface)
     }
@@ -1120,12 +1417,16 @@ impl<'a> PlainReader<'a> {
     fn read_curve(
         &self,
         mut entity: EntityId,
-        [length, angle]: [f64; 2],
+        depth: usize,
         dec: &mut Decider,
     ) -> Result<Option<PlainCurve>, Error> {
+        if depth > WRAPPERS {
+            return Ok(None);
+        }
+        let length = self.length;
         let mut curve = None;
         let (mut trimmed, mut trim) = (false, None);
-        for _ in 0..32 {
+        for _ in 0..=WRAPPERS {
             match self.source.geometry(entity, dec)? {
                 Geometry::Curve(SourceCurve::SurfaceCurve(parent, ..)) => entity = parent,
                 // The native charts keep the parameters of the curve inside.
@@ -1192,24 +1493,94 @@ impl<'a> PlainReader<'a> {
                     knots,
                     ..
                 } = *spline;
-                let Some(knots) = Knots::read(degree, &knots, controls.len()) else {
+                let Some((knots, kept)) = Knots::read(degree, &knots, controls.len(), dec)? else {
                     return Ok(None);
                 };
+                let (controls, weights) = (keep(&controls, &kept), keep_weights(weights, &kept));
                 let weights = weights.as_deref();
                 let Some((size, controls)) = self.controls(&controls, weights, length, dec)? else {
                     return Ok(None);
                 };
                 (size, CurveForm::Spline(knots, controls))
             }
+            Some(SourceCurve::Polyline(points)) if points.len() > 1 => {
+                // Its parameter counts the points.
+                let last = points.len() - 1;
+                let knots = (0..points.len() + 2)
+                    .map(|index| index.saturating_sub(1).min(last) as f64)
+                    .collect();
+                let knots = Knots {
+                    degree: 1,
+                    knots,
+                    count: points.len(),
+                    spans: (1..points.len()).collect(),
+                };
+                let Some((size, controls)) = self.controls(&points, None, length, dec)? else {
+                    return Ok(None);
+                };
+                (size, CurveForm::Spline(knots, controls))
+            }
+            Some(SourceCurve::Composite(segments, _)) => {
+                let mut parts = Vec::with_capacity(segments.len());
+                for piece in self.laid_out(&segments, depth, dec)? {
+                    let Some(curve) = self.read_curve(piece.parent, depth + 1, dec)? else {
+                        return Ok(None);
+                    };
+                    parts.push((curve, piece));
+                }
+                return Ok(Some(PlainCurve::composite(parts, self.angle)));
+            }
+            Some(SourceCurve::Parabola(placement, focal)) => {
+                let focal = focal.to_f64_nearest() * length;
+                let Some(frame) = self
+                    .placement(placement, length, dec)?
+                    .filter(|_| focal > 0.0)
+                else {
+                    return Ok(None);
+                };
+                let square = scale(frame.x, length * length / (4.0 * focal));
+                let linear = scale(frame.y, length);
+                (
+                    norm(frame.origin) + focal,
+                    CurveForm::Parabola(frame.origin, square, linear),
+                )
+            }
+            Some(SourceCurve::Replica(parent, motion)) => {
+                let (Some(curve), Some(motion)) = (
+                    self.read_curve(parent, depth + 1, dec)?,
+                    self.motion(motion, dec)?,
+                ) else {
+                    return Ok(None);
+                };
+                (
+                    motion.size.abs() * (curve.size + norm(motion.frame.origin)),
+                    CurveForm::Moved(Box::new(curve), motion),
+                )
+            }
+            Some(SourceCurve::Offset3d(parent, distance, _, reference)) => {
+                let (Some(curve), Some(reference)) = (
+                    self.read_curve(parent, depth + 1, dec)?,
+                    unit(self.triple(reference, 1.0, dec)?),
+                ) else {
+                    return Ok(None);
+                };
+                // OpenCASCADE's sign, as the native charts take it.
+                let distance = -distance.to_f64_nearest() * length;
+                (
+                    curve.size + distance.abs(),
+                    CurveForm::Offset(Box::new(curve), reference, distance),
+                )
+            }
             _ => return Ok(None),
         };
         Ok(Some(PlainCurve {
             form,
-            angle,
+            angle: self.angle,
             size,
             trimmed,
             trim,
             starts: OnceLock::new(),
+            boxes: OnceLock::new(),
         }))
     }
 
@@ -1238,11 +1609,44 @@ impl<'a> PlainReader<'a> {
         Ok(size.is_finite().then_some((size, controls)))
     }
 
+    fn motion(&self, entity: EntityId, dec: &mut Decider) -> Result<Option<Motion>, Error> {
+        let Geometry::Transformation(written) = self.source.geometry(entity, dec)? else {
+            return Ok(None);
+        };
+        // The two-dimensional one moves u/v curves, which this does not read.
+        if written.dimension == Some(2) {
+            return Ok(None);
+        }
+        let mut axis = |index: usize, missing: Option<V3>| match written.axes[index] {
+            Some(axis) => Ok::<_, Error>(unit(self.triple(axis, 1.0, dec)?)),
+            None => Ok(missing),
+        };
+        let x = axis(0, Some([1.0, 0.0, 0.0]))?;
+        let y = axis(1, Some([0.0, 1.0, 0.0]))?;
+        let (Some(x), Some(y)) = (x, y) else {
+            return Ok(None);
+        };
+        let Some(z) = axis(2, unit(cross(x, y)))? else {
+            return Ok(None);
+        };
+        let origin = self.triple(written.origin, self.length, dec)?;
+        let size = written.scales[0]
+            .as_ref()
+            .map_or(1.0, |scale| 1.0 / scale.to_f64_nearest());
+        Ok(frame(origin, z, Some(x))
+            .filter(|_| size != 0.0 && size.is_finite())
+            .map(|frame| Motion { frame, size }))
+    }
+
     fn read_surface(
         &self,
         entity: EntityId,
+        depth: usize,
         dec: &mut Decider,
     ) -> Result<Option<PlainSurface>, Error> {
+        if depth > WRAPPERS {
+            return Ok(None);
+        }
         let Geometry::Surface(surface) = self.source.geometry(entity, dec)? else {
             return Ok(None);
         };
@@ -1283,7 +1687,7 @@ impl<'a> PlainReader<'a> {
                 SurfaceForm::Torus(frame, mm(major), mm(minor)),
             ),
             (SourceSurface::Extrusion(curve, vector), _) => {
-                let Some(curve) = self.read_curve(*curve, [length, self.angle], dec)? else {
+                let Some(curve) = self.read_curve(*curve, depth + 1, dec)? else {
                     return Ok(None);
                 };
                 // The native charts take v in the file's lengths along the
@@ -1298,7 +1702,7 @@ impl<'a> PlainReader<'a> {
                 )
             }
             (SourceSurface::Revolution(curve, axis), _) => {
-                let Some(curve) = self.read_curve(*curve, [length, self.angle], dec)? else {
+                let Some(curve) = self.read_curve(*curve, depth + 1, dec)? else {
                     return Ok(None);
                 };
                 let Geometry::Axis1Placement(origin, axis) = self.source.geometry(*axis, dec)?
@@ -1330,19 +1734,70 @@ impl<'a> PlainReader<'a> {
                 if controls.iter().any(|row| row.len() != count[1]) {
                     return Ok(None);
                 }
-                let (Some(u), Some(v)) = (
-                    Knots::read(degree[0], &knots[0], count[0]),
-                    Knots::read(degree[1], &knots[1], count[1]),
+                if weights.as_ref().is_some_and(|rows| {
+                    rows.len() != count[0] || rows.iter().any(|row| row.len() != count[1])
+                }) {
+                    return Ok(None);
+                }
+                let (Some((u, rows)), Some((v, columns))) = (
+                    Knots::read(degree[0], &knots[0], count[0], dec)?,
+                    Knots::read(degree[1], &knots[1], count[1], dec)?,
                 ) else {
                     return Ok(None);
                 };
+                let kept: Vec<usize> = rows
+                    .iter()
+                    .flat_map(|row| columns.iter().map(move |column| row * count[1] + column))
+                    .collect();
                 let weights = weights.as_ref().map(|weights| weights.concat());
-                let Some((size, controls)) =
-                    self.controls(&controls.concat(), weights.as_deref(), length, dec)?
+                let weights = keep_weights(weights, &kept);
+                let Some((size, controls)) = self.controls(
+                    &keep(&controls.concat(), &kept),
+                    weights.as_deref(),
+                    length,
+                    dec,
+                )?
                 else {
                     return Ok(None);
                 };
                 (size, SurfaceForm::Spline([u, v], controls))
+            }
+            // Bounds the topology already gives. The parameters stay.
+            (SourceSurface::RectangularTrim(parent, ..), _)
+            | (SourceSurface::CurveBounded(parent, ..), _) => {
+                return self.read_surface(*parent, depth + 1, dec);
+            }
+            (SourceSurface::RectangularComposite(rows), _) => {
+                let mut patches = Vec::new();
+                for pieces in self.patches(rows, dec)? {
+                    let Some(surface) = self.read_surface(pieces[0].parent, depth + 1, dec)? else {
+                        return Ok(None);
+                    };
+                    patches.push(Patch::new(surface, &pieces));
+                }
+                let size = patches.iter().map(Patch::size).fold(0.0, f64::max);
+                (size, SurfaceForm::Patches(patches))
+            }
+            (SourceSurface::Replica(parent, motion), _) => {
+                let (Some(surface), Some(motion)) = (
+                    self.read_surface(*parent, depth + 1, dec)?,
+                    self.motion(*motion, dec)?,
+                ) else {
+                    return Ok(None);
+                };
+                (
+                    motion.size.abs() * (surface.size + norm(motion.frame.origin)),
+                    SurfaceForm::Moved(Box::new(surface), motion),
+                )
+            }
+            (SourceSurface::Offset(parent, distance, _), _) => {
+                let Some(surface) = self.read_surface(*parent, depth + 1, dec)? else {
+                    return Ok(None);
+                };
+                (
+                    surface.size + mm(distance).abs(),
+                    SurfaceForm::Offset(Box::new(surface), mm(distance)),
+                )
             }
             _ => return Ok(None),
         };
@@ -1403,9 +1858,62 @@ DATA;
 #46=SURFACE_OF_REVOLUTION('',#37,#16);
 #47=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#11,#21),(#12,#22),(#13,#23),(#14,#24),(#15,#25)),.UNSPECIFIED.,.F.,.F.,.F.,(3,1,1,3),(2,2),(0.,1.,2.5,3.),(0.,1.),.UNSPECIFIED.);
 #48=SURFACE_OF_REVOLUTION('',#35,#6);
+#49=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#3,#8,#1,0.5,$);
+#50=PARABOLA('',#4,0.8);
+#51=CURVE_REPLICA('',#31,#49);
+#52=OFFSET_CURVE_3D('',#31,0.25,.F.,#17);
+#53=POLYLINE('',(#11,#12,#13,#14));
+#54=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#11,#12,#13,#14,#15),.UNSPECIFIED.,.F.,.F.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()QUASI_UNIFORM_CURVE()REPRESENTATION_ITEM(''));
+#60=SURFACE_REPLICA('',#44,#49);
+#61=OFFSET_SURFACE('',#42,0.25,.F.);
+#62=OFFSET_SURFACE('',#47,0.02,.F.);
+#63=RECTANGULAR_TRIMMED_SURFACE('',#41,0.,90.,0.,2.,.T.,.T.);
 ENDSEC;
 END-ISO-10303-21;
 ";
+
+    /// A thread passes close to every point many times. Forty turns, and the
+    /// ribbon between two of them, find each of their own points again.
+    #[test]
+    fn a_thread_finds_its_own_points() {
+        let count = 320;
+        let knots = |degree: usize, count: usize| Knots {
+            degree,
+            knots: (0..count + degree + 1)
+                .map(|i| i.saturating_sub(degree).min(count - degree) as f64)
+                .collect(),
+            count,
+            spans: (degree..count).collect(),
+        };
+        let turn = |index: usize, radius: f64| {
+            let (sin, cos) = libm::sincos(index as f64 * std::f64::consts::TAU / 8.0);
+            [radius * cos, radius * sin, 0.05 * index as f64, 1.0]
+        };
+        let ridge: Vec<[f64; 4]> = (0..count).map(|index| turn(index, 5.0)).collect();
+        let root = (0..count).map(|index| turn(index, 4.0));
+        let ribbon = ridge.iter().copied().chain(root).collect();
+        let curve = PlainCurve {
+            form: CurveForm::Spline(knots(3, count), ridge),
+            angle: 1.0,
+            size: 20.0,
+            trimmed: false,
+            trim: None,
+            starts: OnceLock::new(),
+            boxes: OnceLock::new(),
+        };
+        let form = SurfaceForm::Spline([knots(1, 2), knots(3, count)], ribbon);
+        let surface = PlainSurface::new(form, 1.0, 1.0, 20.0);
+        let mut meter = Meter::default();
+        for step in 0..500 {
+            let t = 317.0 * f64::from(step) / 499.0;
+            let [target, _] = curve.evaluate(t, &mut meter);
+            let found = curve.project(target, &mut meter);
+            assert!(norm(sub(curve.evaluate(found, &mut meter)[0], target)) < 1e-10);
+            let [target, ..] = surface.evaluate([t % 1.0, t], &mut meter);
+            let found = surface.project(target, None, 0.0, &mut meter);
+            assert!(norm(sub(found.point, target)) < 1e-10, "at {t}");
+        }
+    }
 
     /// The points are where the native charts put the same parameters, in the
     /// same chart, and a point set off the carrier finds its way back.
@@ -1417,12 +1925,12 @@ END-ISO-10303-21;
         let angles = AngleUnit::Degrees;
         let mut reader = PlainReader::new(&parsed, &inch, &angles);
         let mut meter = Meter::default();
-        for entity in 30..=37 {
+        for entity in (30..=37).chain(50..=54) {
             let plain = reader.curve(entity, &mut dec).unwrap().unwrap();
             let native =
                 NativeCurve::from_source(&parsed, entity, &inch, angles.clone(), &mut dec).unwrap();
             let [low, high] = match entity {
-                30 | 33 => [-1.0, 1.5],
+                30 | 33 | 50 => [-1.0, 1.5],
                 _ => plain.limits().unwrap_or([0.0, 360.0]),
             };
             for step in 0..=12 {
@@ -1436,7 +1944,7 @@ END-ISO-10303-21;
                 assert!(norm(sub(plain.point(back, &mut meter).0, point)) < 1e-10);
             }
         }
-        for entity in 40..=48 {
+        for entity in (40..=48).chain(60..=63) {
             let plain = reader.surface(entity, &mut dec).unwrap().unwrap();
             let native =
                 NativeSurface::from_source(&parsed, entity, &inch, angles.clone(), &mut dec)
@@ -1444,9 +1952,10 @@ END-ISO-10303-21;
             assert_eq!(plain.periods(), native.periods(), "#{entity}");
             let ranges = match entity {
                 40 => [[-2.0, 3.0]; 2],
-                41 | 42 => [[0.0, 350.0], [-1.0, 3.0]],
+                41 | 42 | 61 => [[0.0, 350.0], [-1.0, 3.0]],
+                63 => [[0.0, 90.0], [0.0, 2.0]],
                 43 => [[0.0, 350.0], [-80.0, 80.0]],
-                44 => [[0.0, 350.0]; 2],
+                44 | 60 => [[0.0, 350.0]; 2],
                 _ => [plain.limits()[0], plain.limits()[1]].map(|r| r.unwrap_or([-1.0, 200.0])),
             };
             for step in 0..=48 {
@@ -1460,12 +1969,19 @@ END-ISO-10303-21;
                 let there = native.sample(location, &mut dec).unwrap().point_mm;
                 assert!(norm(sub(point, there)) < 1e-10, "#{entity} at {uv:?}");
                 assert_eq!(plain.chart(uv), location.chart, "#{entity} at {uv:?}");
-                // Each derivative is the change over a small step.
-                for (axis, slope) in [along, over].into_iter().enumerate() {
+                // Each derivative is the change over a small step. That of an
+                // offset is made so, and jumps at its parent's knots.
+                let slopes = [along, over]
+                    .into_iter()
+                    .filter(|_| !matches!(plain.form, SurfaceForm::Offset(..)));
+                for (axis, slope) in slopes.enumerate() {
                     let mut beside = uv;
                     let step = if [u, v][axis] < 0.5 { 1e-6 } else { -1e-6 };
                     beside[axis] += step;
-                    let change = scale(sub(plain.point(beside, &mut meter).0, point), 1.0 / step);
+                    let change = scale(
+                        sub(plain.evaluate(beside, &mut meter)[0], point),
+                        1.0 / step,
+                    );
                     assert!(norm(sub(change, slope)) < 1e-3 * (1.0 + norm(slope)));
                 }
                 let normal = unit(cross(along, over)).unwrap();

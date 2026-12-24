@@ -2734,7 +2734,15 @@ fn check_loop(
     // Each trim was charged above; only the pairs are charged here. Segment
     // by segment, the adjacent check comes before the pairs that start at the
     // same segment, so pairs from the reversed segment on decide nothing.
-    if first_crossing(&segments, reversed.unwrap_or(n), dec)?.is_some() {
+    if let Some(at) = first_crossing(&segments, reversed.unwrap_or(n), dec)? {
+        if std::env::var_os("BORE_DEBUG").is_some() {
+            let f = |p: &[Rational; 2]| p.each_ref().map(Rational::to_f64_nearest);
+            for (k, s) in segments.iter().enumerate() {
+                if k.abs_diff(at) > 1 && intersects(segments[at][0], segments[at][1], s[0], s[1]) {
+                    eprintln!("DEBUG cross {} n {n}: {at} edge {} {:?} {:?} with {k} edge {} {:?} {:?}", face.key, boundary[at.min(boundary.len()-1)].edge, f(segments[at][0]), f(segments[at][1]), boundary[k.min(boundary.len()-1)].edge, f(s[0]), f(s[1]));
+                }
+            }
+        }
         return Err(bad(
             "trim",
             format!(

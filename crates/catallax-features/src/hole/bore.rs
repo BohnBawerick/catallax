@@ -728,6 +728,7 @@ pub fn bore(
                         | "boolean.tolerant-seam"
                         | "boolean.tolerant-section"
                         | "boolean.tolerant-fit"
+                        | "numerical.invalid-trim"
                 ) =>
             {
                 first.get_or_insert(refusal);

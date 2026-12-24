@@ -565,6 +565,16 @@ pub(super) fn assemble(
                         approx(&trim.uv[1]),
                         e.vertices
                     );
+                    if let Some(sheet) = operands
+                        .iter()
+                        .flat_map(|o| o.faces.iter())
+                        .find(|f| f.surface.same_definition(&face.surface))
+                        .and_then(|f| f.sheet())
+                        && let Some(path) = Path::read(&e.curve, dec)?
+                    {
+                        let [a, b] = e.parameters.each_ref().map(Rational::to_f64_nearest);
+                        eprintln!("      mids {:?}", [0.1, 0.25, 0.5, 0.75, 0.9].map(|s| sheet.parameters(path.point(a + s * (b - a)))));
+                    }
                 }
             }
         }

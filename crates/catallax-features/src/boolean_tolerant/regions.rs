@@ -735,6 +735,7 @@ pub(super) fn regions(
                         ));
                     }
                     let here = side_of < 0.0;
+                    if std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG side {} chord {chord}/{segment} other {} middle {middle:?} travel {travel:?} side_of {side_of:e} here {here}", operand_face.key, other.faces[other_face].key); }
                     if inside.is_some_and(|known| known != here) {
                         return Err(broken(
                             operand,

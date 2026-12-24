@@ -2491,6 +2491,21 @@ pub(super) fn unseen(
                 if traces.iter().any(|trace| trace.faces == [face, tool_index]) {
                     continue;
                 }
+                // The one closed curve of a plane that is all but along the
+                // cylinder is longer than both bodies.
+                if settings.measured
+                    && let (
+                        Implicit::Plane { normal, .. },
+                        Implicit::Cylinder { axis, radius, .. },
+                    )
+                    | (
+                        Implicit::Cylinder { axis, radius, .. },
+                        Implicit::Plane { normal, .. },
+                    ) = (first, second)
+                    && dot(*normal, *axis).abs() * settings.size < *radius
+                {
+                    continue;
+                }
                 if ring.is_empty() {
                     let ((Surface::Plane(plane), Surface::Cylinder(cylinder))
                     | (Surface::Cylinder(cylinder), Surface::Plane(plane))) =

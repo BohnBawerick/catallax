@@ -2065,6 +2065,10 @@ impl Operand {
                 }
                 finer.push(pair[1]);
             }
+            if std::env::var_os("BORE_DEBUG").is_some() && finer.len() != cuts.len() {
+                let bad: Vec<_> = cuts.windows(2).filter(|p| !holds(p)).map(|p| { let t = 0.5*(p[0]+p[1]); let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t); (p[0], p[1], uv, distance(sheet.point(uv), path.point(t))) }).take(3).collect();
+                eprintln!("DEBUG fit {} cuts {} bound {bound:e} ends {near:?} bad {bad:?}", self.faces[face].key, cuts.len());
+            }
             if finer.len() == cuts.len() {
                 let [first, last] = ends.map(|uv| [uv[0].clone(), uv[1].clone(), Rational::zero()]);
                 return crate::numerical_embedding::uv_curve(

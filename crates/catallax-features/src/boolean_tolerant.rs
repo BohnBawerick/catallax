@@ -875,6 +875,13 @@ fn combine(
                 .insert(at, inside)
                 .is_some_and(|known| known != inside)
             {
+                if std::env::var_os("BORE_DEBUG").is_some() {
+                    for (i, region) in found.iter().enumerate() {
+                        if root(&mut group, i) == at {
+                            eprintln!("DEBUG group {:?} {} inside {:?} loops {:?}", region.side, operands[region.side as usize].faces[region.face].key, region.inside, region.loops.iter().map(|l| l.iter().map(|d| match d.rail { Rail::Piece { side, edge, piece } => format!("{}#{piece}", operands[side as usize].edges[edge].key), Rail::Chord { chord, segment } => format!("c{chord}/{segment}") }).collect::<Vec<_>>()).collect::<Vec<_>>());
+                        }
+                    }
+                }
                 return Err(refuse(
                     "boolean.tolerant-section",
                     "two parts joined by an uncut edge are on different sides of the other body",

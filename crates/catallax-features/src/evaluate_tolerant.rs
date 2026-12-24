@@ -121,6 +121,10 @@ impl numerical_fillet::Context {
         if let Some(found) = self.edits.get(id) {
             return Ok(Arc::clone(&found.solid));
         }
+        if let Some((opened, only)) = self.parts.get(id) {
+            // The part's own file holds surfaces its numerical body refits.
+            return EditSolid::of_opened(opened, id, only.as_deref(), dec).map(Arc::new);
+        }
         if let Some(source) = self.bodies.get(id) {
             let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();
             return EditSolid::of_numerical(source.body(), &origins, dec).map(Arc::new);
@@ -165,14 +169,18 @@ impl numerical_fillet::Context {
         }
         let mut reads = step.op.inputs().into_iter().map(|(id, _)| id);
         if !reads.clone().any(|id| self.edits.contains_key(id)) {
-            let Some(imported) = reads.find(|id| self.imported.contains(*id)) else {
+            if !reads.any(|id| self.imported.contains(id)) {
                 return Ok(false);
-            };
+            }
             // The numerical constructions first. A refusal of theirs returns
             // what it charged, and this path takes the step.
-            let imported = imported.clone();
             let built = catallax_numbers::refund_on_refusal(|| {
-                self.numerical_step(recipe, step, bodies, model, dec)
+                let built = self.numerical_step(recipe, step, bodies, model, dec)?;
+                // A later step must be able to go on from it here.
+                if built {
+                    self.solid_of(&step.id, bodies, model, dec)?;
+                }
+                Ok(built)
             });
             match built {
                 Ok(true) => {
@@ -180,9 +188,10 @@ impl numerical_fillet::Context {
                     return Ok(true);
                 }
                 Err(refusal) if refusal.code == "numbers.deadline" => return Err(refusal),
-                Ok(false) | Err(_) => {}
+                Ok(false) | Err(_) => {
+                    self.bodies.remove(&step.id);
+                }
             }
-            let _ = imported;
         }
         self.edited_step(recipe, step, profiles, bodies, model, dec)
             .map_err(|refusal| from_edit(refusal, step))
@@ -221,7 +230,6 @@ impl numerical_fillet::Context {
         }
         let map = crate::profile::placement(pose, dec)?;
         let still = map.same_motion(&catallax_shapes::Pose::identity(), dec)?;
-        let solid = EditSolid::of_opened(opened, &step.id, only, dec);
         let whole = still && chosen.len() == opened.bodies().len();
         if whole
             && let [index] = chosen[..]
@@ -253,9 +261,11 @@ impl numerical_fillet::Context {
                 )),
             );
             self.imported.insert(step.id.clone());
+            self.parts
+                .insert(step.id.clone(), (Arc::clone(opened), only.map(str::to_owned)));
             return Ok(true);
         }
-        let mut solid = solid?;
+        let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?;
         if !still {
             let (rows, shift) = rows(&Isometry::from(&map), dec)?;
             solid = solid.placed(rows, shift, &Origin::clone);

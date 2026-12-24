@@ -398,7 +398,7 @@ impl<'a> Work<'a> {
 }
 
 /// The least distance of two chords and where on each it is.
-fn chord_gap(a: [V; 2], b: [V; 2]) -> (f64, f64, f64) {
+pub(super) fn chord_gap(a: [V; 2], b: [V; 2]) -> (f64, f64, f64) {
     let (u, v, w) = (sub(a[1], a[0]), sub(b[1], b[0]), sub(a[0], b[0]));
     let (uu, uv, vv) = (dot(u, u), dot(u, v), dot(v, v));
     let (uw, vw) = (dot(u, w), dot(v, w));
@@ -416,7 +416,7 @@ fn chord_gap(a: [V; 2], b: [V; 2]) -> (f64, f64, f64) {
 
 /// Where two edges cross within a distance. Edges that run along each other
 /// have no such point.
-fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> Option<[f64; 2]> {
+pub(super) fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> Option<[f64; 2]> {
     for _ in 0..30 {
         let ((p, u), (q, v)) = (a.curve.at(s), b.curve.at(t));
         let w = sub(p, q);

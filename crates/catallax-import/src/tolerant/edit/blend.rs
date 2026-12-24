@@ -16,9 +16,10 @@ use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Spline, Surface, V, add, along, cross, dist, dot, mid, mul,
     norm, sub, unit,
 };
+use super::boolean::{chord_gap, meet};
 use super::roots::bisect;
 use super::section::{between, has_closed_form, sections};
-use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
+use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 
 /// How far a fitted strip may stray from its sections, in millimetres.
 const FIT: f64 = 2e-6;
@@ -1109,7 +1110,33 @@ fn replace(
         }
     }
     fresh.extend(cut.iter().map(|(edge, ..)| *edge));
-    fresh.extend(moved);
+    fresh.extend(moved.iter().copied());
+    // The edges the run's strips may touch: its own, and those cut back.
+    let beside_run: BTreeSet<usize> = run
+        .iter()
+        .map(|(e, _)| *e)
+        .chain(cut.iter().map(|(e, ..)| *e))
+        .chain(moved.iter().copied())
+        .collect();
+    for part in &parts {
+        let side = side_of(part);
+        let e = &before.edges[part.edge];
+        for s in [0.31, 0.72] {
+            let Some(section) = side.section(e.range[0] + s * (e.range[1] - e.range[0])) else {
+                continue;
+            };
+            // A round of a ridge stays in the material, and one of a groove
+            // stays out of it.
+            match read.contains(section.m, dec) {
+                Ok(inside) if inside != (part.ball < 0.0) => {
+                    return Err(kind.large("the strip passes through another part of the body"));
+                }
+                Ok(_) => {}
+                Err(error) if error.code == "tolerant.side" => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     // The rails, and the faces beside the run.
     for (n, part) in parts.iter().enumerate() {
         let mut row_uses: Vec<Use> = Vec::new();
@@ -1126,17 +1153,11 @@ fn replace(
             });
             let rail = solid.edges.len() - 1;
             fresh.insert(rail);
-            // Inside its own face all the way.
+            // Inside its own face all the way, with nothing cut off.
             let face = part.faces[i];
-            for s in [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94] {
-                let p = part.strip.rails[i].point(a + s * (b - a));
-                if read.place(face, p, 1e-7) != Place::In {
-                    if std::env::var("DEBUG").is_ok() { eprintln!("rail off: s {s} p {p:?} place {:?} face {face} {:?} rail {:?} [{a},{b}] edge {:?} {:?}", read.place(face, p, 1e-7), before.faces[face].surface, part.strip.rails[i], before.edges[part.edge].curve, before.edges[part.edge].range); for u in before.faces[face].loops.iter().flatten() { let e = &before.edges[u.edge]; eprintln!("   {} {:?}..{:?}", u.edge, e.curve.point(e.range[0]), e.curve.point(e.range[1])); } }
-                    return Err(kind.large(
-                        "the strip runs off a face beside the edge",
-                    ));
-                }
-            }
+            let own = solid.edges[rail].clone();
+            dec.charge_work(8 + before.faces[face].loops.iter().flatten().count() as u64)?;
+            clear(&read, &side_of(part), i, &own, &beside_run).map_err(|why| kind.large(why))?;
             for row in &mut solid.faces[face].loops {
                 for u in row.iter_mut() {
                     if u.edge == part.edge {
@@ -1240,6 +1261,75 @@ fn replace(
         }
         if !done {
             return Err(kind.end("the face at the end of the strip does not close"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a contact curve keeps inside its face, and leaves every other edge
+/// of the face on the side that is kept.
+fn clear(
+    read: &Read<'_>,
+    side: &Side<'_>,
+    i: usize,
+    rail: &Edge,
+    beside: &BTreeSet<usize>,
+) -> Result<(), String> {
+    let face = side.faces[i];
+    let off = || "the strip runs off a face beside the edge".to_owned();
+    for s in [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94] {
+        let p = rail.curve.point(rail.range[0] + s * (rail.range[1] - rail.range[0]));
+        if read.place(face, p, 1e-7) != Place::In {
+            return Err(off());
+        }
+    }
+    let run = &read.solid.edges[side.edge];
+    let chords = Chords::of(rail, 1e-3);
+    for u in read.solid.faces[face].loops.iter().flatten() {
+        if beside.contains(&u.edge) {
+            continue;
+        }
+        let e = &read.solid.edges[u.edge];
+        let other = &read.chords[u.edge];
+        // An edge between the run and its contact curve would be cut off.
+        for s in [0.0, 0.33, 0.67, 1.0] {
+            let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+            let t = run.curve.project(p, run.middle());
+            if t > run.range[0]
+                && t < run.range[1]
+                && dist(p, run.curve.point(t)) < 4.0 * side.blend.reach()
+                && side.past(i, p).is_some_and(|x| x < -1e-9)
+                && dot(
+                    sub(p, run.curve.point(t)),
+                    sub(chords.near_point(rail, p), run.curve.point(t)),
+                ) > 0.0
+            {
+                return Err(off());
+            }
+        }
+        if !chords.bounds.grown(1e-6).meets(&other.bounds) {
+            continue;
+        }
+        let slack = 2.0 * (chords.sag + other.sag) + 1e-7;
+        for a in 0..chords.p.len() - 1 {
+            for b in 0..other.p.len() - 1 {
+                let (gap, s, t) =
+                    chord_gap([chords.p[a], chords.p[a + 1]], [other.p[b], other.p[b + 1]]);
+                if gap <= slack
+                    && meet(
+                        rail,
+                        e,
+                        [
+                            chords.t[a] + s * (chords.t[a + 1] - chords.t[a]),
+                            other.t[b] + t * (other.t[b + 1] - other.t[b]),
+                        ],
+                        1e-7,
+                    )
+                    .is_some()
+                {
+                    return Err(off());
+                }
+            }
         }
     }
     Ok(())

@@ -126,26 +126,24 @@ def audit_near_gap(path):
 
 
 def audit_step(path, recipe):
-    # Reuse the replay audit's direct STEP translation and numerical margin.
+    # Measured as the answer checks measure every STEP file, margin included.
     sys.path.insert(0, str(ROOT / "tools/checks"))
     sys.path.insert(0, str(ROOT / "tools/step-regressions"))
-    from raw_step import solid_volume
-    from test_loopless_faces import raw_solids, unique
-    from OCP.BRepCheck import BRepCheck_Analyzer
+    from raw_step import measure
+    from test_loopless_faces import raw_solids
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_OUT
+    from OCP.TopAbs import TopAbs_IN, TopAbs_OUT
     from OCP.gp import gp_Pnt
 
     part = recipe["name"].split()[0]
     expected_faces = 6 if part == "P0" else PARTS[part][4]
     solids = raw_solids(path)
-    assert solids and all(BRepCheck_Analyzer(s).IsValid() for s in solids)
-    faces = sum(len(unique(s, TopAbs_FACE)) for s in solids)
+    measured = measure(path, 1e-7)
+    assert solids and measured["valid"]
+    faces = measured["faces"]
     assert faces == expected_faces, (faces, expected_faces)
-    volumes = [solid_volume(s) for s in solids]
-    assert all(v is not None for v in volumes)
-    volume = sum(v[0] for v in volumes)
-    margin = sum(v[1] for v in volumes)
+    low, high = measured["volume"]["lo"], measured["volume"]["hi"]
+    volume, margin = (low + high) / 2, (high - low) / 2
     gap_check = None
     if part == "P0":
         a, b = recipe["steps"][:2]

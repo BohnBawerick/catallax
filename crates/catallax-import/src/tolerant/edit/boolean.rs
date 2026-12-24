@@ -618,14 +618,21 @@ fn one_surface(reads: &[Read<'_>; 2], a: usize, b: usize, bounds: &Bounds) -> bo
                 any |= !foot.border;
             }
         }
-        let inside = read.points_in(face);
-        (any || read.solid.faces[face].loops.is_empty())
-            && !inside.is_empty()
-            && inside.iter().all(|p| {
-                let foot = surface.foot(*p, None);
-                foot.border
-                    || foot.signed.abs() <= CONTACT
-                        && dot(foot.normal, read.normal(face, *p)).abs() > 1.0 - 1e-6
+        // A face past the border of the other says nothing of it there. One
+        // with no boundary has to lie in it all over.
+        let whole = read.solid.faces[face].loops.is_empty();
+        let mut inside = read
+            .points_in(face)
+            .into_iter()
+            .map(|p| (p, surface.foot(p, None)))
+            .filter(|(_, foot)| whole || !foot.border)
+            .peekable();
+        (any || whole)
+            && inside.peek().is_some()
+            && inside.all(|(p, foot)| {
+                !foot.border
+                    && foot.signed.abs() <= CONTACT
+                    && dot(foot.normal, read.normal(face, p)).abs() > 1.0 - 1e-6
             })
     };
     on(0, a, b) || on(1, b, a)
@@ -1662,7 +1669,7 @@ fn crossed(
             let reach = JOIN + read.solid.edges[edge].tol;
             let known = at.iter().any(|(t, v)| {
                 let v = &work.vertices[*v];
-                dist(v.p, p) <= reach_of(v) + reach / sine.max(1e-3)
+                dist(v.p, p) <= reach_of(v) + (reach + 2.0 * FIT) / sine.max(1e-3)
                     || one_contact(s, *t, turn, |range| {
                         along_edge(curve, range, read, edge, reach.max(CONTACT))
                     })

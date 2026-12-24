@@ -344,21 +344,25 @@ impl<'a> Read<'a> {
         let mut uses = f.loops.iter().flatten();
         if uses.all(|u| self.is_seam(face, u.edge)) {
             // A closed face, cut only along seams or not at all.
-            let q = match f.loops.iter().flatten().next() {
-                Some(u) => {
-                    let e = &self.solid.edges[u.edge];
-                    e.curve.point(e.middle())
-                }
-                None => match &*f.surface {
-                    Surface::Patch(p) => {
-                        let d = p.domain();
-                        f.surface
-                            .point([0.4 * d[0][0] + 0.6 * d[0][1], 0.4 * d[1][0] + 0.6 * d[1][1]])
-                    }
-                    _ => f.surface.point([0.3, 0.2]),
-                },
+            let turn = std::f64::consts::TAU;
+            let quarter = std::f64::consts::FRAC_PI_2;
+            let wide = match &*f.surface {
+                Surface::Patch(p) => p.domain(),
+                Surface::Revolution { range, .. } => [[0.0, turn], *range],
+                Surface::Sphere { .. } => [[0.0, turn], [-quarter, quarter]],
+                Surface::Torus { .. } => [[0.0, turn]; 2],
+                // The others have no closed face.
+                _ => return Vec::new(),
             };
-            return vec![q];
+            // Points all over it, in no line with each other.
+            return (1..=8)
+                .map(|k| {
+                    let k = f64::from(k);
+                    let [s, t] = [0.754_878, 0.569_840].map(|step| (k * step).fract());
+                    let at = |[low, high]: [f64; 2], s: f64| low + (high - low) * s;
+                    f.surface.point([at(wide[0], s), at(wide[1], t)])
+                })
+                .collect();
         }
         let sides: Vec<Side> = f
             .loops

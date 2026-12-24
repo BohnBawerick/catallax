@@ -605,7 +605,8 @@ impl Walk<'_> {
         const N: usize = 16;
         let mut radius = 1e-3 * size;
         let (angles, radius) = loop {
-            if radius > 0.125 * size {
+            // Nothing that is no number is within it either.
+            if radius.is_nan() || radius <= 0.0 || radius > 0.125 * size {
                 return Vec::new();
             }
             let mut height = |angle: f64| self.height(along(p, ray(angle), radius));
@@ -703,11 +704,24 @@ impl Walk<'_> {
     }
 }
 
-/// Whether a point is on the step ahead of another, and not across a narrow
-/// loop from it.
-fn on_way(from: &Step, p: V, h: f64) -> bool {
-    let ahead = along(from.p, from.t, dot(sub(p, from.p), from.t));
-    dist(p, ahead) <= 0.1 * h
+/// Whether a step along a curve goes over a point of the same curve that is
+/// travelled the same way: the point is on the arc between the step's ends, not
+/// across a narrow loop from it.
+fn goes_over(from: &Step, to: &Step, way: f64, p: &Step) -> bool {
+    let chord = sub(to.p, from.p);
+    let long = norm(chord);
+    let s = dot(sub(p.p, from.p), chord) / (long * long);
+    if !(s > 0.0 && s <= 1.0 + 1e-9) || dot(p.t, from.t) <= 0.0 {
+        return false;
+    }
+    let node = |t: f64, step: &Step| Node {
+        t,
+        p: step.p,
+        d: [mul(step.t, way); 2],
+    };
+    let arc = Curve::Spline(Spline::hermite(&[node(0.0, from), node(long, to)]));
+    let t = arc.refine(p.p, s * long, Some([0.0, long]));
+    dist(arc.point(t), p.p) <= 1e-3 * long
 }
 
 /// Walks from a point until the curve closes, comes to a corner or leaves the
@@ -787,17 +801,18 @@ fn trace(
                 break;
             }
             let Some((step, turn)) = next else { break };
-            if way > 0.0
-                && path.len() > 2
-                && dist(step.p, start.p) < 1.5 * h
-                && on_way(&at, start.p, h)
-                && dot(sub(start.p, at.p), at.t) > 0.0
-                && dot(sub(start.p, step.p), step.t) <= 1e-9
-                && walk.follows(at, start, way)
-            {
+            if way > 0.0 && path.len() > 2 && goes_over(&at, &step, way, &start) {
                 whole.extend(path);
                 whole.push(start);
                 return Ok((whole, true));
+            }
+            // The way back may come to where the way on left the box.
+            let far = whole[whole.len() - 1];
+            if way < 0.0 && path.len() > 2 && goes_over(&at, &step, way, &far) {
+                path.push(far);
+                path.reverse();
+                path.extend(whole);
+                return Ok((path, true));
             }
             path.push(step);
             at = step;

@@ -371,27 +371,35 @@ impl<'a> Read<'a> {
 
     /// The parts of a line inside the solid, in order. `None` where the line
     /// grazes a face or meets an edge.
-    pub fn spans_inside(&self, o: V, dir: V) -> Option<Vec<[f64; 2]>> {
-        let dir = unit(dir)?;
+    pub fn spans_inside(
+        &self,
+        o: V,
+        dir: V,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<[f64; 2]>>, Refusal> {
+        let Some(dir) = unit(dir) else {
+            return Ok(None);
+        };
         let path = Curve::Line { o, d: dir };
         let mut at: Vec<f64> = Vec::new();
         for (i, face) in self.solid.faces.iter().enumerate() {
             let Some([from, to]) = self.boxes[i].grown(1e-6).clip(o, dir) else {
                 continue;
             };
-            for hit in super::roots::crossings(&path, [from - 1e-6, to + 1e-6], &face.surface, 1e-7)
-            {
+            let range = [from - 1e-6, to + 1e-6];
+            for hit in super::roots::crossings(&path, range, &face.surface, 1e-7, dec)? {
                 match self.place(i, path.point(hit.t), 1e-6) {
                     Place::Out => {}
                     Place::In if hit.through => at.push(hit.t),
-                    _ => return None,
+                    _ => return Ok(None),
                 }
             }
         }
         at.sort_by(f64::total_cmp);
-        at.len()
+        Ok(at
+            .len()
             .is_multiple_of(2)
-            .then(|| at.chunks(2).map(|pair| [pair[0], pair[1]]).collect())
+            .then(|| at.chunks(2).map(|pair| [pair[0], pair[1]]).collect()))
     }
 
     /// Whether a point is inside the solid, from the faces a ray crosses.
@@ -419,7 +427,7 @@ impl<'a> Read<'a> {
                 }
                 dec.charge_work(4)?;
                 let range = [low.max(0.0) - 1e-6, high.min(reach) + 1e-6];
-                for hit in super::roots::crossings(&path, range, &face.surface, 1e-7) {
+                for hit in super::roots::crossings(&path, range, &face.surface, 1e-7, dec)? {
                     if hit.t < 0.0 {
                         continue;
                     }
@@ -482,11 +490,8 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
                 let mut seed = None;
                 for q in &chords[u.edge].p {
                     // The last foot leads to the next along one edge.
-                    let mut foot = face.surface.foot(*q, seed);
-                    if foot.signed.abs() > 1e-4 + 2.0 * solid.edges[u.edge].tol {
-                        foot = face.surface.foot(*q, None);
-                    }
-                    let uv = foot.uv;
+                    let tol = solid.edges[u.edge].tol;
+                    let uv = face.surface.foot_on(*q, seed, tol).uv;
                     seed = Some(uv);
                     for i in 0..2 {
                         range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
@@ -885,7 +890,7 @@ impl Solid {
                 }
                 let mut seed = None;
                 for t in e.curve.samples(e.range) {
-                    let foot = surface.foot(e.curve.point(t), seed);
+                    let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);
                     }

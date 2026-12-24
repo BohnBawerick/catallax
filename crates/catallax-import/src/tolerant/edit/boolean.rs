@@ -334,7 +334,13 @@ impl<'a> Work<'a> {
     }
 
     /// Edges that go through faces of the other solid, or lie in them.
+    ///
+    /// The clearest crossings come first. An edge that grazes a face is near
+    /// it over a stretch, and where another edge goes through at the same
+    /// place, such as the seam of a bore tangent to the edge, that point is
+    /// the place and the grazing ones join it.
     fn cross_faces(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
+        let mut found: Vec<(f64, [usize; 3], roots::Hit)> = Vec::new();
         for side in 0..2 {
             let other = 1 - side;
             for edge in 0..self.reads[side].solid.edges.len() {
@@ -347,9 +353,9 @@ impl<'a> Work<'a> {
                     if !bounds.meets(&self.reads[other].boxes[face]) {
                         continue;
                     }
-                    dec.charge_work(6)?;
+                    dec.charge_work(1)?;
                     let e = &self.reads[side].solid.edges[edge];
-                    let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
+                    let surface = &self.reads[other].solid.faces[face].surface;
                     let flat = (0..=8).all(|k| {
                         let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 8.0;
                         let foot = surface.foot(e.curve.point(t), None);
@@ -359,52 +365,59 @@ impl<'a> Work<'a> {
                         self.lies[side][edge].push(face);
                         continue;
                     }
-                    let (curve, range) = (Arc::clone(&e.curve), e.range);
-                    let closed = e.ends[0] == e.ends[1];
-                    for hit in roots::crossings(&curve, range, &surface, reach) {
-                        let p = curve.point(hit.t);
-                        let turn = curve.period().filter(|_| closed);
-                        let near = self.paves[side][edge]
-                            .iter()
-                            .map(|(t, v)| (*t, self.stand(*v)))
-                            .find(|(t, v)| {
-                                let gap = dist(self.vertices[*v].p, p);
-                                gap <= reach + self.vertices[*v].tol
-                                    || one_contact(&curve, [hit.t, *t], turn, |p| {
-                                        surface.foot(p, None).signed.abs() <= reach
-                                    })
-                            })
-                            .map(|(_, v)| v);
-                        let place = self.reads[other].place(face, p, reach);
-                        // An edge that touches a face from one side is a point
-                        // of both: the faces beside the edge cross the other
-                        // one along curves that end or turn there. Where it
-                        // touches the face's own edge, two edges touch and
-                        // nothing ends.
-                        let touch = near.is_none() && !hit.through;
-                        if place == Place::Out || (touch && place != Place::In) {
-                            continue;
-                        }
-                        let v = match near {
-                            Some(v) => v,
-                            None => {
-                                let v = self.vertex_at(p, 0.0);
-                                self.pave(side, edge, hit.t, v);
-                                v
-                            }
-                        };
-                        match place {
-                            Place::In => {
-                                self.held[other][face].insert(v);
-                            }
-                            Place::On(crossed) => {
-                                let near = self.reads[other].nearest_on(crossed, p);
-                                self.pave(other, crossed, near.t, v);
-                            }
-                            Place::Out => {}
-                        }
+                    for hit in roots::crossings(&e.curve, e.range, surface, reach, dec)? {
+                        let normal = surface.foot(e.curve.point(hit.t), None).normal;
+                        let steep = e.curve.tangent(hit.t).map_or(0.0, |t| dot(t, normal).abs());
+                        found.push((steep, [side, edge, face], hit));
                     }
                 }
+            }
+        }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, [side, edge, face], hit) in found {
+            let other = 1 - side;
+            let reach = JOIN + self.edge_tol(side, edge);
+            let e = &self.reads[side].solid.edges[edge];
+            let curve = Arc::clone(&e.curve);
+            let turn = curve.period().filter(|_| e.ends[0] == e.ends[1]);
+            let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
+            let p = curve.point(hit.t);
+            let near = self.paves[side][edge]
+                .iter()
+                .map(|(t, v)| (*t, self.stand(*v)))
+                .find(|(t, v)| {
+                    dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
+                        || one_contact(&curve, [hit.t, *t], turn, |p| {
+                            surface.foot(p, None).signed.abs() <= reach
+                        })
+                })
+                .map(|(_, v)| v);
+            let place = self.reads[other].place(face, p, reach);
+            // An edge that touches a face from one side is a point of both:
+            // the faces beside the edge cross the other one along curves that
+            // end or turn there. Where it touches the face's own edge, two
+            // edges touch and nothing ends.
+            let touch = near.is_none() && !hit.through;
+            if place == Place::Out || (touch && place != Place::In) {
+                continue;
+            }
+            let v = match near {
+                Some(v) => v,
+                None => {
+                    let v = self.vertex_at(p, 0.0);
+                    self.pave(side, edge, hit.t, v);
+                    v
+                }
+            };
+            match place {
+                Place::In => {
+                    self.held[other][face].insert(v);
+                }
+                Place::On(crossed) => {
+                    let near = self.reads[other].nearest_on(crossed, p);
+                    self.pave(other, crossed, near.t, v);
+                }
+                Place::Out => {}
             }
         }
         Ok(())
@@ -1288,6 +1301,15 @@ fn pair(
     out.join_edges();
     out.compact();
     out.measure(&|_| true, dec)?;
+    // A Boolean moves nothing and fits its new edges closely, so its result
+    // is about as tight as the bodies were. A wider gap is a mistake here.
+    let (before, after) = (target.tolerance().max(tool.tolerance()), out.tolerance());
+    if after > 4.0 * before + 10.0 * JOIN {
+        return Err(refuse(
+            "tolerant.section",
+            format!("an edge of the result leaves its face by {after:.1e} mm"),
+        ));
+    }
     Ok(Outcome::Joined(out))
 }
 

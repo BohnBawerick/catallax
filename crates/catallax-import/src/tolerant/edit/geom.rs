@@ -1261,6 +1261,16 @@ impl Surface {
             }
         }
     }
+    /// The foot of a point that is known to be on the surface, but for a
+    /// tolerance. A search from the last foot may stay on another turn of a
+    /// thread or at a pole, so one that ends far off looks again everywhere.
+    pub fn foot_on(&self, p: V, seed: Option<Uv>, tol: f64) -> Foot {
+        let foot = self.foot(p, seed);
+        if seed.is_some() && foot.signed.abs() > 1e-5 + 2.0 * tol {
+            return self.foot(p, None);
+        }
+        foot
+    }
     /// The foot on a turned curve, between two of the curve's parameters.
     fn turned_foot(
         &self,

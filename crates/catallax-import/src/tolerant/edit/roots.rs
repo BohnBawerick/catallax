@@ -1,6 +1,8 @@
 //! Where a curve goes through a surface.
 
-use super::geom::{Curve, Surface, dot, norm};
+use catallax_numbers::{Decider, Refusal};
+
+use super::geom::{Curve, Surface, dot, mul, norm, sub, unit};
 
 /// One meeting of a curve with a surface.
 #[derive(Clone, Copy, Debug)]
@@ -14,8 +16,8 @@ pub(crate) struct Hit {
 #[derive(Clone, Copy, Debug)]
 struct Reading {
     t: f64,
-    /// The signed distance and its slope over the parameter. A point beside
-    /// a border of the surface has no slope.
+    /// The signed distance and its slope over the parameter. A point on a
+    /// border of the surface has no slope.
     signed: f64,
     slope: Option<f64>,
     speed: f64,
@@ -32,10 +34,17 @@ struct Reading {
 /// ray). What is left is halved until the cubic through its ends, with their
 /// slopes, also gives its middle; the cubic then says where the distance
 /// turns. No size of a feature is assumed, so none is too small to find.
-pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: f64) -> Vec<Hit> {
+pub(crate) fn crossings(
+    curve: &Curve,
+    range: [f64; 2],
+    surface: &Surface,
+    tol: f64,
+    dec: &mut Decider,
+) -> Result<Vec<Hit>, Refusal> {
+    dec.charge_work(1)?;
     let mut hits: Vec<Hit> = Vec::new();
     if range[0] >= range[1] {
-        return hits;
+        return Ok(hits);
     }
     if let (Curve::Line { o, d }, Surface::Plane(f)) = (curve, surface) {
         let speed = dot(*d, f.z);
@@ -45,7 +54,7 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
             if t >= range[0] && t <= range[1] {
                 hits.push(Hit { t, through: true });
             }
-            return hits;
+            return Ok(hits);
         }
         if height.abs() <= tol {
             hits.push(Hit {
@@ -53,17 +62,23 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
                 through: false,
             });
         }
-        return hits;
+        return Ok(hits);
     }
     // The nearest point of the whole surface each time: a search that goes on
     // from the last foot stays on one turn of a thread.
     let mut read = |t: f64| -> Reading {
         let (p, d) = curve.at(t);
         let foot = surface.foot(p, None);
+        // Beside a border the distance grows straight away from it.
+        let normal = if foot.border {
+            unit(sub(p, surface.point(foot.uv))).map(|n| mul(n, foot.signed.signum()))
+        } else {
+            Some(foot.normal)
+        };
         Reading {
             t,
             signed: foot.signed,
-            slope: (!foot.border).then(|| dot(foot.normal, d)),
+            slope: normal.map(|n| dot(n, d)),
             speed: norm(d),
         }
     };
@@ -78,7 +93,9 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
     let mut stack: Vec<[Reading; 2]> = ends.windows(2).map(|w| [w[0], w[1]]).collect();
     stack.reverse();
     let mut flat: Vec<[f64; 2]> = Vec::new();
+    let whole = range[1] - range[0];
     while let Some([a, b]) = stack.pop() {
+        dec.charge_work(1)?;
         let m = read(0.5 * (a.t + b.t));
         let step = b.t - a.t;
         // The length of either half, with room for a speed that changes.
@@ -88,6 +105,19 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
                 && 0.5 * (x.signed.abs() + y.signed.abs() - half) > tol
         };
         if clear(&a, &m) && clear(&m, &b) {
+            continue;
+        }
+        // A short stretch that keeps to the surface lies on it. Along a border
+        // of the surface the distance has no slope to say so.
+        let on = |x: &Reading| x.signed.abs() <= 2.0 * tol;
+        if 16.0 * step <= whole
+            && on(&a)
+            && on(&m)
+            && on(&b)
+            && on(&read(0.5 * (a.t + m.t)))
+            && on(&read(0.5 * (m.t + b.t)))
+        {
+            lie(&mut flat, a.t, b.t);
             continue;
         }
         // Shorter than the tolerance, a stretch has one side or none.
@@ -111,12 +141,7 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
             // Between one tolerance and two, near and clear are both right,
             // so a stretch at just the tolerance is decided too.
             if most + off <= 2.0 * tol {
-                match flat.last_mut() {
-                    Some(last) if (a.t - last[1]).abs() <= 1e-12 * (1.0 + a.t.abs()) => {
-                        last[1] = b.t;
-                    }
-                    _ => flat.push([a.t, b.t]),
-                }
+                lie(&mut flat, a.t, b.t);
                 continue;
             }
             let turns = [da, dm, db]
@@ -164,7 +189,7 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
         if small {
             let changed = change(&mut |t| read(t).signed, [a, b], tol);
             if changed.is_none() && m.signed.abs() <= tol {
-                flat.push([a.t, b.t]);
+                lie(&mut flat, a.t, b.t);
             }
             hits.extend(changed);
             continue;
@@ -186,7 +211,15 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
         }
         same
     });
-    hits
+    Ok(hits)
+}
+
+/// Adds a stretch that lies on the surface to the one before it.
+fn lie(flat: &mut Vec<[f64; 2]>, from: f64, to: f64) {
+    match flat.last_mut() {
+        Some(last) if (from - last[1]).abs() <= 1e-12 * (1.0 + from.abs()) => last[1] = to,
+        _ => flat.push([from, to]),
+    }
 }
 
 /// The change of side between two readings with none or one between them.

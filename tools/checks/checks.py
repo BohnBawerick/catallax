@@ -743,7 +743,7 @@ def replay(args):
         if index in base:
             rows.append(graded(driver, release, index, base[index], (manifest, directory),
                                inputs[index].get('problem')))
-        else:
+        elif answer_sha256 == accepted['accepted_answer_sha256']:
             rows.append(grade.row(f'replay/{index}', 'same', ''))
         if response['work']['used'] > 100_000_000:
             cause = 'above 100M work'

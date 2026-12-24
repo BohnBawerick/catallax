@@ -675,7 +675,7 @@ pub(crate) fn blend(
     // Joining may have renumbered nothing: it only drops edges.
     chosen.retain(|(e, _)| users(&out)[*e].len() == 2);
     let runs = runs(&out, &chosen, &kind)?;
-    if std::env::var("DEBUG").is_ok() { eprintln!("runs {:?} used {}", runs.iter().map(Vec::len).collect::<Vec<_>>(), catallax_numbers::current_operation_work().used); }
+    if std::env::var("DEBUG").is_ok() { for r in &runs { for (e, f) in r { let x = &out.edges[*e]; eprintln!("run edge {e} face {f} {:?} {:?} ends {:?} {:?} faces {:?}", format!("{:?}", x.curve).chars().take(160).collect::<String>(), x.range, x.ends, x.ends.map(|v| out.vertices[v].p), users(&out)[*e].iter().map(|(f, _)| format!("{:?}", out.faces[*f].surface).chars().take(230).collect::<String>()).collect::<Vec<_>>()); } } eprintln!("runs {:?} used {}", runs.iter().map(Vec::len).collect::<Vec<_>>(), catallax_numbers::current_operation_work().used); }
     let mut fresh: BTreeSet<usize> = BTreeSet::new();
     for run in runs {
         dec.charge_work(200 * run.len() as u64)?;
@@ -1285,7 +1285,7 @@ fn end_on(
     let (own, far) = (e.range[k], e.range[1 - k]);
     let at = e.curve.refine(p, e.curve.project(p, own), None);
     let gap = dist(e.curve.point(at), p);
-    if gap > 1e-5 + 2.0 * e.tol {
+    if gap > 1e-5 + 2.0 * (e.tol + before.vertices[v].tol) {
         return Err(kind.end(format!(
             "the strip misses the edge beside it by {gap:.2e} mm"
         )));

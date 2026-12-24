@@ -10,6 +10,8 @@
 //! faces, and a Boolean only deals the parts of the faces out again: the sums
 //! agree for a cut that was lost and for a hollow that sticks out of its body.
 
+use std::collections::BTreeSet;
+
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::{JOIN, Kind};
@@ -53,21 +55,37 @@ fn between(passes: &[(&Read<'_>, Vec<Pass>)]) -> Vec<f64> {
     out
 }
 
+/// A point of a part of a face, and the face where the part is all of it: the
+/// body it is of and its number there.
+pub(super) type Mark = (V, Option<[usize; 2]>);
+
 /// Checks what a Boolean of two bodies gave along a line through each point:
-/// `result` are the bodies that are kept, none for nothing.
+/// `result` are the bodies that are kept, none for nothing. A face that nothing
+/// cuts is kept or dropped as one, so one line through it is enough, wherever
+/// the line meets it.
 pub(super) fn agrees(
     [a, b]: [&Read<'_>; 2],
     kind: Kind,
     result: &[&Read<'_>],
-    points: &[V],
+    points: &[Mark],
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    for p in points {
+    let mut met: BTreeSet<[usize; 2]> = BTreeSet::new();
+    for (p, whole) in points {
+        if whole.is_some_and(|face| met.contains(&face)) {
+            continue;
+        }
         'rays: for dir in rays() {
             let mut lines: Vec<(&Read<'_>, Vec<Pass>)> = Vec::new();
             for read in [a, b].into_iter().chain(result.iter().copied()) {
-                let Some(passes) = read.passes(*p, dir, f64::NEG_INFINITY, dec)? else {
-                    continue 'rays;
+                // A body that is kept as it is has been read already.
+                let known = lines.iter().find(|(other, _)| std::ptr::eq(*other, read));
+                let passes = match known {
+                    Some((_, passes)) => passes.clone(),
+                    None => match read.passes(*p, dir, f64::NEG_INFINITY, dec)? {
+                        Some(passes) => passes,
+                        None => continue 'rays,
+                    },
                 };
                 lines.push((read, passes));
             }
@@ -91,6 +109,9 @@ pub(super) fn agrees(
                         ),
                     ));
                 }
+            }
+            for (body, (_, passes)) in lines[..2].iter().enumerate() {
+                met.extend(passes.iter().map(|pass| [body, pass.face]));
             }
             break;
         }

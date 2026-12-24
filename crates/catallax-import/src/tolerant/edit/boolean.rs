@@ -1338,13 +1338,16 @@ fn pair(
     });
     // A point of every part of a face that is near the other body. The result is
     // checked along a line through each.
-    let mut points: Vec<V> = Vec::new();
+    let mut points: Vec<check::Mark> = Vec::new();
     for region in &all {
         let near = work.reads[1 - region.side].bounds.grown(JOIN);
         if near.meets(&work.reads[region.side].boxes[region.face]) {
             dec.charge_work(4)?;
             let inside = points_in(&work.reads[region.side], region);
-            points.extend(inside.into_iter().find(|p| near.holds(*p)));
+            let whole = region.chart.is_none();
+            let face = whole.then_some([region.side, region.face]);
+            let point = inside.into_iter().find(|p| near.holds(*p));
+            points.extend(point.map(|p| (p, face)));
         }
     }
     if !meet {

@@ -1106,6 +1106,40 @@ fn dips(
     Ok(found)
 }
 
+/// Whether no part of a box has a point of both surfaces.
+///
+/// A distance changes no faster than the way between two points, so a surface
+/// farther from the middle of a box than its corners are is not in it. The box
+/// is halved until every part is clear, or until one is so small that the
+/// surfaces have to be followed.
+fn apart(a: &Surface, b: &Surface, bounds: &Bounds, dec: &mut Decider) -> Result<bool, Refusal> {
+    const HALVINGS: u32 = 9;
+    let mut stack = vec![(*bounds, 0)];
+    while let Some((part, depth)) = stack.pop() {
+        dec.charge_work(1)?;
+        let middle = mid(part.low, part.high);
+        let reach = 0.5 * part.size() + TOUCH;
+        if [a, b]
+            .iter()
+            .any(|s| s.foot(middle, None).signed.abs() > reach)
+        {
+            continue;
+        }
+        if depth == HALVINGS {
+            return Ok(false);
+        }
+        let wide = |i: &usize| part.high[*i] - part.low[*i];
+        let i = (0..3)
+            .max_by(|i, j| wide(i).total_cmp(&wide(j)))
+            .unwrap_or(0);
+        let (mut low, mut high) = (part, part);
+        low.high[i] = middle[i];
+        high.low[i] = middle[i];
+        stack.extend([(low, depth + 1), (high, depth + 1)]);
+    }
+    Ok(true)
+}
+
 /// What two surfaces share inside a box. `known` are points already found on
 /// both.
 pub(crate) fn sections(
@@ -1135,6 +1169,13 @@ pub(crate) fn sections(
         });
     }
     let mut touch = Vec::new();
+    if known.is_empty() && apart(a, b, bounds, dec)? {
+        return Ok(Shared {
+            curves: Vec::new(),
+            corners: Vec::new(),
+            touch,
+        });
+    }
     let size = bounds.size();
     let bound = (1e-4 * size).clamp(5e-7, super::boolean::FIT);
     let mut walk = Walk {

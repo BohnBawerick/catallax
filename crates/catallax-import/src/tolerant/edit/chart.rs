@@ -66,7 +66,7 @@ impl Chart {
         let points: Vec<V> = pieces
             .iter()
             .flat_map(|(_, curve, [a, b])| {
-                (0..=8).map(move |k| curve.point(a + (b - a) * f64::from(k) / 8.0))
+                (0..=48).map(move |k| curve.point(a + (b - a) * f64::from(k) / 48.0))
             })
             .collect();
         let surface = &Arc::new(face.surface.away_from(&points));

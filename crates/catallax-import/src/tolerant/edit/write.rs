@@ -264,9 +264,9 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
         .iter()
         .flat_map(|u| {
             let e = &solid.edges[u.edge];
-            (0..=8).map(|k| {
+            (0..=48).map(|k| {
                 e.curve
-                    .point(e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 8.0)
+                    .point(e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0)
             })
         })
         .collect();

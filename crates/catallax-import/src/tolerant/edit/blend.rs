@@ -912,7 +912,6 @@ fn replace(
         let own = &mut solid.edges[edge];
         own.range[k] = t;
         own.ends[k] = made;
-        fresh.insert(edge);
         cut.push((edge, v, t, made));
         Ok(made)
     };
@@ -1069,6 +1068,7 @@ fn replace(
             }
         }
     }
+    fresh.extend(cut.iter().map(|(edge, ..)| *edge));
     // The rails, and the faces beside the run.
     for (n, part) in parts.iter().enumerate() {
         let mut row_uses: Vec<Use> = Vec::new();

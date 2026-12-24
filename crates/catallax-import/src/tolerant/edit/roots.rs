@@ -135,6 +135,11 @@ pub(crate) fn crossings(
         if clear(&a, &m) && clear(&m, &b) {
             continue;
         }
+        // The same bound says when all of a stretch is near.
+        if m.signed.abs() + half <= 2.0 * tol {
+            lie(&mut flat, a.t, b.t);
+            continue;
+        }
         // A short stretch that keeps to the surface lies on it. Along a border
         // of the surface the distance has no slope to say so.
         let on = |x: &Reading| x.signed.abs() <= 2.0 * tol;

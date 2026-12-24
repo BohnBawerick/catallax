@@ -745,9 +745,12 @@ fn a_drill_tip_may_lie_on_a_wall() {
     let flat = tool_solid(&cube(["0", "-5", "-5"], ["9", "10", "10"]));
     let post = tool_solid(&rod(["0", "0", "-5"], "4", "10"));
     let tip = |x: &str| tool_solid(&cone(UP, [x, "0", "-1"], ["2", "0", "3"]));
+    // Pointing down, with its tip on the edge below the flat wall.
+    let down = tool_solid(&cone([0, 1, 0, 0], ["0", "0.3", "-2"], ["2", "0", "3"]));
     let mut wrong = Vec::new();
     for (name, target, tool) in [
         ("a flat wall through the axis", &flat, &tip("0")),
+        ("a tip on an edge", &flat, &down),
         ("a round wall through the tip", &post, &tip("4")),
         ("a round wall beside the tip", &post, &tip("3.9")),
     ] {

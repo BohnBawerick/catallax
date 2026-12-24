@@ -59,7 +59,7 @@ pub(super) fn retained_refusal(
     use crate::geometry_source::{Geometry, Surface as SourceSurface};
     if matches!(
         source.source().geometry(source.entity(), dec)?,
-        Geometry::Surface(SourceSurface::Torus(_, _, _))
+        Geometry::Surface(SourceSurface::Torus(..))
     ) {
         return Err(Refusal::new(
             "import.toroidal-sheet-unverified",

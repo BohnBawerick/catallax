@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::geometry_source::{
     AnalyticProjection, AngleUnit, Binary64Chart, CoordinateSpace, EnclosingChart, EntityId, KEPT,
-    MappingError, ParameterChart, ParsedStep, Patch,
+    MappingError, ParameterChart, ParsedStep, Patch, rules,
 };
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -206,7 +206,7 @@ pub(crate) fn sample_station([start, end]: [f64; 2], station: usize, stations: u
             start * (1.0 - fraction) + end * fraction
         }
     };
-    parameter.clamp(start.min(end), start.max(end))
+    rules::held(parameter, [start.min(end), start.max(end)])
 }
 
 impl Carrier {
@@ -1248,6 +1248,7 @@ pub struct NativeSurface(
     [Option<f64>; 2],
     Option<FamilySeeds>,
     Option<Box<AnalyticProjection>>,
+    bool,
 );
 impl NativeLocation {
     /// Whether both name the same chart and the same parameter bits, so a
@@ -1270,7 +1271,7 @@ impl NativeSurface {
             .surface_charts(entity, length_mm, angles.clone(), dec)
             .map_err(mapped)?;
         let carrier = Carrier::new(entity, charts, 2, CoordinateSpace::Millimetres, &angles)?;
-        let periodic = surface_periodic_axes(source, entity, dec)?;
+        let (periodic, back) = surface_periodic_axes(source, entity, dec)?;
         let periods = periodic.map(|periodic| periodic.then_some(carrier.period));
         let family =
             FamilySeeds::from_source(source, entity, length_mm, &angles, dec).map_err(mapped)?;
@@ -1278,7 +1279,7 @@ impl NativeSurface {
             .analytic_projection(SAMPLE_BITS.min(dec.policy().max_precision_bits), dec)
             .map_err(mapped)?
             .map(Box::new);
-        Ok(Self(carrier, periods, family, analytic))
+        Ok(Self(carrier, periods, family, analytic, back))
     }
     /// This surface for display. See [`DisplaySurface`].
     pub fn for_display(&self, dec: &mut Decider) -> Result<DisplaySurface, Error> {
@@ -1287,7 +1288,14 @@ impl NativeSurface {
             self.1,
             self.2.clone(),
             None,
+            self.4,
         )))
+    }
+    /// Whether the source surface's normal is against that of its u and v, as
+    /// a face's own sense must be read: a trim can turn a surface over and
+    /// keeps its parameters.
+    pub fn faces_back(&self) -> bool {
+        self.4
     }
     /// Original source surface identity.
     pub fn source(&self) -> EntityId {
@@ -1546,9 +1554,15 @@ impl DisplayCurve {
     }
 }
 
-/// A physical source curve, independent of any finite-edge certificate.
+/// How near the ends of a curve are where it closes, in millimetres. The
+/// binary64 reader asks the same.
+pub(super) const CLOSES_MM: f64 = 1e-4;
+
+/// A physical source curve, independent of any finite-edge certificate:
+/// whether it repeats with the angular period, and whether it runs against its
+/// parameter.
 #[derive(Debug)]
-pub struct NativeCurve(Carrier, bool);
+pub struct NativeCurve(Carrier, bool, bool);
 impl NativeCurve {
     /// Compile physical source curves without monotonicity or embedding gates.
     pub fn from_source(
@@ -1561,15 +1575,16 @@ impl NativeCurve {
         let charts = source
             .curve_charts(entity, length_mm, angles.clone(), dec)
             .map_err(mapped)?;
-        let angular = angular_curve(source, entity, dec)?;
+        let (angular, back) = angular_curve(source, entity, dec)?;
         Ok(Self(
             Carrier::new(entity, charts, 1, CoordinateSpace::Millimetres, &angles)?,
             angular,
+            back,
         ))
     }
     /// This curve for display. See [`DisplayCurve`].
     pub fn for_display(&self, dec: &mut Decider) -> Result<DisplayCurve, Error> {
-        Ok(DisplayCurve(Self(self.0.for_display(dec)?, self.1)))
+        Ok(DisplayCurve(Self(self.0.for_display(dec)?, self.1, self.2)))
     }
     /// Original curve identity.
     pub fn source(&self) -> EntityId {
@@ -1585,78 +1600,75 @@ impl NativeCurve {
     }
     /// Resolve an original source parameter to its native knot span.
     pub fn location(&self, parameter: f64) -> Result<NativeLocation, Error> {
-        self.0
-            .periodic_location([parameter, 0.0], [self.1.then_some(self.0.period), None])
+        let mut location = self.0.periodic_location(
+            [self.over_the_start(parameter), 0.0],
+            [self.1.then_some(self.0.period), None],
+        )?;
+        location.parameters[0] = parameter;
+        Ok(location)
     }
     /// Source angular period for periodic analytic curves.
     pub fn angular_period(&self) -> f64 {
         self.0.period
     }
     /// Resolve a finite source EDGE_CURVE traversal from fitted endpoint
-    /// parameters. Closed analytic curves use the source angular period;
-    /// closed splines use their declared finite native domain.
+    /// parameters, as [`rules::edge_range`] says. A curve that closes without
+    /// repeating is seen to by the points at its limits.
     pub fn finite_range(
         &self,
-        mut endpoints: [f64; 2],
+        endpoints: [f64; 2],
         same_sense: bool,
         closed: bool,
+        dec: &mut Decider,
     ) -> Result<[f64; 2], Error> {
-        if self.1 {
-            endpoints = endpoints.map(|parameter| parameter.rem_euclid(self.0.period));
+        let extent = rules::Extent {
+            turn: self.1.then_some(self.0.period),
+            limits: self.limits(),
+        };
+        if closed && extent.turn.is_none() && extent.limits.is_none() {
+            return Err(broken(
+                "closed edge has no finite or periodic source curve domain",
+            ));
         }
-        if closed {
-            if self.1 {
-                return Ok(if same_sense {
-                    [endpoints[0], endpoints[0] + self.0.period]
-                } else {
-                    [endpoints[0] + self.0.period, endpoints[0]]
-                });
-            }
-            let mut domain: Option<[f64; 2]> = None;
-            for chart in &self.0.charts {
-                if let [Some(low), Some(high)] = &chart.domain()[0] {
-                    let low = low.to_f64_nearest();
-                    let high = high.to_f64_nearest();
-                    domain = Some(match domain {
-                        None => [low, high],
-                        Some([a, b]) => [a.min(low), b.max(high)],
-                    });
-                }
-            }
-            return if let Some([low, high]) = domain {
-                Ok(if same_sense { [low, high] } else { [high, low] })
-            } else {
-                Err(broken(
-                    "closed edge has no finite or periodic source curve domain",
-                ))
-            };
+        let forward = same_sense != self.2;
+        rules::edge_range(endpoints, forward, closed, &extent, || {
+            let [low, high] = extent.limits.expect("only a curve with limits is asked");
+            let [low, high] = [
+                self.sample(self.location(low)?, dec)?,
+                self.sample(self.location(high)?, dec)?,
+            ];
+            Ok(distance(low.point_mm, high.point_mm)
+                <= CLOSES_MM + low.uncertainty_mm + high.uncertainty_mm)
+        })
+    }
+    /// The parameters the curve has, over all its charts, if it ends.
+    fn limits(&self) -> Option<[f64; 2]> {
+        self.0
+            .limits
+            .iter()
+            .try_fold(
+                [f64::INFINITY, f64::NEG_INFINITY],
+                |[low, high], limits| match limits.bounds[0] {
+                    [Some(from), Some(to)] => Some([low.min(from), high.max(to)]),
+                    _ => None,
+                },
+            )
+    }
+    /// A parameter past the limits as [`Self::finite_range`] gives one for an
+    /// edge over the start of a curve that closes.
+    fn over_the_start(&self, parameter: f64) -> f64 {
+        match self.limits() {
+            Some(limits) if !self.1 => rules::over_the_start(limits, parameter),
+            _ => parameter,
         }
-        if self.1 {
-            let period = self.0.period;
-            if same_sense {
-                endpoints[1] += ((endpoints[0] - endpoints[1]) / period).floor().max(0.0) * period;
-                if endpoints[1] <= endpoints[0] {
-                    endpoints[1] += period;
-                }
-            } else {
-                endpoints[1] -= ((endpoints[1] - endpoints[0]) / period).floor().max(0.0) * period;
-                if endpoints[1] >= endpoints[0] {
-                    endpoints[1] -= period;
-                }
-                if endpoints[1] < 0.0 {
-                    endpoints[0] += period;
-                    endpoints[1] += period;
-                }
-            }
-        }
-        Ok(endpoints)
     }
     /// One physical curve sample.
     pub fn sample(
         &self,
-        location: NativeLocation,
+        mut location: NativeLocation,
         dec: &mut Decider,
     ) -> Result<NativeSample, Error> {
+        location.parameters[0] = self.over_the_start(location.parameters[0]);
         self.0
             .periodic_sample(location, [self.1.then_some(self.0.period), None], dec)
     }
@@ -1681,60 +1693,51 @@ impl NativeCurve {
     }
 }
 
+/// Which parameters of a surface repeat with the angular period, and whether it
+/// faces back ([`ParsedStep::surface_faces_back`], read in the same walk).
 fn surface_periodic_axes(
     source: &ParsedStep,
-    mut entity: EntityId,
+    entity: EntityId,
     dec: &mut Decider,
-) -> Result<[bool; 2], Error> {
-    use crate::geometry_source::{Geometry, Surface};
-    for _ in 0..32 {
-        match source.geometry(entity, dec)? {
-            Geometry::Surface(Surface::Cylinder(..) | Surface::Cone(..) | Surface::Sphere(..)) => {
-                return Ok([true, false]);
-            }
-            Geometry::Surface(Surface::Torus(..)) => return Ok([true; 2]),
-            Geometry::Surface(Surface::Extrusion(curve, _)) => {
-                return Ok([angular_curve(source, curve, dec)?, false]);
-            }
-            Geometry::Surface(Surface::Revolution(curve, _)) => {
-                return Ok([true, angular_curve(source, curve, dec)?]);
-            }
-            Geometry::Surface(
-                Surface::Replica(parent, _)
-                | Surface::Offset(parent, ..)
-                | Surface::CurveBounded(parent, ..),
-            ) => entity = parent,
-            _ => return Ok([false; 2]),
+) -> Result<([bool; 2], bool), Error> {
+    use crate::geometry_source::Surface;
+    let (surface, back) = source.surface_inside(entity, |_| true, dec)?;
+    let (periodic, turned) = match surface {
+        Surface::Cylinder(..) | Surface::Cone(..) | Surface::Sphere(..) => ([true, false], false),
+        Surface::Torus(..) => ([true; 2], false),
+        Surface::Extrusion(curve, _) => {
+            let (angular, back) = angular_curve(source, curve, dec)?;
+            ([angular, false], back)
         }
-    }
-    Err(broken("cyclic or excessive surface wrappers"))
+        Surface::Revolution(curve, _) => {
+            let (angular, back) = angular_curve(source, curve, dec)?;
+            ([true, angular], back)
+        }
+        _ => ([false; 2], false),
+    };
+    Ok((periodic, back != turned))
 }
 
+/// Whether a curve repeats with the angular period, and whether it runs
+/// against its parameter.
 fn angular_curve(
     source: &ParsedStep,
-    mut entity: EntityId,
+    entity: EntityId,
     dec: &mut Decider,
-) -> Result<bool, Error> {
-    use crate::geometry_source::{Curve, Geometry};
-    for _ in 0..32 {
-        match source.geometry(entity, dec)? {
-            Geometry::Curve(Curve::Circle(..) | Curve::Ellipse(..)) => return Ok(true),
-            Geometry::Curve(
-                Curve::Replica(parent, _)
-                | Curve::Offset3d(parent, ..)
-                | Curve::SurfaceCurve(parent, ..),
-            ) => entity = parent,
-            Geometry::Curve(Curve::Pcurve(_, representation)) => {
-                let representation = source.representation(representation)?;
-                if representation.items.len() != 1 {
-                    return Ok(false);
-                }
-                entity = representation.items[0];
-            }
-            _ => return Ok(false),
+) -> Result<(bool, bool), Error> {
+    use crate::geometry_source::Curve;
+    let (mut curve, mut back) = source.curve_inside(entity, |_| true, dec)?;
+    if let Curve::Pcurve(_, representation) = curve {
+        // Its curve is in the surface's parameters and holds no other PCURVE.
+        match source.representation(representation)?.items.as_slice() {
+            [item] => (curve, back) = source.curve_inside(*item, |_| true, dec)?,
+            _ => return Ok((false, back)),
         }
     }
-    Err(broken("cyclic or excessive curve wrappers"))
+    Ok((
+        matches!(curve, Curve::Circle(..) | Curve::Ellipse(..)),
+        back,
+    ))
 }
 
 /// A source PCURVE. Its values are UV coordinates, never Cartesian millimetres.
@@ -1752,7 +1755,7 @@ impl NativeUvCurve {
         let charts = source
             .curve_charts(entity, length_mm, angles.clone(), dec)
             .map_err(mapped)?;
-        let angular = angular_curve(source, entity, dec)?;
+        let (angular, _) = angular_curve(source, entity, dec)?;
         Ok(Self(
             Carrier::new(
                 entity,

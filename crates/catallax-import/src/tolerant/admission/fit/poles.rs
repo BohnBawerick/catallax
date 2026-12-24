@@ -82,14 +82,14 @@ pub(super) fn insert(
     context: &mut Context<'_>,
     body: &mut TolerantBody,
     evidence: &mut TolerantEvidence,
-    pole_faces: &std::collections::BTreeSet<String>,
+    pole_faces: Option<&std::collections::BTreeSet<String>>,
     dec: &mut Decider,
 ) -> Result<usize, Error> {
     let mut inserted = 0;
     for shell in 0..body.shells.len() {
         for face in 0..body.shells[shell].faces.len() {
             let name = body.shells[shell].faces[face].name.clone();
-            if !context.repair_boundaries && !pole_faces.contains(&name) {
+            if pole_faces.is_some_and(|faces| !faces.contains(&name)) {
                 continue;
             }
             let Some(entity) = id(&name) else {

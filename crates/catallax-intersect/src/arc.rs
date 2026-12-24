@@ -60,16 +60,19 @@ fn open_ends(
     to: Option<PointId>,
     dec: &mut Decider,
 ) -> Result<(Point3, Point3), Refusal> {
-    let (a, b) = (
-        from.expect("open curve needs start"),
-        to.expect("open curve needs end"),
-    );
+    // Both come from a model, which may have been read from a broken file.
+    let refused = |detail: &'static str| Refusal::new("intersect.open-arc", detail);
+    let (Some(a), Some(b)) = (from, to) else {
+        return Err(refused("an open curve needs both finite arc endpoints"));
+    };
     match query::order(geom, c, a, b, dec) {
         catallax_numbers::Outcome::Proven(catallax_numbers::StrictOrder::Less) => {
             Ok((geom.position(a), geom.position(b)))
         }
         catallax_numbers::Outcome::Proven(_) | catallax_numbers::Outcome::ProvenCoincident(_) => {
-            panic!("open curve endpoints must be ordered")
+            Err(refused(
+                "open curve endpoints oppose its natural parameter direction",
+            ))
         }
         catallax_numbers::Outcome::NotExact(n) => Err(Refusal::from(n)),
         catallax_numbers::Outcome::Refused(e) => Err(e),

@@ -88,7 +88,9 @@ fn intersection(
             p[0] + (aw * bb - bw * ab) / determinant,
             p[1] + (aw * ab - bw * aa) / determinant,
         ];
-        let next = std::array::from_fn(|axis| next[axis].clamp(limits[axis][0], limits[axis][1]));
+        let next = std::array::from_fn(|axis| {
+            crate::geometry_source::rules::held(next[axis], limits[axis])
+        });
         if next.map(f64::to_bits) == p.map(f64::to_bits) {
             return Ok(None);
         }

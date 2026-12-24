@@ -2,7 +2,9 @@
 mod common;
 use catallax_import::{
     ImportRefusal,
-    geometry_source::{Curve, Geometry, KnotData, ParsedStep, Surface, TrimmingPreference},
+    geometry_source::{
+        Curve, Geometry, KnotData, ParsedStep, RingPart, Surface, TrimmingPreference,
+    },
 };
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 
@@ -328,7 +330,7 @@ fn native_mapping_preserves_wrappers_and_complete_torus_definition() {
     assert!(s.native_curve(7, &q("1"), &mut dec).is_err());
     assert_eq!(
         geometry(&s, 3),
-        Geometry::Surface(Surface::Torus(2, q("1"), q("2")))
+        Geometry::Surface(Surface::Torus(2, q("1"), q("2"), RingPart::Whole))
     );
 }
 
@@ -404,7 +406,7 @@ fn parameter_charts_evaluate_conics_sweeps_offsets_replicas_and_spindle_sheet() 
             assert!((coordinate.hi() - coordinate.lo()) < q("0.000000000001"));
         }
         if id == 19 {
-            for (value, expected) in value.iter().zip(["3", "10.5", "16.5"]) {
+            for (value, expected) in value.iter().zip(["2", "22", "36"]) {
                 assert!(value.lo() <= q(expected) && value.hi() >= q(expected));
             }
         }

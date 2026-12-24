@@ -244,16 +244,19 @@ fn translated_bore() -> String {
 #[test]
 fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
     let source = translated_bore();
-    // The default native opening already refuses this translation on main:
-    // its sampled self-loop endpoints cannot prove closure within 1e-7 mm.
+    // Sampled at the initial precision, the self-loop endpoints of this
+    // translation cannot prove closure within 1e-7 mm. The opening takes the
+    // loop at the width binary64 has there, so the numerical body that
+    // replaces it has a native one behind it.
     let mut dec = Decider::default();
     let default = open_for_selected_export(&source);
-    assert!(matches!(default.bodies[0].storage, Storage::Numerical(_)));
-    assert_eq!(
-        default.export_step_document(&mut dec).unwrap_err().code,
-        "step.numerical-rounding-limit"
-    );
-    // This opening accepts the native self-loop. Do not loosen the numerical
+    assert!(matches!(
+        default.bodies[0].storage,
+        Storage::PromotedNative(..)
+    ));
+    let selected = default.export_step_document(&mut dec).unwrap();
+    assert_eq!(selected.bodies()[0].proof, "native_sampled");
+    // This opening accepts the loop as measured. Do not loosen the numerical
     // writer: the same 17-digit token still misses the vertex by 4e-7 mm.
     let opened = open_with_options(
         &source,
@@ -419,8 +422,11 @@ fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
     });
     let native = native.unwrap();
     assert!(!price.exhausted);
+    // The export above has read some of its source already, so this one gets an
+    // opening of its own, as the priced one did.
+    let fresh = open_for_selected_export(&source);
     let (coarse, work) = with_operation_budget(price.used, || {
-        opened.compose_selected_step(&mut Decider::default(), Some(1), &[])
+        fresh.compose_selected_step(&mut Decider::default(), Some(1), &[])
     });
     let coarse = coarse.unwrap();
     assert!(!work.exhausted);

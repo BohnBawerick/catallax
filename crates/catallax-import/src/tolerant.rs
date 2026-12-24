@@ -22,6 +22,7 @@ pub mod healing;
 pub mod native;
 /// Per-body admission with retained surface representations on solid refusal.
 pub mod opened;
+pub(crate) mod plain;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
     geometry_source::{EntityId, ParsedStep},

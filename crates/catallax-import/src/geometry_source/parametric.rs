@@ -4,6 +4,7 @@ mod analytic;
 use super::enclosure::{EnclosingChart, Local};
 use super::expression::{self as ex, Expr, Triple};
 use super::*;
+use crate::tolerant::plain::{Piece, PlainReader};
 pub(crate) use analytic::AnalyticProjection;
 use analytic::{AnalyticChart, Kind};
 use catallax_numbers::{Ball, Interval, Rational, Refusal};
@@ -432,6 +433,13 @@ impl Binary64Chart {
     }
 }
 
+/// A composite the plain reader cannot lay out.
+fn unread(cause: crate::tolerant::Error) -> MappingError {
+    match cause {
+        crate::tolerant::Error::Numerical(refusal) => refusal.into(),
+        crate::tolerant::Error::Source(refusal) => refusal.into(),
+    }
+}
 fn error(detail: &str) -> MappingError {
     Refusal::new("import.geometry-parameter-mapping", detail).into()
 }
@@ -489,6 +497,8 @@ impl ParsedStep {
             length_mm: length_mm.clone(),
             angles,
             active: BTreeSet::new(),
+            inputs: [Expr::parameter(0), Expr::parameter(1)],
+            backwards: [false; 2],
         }
         .curve(id, 0, dec)
     }
@@ -506,6 +516,8 @@ impl ParsedStep {
             length_mm: length_mm.clone(),
             angles,
             active: BTreeSet::new(),
+            inputs: [Expr::parameter(0), Expr::parameter(1)],
+            backwards: [false; 2],
         }
         .surface(id, dec)
     }
@@ -515,14 +527,37 @@ struct Compiler<'a> {
     length_mm: Rational,
     angles: AngleUnit,
     active: BTreeSet<EntityId>,
+    /// The parameters of the carrier being read, in those of the whole: its
+    /// own, or where a composite puts its pieces.
+    inputs: [Expr; 2],
+    /// Whether a parameter runs against the whole's.
+    backwards: [bool; 2],
 }
 impl Compiler<'_> {
+    /// Reads with `axis` running over one piece of a composite, and puts what
+    /// was read on the piece's part of the whole's parameter.
+    fn piece<T>(
+        &mut self,
+        axis: usize,
+        piece: &Piece,
+        read: impl FnOnce(&mut Self) -> Result<T, MappingError>,
+    ) -> Result<T, MappingError> {
+        let slope = piece.slope();
+        let own = &piece.run[0] - &(&slope * &piece.whole[0]);
+        let input = Expr::rational(own).add(&self.inputs[axis].mul(&Expr::rational(slope.clone())));
+        let outer = (
+            std::mem::replace(&mut self.inputs[axis], input),
+            self.backwards[axis],
+        );
+        self.backwards[axis] ^= slope < Rational::zero();
+        let result = read(self);
+        (self.inputs[axis], self.backwards[axis]) = outer;
+        result
+    }
     fn enter(&mut self, id: EntityId, dec: &mut Decider) -> Result<(), MappingError> {
         dec.charge_work(1)?;
-        if self.active.len() >= 128 || !self.active.insert(id) {
-            return Err(error(
-                "cyclic or excessively deep intrinsic geometry references",
-            ));
+        if self.active.len() > rules::NESTED || !self.active.insert(id) {
+            return Err(rules::too_deep(id).into());
         }
         Ok(())
     }
@@ -549,8 +584,7 @@ impl Compiler<'_> {
         dec: &mut Decider,
     ) -> Result<ParameterChart, MappingError> {
         let frame = self.frame(placement, dec)?;
-        let u = Expr::parameter(0);
-        let v = Expr::parameter(1);
+        let [u, v] = self.inputs.clone();
         let length = Expr::rational(self.length_mm.clone());
         let angle = self.angles.factor();
         let a = u.mul(&angle);
@@ -628,7 +662,10 @@ impl Compiler<'_> {
         let Geometry::Curve(curve) = self.source.geometry(id, dec)? else {
             return Err(error("expected CURVE"));
         };
-        let t = Expr::parameter(axis);
+        if let Some(why) = curve.undefined() {
+            return Err(error(why));
+        }
+        let t = self.inputs[axis].clone();
         let zero = Expr::integer(0);
         let mut out = match curve {
             Curve::Line(p, v) => {
@@ -642,7 +679,7 @@ impl Compiler<'_> {
                         &self.point(p, dec)?,
                         &ex::scale(
                             &self.direction(direction, dec)?,
-                            &t.mul(&self.length(&magnitude)),
+                            &t.mul(&self.length(&rules::line_step(&magnitude))),
                         ),
                     ),
                 )]
@@ -731,32 +768,39 @@ impl Compiler<'_> {
                 charts
             }
             Curve::Offset3d(parent, distance, _, direction) => {
+                // The side is that of the way the parent runs.
+                let against = self.backwards[axis] != self.source.curve_runs_back(parent, dec)?;
                 let mut charts = self.curve(parent, axis, dec)?;
                 let normal = self.direction(direction, dec)?;
                 for c in &mut charts {
                     let tangent = ex::derivative(&c.coordinates, axis, dec)?;
                     // OCCT negates STEP distance before its tangent x reference convention.
-                    let offset = ex::scale(
-                        &ex::unit(&ex::cross(&tangent, &normal)),
-                        &self.length(&distance).neg(),
-                    );
+                    let distance = if against {
+                        self.length(&distance)
+                    } else {
+                        self.length(&distance).neg()
+                    };
+                    let offset = ex::scale(&ex::unit(&ex::cross(&tangent, &normal)), &distance);
                     c.coordinates = ex::add(&c.coordinates, &offset);
                 }
                 charts
             }
             Curve::Composite(segments, _) => {
+                let pieces = PlainReader::new(self.source, &self.length_mm, &self.angles).segments(
+                    &segments,
+                    self.active.len(),
+                    dec,
+                );
                 let mut charts = Vec::new();
-                for segment in segments {
-                    let Geometry::CompositeSegment(_, _, parent) =
-                        self.source.geometry(segment, dec)?
-                    else {
-                        return Err(error("expected COMPOSITE_CURVE_SEGMENT"));
-                    };
-                    let mut part = self.curve(parent, axis, dec)?;
-                    for c in &mut part {
-                        c.wrappers.push(segment);
-                    }
-                    charts.extend(part);
+                for piece in pieces.map_err(unread)? {
+                    let part = self.piece(axis, &piece, |compiler| {
+                        compiler.curve(piece.parent, axis, dec)
+                    })?;
+                    charts.extend(part.into_iter().filter_map(|mut c| {
+                        c.wrappers.push(piece.entity);
+                        c.domain[axis] = piece.within(&c.domain[axis])?;
+                        Some(c)
+                    }));
                 }
                 charts
             }
@@ -794,8 +838,7 @@ impl Compiler<'_> {
         let Geometry::Surface(surface) = self.source.geometry(id, dec)? else {
             return Err(error("expected SURFACE"));
         };
-        let u = Expr::parameter(0);
-        let v = Expr::parameter(1);
+        let [u, v] = self.inputs.clone();
         let a = u.mul(&self.angles.factor());
         let b = v.mul(&self.angles.factor());
         let zero = Expr::integer(0);
@@ -810,15 +853,11 @@ impl Compiler<'_> {
             Surface::Sphere(p, r) => {
                 vec![self.analytic_chart(id, p, Kind::Sphere(&r * &self.length_mm), dec)?]
             }
-            Surface::Torus(p, major, minor) => vec![self.analytic_chart(
-                id,
-                p,
-                Kind::Torus(
-                    &major.abs() * &self.length_mm,
-                    &minor.abs() * &self.length_mm,
-                ),
-                dec,
-            )?],
+            Surface::Torus(p, major, minor, _) => {
+                let [major, minor] =
+                    rules::ring_radii(&major, &minor).map(|radius| &radius * &self.length_mm);
+                vec![self.analytic_chart(id, p, Kind::Torus(major, minor), dec)?]
+            }
             Surface::BSpline(_) => {
                 let native = self
                     .source
@@ -845,11 +884,8 @@ impl Compiler<'_> {
                 else {
                     return Err(error("expected extrusion VECTOR"));
                 };
-                if magnitude == Rational::zero() {
-                    return Err(error("extrusion VECTOR is zero"));
-                }
                 let direction = self.direction(direction, dec)?;
-                let sense = Expr::integer(if magnitude < Rational::zero() { -1 } else { 1 });
+                let sense = Expr::integer(rules::sweep_sense(&magnitude));
                 let distance = v.mul(&Expr::rational(self.length_mm.clone())).mul(&sense);
                 // The sweep one unit of `v` adds, for the binary64 enclosures.
                 let per_unit = Expr::rational(self.length_mm.clone()).mul(&sense);
@@ -908,16 +944,21 @@ impl Compiler<'_> {
                 }
                 charts
             }
-            Surface::Offset(parent, distance, _) => {
+            Surface::Offset(..) => {
+                let rules::OffsetStack {
+                    basis: parent,
+                    distance,
+                    through,
+                    ..
+                } = self.source.offset_stack(id, dec)?;
                 let ring = match self.source.geometry(parent, dec)? {
-                    Geometry::Surface(Surface::Torus(p, major, minor)) => {
-                        let major = major.abs();
-                        let minor = minor.abs();
+                    Geometry::Surface(Surface::Torus(p, major, minor, _)) => {
+                        let [major, minor] = rules::ring_radii(&major, &minor);
                         (major > minor && !minor.is_zero()).then_some((p, major, minor))
                     }
                     _ => None,
                 };
-                if let Some((p, major, minor)) = ring {
+                let mut charts = if let Some((p, major, minor)) = ring {
                     // The regular basis normal is cos(v)*radial + sin(v)*axis.
                     // Keep signed r+d and the original UV even across a collapse;
                     // no equivalent checked torus or embedding is asserted.
@@ -933,31 +974,46 @@ impl Compiler<'_> {
                         )?,
                     )]
                 } else {
+                    let against = (self.backwards[0] != self.backwards[1])
+                        != self.source.surface_faces_back(parent, dec)?;
                     let mut charts = self.surface(parent, dec)?;
                     for c in &mut charts {
                         c.ruling = None;
                         let du = ex::derivative(&c.coordinates, 0, dec)?;
                         let dv = ex::derivative(&c.coordinates, 1, dec)?;
+                        let distance = if against {
+                            self.length(&distance).neg()
+                        } else {
+                            self.length(&distance)
+                        };
                         c.coordinates = ex::add(
                             &c.coordinates,
-                            &ex::scale(&ex::unit(&ex::cross(&du, &dv)), &self.length(&distance)),
+                            &ex::scale(&ex::unit(&ex::cross(&du, &dv)), &distance),
                         );
                     }
                     charts
+                };
+                for c in &mut charts {
+                    c.wrappers.extend(through[1..].iter().rev());
                 }
+                charts
             }
             Surface::RectangularComposite(rows) => {
+                let patches = PlainReader::new(self.source, &self.length_mm, &self.angles).patches(
+                    &rows,
+                    self.active.len(),
+                    dec,
+                );
                 let mut charts = Vec::new();
-                for patch in rows.into_iter().flatten() {
-                    let Geometry::SurfacePatch(parent, _, _) = self.source.geometry(patch, dec)?
-                    else {
-                        return Err(error("expected SURFACE_PATCH"));
-                    };
-                    let mut part = self.surface(parent, dec)?;
-                    for c in &mut part {
-                        c.wrappers.push(patch);
-                    }
-                    charts.extend(part);
+                for [across, along] in patches.map_err(unread)? {
+                    let part = self.piece(0, &across, |compiler| {
+                        compiler.piece(1, &along, |compiler| compiler.surface(across.parent, dec))
+                    })?;
+                    charts.extend(part.into_iter().filter_map(|mut c| {
+                        c.wrappers.push(across.entity);
+                        c.domain = [across.within(&c.domain[0])?, along.within(&c.domain[1])?];
+                        Some(c)
+                    }));
                 }
                 charts
             }
@@ -997,30 +1053,30 @@ impl Compiler<'_> {
                 &ex::add(&ex::scale(&x, &p[0]), &ex::scale(&y, &p[1])),
             ));
         }
-        let y = match t.axes[1] {
-            Some(id) => self.direction(id, dec)?,
-            None => [Expr::integer(0), Expr::integer(1), Expr::integer(0)],
-        };
-        let z = match t.axes[2] {
-            Some(id) => self.direction(id, dec)?,
-            None => ex::unit(&ex::cross(&x, &y)),
-        };
-        let x = ex::unit(&ex::sub(&x, &ex::scale(&z, &ex::dot(&x, &z))));
-        let y = ex::cross(&z, &x);
         let scale = t.scales[0].clone().unwrap_or_else(Rational::one);
         if scale == Rational::zero() {
             return Err(error("Cartesian transformation scale is zero"));
         }
+        let mut written = [None, None, None];
+        for (axis, id) in written.iter_mut().zip(t.axes) {
+            *axis = id
+                .map(|id| self.source.direction_ratios(id, dec))
+                .transpose()?;
+        }
+        let axes = rules::moved_axes(written)
+            .ok_or_else(|| error("Cartesian transformation direction is zero"))?;
+        let [x, y, z] = axes.map(|axis| ex::unit(&axis.map(Expr::rational)));
         let rotated = ex::add(
             &ex::add(&ex::scale(&x, &p[0]), &ex::scale(&y, &p[1])),
             &ex::scale(&z, &p[2]),
         );
-        Ok(ex::scale(
-            &ex::add(&origin, &rotated),
-            &Expr::integer(1).div(&Expr::rational(scale)),
+        Ok(ex::add(
+            &origin,
+            &ex::scale(&rotated, &Expr::rational(scale)),
         ))
     }
 }
+
 fn polynomials(
     p: &[catallax_numbers::RealPoly; 4],
     vars: &[Expr],

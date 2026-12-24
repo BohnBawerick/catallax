@@ -26,7 +26,8 @@ use crate::ImportRefusal;
 use crate::assembly::RepresentationLinks;
 use crate::part21::{Entity, Graph, Param, parse};
 use crate::recognize::{
-    Vec3, length_measure, placement_reference, si_length_scales, si_millimetres, unit_millimetres,
+    Vec3, leaves, length_measure, placement_reference, si_length_scales, si_millimetres,
+    unit_millimetres,
 };
 
 /// The manufacturing information of a STEP file.
@@ -3033,7 +3034,16 @@ impl<'a> Reader<'a> {
         };
         let axis =
             direction(axis)?.unwrap_or([Rational::zero(), Rational::zero(), Rational::one()]);
-        let reference_dir = placement_reference(&axis, direction(reference_dir)?)?;
+        // A surface is the same whichever way round it is placed. An annotation
+        // is not, so a written direction that says nothing is no reading.
+        let written = direction(reference_dir)?;
+        if written
+            .as_ref()
+            .is_some_and(|written| !leaves(&axis, written))
+        {
+            return None;
+        }
+        let reference_dir = placement_reference(&axis, written)?;
         Some(Placement {
             name: decode(name).unwrap_or_default(),
             origin: self.point_coordinates(reference(Some(origin))?)?,

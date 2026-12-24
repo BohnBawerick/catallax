@@ -71,17 +71,23 @@ impl ParsedStep {
         }))
     }
 
-    /// Resolve and normalize a two- or three-dimensional DIRECTION.
-    pub fn unit_direction(&self, id: EntityId, dec: &mut Decider) -> Result<Vector3, MappingError> {
+    /// The written ratios of a two- or three-dimensional DIRECTION.
+    pub(crate) fn direction_ratios(
+        &self,
+        id: EntityId,
+        dec: &mut Decider,
+    ) -> Result<[Rational; 3], MappingError> {
         let Geometry::Direction(values) = self.geometry(id, dec)? else {
             return Err(invalid("expected DIRECTION"));
         };
-        unit(
-            vector(std::array::from_fn(|i| {
-                values.get(i).cloned().unwrap_or_else(Rational::zero)
-            })),
-            dec,
-        )
+        Ok(std::array::from_fn(|i| {
+            values.get(i).cloned().unwrap_or_else(Rational::zero)
+        }))
+    }
+
+    /// Resolve and normalize a two- or three-dimensional DIRECTION.
+    pub fn unit_direction(&self, id: EntityId, dec: &mut Decider) -> Result<Vector3, MappingError> {
+        unit(vector(self.direction_ratios(id, dec)?), dec)
     }
 
     /// Resolve an Axis2 placement using OCCT's projected reference direction.
@@ -99,25 +105,15 @@ impl ParsedStep {
         };
         let p = self.cartesian_point(origin, &std::array::from_fn(|_| length_mm.clone()), dec)?;
         let [px, py, pz] = p.map(Real::from_rational);
-        let z = match z {
-            Some(id) => self.unit_direction(id, dec)?,
-            None => vector([Rational::zero(), Rational::zero(), Rational::one()]),
+        let axis = match z {
+            Some(id) => self.direction_ratios(id, dec)?,
+            None => [Rational::zero(), Rational::zero(), Rational::one()],
         };
-        let missing_reference = x.is_none();
-        let mut x = match x {
-            Some(id) => self.unit_direction(id, dec)?,
-            None => vector([Rational::one(), Rational::zero(), Rational::zero()]),
-        };
-        if missing_reference
-            && x.cross(&z)
-                .norm_squared()
-                .rational_ref()
-                .is_some_and(Rational::is_zero)
-            && x.dot(&z).rational_ref().is_some()
-        {
-            x = vector([Rational::zero(), Rational::one(), Rational::zero()]);
-        }
-        let x = unit(x.minus(&z.scaled(&x.dot(&z))), dec)?;
+        let reference = x.map(|id| self.direction_ratios(id, dec)).transpose()?;
+        let reference = crate::recognize::placement_reference(&axis, reference)
+            .ok_or_else(|| invalid("zero placement direction"))?;
+        let z = unit(vector(axis), dec)?;
+        let x = unit(vector(reference), dec)?;
         let y = z.cross(&x);
         Ok(Frame {
             origin: Point3::new(px, py, pz),
@@ -191,16 +187,8 @@ impl ParsedStep {
         if s.controls.iter().any(|row| row.len() != count[1]) {
             return Err(invalid("ragged spline control grid"));
         }
-        let readings = [0, 1].map(|axis| {
-            expanded_knots(&s.knots[axis], s.degree[axis], count[axis], dec).map(|knots| {
-                read_loose_knots(
-                    s.degree[axis],
-                    written_multiplicities(&s.knots[axis]),
-                    knots,
-                    count[axis],
-                )
-            })
-        });
+        let readings =
+            [0, 1].map(|axis| readable_knots(&s.knots[axis], s.degree[axis], count[axis], dec));
         let [u, v] = readings;
         let [u, v] = [u?, v?];
         if let Some(rows) = &s.weights
@@ -247,13 +235,17 @@ impl ParsedStep {
         length_mm: &Rational,
         dec: &mut Decider,
     ) -> Result<shapes::BSplineCurve, MappingError> {
-        let Geometry::Curve(Curve::Parabola(placement, focal)) = self.geometry(id, dec)? else {
+        let Geometry::Curve(curve) = self.geometry(id, dec)? else {
             return Err(invalid("expected PARABOLA"));
         };
-        if focal <= Rational::zero() || interval[0] >= interval[1] {
-            return Err(invalid(
-                "parabola requires positive focal distance and increasing parameters",
-            ));
+        if let Some(why) = curve.undefined() {
+            return Err(invalid(why));
+        }
+        let Curve::Parabola(placement, focal) = curve else {
+            return Err(invalid("expected PARABOLA"));
+        };
+        if interval[0] >= interval[1] {
+            return Err(invalid("parabola requires increasing parameters"));
         }
         let frame = self.axis_placement(placement, length_mm, dec)?;
         let [a, b] = &interval;
@@ -306,9 +298,7 @@ impl ParsedStep {
                 let Geometry::Vector(direction, magnitude) = self.geometry(v, dec)? else {
                     return Err(invalid("expected VECTOR"));
                 };
-                if magnitude <= Rational::zero() {
-                    return Err(invalid("line VECTOR magnitude must be positive"));
-                }
+                let magnitude = rules::line_step(&magnitude);
                 let p =
                     self.cartesian_point(p, &std::array::from_fn(|_| length_mm.clone()), dec)?;
                 let [x, y, z] = p.map(Real::from_rational);
@@ -476,7 +466,7 @@ impl ParsedStep {
             Surface::Plane(p)
             | Surface::Cylinder(p, _)
             | Surface::Sphere(p, _)
-            | Surface::Torus(p, _, _) => *p,
+            | Surface::Torus(p, ..) => *p,
             _ => return Err(invalid("surface requires finite or numerical mapping")),
         };
         let f = self.axis_placement(placement, length_mm, dec)?;
@@ -501,7 +491,7 @@ impl ParsedStep {
                 f.axes[0].clone(),
                 dec,
             )?),
-            Surface::Torus(_, a, b) => shapes::Surface::Torus(shapes::Torus::new(
+            Surface::Torus(_, a, b, _) => shapes::Surface::Torus(shapes::Torus::new(
                 f.origin,
                 f.axes[2].clone(),
                 Real::from_rational(&a.abs() * length_mm),
@@ -541,9 +531,26 @@ impl ParsedStep {
 ///
 /// Any other knot vector is left as it was written, for the spline rules to
 /// refuse.
-struct KnotReading {
-    knots: Vec<Rational>,
-    kept: Vec<usize>,
+pub(crate) struct KnotReading {
+    pub knots: Vec<Rational>,
+    pub kept: Vec<usize>,
+}
+
+/// The full knot vector of any written encoding, and the control points it
+/// keeps.
+pub(crate) fn readable_knots(
+    data: &KnotData,
+    degree: usize,
+    count: usize,
+    dec: &mut Decider,
+) -> Result<KnotReading, MappingError> {
+    let knots = expanded_knots(data, degree, count, dec)?;
+    Ok(read_loose_knots(
+        degree,
+        written_multiplicities(data),
+        knots,
+        count,
+    ))
 }
 
 fn read_loose_knots(

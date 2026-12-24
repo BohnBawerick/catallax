@@ -276,7 +276,7 @@ impl Side<'_> {
             Blend::Bevel(distances) => {
                 let mut q = [p; 2];
                 for i in 0..2 {
-                    let into = self.into(i, p, w)?;
+                    let into = self.inward(i, p, w)?;
                     let mut x = along(p, into, distances[i]);
                     for _ in 0..40 {
                         let (off, m) = self.off(i, x);
@@ -306,7 +306,7 @@ impl Side<'_> {
     }
 
     /// The direction from the edge into one of its faces.
-    fn into(&self, i: usize, p: V, w: V) -> Option<V> {
+    fn inward(&self, i: usize, p: V, w: V) -> Option<V> {
         let u = self
             .face(i)
             .loops
@@ -821,7 +821,7 @@ fn replace(
         let t = e.middle();
         let p = e.curve.point(t);
         let w = e.curve.tangent(t).ok_or_else(|| kind.end("the edge has no direction"))?;
-        let bend = [0, 1].map(|i| probe.into(i, p, w).map(|l| dot(l, probe.off(1 - i, p).1)));
+        let bend = [0, 1].map(|i| probe.inward(i, p, w).map(|l| dot(l, probe.off(1 - i, p).1)));
         let ball = match bend {
             [Some(x), Some(y)] if x < -1e-6 && y < -1e-6 => -1.0,
             [Some(x), Some(y)] if x > 1e-6 && y > 1e-6 => 1.0,

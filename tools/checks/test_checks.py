@@ -52,8 +52,8 @@ class GateTests(unittest.TestCase):
         self.plan = {'identity': {'commit': 'candidate', 'run_id': '123', 'run_attempt': '1',
                                  'corpus_sha256': 'corpus', 'metadata_sha256': 'metadata',
                                  'driver_sha256': 'driver', 'raw_policy_sha256': 'raw-policy',
-                                 'corrections_sha256': 'corrections'},
-                     'correction_base_answers': [{'index': 262}],
+                                 'trade_offs_sha256': 'trade-offs'},
+                     'changed_base_answers': [{'index': 262}],
                      'selection': {'jobs': {'fmt': 1, 'clippy': 1, 'test-build': 1, 'tests': 4,
                                             'build': 1, 'step-regressions': 4,
                                             'step-regressions-slow': 1, 'replay': 4},
@@ -75,7 +75,7 @@ class GateTests(unittest.TestCase):
                     record.update(workers=4, fresh=True, cache_hits=0,
                                   family=selected['family'], indices=selected['indices'],
                                   selected_cases=len(selected['indices']),
-                                  verified_corrections=[262] if 262 in selected['indices'] else [])
+                                  graded_indices=[262] if 262 in selected['indices'] else [])
                 self.records.append(record)
 
     def errors(self, reported=None, records=None, plan=None):
@@ -133,7 +133,7 @@ class GateTests(unittest.TestCase):
     def test_g4_c4_identity_mismatches(self):
         for field in ('commit', 'run_id', 'binary_sha256', 'corpus_sha256',
                       'metadata_sha256', 'driver_sha256', 'raw_policy_sha256',
-                      'corrections_sha256', 'cache_hits', 'workers', 'fresh', 'verified_corrections',
+                      'trade_offs_sha256', 'cache_hits', 'workers', 'fresh', 'graded_indices',
                       'family', 'indices', 'selected_cases'):
             with self.subTest(field=field):
                 records = copy.deepcopy(self.records)
@@ -183,14 +183,18 @@ class GateTests(unittest.TestCase):
             self.assertTrue(any(f'{name}: stale binary_sha256:' in error
                                 for error in self.errors(records=records)))
 
-    def test_c3_metadata_cannot_hide_changed_answer(self):
-        base = [{'index': 7, 'accepted_answer_sha256':
-                 '0203b8b177ca59e519192e31b591c51d3668e031ed6a83e0cae0539f84a8bdcd'}]
-        changed = [{'index': 7, 'accepted_answer_sha256': 'changed'}]
+    def test_c3_only_the_recorded_answer_of_a_case_may_move(self):
+        base = [{'index': 7, 'request_sha256': 'a' * 64, 'family': 'unite', 'owner': 'unknown',
+                 'accepted_answer_sha256': 'b' * 64, 'accepted_manifest_sha256': 'c' * 64,
+                 'accepted_files': {'answer.step': 'd' * 64}}]
+        moved = [dict(base[0], accepted_answer_sha256='e' * 64, accepted_files={'answer.step': None})]
         self.assertEqual(checks.metadata_errors(base, base), [])
-        # C3(a) and C3(b) cannot grant approval without an admissible correction
-        # backed by the base revision's trusted raw-invalid ruling.
-        self.assertIn('without base approval', checks.metadata_errors(base, changed)[0])
+        self.assertEqual(checks.metadata_errors(base, moved), [])
+        for name, value in (('index', 8), ('request_sha256', 'f' * 64), ('family', 'mixed'),
+                            ('accepted_answer_sha256', 'no digest'), ('accepted_files', {})):
+            with self.subTest(field=name):
+                self.assertTrue(checks.metadata_errors(base, [dict(base[0], **{name: value})]))
+        self.assertTrue(checks.metadata_errors(base, []))
 
 
 class SelectorTests(unittest.TestCase):
@@ -295,7 +299,7 @@ class SelectorTests(unittest.TestCase):
         source = self.route(paths + ['crates/catallax-cli/src/verification.rs'], changed_jobs=changed)
         self.assertEqual(source['selected_cases'], 477)
         self.assertEqual(source['jobs']['tests'], 4)
-        for path in ('tools/checks/earlier-answers.json', 'tools/checks/replay-corrections.json',
+        for path in ('tools/checks/earlier-answers.json', 'tools/checks/trade-offs.json',
                      'tools/checks/raw_step.py'):
             self.assertEqual(self.route([path])['selected_cases'], 477)
 
@@ -410,8 +414,7 @@ class ReplayFamilyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 metrics.family_aggregate(selection, paths)
 
-    def test_replay_accepts_a_historical_correction_and_retains_family_failures(self):
-        # The accepted inventory already includes this correction; no base replay is due.
+    def test_replay_retains_family_failures(self):
         driver = checks.load_module('family_test_driver', checks.ROOT / checks.DRIVER)
         for fault in (None, 'answer', 'cache', 'work', 'internal-error', 'missing', 'worker'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
@@ -424,22 +427,20 @@ class ReplayFamilyTests(unittest.TestCase):
                                  accepted_answer_sha256='accepted', accepted_manifest_sha256='accepted',
                                  accepted_files={}) for i, row in enumerate(inputs)]
                 checks.write(root / checks.INVENTORY, metadata)
-                checks.write(root / checks.CORRECTIONS, {
-                    'corrections': [{'index': 1, 'class': 'stable-last-digit'}]})
-                checks.write(root / checks.UPGRADES, {'format': checks.UPGRADE_FORMAT, 'upgrades': []})
+                checks.write(root / checks.grade.TRADE_OFFS, {'format': checks.grade.FORMAT, 'entries': []})
                 checks.write(root / 'inputs.json', inputs)
                 (root / 'binary').write_text('test binary')
                 checks.write(root / checks.RULES, {'corpus_sha256': checks.sha(root / 'inputs.json')})
                 plan = {'identity': {'commit': 'candidate',
                                      'metadata_sha256': checks.sha(root / checks.INVENTORY),
-                                     'corrections_sha256': checks.sha(root / checks.CORRECTIONS),
-                                     'upgrades_sha256': checks.sha(root / checks.UPGRADES)},
-                        'correction_base_answers': [],
+                                     'trade_offs_sha256': checks.sha(root / checks.grade.TRADE_OFFS)},
+                        'changed_base_answers': [], 'accepted_trade_offs': [],
                         'selection': {'jobs': {'fmt': 1, 'build': 1, 'replay': 2}, 'selected_cases': 6,
                                       'replay_partitions': checks.replay_catalog(metadata)}}
                 checks.write(root / 'plan.json', plan)
                 args = SimpleNamespace(plan=root / 'plan.json', partition=1, inputs=root / 'inputs.json',
-                                       binary=root / 'binary', out=root / 'out', summary=root / 'summary.json')
+                                       binary=root / 'binary', out=root / 'out', summary=root / 'summary.json',
+                                       occt_python=None)
                 seen = []
 
                 def run(_driver, binary, requests, out, workers):
@@ -461,11 +462,12 @@ class ReplayFamilyTests(unittest.TestCase):
                             'execution': {'workers': workers, 'fresh': True,
                                           'worker_exits': {str(i): int(fault == 'worker') for i in range(4)}}}
 
-                release = SimpleNamespace(OUTPUTS=[], answer_digest=lambda *_: 'changed' if fault == 'answer' else 'accepted')
+                release = SimpleNamespace(answer_digest=lambda *_: 'changed' if fault == 'answer' else 'accepted')
                 with patch.object(checks, 'ROOT', root), patch.object(checks, 'git', return_value=b'candidate\n'), \
                         patch.object(checks.os, 'sched_getaffinity', return_value=set(range(4))), \
                         patch.object(checks, 'run_fresh', side_effect=run), \
                         patch.object(checks, 'load_module', side_effect=[driver, release]), \
+                        patch.dict(checks.os.environ, GITHUB_STEP_SUMMARY=''), \
                         contextlib.redirect_stdout(io.StringIO()):
                     if fault:
                         with self.assertRaises(ValueError):
@@ -522,377 +524,135 @@ class RawStepPolicyTests(unittest.TestCase):
                     self.assertTrue(any(expected_error in error for error in errors), errors)
 
 
-class StepCorrectionTests(unittest.TestCase):
-    def test_invalid_to_valid_correction_table(self):
-        driver = checks.load_module('correction_test_driver', checks.ROOT / checks.DRIVER)
-        policy = checks.read(checks.ROOT / checks.RAW_POLICY)
-        policy['known_raw_invalid'] = [262, 431]
-        approved = policy['rulings'][0]['approved'][0]['step_sha256']
-        before = {
-            'index': 262, 'request_sha256': 'a' * 64, 'family': 'mixed', 'owner': 'unknown',
-            'accepted_answer_sha256': 'b' * 64,
-            'accepted_files': {'answer.step': approved, 'display.obj': None,
-                               'print.stl': None, 'answer.igs': None}}
-        manifest = {
-            'status': 'answered', 'exact': True, 'marks': [],
-            'properties': {'volume': {'lo': '1', 'hi': '1'}},
-            'step': {'added_edges': 2, 'added_vertices': 1,
-                     'max_deviation': '1e-9', 'approximated_curves': 1}}
-        before['accepted_manifest_sha256'] = driver.digest(manifest)
-        unchanged = copy.deepcopy(manifest)
-        for field in checks.STEP_CORRECTION_FIELDS:
-            unchanged['step'].pop(field.split('.')[1])
-        correction = {
-            'index': 262, 'class': 'invalid-to-valid-step', 'request_sha256': 'a' * 64,
-            'before_sha256': 'b' * 64, 'after_sha256': 'd' * 64,
-            'before_manifest_sha256': before['accepted_manifest_sha256'],
-            'after_manifest_sha256': driver.digest(manifest),
-            'before_step_sha256': approved, 'after_step_sha256': 'e' * 64,
-            'manifest_fields': sorted(checks.STEP_CORRECTION_FIELDS),
-            'unchanged_manifest_sha256': driver.digest(unchanged)}
-        after = copy.deepcopy(before)
-        after.update(accepted_answer_sha256=correction['after_sha256'],
-                     accepted_manifest_sha256=correction['after_manifest_sha256'])
-        after['accepted_files']['answer.step'] = correction['after_step_sha256']
-        cases = [
-            ('exact approved correction', None, False),
-            ('candidate still raw-invalid', 'invalid', True),
-            ('not on base known list', 'unlisted', True),
-            ('before bytes differ from captain ruling', 'before-hash', True),
-            ('properties changed', 'properties', True),
-            ('inventory changed without a correction', 'missing', True),
-            ('protected field and self-supplied commitment changed', 'self-commitment', True)]
-        for name, fault, fails in cases:
-            with self.subTest(case=name):
-                base, candidate, row, base_policy, output = copy.deepcopy(
-                    (before, after, correction, policy, manifest))
-                valid = fault != 'invalid'
-                if fault == 'unlisted':
-                    base_policy['known_raw_invalid'].remove(262)
-                elif fault == 'before-hash':
-                    base['accepted_files']['answer.step'] = 'f' * 64
-                    row['before_step_sha256'] = 'f' * 64
-                elif fault == 'properties':
-                    output['properties']['volume']['hi'] = '2'
-                    row['after_manifest_sha256'] = driver.digest(output)
-                    candidate['accepted_manifest_sha256'] = row['after_manifest_sha256']
-                elif fault == 'self-commitment':
-                    output['exact'] = False
-                    row['after_manifest_sha256'] = driver.digest(output)
-                    candidate['accepted_manifest_sha256'] = row['after_manifest_sha256']
-                    row['after_sha256'] = candidate['accepted_answer_sha256'] = 'f' * 64
-                    forged = copy.deepcopy(output)
-                    for field in checks.STEP_CORRECTION_FIELDS:
-                        forged['step'].pop(field.split('.')[1], None)
-                    row['unchanged_manifest_sha256'] = driver.digest(forged)
-                rows = [] if fault == 'missing' else [row]
-                errors = checks.metadata_errors(
-                    [base], [candidate],
-                    {'format': 'catallax-replay-corrections/1', 'corrections': rows}, base_policy)
-                errors += checks.correction_manifest_errors(output, row, driver, manifest)
-                candidate_policy = copy.deepcopy(base_policy)
-                candidate_policy['known_raw_invalid'] = []
-                errors += checks.raw_step_errors(
-                    [{'index': 262, 'step_sha256': row['after_step_sha256'], 'valid': valid}],
-                    candidate_policy)
-                self.assertEqual(bool(errors), fails, errors)
+class GradedReplayTests(unittest.TestCase):
+    """Planted answers through the merge replay: base verifier, candidate, record."""
 
-
-class AffinePcurveCorrectionTests(unittest.TestCase):
-    def test_affine_only_correction_cannot_change_another_artifact(self):
-        policy = checks.read(checks.ROOT / checks.RAW_POLICY)
-        before = {
-            'index': 0, 'request_sha256': 'a' * 64,
-            'accepted_answer_sha256': 'b' * 64,
-            'accepted_manifest_sha256': 'c' * 64,
-            'accepted_files': {'answer.step': 'd' * 64, 'display.obj': None}}
-        row = {
-            'index': 0, 'class': checks.AFFINE_PCURVE_CLASS,
-            'request_sha256': 'a' * 64, 'before_sha256': 'b' * 64,
-            'before_manifest_sha256': 'c' * 64, 'before_step_sha256': 'd' * 64,
-            'after_sha256': 'e' * 64, 'after_manifest_sha256': 'f' * 64,
-            'after_step_sha256': '1' * 64, 'unchanged_manifest_sha256': '2' * 64,
-            'manifest_fields': ['step.max_deviation']}
-        after = copy.deepcopy(before)
-        after.update(accepted_answer_sha256='e' * 64, accepted_manifest_sha256='f' * 64)
-        after['accepted_files']['answer.step'] = '1' * 64
-        corrections = {'format': 'catallax-replay-corrections/1', 'corrections': [row]}
-        self.assertEqual(checks.metadata_errors([before], [after], corrections, policy), [])
-        upgrades = {'format': checks.UPGRADE_FORMAT, 'upgrades': [
-            {'index': 0, 'class': checks.UPGRADE_CLASS, 'before_sha256': '4' * 64,
-             'after_sha256': before['accepted_answer_sha256']}]}
-        self.assertEqual(checks.metadata_errors([before], [after], corrections, policy, upgrades),
-                         [])
-        upgrades['upgrades'][0]['before_sha256'] = before['accepted_answer_sha256']
-        self.assertTrue(checks.metadata_errors([before], [after], corrections, policy, upgrades))
-        after['accepted_files']['display.obj'] = '3' * 64
-        self.assertTrue(checks.metadata_errors([before], [after], corrections, policy))
-        after['accepted_files']['display.obj'] = None
-        row['manifest_fields'] = ['properties.volume']
-        self.assertTrue(checks.metadata_errors([before], [after], corrections, policy))
-
-
-class StableLastDigitTests(unittest.TestCase):
-    """A saved answer may move only in the final digit the writer states."""
+    ANSWER = {'status': 'answered', 'exact': True, 'marks': [], 'result': {'faces': 6},
+              'properties': {'volume': {'lo': '6', 'hi': '6'}, 'area': {'lo': '22', 'hi': '22'}},
+              'step': {'file': 'answer.step', 'max_deviation': '0'}}
+    REFUSAL = {'status': 'refused', 'refusal': {'code': 'numbers.operation-budget'}}
 
     def setUp(self):
-        self.driver = checks.load_module('digit_test_driver', checks.ROOT / checks.DRIVER)
-        self.before_manifest = {
-            'status': 'answered', 'exact': True, 'marks': [],
-            'properties': {'volume': {'lo': '1.000000000000001', 'hi': '1.000000000000003'}},
-            'step': {'max_deviation': '1e-9'}}
-        self.after_manifest = {
-            'status': 'answered', 'exact': True, 'marks': [],
-            'properties': {'volume': {'lo': '1.000000000000001', 'hi': '1.000000000000003'}},
-            'step': {'max_deviation': '5e-10'}}
-        self.fields = ['step.max_deviation']
-        self.before = {
-            'index': 7, 'request_sha256': 'a' * 64, 'family': 'unite', 'owner': 'unknown',
-            'accepted_answer_sha256': 'b' * 64,
-            'accepted_manifest_sha256': self.driver.digest(self.driver.comparable(self.before_manifest)),
-            'accepted_files': {'answer.step': '1' * 64, 'display.obj': None,
-                               'print.stl': None, 'answer.igs': None}}
-        self.after = copy.deepcopy(self.before)
-        self.after.update(accepted_answer_sha256='c' * 64,
-                          accepted_manifest_sha256=self.driver.digest(self.driver.comparable(self.after_manifest)))
-        self.after['accepted_files']['answer.step'] = '2' * 64
-        self.row = {
-            'index': 7, 'class': checks.LAST_DIGIT_CLASS, 'request_sha256': 'a' * 64,
-            'before_sha256': 'b' * 64, 'after_sha256': 'c' * 64,
-            'before_manifest_sha256': self.driver.digest(self.driver.comparable(self.before_manifest)),
-            'after_manifest_sha256': self.driver.digest(self.driver.comparable(self.after_manifest)),
-            'before_step_sha256': '1' * 64, 'after_step_sha256': '2' * 64,
-            'manifest_fields': self.fields,
-            'unchanged_manifest_sha256': checks.protected_manifest_digest(
-                self.before_manifest, self.driver, self.fields)}
+        self.driver = checks.load_module('graded_test_driver', checks.ROOT / checks.DRIVER)
+        self.release = checks.load_module('graded_test_release', checks.ROOT / 'tools/release/release.py')
 
-    def errors(self, correction=None):
-        row = correction or self.row
-        policy = checks.read(checks.ROOT / checks.RAW_POLICY)
-        return checks.metadata_errors(
-            [self.before], [self.after],
-            {'format': 'catallax-replay-corrections/1', 'corrections': [row]}, policy)
+    def entry(self, cause):
+        return {'cause': cause, 'gained': 'leaning holes now open', 'gained_parts': 4,
+                'lost': 'this one is refused', 'why': 'planted', 'lost_parts': ['replay/0']}
 
-    def test_exact_last_digit_row_is_admitted(self):
-        self.assertEqual(self.errors(), [])
-        self.assertEqual(checks.correction_manifest_errors(
-            self.after_manifest, self.row, self.driver, self.before_manifest), [])
+    def replay(self, before, after, entries=(), recorded=None, problem=None):
+        """(failure text or None, the public summary) of one planted case."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        inputs = [{'source': 'question', 'problem': problem or {'format': 'test'}}]
+        request = dict(max_work=100_000_000, **inputs[0], format=self.driver.CONTRACT)
 
-    def test_row_cannot_name_fields_outside_numeric_groups(self):
-        row = copy.deepcopy(self.row)
-        row['manifest_fields'] = ['status']
-        self.assertTrue(self.errors(row))
+        def answer(directory, manifest):
+            checks.write(directory / 'manifest.json', manifest)
+            if manifest.get('step'):
+                (directory / 'answer.step').write_text(json.dumps(manifest['result']))
+            return directory
 
-    def test_row_cannot_name_a_certified_property(self):
-        # A length bound cannot license moving an exact property interval.
-        row = copy.deepcopy(self.row)
-        row['manifest_fields'] = ['properties.volume.lo']
-        self.assertTrue(self.errors(row))
-        self.assertTrue(checks.correction_manifest_errors(
-            self.after_manifest, row, self.driver, self.before_manifest))
+        def row(name, manifest):
+            directory = answer(root / name, manifest)
+            return {'index': 0, 'family': 'mixed', 'owner': 'unknown',
+                    'request_sha256': self.driver.digest(request),
+                    'accepted_answer_sha256': self.release.answer_digest(self.driver, directory),
+                    'accepted_manifest_sha256': self.driver.digest(self.driver.comparable(manifest)),
+                    'accepted_files': self.release.output_digests(directory)}
 
-    def test_replay_rejects_a_moved_property_endpoint(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for name in ('before', 'after'):
-                (root / name).mkdir()
-            step = ("ISO-10303-21;\nDATA;\n"
-                    "#1=CARTESIAN_POINT('',(1.000000000000001,2.00000000000001,0.));\nENDSEC;\n")
-            (root / 'before' / 'answer.step').write_text(step)
-            (root / 'after' / 'answer.step').write_text(step)
-            (root / 'before' / 'manifest.json').write_text(json.dumps(self.before_manifest))
-            moved = json.loads(json.dumps(self.after_manifest))
-            # Each endpoint moves 1e-15, inside the stated 5e-10 bound.
-            moved['properties']['volume']['lo'] = '1.000000000000002'
-            moved['properties']['volume']['hi'] = '1.000000000000004'
-            (root / 'after' / 'manifest.json').write_text(json.dumps(moved))
-            errors = checks.last_digit_errors(root / 'before', root / 'after', self.driver)
-            self.assertTrue(errors)
-            self.assertTrue(any('properties.volume.lo' in error for error in errors), errors)
+        base, record = row('recorded-base', before), row('recorded', recorded or after)
+        checks.write(root / checks.INVENTORY, [record])
+        checks.write(root / checks.grade.TRADE_OFFS, {'format': checks.grade.FORMAT, 'entries': list(entries)})
+        checks.write(root / 'inputs.json', inputs)
+        for name in ('binary', 'base-binary'):
+            (root / name).write_text(name)
+        checks.write(root / checks.RULES, {'corpus_sha256': checks.sha(root / 'inputs.json')})
+        checks.write(root / 'plan.json', {
+            'identity': {'commit': 'candidate', 'metadata_sha256': checks.sha(root / checks.INVENTORY),
+                         'trade_offs_sha256': checks.sha(root / checks.grade.TRADE_OFFS)},
+            'changed_base_answers': [base] if base != record else [],
+            'accepted_trade_offs': checks.grade.accepted((root / checks.grade.TRADE_OFFS).read_text()),
+            'selection': {'jobs': {'fmt': 1, 'build': 1, 'replay': 1}, 'selected_cases': 1,
+                          'replay_partitions': checks.replay_catalog([record])}})
+        args = SimpleNamespace(plan=root / 'plan.json', partition=1, inputs=root / 'inputs.json',
+                               binary=root / 'binary', base_binary=root / 'base-binary',
+                               occt_python='python-with-occt', out=root / 'out', summary=root / 'summary.json')
 
-    def test_replay_rejects_a_negative_tightened_bound(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for name in ('before', 'after'):
-                (root / name).mkdir()
-            step = ("ISO-10303-21;\nDATA;\n"
-                    "#1=CARTESIAN_POINT('',(1.000000000000001,2.00000000000001,0.));\nENDSEC;\n")
-            (root / 'before' / 'answer.step').write_text(step)
-            (root / 'after' / 'answer.step').write_text(step)
-            (root / 'before' / 'manifest.json').write_text(json.dumps(self.before_manifest))
-            tightened = json.loads(json.dumps(self.after_manifest))
-            # Numerically smaller than 1e-9, but a negative bound proves nothing.
-            tightened['step']['max_deviation'] = '-1'
-            (root / 'after' / 'manifest.json').write_text(json.dumps(tightened))
-            self.assertEqual(
-                checks.last_digit_errors(root / 'before', root / 'after', self.driver),
-                ['corrected answer states no valid nonnegative accuracy bound'])
+        def measure(_python, items):
+            # Every planted file holds the one block; its text only says how it is cut.
+            return [{'valid': True, 'volume': {'lo': 6, 'hi': 6}, 'area': {'lo': 22, 'hi': 22}} for _ in items]
 
-    def test_replay_rejects_a_change_beyond_the_last_digit(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for name in ('before', 'after'):
-                (root / name).mkdir()
-            (root / 'before' / 'answer.step').write_text(
-                "ISO-10303-21;\nDATA;\n#1=CARTESIAN_POINT('',(1.000000000000001,2.00000000000001,0.));\nENDSEC;\n")
-            (root / 'after' / 'answer.step').write_text(
-                "ISO-10303-21;\nDATA;\n#1=CARTESIAN_POINT('',(1.000000000000002,2.00000000000001,0.));\nENDSEC;\n")
-            (root / 'before' / 'manifest.json').write_text(json.dumps(self.before_manifest))
-            (root / 'after' / 'manifest.json').write_text(json.dumps(self.after_manifest))
-            self.assertEqual(checks.last_digit_errors(root / 'before', root / 'after', self.driver), [])
-            (root / 'after' / 'answer.step').write_text(
-                "ISO-10303-21;\nDATA;\n#1=CARTESIAN_POINT('',(1.0000001,2.00000000000001,0.));\nENDSEC;\n")
-            self.assertTrue(checks.last_digit_errors(root / 'before', root / 'after', self.driver))
-            (root / 'after' / 'answer.step').write_text(
-                "ISO-10303-21;\nDATA;\n#1=CARTESIAN_POINT('',(1.000000000000002,2.00000000000002,0.));\nENDSEC;\n")
-            self.assertEqual(checks.last_digit_errors(root / 'before', root / 'after', self.driver), [])
-            (root / 'after' / 'answer.step').write_text(
-                "ISO-10303-21;\nDATA;\n#2=CARTESIAN_POINT('',(1.000000000000002,2.00000000000001,0.));\nENDSEC;\n")
-            self.assertTrue(checks.last_digit_errors(root / 'before', root / 'after', self.driver))
-            (root / 'after' / 'answer.step').write_text(
-                "ISO-10303-21;\nDATA;\n#1=CARTESIAN_POINT('',(1.000000000000002,2.00000000000001,0.));\nENDSEC;\n")
-            after = json.loads(json.dumps(self.after_manifest))
-            after['marks'] = ['origin']
-            (root / 'after' / 'manifest.json').write_text(json.dumps(after))
-            self.assertTrue(checks.last_digit_errors(root / 'before', root / 'after', self.driver))
+        def run(_driver, binary, requests, out, workers):
+            target = Path(out) / 'case-0'
+            manifest = before if Path(binary).name == 'base-binary' else after
+            line = Path(requests).read_text().splitlines()[0]
+            checks.write(target / 'request.json', dict(json.loads(line), out=str(target)))
+            answer(target, manifest)
+            return {'cases': [{'path': str(target), 'cache_hit': False,
+                               'response': {'manifest': manifest, 'work': {'used': 1}}}],
+                    'config': {'binary_sha256': checks.sha(binary)},
+                    'execution': {'workers': workers, 'fresh': True,
+                                  'worker_exits': {str(i): 0 for i in range(workers)}}}
 
+        failure = None
+        with patch.object(checks, 'ROOT', root), patch.object(checks, 'git', return_value=b'candidate\n'), \
+                patch.object(checks.os, 'sched_getaffinity', return_value=set(range(4))), \
+                patch.object(checks, 'run_fresh', side_effect=run), \
+                patch.object(checks.grade, 'measure', side_effect=measure), \
+                patch.object(checks, 'load_module', side_effect=[self.driver, self.release]), \
+                patch.dict(checks.os.environ, GITHUB_STEP_SUMMARY=''), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                checks.replay(args)
+            except ValueError as error:
+                failure = str(error)
+        return failure, checks.read(args.summary)
 
-class BudgetUpgradeTests(unittest.TestCase):
-    """A listed budget refusal may answer, audited by CI; nothing else may change."""
+    def test_a_changed_answer_passes_and_is_listed(self):
+        failure, summary = self.replay(self.ANSWER, dict(self.ANSWER, result={'faces': 8}))
+        self.assertIsNone(failure)
+        self.assertEqual(summary['graded_indices'], [0])
+        [row] = summary['grades']
+        self.assertEqual((row['part'], row['grade']), ('replay/0', 'changed'))
+        self.assertEqual(row['cause'], 'other result.faces on the same shape')
 
-    def setUp(self):
-        self.driver = checks.load_module('upgrade_test_driver', checks.ROOT / checks.DRIVER)
-        self.refusal = {'status': 'refused', 'refusal': {'code': checks.BUDGET_REFUSAL,
-                                                         'detail': 'operation work allowance exhausted'}}
-        self.answer = {'status': 'answered', 'exact': True, 'marks': [],
-                       'properties': {'volume': {'lo': '1', 'hi': '1'}}}
-        files = {'answer.step': None, 'display.obj': None, 'print.stl': None, 'answer.igs': None}
-        self.before = {'index': 194, 'request_sha256': 'a' * 64, 'family': 'mixed', 'owner': 'unknown',
-                       'accepted_answer_sha256': 'b' * 64,
-                       'accepted_manifest_sha256': self.driver.digest(self.refusal),
-                       'accepted_files': files}
-        self.after = copy.deepcopy(self.before)
-        self.after.update(accepted_answer_sha256='c' * 64,
-                          accepted_manifest_sha256=self.driver.digest(self.answer))
-        self.after['accepted_files']['answer.step'] = 'd' * 64
-        self.row = {'index': 194, 'class': checks.UPGRADE_CLASS, 'request_sha256': 'a' * 64,
-                    'before_sha256': 'b' * 64, 'before_manifest_sha256': self.before['accepted_manifest_sha256'],
-                    'after_sha256': 'c' * 64, 'after_manifest_sha256': self.after['accepted_manifest_sha256'],
-                    'after_files': dict(self.after['accepted_files'])}
-        self.other = {'index': 5, 'request_sha256': 'f' * 64, 'family': 'unite', 'owner': 'unknown',
-                      'accepted_answer_sha256': '1' * 64, 'accepted_manifest_sha256': '2' * 64,
-                      'accepted_files': {'answer.step': '3' * 64, 'display.obj': None,
-                                         'print.stl': None, 'answer.igs': None}}
+    def test_a_worse_answer_needs_an_entry(self):
+        failure, _ = self.replay(self.ANSWER, self.REFUSAL)
+        cause = 'now refused (numbers.operation-budget)'
+        self.assertIn(f'unexplained worse: {cause}', failure)
+        failure, summary = self.replay(self.ANSWER, self.REFUSAL, [self.entry(cause)])
+        self.assertIsNone(failure)
+        self.assertEqual(summary['grades'][0]['grade'], 'worse')
 
-    def errors(self, base, candidate, rows, upgrade_format=None):
-        upgrades = {'format': upgrade_format or checks.UPGRADE_FORMAT, 'upgrades': rows}
-        corrections = {'format': 'catallax-replay-corrections/1', 'corrections': []}
-        policy = checks.read(checks.ROOT / checks.RAW_POLICY)
-        return checks.metadata_errors(base, candidate, corrections, policy, upgrades)
+    def test_a_wrong_number_fails_with_or_without_an_entry(self):
+        wrong = dict(self.ANSWER, properties={'volume': {'lo': '6', 'hi': '6'}, 'area': {'lo': '23', 'hi': '23'}})
+        cause = 'answer.step contradicts the stated area'
+        for entries in ((), [self.entry(cause)]):
+            failure, _ = self.replay(self.ANSWER, wrong, entries)
+            self.assertIn(f'wrong: replay/0: {cause}', failure)
 
-    def test_upgrade_metadata_table(self):
-        listed = (([self.other, self.before], [self.other, self.after]), [self.row])
-        self.assertEqual(self.errors(*listed[0], listed[1]), [])
-        self.assertEqual(self.errors([self.other], [self.other], []), [])
-        cases = []
-        cases.append(('unlisted upgrade', [self.before], [self.after], []))
-        proven = copy.deepcopy(self.before)
-        proven['accepted_files']['answer.step'] = '4' * 64
-        row = copy.deepcopy(self.row)
-        changed = copy.deepcopy(self.after)
-        cases.append(('listed change to a proven answer', [proven], [changed], [row]))
-        for field in ('before_sha256', 'before_manifest_sha256', 'request_sha256', 'after_sha256'):
-            row = copy.deepcopy(self.row)
-            row[field] = '9' * 64
-            cases.append((f'row {field} disagrees', [self.before], [self.after], [row]))
-        moved = copy.deepcopy(self.after)
-        moved['family'] = 'unite'
-        cases.append(('family changed', [self.before], [moved], [self.row]))
-        # Without a STEP file there is nothing for CI to audit independently.
-        no_step = copy.deepcopy(self.after)
-        no_step['accepted_files']['answer.step'] = None
-        row = copy.deepcopy(self.row)
-        row['after_files']['answer.step'] = None
-        cases.append(('upgrade without a STEP file', [self.before], [no_step], [row]))
-        row = copy.deepcopy(self.row)
-        row['class'] = 'answer-to-answer'
-        cases.append(('other class', [self.before], [self.after], [row]))
-        other_changed = copy.deepcopy(self.other)
-        other_changed['accepted_answer_sha256'] = '8' * 64
-        cases.append(('unlisted proven answer beside a listed upgrade',
-                      [self.other, self.before], [other_changed, self.after], [self.row]))
-        cases.append(('duplicate rows', [self.before], [self.after], [self.row, self.row]))
-        for name, base, candidate, rows in cases:
-            with self.subTest(case=name):
-                self.assertTrue(self.errors(base, candidate, rows), name)
-        with self.subTest(case='wrong list format'):
-            self.assertTrue(self.errors([self.before], [self.after], [self.row], 'catallax-replay-upgrades/2'))
+    def test_an_answer_the_record_does_not_hold_names_the_update_command(self):
+        failure, _ = self.replay(self.ANSWER, dict(self.ANSWER, result={'faces': 8}), recorded=self.ANSWER)
+        self.assertIn('tools/checks/record.py', failure)
 
-    def test_upgrade_audit_requires_the_listed_step_and_a_passing_audit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            listed = root / 'listed' / 'answer.step'
-            other = root / 'other' / 'answer.step'
-            listed.parent.mkdir()
-            other.parent.mkdir()
-            listed.write_text('listed step')
-            other.write_text('another case step')
-            row = copy.deepcopy(self.row)
-            row['after_files']['answer.step'] = checks.sha(listed)
-            upgrades = {194: row}
-            case = {'path': str(listed.parent), 'response': {'manifest': self.answer}}
-            report = {'cases': [case], 'replay_indices': [194], 'upgrade_indices': [194]}
-            seen = []
+    def test_a_new_empty_answer_must_be_proved_from_its_question(self):
+        empty = {'status': 'answered', 'exact': True, 'marks': [], 'result': {'faces': 0},
+                 'properties': {'volume': {'lo': '0', 'hi': '0'}}, 'step': None}
+        failure, _ = self.replay(self.REFUSAL, empty, problem=self.swallowed())
+        self.assertIsNone(failure)
+        failure, _ = self.replay(self.REFUSAL, empty)
+        self.assertIn('nothing to check it by', failure)
 
-            def audit(path, manifest):
-                seen.append((path, manifest))
-                return True
-            self.assertEqual(checks.upgrade_audit_errors(report, upgrades, audit), [])
-            self.assertEqual(seen, [(listed, self.answer)])
-            failures = {}
-            failures['audit fails'] = (report, upgrades, lambda *_: False)
-            failures['audit raises'] = (report, upgrades, lambda *_: 1 / 0)
-            stale = copy.deepcopy(row)
-            stale['after_files']['answer.step'] = '9' * 64
-            failures['stale listed STEP'] = (report, {194: stale}, audit)
-            moved = dict(report, cases=[dict(case, path=str(other.parent))])
-            failures['another case STEP'] = (moved, upgrades, audit)
-            listed_missing = root / 'missing'
-            listed_missing.mkdir()
-            absent = dict(report, cases=[dict(case, path=str(listed_missing))])
-            failures['absent STEP'] = (absent, upgrades, audit)
-            failures['unlisted audited index'] = (report, {}, audit)
-            unreplayed = dict(report, upgrade_indices=[194, 7])
-            failures['upgrade without a replayed case'] = (unreplayed, upgrades, audit)
-            for name, (candidate, rows, check) in failures.items():
-                with self.subTest(case=name):
-                    self.assertTrue(checks.upgrade_audit_errors(candidate, rows, check), name)
-
-    def test_upgrade_replay_manifests(self):
-        self.assertEqual(checks.upgrade_manifest_errors(self.answer, self.refusal), [])
-        other_refusal = {'status': 'refused', 'refusal': {'code': 'boolean.self-touching-shell'}}
-        self.assertTrue(checks.upgrade_manifest_errors(self.answer, other_refusal))
-        self.assertTrue(checks.upgrade_manifest_errors(self.answer, self.answer))
-        self.assertTrue(checks.upgrade_manifest_errors(self.refusal, self.refusal))
-
-    def empty(self):
-        """A listed empty upgrade: the sphere lies inside the block subtracted from it."""
-        answer = {'status': 'answered', 'exact': True, 'marks': [], 'step': None,
-                  'properties': {'volume': {'lo': '0', 'hi': '0'}, 'area': {'lo': '0', 'hi': '0'}}}
-        after = copy.deepcopy(self.before)
-        after.update(accepted_answer_sha256='c' * 64,
-                     accepted_manifest_sha256=self.driver.digest(answer))
-        row = copy.deepcopy(self.row)
-        row.update({'class': checks.EMPTY_CLASS, 'after_manifest_sha256': after['accepted_manifest_sha256'],
-                    'after_files': dict(after['accepted_files']),
-                    'emptiness': {'method': checks.EMPTINESS_METHOD, 'block': 'box'}})
-        turn = ['1/2', '1/3', '1/5', '1/7']
+    def swallowed(self):
+        """A sphere and a rod inside the block that is subtracted from them."""
+        turn = ['4', '1', '2', '2']
+        placed = {'rotation': turn, 'translation': ['0', '0', '0']}
         problem = {'operands': {
-            'ball': {'shape': 'sphere', 'radius': '1', 'pose': {'rotation': turn, 'translation': ['0', '0', '0']}},
-            'rod': {'shape': 'cylinder', 'radius': '1', 'height': '2',
-                    'pose': {'rotation': turn, 'translation': ['0', '0', '0']}},
-            'box': {'shape': 'block', 'size': ['6', '6', '6'],
-                    'pose': {'rotation': turn, 'translation': ['0', '0', '0']}}},
+            'ball': {'shape': 'sphere', 'radius': '1', 'pose': dict(placed)},
+            'rod': {'shape': 'cylinder', 'radius': '1', 'height': '2', 'pose': dict(placed)},
+            'box': {'shape': 'block', 'size': ['6', '6', '6'], 'pose': dict(placed)}},
             'steps': [{'id': 'both', 'op': 'unite', 'args': ['ball', 'rod']},
                       {'id': 'gone', 'op': 'subtract', 'args': ['both', 'box']}],
             'result': 'gone'}
@@ -902,111 +662,23 @@ class BudgetUpgradeTests(unittest.TestCase):
         matrix = ((w*w+x*x-y*y-z*z, 2*(x*y-w*z), 2*(x*z+w*y)),
                   (2*(x*y+w*z), w*w-x*x+y*y-z*z, 2*(y*z-w*x)),
                   (2*(x*z-w*y), 2*(y*z+w*x), w*w-x*x-y*y+z*z))
-        corner = [-3, -3, -3]
         problem['operands']['box']['pose']['translation'] = [
-            str(sum(matrix[r][c] * corner[c] for c in range(3)) / norm) for r in range(3)]
-        return answer, after, row, problem
+            str(sum(matrix[r][c] * -3 for c in range(3)) / norm) for r in range(3)]
+        return problem
 
-    def test_empty_upgrade_metadata_is_listed_by_id_with_its_check(self):
-        _, after, row, _ = self.empty()
-        self.assertEqual(self.errors([self.before], [after], [row]), [])
-        cases = {'unlisted empty answer': [], 'listed without its check': [dict(row, emptiness=None)],
-                 'listed with another method': [dict(row, emptiness={'method': 'kernel', 'block': 'box'})]}
-        with_step = copy.deepcopy(row)
-        with_step['after_files']['answer.step'] = 'd' * 64
-        cases['empty row that writes a file'] = [with_step]
-        for name, rows in cases.items():
-            with self.subTest(case=name):
-                self.assertTrue(self.errors([self.before], [after], rows), name)
-
-    def test_empty_upgrade_replay_recomputes_emptiness(self):
-        answer, _, row, problem = self.empty()
-        self.assertEqual(checks.upgrade_manifest_errors(answer, self.refusal, row, problem), [])
-        other_refusal = {'status': 'refused', 'refusal': {'code': 'boolean.self-touching-shell'}}
-        failures = {
-            'non-empty candidate': (self.answer, self.refusal, row, problem, ()),
-            'non-budget base': (answer, other_refusal, row, problem, ()),
-            'missing check': (answer, self.refusal, dict(row, emptiness=None), problem, ()),
-            'a written file': (answer, self.refusal, row, problem, ('display.obj',)),
-            'no question': (answer, self.refusal, row, None, ()),
-        }
+    def test_emptiness_is_recomputed_exactly(self):
+        problem = self.swallowed()
+        self.assertTrue(checks.empty_proved(problem))
         outside = copy.deepcopy(problem)
         outside['operands']['box']['size'] = ['2', '2', '2']
-        failures['check that does not hold'] = (answer, self.refusal, row, outside, ())
         turned = copy.deepcopy(problem)
         turned['operands']['rod']['pose']['rotation'] = ['1', '0', '0', '0']
-        failures['another rotation'] = (answer, self.refusal, row, turned, ())
-        wrong_block = copy.deepcopy(problem)
-        wrong_block['steps'][1]['args'] = ['both', 'ball']
-        failures['subtracted operand is not the named block'] = (answer, self.refusal, row, wrong_block, ())
-        for name, (manifest, base, listed, question, files) in failures.items():
+        other = copy.deepcopy(problem)
+        other['steps'][1]['args'] = ['both', 'ball']
+        for name, question in (('outside', outside), ('another rotation', turned),
+                               ('a ball subtracted', other), ('no question', None)):
             with self.subTest(case=name):
-                self.assertTrue(checks.upgrade_manifest_errors(manifest, base, listed, question, files), name)
-
-    def test_the_step_audit_leaves_an_empty_upgrade_to_the_replay(self):
-        _, _, row, _ = self.empty()
-        report = {'cases': [{'path': 'unused', 'response': {'manifest': {}}}],
-                  'replay_indices': [194], 'upgrade_indices': [194]}
-        self.assertEqual(checks.upgrade_audit_errors(report, {194: row}, lambda *_: False), [])
-
-    def test_replay_runs_the_base_verifier_for_a_listed_upgrade(self):
-        driver = self.driver
-        for fault in (None, 'base-answers', 'candidate-refuses'):
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                inputs = [{'source': 'question', 'problem': {'format': 'test', 'position': 0}}]
-                request = dict(max_work=100_000_000, **inputs[0], format=driver.CONTRACT)
-                before = dict(self.before, index=0, request_sha256=driver.digest(request), family='mixed')
-                after = dict(self.after, index=0, request_sha256=before['request_sha256'])
-                row = dict(self.row, index=0, request_sha256=before['request_sha256'])
-                checks.write(root / checks.INVENTORY, [after])
-                checks.write(root / checks.CORRECTIONS, {'corrections': []})
-                checks.write(root / checks.UPGRADES, {'format': checks.UPGRADE_FORMAT, 'upgrades': [row]})
-                checks.write(root / 'inputs.json', inputs)
-                (root / 'binary').write_text('candidate binary')
-                (root / 'base-binary').write_text('base binary')
-                checks.write(root / checks.RULES, {'corpus_sha256': checks.sha(root / 'inputs.json')})
-                plan = {'identity': {'commit': 'candidate',
-                                     'metadata_sha256': checks.sha(root / checks.INVENTORY),
-                                     'corrections_sha256': checks.sha(root / checks.CORRECTIONS),
-                                     'upgrades_sha256': checks.sha(root / checks.UPGRADES)},
-                        'correction_base_answers': [before],
-                        'selection': {'jobs': {'fmt': 1, 'build': 1, 'replay': 1}, 'selected_cases': 1,
-                                      'replay_partitions': checks.replay_catalog([after])}}
-                checks.write(root / 'plan.json', plan)
-                args = SimpleNamespace(plan=root / 'plan.json', partition=1, inputs=root / 'inputs.json',
-                                       binary=root / 'binary', base_binary=root / 'base-binary',
-                                       out=root / 'out', summary=root / 'summary.json')
-
-                def run(_driver, binary, requests, out, workers):
-                    base = Path(binary).name == 'base-binary'
-                    manifest = self.refusal if base != (fault == 'base-answers') else self.answer
-                    if not base and fault == 'candidate-refuses':
-                        manifest = self.refusal
-                    target = Path(out) / 'case-0'
-                    line = Path(requests).read_text().splitlines()[0]
-                    checks.write(target / 'request.json', dict(json.loads(line), out=str(target)))
-                    return {'cases': [{'path': str(target), 'cache_hit': False,
-                                       'response': {'manifest': manifest, 'work': {'used': 1}}}],
-                            'config': {'binary_sha256': checks.sha(binary)},
-                            'execution': {'workers': workers, 'fresh': True,
-                                          'worker_exits': {str(i): 0 for i in range(workers)}}}
-
-                def answer_digest(_driver, case):
-                    return 'b' * 64 if Path(case).parent.name == 'base' else 'c' * 64
-                release = SimpleNamespace(OUTPUTS=[], answer_digest=answer_digest)
-                with patch.object(checks, 'ROOT', root), patch.object(checks, 'git', return_value=b'candidate\n'), \
-                        patch.object(checks.os, 'sched_getaffinity', return_value=set(range(4))), \
-                        patch.object(checks, 'run_fresh', side_effect=run), \
-                        patch.object(checks, 'load_module', side_effect=[driver, release]), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    if fault:
-                        with self.assertRaises(ValueError):
-                            checks.replay(args)
-                    else:
-                        checks.replay(args)
-                        self.assertEqual(checks.read(args.summary)['verified_corrections'], [0])
-                        self.assertEqual(checks.read(root / 'out/run.json')['upgrade_indices'], [0])
+                self.assertFalse(checks.empty_proved(question))
 
 
 def workflow_step(name):

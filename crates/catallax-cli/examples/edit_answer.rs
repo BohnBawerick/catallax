@@ -1,9 +1,25 @@
 //! Exact answer and certified-display capture for the hosted edit comparison.
-use catallax_numbers::{Decider, with_operation_budget, with_operation_log};
+//! `claims.json` holds what the answer states, in the manifest's vocabulary,
+//! for tools/checks/grade.py.
+use catallax_numbers::{Decider, Mark, with_operation_budget, with_operation_log};
 use catallax_recipe::Recipe;
-use catallax_step::{StepOptions, write_step};
+use catallax_step::{StepOptions, StepReport, write_step};
 use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf, time::Instant};
+
+fn marks<'a>(marks: impl Iterator<Item = &'a Mark>) -> Vec<Value> {
+    marks
+        .map(|mark| json!({"code":mark.code,"bound":mark.bound.to_string()}))
+        .collect()
+}
+
+fn step_claims(report: &StepReport) -> Value {
+    json!({"max_deviation":report.max_deviation.to_string(),
+        "definition_deviation":report.definition_deviation.as_ref().map(ToString::to_string),
+        "approximated_curves":report.approximated_curves,
+        "added_vertices":report.added_vertices,"added_edges":report.added_edges,
+        "solids":report.solids,"faces":report.faces,"edges":report.edges,"vertices":report.vertices})
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = PathBuf::from(env::args_os().nth(1).ok_or("native recipe path")?);
@@ -12,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source: Value = serde_json::from_slice(&fs::read(input)?)?;
     let recipe = Recipe::parse(&source.to_string())?;
     let ((answer, mut operations), work) = with_operation_budget(20_000_000, || {
-        with_operation_log(|| -> Result<Value, Box<dyn std::error::Error>> {
+        with_operation_log(|| -> Result<(Value, Value), Box<dyn std::error::Error>> {
             let mut dec = Decider::default();
             let start = Instant::now();
             let body = catallax_app::build_incremental_without_display(&recipe, None, &mut dec)?;
@@ -25,7 +41,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mesh.value.write_obj(&mut obj)?;
             fs::write(out.join("display.obj"), obj)?;
             fs::write(out.join("mesh.txt"), format!("{mesh:#?}\n"))?;
-            fs::write(out.join("names.txt"), format!("{:#?}\n", body.names))?;
             let mut bytes = Vec::new();
             let step = write_step(
                 &built.model,
@@ -35,12 +50,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut bytes,
             )?;
             fs::write(out.join("answer.step"), bytes)?;
-            fs::write(out.join("answer.txt"), format!("{step:#?}\n"))?;
             fs::write(out.join("stats.txt"), format!("{:#?}\n", dec.stats()))?;
-            Ok(json!({"build_ms":build_ms,"display_ms":display_ms}))
+            let names = &body.names;
+            let claims = json!({"status":"answered","step":step_claims(&step.value),
+                "marks":marks(step.marks.iter()),
+                "names":{
+                    "faces":names.faces.values().map(|origins| json!({"origins":origins})).collect::<Vec<_>>(),
+                    "edges":names.edges.values().map(|name| json!({"name":name})).collect::<Vec<_>>(),
+                    "vertices":names.vertices.values().map(|name| json!({"name":name})).collect::<Vec<_>>()}});
+            Ok((json!({"build_ms":build_ms,"display_ms":display_ms}), claims))
         })
     });
-    let report = answer?;
+    let (report, mut claims) = answer?;
     assert!(!work.exhausted);
     fs::write(out.join("work.txt"), format!("{}\n", work.used))?;
     let timings: Vec<_> = operations
@@ -55,16 +76,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     // Compare operation outcomes, not dispatch counts or cumulative work prefixes.
     // Actual total work and final decision counters remain in their own files.
-    for operation in &mut operations {
-        operation.wall_ms = 0.0.into();
-        operation.work_before = 0;
-        operation.work_after = 0;
-        operation.before = Default::default();
-        if let Some(after) = &mut operation.after {
-            *after = Default::default();
-        }
-    }
-    fs::write(out.join("operations.txt"), format!("{operations:#?}\n"))?;
+    claims["operations"] = operations
+        .iter()
+        .map(|entry| {
+            json!({"kernel":entry.kernel,"id":entry.id,"operation":entry.operation,
+                "status":match (&entry.after, &entry.refusal) {
+                    (None, _) => "interrupted",
+                    (_, Some(_)) => "refused",
+                    _ => "answered",
+                },
+                "refusal":entry.refusal.as_ref().map(|refusal| json!({"code":refusal.code})),
+                "marks":marks(entry.marks.iter())})
+        })
+        .collect();
+    fs::write(out.join("claims.json"), format!("{claims:#}\n"))?;
     println!("{}", json!({"timing":report,"operations":timings}));
     Ok(())
 }

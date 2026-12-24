@@ -20,6 +20,8 @@ Every fix starts from its root cause: what is wrong in the method, not in the pa
 The fix is the general, long-term solution for every part that shares the cause, and the failing part is only its first witness.
 When the cause or the right method is not clear, the answer comes from the research notes, published work and the way mature kernels solve it, and the change says which.
 A general fix replaces the special cases that stood in for it.
+A better general method is expected to change results.
+Each change is judged by whether it is for the better, with its trade-offs understood and stated, never rejected only because an answer differs.
 It is proved on parts that did not lead to it.
 A patch that makes one file, shape or count work is not accepted, even when every test passes; if the general solution is too large for now, the cause and that solution are written down as work to do.
 
@@ -75,5 +77,5 @@ Catallax is not a CAD application; SolidDraft owns the interface, documents and 
 It is not a proof service, a job scheduler or a certification authority.
 Public text describes landed work and its limits; plans and experiments stay in the roadmap and research notes.
 
-A change aligns when it finishes, edits, analyses or delivers a real part that failed before, makes an existing answer cheaper without changing it, or runs a measured experiment toward one of those, its claims match its checks and, where it fixes a fault, it solves the cause for its whole class.
+A change aligns when it finishes, edits, analyses or delivers a real part that failed before, makes an existing answer better or cheaper, or runs a measured experiment toward one of those, its claims match its checks and, where it fixes a fault, it solves the cause for its whole class.
 A change should be resisted when it adds machinery, labels or refusals instead of geometry, claims more than its checks establish, makes an answer depend on the machine or the clock, keeps old behaviour alive for compatibility, calls another kernel as a fallback, patches one case instead of its cause, or presents a prototype as landed capability.

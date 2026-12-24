@@ -19,26 +19,25 @@ class ReplayPolicyTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        upgrades, corrections = root / "upgrades.json", root / "corrections.json"
-        release.write_json(upgrades, {"format": "catallax-replay-upgrades/2", "upgrades": []})
-        release.write_json(corrections, {"format": "catallax-replay-corrections/1",
-                                        "baseline_sha": "a" * 40, "corrections": []})
-        patched = patch.multiple(release, UPGRADES=upgrades, CORRECTIONS=corrections)
+        self.trade_offs = Path(temporary.name) / "trade-offs.json"
+        self.save([])
+        patched = patch.object(release, "TRADE_OFFS", self.trade_offs)
         patched.start()
         self.addCleanup(patched.stop)
+
+    def save(self, entries):
+        release.write_json(self.trade_offs, {"format": "catallax-trade-offs/1",
+                                             "release_baseline": "a" * 40, "entries": entries})
 
     def summary(self):
         run = {"cases": 477, "manifest_cases": 477, "crashes": 0, "cache_hits": 0,
                "outcomes": {"answered": 396, "numbers.operation-budget": 81},
                "work_total": 1000, "elapsed_ms": 2000, "binary_sha256": "b" * 64}
-        summary = {"format": "catallax-release-replay/3", "base_sha": "a" * 40,
-                   "candidate_sha": "b" * 40, "upgrades_sha256": release.sha256(release.UPGRADES),
-                   "corrections_sha256": release.sha256(release.CORRECTIONS),
+        summary = {"format": "catallax-release-replay/4", "base_sha": "a" * 40,
+                   "candidate_sha": "b" * 40, "trade_offs_sha256": release.sha256(release.TRADE_OFFS),
                    "runs": {name: copy.deepcopy(run) for name in LABELS},
                    "comparisons": {name: {"cases": 477, "equal": True, "failures": []} for name in COMPARISONS}}
-        summary["comparisons"][COMPARISONS[0]]["upgrades"] = 0
-        summary["comparisons"][COMPARISONS[0]]["corrections"] = 0
+        summary["comparisons"][COMPARISONS[0]]["grades"] = []
         return summary
 
     def test_outcome_totals_must_cover_all_manifest_cases(self):
@@ -92,62 +91,21 @@ class ReplayPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected replay fields"):
             check_summary(summary, "b" * 40)
 
-    def test_summary_requires_the_committed_upgrade_digest_and_count(self):
+    def test_a_worse_case_needs_an_entry_and_a_wrong_one_cannot_have_one(self):
         summary = self.summary()
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "upgrades.json"
-            approval = {"index": 0, "request_sha256": "1" * 64,
-                        "refusal_sha256": "2" * 64, "answer_sha256": "3" * 64}
-            release.write_json(path, {"format": "catallax-replay-upgrades/2", "upgrades": [approval]})
-            with patch.object(release, "UPGRADES", path):
-                with self.assertRaisesRegex(ValueError, "upgrades file differs"):
-                    check_summary(summary, "b" * 40)
-                summary["upgrades_sha256"] = release.sha256(path)
-                summary["comparisons"][COMPARISONS[0]].update(equal=False, upgrades=1)
-                for name in LABELS[1:]:
-                    summary["runs"][name]["outcomes"] = {"answered": 397, "numbers.operation-budget": 80}
-                self.assertEqual(check_summary(summary, "b" * 40)["comparisons"][COMPARISONS[0]]["upgrades"], 1)
-                summary["comparisons"][COMPARISONS[0]]["upgrades"] = 2
-                with self.assertRaisesRegex(ValueError, "comparison differs"):
-                    check_summary(summary, "b" * 40)
-
-    def test_upgrade_file_rejects_duplicate_or_out_of_range_cases(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "upgrades.json"
-            approval = {"index": 0, "request_sha256": "1" * 64,
-                        "refusal_sha256": "2" * 64, "answer_sha256": "3" * 64}
-            for rows in ([approval, approval], [{**approval, "index": 477}]):
-                release.write_json(path, {"format": "catallax-replay-upgrades/2", "upgrades": rows})
-                with patch.object(release, "UPGRADES", path):
-                    with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
-                        release.read_upgrades()
-
-
-    def correction(self):
-        return {"index": 0, "class": "invalid-to-valid-step", "request_sha256": "1" * 64,
-                "before_sha256": "2" * 64, "after_sha256": "3" * 64, "manifest_fields": [],
-                "sources": [{"pr": "https://github.com/BohnBawerick/catallax/pull/123", "commit": "e" * 40}],
-                "evidence": {"sha256": "4" * 64, "before_step_sha256": "5" * 64, "after_step_sha256": "6" * 64}}
-
-    def save_corrections(self, rows):
-        release.write_json(release.CORRECTIONS, {"format": "catallax-replay-corrections/1",
-                                                "baseline_sha": "a" * 40, "corrections": rows})
-
-    def test_correction_digest_count_and_strict_worker_equality(self):
-        summary = self.summary()
-        self.save_corrections([self.correction()])
-        with self.assertRaisesRegex(ValueError, "corrections file differs"):
+        worse = {"part": "replay/3", "grade": "worse", "cause": "now refused (boolean.tolerant-contact)"}
+        summary["comparisons"][COMPARISONS[0]].update(equal=False, grades=[worse])
+        with self.assertRaisesRegex(ValueError, "unexplained worse"):
             check_summary(summary, "b" * 40)
-        summary["corrections_sha256"] = release.sha256(release.CORRECTIONS)
-        summary["comparisons"][COMPARISONS[0]].update(equal=False, corrections=1)
-        self.assertFalse(check_summary(summary, "b" * 40)["comparisons"][COMPARISONS[0]]["equal"])
-        for comparison in COMPARISONS[1:]:
-            changed = copy.deepcopy(summary)
-            changed["comparisons"][comparison]["equal"] = False
-            with self.assertRaisesRegex(ValueError, "comparison differs"):
-                check_summary(changed, "b" * 40)
-        summary["comparisons"][COMPARISONS[0]]["corrections"] = 2
-        with self.assertRaisesRegex(ValueError, "comparison differs"):
+        entry = {"cause": worse["cause"], "gained": "leaning holes open", "gained_parts": 4,
+                 "lost": "one touching hole", "lost_parts": ["replay/3"], "why": "no rule for contact yet"}
+        self.save([entry])
+        with self.assertRaisesRegex(ValueError, "trade-off file differs"):
+            check_summary(summary, "b" * 40)
+        summary["trade_offs_sha256"] = release.sha256(release.TRADE_OFFS)
+        check_summary(summary, "b" * 40)
+        worse["grade"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "wrong: replay/3"):
             check_summary(summary, "b" * 40)
 
     def test_selected_baseline_cannot_change(self):
@@ -156,122 +114,11 @@ class ReplayPolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "baseline differs"):
             check_summary(summary, "b" * 40)
 
-    def test_stable_digit_rows_keep_step_evidence_for_bound_only_changes(self):
-        row = self.correction() | {"class": "stable-last-digit",
-                                   "manifest_fields": ["step.max_deviation"]}
-        row["evidence"]["after_step_sha256"] = row["evidence"]["before_step_sha256"]
-        self.save_corrections([row])
-        self.assertEqual(release.read_corrections()["corrections"], [row])
-
-    def test_invalid_or_unbounded_correction_approvals_are_rejected(self):
-        mutations = (
-            {"index": True}, {"index": -1}, {"index": 477},
-            {"class": "valid-to-valid-step"}, {"request_sha256": "invalid"},
-            {"manifest_fields": ["properties.volume"]},
-            {"manifest_fields": ["step.max_deviation", "step.max_deviation"]},
-            {"sources": []}, {"sources": [{"pr": "local-file", "commit": "e" * 40}]},
-            {"evidence": {}}, {"extra": "not allowed"},
-        )
-        for mutation in mutations:
-            with self.subTest(mutation=mutation):
-                self.save_corrections([self.correction() | mutation])
-                with self.assertRaises(ValueError):
-                    release.read_corrections()
-        self.save_corrections([self.correction(), self.correction()])
-        with self.assertRaisesRegex(ValueError, "duplicate correction"):
-            release.read_corrections()
-
-    def refusal_move(self):
-        row = self.correction() | {"class": "same-code-refusal-stage",
-                                   "manifest_fields": ["refusal.stage", "refusal.detail"]}
-        del row["evidence"]
-        return row
-
-    def test_same_code_refusal_stage_rows_have_their_own_scope(self):
-        self.save_corrections([self.refusal_move(), self.correction() | {
-            "index": 1, "manifest_fields": ["step.approximated_curves"]}])
-        self.assertEqual(len(release.read_corrections()["corrections"]), 2)
-        mutations = (
-            {"manifest_fields": []}, {"manifest_fields": ["refusal.code"]},
-            {"manifest_fields": ["step.added_edges"]}, {"manifest_fields": ["status"]},
-            {"evidence": self.correction()["evidence"]}, {"sources": []},
-        )
-        for mutation in mutations:
-            with self.subTest(mutation=mutation):
-                self.save_corrections([self.refusal_move() | mutation])
-                with self.assertRaises(ValueError):
-                    release.read_corrections()
-        self.save_corrections([self.correction() | {"manifest_fields": ["refusal.stage"]}])
-        with self.assertRaisesRegex(ValueError, "manifest scope"):
-            release.read_corrections()
-
-    def test_reviewed_refusal_rows_must_name_the_code_change(self):
-        reviewed = self.refusal_move() | {"class": "reviewed-refusal-change",
-                                          "manifest_fields": ["question_id", "refusal.code"]}
-        self.save_corrections([reviewed])
-        self.assertEqual(release.read_corrections()["corrections"][0]["class"], "reviewed-refusal-change")
-        for mutation in ({"manifest_fields": ["refusal.stage"]}, {"manifest_fields": ["refusal.code", "marks"]},
-                         {"evidence": self.correction()["evidence"]}):
-            with self.subTest(mutation=mutation):
-                self.save_corrections([reviewed | mutation])
-                with self.assertRaises(ValueError):
-                    release.read_corrections()
-
-    def test_affine_pcurve_rows_keep_evidence_and_only_the_deviation_bound(self):
-        row = self.correction() | {"class": "affine-step-pcurve", "manifest_fields": []}
-        bound = row | {"index": 1, "manifest_fields": ["step.max_deviation"]}
-        self.save_corrections([row, bound])
-        self.assertEqual(len(release.read_corrections()["corrections"]), 2)
-        without_evidence = {key: value for key, value in row.items() if key != "evidence"}
-        for mutation in ({"manifest_fields": ["step.added_edges"]},
-                         {"manifest_fields": ["step.approximated_curves"]},
-                         {"manifest_fields": ["refusal.stage"]}, {"evidence": {}}, {"sources": []}):
-            with self.subTest(mutation=mutation):
-                self.save_corrections([row | mutation])
-                with self.assertRaises(ValueError):
-                    release.read_corrections()
-        self.save_corrections([without_evidence])
-        with self.assertRaisesRegex(ValueError, "correction fields"):
-            release.read_corrections()
-
-    def test_upgrade_and_correction_cannot_share_a_position(self):
-        self.save_corrections([self.correction()])
-        release.write_json(release.UPGRADES, {"format": "catallax-replay-upgrades/2", "upgrades": [
-            {"index": 0, "request_sha256": "1" * 64, "refusal_sha256": "2" * 64, "answer_sha256": "3" * 64}]})
-        with self.assertRaisesRegex(ValueError, "overlapping replay approvals"):
-            check_summary(self.summary(), "b" * 40)
-
-
-    def test_approval_counts_and_equality_keep_their_json_types(self):
-        for field, value in (("corrections", False), ("upgrades", False), ("equal", 1)):
-            with self.subTest(field=field):
-                summary = self.summary()
-                summary["comparisons"][COMPARISONS[0]][field] = value
-                with self.assertRaisesRegex(ValueError, "comparison differs"):
-                    check_summary(summary, "b" * 40)
-
-    def test_uncommitted_approval_bytes_cannot_generate_a_release_aggregate(self):
-        root = release.UPGRADES.parent
-        relative_driver = Path(".claude/skills/verify-catallax/scripts/control-catallax.py")
-        copied_driver = root / relative_driver
-        copied_driver.parent.mkdir(parents=True)
-        shutil.copyfile(release.ROOT / relative_driver, copied_driver)
-        for args in (("init",), ("config", "core.autocrlf", "false"), ("add", "."),
-                     ("-c", "user.name=Release test", "-c", "user.email=release@example.invalid",
-                      "commit", "-m", "reviewed approvals")):
-            subprocess.run(["git", *args], cwd=root, check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        for path in (release.UPGRADES, release.CORRECTIONS):
-            with self.subTest(file=path.name):
-                original = path.read_bytes()
-                path.write_bytes(original + b" ")
-                try:
-                    with patch.object(release, "ROOT", root):
-                        with self.assertRaisesRegex(ValueError, "approval files must be committed"):
-                            release.replay_summary(SimpleNamespace(runs=[], out=root / "summary.json"))
-                    self.assertFalse((root / "summary.json").exists())
-                finally:
-                    path.write_bytes(original)
+    def test_an_uncommitted_trade_off_file_cannot_generate_a_release_aggregate(self):
+        with patch.object(release, "committed_bytes", return_value=b"other"), \
+                patch.object(release, "load_driver"):
+            with self.assertRaisesRegex(ValueError, "must be committed"):
+                release.replay_summary(SimpleNamespace(runs=[], out="unused"))
 
 
 class ReleaseSourceTests(unittest.TestCase):
@@ -317,34 +164,34 @@ class ReleaseSourceTests(unittest.TestCase):
 
 
 class ReleaseNotesTests(unittest.TestCase):
-    def notes(self, corrections, upgrades=()):
+    def notes(self, entries):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "tools/release").mkdir(parents=True)
+            (root / "tools/checks").mkdir(parents=True)
             script = root / "tools/release/notes.py"
             script.write_bytes((release.ROOT / "tools/release/notes.py").read_bytes())
-            release.write_json(root / "tools/release/replay-corrections.json",
-                               {"format": "catallax-replay-corrections/1", "baseline_sha": "a" * 40,
-                                "corrections": list(corrections)})
-            release.write_json(root / "tools/release/replay-upgrades.json",
-                               {"format": "catallax-replay-upgrades/2", "upgrades": list(upgrades)})
+            release.write_json(root / "tools/checks/trade-offs.json", {"entries": entries})
             (root / "generated.md").write_text("* Merged change\n")
             subprocess.run([sys.executable, "-B", str(script), str(root / "generated.md"), str(root / "notes.md"),
                             "--tag", "v0.6.0", "--alpha", "true"], check=True)
             return (root / "notes.md").read_text()
 
-    def test_notes_count_each_approved_change_class(self):
-        notes = self.notes([{"class": "affine-step-pcurve"}] * 3 + [{"class": "invalid-to-valid-step"}],
-                           [{"index": 9}])
-        self.assertIn("- 1 of 477: earlier refusals now answer.\n", notes)
-        self.assertIn("- 3 of 477: STEP exports now write exact degree-one UV lines", notes)
-        self.assertIn("- 1 of 477: invalid earlier STEP exports are now valid.\n", notes)
-        self.assertIn("No other earlier answer changed and no earlier answer became a refusal.", notes)
+    def test_notes_state_each_accepted_loss_in_its_own_words(self):
+        notes = self.notes([{"cause": "internal", "gained": "Leaning holes open", "gained_parts": 4,
+                             "lost": "a touching hole is refused", "lost_parts": ["replay/3"],
+                             "why": "Contact has no rule yet."}])
+        self.assertIn("- Leaning holes open (4 parts). Lost: a touching hole is refused (1 parts). "
+                      "Contact has no rule yet.\n", notes)
+        self.assertNotIn("internal", notes)
+        corrected = self.notes([{"cause": "internal", "corrected_parts": ["replay/3"],
+                                 "why": "The old volume counted a hole twice."}])
+        self.assertIn("- Corrected on 1 parts. The old volume counted a hole twice.\n", corrected)
         self.assertIn("blob/v0.6.0/docs/archive/milestones/M6.md", notes)
         self.assertTrue(notes.endswith("## Merged pull requests\n\n* Merged change\n"))
 
-    def test_notes_state_an_unchanged_replay(self):
-        self.assertIn("None of the 477 earlier answers changed", self.notes([]))
+    def test_notes_state_a_release_with_no_loss(self):
+        self.assertIn("No earlier answer got worse", self.notes([]))
 
 
 if __name__ == "__main__":

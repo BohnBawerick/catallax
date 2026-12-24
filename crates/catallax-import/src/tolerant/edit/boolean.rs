@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
+use super::bound::whole_gap;
 use super::chart::{Chart, Side};
-use super::geom::{Curve, V, along, dist, dot, sub};
+use super::geom::{Curve, Surface, V, along, dist, dot, sub};
 use super::read::seams;
 use super::roots;
 use super::section::sections;
@@ -317,14 +318,15 @@ impl<'a> Work<'a> {
                 found.retain(|[s, _]| {
                     let turn = edges[0].curve.period();
                     let turn = turn.filter(|_| edges[0].ends[0] == edges[0].ends[1]);
-                    let beside = |p: V| {
+                    let beside = |range: [f64; 2]| {
                         let c = &edges[1].curve;
                         let middle = 0.5 * (edges[1].range[0] + edges[1].range[1]);
-                        dist(c.point(c.project(p, middle)), p) <= reach.max(CONTACT)
+                        edges[0].curve.samples(range).into_iter().all(|t| {
+                            let p = edges[0].curve.point(t);
+                            dist(c.point(c.project(p, middle)), p) <= reach.max(CONTACT)
+                        })
                     };
-                    let new = !met
-                        .iter()
-                        .any(|m| one_contact(&edges[0].curve, [*s, *m], turn, beside));
+                    let new = !met.iter().any(|m| one_contact([*s, *m], turn, beside));
                     if new {
                         met.push(*s);
                     }
@@ -396,8 +398,8 @@ impl<'a> Work<'a> {
                 .map(|(t, v)| (*t, self.stand(*v)))
                 .find(|(t, v)| {
                     dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
-                        || one_contact(&curve, [hit.t, *t], turn, |p| {
-                            surface.foot(p, None).signed.abs() <= reach.max(CONTACT)
+                        || one_contact([hit.t, *t], turn, |range| {
+                            stays_on(&curve, range, &surface, reach.max(CONTACT))
                         })
                 })
                 .map(|(_, v)| v);
@@ -465,15 +467,24 @@ impl<'a> Work<'a> {
 
 /// Whether a curve stays near something from one parameter to another. A curve
 /// that touches at an angle of nothing is within the tolerance over a stretch,
-/// and the whole stretch is one contact. `turn` is the period of a closed edge.
-fn one_contact(
-    curve: &Curve,
-    [from, to]: [f64; 2],
-    turn: Option<f64>,
-    near: impl Fn(V) -> bool,
-) -> bool {
-    let all = |to: f64| (0..=4).all(|k| near(curve.point(from + (to - from) * f64::from(k) / 4.0)));
+/// and the whole stretch is one contact. `turn` is the period of a closed edge,
+/// and `near` answers for a whole stretch.
+fn one_contact([from, to]: [f64; 2], turn: Option<f64>, near: impl Fn([f64; 2]) -> bool) -> bool {
+    let all = |to: f64| near([from.min(to), from.max(to)]);
     all(to) || turn.is_some_and(|turn| all(to + turn) || all(to - turn))
+}
+
+/// Whether a stretch of a curve stays within a distance of a surface: a bound
+/// over the whole of it where the surface has an equation, and otherwise read
+/// in every smooth piece.
+fn stays_on(curve: &Curve, range: [f64; 2], surface: &Surface, reach: f64) -> bool {
+    match whole_gap(curve, range, surface) {
+        Some(gap) => gap <= reach,
+        None => curve
+            .samples(range)
+            .into_iter()
+            .all(|t| surface.foot(curve.point(t), None).signed.abs() <= reach),
+    }
 }
 
 /// The least distance of two chords and where on each it is.
@@ -715,7 +726,15 @@ fn regions(
                 .all(|(i, a)| ways[i + 1..].iter().all(|b| dist(*a, *b) > 4.0 * FIT))
         };
         let shares = [0.004, 0.02, 0.08, 0.25];
-        let share = shares.into_iter().find(|s| parted(*s)).unwrap_or(shares[0]);
+        let Some(share) = shares.into_iter().find(|s| parted(*s)) else {
+            return Err(refuse(
+                "tolerant.section",
+                format!(
+                    "two curves leave a corner too close together near ({:.4}, {:.4}, {:.4})",
+                    p[0], p[1], p[2]
+                ),
+            ));
+        };
         let way = |d: Dart| way(d, share);
         let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
         for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
@@ -1154,11 +1173,10 @@ fn pair(
                     }
                     // A curve through a cone's apex runs from it and back to
                     // it, and meets it at both ends.
-                    let span = s.range[1] - s.range[0];
                     at.extend(
                         s.range
                             .into_iter()
-                            .filter(|end| !s.closed && (end - t).abs() > 0.01 * span)
+                            .filter(|end| !s.closed && curve.length([t, *end]) > 4.0 * reach)
                             .filter(|end| dist(curve.point(*end), p) <= reach)
                             .map(|end| (end, v)),
                     );

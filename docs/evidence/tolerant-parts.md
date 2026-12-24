@@ -73,6 +73,7 @@ A result is written as STEP and read from those bytes. The reader used to place 
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Near tangency.** Two faces that almost touch along a long stretch may be refused, as in the two placements of the scan.
 - **The gap from a spline or turned face is measured and not proved.** It is read at four points in every smooth piece of an edge. From the other surfaces it is a [bound over the whole edge](tolerant-holes.md#method).
+- **The display of a closed spline face.** After a step, a face whose edges start on its border can be drawn too coarsely. The fine display pass reaches its refinement limit there and a coarse one takes over. A rod with such a wall is drawn with 2.5% too little volume. The solid is right, and so is the file.
 
 ## Next steps
 

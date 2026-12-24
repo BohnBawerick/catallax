@@ -682,7 +682,14 @@ fn combine(
         }
     }
     let operands = [&target, &tool];
-    let trace = |what: &str| if std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG stage {what} {}", catallax_numbers::current_operation_work().used) };
+    let trace = |what: &str| {
+        if std::env::var_os("BORE_DEBUG").is_some() {
+            eprintln!(
+                "DEBUG stage {what} {}",
+                catallax_numbers::current_operation_work().used
+            )
+        }
+    };
     trace("read");
     let contacts = section::contacts(operands, &settings, dec)?;
     let physical = section::crossings(operands, &contacts, &found, &settings, dec)?;

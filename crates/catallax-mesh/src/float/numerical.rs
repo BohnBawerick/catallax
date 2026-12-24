@@ -248,6 +248,26 @@ fn sample(
             }
             out(end, ends[1])
         }
+        Curve::Ellipse(e) => {
+            let f = frame(&e.center, &e.normal, &e.major_dir, origin)?;
+            let major = positive(libm::sqrt(scalar(&e.major_sq)))?;
+            let minor = positive(libm::sqrt(scalar(&e.minor_sq)))?;
+            let span = end - start;
+            // Over a step in the parameter an ellipse leaves its chord by no
+            // more than the circle on its major axis does.
+            let step = libm::sqrt(8.0 * tolerance / major).min(TAU / 8.0);
+            let count =
+                (libm::ceil(span.abs() / step) as usize).max(if force_split { 4 } else { 1 });
+            for i in 1..count {
+                let t = start + span * i as f64 / count as f64;
+                let (s, c) = libm::sincos(t);
+                out(
+                    t,
+                    add(f.origin, add(scale(f.x, major * c), scale(f.y, minor * s))),
+                )?;
+            }
+            out(end, ends[1])
+        }
         Curve::BSpline(s) => {
             let curve = SplineEdge::new(s, origin)?;
             let mut at = curve.evaluator();

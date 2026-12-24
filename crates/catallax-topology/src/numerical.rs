@@ -1842,6 +1842,12 @@ fn build_inner_kind_on(
             ));
         }
     }
+    if std::env::var_os("BORE_DEBUG").is_some() {
+        eprintln!(
+            "DEBUG adm structure {}",
+            catallax_numbers::current_operation_work().used
+        );
+    }
     let certified = continuation.is_some_and(|(_, proof)| proof.is_some());
     let mut certificates = match continuation {
         Some((previous, certify)) => {
@@ -2174,6 +2180,12 @@ fn build_inner_kind_on(
             scope: definition.edges[index].key.clone(),
         })
     }));
+    if std::env::var_os("BORE_DEBUG").is_some() {
+        eprintln!(
+            "DEBUG adm uses {}",
+            catallax_numbers::current_operation_work().used
+        );
+    }
     let evidence = NumericalEvidence::new(evidence_tolerance, checks, repairs)?;
     let frame = match certified_frame {
         Some(frame) => frame,
@@ -2696,7 +2708,13 @@ fn check_loop(
     // by segment, the adjacent check comes before the pairs that start at the
     // same segment, so pairs from the reversed segment on decide nothing.
     if first_crossing(&segments, reversed.unwrap_or(n), dec)?.is_some() {
-        return Err(bad("trim", "parameter loop crosses or touches itself"));
+        return Err(bad(
+            "trim",
+            format!(
+                "face {}: parameter loop crosses or touches itself",
+                face.key
+            ),
+        ));
     }
     if reversed.is_some() {
         return Err(bad("trim", "adjacent parameter edges overlap or reverse"));

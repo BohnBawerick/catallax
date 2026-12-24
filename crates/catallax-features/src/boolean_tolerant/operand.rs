@@ -117,6 +117,12 @@ pub(super) enum Reading {
         across: [V; 2],
         radius: f64,
     },
+    Elliptic {
+        origin: V,
+        axis: V,
+        across: [V; 2],
+        half: [f64; 2],
+    },
 }
 
 /// A binary64 reading of a face's chart, both ways.
@@ -143,9 +149,9 @@ impl Sheet<'_> {
 }
 
 impl Reading {
-    /// The reading of a cone or a sphere, from its own frame: the first
-    /// parameter turns from the reference direction, and the second is the
-    /// distance from the apex along the axis, or the latitude.
+    /// The reading of a cone, a sphere or an elliptical wall, from its own
+    /// frame: the first parameter turns from the reference direction, and the
+    /// second is the distance along the axis, or the latitude.
     fn round(surface: &Surface, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
         let frame = |axis: &catallax_shapes::Vector3,
                      reference: &catallax_shapes::Vector3|
@@ -172,6 +178,18 @@ impl Reading {
                     axis,
                     across,
                     radius: super::geometry::number(&sphere.radius, dec)?,
+                }),
+                None => None,
+            },
+            Surface::EllipticCylinder(wall) => match frame(&wall.axis, &wall.major_dir)? {
+                Some((axis, across)) => Some(Self::Elliptic {
+                    origin: super::geometry::point64(&wall.origin, dec)?,
+                    axis,
+                    across,
+                    half: [
+                        super::geometry::number(&wall.major_sq, dec)?.sqrt(),
+                        super::geometry::number(&wall.minor_sq, dec)?.sqrt(),
+                    ],
                 }),
                 None => None,
             },
@@ -339,6 +357,15 @@ impl Reading {
                 add(*apex, mul(*axis, v)),
                 mul(add(mul(across[0], cos), mul(across[1], sin)), v * slope),
             ),
+            Self::Elliptic {
+                origin,
+                axis,
+                across,
+                half,
+            } => add(
+                add(*origin, mul(*axis, v)),
+                add(mul(across[0], half[0] * cos), mul(across[1], half[1] * sin)),
+            ),
             Self::Sphere {
                 centre,
                 axis,
@@ -392,6 +419,21 @@ impl Reading {
                 let from = sub(p, *apex);
                 [
                     libm::atan2(dot(from, across[1]), dot(from, across[0])),
+                    dot(from, *axis),
+                ]
+            }
+            Self::Elliptic {
+                origin,
+                axis,
+                across,
+                half,
+            } => {
+                let from = sub(p, *origin);
+                [
+                    libm::atan2(
+                        dot(from, across[1]) / half[1],
+                        dot(from, across[0]) / half[0],
+                    ),
                     dot(from, *axis),
                 ]
             }
@@ -852,9 +894,11 @@ impl Operand {
                     }
                     Chart::Parameters {
                         reading: match &implicit {
-                            Some(Implicit::Cone { .. } | Implicit::Sphere { .. }) => {
-                                Reading::round(&face.surface, dec)?
-                            }
+                            Some(
+                                Implicit::Cone { .. }
+                                | Implicit::Sphere { .. }
+                                | Implicit::Elliptic { .. },
+                            ) => Reading::round(&face.surface, dec)?,
                             Some(Implicit::Patch(_)) | None => None,
                             Some(implicit) => Reading::of(&face.surface, implicit, dec)?,
                         },
@@ -1140,7 +1184,12 @@ impl Operand {
                         same_face
                             || known
                             || (matches!(edge.path, Path::Line { .. })
-                                && matches!(a.surface, Surface::Cylinder(_) | Surface::Cone(_))
+                                && matches!(
+                                    a.surface,
+                                    Surface::Cylinder(_)
+                                        | Surface::Cone(_)
+                                        | Surface::EllipticCylinder(_)
+                                )
                                 && a.surface.same_definition(&b.surface))
                     }
                     ChartJoins::CylinderRulings => {
@@ -1416,7 +1465,12 @@ impl Operand {
             }))
         };
         let curve = match (sheet, axis) {
-            (Some(Sheet::Analytic(Reading::Cylinder { .. } | Reading::Cone { .. })), 0) => None,
+            (
+                Some(Sheet::Analytic(
+                    Reading::Cylinder { .. } | Reading::Cone { .. } | Reading::Elliptic { .. },
+                )),
+                0,
+            ) => None,
             (
                 Some(Sheet::Analytic(Reading::Torus {
                     centre,

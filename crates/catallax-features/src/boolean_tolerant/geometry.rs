@@ -102,6 +102,14 @@ pub(super) enum Implicit {
         centre: V,
         radius: f64,
     },
+    /// An elliptical wall: two unit directions across the axis, along the
+    /// longer and the shorter half width.
+    Elliptic {
+        origin: V,
+        axis: V,
+        across: [V; 2],
+        half: [f64; 2],
+    },
     /// A finite spline carrier as a signed distance: the distance to its
     /// nearest point, with the sign of the side its natural normal is on.
     /// Next to the carrier it is the distance along that normal, so the
@@ -278,6 +286,39 @@ impl Local {
     }
 }
 
+/// The point of an ellipse about the origin nearest `q`, by halving on the
+/// one unknown of its normal line (Eberly, "Distance from a point to an
+/// ellipse", 2013).
+fn ellipse_foot([a, b]: [f64; 2], q: [f64; 2]) -> [f64; 2] {
+    let p = q.map(f64::abs);
+    let at = |t: f64| [a * a * p[0] / (t + a * a), b * b * p[1] / (t + b * b)];
+    let level = |t: f64| {
+        let [x, y] = at(t);
+        (x / a).powi(2) + (y / b).powi(2) - 1.0
+    };
+    let foot = if p[1] <= 0.0 && p[0] < (a * a - b * b) / a {
+        // Inside, on the long axis: the foot is off that axis.
+        let x = a * a * p[0] / (a * a - b * b);
+        [x, b * (1.0 - (x / a).powi(2)).max(0.0).sqrt()]
+    } else {
+        let mut low = -b * b + b * p[1];
+        let mut high = -b * b + libm::hypot(a * p[0], b * p[1]);
+        for _ in 0..200 {
+            let middle = 0.5 * (low + high);
+            if middle <= low || middle >= high {
+                break;
+            }
+            if level(middle) > 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        at(0.5 * (low + high))
+    };
+    [foot[0].copysign(q[0]), foot[1].copysign(q[1])]
+}
+
 impl Implicit {
     /// The signed distance of an analytic surface. `None` for a surface
     /// that has no closed one: a spline carrier, an elliptic cylinder and
@@ -335,6 +376,22 @@ impl Implicit {
                 centre: point64(&sphere.center, dec)?,
                 radius: number(&sphere.radius, dec)?,
             }),
+            Surface::EllipticCylinder(wall) => {
+                let axis = unit(vector64(&wall.axis, dec)?);
+                let major = unit(vector64(&wall.major_dir, dec)?);
+                match axis.zip(major) {
+                    Some((axis, major)) => Some(Self::Elliptic {
+                        origin: point64(&wall.origin, dec)?,
+                        axis,
+                        across: [major, cross(axis, major)],
+                        half: [
+                            number(&wall.major_sq, dec)?.sqrt(),
+                            number(&wall.minor_sq, dec)?.sqrt(),
+                        ],
+                    }),
+                    None => None,
+                }
+            }
             Surface::BSpline(support) => Some(Self::Patch(std::sync::Arc::new(Local::whole(
                 support, dec,
             )?))),
@@ -377,6 +434,19 @@ impl Implicit {
                 norm(across) * cos - height * sin
             }
             Self::Sphere { centre, radius } => distance(p, *centre) - radius,
+            Self::Elliptic {
+                origin,
+                across,
+                half,
+                ..
+            } => {
+                let from = sub(p, *origin);
+                let q = [dot(from, across[0]), dot(from, across[1])];
+                let foot = ellipse_foot(*half, q);
+                let away = libm::hypot(q[0] - foot[0], q[1] - foot[1]);
+                let level = (q[0] / half[0]).powi(2) + (q[1] / half[1]).powi(2) - 1.0;
+                away.copysign(level)
+            }
             Self::Patch(local) => local.foot(p).map_or(f64::NAN, |(_, q, normal)| {
                 let along = dot(sub(p, q), normal);
                 let away = distance(p, q);
@@ -421,6 +491,19 @@ impl Implicit {
                 Some(sub(mul(outward, *cos), mul(*axis, *sin)))
             }
             Self::Sphere { centre, .. } => unit(sub(p, *centre)),
+            Self::Elliptic {
+                origin,
+                across,
+                half,
+                ..
+            } => {
+                let from = sub(p, *origin);
+                let foot = ellipse_foot(*half, [dot(from, across[0]), dot(from, across[1])]);
+                unit(add(
+                    mul(across[0], foot[0] / (half[0] * half[0])),
+                    mul(across[1], foot[1] / (half[1] * half[1])),
+                ))
+            }
             Self::Local(local) | Self::Patch(local) => local.foot(p).map(|(_, _, normal)| normal),
         }
     }
@@ -434,6 +517,7 @@ impl Implicit {
             Self::Torus { minor, .. } => Some(*minor),
             Self::Cone { least, .. } => Some(*least),
             Self::Sphere { radius, .. } => Some(*radius),
+            Self::Elliptic { half, .. } => Some(half[1] * half[1] / half[0]),
             Self::Local(local) | Self::Patch(local) => Some(local.radius),
         }
     }

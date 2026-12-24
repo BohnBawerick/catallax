@@ -2060,6 +2060,145 @@ fn ring(first: &Implicit, second: &Implicit) -> Option<Vec<V>> {
     )
 }
 
+/// The one closed curve a pair of simple surfaces shares, as points round it,
+/// or `Some(None)` where the pair shares no closed curve. These are a plane
+/// with a cone or a sphere, and two surfaces that turn about one axis. `None`
+/// for any other pair, which is searched.
+///
+/// The search would have to go down to the gap between two surfaces that
+/// nearly touch: the tip of a drill just past the face it leaves through, or
+/// a countersink on a bore.
+#[allow(clippy::option_option)]
+fn known_ring(first: &Implicit, second: &Implicit, floor: f64) -> Option<Option<Vec<V>>> {
+    const POINTS: usize = 16;
+    let round = |axis: V, at: &dyn Fn(V) -> V| -> Option<Vec<V>> {
+        let least = (0..3)
+            .min_by(|a, b| axis[*a].abs().total_cmp(&axis[*b].abs()))
+            .expect("three axes");
+        let mut seed = [0.0; 3];
+        seed[least] = 1.0;
+        let u = unit(cross(axis, seed))?;
+        let v = cross(axis, u);
+        Some(
+            (0..POINTS)
+                .map(|k| {
+                    let (sin, cos) = libm::sincos(std::f64::consts::TAU * k as f64 / POINTS as f64);
+                    at(add(mul(u, cos), mul(v, sin)))
+                })
+                .collect(),
+        )
+    };
+    match (first, second) {
+        (
+            Implicit::Plane { origin, normal },
+            Implicit::Cone {
+                apex,
+                axis,
+                sin,
+                cos,
+                ..
+            },
+        )
+        | (
+            Implicit::Cone {
+                apex,
+                axis,
+                sin,
+                cos,
+                ..
+            },
+            Implicit::Plane { origin, normal },
+        ) => {
+            // Every ruling goes through the plane, on the nappe's side of the
+            // apex, or the section is open.
+            let level = dot(sub(*origin, *apex), *normal);
+            let steep = dot(*axis, *normal);
+            let flat = (1.0 - steep * steep).max(0.0).sqrt();
+            if steep.abs() * cos <= flat * sin || level * steep <= 0.0 {
+                return Some(None);
+            }
+            Some(round(*axis, &|out| {
+                let ruling = add(mul(*axis, *cos), mul(out, *sin));
+                add(*apex, mul(ruling, level / dot(ruling, *normal)))
+            }))
+        }
+        (Implicit::Plane { origin, normal }, Implicit::Sphere { centre, radius })
+        | (Implicit::Sphere { centre, radius }, Implicit::Plane { origin, normal }) => {
+            let level = dot(sub(*centre, *origin), *normal);
+            if (level.abs() - radius).abs() <= floor {
+                return None;
+            }
+            if level.abs() > *radius {
+                return Some(None);
+            }
+            let middle = sub(*centre, mul(*normal, level));
+            let across = (radius * radius - level * level).sqrt();
+            Some(round(*normal, &|out| add(middle, mul(out, across))))
+        }
+        (Implicit::Cylinder { .. } | Implicit::Cone { .. }, Implicit::Cone { .. })
+        | (Implicit::Cone { .. }, Implicit::Cylinder { .. }) => {
+            // Each surface's radius along the shared axis is a line: what it
+            // is at the cone's apex and what it gains per millimetre.
+            let (cone, other) = if matches!(second, Implicit::Cone { .. }) {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let Implicit::Cone {
+                apex,
+                axis,
+                sin,
+                cos,
+                ..
+            } = cone
+            else {
+                unreachable!("one of the two is a cone");
+            };
+            let (origin, direction, start, gain) = match other {
+                Implicit::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                } => (*origin, *axis, *radius, 0.0),
+                Implicit::Cone {
+                    apex,
+                    axis: own,
+                    sin,
+                    cos,
+                    ..
+                } => (*apex, *own, 0.0, sin / cos),
+                _ => unreachable!("a cylinder or a cone"),
+            };
+            let from = sub(origin, *apex);
+            let along = dot(from, *axis);
+            if norm(cross(*axis, direction)) > 1e-9 || norm(sub(from, mul(*axis, along))) > floor {
+                return None;
+            }
+            let turned = dot(*axis, direction).signum();
+            let slope = sin / cos;
+            let other_gain = gain * turned;
+            let other_start = start - other_gain * along;
+            if (slope - other_gain).abs() < 1e-9 {
+                return if other_start.abs() > floor {
+                    Some(None)
+                } else {
+                    None
+                };
+            }
+            let height = other_start / (slope - other_gain);
+            let radius = slope * height;
+            // Both nappes have to reach the height they meet at.
+            if height <= 0.0 || (gain > 0.0 && (height - along) * turned <= 0.0) {
+                return Some(None);
+            }
+            Some(round(*axis, &|out| {
+                add(add(*apex, mul(*axis, height)), mul(out, radius))
+            }))
+        }
+        _ => None,
+    }
+}
+
 /// The closed curve two surfaces share through a point, walked all the way
 /// round, with its first point again as its last.
 fn round_trace(
@@ -2192,7 +2331,15 @@ pub(super) fn unseen(
             {
                 continue;
             }
-            if let Some(ring) = ring(first, second) {
+            let known = if settings.measured {
+                known_ring(first, second, settings.floor)
+            } else {
+                None
+            };
+            if matches!(known, Some(None)) {
+                continue;
+            }
+            if let Some(ring) = known.flatten().or_else(|| ring(first, second)) {
                 // One curve is all a plane and a cylinder share. A trace of
                 // this pair is a part of it that ends at edges, so the
                 // curve is not closed. With no trace, no edge of either
@@ -2377,10 +2524,20 @@ pub(super) fn unseen(
             let mut pending = vec![(lerp(low, high, 0.5), mul(sub(high, low), 0.5))];
             for visited in 0.. {
                 let Some((centre, half)) = pending.pop() else {
-                    if std::env::var_os("BORE_DEBUG").is_some() && visited > 20_000 { eprintln!("DEBUG unseen {} {:?} / {} cells {visited} fine {fine}", target_face.key, first, tool_face.key); }
+                    if std::env::var_os("BORE_DEBUG").is_some() && visited > 20_000 {
+                        eprintln!(
+                            "DEBUG unseen {} {:?} / {} cells {visited} fine {fine}",
+                            target_face.key, first, tool_face.key
+                        );
+                    }
                     break;
                 };
-                if visited == 200_000 && std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG unseen long {} {:?} / {} {:?} fine {fine} finest {finest} at {centre:?} half {half:?}", target_face.key, first, tool_face.key, second); }
+                if visited == 200_000 && std::env::var_os("BORE_DEBUG").is_some() {
+                    eprintln!(
+                        "DEBUG unseen long {} {:?} / {} {:?} fine {fine} finest {finest} at {centre:?} half {half:?}",
+                        target_face.key, first, tool_face.key, second
+                    );
+                }
                 if visited == 1_000_000 {
                     return Err(refuse(
                         "boolean.tolerant-section",

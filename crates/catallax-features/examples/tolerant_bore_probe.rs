@@ -74,6 +74,100 @@ fn places(body: &NumericalBody) -> Vec<Place> {
     found
 }
 
+fn bands(tool: &HoleTool) -> Value {
+    json!(tool.bands.iter().map(|b| [b.depth[0].to_f64().max(-1e4), b.depth[1].to_f64().min(1e4), b.radius[0].to_f64(), b.radius[1].to_f64()]).collect::<Vec<_>>())
+}
+
+struct Job { kind: String, at: V, dir: V, r: f64, depth: Option<f64>, head: Option<(bool, f64, f64)>, tip: bool }
+
+fn hard(body: &NumericalBody) -> Vec<Job> {
+    let d = body.definition();
+    let dec = Decider::default();
+    let at64 = |c: &Curve, t: f64| -> V { c.evaluate(&catallax_numbers::Ball::from_rational(&Rational::from_f64_exact(t).unwrap(), 64), &dec).unwrap().unwrap().map(|b| b.mid().to_f64_nearest()) };
+    let mut jobs = Vec::new();
+    let mut count = std::collections::BTreeMap::new();
+    let mut more = |k: &str, n: usize| { let c = count.entry(k.to_owned()).or_insert(0usize); *c += 1; *c <= n };
+    let v3 = |p: &catallax_shapes::Vector3| unit([p.x.to_f64(), p.y.to_f64(), p.z.to_f64()]);
+    let p3 = |p: &catallax_shapes::Point3| [p.x.to_f64(), p.y.to_f64(), p.z.to_f64()];
+    // Over an edge and on a corner.
+    for face in &d.faces {
+        let Surface::Plane(plane) = &face.surface else { continue };
+        let s = if face.sense == catallax_topology::Sense::Same { -1.0 } else { 1.0 };
+        let dir = v3(&plane.normal).map(|c| c * s);
+        for trim in face.loops[0].iter() {
+            let e = &d.edges[trim.edge];
+            let ends = e.vertices.map(|v| d.vertices[v].position.each_ref().map(|c| c.to_f64_nearest()));
+            let l = dot(sub(ends[1], ends[0]), sub(ends[1], ends[0])).sqrt();
+            if l < 1.0 { continue }
+            let r = (0.2 * l).min(1.5);
+            let mid: V = std::array::from_fn(|i| ends[0][i] + 0.47 * (ends[1][i] - ends[0][i]));
+            let kind = if matches!(e.curve, Curve::Line(_)) { "edge-line" } else { "edge-curve" };
+            let mid = if kind == "edge-line" { mid } else { at64(&e.curve, 0.53 * e.parameters[0].to_f64_nearest() + 0.47 * e.parameters[1].to_f64_nearest()) };
+            if more(kind, 3) { jobs.push(Job { kind: kind.into(), at: mid, dir, r, depth: None, head: None, tip: false }); }
+            if more("edge-blind", 2) { jobs.push(Job { kind: "edge-blind".into(), at: mid, dir, r, depth: Some(0.9 * r), head: Some((true, 1.5 * r, 0.4 * r)), tip: true }); }
+            if more("corner", 3) { jobs.push(Job { kind: "corner".into(), at: ends[0], dir, r: r * 0.9, depth: None, head: None, tip: false }); }
+        }
+    }
+    // Into curved faces, along the inward normal, and coaxial with bores.
+    for face in &d.faces {
+        let mut uv = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+        for t in face.loops.iter().flatten() { for q in &t.uv { for k in 0..2 { let x = q[k].to_f64_nearest(); uv[k] = [uv[k][0].min(x), uv[k][1].max(x)]; } } }
+        let ball = |x: f64| catallax_numbers::Ball::from_rational(&Rational::from_f64_exact(x).unwrap(), 64);
+        let mid = [0.45 * uv[0][0] + 0.55 * uv[0][1], 0.5 * (uv[1][0] + uv[1][1])];
+        let name = match &face.surface { Surface::Cylinder(_) => "cylinder", Surface::Cone(_) => "cone", Surface::Sphere(_) => "sphere", Surface::Torus(_) => "torus", Surface::BSpline(_) => "spline", _ => continue };
+        let out = if face.sense == catallax_topology::Sense::Same { 1.0 } else { -1.0 };
+        let get = |u: f64, v: f64| -> V { face.surface.evaluate(&ball(u), &ball(v), &dec).unwrap().map(|b| b.mid().to_f64_nearest()) };
+        let p = get(mid[0], mid[1]);
+        let (hu, hv) = ((uv[0][1] - uv[0][0]) * 1e-4, (uv[1][1] - uv[1][0]) * 1e-4);
+        let (a, b) = (sub(get(mid[0] + hu, mid[1]), p), sub(get(mid[0], mid[1] + hv), p));
+        let n = cross(a, b);
+        if dot(n, n) == 0.0 { continue }
+        let n = unit(n).map(|c| c * out);
+        let size = (dot(a, a).sqrt() * 1e4).min(dot(b, b).sqrt() * 1e4);
+        let r = (0.2 * size).min(1.5);
+        let kind = format!("into-{name}{}", if out > 0.0 { "" } else { "-bore" });
+        if r > 0.02 && more(&kind, 3) {
+            let dir = n.map(|c| -c);
+            jobs.push(Job { kind: kind.clone(), at: p, dir, r, depth: None, head: None, tip: false });
+            jobs.push(Job { kind: format!("{kind}-csink"), at: p, dir, r, depth: Some(3.0 * r), head: Some((false, 1.5 * r, 0.0)), tip: true });
+        }
+        if let Surface::Cylinder(c) = &face.surface && out < 0.0 {
+            let (axis, origin, r) = (v3(&c.axis), p3(&c.origin), c.radius_sq.to_f64().sqrt());
+            for other in &d.faces {
+                let Surface::Plane(plane) = &other.surface else { continue };
+                let s = if other.sense == catallax_topology::Sense::Same { 1.0 } else { -1.0 };
+                let n = v3(&plane.normal).map(|c| c * s);
+                if dot(n, axis).abs() < 1.0 - 1e-9 { continue }
+                let shares = other.loops.iter().flatten().any(|t| face.loops.iter().flatten().any(|u| u.edge == t.edge));
+                if !shares || !more("coax", 3) { continue }
+                let h = dot(sub(p3(&plane.origin), origin), n) / dot(axis, n);
+                let at: V = std::array::from_fn(|i| origin[i] + h * axis[i]);
+                let dir = n.map(|c| -c);
+                jobs.push(Job { kind: "coax-cbore".into(), at, dir, r, depth: None, head: Some((true, 1.4 * r, 0.3 * r)), tip: false });
+                jobs.push(Job { kind: "coax-csink".into(), at, dir, r, depth: None, head: Some((false, 1.4 * r, 0.0)), tip: false });
+                jobs.push(Job { kind: "coax-wider".into(), at, dir, r: 1.15 * r, depth: Some(r), head: None, tip: true });
+            }
+        }
+    }
+    // Exactly to the far face.
+    for place in places(body).iter().take(3) {
+        let r = (place.room * 0.45).min(2.0);
+        if r < 0.02 { continue }
+        for other in &d.faces {
+            let Surface::Plane(plane) = &other.surface else { continue };
+            let s = if other.sense == catallax_topology::Sense::Same { 1.0 } else { -1.0 };
+            let n = v3(&plane.normal).map(|c| c * s);
+            let depth = -dot(sub(p3(&plane.origin), place.point), place.normal);
+            if dot(n, place.normal) < -1.0 + 1e-9 && depth > 0.1 && more("to-far", 3) {
+                let dir = place.normal.map(|c| -c);
+                jobs.push(Job { kind: "to-far-flat".into(), at: place.point, dir, r, depth: Some(depth), head: None, tip: false });
+                jobs.push(Job { kind: "to-far-drill".into(), at: place.point, dir, r, depth: Some(depth), head: None, tip: true });
+            }
+        }
+    }
+    jobs
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (path, out) = (&args[1], &args[2]);
@@ -97,6 +191,60 @@ fn main() {
         let largest = body.tolerances().largest_mm().to_f64_nearest();
         let (base, wrote) = with_operation_budget(2_000_000_000, || catallax_step::numerical::build(body, &Default::default(), &mut Decider::default()));
         println!("{}", json!({"id": id, "body": index, "base_step": base.err().map(|e| e.code), "base_wrote": wrote.used, "faces": body.counts().faces, "flat": all.len(), "tilted": all.iter().filter(|p| p.tilted).count(), "tolerance": largest, "open_s": open_s}));
+        if most == 0 {
+            let run = |body: &NumericalBody, key: &str, job: &Job| {
+                let at = HolePlacement { id: ElementId::new("h").unwrap(), point: Point3(job.at.map(num)), direction: Vector3(job.dir.map(|c| Number::new(Rational::from_f64_exact(c).unwrap()))) };
+                with_operation_budget(200_000_000, || {
+                    let mut dec = Decider::default();
+                    let head = job.head.map(|(bore, r, h)| if bore { HoleHead::Counterbore { diameter: num(2.0 * r), depth: num(h) } } else { HoleHead::Countersink { diameter: num(2.0 * r), angle: num(90.0) } });
+                    let depth = job.depth.map_or(HoleDepth::Through, |d| HoleDepth::Blind(Number::new(Rational::from_f64_exact(d).unwrap())));
+                    let tip = if job.tip { HoleTip::Cone(num(118.0)) } else { HoleTip::Flat };
+                    let tool = HoleTool::new(&at, num(2.0 * job.r).value(), &depth, &tip, head.as_ref(), &Rational::from_i64(100_000), &mut dec)?;
+                    through_tolerant::through(body, key, &tool, &mut dec).map(|d| (d, json!({"point": at.point.0.each_ref().map(|v| v.value().to_f64_nearest()), "dir": job.dir, "bands": bands(&tool)})))
+                })
+            };
+            let mut report = |k: usize, kind: &str, result: Result<(through_tolerant::Drilled, Vec<Value>), catallax_numbers::Refusal>, used: u64, s: f64, r: f64| {
+                let mut row = json!({"id": id, "body": index, "place": k, "kind": kind, "r": r, "used": used, "s": s, "tilted": false});
+                match result {
+                    Err(e) => { row["code"] = e.code.into(); row["detail"] = Value::from(e.detail.chars().take(300).collect::<String>()); }
+                    Ok((drilled, tools)) => {
+                        row["walls"] = drilled.walls.len().into();
+                        row["faults"] = drilled.body.topology_faults().len().into();
+                        row["tolerance"] = drilled.body.tolerances().largest_mm().to_f64_nearest().into();
+                        row["tools"] = json!(tools);
+                        let mut dec = Decider::default();
+                        let (written, _) = with_operation_budget(2_000_000_000, || catallax_step::numerical::build(&drilled.body, &Default::default(), &mut dec));
+                        match written {
+                            Ok(step) => { let name = format!("{out}/{id}-{index}-{k}-{kind}.step"); std::fs::write(&name, step.bytes()).unwrap(); row["step"] = name.into(); }
+                            Err(e) => { row["step_code"] = format!("{}: {}", e.code, e.detail).into(); }
+                        }
+                        if let Err(e) = catallax_mesh::preview::preview_numerical_body(&drilled.body, &Default::default(), &mut dec) { row["mesh_code"] = format!("{}: {}", e.code, e.detail).into(); }
+                    }
+                }
+                println!("{row}");
+            };
+            for (k, job) in hard(body).iter().enumerate() {
+                let t0 = std::time::Instant::now();
+                let (result, work) = run(body, "drilled", job);
+                report(k, &job.kind, result.map(|(d, t)| (d, vec![t])), work.used, t0.elapsed().as_secs_f64(), job.r);
+            }
+            // A second hole through the first.
+            for (k, place) in all.iter().take(2).enumerate() {
+                let r = (place.room * 0.3).min(1.5);
+                if r < 0.02 { continue }
+                let dir = place.normal.map(|c| -c);
+                let first = Job { kind: String::new(), at: place.point, dir, r, depth: None, head: None, tip: false };
+                let t = unit(cross(place.normal, [0.31, 0.77, 0.55]));
+                let (Ok((one, tool)), _) = run(body, "one", &first) else { println!("{}", json!({"id": id, "kind": "second", "code": "first failed", "detail": "", "r": r, "used": 0, "s": 0.0, "place": k})); continue };
+                for (kind, dir, by, head) in [("second-slant", unit(std::array::from_fn(|i| dir[i] + 0.5 * t[i])), 0.3, None), ("second-beside", dir, 1.3, None), ("second-cbore", dir, 0.0, Some((true, 1.8 * r, 0.5 * r)))] {
+                    let job = Job { kind: kind.into(), at: std::array::from_fn(|i| place.point[i] + by * r * t[i]), dir, r: if head.is_some() { r } else { 0.8 * r }, depth: None, head, tip: false };
+                    let t0 = std::time::Instant::now();
+                    let (result, work) = run(&one.body, "two", &job);
+                    report(k, kind, result.map(|(d, t)| (d, vec![tool.clone(), t])), work.used, t0.elapsed().as_secs_f64(), r);
+                }
+            }
+            continue;
+        }
         for (k, place) in chosen.into_iter().enumerate() {
             let r = (place.room * 0.45).min(2.0);
             if r < 0.02 { continue }

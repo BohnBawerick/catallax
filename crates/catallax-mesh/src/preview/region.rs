@@ -181,6 +181,7 @@ pub(super) fn draw(
             same_sense: region.same_sense,
             skip_collapsed: region.skip_collapsed,
             off_carrier_nodes: region.off_carrier_nodes,
+            by_crossing: true,
         },
         &even,
         cdt,

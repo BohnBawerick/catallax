@@ -745,20 +745,35 @@ fn face_mesh(
         }
     }
     seed_rectangles(&chart, bounds, &loops, &mut cdt, mesh, options, dec)?;
-    finish_face(
-        FaceOutput {
-            name: &face.name,
-            same_sense: face.same_sense,
-            skip_collapsed: false,
-            off_carrier_nodes: false,
-        },
-        &chart,
-        cdt,
-        &loops,
-        mesh,
-        options,
-        dec,
-    )
+    // The trims' own crossings tell the inside best. A hairline triangle they
+    // keep can be one this chart's refinement never settles, and the test by
+    // coordinates may leave it out.
+    let start = (mesh.positions.len(), mesh.triangles.len());
+    for by_crossing in [true, false] {
+        let drawn = finish_face(
+            FaceOutput {
+                name: &face.name,
+                same_sense: face.same_sense,
+                skip_collapsed: false,
+                off_carrier_nodes: false,
+                by_crossing,
+            },
+            &chart,
+            cdt.clone(),
+            &loops,
+            mesh,
+            options,
+            dec,
+        );
+        match drawn {
+            Err(reason) if by_crossing && reason.code == "mesh.import-preview-unresolved" => {
+                mesh.positions.truncate(start.0);
+                mesh.triangles.truncate(start.1);
+            }
+            drawn => return drawn,
+        }
+    }
+    unreachable!("the second test answers")
 }
 
 /// Whether a triangle's own normal is too poorly known to compare with the
@@ -882,6 +897,8 @@ pub(super) struct FaceOutput<'a> {
     pub name: &'a str,
     pub same_sense: bool,
     pub skip_collapsed: bool,
+    /// Whether the trims' crossings tell the inside, or its coordinates.
+    pub by_crossing: bool,
     /// The nodes may lie off the carrier, by the tolerance their vertex or
     /// edge was admitted with. The chord and angle targets are then measured
     /// on the triangle of the carrier's own points at the nodes' parameters:
@@ -906,11 +923,13 @@ pub(super) fn finish_face(
         same_sense,
         skip_collapsed,
         off_carrier_nodes,
+        by_crossing,
     } = output;
     let start = mesh.triangles.len();
     // The carrier's point at each node, by the node's parameters.
     let mut carried = BTreeMap::new();
-    for _ in 0..256 {
+    let rounds = if off_carrier_nodes { 256 } else { 32 };
+    for _ in 0..rounds {
         let mut pending = BTreeMap::new();
         let mut triangles = Vec::new();
         let mut cover = Cover::default();
@@ -918,13 +937,15 @@ pub(super) fn finish_face(
         // A trim that runs straight in the chart carries rounding, so hairline
         // triangles lie between it and the chart's hull, and a test of their
         // centres against the trim's own coordinates picks a side at random.
-        let labels = crate::float::trim::label_triangles(&cdt);
+        let labels = by_crossing
+            .then(|| crate::float::trim::label_triangles(&cdt).ok())
+            .flatten();
         for triangle in cdt.inner_faces() {
             dec.check_deadline()?;
             let nodes = triangle.vertices().map(|v| *v.data());
             let center = std::array::from_fn(|i| nodes.iter().map(|n| n.uv[i] / 3.0).sum());
             if !labels.as_ref().map_or_else(
-                |_| inside(center, loops),
+                || inside(center, loops),
                 |labels| labels[triangle.index()] == Some(true),
             ) {
                 continue;

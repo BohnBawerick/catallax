@@ -375,7 +375,12 @@ fn trace(
     };
     let read = |t: f64, seed: Uv| -> Uv {
         let p = e.curve.point(inside(t));
-        let foot = surface.foot(p, Some(seed));
+        let mut foot = surface.foot(p, Some(seed));
+        // The edge is on the face, so a foot far from it is on the wrong
+        // sheet, or held at a pole.
+        if foot.signed.abs() > 1e-5 + 2.0 * e.tol {
+            foot = surface.foot(p, None);
+        }
         near(foot.uv, seed)
     };
     // Follow the path in steps small enough to keep to one sheet.
@@ -436,7 +441,8 @@ fn trace(
             .map(|(t, uv)| node(*t, *uv))
             .collect(),
     };
-    for _ in 0..10 {
+    // Each round halves what is not close enough, down to any corner.
+    for _ in 0..24 {
         let fit = Spline::hermite(&nodes);
         let mut more = Vec::with_capacity(nodes.len());
         let mut grown = false;
@@ -860,6 +866,7 @@ fn pole_at(s: &Surface, p: V) -> bool {
             let l = f.local(p);
             l[0].hypot(l[1]) < 1e-6
         }
+        Surface::Patch(patch) => patch.poles().iter().any(|pole| dist(*pole, p) < 1e-6),
         _ => false,
     }
 }

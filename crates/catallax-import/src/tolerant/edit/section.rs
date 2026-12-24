@@ -644,7 +644,9 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
     if steps.len() < 2 {
         return None;
     }
-    for _ in 0..9 {
+    // Each round halves what is not close enough, down to any corner the
+    // surfaces have.
+    for _ in 0..24 {
         let mut nodes = Vec::with_capacity(steps.len());
         let mut t = 0.0;
         for (i, s) in steps.iter().enumerate() {
@@ -865,7 +867,7 @@ pub(crate) fn sections(
         return Ok(found);
     }
     let size = bounds.size();
-    let bound = 2e-6f64.min(1e-4 * size.max(1e-3));
+    let bound = (1e-4 * size).clamp(5e-7, 2e-6);
     let mut walk = Walk {
         surfaces: [a, b],
         seeds: [None, None],

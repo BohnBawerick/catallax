@@ -479,8 +479,15 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             let (closed, domain) = (p.closed(), p.domain());
             let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
             for u in face.loops.iter().flatten() {
+                let mut seed = None;
                 for q in &chords[u.edge].p {
-                    let uv = face.surface.foot(*q, None).uv;
+                    // The last foot leads to the next along one edge.
+                    let mut foot = face.surface.foot(*q, seed);
+                    if foot.signed.abs() > 1e-4 + 2.0 * solid.edges[u.edge].tol {
+                        foot = face.surface.foot(*q, None);
+                    }
+                    let uv = foot.uv;
+                    seed = Some(uv);
                     for i in 0..2 {
                         range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
                     }

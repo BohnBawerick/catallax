@@ -205,22 +205,6 @@ impl Local {
         })
     }
 
-    /// The two directions a cone's surface shares, at its apex, with the
-    /// plane square to `normal`: the unit vectors in the plane at the cone's
-    /// half angle to its axis. `None` where the plane only touches the apex.
-    pub(super) fn branches(&self, normal: V) -> Option<[V; 2]> {
-        let Self::Cone { axis, cos, .. } = self else {
-            return None;
-        };
-        let along = sub(*axis, mul(normal, dot(*axis, normal)));
-        let share = cos / norm(along);
-        let aside = (1.0 - share * share).max(0.0).sqrt();
-        let along = unit(along)?;
-        (aside > FLATTEST).then(|| {
-            [aside, -aside].map(|out| add(mul(along, share), mul(cross(normal, along), out)))
-        })
-    }
-
     /// The least radius of curvature a walk on it assumes.
     pub(super) fn radius(&self) -> f64 {
         self.radius
@@ -522,6 +506,22 @@ impl Implicit {
             }
             Self::Local(local) | Self::Patch(local) => local.foot(p).map(|(_, _, normal)| normal),
         }
+    }
+
+    /// The two directions a cone's surface shares, at its apex, with the
+    /// plane square to `normal`: the unit vectors in the plane at the cone's
+    /// half angle to its axis. `None` where the plane only touches the apex.
+    pub(super) fn branches(&self, normal: V) -> Option<[V; 2]> {
+        let Self::Cone { axis, cos, .. } = self else {
+            return None;
+        };
+        let along = sub(*axis, mul(normal, dot(*axis, normal)));
+        let share = cos / norm(along);
+        let aside = (1.0 - share * share).max(0.0).sqrt();
+        let along = unit(along)?;
+        (aside > FLATTEST).then(|| {
+            [aside, -aside].map(|out| add(mul(along, share), mul(cross(normal, along), out)))
+        })
     }
 
     /// The smallest radius of curvature of the surface, for the step of a

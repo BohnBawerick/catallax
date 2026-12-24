@@ -26,6 +26,8 @@ Review found one face this change read as exact with the wrong volume: the outer
 
 Against main at 8c7e31f95, exact files go from 72 to 94 of the public files and from 464 to 500 of the census files, and `open_step` leaves no loose surfaces in 246 public files where it was 245, and in 781 census files both times. All 594 files that import exactly, 1,117 bodies, agree with OpenCASCADE 8.0.1.1 to within one part in a million. Census file 00004229 was measured with a larger allowance.
 
+With the [extruded walls](../../crates/catallax-import/src/prism.rs) proof merged in, 137 public and 538 census files import exactly, none is lost, the counts that open whole stay at 246 and 781, and all 675 exact files agree with OpenCASCADE within the same bound.
+
 ## What still opens approximate
 
 - **Pointed domes** (nir-020, nir-077, nir-084 and nir-085). Each revolved arc has its centre 0.015 to 0.034 mm past the axis, so it sweeps a pointed shape and not a sphere. The kernel has no surface for that.

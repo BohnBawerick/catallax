@@ -669,7 +669,9 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
     if steps.len() < 2 {
         return None;
     }
-    for _ in 0..9 {
+    // Each round halves what is not close enough, down to any corner the
+    // surfaces have.
+    for _ in 0..24 {
         let mut nodes = Vec::with_capacity(steps.len());
         let mut t = 0.0;
         for (i, s) in steps.iter().enumerate() {
@@ -890,7 +892,7 @@ pub(crate) fn sections(
         return Ok(found);
     }
     let size = bounds.size();
-    let bound = 2e-6f64.min(1e-4 * size.max(1e-3));
+    let bound = (1e-4 * size).clamp(5e-7, 2e-6);
     let mut walk = Walk {
         surfaces: [a, b],
         seeds: [None, None],
@@ -905,22 +907,49 @@ pub(crate) fn sections(
     };
     let n = 20;
     let rows = grid(over, bounds, n);
-    dec.charge_work((rows.len() * (n + 1)) as u64)?;
     let near = bounds.grown(0.2 * size);
-    let signs: Vec<Vec<Option<f64>>> = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|(_, p)| {
-                    if !near.holds(*p) {
-                        return None;
-                    }
-                    let foot = other.foot(*p, None);
-                    (!foot.border).then_some(foot.signed)
-                })
-                .collect()
-        })
-        .collect();
+    // A signed distance changes no faster than the way between two points, so
+    // a cell farther from the other surface than it is wide has no part of a
+    // shared curve. Only the cells that may have one are split.
+    let mut signs: Vec<Vec<Option<f64>>> = vec![vec![None; n + 1]; rows.len()];
+    let mut read = vec![vec![false; n + 1]; rows.len()];
+    let mut cells: Vec<[usize; 4]> = Vec::new();
+    for i in (0..rows.len() - 1).step_by(5) {
+        cells.extend((0..n).step_by(5).map(|j| [i, i + 5, j, j + 5]));
+    }
+    while let Some([i, k, j, l]) = cells.pop() {
+        dec.charge_work(1)?;
+        let corners = [(i, j), (k, j), (i, l), (k, l)].map(|(i, j)| rows[i][j].1);
+        if k - i > 1 || l - j > 1 {
+            let (m, o) = ((i + k) / 2, (j + l) / 2);
+            let middle = rows[m][o].1;
+            let wide = corners
+                .map(|p| dist(p, middle))
+                .into_iter()
+                .fold(0.0, f64::max);
+            if other.foot(middle, None).signed.abs() > 1.5 * wide {
+                continue;
+            }
+            for (a, b) in [(i, m), (m, k)] {
+                cells.extend(
+                    [(j, o), (o, l)]
+                        .into_iter()
+                        .filter(|(c, d)| b > a && d > c)
+                        .map(|(c, d)| [a, b, c, d]),
+                );
+            }
+            continue;
+        }
+        for (i, j) in [(i, j), (k, j), (i, l), (k, l)] {
+            let p = rows[i][j].1;
+            if !read[i][j] && near.holds(p) {
+                dec.charge_work(1)?;
+                let foot = other.foot(p, None);
+                signs[i][j] = (!foot.border).then_some(foot.signed);
+            }
+            read[i][j] = true;
+        }
+    }
     for i in 0..rows.len() {
         for j in 0..rows[i].len() {
             let Some(here) = signs[i][j] else { continue };

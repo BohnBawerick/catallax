@@ -567,6 +567,7 @@ impl Cell {
 pub(crate) struct Samples {
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
+    poles: std::sync::OnceLock<Vec<V>>,
 }
 
 impl PartialEq for Samples {
@@ -631,6 +632,25 @@ impl Patch {
                     dist(self.at(at(d[i][0])).0, self.at(at(d[i][1])).0) < 1e-6
                 })
             })
+        })
+    }
+    /// The points that whole sides of the patch shrink to. The parameter along
+    /// such a side has no value there.
+    pub fn poles(&self) -> &[V] {
+        self.samples.poles.get_or_init(|| {
+            let (first, last) = (&self.controls[0], &self.controls[self.controls.len() - 1]);
+            let ends = |row: &Vec<V>| [row[0], row[row.len() - 1]];
+            let sides = [
+                first.clone(),
+                last.clone(),
+                self.controls.iter().map(|row| ends(row)[0]).collect(),
+                self.controls.iter().map(|row| ends(row)[1]).collect(),
+            ];
+            sides
+                .into_iter()
+                .filter(|side: &Vec<V>| side.iter().all(|p| dist(*p, side[0]) < 1e-7))
+                .map(|side| side[0])
+                .collect()
         })
     }
     /// The same closed surface with its borders in direction `i` moved to
@@ -849,24 +869,33 @@ impl Patch {
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
             norm(off)
         };
-        let gaps: Vec<f64> = cells.iter().map(away).collect();
-        let least = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+        // The nearest box first, and of boxes that hold the point the one
+        // whose middle is nearest.
+        let mut order: Vec<(f64, f64, usize)> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| {
+                (
+                    away(cell),
+                    dist(mid(cell.bounds.low, cell.bounds.high), p),
+                    i,
+                )
+            })
+            .collect();
         let mut best = (f64::INFINITY, [0.0; 2]);
-        for (cell, gap) in cells.iter().zip(&gaps) {
-            if *gap <= least {
-                let found = self.descend(p, cell.middle());
-                if found.0 < best.0 {
-                    best = found;
-                }
+        while let Some(k) = (0..order.len()).min_by(|a, b| {
+            let (a, b) = (order[*a], order[*b]);
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        }) {
+            let (gap, _, i) = order.swap_remove(k);
+            if gap >= best.0 - 1e-9 {
+                break;
             }
-        }
-        for (cell, gap) in cells.iter().zip(&gaps) {
-            if *gap > least && *gap < best.0 - 1e-9 {
-                let found = self.descend(p, cell.middle());
-                if found.0 < best.0 {
-                    best = found;
-                }
+            let found = self.descend(p, cells[i].middle());
+            if found.0 < best.0 {
+                best = found;
             }
+            order.retain(|cell| cell.0 < best.0 - 1e-9);
         }
         best
     }

@@ -538,10 +538,30 @@ fn a_tool_may_touch_the_part_in_any_way() {
 /// the two solids, along every line and so in volume.
 #[test]
 fn a_boolean_is_one_of_intervals_along_every_line() {
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut wrong = Vec::new();
+    for (i, (name, target, tool)) in random_pairs(&mut random).iter().enumerate() {
+        let lines = random.lines(200);
+        for kind in [
+            BooleanKind::Unite,
+            BooleanKind::Intersect,
+            BooleanKind::Subtract,
+        ] {
+            let why = match target.boolean(tool, kind, &mut Decider::default()) {
+                Ok(result) => wrong_line([target, tool, &result], kind, &lines),
+                Err(refusal) if refusal.code == "tolerant.empty" => None,
+                Err(refusal) => Some(format!("{refusal:?}")),
+            };
+            wrong.extend(why.map(|why| format!("{name} {i} {kind:?}: {why}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn random_pairs(random: &mut Random) -> Vec<(&'static str, EditSolid, EditSolid)> {
     let dec = &mut Decider::default();
     let opened = part(SAMPLED).opened;
     let block = EditSolid::of_opened(&opened, &StepId::new("part").unwrap(), None, dec).unwrap();
-    let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let origin = ["0", "0", "0"];
     let turned_rod = |rotation, at, height: &str| {
         json!({"id": "tool", "op": "cylinder", "radius": "2", "height": height,
@@ -573,23 +593,7 @@ fn a_boolean_is_one_of_intervals_along_every_line() {
             pairs.push((name, block.clone(), tool.placed(rows, shift, &Clone::clone)));
         }
     }
-    let mut wrong = Vec::new();
-    for (i, (name, target, tool)) in pairs.iter().enumerate() {
-        let lines = random.lines(200);
-        for kind in [
-            BooleanKind::Unite,
-            BooleanKind::Intersect,
-            BooleanKind::Subtract,
-        ] {
-            let why = match target.boolean(tool, kind, dec) {
-                Ok(result) => wrong_line([target, tool, &result], kind, &lines),
-                Err(refusal) if refusal.code == "tolerant.empty" => None,
-                Err(refusal) => Some(format!("{refusal:?}")),
-            };
-            wrong.extend(why.map(|why| format!("{name} {i} {kind:?}: {why}")));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    pairs
 }
 
 /// Features follow each other, and later ones find earlier faces by name.

@@ -282,6 +282,10 @@ impl Chart {
             &[[0.0, 0.0]]
         };
         let limits = self.limits();
+        let poles = matches!(
+            &*self.surface,
+            Surface::Sphere { .. } | Surface::Cone { .. }
+        );
         // Two spots on one line of the parameters, as on a circle of
         // latitude, have a path along it and none across, so some paths
         // start on one side of the line and end on the other.
@@ -309,8 +313,17 @@ impl Chart {
                         0.05 * way[0] + off * way[1] * self.scale[1] / self.scale[0],
                         0.05 * way[1] - off * way[0] * self.scale[0] / self.scale[1],
                     ];
+                    // Past a pole there is nothing to cross. Past a border
+                    // there is the edge that lies on it.
                     let held = |p: Uv| -> Uv {
-                        std::array::from_fn(|i| p[i].clamp(limits[i][0], limits[i][1]))
+                        [
+                            p[0],
+                            if poles {
+                                p[1].clamp(limits[1][0], limits[1][1])
+                            } else {
+                                p[1]
+                            },
+                        ]
                     };
                     [
                         held(less(from, more)),

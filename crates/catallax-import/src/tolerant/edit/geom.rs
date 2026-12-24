@@ -453,7 +453,20 @@ impl Curve {
                         }
                     }
                 }
-                self.refine(p, best.1, Some(range))
+                let t = self.refine(p, best.1, Some(range));
+                // A closed curve goes on past its joint: near it, the other
+                // end may hold the nearest point.
+                let joint = self.point(range[0]);
+                if dist(joint, self.point(range[1])) > 1e-9 {
+                    return t;
+                }
+                let step = 1e-3 * (range[1] - range[0]);
+                [range[0] + step, range[1] - step]
+                    .into_iter()
+                    .map(|start| self.refine(p, start, Some(range)))
+                    .chain([t])
+                    .min_by(|a, b| dist(self.point(*a), p).total_cmp(&dist(self.point(*b), p)))
+                    .expect("three candidates")
             }
         }
     }
@@ -540,7 +553,12 @@ pub(crate) struct Patch {
 #[derive(Clone, Copy, Debug)]
 struct Cell {
     bounds: Bounds,
-    middle: Uv,
+    part: [[f64; 2]; 2],
+}
+impl Cell {
+    fn middle(&self) -> Uv {
+        self.part.map(|[a, b]| 0.5 * (a + b))
+    }
 }
 
 /// The pieces of a patch that a search for a foot goes through, and whether
@@ -797,7 +815,7 @@ impl Patch {
                 let [from, to] = part[i];
                 let middle = part.map(|[a, b]| 0.5 * (a + b));
                 if bend[i] <= 0.1 * bounds.size() || depth >= 12 {
-                    out.push(Cell { bounds, middle });
+                    out.push(Cell { bounds, part });
                     continue;
                 }
                 for half in [[from, middle[i]], [middle[i], to]] {
@@ -808,6 +826,16 @@ impl Patch {
             }
             out
         })
+    }
+    /// A box round the patch over a range of its parameters.
+    pub fn bounds_over(&self, range: [[f64; 2]; 2]) -> Bounds {
+        let mut out = Bounds::EMPTY;
+        for cell in self.cells() {
+            if (0..2).all(|i| cell.part[i][0] <= range[i][1] && cell.part[i][1] >= range[i][0]) {
+                out.join(&cell.bounds);
+            }
+        }
+        out
     }
     /// The parameters of the nearest point, and its distance.
     ///
@@ -826,7 +854,7 @@ impl Patch {
         let mut best = (f64::INFINITY, [0.0; 2]);
         for (cell, gap) in cells.iter().zip(&gaps) {
             if *gap <= least {
-                let found = self.descend(p, cell.middle);
+                let found = self.descend(p, cell.middle());
                 if found.0 < best.0 {
                     best = found;
                 }
@@ -834,7 +862,7 @@ impl Patch {
         }
         for (cell, gap) in cells.iter().zip(&gaps) {
             if *gap > least && *gap < best.0 - 1e-9 {
-                let found = self.descend(p, cell.middle);
+                let found = self.descend(p, cell.middle());
                 if found.0 < best.0 {
                     best = found;
                 }
@@ -966,6 +994,36 @@ impl Surface {
             Self::Torus { .. } => [Some(TAU), Some(TAU)],
             Self::Revolution { curve, .. } => [Some(TAU), curve.period()],
             _ => [Some(TAU), None],
+        }
+    }
+    /// The same surface with nothing of its parameters singular near some
+    /// points. A ball has no axis of its own, so its poles can stand anywhere.
+    pub fn away_from(&self, points: &[V]) -> Self {
+        let Self::Sphere { f, r } = self else {
+            return self.clone();
+        };
+        // The least sine of the angle between an axis and the way to a point.
+        let clear = |z: V| {
+            let near = |p: &V| unit(sub(*p, f.o)).map_or(1.0, |d| norm(cross(d, z)));
+            points.iter().map(near).fold(1.0, f64::min)
+        };
+        if clear(f.z) > 0.3 {
+            return self.clone();
+        }
+        let ways = (-2..=2).flat_map(|i| {
+            (-2..=2)
+                .flat_map(move |j| (0..=2).map(move |k| [f64::from(i), f64::from(j), f64::from(k)]))
+        });
+        let best = ways
+            .filter_map(unit)
+            .map(|z| (clear(z), z))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        match best {
+            Some((gap, z)) if gap > 1.5 * clear(f.z) => Self::Sphere {
+                f: Frame::new(f.o, z, None).expect("a unit axis"),
+                r: *r,
+            },
+            _ => self.clone(),
         }
     }
     /// The axis of a surface of revolution.

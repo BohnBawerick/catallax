@@ -465,8 +465,6 @@ struct Walk<'a> {
 struct Step {
     p: V,
     t: V,
-    /// The sine of the angle the surfaces meet at.
-    sine: f64,
 }
 
 impl Walk<'_> {
@@ -476,6 +474,27 @@ impl Walk<'_> {
             let foot = self.surfaces[i].foot(p, self.seeds[i].filter(|_| patch));
             self.seeds[i] = Some(foot.uv);
             foot
+        })
+    }
+
+    /// Whether the shared curve runs from one point to the next, and has not
+    /// been left for another branch: near a place where the surfaces nearly
+    /// touch, two branches pass each other closely. Where they do touch, the
+    /// branches cross and either goes straight on.
+    fn follows(&mut self, from: Step, to: Step, way: f64) -> bool {
+        let long = dist(from.p, to.p);
+        let bend = if dot(to.t, from.t) < 0.0 {
+            add(from.t, to.t)
+        } else {
+            sub(from.t, to.t)
+        };
+        let middle = along(super::geom::mid(from.p, to.p), bend, way * long / 8.0);
+        let [a, b] = self.feet(middle);
+        if a.signed.abs().max(b.signed.abs()) <= TOUCH {
+            return true;
+        }
+        self.settle(middle, Some(from.t)).is_some_and(|step| {
+            dist(step.p, middle) <= 0.05 * long && dot(step.t, from.t).abs() > 0.99
         })
     }
 
@@ -518,33 +537,15 @@ impl Walk<'_> {
         if a.border || b.border || a.signed.abs() > 1e-8 || b.signed.abs() > 1e-8 {
             return None;
         }
-        let shared = cross(a.normal, b.normal);
         Some(Step {
             p,
-            t: unit(shared)?,
-            sine: norm(shared),
+            t: unit(cross(a.normal, b.normal))?,
         })
     }
 }
 
-/// Whether the shared direction turned back over a step because the surfaces
-/// touch on the way. The sine falls evenly to nothing there and rises again,
-/// so it is small halfway. Next to a cone's apex it is not: that step went
-/// over the apex to the cone's other half.
-fn past_touch(walk: &mut Walk<'_>, from: &Step, to: &Step) -> bool {
-    walk.settle(super::geom::mid(from.p, to.p), Some(from.t))
-        .is_none_or(|m| m.sine <= 0.6 * from.sine.max(to.sine))
-}
-
-/// Whether a step landed on the branch it left from. A curve that turns by an
-/// angle over a step leaves its tangent by half of that angle times the step.
-/// The other side of a narrow loop is farther off, however well its direction
-/// fits.
-fn follows(step: &Step, ahead: V, h: f64, angle: f64) -> bool {
-    dist(step.p, ahead) <= 0.6 * angle * h
-}
-
-/// Whether a point is on the step from another, and not beside it.
+/// Whether a point is on the step ahead of another, and not across a narrow
+/// loop from it.
 fn on_way(from: &Step, p: V, h: f64) -> bool {
     let ahead = along(from.p, from.t, dot(sub(p, from.p), from.t));
     dist(p, ahead) <= 0.1 * h
@@ -575,18 +576,14 @@ fn trace(
             let mut next = None;
             while h > 1e-7 {
                 let ahead = along(at.p, at.t, way * h);
-                if let Some(mut step) = walk.settle(ahead, Some(at.t))
-                    && follows(&step, ahead, h, 0.1)
-                {
+                if let Some(mut step) = walk.settle(ahead, Some(at.t)) {
                     // Past a point where the surfaces touch, their shared
                     // direction points back.
-                    let mut on = true;
                     if dot(step.t, at.t) < 0.0 {
-                        on = past_touch(walk, &at, &step);
                         step.t = mul(step.t, -1.0);
                     }
                     let turn = dot(step.t, at.t);
-                    if on && turn > 0.995 {
+                    if turn > 0.995 && walk.follows(at, step, way) {
                         next = Some((step, turn));
                         break;
                     }
@@ -596,12 +593,13 @@ fn trace(
             }
             // Where the two surfaces touch, their curves cross and have no
             // direction, but each goes straight on past the point.
-            if next.is_none() && at.sine < 1e-3 {
+            if next.is_none() {
                 h = largest / 256.0;
                 while h <= largest {
                     if let Some(step) = walk.settle(along(at.p, at.t, way * h), Some(at.t))
                         && dot(step.t, at.t).abs() > 0.9
                         && dot(sub(step.p, at.p), at.t) * way > 0.5 * h
+                        && walk.follows(at, step, way)
                     {
                         let t = if dot(step.t, at.t) < 0.0 {
                             mul(step.t, -1.0)
@@ -1003,10 +1001,7 @@ pub(crate) fn between(
         }
         let mut next = None;
         while h > 1e-7 * (1.0 + whole) {
-            let ahead = along(at.p, at.t, h);
-            if let Some(mut step) = walk.settle(ahead, Some(at.t))
-                && follows(&step, ahead, h, 0.2)
-            {
+            if let Some(mut step) = walk.settle(along(at.p, at.t, h), Some(at.t)) {
                 if dot(step.t, at.t) < 0.0 {
                     step.t = mul(step.t, -1.0);
                 }

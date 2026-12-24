@@ -62,7 +62,14 @@ impl Chart {
         pieces: impl Iterator<Item = (usize, &'a Curve, [f64; 2])>,
         sides: BTreeSet<Side>,
     ) -> Self {
-        let surface = &face.surface;
+        let pieces: Vec<(usize, &Curve, [f64; 2])> = pieces.collect();
+        let points: Vec<V> = pieces
+            .iter()
+            .flat_map(|(_, curve, [a, b])| {
+                (0..=48).map(move |k| curve.point(a + (b - a) * f64::from(k) / 48.0))
+            })
+            .collect();
+        let surface = &Arc::new(face.surface.away_from(&points));
         let mut periods = surface.periods();
         if let Surface::Patch(p) = &**surface {
             let (closed, d) = (p.closed(), p.domain());
@@ -227,12 +234,19 @@ impl Chart {
         (found.into_iter().map(|f| f.0).collect(), clear)
     }
 
-    /// The clearest of several paths.
-    fn clearest(&self, paths: impl Iterator<Item = [Uv; 2]>) -> Option<Vec<Crossing>> {
+    /// The clearest of several paths that cross what they have to.
+    fn clearest(
+        &self,
+        paths: impl Iterator<Item = [Uv; 2]>,
+        crosses: impl Fn(&[Crossing]) -> bool,
+    ) -> Option<Vec<Crossing>> {
         let mut best: Option<(Vec<Crossing>, f64)> = None;
         for [a, b] in paths {
             let found = self.crossings(a, b);
             let clear = found.1;
+            if !crosses(&found.0) {
+                continue;
+            }
             if best.as_ref().is_none_or(|b| clear > b.1) {
                 best = Some(found);
             }
@@ -248,11 +262,14 @@ impl Chart {
     pub fn seen(&self, p: V) -> Option<Option<Side>> {
         let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None);
-        let path = self.clearest((0..64).map(|k| {
-            let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
-            // Past the boundary, so that it is crossed.
-            [own, std::array::from_fn(|i| b[i] + 0.05 * (b[i] - own[i]))]
-        }))?;
+        let path = self.clearest(
+            (0..64).map(|k| {
+                let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
+                // Past the boundary, so that it is crossed.
+                [own, std::array::from_fn(|i| b[i] + 0.05 * (b[i] - own[i]))]
+            }),
+            |path| !path.is_empty(),
+        )?;
         let first = path.first()?.from;
         Some(self.sides.contains(&first).then_some(first))
     }
@@ -265,9 +282,20 @@ impl Chart {
         } else {
             &[[0.0, 0.0]]
         };
+        let limits = self.limits();
+        // Two spots on one line of the parameters, as on a circle of
+        // latitude, have a path along it and none across, so some paths
+        // start on one side of the line and end on the other.
+        let aside = [0.0, 0.25, -0.25, 1.0, -1.0];
+        let crosses = |path: &[Crossing]| {
+            [a, b].iter().all(|row| {
+                path.iter()
+                    .any(|c| row.contains(&c.from) || row.contains(&c.to))
+            })
+        };
         ways.iter()
             .map(|way| {
-                self.clearest((0..64).map(|k| {
+                let paths = (0..64).map(|k| {
                     let from = self.spot(a[pick(k, a.len(), b.len()).0].0, k);
                     let mut to =
                         self.onto(self.spot(b[pick(k, a.len(), b.len()).1].0, 3 * k + 1), from);
@@ -276,9 +304,21 @@ impl Chart {
                             to[i] += if to[i] > from[i] { -turn } else { turn } * way[i];
                         }
                     }
-                    let more: Uv = std::array::from_fn(|i| 0.05 * (to[i] - from[i]));
-                    [less(from, more), [to[0] + more[0], to[1] + more[1]]]
-                }))
+                    let way = less(to, from);
+                    let off = aside[(k + k / 5) % 5];
+                    let more: Uv = [
+                        0.05 * way[0] + off * way[1] * self.scale[1] / self.scale[0],
+                        0.05 * way[1] - off * way[0] * self.scale[0] / self.scale[1],
+                    ];
+                    let held = |p: Uv| -> Uv {
+                        std::array::from_fn(|i| p[i].clamp(limits[i][0], limits[i][1]))
+                    };
+                    [
+                        held(less(from, more)),
+                        held([to[0] + more[0], to[1] + more[1]]),
+                    ]
+                });
+                self.clearest(paths, crosses)
             })
             .collect()
     }

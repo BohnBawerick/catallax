@@ -247,9 +247,35 @@ impl Trace {
     }
 }
 
+/// A face's surface as it is written. A ball's poles stand away from the
+/// face's edges, where their u/v curves would turn too fast to follow, unless
+/// the face is cut along a seam from pole to pole.
+pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
+    let f = &solid.faces[face];
+    let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();
+    let seam = uses
+        .iter()
+        .enumerate()
+        .any(|(i, u)| uses[..i].iter().any(|v| v.edge == u.edge));
+    if seam {
+        return as_written(&f.surface);
+    }
+    let points: Vec<V> = uses
+        .iter()
+        .flat_map(|u| {
+            let e = &solid.edges[u.edge];
+            (0..=48).map(|k| {
+                e.curve
+                    .point(e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0)
+            })
+        })
+        .collect();
+    as_written(&f.surface.away_from(&points))
+}
+
 /// The surface as it is written: a cone may have been turned over, and a
 /// torus that reaches its own axis is its outer sheet, an arc turned round it.
-pub(crate) fn as_written(s: &Surface) -> Surface {
+fn as_written(s: &Surface) -> Surface {
     match s {
         Surface::Cone { f, r, slope } => {
             let (f, r, slope) = cone_frame(f, *r, *slope);
@@ -663,7 +689,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let mut curves: Vec<Vec<u64>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
-        let written = as_written(&face.surface);
+        let written = surface_of(solid, i);
         let surface = out.surface(&written);
         surfaces.push(surface);
         if matches!(written, Surface::Plane(_)) {

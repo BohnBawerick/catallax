@@ -174,7 +174,9 @@ fn grid_edge(
     Ok(output)
 }
 
-fn trim_seed(trim: &NativeTrim, fraction: f64) -> NativeLocation {
+/// Where the evidence puts a trim at a fraction of its edge. Two stations a trim
+/// has on either side of a seam are taken the short way, over it.
+fn trim_seed(trim: &NativeTrim, fraction: f64, seams: &Seams) -> NativeLocation {
     let next = trim
         .samples
         .partition_point(|sample| sample.fraction < fraction)
@@ -188,7 +190,11 @@ fn trim_seed(trim: &NativeTrim, fraction: f64) -> NativeLocation {
     NativeLocation {
         chart: a.chart,
         parameters: std::array::from_fn(|axis| {
-            a.parameters[axis] + weight * (b.parameters[axis] - a.parameters[axis])
+            let mut step = b.parameters[axis] - a.parameters[axis];
+            if let Some([_, width]) = seams[axis] {
+                step -= (step / width).round() * width;
+            }
+            a.parameters[axis] + weight * step
         }),
     }
 }
@@ -439,11 +445,12 @@ fn seams(
         if source.periods()[axis].is_some() {
             continue;
         }
-        let (Some([low, high]), Some([from, to])) =
-            (limits(source, axis), limits(source, 1 - axis))
-        else {
+        let Some([low, high]) = limits(source, axis) else {
             continue;
         };
+        // A sweep has no limits along its lines, and closes on every one of
+        // them if it does on one.
+        let [from, to] = limits(source, 1 - axis).unwrap_or([0.0, 1.0]);
         let mut closed = true;
         for station in 0..=8 {
             let mut start = [0.0; 2];
@@ -534,7 +541,7 @@ fn close_at_vertex(
                 b = (next, value[i]);
             }
             if b.0.is_finite() {
-                candidates.push(range.map_or(b.0, |[low, high]| b.0.clamp(low, high)));
+                candidates.push(range.map_or(b.0, |[low, high]| b.0.max(low).min(high)));
             }
         }
     }
@@ -571,7 +578,10 @@ fn encloses_nothing(face: &TolerantFace, trims: &FaceTrims<'_>) -> bool {
             && b.samples.len() >= 2
             && (0..=8).all(|station| {
                 let fraction = f64::from(station) / 8.0;
-                let [p, q] = [trim_seed(a, fraction), trim_seed(b, 1.0 - fraction)];
+                let [p, q] = [
+                    trim_seed(a, fraction, &[None; 2]),
+                    trim_seed(b, 1.0 - fraction, &[None; 2]),
+                ];
                 (0..2).all(|i| {
                     (p.parameters[i] - q.parameters[i]).abs()
                         <= 1e-9 * (1.0 + p.parameters[i].abs())
@@ -1327,6 +1337,10 @@ fn build_once(
                             } else {
                                 1.0 - fraction
                             },
+                            match &carrier {
+                                Carrier::Native(_, seams) => seams,
+                                Carrier::Inferred(_) => &[None; 2],
+                            },
                         );
                         // A coarse pass reads parameters off the trim evidence,
                         // except on an edge split where trims crossed. Read off
@@ -1424,6 +1438,8 @@ fn build_once(
                     loops.push(nodes);
                 }
             }
+            // The face's sense against its surface's u and v.
+            let same_sense = face.same_sense != surface.is_some_and(|surface| surface.faces_back());
             let natural = import
                 .evidence()
                 .native_domains
@@ -1457,7 +1473,7 @@ fn build_once(
                     source,
                     (periods, steps),
                     &carrier,
-                    (face.same_sense, explicit),
+                    (same_sense, explicit),
                     &face_options,
                     dec,
                 );
@@ -1502,7 +1518,7 @@ fn build_once(
                 let trims = requests.is_some().then(|| loops.clone());
                 let drawn = grid_face(
                     &face.name,
-                    face.same_sense,
+                    same_sense,
                     &carrier,
                     bounds,
                     &mut loops,
@@ -1535,7 +1551,7 @@ fn build_once(
             finish_face(
                 FaceOutput {
                     name: &face.name,
-                    same_sense: face.same_sense,
+                    same_sense,
                     skip_collapsed: natural.is_some()
                         || face
                             .loops

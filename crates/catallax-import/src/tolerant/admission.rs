@@ -281,6 +281,22 @@ impl TolerantEvidence {
         self.native_domains.retain(|row| kept(&row.body));
         self.import_gaps.retain(|row| kept(&row.body));
     }
+    /// Adds another admission's evidence on the bodies of the same source. What
+    /// both say of the document is said once.
+    fn extend(&mut self, other: Self) {
+        self.tolerances.extend(other.tolerances);
+        self.sampled_checks.extend(other.sampled_checks);
+        self.repairs.extend(other.repairs);
+        self.topology_checks.extend(other.topology_checks);
+        self.topology_measurements
+            .extend(other.topology_measurements);
+        let of_bodies = |row: &NativeWarning| row.body.is_some();
+        self.warnings
+            .extend(other.warnings.into_iter().filter(of_bodies));
+        self.native_trims.extend(other.native_trims);
+        self.native_domains.extend(other.native_domains);
+        self.import_gaps.extend(other.import_gaps);
+    }
     fn checkpoint(&self) -> [usize; 9] {
         [
             self.tolerances.len(),
@@ -740,6 +756,21 @@ impl TolerantImport {
             .map(Arc::as_ref)
             .or_else(|| self.late.curves.get(&entity)?.get())
     }
+    /// Takes the bodies another admission of the same source took, in place of
+    /// its own, with what that says of the ones it refused.
+    fn take_over(&mut self, other: Self) {
+        let mut own = vec![true; self.source.bodies.len()];
+        for body in &other.bodies {
+            own[body.source_index] = false;
+        }
+        self.keep(&own);
+        self.evidence.extend(other.evidence);
+        self.bodies.extend(other.bodies);
+        self.bodies
+            .sort_unstable_by_key(TolerantSolid::source_index);
+        self.carriers.curves.extend(other.carriers.curves);
+        self.carriers.surfaces.extend(other.carriers.surfaces);
+    }
     /// Drops the bodies `kept` does not mark, and all it holds of them: an
     /// opening that proved a body exact has no use for its tolerant one.
     pub(super) fn keep(&mut self, kept: &[bool]) {
@@ -928,7 +959,8 @@ pub(crate) enum AdmissionPolicy<'a> {
 enum Round {
     /// Check once: the file records its tolerance, so each use's face copy
     /// is read as written and nothing is measured. A body this pass cannot
-    /// take is measured by the passes after it.
+    /// take keeps the plain pass's solid, or is measured by the pass after
+    /// it.
     Recorded,
     /// Every entity is measured (rule T3), with boundary repair.
     Measured,
@@ -1103,24 +1135,44 @@ pub(crate) fn admit(
     recorded_mm: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
-    let (round, needed) = match policy {
-        AdmissionPolicy::Repair => (Round::Measured, None),
-        AdmissionPolicy::Opening(needed) => (Round::Plain, Some(needed)),
-    };
-    let rounds = [Round::Recorded, round];
     // Every enclosing sample of a circular carrier divides the terms of its
     // sine and cosine series by the same integers. Their reciprocals are the
     // same balls each time, so they are kept for the admission.
     catallax_numbers::Ball::with_series_reciprocals(|| {
-        admit_rounds(
-            parsed,
-            source,
-            angles,
-            &rounds[usize::from(recorded_mm.is_none())..],
-            needed,
-            recorded_mm,
-            dec,
-        )
+        let mut run = |rounds: &[Round], needed: Option<&[bool]>, recorded_mm| {
+            admit_rounds(
+                Arc::clone(&parsed),
+                Arc::clone(&source),
+                angles.clone(),
+                rounds,
+                needed,
+                recorded_mm,
+                dec,
+            )
+        };
+        let needed = match policy {
+            AdmissionPolicy::Repair if recorded_mm.is_none() => {
+                return run(&[Round::Measured], None, None);
+            }
+            AdmissionPolicy::Repair => {
+                return run(&[Round::Recorded, Round::Measured], None, recorded_mm);
+            }
+            AdmissionPolicy::Opening(needed) => needed,
+        };
+        // Every body has its solid before the recorded pass, which can cost
+        // the whole allowance, spends any of it.
+        let mut opened = run(&[Round::Plain], Some(needed), None)?;
+        if recorded_mm.is_some() && !catallax_numbers::current_operation_work().exhausted {
+            let recorded = catallax_numbers::optional_work(|| {
+                run(&[Round::Recorded], Some(needed), recorded_mm)
+            });
+            match recorded.0 {
+                Ok(recorded) => opened.take_over(recorded),
+                Err(error) if super::native::control(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(opened)
     })
 }
 

@@ -20,7 +20,7 @@ struct Fit {
 impl Fit {
     fn inside(&self, mut uv: [f64; 2]) -> [f64; 2] {
         for (x, [lo, hi]) in uv.iter_mut().zip(self.limits) {
-            *x = x.clamp(lo, hi);
+            *x = crate::geometry_source::rules::held(*x, [lo, hi]);
         }
         uv
     }
@@ -282,7 +282,7 @@ fn collapsed_axis(
         } else {
             step
         };
-        nearby[axis] = nearby[axis].clamp(limits[axis][0], limits[axis][1]);
+        nearby[axis] = crate::geometry_source::rules::held(nearby[axis], limits[axis]);
         let h = nearby[axis] - uv[axis];
         if h == 0. {
             return None;

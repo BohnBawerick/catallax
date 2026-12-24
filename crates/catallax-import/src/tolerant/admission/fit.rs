@@ -622,6 +622,7 @@ fn recorded_edge(
                     ends,
                     edge.curve_same_sense,
                     edge.vertices[0] == edge.vertices[1],
+                    dec,
                 )?;
             }
             if let Some(range) = &edge.source_range {
@@ -739,6 +740,7 @@ fn finite_edge(
             parameters,
             edge.curve_same_sense,
             edge.vertices[0] == edge.vertices[1],
+            dec,
         )?;
     }
     if let Some(range) = &edge.source_range {
@@ -806,69 +808,42 @@ fn finite_edge(
     ))
 }
 
+/// Whether a face without edges is closed by its surface alone, and the
+/// parameters it covers: all the surface has, or the part of a ring the file
+/// asks for.
 fn closed_surface_samples(
     context: &Context<'_>,
-    mut entity: u64,
+    entity: u64,
     surface: &NativeSurface,
     tolerance: &mut Accumulator,
     dec: &mut Decider,
 ) -> Result<(usize, [[f64; 2]; 2]), Error> {
-    use crate::geometry_source::Surface as SourceSurface;
-    let mut angular = [false; 2];
-    let mut sphere = false;
-    for depth in 0..32 {
-        match context.parsed.geometry(entity, dec)? {
-            Geometry::Surface(
-                SourceSurface::Replica(parent, _)
-                | SourceSurface::Offset(parent, ..)
-                | SourceSurface::CurveBounded(parent, ..),
-            ) => entity = parent,
-            Geometry::Surface(SourceSurface::RectangularTrim(parent, ..)) => entity = parent,
-            Geometry::Surface(SourceSurface::Sphere(..)) => {
-                angular[0] = true;
-                sphere = true;
-                break;
-            }
-            Geometry::Surface(SourceSurface::Torus(..)) => {
-                angular = [true; 2];
-                break;
-            }
-            Geometry::Surface(
-                SourceSurface::Cylinder(..)
-                | SourceSurface::Cone(..)
-                | SourceSurface::Revolution(..),
-            ) => {
-                angular[0] = true;
-                break;
-            }
-            Geometry::Surface(SourceSurface::BSpline(_)) => break,
-            Geometry::Surface(_) => break,
-            _ => {
-                return Err(invalid(
-                    "import.tolerant-broken-reference",
-                    "face carrier is not a surface",
-                ));
-            }
+    use crate::geometry_source::{Surface as SourceSurface, rules};
+    let turn = surface.angular_period();
+    // What a parameter the charts do not limit runs over.
+    let (carrier, _) = context.parsed.surface_inside(entity, |_| true, dec)?;
+    let natural: [Option<[f64; 2]>; 2] = match carrier {
+        SourceSurface::Sphere(..) => [Some([0.0, turn]), Some([-turn / 4.0, turn / 4.0])],
+        SourceSurface::Torus(_, major, minor, part) => {
+            let radii = rules::ring_radii(&major, &minor);
+            let tube = rules::ring_tube(radii.each_ref().map(Rational::to_f64_nearest), part);
+            let angle = turn / std::f64::consts::TAU;
+            [
+                Some([0.0, turn]),
+                Some(tube.map_or([0.0, turn], |tube| tube.map(|end| end * angle))),
+            ]
         }
-        if depth == 31 {
-            return Err(invalid(
-                "import.tolerant-broken-reference",
-                "cyclic or excessive surface wrappers",
-            ));
+        SourceSurface::Cylinder(..) | SourceSurface::Cone(..) | SourceSurface::Revolution(..) => {
+            [Some([0.0, turn]), None]
         }
-    }
+        _ => [None; 2],
+    };
     let mut limits = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     for chart in 0..surface.chart_count() {
         for (axis, range) in limits.iter_mut().enumerate() {
-            let fallback = if sphere && axis == 1 {
-                [
-                    -surface.angular_period() / 4.0,
-                    surface.angular_period() / 4.0,
-                ]
-            } else if angular[axis] {
-                [0.0, surface.angular_period()]
-            } else {
-                return_finite_limits(surface.domain(chart)[axis].each_ref())?
+            let fallback = match natural[axis] {
+                Some(natural) => natural,
+                None => return_finite_limits(surface.domain(chart)[axis].each_ref())?,
             };
             let low = surface.domain(chart)[axis][0]
                 .as_ref()
@@ -941,7 +916,7 @@ fn pcurves(
     surface: u64,
     dec: &mut Decider,
 ) -> Result<Vec<u64>, Error> {
-    for _ in 0..32 {
+    for _ in 0..=crate::geometry_source::rules::NESTED {
         match context.parsed.geometry(curve, dec)? {
             Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, _, _)) => {
                 let mut result = Vec::new();

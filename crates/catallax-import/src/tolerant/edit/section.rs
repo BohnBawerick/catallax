@@ -4,7 +4,7 @@
 use catallax_numbers::{Decider, Refusal};
 
 use super::geom::{
-    Bounds, Curve, Frame, Spline, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
+    Bounds, Curve, Frame, Node, Spline, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
 use super::solid::refuse;
 
@@ -436,18 +436,22 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
                 let half = 0.5 * libm::acos(c);
                 t += if half > 1e-6 { chord * half / libm::sin(half) } else { chord };
             }
-            nodes.push((t, s.p, s.t));
+            nodes.push(Node {
+                t,
+                p: s.p,
+                d: [s.t, s.t],
+            });
         }
         let curve = Curve::Spline(Spline::hermite(&nodes));
         let mut more = Vec::with_capacity(steps.len());
         let mut grown = false;
         for i in 0..nodes.len() - 1 {
             more.push(steps[i]);
-            let middle = 0.5 * (nodes[i].0 + nodes[i + 1].0);
+            let middle = 0.5 * (nodes[i].t + nodes[i + 1].t);
             let q = curve.point(middle);
             let off = [0.25, 0.5, 0.75]
                 .map(|s| {
-                    let q = curve.point(nodes[i].0 + s * (nodes[i + 1].0 - nodes[i].0));
+                    let q = curve.point(nodes[i].t + s * (nodes[i + 1].t - nodes[i].t));
                     let [a, b] = walk.feet(q);
                     a.signed.abs().max(b.signed.abs())
                 })

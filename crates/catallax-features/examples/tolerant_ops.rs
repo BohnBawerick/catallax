@@ -94,7 +94,7 @@ fn main() {
                         match r.opened().body(i) {
                             Some(BodyView::Tolerant { import, body }) => {
                                 if import.bodies()[body].recorded_tolerance_mm().is_none() { note.push("measured"); }
-                                match catallax_mesh::preview::preview_tolerant_body(import, body, &Default::default(), &mut dec) {
+                                match catallax_mesh::preview::preview_tolerant_body(import, body, &catallax_mesh::preview::PreviewOptions { chord_tolerance: catallax_numbers::Rational::parse("0.002").unwrap(), ..Default::default() }, &mut dec) {
                                     Ok(m) => volume += m.triangles.iter().map(|t| { let [a, b, c] = t.vertices.map(|i| m.positions[i as usize]); (a[0]*(b[1]*c[2]-b[2]*c[1]) + a[1]*(b[2]*c[0]-b[0]*c[2]) + a[2]*(b[0]*c[1]-b[1]*c[0])) / 6.0 }).sum::<f64>(),
                                     Err(_) => note.push("mesh"),
                                 }

@@ -213,6 +213,14 @@ fn basis(degree: usize, knots: &[f64], s: usize, t: f64) -> (Vec<f64>, Vec<f64>)
     (rows.pop().expect("a row"), slopes)
 }
 
+/// A point a fitted curve goes through, with its derivatives before and after.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Node<const D: usize> {
+    pub t: f64,
+    pub p: [f64; D],
+    pub d: [[f64; D]; 2],
+}
+
 /// A spline curve with controls of `D` coordinates and a full knot vector.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Spline<const D: usize> {
@@ -245,19 +253,26 @@ impl<const D: usize> Spline<D> {
         let point: [f64; D] = std::array::from_fn(|k| p[k] / w);
         (point, std::array::from_fn(|k| (d[k] - point[k] * dw) / w))
     }
-    /// The C1 cubic through points with their derivatives.
-    pub fn hermite(nodes: &[(f64, [f64; D], [f64; D])]) -> Self {
-        let mut knots = vec![nodes[0].0; 4];
-        let mut controls = vec![nodes[0].1];
-        for pair in nodes.windows(2) {
+    /// The cubic through points with their derivatives: the one a node is
+    /// reached with, and the one it is left with. They differ at a corner.
+    pub fn hermite(nodes: &[Node<D>]) -> Self {
+        let mut knots = vec![nodes[0].t; 4];
+        let mut controls = vec![nodes[0].p];
+        for (i, pair) in nodes.windows(2).enumerate() {
             let (a, b) = (&pair[0], &pair[1]);
-            let third = (b.0 - a.0) / 3.0;
-            controls.push(std::array::from_fn(|k| a.1[k] + a.2[k] * third));
-            controls.push(std::array::from_fn(|k| b.1[k] - b.2[k] * third));
-            knots.extend([b.0, b.0]);
+            let third = (b.t - a.t) / 3.0;
+            controls.push(std::array::from_fn(|k| a.p[k] + a.d[1][k] * third));
+            controls.push(std::array::from_fn(|k| b.p[k] - b.d[0][k] * third));
+            knots.extend([b.t, b.t]);
+            let size: f64 = b.d[0].iter().map(|x| x.abs()).sum();
+            let corner = (0..D).any(|k| (b.d[0][k] - b.d[1][k]).abs() > 1e-6 * size);
+            if corner && i + 2 < nodes.len() {
+                controls.push(b.p);
+                knots.push(b.t);
+            }
         }
-        controls.push(nodes[nodes.len() - 1].1);
-        let end = nodes[nodes.len() - 1].0;
+        controls.push(nodes[nodes.len() - 1].p);
+        let end = nodes[nodes.len() - 1].t;
         knots.extend([end, end]);
         Self {
             degree: 3,

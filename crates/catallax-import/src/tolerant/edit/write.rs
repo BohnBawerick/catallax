@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Curve, Frame, Patch, Spline, Surface, Uv, V, along, cross, dist, dot, mul, norm, unit};
+use super::geom::{Curve, Frame, Node, Patch, Spline, Surface, Uv, V, along, cross, dist, dot, mul, norm, unit};
 use super::solid::{Read, Solid, Use, refuse};
 
 /// The bytes, and the ADVANCED_FACE written for each face.
@@ -372,18 +372,21 @@ fn trace(
     }
     let node = |t: f64, uv: Uv| {
         let (_, du, dv) = surface.at(uv);
-        let c = e.curve.at(inside(t)).1;
         let (x, y, z) = (dot(du, du), dot(du, dv), dot(dv, dv));
-        let (g, h) = (dot(c, du), dot(c, dv));
         let det = x * z - y * y;
-        let d = if det > 1e-18 * x * z && det > 0.0 {
-            [(g * z - h * y) / det, (h * x - g * y) / det]
-        } else {
-            [0.0, if z > 0.0 { h / z } else { 0.0 }]
-        };
-        (t, uv, d)
+        // The edge's own curve may turn a corner at a knot.
+        let d = [-1e-9, 1e-9].map(|side| {
+            let c = e.curve.at((inside(t) + side * span).clamp(a, b)).1;
+            let (g, h) = (dot(c, du), dot(c, dv));
+            if det > 1e-18 * x * z && det > 0.0 {
+                [(g * z - h * y) / det, (h * x - g * y) / det]
+            } else {
+                [0.0, if z > 0.0 { h / z } else { 0.0 }]
+            }
+        });
+        Node { t, p: uv, d }
     };
-    let mut nodes: Vec<(f64, Uv, Uv)> = match &*e.curve {
+    let mut nodes: Vec<Node<2>> = match &*e.curve {
         // The breaks of the edge's own curve are breaks of the path.
         Curve::Spline(s) => {
             let mut nodes = Vec::new();
@@ -403,13 +406,13 @@ fn trace(
         for pair in nodes.windows(2) {
             more.push(pair[0]);
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
-                let t = pair[0].0 + s * (pair[1].0 - pair[0].0);
+                let t = pair[0].t + s * (pair[1].t - pair[0].t);
                 let uv = fit.at(t).0;
                 let foot = read(t, uv);
                 dist(surface.point(uv), surface.point(foot)) > 1e-6
             });
             if off {
-                let t = 0.5 * (pair[0].0 + pair[1].0);
+                let t = 0.5 * (pair[0].t + pair[1].t);
                 more.push(node(t, read(t, fit.at(t).0)));
                 grown = true;
             }
@@ -419,21 +422,6 @@ fn trace(
             return Ok(Trace::Fit(fit));
         }
         nodes = more;
-    }
-    if std::env::var("DEBUG").is_ok() {
-        let fit = Spline::hermite(&nodes);
-        let k = format!("{surface:?}");
-        let c = format!("{:?}", e.curve);
-        eprintln!("trace {} edge {} range {:?} nodes {}", &k[..k.len().min(200)], &c[..c.len().min(900)], e.range, nodes.len());
-        for pair in nodes.windows(2) {
-            let t = 0.5 * (pair[0].0 + pair[1].0);
-            let uv = fit.at(t).0;
-            let foot = read(t, uv);
-            let off = dist(surface.point(uv), surface.point(foot));
-            if off > 1e-6 {
-                eprintln!("  t {t} uv {uv:?} foot {foot:?} off {off} d {:?}", pair[0].2);
-            }
-        }
     }
     Err(refuse(
         "tolerant.trace",

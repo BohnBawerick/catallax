@@ -12,7 +12,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, EdgeSelection, Origin, OriginPattern, Role, StepId};
 
-use super::boolean::{chord_gap, meet};
+use super::boolean::{Kind, boolean, chord_gap, meet};
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Spline, Surface, V, add, along, cross, dist, dot, mid, mul,
     norm, sub, unit,
@@ -87,8 +87,8 @@ fn outward(face: &Face, p: V) -> V {
 /// Whether the two faces of an edge go on into each other without a crease.
 fn smooth(solid: &Solid, faces: [usize; 2], edge: usize) -> bool {
     let e = &solid.edges[edge];
-    [0.2, 0.5, 0.8].into_iter().all(|s| {
-        let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+    e.curve.samples(e.range).into_iter().all(|t| {
+        let p = e.curve.point(t);
         let [a, b] = faces.map(|f| outward(&solid.faces[f], p));
         dot(a, b) > 0.0 && norm(cross(a, b)) < 2e-3
     })
@@ -710,6 +710,9 @@ pub(crate) fn blend(
             "the size must be positive",
         ));
     }
+    // The lumps, and the hollows in each, as the selection leaves them.
+    let shells = source.shells();
+    let lumps = super::write::lumps(source, &shells, dec)?;
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen, kind.reach());
     let mut out = source.clone();
@@ -718,9 +721,22 @@ pub(crate) fn blend(
     chosen.retain(|(e, _)| users(&out)[*e].len() == 2);
     let runs = runs(&out, &chosen, &kind)?;
     let mut fresh: BTreeSet<usize> = BTreeSet::new();
+    // Where material went or came: round each run and its strips.
+    let mut places: Vec<Bounds> = Vec::new();
     for run in runs {
         dec.charge_work(200 * run.len() as u64)?;
+        let first = out.faces.len();
+        let mut place = Bounds::EMPTY;
+        for (edge, _) in &run {
+            place.join(&Chords::of(&out.edges[*edge], 1e-3).bounds);
+        }
         replace(&mut out, &run, kind, step, &mut fresh, dec)?;
+        for face in &out.faces[first..] {
+            for u in face.loops.iter().flatten() {
+                place.join(&Chords::of(&out.edges[u.edge], 1e-3).bounds);
+            }
+        }
+        places.push(place);
     }
     out.check_closed().map_err(|why| {
         kind.end(format!(
@@ -728,9 +744,131 @@ pub(crate) fn blend(
         ))
     })?;
     out.measure(&|e| fresh.contains(&e), dec)?;
+    let changed: BTreeSet<usize> = (0..out.faces.len())
+        .filter(|i| {
+            let mut uses = out.faces[*i].loops.iter().flatten();
+            uses.any(|u| fresh.contains(&u.edge))
+        })
+        .collect();
     super::read::seams(&mut out, dec)?;
-    out.compact();
-    Ok(out)
+    let strips = source.faces.len()..out.faces.len();
+    let mut whole = Solid::default();
+    let all = out.shells();
+    for (outer, voids) in lumps {
+        // A shell keeps its faces, and takes the strips between them.
+        let grown = |shell: usize| -> &Vec<usize> {
+            let first = shells[shell][0];
+            all.iter()
+                .find(|faces| faces.contains(&first))
+                .expect("a shell of the source")
+        };
+        let part = |faces: Vec<usize>| {
+            let mut part = Solid {
+                vertices: out.vertices.clone(),
+                edges: out.edges.clone(),
+                faces: faces.iter().map(|face| out.faces[*face].clone()).collect(),
+                ..Solid::default()
+            };
+            part.compact();
+            part
+        };
+        let is_changed = |faces: &[usize]| faces.iter().any(|face| changed.contains(face));
+        // A hollow beside a strip is taken out, and cut again from what the
+        // strip leaves. So a strip may break into it.
+        let (near, kept): (Vec<usize>, Vec<usize>) = voids.into_iter().partition(|void| {
+            let faces = grown(*void);
+            let mut own = Bounds::EMPTY;
+            for u in faces
+                .iter()
+                .flat_map(|face| out.faces[*face].loops.iter().flatten())
+            {
+                own.join(&Chords::of(&out.edges[u.edge], 1e-3).bounds);
+            }
+            // A hollow with no edges to say where it is may be anywhere.
+            let there = own.low[0] > own.high[0]
+                || places
+                    .iter()
+                    .any(|place| place.meets(&own.grown(own.size())));
+            !is_changed(faces) && there
+        });
+        let faces: Vec<usize> = std::iter::once(outer)
+            .chain(kept)
+            .flat_map(|shell| grown(shell).iter().copied())
+            .collect();
+        let mut lump = part(faces.clone());
+        if is_changed(&faces) {
+            check(&lump, &faces, &strips, &changed, &kind, dec)?;
+            for void in near {
+                let mut hollow = part(grown(void).clone());
+                hollow.turn_over();
+                lump = boolean(&lump, &hollow, Kind::Subtract, dec)?;
+            }
+        } else {
+            lump = part(
+                faces
+                    .into_iter()
+                    .chain(near.into_iter().flat_map(|v| grown(v).clone()))
+                    .collect(),
+            );
+        }
+        whole.append(&lump);
+    }
+    whole.touches.extend(&source.touches);
+    Ok(whole)
+}
+
+/// Checks a lump with new strips: `faces` are the numbers its faces had while
+/// `strips` and `changed` were told.
+fn check(
+    lump: &Solid,
+    faces: &[usize],
+    strips: &std::ops::Range<usize>,
+    changed: &BTreeSet<usize>,
+    kind: &Blend,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let read = Read::new(lump, dec)?;
+    let edges_of = |face: usize| -> BTreeSet<usize> {
+        lump.faces[face]
+            .loops
+            .iter()
+            .flatten()
+            .map(|u| u.edge)
+            .collect()
+    };
+    for (i, old) in faces.iter().enumerate() {
+        if changed.contains(old) && !read.is_one_part(i) {
+            return Err(kind.large("the strip runs off a face beside the edge"));
+        }
+        if !strips.contains(old) {
+            continue;
+        }
+        let own = edges_of(i);
+        for other in 0..faces.len() {
+            // A strip and the faces it ends on share their edges and no more.
+            if other == i
+                || strips.contains(&faces[other]) && other < i
+                || !read.boxes[i].meets(&read.boxes[other])
+                || !own.is_disjoint(&edges_of(other))
+            {
+                continue;
+            }
+            if let Some(p) = super::boolean::through(&read, [i, other], dec)? {
+                return Err(kind.large(format!(
+                    "the strip passes through another part of the body near ({:.4}, {:.4}, {:.4})",
+                    p[0], p[1], p[2]
+                )));
+            }
+        }
+    }
+    let new = (0..faces.len()).filter(|i| changed.contains(&faces[*i]));
+    super::check::sound(&read, new, dec).map_err(|refusal| {
+        if refusal.code == "tolerant.check" {
+            kind.large(refusal.detail)
+        } else {
+            refusal
+        }
+    })
 }
 
 /// Adds the sharp edges that go on from a chosen one without a corner. A turn
@@ -899,16 +1037,22 @@ fn replace(
             blend: kind,
             ball: 1.0,
         };
-        let t = e.middle();
-        let p = e.curve.point(t);
-        let w = e
+        // Which side of the faces the ball rolls on, all along the edge.
+        let sides: Vec<Option<f64>> = e
             .curve
-            .tangent(t)
-            .ok_or_else(|| kind.end("the edge has no direction"))?;
-        let bend = [0, 1].map(|i| probe.inward(i, p, w).map(|l| dot(l, probe.off(1 - i, p).1)));
-        let ball = match bend {
-            [Some(x), Some(y)] if x < -1e-6 && y < -1e-6 => -1.0,
-            [Some(x), Some(y)] if x > 1e-6 && y > 1e-6 => 1.0,
+            .samples(e.range)
+            .into_iter()
+            .map(|t| {
+                let p = e.curve.point(t);
+                let w = e.curve.tangent(t)?;
+                let [x, y] =
+                    [0, 1].map(|i| Some(dot(probe.inward(i, p, w)?, probe.off(1 - i, p).1)));
+                let (x, y) = (x?, y?);
+                ((x > 0.0) == (y > 0.0) && x.abs().min(y.abs()) > 1e-6).then(|| x.signum())
+            })
+            .collect();
+        let ball = match sides[..] {
+            [Some(ball), ..] if sides.iter().all(|side| *side == Some(ball)) => ball,
             _ => {
                 return Err(refuse(
                     kind.code("fillet.tolerant-support", "chamfer.tolerant-support"),
@@ -1184,25 +1328,6 @@ fn replace(
         .chain(cut.iter().map(|(e, ..)| *e))
         .chain(moved.iter().copied())
         .collect();
-    for part in &parts {
-        let side = side_of(part);
-        let e = &before.edges[part.edge];
-        for s in [0.31, 0.72] {
-            let Some(section) = side.section(e.range[0] + s * (e.range[1] - e.range[0])) else {
-                continue;
-            };
-            // A round of a ridge stays in the material, and one of a groove
-            // stays out of it.
-            match read.contains(section.m, dec) {
-                Ok(inside) if inside != (part.ball < 0.0) => {
-                    return Err(kind.large("the strip passes through another part of the body"));
-                }
-                Ok(_) => {}
-                Err(error) if error.code == "tolerant.side" => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
     // The rails, and the faces beside the run.
     for (n, part) in parts.iter().enumerate() {
         let mut row_uses: Vec<Use> = Vec::new();
@@ -1391,15 +1516,14 @@ fn clear(
 ) -> Result<(), String> {
     let face = side.faces[i];
     let off = || "the strip runs off a face beside the edge".to_owned();
-    for s in [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94] {
-        let p = rail
-            .curve
-            .point(rail.range[0] + s * (rail.range[1] - rail.range[0]));
-        if read.place(face, p, 1e-7) != Place::In {
+    // No edge of the face meets the curve between its ends, as read below, so
+    // it keeps to one side of them all.
+    let at = rail.curve.samples(rail.range);
+    for t in &at[1..at.len() - 1] {
+        if read.place(face, rail.curve.point(*t), 1e-7) != Place::In {
             return Err(off());
         }
     }
-    let run = &read.solid.edges[side.edge];
     let chords = Chords::of(rail, 1e-3);
     for u in read.solid.faces[face].loops.iter().flatten() {
         if beside.contains(&u.edge) {
@@ -1407,22 +1531,6 @@ fn clear(
         }
         let e = &read.solid.edges[u.edge];
         let other = &read.chords[u.edge];
-        // An edge between the run and its contact curve would be cut off.
-        for s in [0.0, 0.33, 0.67, 1.0] {
-            let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
-            let t = run.curve.project(p, run.middle());
-            if t > run.range[0]
-                && t < run.range[1]
-                && dist(p, run.curve.point(t)) < 4.0 * side.blend.reach()
-                && side.past(i, p).is_some_and(|x| x < -1e-9)
-                && dot(
-                    sub(p, run.curve.point(t)),
-                    sub(chords.near_point(rail, p), run.curve.point(t)),
-                ) > 0.0
-            {
-                return Err(off());
-            }
-        }
         if !chords.bounds.grown(1e-6).meets(&other.bounds) {
             continue;
         }

@@ -11,7 +11,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, nu
 use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, sub};
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
-use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep};
+use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep, rules};
 use crate::tolerant::TolerantBody;
 use crate::tolerant::plain::{Meter, PlainReader, PlainSurface};
 
@@ -23,7 +23,8 @@ fn number(value: &Rational) -> f64 {
     value.to_f64_nearest()
 }
 
-/// An edge from its curve and its two ends in the direction it is travelled.
+/// An edge from its curve and its two ends in the direction it is travelled,
+/// where the vertices and the shared rule for edges ([`rules::edge_range`]) say.
 /// Returns the edge and whether it is travelled with its parameter.
 fn edge_between(
     curve: Curve,
@@ -32,73 +33,50 @@ fn edge_between(
     vertices: &[Vertex],
     tol: f64,
 ) -> Result<(Edge, bool), Refusal> {
-    let [a, b] = if with { ends } else { [ends[1], ends[0]] };
-    let (pa, pb) = (vertices[a].p, vertices[b].p);
-    let range = match curve.period() {
-        Some(period) => {
-            let start = curve.project(pa, 0.0);
-            let end = if a == b {
-                start + period
-            } else {
-                let mut end = curve.project(pb, start);
-                while end <= start + 1e-12 {
-                    end += period;
-                }
-                while end > start + period + 1e-12 {
-                    end -= period;
-                }
-                end
-            };
-            [start, end]
-        }
-        None => match &curve {
-            Curve::Spline(s) => {
-                let domain = s.domain();
-                if a == b {
-                    domain
-                } else {
-                    let mut start = curve.project(pa, 0.0);
-                    let mut end = curve.project(pb, 0.0);
-                    // The ends of a closed spline share a point.
-                    if dist(curve.point(domain[0]), curve.point(domain[1])) < 1e-6 {
-                        let span = domain[1] - domain[0];
-                        if start > domain[1] - 1e-6 * span {
-                            start = domain[0];
-                        }
-                        if end < domain[0] + 1e-6 * span {
-                            end = domain[1];
-                        }
-                    }
-                    [start, end]
-                }
-            }
-            _ => [curve.project(pa, 0.0), curve.project(pb, 0.0)],
-        },
+    let limits = match &curve {
+        Curve::Spline(s) => Some(s.domain()),
+        _ => None,
     };
-    if range[1] > range[0] {
-        return Ok((
-            Edge {
-                curve: Arc::new(curve),
-                range,
-                ends: [a, b],
-                tol,
-            },
-            with,
-        ));
+    let extent = rules::Extent {
+        turn: curve.period(),
+        limits,
+    };
+    let closes = || {
+        Ok::<_, Refusal>(
+            limits.is_some_and(|[low, high]| dist(curve.point(low), curve.point(high)) < 1e-6),
+        )
+    };
+    let at = ends.map(|v| curve.project(vertices[v].p, 0.0));
+    let [from, to] = rules::edge_range(at, with, ends[0] == ends[1], &extent, closes)?;
+    let along = to > from;
+    if (to - from).abs() <= 0.0 {
+        return Err(unread("an edge has no length"));
     }
-    if range[1] < range[0] {
-        // The curve runs from the last vertex to the first.
-        return Ok((
-            Edge {
-                curve: Arc::new(curve),
-                range: [range[1], range[0]],
-                ends: [b, a],
-                tol,
-            },
-            !with,
-        ));
-    }
-    Err(unread("an edge has no length"))
+    let (mut range, ends) = if along {
+        ([from, to], ends)
+    } else {
+        ([to, from], [ends[1], ends[0]])
+    };
+    // A closed spline has no parameters past its ends, so one that an edge goes
+    // over the start of starts with the edge instead.
+    let curve = match curve {
+        Curve::Spline(s) if range[1] > s.domain()[1] + 1e-9 * (range[1] - range[0]) => {
+            let [low, high] = s.domain();
+            let start = low + (range[0] - low).rem_euclid(high - low);
+            range = [start, start + range[1] - range[0]];
+            Curve::Spline(s.rolled(start))
+        }
+        curve => curve,
+    };
+    Ok((
+        Edge {
+            curve: Arc::new(curve),
+            range,
+            ends,
+            tol,
+        },
+        along,
+    ))
 }
 
 /// The entity number of a name such as `#12`.

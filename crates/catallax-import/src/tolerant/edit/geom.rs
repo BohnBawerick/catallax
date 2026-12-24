@@ -338,6 +338,31 @@ impl<const D: usize> Spline<D> {
             .collect();
         Self::hermite(&nodes)
     }
+    /// The same closed curve from another of its points: a patch of one row
+    /// ([`Patch::rolled`]).
+    pub fn rolled(&self, start: f64) -> Self
+    where
+        [f64; D]: Into<[f64; 3]> + From<[f64; 3]>,
+    {
+        let patch = Patch {
+            degree: [self.degree, 0],
+            knots: [self.knots.clone(), vec![0.0, 1.0]],
+            controls: self.controls.iter().map(|c| vec![(*c).into()]).collect(),
+            weights: self
+                .weights
+                .as_ref()
+                .map(|w| w.iter().map(|w| vec![*w]).collect()),
+            samples: Samples::default(),
+        }
+        .rolled(0, start);
+        let [knots, _] = patch.knots;
+        Self {
+            degree: self.degree,
+            knots,
+            controls: patch.controls.iter().map(|row| row[0].into()).collect(),
+            weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+        }
+    }
     /// The distinct knots inside a range, with its ends.
     pub fn breaks(&self, range: [f64; 2]) -> Vec<f64> {
         let mut out = vec![range[0]];
@@ -1238,7 +1263,11 @@ impl Surface {
         match self {
             Self::Plane(_) | Self::Patch(_) => [None, None],
             Self::Torus { .. } => [Some(TAU), Some(TAU)],
-            Self::Revolution { curve, .. } => [Some(TAU), curve.period()],
+            // An arc that is no whole turn has two ends.
+            Self::Revolution { curve, range, .. } => {
+                let whole = |turn: &f64| range[1] - range[0] >= turn * (1.0 - 1e-9);
+                [Some(TAU), curve.period().filter(whole)]
+            }
             _ => [Some(TAU), None],
         }
     }
@@ -1458,7 +1487,9 @@ impl Surface {
                 }
                 // An arc goes on past its ends, so that the surface has a
                 // distance on both sides of its rims.
-                self.turned_foot(curve, f, [range[0] - 0.2, range[1] + 0.2], p, seed)
+                let more = |v: f64, by: f64| if on_axis(curve, f, v) { v } else { v + by };
+                let wide = [more(range[0], -0.2), more(range[1], 0.2)];
+                self.turned_foot(curve, f, wide, p, seed)
             }
             Self::Patch(patch) => {
                 let domain = patch.domain();
@@ -1556,7 +1587,9 @@ impl Surface {
         let m = f.local(curve.point(v));
         let u = turn(angle - libm::atan2(m[1], m[0]), 0);
         let rim = 1e-7 * (range[1] - range[0]);
-        let border = v <= range[0] + rim || v >= range[1] - rim;
+        // Where the curve ends on the axis the surface has a point and no rim.
+        let border = v <= range[0] + rim && !on_axis(curve, f, range[0])
+            || v >= range[1] - rim && !on_axis(curve, f, range[1]);
         self.foot_of(p, [u, v], border)
     }
     /// A length typical of a spline surface.
@@ -1579,6 +1612,12 @@ impl Frame {
     pub fn vector_local(&self, v: V) -> V {
         [dot(v, self.x), dot(v, self.y), dot(v, self.z)]
     }
+}
+
+/// Whether a turned curve is on its axis at a parameter.
+pub(crate) fn on_axis(curve: &Curve, f: &Frame, v: f64) -> bool {
+    let l = f.local(curve.point(v));
+    l[0].hypot(l[1]) < 1e-7
 }
 
 /// A placement: a rotation, a turn or a reflection, and a shift.

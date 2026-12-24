@@ -17,6 +17,10 @@ use std::sync::Arc;
 
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
+#[path = "../../catallax-import/tests/common/step_parts.rs"]
+mod step_parts;
+#[path = "../../catallax-import/tests/common/step_ways.rs"]
+mod step_ways;
 
 /// The names of the top and front faces in each file.
 const NUMERICAL_FACES: [&str; 2] = ["#127", "#139"];
@@ -669,6 +673,370 @@ fn random_pairs(random: &mut Random) -> Vec<(&'static str, EditSolid, EditSolid)
     pairs
 }
 
+fn turn(solid: &EditSolid, rows: [[f64; 3]; 3], shift: [f64; 3]) -> EditSolid {
+    solid.placed(rows, shift, &Clone::clone)
+}
+const STILL: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// A quarter turn about x.
+const LAID: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+
+fn read(bytes: &[u8]) -> EditSolid {
+    let id = StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let opened = open_step(
+        bytes,
+        &catallax_import::sha256_hex(bytes),
+        &id,
+        Default::default(),
+        dec,
+    )
+    .unwrap();
+    EditSolid::of_opened(&opened, &id, None, dec).unwrap()
+}
+
+/// All three Booleans of two solids, judged along lines.
+fn judged(name: &str, target: &EditSolid, tool: &EditSolid, wrong: &mut Vec<String>) {
+    let lines = Random(7).lines(300);
+    for kind in [
+        BooleanKind::Unite,
+        BooleanKind::Subtract,
+        BooleanKind::Intersect,
+    ] {
+        let why = match target.boolean(tool, kind, &mut Decider::default()) {
+            Ok(result) => wrong_line([target, tool, &result], kind, &lines),
+            Err(refusal) => Some(format!("{refusal:?}")),
+        };
+        wrong.extend(why.map(|why| format!("{name} {kind:?}: {why}")));
+    }
+}
+
+/// Where two walls share a normal, the curve they share crosses itself or ends:
+/// a ball inside a bore that touches it on one side, a ring across it, two rods
+/// of one size.
+#[test]
+fn walls_may_touch_where_they_also_cross() {
+    let bored = read(SAMPLED);
+    let wide = tool_solid(
+        &json!({"id": "tool", "op": "torus", "major": "2", "minor": "0.5",
+        "pose": turned([1, 1, 0, 0], ["1.5", "0", "3"])}),
+    );
+    let ball_at = |x: &str, radius: &str| tool_solid(&ball([x, "0", "3"], radius));
+    let post = tool_solid(&rod(["0", "0", "-7"], "3", "20"));
+    let spline = read(spline_rod());
+    let lying = turn(&spline, LAID, [0.0, 5.0, 5.0]);
+    let mut wrong = Vec::new();
+    for (name, target, tool) in [
+        ("a ball against the bore", &bored, &ball_at("-0.5", "3.5")),
+        ("a ring across the bore", &bored, &wide),
+        ("a ball round a rod", &post, &ball_at("2", "5")),
+        ("a larger ball round a rod", &post, &ball_at("3", "6")),
+        ("two spline rods", &spline, &lying),
+    ] {
+        judged(name, target, tool, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The volume of a solid from its parts along upright lines.
+fn volume_of(solid: &EditSolid, steps: i32) -> f64 {
+    let dec = &mut Decider::default();
+    let [low, high] = solid.bounds(dec).unwrap();
+    let step: [f64; 2] = std::array::from_fn(|i| (high[i] - low[i]) / f64::from(steps));
+    let at = |i: usize, k: i32| low[i] + (f64::from(k) + 0.437) * step[i];
+    let lines: Vec<_> = (0..steps)
+        .flat_map(|i| {
+            (0..steps).map(move |j| [[at(0, i), at(1, j), low[2] - 1.0], [0.0, 0.0, 1.0]])
+        })
+        .collect();
+    let spans = solid.spans_inside(&lines, dec).unwrap();
+    let long: f64 = spans.iter().flatten().flatten().map(|[a, b]| b - a).sum();
+    long * step[0] * step[1]
+}
+
+/// Every form and every sense STEP has for one shape reads as that shape, the
+/// right way out, and takes a cut.
+#[test]
+fn every_way_of_writing_a_solid_takes_a_cut() {
+    let mut wrong = Vec::new();
+    for way in step_ways::ways() {
+        let solid = read(&way.source);
+        let whole = volume_of(&solid, 40);
+        if (whole - way.volume).abs() > 0.03 * way.volume {
+            wrong.push(format!("{}: {whole}, not {}", way.name, way.volume));
+            continue;
+        }
+        let dec = &mut Decider::default();
+        let [low, high] = solid.bounds(dec).unwrap();
+        // A bar through the middle, as long as the part is wide.
+        let size: [f64; 3] = std::array::from_fn(|i| high[i] - low[i]);
+        let half = [0.3 * size[0], 2.0 * size[1], 0.3 * size[2]];
+        let bar = tool_solid(&json!({"id": "tool", "op": "block",
+            "size": half.map(|x| format!("{x:.6}")), "pose": pose([0, 0, 0])}));
+        let shift = std::array::from_fn(|i| 0.5 * (low[i] + high[i]) - 0.5 * half[i] + 0.01);
+        let bar = turn(&bar, STILL, shift);
+        let mut random = Random(3);
+        let lines: Vec<_> = (0..120)
+            .map(|_| {
+                let at = std::array::from_fn(|i| random.next(low[i], high[i]));
+                [at, [(); 3].map(|()| random.next(-1.0, 1.0))]
+            })
+            .collect();
+        let why = match solid.boolean(&bar, BooleanKind::Subtract, dec) {
+            Ok(cut) => wrong_line([&solid, &bar, &cut], BooleanKind::Subtract, &lines),
+            Err(refusal) => Some(format!("{refusal:?}")),
+        };
+        wrong.extend(why.map(|why| format!("{}: {why}", way.name)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A strip that breaks into a hollow leaves the same body as the hollow cut
+/// after it.
+#[test]
+fn a_strip_may_break_into_a_hollow() {
+    let part = part(SAMPLED);
+    let step = StepId::new("part").unwrap();
+    let solid = |steps: &[Value]| {
+        let result = part.tolerant("hollow", steps);
+        EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap()
+    };
+    let pocket = json!({"id": "tool", "op": "block", "size": ["4", "1.5", "1.5"],
+        "pose": turned(UP, ["-2", "-7.7", "4"])});
+    let hollow = boolean("hollow", "subtract", "part", "tool");
+    let mut wrong = Vec::new();
+    for (op, size, value) in [("fillet", "radius", "3"), ("chamfer", "distance", "2")] {
+        let mut strip = |body: &str| {
+            let mut strip =
+                json!({"id": "strip", "op": op, "body": body, "edges": edge(SAMPLED_FACES)});
+            strip[size] = json!(value);
+            strip
+        };
+        let plain = solid(&[strip("part")]);
+        let broken = solid(&[pocket.clone(), hollow.clone(), strip("hollow")]);
+        let lines = Random(5).lines(1500);
+        let bodies = [&plain, &tool_solid(&pocket), &broken];
+        wrong.extend(
+            wrong_line(bodies, BooleanKind::Subtract, &lines).map(|why| format!("{op}: {why}")),
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A prism whose outline is one quadratic spline with eight knots on a circle
+/// and lobes in and out between them, `away` below its profile.
+fn lobed(away: f64) -> Vec<u8> {
+    let mut file = step_file::File::default();
+    let eighth = std::f64::consts::FRAC_PI_4;
+    let mut plan: Vec<[f64; 2]> = (0..8)
+        .flat_map(|k| {
+            let at = |angle: f64, r: f64| [r * angle.cos(), r * angle.sin()];
+            let start = eighth * f64::from(k);
+            let lobe = if k % 2 == 0 { 0.4 } else { -0.4 };
+            let middle = 5.0 / (0.5 * eighth).cos() + lobe;
+            [at(start, 5.0), at(start + 0.5 * eighth, middle)]
+        })
+        .collect();
+    plan.push(plan[0]);
+    let mut outline = |z: f64| {
+        let controls: Vec<String> = plan
+            .iter()
+            .map(|[x, y]| format!("#{}", file.point([*x, *y, z])))
+            .collect();
+        let curve = file.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.T.,.F.,(3,2,2,2,2,2,2,2,3),\
+             (0.,1.,2.,3.,4.,5.,6.,7.,8.),.UNSPECIFIED.)",
+            controls.join(",")
+        ));
+        let vertex = file.vertex([5.0, 0.0, z]);
+        (file.edge(vertex, vertex, curve), curve, vertex)
+    };
+    let (low, high, profile) = (outline(0.0), outline(10.0), outline(-away).1);
+    let seam = file.segment((low.2, [5.0, 0.0, 0.0]), (high.2, [5.0, 0.0, 10.0]));
+    let up = file.direction(step_file::Z);
+    let vector = file.add(format!("VECTOR('',#{up},1.)"));
+    let wall = file.add(format!(
+        "SURFACE_OF_LINEAR_EXTRUSION('',#{profile},#{vector})"
+    ));
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    let top = file.on("PLANE", [[0.0, 0.0, 10.0], step_file::Z, step_file::X], "");
+    let round = vec![(low.0, true), (seam, true), (high.0, false), (seam, false)];
+    let faces = [
+        file.face(wall, &[round], true),
+        file.face(base, &[vec![(low.0, false)]], true),
+        file.face(top, &[vec![(high.0, true)]], true),
+    ];
+    file.solid(&faces)
+}
+
+/// An outline that meets a round wall at even steps does not lie in it.
+#[test]
+fn an_edge_that_meets_a_wall_often_is_not_in_it() {
+    let mut wrong = Vec::new();
+    let tool = tool_solid(&rod(["0", "0", "-1"], "5", "9"));
+    judged("eight lobes", &read(&lobed(0.0)), &tool, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A wall reaches its face however far away its profile is written.
+#[test]
+fn a_profile_may_be_far_from_its_wall() {
+    let bar = turn(
+        &tool_solid(&cube(["-9", "-1", "3"], ["18", "2", "3"])),
+        STILL,
+        [0.0; 3],
+    );
+    let mut wrong = Vec::new();
+    for away in [10_005.0, 20_000.0, -20_000.0] {
+        judged(&format!("{away}"), &read(&lobed(away)), &bar, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A hollow belongs to the innermost body round it, whichever is listed first.
+#[test]
+fn a_hollow_body_may_stand_in_another() {
+    let dec = &mut Decider::default();
+    let hollow = |outside: f64, inside: f64, dec: &mut Decider| {
+        let [outer, inner] = [outside, inside].map(|size| {
+            let sides = [(); 3].map(|()| size.to_string());
+            let block =
+                json!({"id": "tool", "op": "block", "size": sides, "pose": pose([0, 0, 0])});
+            turn(&tool_solid(&block), STILL, [-0.5 * size; 3])
+        });
+        outer.boolean(&inner, BooleanKind::Subtract, dec).unwrap()
+    };
+    let (housing, inside) = (hollow(20.0, 14.0, dec), hollow(8.0, 4.0, dec));
+    let bar = tool_solid(&cube(["-12", "-1", "-1"], ["24", "2", "2"]));
+    let mut wrong = Vec::new();
+    for (name, one, two) in [
+        ("housing first", &housing, &inside),
+        ("housing last", &inside, &housing),
+    ] {
+        let both = one.boolean(two, BooleanKind::Unite, dec).unwrap();
+        let written = both.publish(dec).unwrap();
+        let mut volumes: Vec<f64> = (0..2)
+            .map(|i| {
+                let step = StepId::new("part").unwrap();
+                let name = written.opened.source().bodies()[i].name().to_owned();
+                let body = EditSolid::of_opened(&written.opened, &step, Some(&name), dec);
+                volume_of(&body.unwrap(), 40)
+            })
+            .collect();
+        volumes.sort_by(f64::total_cmp);
+        if (volumes[0] - 448.0).abs() > 20.0 || (volumes[1] - 5256.0).abs() > 100.0 {
+            wrong.push(format!("{name}: {volumes:?}"));
+        }
+        judged(name, &both, &bar, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A through hole goes through from wherever it starts.
+#[test]
+fn a_through_hole_may_start_far_away() {
+    let part = part(SAMPLED);
+    let step = StepId::new("part").unwrap();
+    for z in ["6", "100", "1000"] {
+        let hole = json!({"id": "drilled", "op": "hole", "target": "part", "diameter": "2",
+            "depth": "through", "tip": "flat",
+            "at": [{"id": "h", "point": ["-6", "4", z], "direction": ["0", "0", "-1"]}]});
+        let result = part.tolerant(z, &[hole]);
+        let solid =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let line = [[-6.0, 4.0, 20.0], [0.0, 0.0, -1.0]];
+        let spans = solid
+            .spans_inside(&[line], &mut Decider::default())
+            .unwrap();
+        assert_eq!(spans, [Some(Vec::new())], "from {z}");
+    }
+}
+
+/// Blocks in one file, each a body by itself, from a corner and a size.
+fn blocks(all: &[[[f64; 3]; 2]]) -> Vec<u8> {
+    let mut file = step_file::File::default();
+    for [low, size] in all {
+        let corner = |i: usize| -> [f64; 3] {
+            std::array::from_fn(|k| low[k] + if i >> k & 1 == 1 { size[k] } else { 0.0 })
+        };
+        let at: Vec<usize> = (0..8).map(|i| file.vertex(corner(i))).collect();
+        let mut edges = std::collections::BTreeMap::new();
+        let mut faces = Vec::new();
+        for axis in 0..3 {
+            for side in 0..2 {
+                let (u, v) = (1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3));
+                let base = side << axis;
+                let mut ring = [base, base + u, base + u + v, base + v];
+                if side == 0 {
+                    ring.reverse();
+                }
+                let uses = (0..4)
+                    .map(|k| {
+                        let (a, b) = (ring[k], ring[(k + 1) % 4]);
+                        let edge = *edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                            let ends = [a.min(b), a.max(b)].map(|i| (at[i], corner(i)));
+                            file.segment(ends[0], ends[1])
+                        });
+                        (edge, a < b)
+                    })
+                    .collect();
+                let mut out = [0.0; 3];
+                out[axis] = if side == 0 { -1.0 } else { 1.0 };
+                let mut along = [0.0; 3];
+                along[(axis + 1) % 3] = 1.0;
+                let plane = file.on("PLANE", [corner(base), out, along], "");
+                faces.push(file.face(plane, &[uses], true));
+            }
+        }
+        let shell = file.shell(&faces);
+        file.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    }
+    file.finish()
+}
+
+/// The bodies of a part that run into each other stay as they are, in a copy
+/// too. Only bodies of the part and of its copy that meet become one.
+#[test]
+fn a_copy_joins_only_where_it_meets_the_part() {
+    let dec = &mut Decider::default();
+    let pair = read(&blocks(&[
+        [[0.0; 3], [10.0; 3]],
+        [[5.0, 3.0, 2.0], [10.0; 3]],
+    ]));
+    let over = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // Apart, the second body against its copy, and every body in the next.
+    for (plane, count) in [(100.0, 4), (14.0, 3), (9.0, 1)] {
+        let copy = turn(&pair, over, [2.0 * plane, 0.0, 0.0]);
+        for both in [pair.joined(&copy, dec), copy.joined(&pair, dec)] {
+            let written = both.unwrap().publish(dec).unwrap();
+            assert_eq!(written.opened.bodies().len(), count, "at {plane}");
+        }
+    }
+}
+
+/// A tool may stand out of the part by any amount.
+#[test]
+fn a_tool_may_stand_out_by_any_share_of_the_part() {
+    let mut wrong = Vec::new();
+    for (thick, over) in [
+        (6.0, 0.3),
+        (10.0, 0.5),
+        (20.0, 1.0),
+        (40.0, 2.0),
+        (20.0, 0.4),
+    ] {
+        let size = [thick, 10.0, 10.0].map(|x: f64| x.to_string());
+        let block = json!({"id": "tool", "op": "block", "size": size, "pose": pose([0, 0, 0])});
+        let block = tool_solid(&block);
+        let height = (thick + 2.0 * over).to_string();
+        let drill = tool_solid(&rod(["0", "0", "0"], "1", &height));
+        // Along x, through the middle.
+        let along = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let drill = turn(&drill, along, [-over, 5.0, 5.0]);
+        judged(&format!("{thick} by {over}"), &block, &drill, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A hole goes exactly where it is put, whatever it meets on the way: a face
 /// it is not square to, an edge, the part's own bore. The volumes follow from
 /// the shapes.
@@ -794,10 +1162,23 @@ fn a_hole_goes_where_a_person_puts_it() {
 fn volume_along(solid: &EditSolid) -> f64 {
     const STEP: f64 = 0.08;
     let at = |k: i32| (f64::from(k) + 0.437) * STEP;
-    let lines: Vec<_> = (-130..130)
-        .flat_map(|i| (-105..105).map(move |j| [[at(i), at(j), -20.0], [0.0, 0.0, 1.0]]))
+    let lines = |aside: f64| -> Vec<_> {
+        (-130..130)
+            .flat_map(|i| (-105..105).map(move |j| (i, j)))
+            .map(|(i, j)| [[at(i) + aside, at(j) + aside, -20.0], [0.0, 0.0, 1.0]])
+            .collect()
+    };
+    // A line in an edge's tolerance says nothing, and one beside it does.
+    let [first, second] = [0.0, 0.011].map(|x| {
+        solid
+            .spans_inside(&lines(x), &mut Decider::default())
+            .unwrap()
+    });
+    let spans: Vec<_> = first
+        .into_iter()
+        .zip(second)
+        .map(|(a, b)| a.or(b))
         .collect();
-    let spans = solid.spans_inside(&lines, &mut Decider::default()).unwrap();
     let long: f64 = spans
         .iter()
         .flatten()

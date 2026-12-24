@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use super::geom::{Curve, Surface, Uv, V, dist, norm};
+use super::geom::{Curve, Surface, Uv, V, dist, norm, on_axis};
 use super::solid::Face;
 
 /// A piece of boundary travelled one way, with the face on its left.
@@ -377,10 +377,11 @@ impl Chart {
             &[[0.0, 0.0]]
         };
         let limits = self.limits();
-        let poles = matches!(
-            &*self.surface,
-            Surface::Sphere { .. } | Surface::Cone { .. }
-        );
+        let poles = match &*self.surface {
+            Surface::Sphere { .. } | Surface::Cone { .. } => [true; 2],
+            Surface::Revolution { curve, f, range } => range.map(|v| on_axis(curve, f, v)),
+            _ => [false; 2],
+        };
         // Two spots on one line of the parameters, as on a circle of
         // latitude, have a path along it and none across, so some paths
         // start on one side of the line and end on the other.
@@ -428,14 +429,9 @@ impl Chart {
                     // Past a pole there is nothing to cross. Past a border
                     // there is the edge that lies on it.
                     let held = |p: Uv| -> Uv {
-                        [
-                            p[0],
-                            if poles {
-                                p[1].clamp(limits[1][0], limits[1][1])
-                            } else {
-                                p[1]
-                            },
-                        ]
+                        let low = if poles[0] { limits[1][0] } else { p[1] };
+                        let high = if poles[1] { limits[1][1] } else { p[1] };
+                        [p[0], p[1].max(low).min(high)]
                     };
                     [
                         held(less(from, more)),
@@ -445,6 +441,44 @@ impl Chart {
                 self.clearest(paths, joins)
             })
             .collect()
+    }
+
+    /// Which cycles of boundary bound one part of the face. `None` where two are
+    /// too close to tell.
+    ///
+    /// A path across the face stays in one part from one crossing to the next,
+    /// so the sides that face each other over that stretch bound the same one.
+    /// A path from one cycle to another finds all it needs: on a surface
+    /// without a handle, a path that leaves a part through a cycle comes back
+    /// through the same one. A torus has two ways round, and a path is sent
+    /// each way.
+    pub fn groups(&self, cycles: &[Vec<Side>]) -> Option<Vec<usize>> {
+        fn root(group: &mut [usize], mut i: usize) -> usize {
+            while group[i] != i {
+                i = group[i];
+            }
+            i
+        }
+        let mut group: Vec<usize> = (0..cycles.len()).collect();
+        let cycle_of: BTreeMap<Side, usize> = cycles
+            .iter()
+            .enumerate()
+            .flat_map(|(i, cycle)| cycle.iter().map(move |side| (*side, i)))
+            .collect();
+        for row in cycles.iter().skip(1) {
+            for path in self.between(&cycles[0], row)? {
+                for pair in path.windows(2) {
+                    let (Some(&x), Some(&y)) =
+                        (cycle_of.get(&pair[0].to), cycle_of.get(&pair[1].from))
+                    else {
+                        continue;
+                    };
+                    let (x, y) = (root(&mut group, x), root(&mut group, y));
+                    group[x.max(y)] = x.min(y);
+                }
+            }
+        }
+        Some((0..cycles.len()).map(|i| root(&mut group, i)).collect())
     }
 
     /// How far a face may reach along each parameter past its boundary.

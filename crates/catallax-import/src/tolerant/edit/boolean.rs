@@ -320,9 +320,7 @@ impl<'a> Work<'a> {
                             reach.max(CONTACT),
                         )
                     };
-                    let new = !met
-                        .iter()
-                        .any(|m| one_contact(*s, *m, turn, beside));
+                    let new = !met.iter().any(|m| one_contact(*s, *m, turn, beside));
                     if new {
                         met.push(*s);
                     }
@@ -514,14 +512,16 @@ fn one_contact(
 fn along_edge(curve: &Curve, [from, to]: [f64; 2], read: &Read<'_>, edge: usize, tol: f64) -> bool {
     let long = curve.length([from, to]);
     let depth = (long / (32.0 * tol)).log2().ceil().clamp(2.0, 9.0) as u32;
-    let near = |s: f64| read.nearest_on(edge, curve.point(from + s * (to - from))).gap <= tol;
+    let near = |s: f64| {
+        read.nearest_on(edge, curve.point(from + s * (to - from)))
+            .gap
+            <= tol
+    };
     near(0.0)
         && near(1.0)
         && (1..=depth).all(|depth| {
             let n = 1 << depth;
-            (1..n)
-                .step_by(2)
-                .all(|k| near(f64::from(k) / f64::from(n)))
+            (1..n).step_by(2).all(|k| near(f64::from(k) / f64::from(n)))
         })
 }
 
@@ -852,7 +852,16 @@ fn regions(
     });
     let sides = darts.iter().map(|d| d.side()).collect();
     let chart = Arc::new(Chart::new(&read.solid.faces[face], used, sides));
-    let group = grouped(&chart, &cycles, &cycle_of)?;
+    let bounds: Vec<Vec<Side>> = cycles
+        .iter()
+        .map(|cycle| cycle.iter().map(|d| d.side()).collect())
+        .collect();
+    let group = chart.groups(&bounds).ok_or_else(|| {
+        refuse(
+            "tolerant.section",
+            "two boundaries of a face are too close to tell apart",
+        )
+    })?;
     let mut out: BTreeMap<usize, Region> = BTreeMap::new();
     for (i, cycle) in cycles.iter().enumerate() {
         out.entry(group[i])
@@ -884,50 +893,6 @@ fn regions(
     }
     let out: Vec<Region> = out.into_values().collect();
     Ok(out)
-}
-
-/// Which cycles bound one region.
-///
-/// A path across the face stays in one region from one crossing to the next,
-/// so the sides that face each other over that stretch bound the same one. A
-/// path from one cycle to another finds all it needs: on a surface without a
-/// handle, a path that leaves a region through a cycle comes back through the
-/// same one. A torus has two ways round, and a path is sent each way.
-fn grouped(
-    chart: &Chart,
-    cycles: &[Vec<Dart>],
-    cycle_of: &BTreeMap<Dart, usize>,
-) -> Result<Vec<usize>, Refusal> {
-    let mut group: Vec<usize> = (0..cycles.len()).collect();
-    fn root(group: &mut [usize], mut i: usize) -> usize {
-        while group[i] != i {
-            i = group[i];
-        }
-        i
-    }
-    let sides: Vec<Vec<Side>> = cycles
-        .iter()
-        .map(|cycle| cycle.iter().map(|d| d.side()).collect())
-        .collect();
-    for row in sides.iter().skip(1) {
-        let paths = chart.between(&sides[0], row).ok_or_else(|| {
-            refuse(
-                "tolerant.section",
-                "two boundaries of a face are too close to tell apart",
-            )
-        })?;
-        for path in paths {
-            for pair in path.windows(2) {
-                let of = |(piece, forward): Side| cycle_of.get(&Dart { piece, forward });
-                let (Some(&x), Some(&y)) = (of(pair[0].to), of(pair[1].from)) else {
-                    continue;
-                };
-                let (x, y) = (root(&mut group, x), root(&mut group, y));
-                group[x.max(y)] = x.min(y);
-            }
-        }
-    }
-    Ok((0..cycles.len()).map(|i| root(&mut group, i)).collect())
 }
 
 /// Points inside a region, those with the most room first.
@@ -1372,13 +1337,7 @@ fn pair(
             ..source.clone()
         };
         if !as_is {
-            face.same = !face.same;
-            for row in &mut face.loops {
-                row.reverse();
-                for u in row {
-                    u.forward = !u.forward;
-                }
-            }
+            face.turn_over();
         }
         out.faces.push(face);
     }
@@ -1601,6 +1560,69 @@ fn add_curve(
     Ok(())
 }
 
+/// Where a curve meets an edge of a face: on the curve, on the edge, which edge
+/// it is, and the sine of the angle between them.
+struct Meeting {
+    at: f64,
+    edge: usize,
+    sine: f64,
+}
+
+/// The meetings of a curve with the edges of a face.
+fn meetings(
+    read: &Read<'_>,
+    face: usize,
+    curve: &Arc<Curve>,
+    range: [f64; 2],
+    skip: &dyn Fn(usize) -> bool,
+) -> Vec<Meeting> {
+    let whole = Edge {
+        curve: Arc::clone(curve),
+        range,
+        ends: [0, 0],
+        tol: 0.0,
+    };
+    let chords = Chords::of(&whole, read.chords.first().map_or(1e-3, |c| c.sag));
+    let mut out = Vec::new();
+    for u in read.solid.faces[face].loops.iter().flatten() {
+        if skip(u.edge) {
+            continue;
+        }
+        let e = &read.solid.edges[u.edge];
+        let reach = JOIN + e.tol;
+        let own = &read.chords[u.edge];
+        if !own.bounds.grown(reach).meets(&chords.bounds) {
+            continue;
+        }
+        let slack = reach + 2.0 * (own.sag + chords.sag);
+        for i in 0..chords.p.len() - 1 {
+            for j in 0..own.p.len() - 1 {
+                let (gap, s, t) =
+                    chord_gap([chords.p[i], chords.p[i + 1]], [own.p[j], own.p[j + 1]]);
+                if gap > slack {
+                    continue;
+                }
+                let start = [
+                    chords.t[i] + s * (chords.t[i + 1] - chords.t[i]),
+                    own.t[j] + t * (own.t[j + 1] - own.t[j]),
+                ];
+                if let Some([s, t]) = meet(&whole, e, start, reach) {
+                    let sine = curve
+                        .tangent(s)
+                        .zip(e.curve.tangent(t))
+                        .map_or(0.0, |(a, b)| norm(super::geom::cross(a, b)));
+                    out.push(Meeting {
+                        at: s,
+                        edge: u.edge,
+                        sine,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Where a curve two faces share crosses an edge of one of them inside the
 /// other, away from every corner on the curve.
 fn crossed(
@@ -1611,70 +1633,68 @@ fn crossed(
     at: &[(f64, usize)],
     reach_of: &dyn Fn(&Vertex) -> f64,
 ) -> Option<V> {
-    let whole = Edge {
-        curve: Arc::clone(curve),
-        range,
-        ends: [0, 0],
-        tol: 0.0,
-    };
-    let sag = work.reads[0].chords.first().map_or(1e-3, |c| c.sag);
-    let chords = Chords::of(&whole, sag);
     let turn = Some(range[1] - range[0]);
     for side in 0..2 {
         let read = &work.reads[side];
         let other = faces[1 - side];
-        for u in read.solid.faces[faces[side]].loops.iter().flatten() {
-            if work.lies[side][u.edge]
-                .iter()
-                .any(|(face, _)| *face == other)
-            {
-                continue;
-            }
-            let e = &read.solid.edges[u.edge];
-            let reach = JOIN + e.tol;
-            let own = &read.chords[u.edge];
-            if !own.bounds.grown(reach).meets(&chords.bounds) {
-                continue;
-            }
-            let slack = reach + 2.0 * (own.sag + chords.sag);
-            for i in 0..chords.p.len() - 1 {
-                for j in 0..own.p.len() - 1 {
-                    let (gap, s, t) =
-                        chord_gap([chords.p[i], chords.p[i + 1]], [own.p[j], own.p[j + 1]]);
-                    if gap > slack {
-                        continue;
-                    }
-                    let start = [
-                        chords.t[i] + s * (chords.t[i + 1] - chords.t[i]),
-                        own.t[j] + t * (own.t[j + 1] - own.t[j]),
-                    ];
-                    let Some([s, t]) = meet(&whole, e, start, reach) else {
-                        continue;
-                    };
-                    // Two curves that only touch do not cross.
-                    let sine = curve
-                        .tangent(s)
-                        .zip(e.curve.tangent(t))
-                        .map_or(0.0, |(a, b)| norm(super::geom::cross(a, b)));
-                    let p = curve.point(s);
-                    let known = at.iter().any(|(t, v)| {
-                        let v = &work.vertices[*v];
-                        dist(v.p, p) <= reach_of(v) + reach / sine.max(1e-3)
-                            || one_contact(s, *t, turn, |range| {
-                                along_edge(curve, range, read, u.edge, reach.max(CONTACT))
-                            })
-                    });
-                    if sine > 1e-3
-                        && !known
-                        && work.reads[1 - side].beside(other, p, reach) == Place::In
-                    {
-                        return Some(p);
-                    }
-                }
+        let lies = |edge: usize| work.lies[side][edge].iter().any(|(face, _)| *face == other);
+        for Meeting { at: s, edge, sine } in meetings(read, faces[side], curve, range, &lies) {
+            let p = curve.point(s);
+            let reach = JOIN + read.solid.edges[edge].tol;
+            let known = at.iter().any(|(t, v)| {
+                let v = &work.vertices[*v];
+                dist(v.p, p) <= reach_of(v) + reach / sine.max(1e-3)
+                    || one_contact(s, *t, turn, |range| {
+                        along_edge(curve, range, read, edge, reach.max(CONTACT))
+                    })
+            });
+            // Two curves that only touch do not cross.
+            if sine > 1e-3 && !known && work.reads[1 - side].beside(other, p, reach) == Place::In {
+                return Some(p);
             }
         }
     }
     None
+}
+
+/// A point at which two faces of one solid go through each other, if they do.
+/// Between two meetings with the edges of either face, a curve their surfaces
+/// share is inside a face or outside it, so one point of each part tells.
+pub(super) fn through(
+    read: &Read<'_>,
+    faces: [usize; 2],
+    dec: &mut Decider,
+) -> Result<Option<V>, Refusal> {
+    let common = read.boxes[faces[0]].overlap(&read.boxes[faces[1]]);
+    if (0..3).any(|i| common.low[i] > common.high[i]) {
+        return Ok(None);
+    }
+    let surfaces = faces.map(|face| &*read.solid.faces[face].surface);
+    dec.charge_work(4)?;
+    let place = common.grown(1e-3 * (1.0 + common.size()));
+    if surfaces[0].same_over(surfaces[1], &place, CONTACT) == Some(true) {
+        return Ok(None);
+    }
+    for section in sections(surfaces[0], surfaces[1], &place, &[], dec)?.curves {
+        let curve = Arc::new(section.curve);
+        let mut stops = section.range.to_vec();
+        for face in faces {
+            let found = meetings(read, face, &curve, section.range, &|_| false);
+            stops.extend(found.into_iter().map(|m| m.at));
+        }
+        stops.sort_by(f64::total_cmp);
+        for pair in stops.windows(2) {
+            let p = curve.point(0.5 * (pair[0] + pair[1]));
+            if curve.length([pair[0], pair[1]]) > CONTACT
+                && faces
+                    .iter()
+                    .all(|face| read.beside(*face, p, CONTACT) == Place::In)
+            {
+                return Ok(Some(p));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Cuts a boundary that comes back to a corner into boundaries that touch

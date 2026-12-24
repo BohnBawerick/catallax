@@ -51,6 +51,19 @@ pub(crate) struct Face {
     pub tol: f64,
 }
 
+impl Face {
+    /// The same face seen from its other side.
+    pub fn turn_over(&mut self) {
+        self.same = !self.same;
+        for row in &mut self.loops {
+            row.reverse();
+            for u in row {
+                u.forward = !u.forward;
+            }
+        }
+    }
+}
+
 /// A solid of one or more separate shells.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Solid {
@@ -308,6 +321,21 @@ impl<'a> Read<'a> {
         } else {
             Place::Out
         }
+    }
+
+    /// Whether all boundaries of a face bound one part of it. One that a change
+    /// left outside another bounds nothing.
+    pub fn is_one_part(&self, face: usize) -> bool {
+        let loops = &self.solid.faces[face].loops;
+        let cycles: Vec<Vec<Side>> = loops
+            .iter()
+            .map(|row| row.iter().map(|u| (u.edge, u.forward)).collect())
+            .collect();
+        loops.len() < 2
+            || self
+                .chart(face)
+                .groups(&cycles)
+                .is_some_and(|group| group.iter().all(|g| *g == group[0]))
     }
 
     /// Points inside a face, those with the most room first.
@@ -1028,6 +1056,13 @@ impl Solid {
             }
         }
         Ok(largest)
+    }
+
+    /// Makes what was outside the inside.
+    pub fn turn_over(&mut self) {
+        for face in &mut self.faces {
+            face.turn_over();
+        }
     }
 
     /// Adds another solid's shells beside this one's.

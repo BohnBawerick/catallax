@@ -217,6 +217,9 @@ pub(super) fn rebuild(
     let mut uv = uv::Writer::new(import);
     for solid in bodies {
         let body = &solid.body;
+        if let Some(index) = import.bodies.iter().position(|b| std::ptr::eq(b, solid)) {
+            import.compile_carriers(index, dec)?;
+        }
         let mut trims = BTreeMap::<&str, Vec<&super::NativeTrim>>::new();
         for trim in import
             .evidence

@@ -7,7 +7,8 @@
 
 use std::f64::consts::PI;
 
-use catallax_import::tolerant::opened::{self, BodyView};
+use catallax_import::tolerant::admission::NativeWarning;
+use catallax_import::tolerant::opened::{self, BodyView, Tier};
 use catallax_import::{ImportRefusal, Imported, apply, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, with_operation_budget};
@@ -334,6 +335,52 @@ fn a_chamfered_hex_nut_imports_exactly() {
     let moved = text.replacen(&format!("{written},"), "1.4577,", 1);
     assert_ne!(moved, text);
     assert!(import(moved.as_bytes()).1.is_err());
+}
+
+/// The nut's exact proofs take 10 million units. With a hundredth of that it
+/// still opens as a solid, on the work kept back for the last pass.
+#[test]
+fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
+    let nut = hex_nut();
+    let open = |source: &[u8]| {
+        let (opened, work) = with_operation_budget(100_000, || {
+            opened::open_step(
+                source,
+                &sha256_hex(source),
+                &StepId::new("nut").unwrap(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+            .unwrap()
+        });
+        assert!(!work.exhausted && work.used <= 100_000);
+        opened
+    };
+    let opened = open(&nut);
+    assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant nut");
+    };
+    let last_pass = |warning: &NativeWarning| warning.code == "binary64-pass";
+    assert!(import.evidence().warnings.iter().any(last_pass));
+    let solid = &import.bodies()[body];
+    let counts = solid.counts();
+    assert_eq!((counts.faces, counts.edges, counts.vertices), (11, 22, 16));
+    assert!(solid.definition().maximum_tolerance_mm().to_f64_nearest() < 1e-6);
+    assert_eq!(import.evidence().native_trims.len(), 44);
+    // The body writes and reads back as the same nut.
+    let written = import.export_body(body, &mut Decider::default()).unwrap();
+    assert_eq!(
+        open(written.bytes()).bodies()[0].tier(),
+        Tier::TolerantSolid
+    );
+
+    // A chamfer edge half a millimetre off its faces is no solid's.
+    let text = String::from_utf8(nut).unwrap();
+    let size = format!("{:?},{NUT_FLAT:?}", NUT_CHAMFER.1 * NUT_FLAT);
+    let moved = text.replacen(&size, &format!("{:?},{NUT_FLAT:?}", 2.), 1);
+    assert_ne!(moved, text);
+    assert_eq!(open(moved.as_bytes()).bodies()[0].tier(), Tier::SurfaceBody);
 }
 
 /// A round bar cut square at the bottom and on the slant at the top, so its

@@ -46,7 +46,7 @@ pub use operation::{
     cap_attempt_when_reached, capped_attempt, capped_attempt_open, count_uncharged_work,
     current_operation_work, enclosure_price_is_fixed, operation_budget_active, operation_work_left,
     prefer_reduced_angle_series, refund_on_refusal, reuse_operation_enclosures, shared_attempt,
-    uncharged_memo, uncounted_memo, with_operation_budget,
+    uncharged_memo, uncounted_memo, with_operation_budget, with_work_kept_back,
 };
 mod poly;
 #[cfg(feature = "work-profile")]

@@ -18,6 +18,7 @@ use super::{
 
 mod crossing;
 mod import_gap;
+pub(super) mod plain;
 mod poles;
 mod trace;
 
@@ -230,6 +231,148 @@ impl Unproved {
             code: "native-fit-unproved",
             detail: format!("{lost} of {points} points found no nearest point here; {end}"),
         })
+    }
+}
+
+/// What the passes over a body have measured, entity by entity.
+struct Tolerances {
+    points: Vec<NativeSample>,
+    vertices: Vec<Accumulator>,
+    edges: Vec<Accumulator>,
+    /// The edges some face uses.
+    active: Vec<bool>,
+}
+
+/// An edge or vertex is at least as loose as the faces it bounds.
+fn raise(
+    face: &super::super::TolerantFace,
+    tolerance: f64,
+    vertices: &mut [Accumulator],
+    edges: &mut [Accumulator],
+) {
+    for boundary in &face.loops {
+        if let Some(vertex) = boundary.vertex {
+            vertices[vertex].tolerance = vertices[vertex].tolerance.max(tolerance);
+        }
+        for usage in &boundary.edges {
+            edges[usage.edge].tolerance = edges[usage.edge].tolerance.max(tolerance);
+        }
+    }
+}
+
+impl Tolerances {
+    /// The tolerances the body came with.
+    fn of(body: &TolerantBody) -> Result<Self, Error> {
+        let points = body
+            .vertices
+            .iter()
+            .map(|vertex| point(&vertex.source.point))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut vertices: Vec<_> = body
+            .vertices
+            .iter()
+            .map(|vertex| Accumulator::new(vertex.tolerance_mm().to_f64_nearest()))
+            .collect();
+        for (accumulator, sample) in vertices.iter_mut().zip(&points) {
+            accumulator.measure(sample.uncertainty_mm)?;
+        }
+        let edges = body
+            .edges
+            .iter()
+            .map(|edge| Accumulator::new(edge.tolerance_mm().to_f64_nearest()))
+            .collect();
+        let mut active = vec![false; body.edges.len()];
+        for face in body.shells.iter().flat_map(|shell| &shell.faces) {
+            for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
+                active[usage.edge] = true;
+            }
+        }
+        Ok(Self {
+            points,
+            vertices,
+            edges,
+            active,
+        })
+    }
+
+    fn raise(&mut self, face: &super::super::TolerantFace, tolerance: f64) {
+        raise(face, tolerance, &mut self.vertices, &mut self.edges);
+    }
+
+    /// Records what was measured and gives it to the body.
+    fn commit(
+        mut self,
+        context: &mut Context<'_>,
+        body: &mut TolerantBody,
+        evidence: &mut TolerantEvidence,
+        pole_faces: &std::collections::BTreeSet<String>,
+        mut counts: TolerantCounts,
+        dec: &mut Decider,
+    ) -> Result<TolerantCounts, Error> {
+        context.stage = super::NativeStage::ToleranceGrowth;
+        for (index, accumulator) in self.edges.iter().enumerate() {
+            if !self.active[index] {
+                continue;
+            }
+            for vertex in body.edges[index].vertices {
+                self.vertices[vertex].tolerance =
+                    self.vertices[vertex].tolerance.max(accumulator.tolerance);
+            }
+            evidence.tolerances.push(accumulator.record(
+                &body.name,
+                "edge",
+                &body.edges[index].name,
+            ));
+        }
+        for (index, accumulator) in self.vertices.iter().enumerate() {
+            evidence.tolerances.push(accumulator.record(
+                &body.name,
+                "vertex",
+                &body.vertices[index].source.name,
+            ));
+        }
+        for (index, accumulator) in self.edges.iter().enumerate() {
+            if self.active[index] {
+                body.edges[index].tolerance_mm = Rational::from_f64_exact(accumulator.tolerance)
+                    .ok_or_else(|| {
+                        invalid(
+                            "import.tolerant-broken-geometry",
+                            "non-finite edge tolerance",
+                        )
+                    })?;
+            }
+        }
+        for (vertex, accumulator) in body.vertices.iter_mut().zip(&self.vertices) {
+            vertex.tolerance_mm =
+                Rational::from_f64_exact(accumulator.tolerance).ok_or_else(|| {
+                    invalid(
+                        "import.tolerant-broken-geometry",
+                        "non-finite vertex tolerance",
+                    )
+                })?;
+        }
+        context.stage = super::NativeStage::PoleBoundary;
+        if context.repair_boundaries || !pole_faces.is_empty() {
+            counts.edges += poles::insert(context, body, evidence, pole_faces, dec)?;
+        }
+        let attained = evidence
+            .tolerances
+            .iter()
+            .filter(|entry| entry.body == body.name)
+            .map(|entry| entry.tolerance_mm)
+            .fold(0.0, f64::max);
+        body.maximum_attained_mm = Rational::from_f64_exact(attained).ok_or_else(|| {
+            invalid(
+                "import.tolerant-broken-geometry",
+                "non-finite body tolerance",
+            )
+        })?;
+        body.options.maximum_mm = body
+            .options
+            .maximum_mm
+            .clone()
+            .max(body.maximum_attained_mm.clone());
+        Ok(counts)
     }
 }
 
@@ -1055,37 +1198,15 @@ fn check_body_under(
     dec: &mut Decider,
 ) -> Result<TolerantCounts, Error> {
     context.stage = super::NativeStage::ManifoldIncidence;
-    let mut counts = manifold(body, dec)?;
+    let counts = manifold(body, dec)?;
     let mut pole_faces = std::collections::BTreeSet::new();
     context.stage = super::NativeStage::CurveFit;
-    let mut vertices = body
-        .vertices
-        .iter()
-        .map(|vertex| point(&vertex.source.point))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut vertex_tolerances: Vec<_> = body
-        .vertices
-        .iter()
-        .map(|vertex| Accumulator::new(vertex.tolerance_mm().to_f64_nearest()))
-        .collect();
-    for (accumulator, sample) in vertex_tolerances.iter_mut().zip(&vertices) {
-        accumulator.measure(sample.uncertainty_mm)?;
-    }
-    let mut edge_tolerances: Vec<_> = body
-        .edges
-        .iter()
-        .map(|edge| Accumulator::new(edge.tolerance_mm().to_f64_nearest()))
-        .collect();
-    let mut active = vec![false; body.edges.len()];
-    for shell in &body.shells {
-        for face in &shell.faces {
-            for boundary in &face.loops {
-                for usage in &boundary.edges {
-                    active[usage.edge] = true;
-                }
-            }
-        }
-    }
+    let Tolerances {
+        points: mut vertices,
+        vertices: mut vertex_tolerances,
+        edges: mut edge_tolerances,
+        active,
+    } = Tolerances::of(body)?;
     let mut edges = Vec::with_capacity(body.edges.len());
     for (index, is_active) in active.iter().enumerate() {
         edges.push(if *is_active {
@@ -1778,81 +1899,21 @@ fn check_body_under(
             evidence
                 .tolerances
                 .push(tolerance.record(&body.name, "face", &face.name));
-            for boundary in &face.loops {
-                if let Some(vertex) = boundary.vertex {
-                    vertex_tolerances[vertex].tolerance =
-                        vertex_tolerances[vertex].tolerance.max(tolerance.tolerance);
-                }
-                for usage in &boundary.edges {
-                    edge_tolerances[usage.edge].tolerance = edge_tolerances[usage.edge]
-                        .tolerance
-                        .max(tolerance.tolerance);
-                }
-            }
+            raise(
+                face,
+                tolerance.tolerance,
+                &mut vertex_tolerances,
+                &mut edge_tolerances,
+            );
         }
     }
-    context.stage = super::NativeStage::ToleranceGrowth;
-    for (index, accumulator) in edge_tolerances.iter().enumerate() {
-        if !active[index] {
-            continue;
-        }
-        for vertex in body.edges[index].vertices {
-            vertex_tolerances[vertex].tolerance = vertex_tolerances[vertex]
-                .tolerance
-                .max(accumulator.tolerance);
-        }
-        evidence
-            .tolerances
-            .push(accumulator.record(&body.name, "edge", &body.edges[index].name));
+    Tolerances {
+        points: vertices,
+        vertices: vertex_tolerances,
+        edges: edge_tolerances,
+        active,
     }
-    for (index, accumulator) in vertex_tolerances.iter().enumerate() {
-        evidence.tolerances.push(accumulator.record(
-            &body.name,
-            "vertex",
-            &body.vertices[index].source.name,
-        ));
-    }
-    for (index, accumulator) in edge_tolerances.iter().enumerate() {
-        if active[index] {
-            body.edges[index].tolerance_mm = Rational::from_f64_exact(accumulator.tolerance)
-                .ok_or_else(|| {
-                    invalid(
-                        "import.tolerant-broken-geometry",
-                        "non-finite edge tolerance",
-                    )
-                })?;
-        }
-    }
-    for (vertex, accumulator) in body.vertices.iter_mut().zip(&vertex_tolerances) {
-        vertex.tolerance_mm = Rational::from_f64_exact(accumulator.tolerance).ok_or_else(|| {
-            invalid(
-                "import.tolerant-broken-geometry",
-                "non-finite vertex tolerance",
-            )
-        })?;
-    }
-    context.stage = super::NativeStage::PoleBoundary;
-    if context.repair_boundaries || !pole_faces.is_empty() {
-        counts.edges += poles::insert(context, body, evidence, &pole_faces, dec)?;
-    }
-    let attained = evidence
-        .tolerances
-        .iter()
-        .filter(|entry| entry.body == body.name)
-        .map(|entry| entry.tolerance_mm)
-        .fold(0.0, f64::max);
-    body.maximum_attained_mm = Rational::from_f64_exact(attained).ok_or_else(|| {
-        invalid(
-            "import.tolerant-broken-geometry",
-            "non-finite body tolerance",
-        )
-    })?;
-    body.options.maximum_mm = body
-        .options
-        .maximum_mm
-        .clone()
-        .max(body.maximum_attained_mm.clone());
-    Ok(counts)
+    .commit(context, body, evidence, &pole_faces, counts, dec)
 }
 
 /// A body of a file that records its tolerance (check once, roadmap item

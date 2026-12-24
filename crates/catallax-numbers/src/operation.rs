@@ -584,6 +584,69 @@ pub fn shared_attempt<T, E>(
     (result, given_back)
 }
 
+/// Runs work that must leave `units` of the request's allowance for what the
+/// caller does after it. The run may charge what is left less those units, and
+/// everything it charges stays charged.
+///
+/// Returns the run's result and whether it ran out. A run that ran out does
+/// not exhaust the request: the units kept back are still there to spend. Its
+/// result is then what an exhausted request's is, and the caller must treat it
+/// so, because lower layers may have handled the refusal and gone on. An
+/// exhaustion that predates the run, and an aborted task, stay exhausted.
+/// Outside a request allowance this only runs the work.
+///
+/// This is [`shared_attempt`] without the giving back: a caller that has a
+/// cheaper answer to fall back on keeps its price here, tries the dearer one
+/// first and never spends more than the request allows in all.
+pub fn with_work_kept_back<T>(units: u64, run: impl FnOnce() -> T) -> (T, bool) {
+    // Puts the limit back however the run ends.
+    struct Found(Option<(u64, u64, Option<u64>)>);
+    impl Drop for Found {
+        fn drop(&mut self) {
+            if let Some((request, limit, attempt)) = self.0.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == request
+                    {
+                        state.limit = limit;
+                        state.attempt = attempt;
+                    }
+                });
+            }
+        }
+    }
+    ask_pending_cap();
+    let before = ACTIVE.with(|slot| {
+        slot.borrow_mut().as_mut().map(|state| {
+            let found = (state.request, state.limit, state.attempt);
+            state.limit = state.limit.saturating_sub(units).max(state.used);
+            state.attempt = None;
+            (found, state.exhausted)
+        })
+    });
+    // A tape of one decision cannot describe a limit that is moved.
+    crate::ahead::unrecordable();
+    let found = Found(before.map(|(found, _)| found));
+    let result = run();
+    drop(found);
+    let ran_out = before.is_some_and(|((request, ..), exhausted)| {
+        ACTIVE.with(|slot| {
+            slot.borrow_mut().as_mut().is_some_and(|state| {
+                let ran_out = state.request == request
+                    && state.exhausted
+                    && !exhausted
+                    && !state.aborted.load(AtomicOrdering::Acquire);
+                if ran_out {
+                    state.exhausted = false;
+                }
+                ran_out
+            })
+        })
+    });
+    (result, ran_out)
+}
+
 // One optional attempt. Returns its result and, when a cap of its own stopped
 // it, that cap in units. A cap is taken only from a `capped` attempt.
 fn attempt<T, E>(capped: bool, run: impl FnOnce() -> Result<T, E>) -> (Result<T, E>, Option<u64>) {
@@ -2321,6 +2384,34 @@ mod allowance_tests {
             assert!(charge(8));
         });
         assert_eq!((work.used, work.refunded, work.exhausted), (3, 7, true));
+    }
+
+    #[test]
+    fn work_kept_back_is_left_when_the_run_before_it_runs_out() {
+        assert_eq!(with_work_kept_back(5, || 1), (1, false));
+        let (_, work) = with_operation_budget(10, || {
+            // A run that ends inside its part keeps its charges.
+            assert_eq!(with_work_kept_back(4, || charge(2)), (false, false));
+            assert_eq!(operation_work_left(), Some(8));
+            // One that runs out keeps them too, and the rest is still there.
+            let (refused, ran_out) = with_work_kept_back(4, || {
+                assert!(!charge(3));
+                charge(2)
+            });
+            assert!(refused && ran_out);
+            assert_eq!(operation_work_left(), Some(5));
+            assert!(!charge(4));
+            // More kept back than is left leaves the run nothing.
+            assert!(with_work_kept_back(9, || charge(1)).1);
+            let unwound = std::panic::catch_unwind(|| {
+                with_work_kept_back(1, || panic!("unwind the run"));
+            });
+            assert!(unwound.is_err());
+            assert!(!charge(1));
+            assert!(charge(1));
+            assert!(!with_work_kept_back(0, || ()).1, "it was exhausted before");
+        });
+        assert_eq!((work.used, work.refunded, work.exhausted), (10, 0, true));
     }
 
     #[test]

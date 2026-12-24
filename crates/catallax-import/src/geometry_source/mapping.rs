@@ -71,17 +71,23 @@ impl ParsedStep {
         }))
     }
 
-    /// Resolve and normalize a two- or three-dimensional DIRECTION.
-    pub fn unit_direction(&self, id: EntityId, dec: &mut Decider) -> Result<Vector3, MappingError> {
+    /// The written ratios of a two- or three-dimensional DIRECTION.
+    fn direction_ratios(
+        &self,
+        id: EntityId,
+        dec: &mut Decider,
+    ) -> Result<[Rational; 3], MappingError> {
         let Geometry::Direction(values) = self.geometry(id, dec)? else {
             return Err(invalid("expected DIRECTION"));
         };
-        unit(
-            vector(std::array::from_fn(|i| {
-                values.get(i).cloned().unwrap_or_else(Rational::zero)
-            })),
-            dec,
-        )
+        Ok(std::array::from_fn(|i| {
+            values.get(i).cloned().unwrap_or_else(Rational::zero)
+        }))
+    }
+
+    /// Resolve and normalize a two- or three-dimensional DIRECTION.
+    pub fn unit_direction(&self, id: EntityId, dec: &mut Decider) -> Result<Vector3, MappingError> {
+        unit(vector(self.direction_ratios(id, dec)?), dec)
     }
 
     /// Resolve an Axis2 placement using OCCT's projected reference direction.
@@ -100,23 +106,18 @@ impl ParsedStep {
         let p = self.cartesian_point(origin, &std::array::from_fn(|_| length_mm.clone()), dec)?;
         let [px, py, pz] = p.map(Real::from_rational);
         let z = match z {
-            Some(id) => self.unit_direction(id, dec)?,
-            None => vector([Rational::zero(), Rational::zero(), Rational::one()]),
+            Some(id) => self.direction_ratios(id, dec)?,
+            None => [Rational::zero(), Rational::zero(), Rational::one()],
         };
-        let missing_reference = x.is_none();
-        let mut x = match x {
+        // Judged on the written ratios: a unit vector along x need not reduce
+        // to a rational one.
+        let along_x = z[1].is_zero() && z[2].is_zero();
+        let z = unit(vector(z), dec)?;
+        let x = match x {
             Some(id) => self.unit_direction(id, dec)?,
+            None if along_x => vector([Rational::zero(), Rational::one(), Rational::zero()]),
             None => vector([Rational::one(), Rational::zero(), Rational::zero()]),
         };
-        if missing_reference
-            && x.cross(&z)
-                .norm_squared()
-                .rational_ref()
-                .is_some_and(Rational::is_zero)
-            && x.dot(&z).rational_ref().is_some()
-        {
-            x = vector([Rational::zero(), Rational::one(), Rational::zero()]);
-        }
         let x = unit(x.minus(&z.scaled(&x.dot(&z))), dec)?;
         let y = z.cross(&x);
         Ok(Frame {

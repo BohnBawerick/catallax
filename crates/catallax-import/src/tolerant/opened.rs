@@ -3,7 +3,7 @@
 
 use catallax_numbers::{
     Decider, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
-    with_operation_budget,
+    with_operation_budget, with_work_kept_back,
 };
 use catallax_recipe::StepId;
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -521,15 +521,20 @@ fn open_prepared(
     };
     let before = current_operation_work().used;
     let mut spline = PendingSplines::default();
+    // Every body must open, so the attempts here leave the native admission
+    // what its last pass takes.
     let repairs = if operation_budget_active() {
-        checked_admit(
-            &parsed,
-            step,
-            &mut result,
-            healing::IncidenceBounds::CapCertified,
-            &mut spline,
-            dec,
-        )
+        with_work_kept_back(admission::plain_work(&parsed), || {
+            checked_admit(
+                &parsed,
+                step,
+                &mut result,
+                healing::IncidenceBounds::CapCertified,
+                &mut spline,
+                dec,
+            )
+        })
+        .0
     } else {
         let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
         reservation
@@ -587,7 +592,9 @@ fn open_prepared(
             admit_spline_candidates(&parsed, &mut result, &mut spline, &mut native_spline, dec);
         };
         if operation_budget_active() {
-            upgrade();
+            // Every body has its answer by now. A proof that runs out only
+            // leaves it as it is.
+            with_work_kept_back(0, upgrade);
         } else {
             let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
             reservation.run(upgrade);

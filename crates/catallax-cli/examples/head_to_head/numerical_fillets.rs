@@ -25,6 +25,7 @@ pub(super) fn build(
     let evaluation = match outcome {
         Some(EvaluationOutcome::Numerical(evaluation)) => Some(evaluation),
         Some(EvaluationOutcome::Exact(_)) => return None,
+        Some(EvaluationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
         None => None,
     };
     if evaluation.is_none()

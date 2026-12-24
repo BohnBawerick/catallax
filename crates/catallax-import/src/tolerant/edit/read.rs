@@ -220,6 +220,7 @@ impl Carriers<'_> {
                             .map(|row| row.iter().map(number).collect())
                             .collect()
                     }),
+                    samples: Default::default(),
                 })
             }
             source::Surface::Extrusion(basis, vector) => {
@@ -291,6 +292,7 @@ fn extrusion(curve: &Curve, d: V) -> Option<Surface> {
                     .weights
                     .as_ref()
                     .map(|w| w.iter().map(|w| vec![*w, *w]).collect()),
+                samples: Default::default(),
             }))
         }
         _ => None,
@@ -669,6 +671,7 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
             knots: s.knots().map(|k| k.iter().map(number).collect()),
             controls,
             weights: Some(weights),
+            samples: Default::default(),
         }))
     };
     Ok(match surface {

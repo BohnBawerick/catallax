@@ -483,7 +483,20 @@ pub(crate) struct Patch {
     pub knots: [Vec<f64>; 2],
     pub controls: Vec<Vec<V>>,
     pub weights: Option<Vec<Vec<f64>>>,
+    pub samples: Samples,
 }
+
+/// Points of a patch that a search for a foot starts from, read once.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Samples(std::sync::OnceLock<Vec<(Uv, V)>>);
+
+impl PartialEq for Samples {
+    /// They follow from the patch, so they never tell two patches apart.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl Patch {
     pub fn domain(&self) -> [[f64; 2]; 2] {
         let count = [self.controls.len(), self.controls[0].len()];
@@ -524,6 +537,42 @@ impl Patch {
         let du = std::array::from_fn(|k| (sums[1][k] - p[k] * sums[1][3]) / w);
         let dv = std::array::from_fn(|k| (sums[2][k] - p[k] * sums[2][3]) / w);
         (p, du, dv)
+    }
+}
+
+impl Patch {
+    /// The parameters of the sample nearest a point.
+    fn near(&self, p: V) -> Uv {
+        let samples = self.samples.0.get_or_init(|| {
+            let domain = self.domain();
+            let steps: [Vec<f64>; 2] = std::array::from_fn(|i| {
+                let mut distinct: Vec<f64> = self.knots[i]
+                    .iter()
+                    .copied()
+                    .filter(|k| *k >= domain[i][0] && *k <= domain[i][1])
+                    .collect();
+                distinct.dedup();
+                let n = if distinct.len() > 12 { 2 } else { 5 };
+                let mut all = Vec::new();
+                for pair in distinct.windows(2) {
+                    for k in 0..n {
+                        all.push(pair[0] + (pair[1] - pair[0]) * f64::from(k) / f64::from(n));
+                    }
+                }
+                all.push(domain[i][1]);
+                all
+            });
+            steps[0]
+                .iter()
+                .flat_map(|&u| steps[1].iter().map(move |&v| [u, v]))
+                .map(|uv| (uv, self.at(uv).0))
+                .collect()
+        });
+        samples
+            .iter()
+            .min_by(|a, b| dist(a.1, p).total_cmp(&dist(b.1, p)))
+            .expect("a patch has samples")
+            .0
     }
 }
 
@@ -771,37 +820,7 @@ impl Surface {
             }
             Self::Patch(patch) => {
                 let domain = patch.domain();
-                let start = seed.unwrap_or_else(|| {
-                    let mut best = (f64::INFINITY, [domain[0][0], domain[1][0]]);
-                    let steps: [Vec<f64>; 2] = std::array::from_fn(|i| {
-                        let mut all = Vec::new();
-                        let mut distinct: Vec<f64> = patch.knots[i]
-                            .iter()
-                            .copied()
-                            .filter(|k| *k >= domain[i][0] && *k <= domain[i][1])
-                            .collect();
-                        distinct.dedup();
-                        let n = if distinct.len() > 12 { 2 } else { 5 };
-                        for pair in distinct.windows(2) {
-                            for k in 0..n {
-                                all.push(
-                                    pair[0] + (pair[1] - pair[0]) * f64::from(k) / f64::from(n),
-                                );
-                            }
-                        }
-                        all.push(domain[i][1]);
-                        all
-                    });
-                    for &u in &steps[0] {
-                        for &v in &steps[1] {
-                            let gap = dist(patch.at([u, v]).0, p);
-                            if gap < best.0 {
-                                best = (gap, [u, v]);
-                            }
-                        }
-                    }
-                    best.1
-                });
+                let start = seed.unwrap_or_else(|| patch.near(p));
                 let mut uv: Uv =
                     std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
                 let mut best = (f64::INFINITY, uv);
@@ -1053,6 +1072,7 @@ impl Map {
                         .iter()
                         .map(|row| row.iter().map(|q| self.point(*q)).collect())
                         .collect(),
+                    samples: Samples::default(),
                     ..p.clone()
                 }),
                 !mirrors,

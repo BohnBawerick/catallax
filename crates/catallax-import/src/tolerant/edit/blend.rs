@@ -358,7 +358,12 @@ struct Strip {
 }
 
 impl Strip {
-    fn of(side: &Side<'_>, range: [f64; 2], spare: f64) -> Result<Self, Refusal> {
+    fn of(
+        side: &Side<'_>,
+        range: [f64; 2],
+        spare: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let lost = || {
             side.blend
                 .large("the strip does not fit between the edge's two faces")
@@ -486,9 +491,9 @@ impl Strip {
                 (surface, rails)
             }
             // The faces may end, or bend, close past the edge.
-            None => fitted(side, range, spare)
-                .or_else(|_| fitted(side, range, 0.1 * spare))
-                .or_else(|_| fitted(side, range, 0.0))?,
+            None => fitted(side, range, spare, dec)
+                .or_else(|_| fitted(side, range, 0.1 * spare, dec))
+                .or_else(|_| fitted(side, range, 0.0, dec))?,
         };
         // Outward is away from the ball where the material is round it.
         let p = middle.m;
@@ -514,7 +519,10 @@ fn fitted(
     side: &Side<'_>,
     range: [f64; 2],
     spare: f64,
+    dec: &mut Decider,
 ) -> Result<(Surface, [Arc<Curve>; 2]), Refusal> {
+    // What one section across the edge costs beside the exact decisions.
+    const SECTION: u64 = 32;
     let lost = || {
         side.blend
             .large("the strip does not fit between the edge's two faces")
@@ -593,17 +601,26 @@ fn fitted(
         }
     }
     stops.sort_by(f64::total_cmp);
+    dec.charge_work(5 * SECTION * stops.len() as u64)?;
     let mut nodes = stops
         .iter()
         .map(|t| node(*t))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(lost)?;
+    // A span depends on its own two nodes alone, so one that fits stays.
+    let mut fits = vec![false; nodes.len()];
     for _ in 0..16 {
         let fit = Spline::hermite(&nodes);
         let mut more = Vec::with_capacity(nodes.len());
+        let mut kept = Vec::with_capacity(nodes.len());
         let mut grown = false;
-        for pair in nodes.windows(2) {
+        for (pair, fitted) in nodes.windows(2).zip(&fits) {
             more.push(pair[0]);
+            kept.push(true);
+            if *fitted {
+                continue;
+            }
+            dec.charge_work(8 * SECTION)?;
             let mut off = 0.0f64;
             for s in [0.3, 0.5, 0.7] {
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);
@@ -614,10 +631,13 @@ fn fitted(
             }
             if off > FIT {
                 more.push(node(0.5 * (pair[0].t + pair[1].t)).ok_or_else(lost)?);
+                kept.pop();
+                kept.extend([false, false]);
                 grown = true;
             }
         }
         more.push(nodes[nodes.len() - 1]);
+        kept.push(true);
         if !grown {
             let rail = |at: usize| {
                 Arc::new(Curve::Spline(Spline {
@@ -655,10 +675,12 @@ fn fitted(
                 ],
                 controls,
                 weights: round.then(|| fit.controls.iter().map(|c| vec![1.0, c[9], 1.0]).collect()),
+                samples: Default::default(),
             });
             return Ok((surface, [rail(0), rail(3)]));
         }
         nodes = more;
+        fits = kept;
         if nodes.len() > 600 {
             break;
         }
@@ -893,7 +915,7 @@ fn replace(
         };
         let side = Side { ball, ..probe };
         let spare = if closed_edge { 0.0 } else { 3.0 * kind.reach() };
-        let strip = Strip::of(&side, e.range, spare)?;
+        let strip = Strip::of(&side, e.range, spare, dec)?;
         parts.push(Part {
             edge: *edge,
             faces,

@@ -874,7 +874,7 @@ impl Solid {
     ///
     /// The gap from a plane, cylinder, cone, sphere or torus is a bound over
     /// the whole edge. From a spline patch or a turned curve it is the largest
-    /// of samples, at least four on every span of the edge's curve.
+    /// of samples, four in every smooth piece of the edge; it is no proved bound.
     pub fn measure(
         &mut self,
         fresh: &dyn Fn(usize) -> bool,
@@ -891,8 +891,9 @@ impl Solid {
             if faces.is_empty() || !fresh(i) {
                 continue;
             }
-            dec.charge_work(20)?;
             let e = &self.edges[i];
+            let stations = e.curve.samples(e.range);
+            dec.charge_work(4 + stations.len() as u64)?;
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
@@ -901,7 +902,7 @@ impl Solid {
                     continue;
                 }
                 let mut seed = None;
-                for t in e.curve.samples(e.range) {
+                for &t in &stations {
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);

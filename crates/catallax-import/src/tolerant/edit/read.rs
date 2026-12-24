@@ -11,6 +11,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, nu
 use super::geom::{
     Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, norm, sub, unit,
 };
+use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
 use crate::geometry_source::{self as source, AngleUnit, EntityId, Geometry, KnotData, ParsedStep};
 use crate::tolerant::TolerantBody;
@@ -536,11 +537,13 @@ pub(crate) fn source_body(
 ///
 /// A border may stand where no edge crosses it: in a gap between the edges,
 /// or at a corner that edges start from, where a loop goes all the way round.
+/// Where every place has an edge across it, those edges are cut there.
 pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
     const STEPS: usize = 24;
-    let edges = &solid.edges;
-    for face in &mut solid.faces {
+    for f in 0..solid.faces.len() {
         for i in 0..2 {
+            let edges = &solid.edges;
+            let face = &solid.faces[f];
             let Surface::Patch(patch) = &*Arc::clone(&face.surface) else {
                 break;
             };
@@ -551,6 +554,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
             let turn = to - from;
             // Each edge's path in this parameter, unbroken.
             let mut paths: Vec<Vec<f64>> = Vec::new();
+            let uses: Vec<usize> = face.loops.iter().flatten().map(|u| u.edge).collect();
             for u in face.loops.iter().flatten() {
                 dec.charge_work(8 * STEPS as u64)?;
                 let e = &edges[u.edge];
@@ -596,20 +600,102 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
             all.sort_by(f64::total_cmp);
             let gaps = all.windows(2).map(|w| 0.5 * (w[0] + w[1]));
             let corners = paths.iter().map(|path| into(path[0]));
-            let best = gaps
+            let Some(((crossed, _), cut)) = gaps
                 .chain(corners)
                 .map(|cut| (read(cut), cut))
-                .filter(|((crossed, _), _)| *crossed == 0)
-                .max_by(|a, b| a.0.1.total_cmp(&b.0.1));
-            if let Some((_, cut)) = best
-                && cut > from
-                && cut < to
-            {
-                face.surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
+                .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
+            else {
+                continue;
+            };
+            let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+            if crossed > 0 {
+                for (edge, path) in uses.iter().zip(&paths) {
+                    let e = &edges[*edge];
+                    let at =
+                        |k: usize| e.range[0] + k as f64 / STEPS as f64 * (e.range[1] - e.range[0]);
+                    for k in 0..STEPS {
+                        let (x, y) = (path[k], path[k + 1]);
+                        let border = cut + ((x.min(y) - cut) / turn).ceil() * turn;
+                        if border > x.max(y) {
+                            continue;
+                        }
+                        dec.charge_work(64)?;
+                        let mut value = |t: f64| {
+                            let z = face.surface.foot(e.curve.point(t), None).uv[i];
+                            Some(z + ((x - z) / turn).round() * turn - border)
+                        };
+                        let Some(t) = bisect(&mut value, [at(k), at(k + 1)]) else {
+                            continue;
+                        };
+                        // An edge that ends on the border needs no cut.
+                        let p = e.curve.point(t);
+                        if e.ends
+                            .iter()
+                            .all(|v| dist(solid.vertices[*v].p, p) > 1e-6 + e.tol)
+                        {
+                            cuts.entry(*edge).or_default().push(t);
+                        }
+                    }
+                }
+            }
+            if cut > from && cut < to {
+                solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
+            }
+            for (edge, places) in cuts {
+                split(solid, edge, places);
             }
         }
     }
     Ok(())
+}
+
+/// Cuts an edge at some of its parameters, in every face that uses it.
+fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
+    places.sort_by(f64::total_cmp);
+    places.dedup_by(|a, b| (*a - *b).abs() < 1e-12 * (1.0 + b.abs()));
+    let whole = solid.edges[edge].clone();
+    let mut pieces = vec![edge];
+    for t in places {
+        let last = pieces[pieces.len() - 1];
+        solid.vertices.push(Vertex {
+            p: whole.curve.point(t),
+            tol: whole.tol,
+        });
+        let v = solid.vertices.len() - 1;
+        let own = &mut solid.edges[last];
+        let (end, far) = (own.range[1], own.ends[1]);
+        own.range[1] = t;
+        own.ends[1] = v;
+        solid.edges.push(Edge {
+            curve: Arc::clone(&whole.curve),
+            range: [t, end],
+            ends: [v, far],
+            tol: whole.tol,
+        });
+        pieces.push(solid.edges.len() - 1);
+    }
+    for row in solid.faces.iter_mut().flat_map(|f| &mut f.loops) {
+        *row = row
+            .iter()
+            .flat_map(|u| {
+                let mut uses: Vec<Use> = if u.edge == edge {
+                    pieces
+                        .iter()
+                        .map(|p| Use {
+                            edge: *p,
+                            forward: u.forward,
+                        })
+                        .collect()
+                } else {
+                    vec![*u]
+                };
+                if !u.forward {
+                    uses.reverse();
+                }
+                uses
+            })
+            .collect();
+    }
 }
 
 /// Turns the loops of a solid so that the material of each face is on their

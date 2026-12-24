@@ -6,6 +6,7 @@ review:
         Ask for the root cause of every fix: what is wrong in the method, not in the part, file or count that showed it.
         Check that the change solves it for the whole class, names its method or source, and holds on a sibling of the failing case.
         Report a patch for one file, shape or count as a finding, even when every test passes.
+        A changed answer is not a finding. Judge whether the change is for the better and whether every loss is explained (docs/BUILDING.md, "Replacing older methods").
 
 ci:
   instructions: |

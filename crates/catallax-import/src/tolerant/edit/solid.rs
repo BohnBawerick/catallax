@@ -888,7 +888,9 @@ impl Solid {
             let stations: Vec<f64> = pieces
                 .windows(2)
                 .flat_map(|w| {
-                    (0..4).map(|k| w[0] + (w[1] - w[0]) * f64::from(k) / 4.0).collect::<Vec<_>>()
+                    (0..4)
+                        .map(|k| w[0] + (w[1] - w[0]) * f64::from(k) / 4.0)
+                        .collect::<Vec<_>>()
                 })
                 .chain([e.range[1]])
                 .collect();

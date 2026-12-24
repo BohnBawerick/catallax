@@ -263,6 +263,35 @@ fn features_go_on_from_each_other() {
     );
 }
 
+/// IGES of a part and of a feature's result, which state no deviation.
+#[test]
+fn a_loose_part_writes_iges() {
+    use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
+    let part = part(SAMPLED);
+    let cut = part.tolerant(
+        "cut",
+        &[
+            block("tool", [5, -9, 3], [3, 4, 4]),
+            boolean("cut", "subtract", "part", "tool"),
+        ],
+    );
+    for (opened, faces) in [(part.opened.as_ref(), 7), (cut.opened(), 10)] {
+        let appearance = IgesAppearance {
+            bodies: [(0, "Block".to_owned())].into(),
+            ..IgesAppearance::default()
+        };
+        let mut file = Vec::new();
+        let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
+        assert_eq!((report.solids, report.faces), (1, faces));
+        assert!((0.0029..0.01).contains(&report.tolerance_mm));
+        assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
+        let read = catallax_import::read_iges(&file).unwrap();
+        assert_eq!(read.named_faces().count(), faces);
+        let names = catallax_import::read_iges_names(&file).unwrap();
+        assert_eq!(names.values().collect::<Vec<_>>(), ["Block"]);
+    }
+}
+
 /// An exact part opened by the caller is built as it always was.
 #[test]
 fn an_exact_part_stays_exact() {

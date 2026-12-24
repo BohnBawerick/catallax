@@ -615,6 +615,7 @@ fn a_hole_goes_where_a_person_puts_it() {
             .map(|y: f64| 2.0 * ((1.0 - y * y) * (9.0 - y * y)).sqrt() / 1000.0)
             .sum::<f64>();
     let down = ["0", "0", "-1"];
+    let mut wrong = Vec::new();
     for (bytes, which) in [(NUMERICAL, "numerical"), (SAMPLED, "sampled")] {
         let part = part(bytes);
         for (name, at, direction, depth, tip, head, removed) in [
@@ -702,13 +703,38 @@ fn a_hole_goes_where_a_person_puts_it() {
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
             assert!(result.tolerance_mm().to_f64_nearest() > 0.0029, "{name}");
-            let found = BLOCK - volume(&result);
-            assert!(
-                (found - removed).abs() < 0.3,
-                "{name}: {found}, not {removed}"
-            );
+            let solid = EditSolid::of_opened(
+                result.opened(),
+                &StepId::new("part").unwrap(),
+                None,
+                &mut Decider::default(),
+            )
+            .unwrap();
+            println!("{name}: {} by the display mesh", BLOCK - volume(&result));
+            let found = BLOCK - volume_along(&solid);
+            if (found - removed).abs() > 0.15 {
+                wrong.push(format!("{name}: {found}, not {removed}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The volume of a solid over the block, from its spans along upright lines.
+fn volume_along(solid: &EditSolid) -> f64 {
+    const STEP: f64 = 0.08;
+    let at = |k: i32| (f64::from(k) + 0.437) * STEP;
+    let lines: Vec<_> = (-130..130)
+        .flat_map(|i| (-105..105).map(move |j| [[at(i), at(j), -20.0], [0.0, 0.0, 1.0]]))
+        .collect();
+    let spans = solid.spans_inside(&lines, &mut Decider::default()).unwrap();
+    let long: f64 = spans
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|[from, to]| to - from)
+        .sum();
+    long * STEP * STEP
 }
 
 /// Features follow each other, and later ones find earlier faces by name.

@@ -334,10 +334,13 @@ impl<'a> Work<'a> {
                                 dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
                             });
                         let place = self.reads[other].place(face, p, reach);
-                        // An edge that only touches a face is a point of both
-                        // too: the faces beside the edge cross the other one
-                        // along curves that end or turn there.
-                        if place == Place::Out {
+                        // An edge that touches a face from one side is a point
+                        // of both: the faces beside the edge cross the other
+                        // one along curves that end or turn there. Where it
+                        // touches the face's own edge, two edges touch and
+                        // nothing ends.
+                        let touch = near.is_none() && !hit.through;
+                        if place == Place::Out || (touch && place != Place::In) {
                             continue;
                         }
                         let v = match near {

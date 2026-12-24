@@ -953,6 +953,53 @@ fn opposite(sign: Sign) -> Sign {
     }
 }
 
+/// Whether an arc keeps clear of a complete rim along its own length. No
+/// point of a piece is farther from the piece's middle than half its length,
+/// and a piece this does not decide is halved, up to 2^14 pieces.
+fn arc_clears(
+    face: &NumericalFace,
+    arc: &catallax_shapes::Circle,
+    parameters: &[Rational; 2],
+    circle: &ProjectedCircle,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let curve = Curve::Circle(arc.clone());
+    let Some(radius) = dec.enclose_budgeted_at(&arc.radius_sq, BITS)?.sqrt() else {
+        return Ok(false);
+    };
+    let mut pending = vec![(parameters[0].clone(), parameters[1].clone(), 0u32)];
+    while let Some((from, to, depth)) = pending.pop() {
+        dec.charge_work(1)?;
+        let middle = (&from + &to).mul_pow2(-1);
+        let span = &to - &from;
+        let reach = (&radius.hi() * &span.abs()).mul_pow2(-1);
+        let Some(point) = curve.evaluate(&Ball::from_rational(&middle, BITS), dec)? else {
+            return Ok(false);
+        };
+        let Some(at) = face.surface.parameters_of(&point, dec)? else {
+            return Ok(false);
+        };
+        let Some(away) =
+            ((&at[0] - &circle.center[0]).square() + (&at[1] - &circle.center[1]).square()).sqrt()
+        else {
+            return Ok(false);
+        };
+        let clear = match &circle.interior_radius {
+            Some(radius) => &away.hi() + &reach < *radius,
+            None => &away.lo() - &reach > circle.enclosing_radius,
+        };
+        if clear {
+            continue;
+        }
+        if depth == 14 {
+            return Ok(false);
+        }
+        pending.push((middle.clone(), to, depth + 1));
+        pending.push((from, middle, depth + 1));
+    }
+    Ok(true)
+}
+
 /// Whether a spline edge keeps clear of a complete rim along its whole
 /// length: inside the cleared disk of an outer rim, or outside that of a hole.
 ///
@@ -1096,6 +1143,9 @@ fn circle_clearance(
                 continue;
             }
             let mut arcs = BTreeMap::new();
+            // Whether an arc's carrier runs into the rim. The nesting then
+            // rests on the sampled boundary.
+            let mut overlapped = false;
             for (index, trim) in boundary.iter().enumerate() {
                 let edge = edges
                     .get(trim.edge)
@@ -1126,6 +1176,12 @@ fn circle_clearance(
                             || distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
                     };
                     if !clear {
+                        // The arc's whole carrier reaches the rim. The arc
+                        // itself may not.
+                        if arc_clears(face, arc, &edge.parameters, circle, dec)? {
+                            overlapped = true;
+                            continue;
+                        }
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
                     }
                     if let (true, Some(radius), Some([dot, cosine])) =
@@ -1186,7 +1242,7 @@ fn circle_clearance(
                     ));
                 }
             }
-            if !arcs.is_empty() {
+            if !arcs.is_empty() && !overlapped {
                 let center = circle.center.each_ref().map(Ball::mid);
                 enclosed.insert((i, j), EnclosedRim { center, arcs });
             }

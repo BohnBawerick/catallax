@@ -1975,7 +1975,12 @@ impl Operand {
             let uv = [0, 1].map(|k| near[0][k] + share * (near[1][k] - near[0][k]));
             distance(sheet.point(uv), path.point(at(share))) <= bound
         });
-        if straight {
+        // An atlas face keeps a curve for every use of its boundary.
+        let atlas = matches!(
+            self.faces[face].surface,
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_))
+        );
+        if straight && !atlas {
             return Ok(None);
         }
         let periodic = match &self.faces[face].chart {
@@ -2000,20 +2005,24 @@ impl Operand {
             cuts.dedup();
         }
         cuts.push(range[1]);
-        for pieces in [4usize, 8, 16, 32, 64] {
-            let density = pieces * (cuts.len() - 1);
-            if density > 2048 {
+        // One quartic for each interval. An interval that does not hold is
+        // halved, so a copy that turns fast in one place is cut finely there
+        // only.
+        const PIECES: usize = 4;
+        for _ in 0..24 {
+            let density = PIECES * (cuts.len() - 1);
+            if density > 4096 {
                 break;
             }
             dec.charge_work(density as u64)?;
             let mut ts = vec![range[0]];
             let mut breaks = vec![0];
             for pair in cuts.windows(2) {
-                for i in 1..=pieces {
-                    ts.push(if i == pieces {
+                for i in 1..=PIECES {
+                    ts.push(if i == PIECES {
                         pair[1]
                     } else {
-                        pair[0] + (pair[1] - pair[0]) * i as f64 / pieces as f64
+                        pair[0] + (pair[1] - pair[0]) * i as f64 / PIECES as f64
                     });
                 }
                 breaks.push(ts.len() - 1);
@@ -2041,33 +2050,22 @@ impl Operand {
                     }
                 }
             }
-            let fits = ts.windows(2).all(|pair| {
-                [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
-                    .iter()
-                    .all(|share| {
-                        let t = pair[0] + share * (pair[1] - pair[0]);
-                        let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t);
-                        distance(sheet.point(uv), path.point(t)) <= bound
-                    })
-            });
-            if std::env::var_os("BORE_DEBUG").is_some() && !fits {
-                let worst = ts
-                    .windows(2)
-                    .map(|pair| {
-                        let t = 0.5 * (pair[0] + pair[1]);
-                        let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t);
-                        distance(sheet.point(uv), path.point(t))
-                    })
-                    .fold(0.0, f64::max);
-                eprintln!(
-                    "DEBUG uv {} density {density} bound {bound:e} worst {worst:e} range {range:?} ends {near:?} off {:?}",
-                    self.faces[face].key,
-                    (0..2)
-                        .map(|i| distance(sheet.point(near[i]), path.point(range[i])))
-                        .collect::<Vec<_>>()
-                );
+            let holds = |pair: &[f64]| {
+                (1..16).all(|i| {
+                    let t = pair[0] + f64::from(i) / 16.0 * (pair[1] - pair[0]);
+                    let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t);
+                    distance(sheet.point(uv), path.point(t)) <= bound
+                })
+            };
+            let mut finer = vec![range[0]];
+            for pair in cuts.windows(2) {
+                let middle = 0.5 * (pair[0] + pair[1]);
+                if !holds(pair) && pair[0] < middle && middle < pair[1] {
+                    finer.push(middle);
+                }
+                finer.push(pair[1]);
             }
-            if fits {
+            if finer.len() == cuts.len() {
                 let [first, last] = ends.map(|uv| [uv[0].clone(), uv[1].clone(), Rational::zero()]);
                 return crate::numerical_embedding::uv_curve(
                     &knots,
@@ -2078,6 +2076,7 @@ impl Operand {
                 )
                 .map(Some);
             }
+            cuts = finer;
         }
         Err(failed())
     }

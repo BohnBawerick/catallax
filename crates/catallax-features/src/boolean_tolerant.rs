@@ -1412,6 +1412,20 @@ fn combine(
     })
 }
 
+/// How far a point is from a surface that has a closed distance. A spline
+/// carrier has none.
+pub(crate) fn beside(
+    surface: &Surface,
+    point: [f64; 3],
+    dec: &mut Decider,
+) -> Result<Option<f64>, Refusal> {
+    if matches!(surface, Surface::BSpline(_)) {
+        return Ok(None);
+    }
+    dec.charge_work(1)?;
+    Ok(geometry::Implicit::read_any(surface, dec)?.map(|implicit| implicit.signed(point).abs()))
+}
+
 /// The shells of an exact tool as definitions, each embedded on its own.
 pub(crate) fn tool_shells(
     model: &Model,

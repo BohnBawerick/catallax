@@ -223,13 +223,16 @@ fn main() {
                 }
                 println!("{row}");
             };
+            let only = std::env::var("BORE_ONLY").ok();
             for (k, job) in hard(body).iter().enumerate() {
+                if only.as_ref().is_some_and(|only| !only.split(',').any(|o| o == k.to_string())) { continue }
                 let t0 = std::time::Instant::now();
                 let (result, work) = run(body, "drilled", job);
                 report(k, &job.kind, result.map(|(d, t)| (d, vec![t])), work.used, t0.elapsed().as_secs_f64(), job.r);
             }
             // A second hole through the first.
             for (k, place) in all.iter().take(2).enumerate() {
+                if only.as_ref().is_some_and(|only| !only.contains("second")) { continue }
                 let r = (place.room * 0.3).min(1.5);
                 if r < 0.02 { continue }
                 let dir = place.normal.map(|c| -c);

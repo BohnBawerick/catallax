@@ -11,7 +11,7 @@
 //! rational rotation nearest the drilling direction, which is within 1e-15
 //! of it. That is far inside the tolerance of any face it is square to.
 //!
-//! Three places where a tool made to size would only touch the body are
+//! Four places where a tool made to size would only touch the body are
 //! moved apart first, by a length the tolerances cannot tell from zero:
 //!
 //! - A countersink's cone goes on a little way above the face it starts in,
@@ -20,6 +20,8 @@
 //!   the tool leaves the body there, and stops a little short otherwise.
 //! - A wall that lies in the wall of a bore the body has is made that little
 //!   narrower, so the old wall stays.
+//! - A drill point on a face, as where a blind hole is centred on an edge, is
+//!   cut off just before the point.
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_recipe::{BooleanKind, HolePart};
@@ -268,10 +270,17 @@ struct Around {
     bores: Vec<(f64, f64)>,
     /// The length that is clear of every tolerance of the body.
     step: f64,
+    /// Where the drill's point is on a face, the radius its cone is cut at.
+    point: Option<f64>,
 }
 
 impl Around {
-    fn read(stock: &Stock<'_>, frame: &Frame, dec: &mut Decider) -> Result<Self, Refusal> {
+    fn read(
+        stock: &Stock<'_>,
+        frame: &Frame,
+        bands: &[Band],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let definition = stock.definition;
         dec.charge_work((definition.vertices.len() + definition.faces.len()) as u64)?;
         let (origin, axis) = (near(&frame.origin), near(&frame.axis));
@@ -313,6 +322,11 @@ impl Around {
         };
         let mut planes = Vec::new();
         let mut bores = Vec::new();
+        let tip = bands
+            .last()
+            .filter(|band| band.radius[1].is_zero())
+            .map(|band| near(&frame.at(&band.depth[1], &Rational::zero())));
+        let mut point: Option<f64> = None;
         for face in &definition.faces {
             let slack = 1e-6
                 + 4.0
@@ -323,6 +337,13 @@ impl Around {
                         .map(|trim| stock.edge_tolerance(&definition.edges[trim.edge].key))
                         .fold(0.0, f64::max);
             let side = if face.sense == Sense::Same { 1.0 } else { -1.0 };
+            if let Some(tip) = tip
+                && crate::boolean_tolerant::beside(&face.surface, tip, dec)?
+                    .is_some_and(|away| away <= slack + 1e-4)
+            {
+                let by = 4.0 * (slack + 1e-4);
+                point = Some(point.map_or(by, |old| old.max(by)));
+            }
             match &face.surface {
                 Surface::Plane(plane) => {
                     let Some(normal) = vector(&plane.normal, dec)? else {
@@ -360,13 +381,13 @@ impl Around {
             planes,
             bores,
             step: 1e-5 + 8.0 * stock.largest_mm(),
+            point,
         })
     }
 
     /// Cuts the tool to the body's length and moves it clear of what it
     /// would only touch.
-    fn clear(&self, bands: &mut [Band]) -> Result<(), Refusal> {
-        let step = exact(self.step)?;
+    fn clear(&self, bands: &mut Vec<Band>) -> Result<(), Refusal> {
         // The rim of a countersink: the cone goes on above the face.
         for i in 1..bands.len() {
             let (before, after) = bands.split_at_mut(i);
@@ -377,6 +398,9 @@ impl Around {
                 && cone.radius[0] > cone.radius[1]
                 && cone.parts[0].0 == HolePart::Countersink
             {
+                // On a round face the rim goes in and out of the face, so it is
+                // taken far enough above it to cross at a clear angle.
+                let step = exact(self.step.max(2e-3 * cone.radius[0].to_f64_nearest()))?;
                 let slope =
                     &(&cone.radius[0] - &cone.radius[1]) / &(&cone.depth[1] - &cone.depth[0]);
                 let depth = &cone.depth[0] - &step;
@@ -441,6 +465,20 @@ impl Around {
                 bands[i + 1].radius[0] = new.clone();
             }
             bands[i].radius = [new.clone(), new];
+        }
+        // A drill point on a face: two lines through one point are no clean
+        // section, so the point is cut off just before it.
+        if let Some(by) = self.point
+            && bands[last].radius[1].is_zero()
+        {
+            let band = &mut bands[last];
+            let flat = exact(by)?;
+            if flat < band.radius[0] {
+                let share = &flat / &band.radius[0];
+                band.depth[1] = &band.depth[1] - &(&(&band.depth[1] - &band.depth[0]) * &share);
+                band.radius[1] = flat;
+                band.end = vec![HolePart::Tip];
+            }
         }
         // The ends outside the body.
         let widest = bands
@@ -748,7 +786,7 @@ fn bore_turned(
 ) -> Result<super::through_tolerant::Drilled, Refusal> {
     let frame = Frame::of(tool, turn, dec)?;
     let mut bands = bands(tool, dec)?;
-    let around = Around::read(stock, &frame, dec)?;
+    let around = Around::read(stock, &frame, &bands, dec)?;
     around.clear(&mut bands)?;
     let shell = shell(&frame, &bands);
     let built = measured(

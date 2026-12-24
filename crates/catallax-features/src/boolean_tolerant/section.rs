@@ -1778,6 +1778,50 @@ fn shaped(
     Ok((chain, segments))
 }
 
+/// A trace with points put in where it turns quickly round a face's axis, so
+/// that no step goes far round it: a curve that passes close to the point of a
+/// cone goes half way round in no distance at all.
+fn steady(
+    first: &Implicit,
+    second: &Implicit,
+    points: Vec<V>,
+    sheets: &[super::operand::Sheet<'_>],
+    dec: &mut Decider,
+) -> Result<Vec<V>, Refusal> {
+    let far = |a: V, b: V| {
+        sheets.iter().any(|sheet| {
+            let (Some(a), Some(b)) = (sheet.parameters(a), sheet.parameters(b)) else {
+                return false;
+            };
+            let turn = std::f64::consts::TAU;
+            let step = a[0] - b[0];
+            (step - (step / turn).round() * turn).abs() > 0.6
+        })
+    };
+    let mut made = Vec::with_capacity(points.len());
+    for pair in points.windows(2) {
+        dec.charge_work(1)?;
+        made.push(pair[0]);
+        let mut pending = vec![(pair[0], pair[1], 0u32)];
+        while let Some((a, b, depth)) = pending.pop() {
+            if depth < 24
+                && far(a, b)
+                && let Some(middle) = onto(first, second, lerp(a, b, 0.5))
+                && distance(middle, a) > 1e-9
+                && distance(middle, b) > 1e-9
+            {
+                pending.push((middle, b, depth + 1));
+                pending.push((a, middle, depth + 1));
+                continue;
+            }
+            made.push(b);
+        }
+        made.pop();
+    }
+    made.extend(points.last());
+    Ok(made)
+}
+
 fn off_trace(points: &[V], p: V) -> f64 {
     points.windows(2).fold(f64::INFINITY, |least, pair| {
         let along = sub(pair[1], pair[0]);
@@ -2069,7 +2113,12 @@ fn ring(first: &Implicit, second: &Implicit) -> Option<Vec<V>> {
 /// nearly touch: the tip of a drill just past the face it leaves through, or
 /// a countersink on a bore.
 #[allow(clippy::option_option)]
-fn known_ring(first: &Implicit, second: &Implicit, floor: f64) -> Option<Option<Vec<V>>> {
+fn known_ring(
+    first: &Implicit,
+    second: &Implicit,
+    floor: f64,
+    size: f64,
+) -> Option<Option<Vec<V>>> {
     const POINTS: usize = 16;
     let round = |axis: V, at: &dyn Fn(V) -> V| -> Option<Vec<V>> {
         let least = (0..3)
@@ -2089,6 +2138,24 @@ fn known_ring(first: &Implicit, second: &Implicit, floor: f64) -> Option<Option<
         )
     };
     match (first, second) {
+        // Two cylinders on nearly one axis, one inside the other all along.
+        (
+            Implicit::Cylinder {
+                origin,
+                axis,
+                radius,
+            },
+            Implicit::Cylinder {
+                origin: other,
+                axis: direction,
+                radius: wide,
+            },
+        ) => {
+            let from = sub(*other, *origin);
+            let off = norm(sub(from, mul(*axis, dot(from, *axis))));
+            let tilt = norm(cross(*axis, *direction));
+            ((radius - wide).abs() > off + tilt * (size + norm(from)) + floor).then_some(None)
+        }
         (
             Implicit::Plane { origin, normal },
             Implicit::Cone {
@@ -2332,7 +2399,7 @@ pub(super) fn unseen(
                 continue;
             }
             let known = if settings.measured {
-                known_ring(first, second, settings.floor)
+                known_ring(first, second, settings.floor, settings.size)
             } else {
                 None
             };
@@ -2938,6 +3005,22 @@ pub(super) fn chords(
             trace.points
         } else {
             filled(first, second, trace.points).ok_or_else(|| lost("has no shape"))?
+        };
+        let points = if settings.measured {
+            let sheets: Vec<_> = [0, 1]
+                .into_iter()
+                .map(|i| &operands[i].faces[trace.faces[i]])
+                .filter(|face| {
+                    matches!(
+                        face.implicit,
+                        Some(Implicit::Cone { .. } | Implicit::Cylinder { .. })
+                    )
+                })
+                .filter_map(super::operand::OperandFace::sheet)
+                .collect();
+            steady(first, second, points, &sheets, dec)?
+        } else {
+            points
         };
 
         // Where the curve passes a ruling of either face, and the ruling

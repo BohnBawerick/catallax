@@ -62,6 +62,9 @@ fn between(passes: &[(&Read<'_>, Vec<Pass>)]) -> Vec<f64> {
 /// the face where the part is all of it: the body it is of and its number there.
 pub(super) type Mark<'a> = (Box<dyn Fn() -> Vec<V> + 'a>, Option<[usize; 2]>);
 
+/// Some bodies with their passes along one line.
+type Lines<'r, 's> = Vec<(&'r Read<'s>, Vec<Pass>)>;
+
 /// The passes of some bodies along one line. `None` where the line says
 /// nothing: it grazes a face, or slips through a joint of a body that is not
 /// tight, and so goes in and never comes out.
@@ -70,7 +73,7 @@ fn line<'r, 's>(
     p: V,
     dir: V,
     dec: &mut Decider,
-) -> Result<Option<Vec<(&'r Read<'s>, Vec<Pass>)>>, Refusal> {
+) -> Result<Option<Lines<'r, 's>>, Refusal> {
     let mut out: Vec<(&Read<'_>, Vec<Pass>)> = Vec::new();
     for read in bodies {
         // A body that is kept as it is has been read already.

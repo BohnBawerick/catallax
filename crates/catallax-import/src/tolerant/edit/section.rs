@@ -465,6 +465,8 @@ struct Walk<'a> {
 struct Step {
     p: V,
     t: V,
+    /// The sine of the angle the surfaces meet at.
+    sine: f64,
 }
 
 impl Walk<'_> {
@@ -496,6 +498,15 @@ impl Walk<'_> {
         self.settle(middle, Some(from.t)).is_some_and(|step| {
             dist(step.p, middle) <= 0.05 * long && dot(step.t, from.t).abs() > 0.99
         })
+    }
+
+    /// Whether the shared direction turned back over a step because the
+    /// surfaces touch on the way. The sine falls evenly to nothing there and
+    /// rises again, so it is small halfway. Beside a cone's apex it is not:
+    /// that step went over the apex to the cone's other half.
+    fn past_touch(&mut self, from: Step, to: Step) -> bool {
+        self.settle(super::geom::mid(from.p, to.p), Some(from.t))
+            .is_none_or(|m| m.sine <= 0.6 * from.sine.max(to.sine))
     }
 
     /// The nearest point of both surfaces in the plane through `p` square to
@@ -537,9 +548,11 @@ impl Walk<'_> {
         if a.border || b.border || a.signed.abs() > 1e-8 || b.signed.abs() > 1e-8 {
             return None;
         }
+        let shared = cross(a.normal, b.normal);
         Some(Step {
             p,
-            t: unit(cross(a.normal, b.normal))?,
+            t: unit(shared)?,
+            sine: norm(shared),
         })
     }
 }
@@ -579,11 +592,15 @@ fn trace(
                 if let Some(mut step) = walk.settle(ahead, Some(at.t)) {
                     // Past a point where the surfaces touch, their shared
                     // direction points back.
-                    if dot(step.t, at.t) < 0.0 {
+                    let back = dot(step.t, at.t) < 0.0;
+                    if back {
                         step.t = mul(step.t, -1.0);
                     }
                     let turn = dot(step.t, at.t);
-                    if turn > 0.995 && walk.follows(at, step, way) {
+                    if turn > 0.995
+                        && (!back || walk.past_touch(at, step))
+                        && walk.follows(at, step, way)
+                    {
                         next = Some((step, turn));
                         break;
                     }
@@ -593,7 +610,7 @@ fn trace(
             }
             // Where the two surfaces touch, their curves cross and have no
             // direction, but each goes straight on past the point.
-            if next.is_none() {
+            if next.is_none() && at.sine < 1e-3 {
                 h = largest / 256.0;
                 while h <= largest {
                     if let Some(step) = walk.settle(along(at.p, at.t, way * h), Some(at.t))

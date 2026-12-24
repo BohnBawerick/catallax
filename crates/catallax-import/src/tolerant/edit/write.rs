@@ -479,9 +479,41 @@ fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
         .map(|p| p.1)
 }
 
+/// Puts the start of every arc in the first turn and away from its ends, where
+/// a reader finds the same parameter from the vertex.
+fn in_first_turn(solid: &Solid) -> Solid {
+    let mut out = solid.clone();
+    for e in &mut out.edges {
+        let Curve::Ellipse { f, a, b } = &*e.curve else {
+            continue;
+        };
+        let turn = std::f64::consts::TAU;
+        let start = e.range[0].rem_euclid(turn);
+        let span = e.range[1] - e.range[0];
+        if start > 1e-6 && start < turn - 1e-6 || start.abs() <= 0.0 {
+            e.range = [start, start + span];
+            continue;
+        }
+        // The same curve from the other end of its x axis.
+        let start = (start + std::f64::consts::PI).rem_euclid(turn);
+        e.curve = std::sync::Arc::new(Curve::Ellipse {
+            f: Frame {
+                x: mul(f.x, -1.0),
+                y: mul(f.y, -1.0),
+                ..*f
+            },
+            a: *a,
+            b: *b,
+        });
+        e.range = [start, start + span];
+    }
+    out
+}
+
 /// Writes the solid's shells as solids of one part, each void in the solid
 /// round it.
 pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
+    let solid = &in_first_turn(solid);
     let shells = solid.shells();
     // A shell with the material outside it is a void.
     let mut outers: Vec<(usize, Vec<usize>)> = Vec::new();

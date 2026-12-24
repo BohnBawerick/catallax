@@ -533,7 +533,7 @@ pub(crate) fn source_body(
 
 /// Moves the borders of closed patches off their faces. A file may let a face
 /// run across them, but a path on a patch stops at its borders.
-fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
     const STEPS: usize = 24;
     let edges = &solid.edges;
     for face in &mut solid.faces {

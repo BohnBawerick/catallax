@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
-use catallax_topology::{BodyId, Model, numerical as n};
+use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
 use super::{
     ToleranceOptions, admission,
@@ -34,6 +34,7 @@ mod blend;
 mod boolean;
 mod drill;
 mod geom;
+mod iges;
 mod read;
 mod roots;
 mod section;
@@ -90,34 +91,9 @@ impl EditSolid {
         };
         let mut solid = Solid::default();
         for (index, source) in opened.source().bodies().iter().enumerate() {
-            if only.is_some_and(|name| name != source.name()) {
-                continue;
+            if only.is_none_or(|name| name == source.name()) {
+                solid.append(&opened_body(opened, index, &origin, dec)?);
             }
-            let part = match opened.body(index) {
-                Some(BodyView::Tolerant { import, body }) => read::source_body(
-                    import.bodies()[body].definition(),
-                    import.parsed_source(),
-                    import.source().mm_per_unit(),
-                    import.angles(),
-                    &origin,
-                    dec,
-                )?,
-                Some(BodyView::Numerical(body)) => match numerical(body, &origin, dec) {
-                    Ok(part) => part,
-                    Err(refusal) if refusal.code == "tolerant.geometry" => {
-                        source_part(opened, index, &origin, dec)?
-                    }
-                    Err(refusal) => return Err(refusal),
-                },
-                Some(BodyView::Certified { .. }) => source_part(opened, index, &origin, dec)?,
-                Some(BodyView::Surfaces { .. }) | None => {
-                    return Err(refuse(
-                        "tolerant.open",
-                        "the imported body is not a closed solid",
-                    ));
-                }
-            };
-            solid.append(&part);
         }
         if solid.faces.is_empty() {
             return Err(refuse("tolerant.open", "the file holds no solid"));
@@ -256,6 +232,79 @@ impl EditSolid {
             tolerance_mm,
         })
     }
+}
+
+/// Reads one body of an opened file, whichever way it was opened.
+fn opened_body(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    match opened.body(index) {
+        Some(BodyView::Tolerant { import, body }) => read::source_body(
+            import.bodies()[body].definition(),
+            import.parsed_source(),
+            import.source().mm_per_unit(),
+            import.angles(),
+            origin,
+            dec,
+        ),
+        Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
+            Err(refusal) if refusal.code == "tolerant.geometry" => {
+                source_part(opened, index, origin, dec)
+            }
+            read => read,
+        },
+        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, dec),
+        Some(BodyView::Surfaces { .. }) | None => Err(refuse(
+            "tolerant.open",
+            "the imported body is not a closed solid",
+        )),
+    }
+}
+
+/// Face colours and layers by face name, and body names by position, for
+/// [`write_iges`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IgesAppearance {
+    /// Colour and layer of each face, by its name in the opened body.
+    pub faces: BTreeMap<String, FaceStyle>,
+    /// Name of each body, by its place in the opened file.
+    pub bodies: BTreeMap<usize, String>,
+}
+
+/// Writes every body of an opened file as IGES, with its stored tolerance as
+/// the file's resolution. The geometry is written in binary64 as read, and
+/// the file says that its deviation is not established; use
+/// [`catallax_iges::write_iges_styled`] for a body with an exact model.
+pub fn write_iges<W: std::io::Write>(
+    opened: &OpenedStep,
+    appearance: &IgesAppearance,
+    dec: &mut Decider,
+    out: &mut W,
+) -> Result<catallax_iges::tolerant::Report, catallax_iges::IgesError> {
+    let step = StepId::new("part").expect("a step name");
+    let origin = |key: &str| {
+        vec![Origin {
+            step: step.clone(),
+            role: Role::Imported { key: key.into() },
+        }]
+    };
+    let mut bodies = Vec::new();
+    // No reader keeps a resolution finer than this.
+    let mut tolerance = 1e-9f64;
+    for index in 0..opened.bodies().len() {
+        let solid = opened_body(opened, index, &origin, dec)?;
+        tolerance = tolerance.max(solid.tolerance());
+        bodies.push(iges::body(
+            &solid,
+            appearance.bodies.get(&index).cloned(),
+            &|name| appearance.faces.get(name).cloned(),
+            dec,
+        )?);
+    }
+    catallax_iges::tolerant::write(&bodies, tolerance, out)
 }
 
 fn numerical(

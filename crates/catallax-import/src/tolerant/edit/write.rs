@@ -246,7 +246,7 @@ impl Trace {
 
 /// The surface as it is written: a cone may have been turned over, and a
 /// torus that reaches its own axis is its outer sheet, an arc turned round it.
-fn as_written(s: &Surface) -> Surface {
+pub(crate) fn as_written(s: &Surface) -> Surface {
     match s {
         Surface::Cone { f, r, slope } => {
             let (f, r, slope) = cone_frame(f, *r, *slope);
@@ -526,16 +526,17 @@ fn in_first_turn(solid: &Solid) -> Solid {
     out
 }
 
-/// Writes the solid's shells as solids of one part, each void in the solid
-/// round it.
-pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
-    let solid = &in_first_turn(solid);
-    let shells = solid.shells();
+/// The shells as separate solids: each outer shell with the voids in it.
+pub(crate) fn lumps(
+    solid: &Solid,
+    shells: &[Vec<usize>],
+    dec: &mut Decider,
+) -> Result<Vec<(usize, Vec<usize>)>, Refusal> {
     // A shell with the material outside it is a void.
     let mut outers: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut voids: Vec<usize> = Vec::new();
     let mut parts: Vec<Solid> = Vec::new();
-    for faces in &shells {
+    for faces in shells {
         let mut part = Solid {
             vertices: solid.vertices.clone(),
             edges: solid.edges.clone(),
@@ -589,6 +590,15 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         let k = home.ok_or_else(|| refuse("tolerant.void", "a hollow lies outside the body"))?;
         outers[k].1.push(void);
     }
+    Ok(outers)
+}
+
+/// Writes the solid's shells as solids of one part, each void in the solid
+/// round it.
+pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
+    let solid = &in_first_turn(solid);
+    let shells = solid.shells();
+    let outers = lumps(solid, &shells, dec)?;
     let tolerance = solid.tolerance() + 1e-12;
     let mut out = Text {
         text: format!(
@@ -790,7 +800,7 @@ fn pole_at(s: &Surface, p: V) -> bool {
 
 /// The loop round the outside of a face, where one is. Bands and closed
 /// faces have none.
-fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
+pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
     let f = &solid.faces[face];
     if f.loops.len() + f.points.len() == 1 && !f.loops.is_empty() {
         return Some(0);
@@ -808,7 +818,8 @@ fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
                     frame.local(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
                 };
                 let (a, b) = (at(i), at(i + 1));
-                area += a[0] * b[1] - a[1] * b[0];
+                let own = a[0] * b[1] - a[1] * b[0];
+                area += if u.forward { own } else { -own };
             }
         }
         let area = area.abs();

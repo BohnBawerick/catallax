@@ -595,9 +595,7 @@ impl Patch {
                             } else {
                                 0.0
                             };
-                            std::array::from_fn(|c| {
-                                a * line[j][c] + (1.0 - a) * line[j - 1][c]
-                            })
+                            std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
                         }
                     })
                     .collect();
@@ -614,11 +612,19 @@ impl Patch {
             knots.extend(own.iter().filter(|k| **k > cut && **k < to));
             knots.extend(vec![to; p]);
             let on = to - from;
-            knots.extend(own.iter().filter(|k| **k > from && **k < cut).map(|k| k + on));
+            knots.extend(
+                own.iter()
+                    .filter(|k| **k > from && **k < cut)
+                    .map(|k| k + on),
+            );
             knots.extend(vec![cut + on; p + 1]);
         }
         let length = out[0].len();
-        let [m, n] = if i == 0 { [length, rows] } else { [rows, length] };
+        let [m, n] = if i == 0 {
+            [length, rows]
+        } else {
+            [rows, length]
+        };
         let read = |a: usize, b: usize| if i == 0 { out[b][a] } else { out[a][b] };
         let grid = |a: usize| (0..n).map(move |b| read(a, b));
         let mut both = self.knots.clone();
@@ -627,7 +633,11 @@ impl Patch {
             degree: self.degree,
             knots: both,
             controls: (0..m)
-                .map(|a| grid(a).map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]).collect())
+                .map(|a| {
+                    grid(a)
+                        .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
+                        .collect()
+                })
                 .collect(),
             weights: Some((0..m).map(|a| grid(a).map(|c| c[3]).collect()).collect()),
             samples: Samples::default(),
@@ -938,8 +948,7 @@ impl Surface {
                     let (e, g) = (dot(off, du), dot(off, dv));
                     let held = [(uv[0], e, 0), (uv[1], g, 1)].map(|(t, s, i)| {
                         !closed[i]
-                            && ((t <= domain[i][0] && s <= 0.0)
-                                || (t >= domain[i][1] && s >= 0.0))
+                            && ((t <= domain[i][0] && s <= 0.0) || (t >= domain[i][1] && s >= 0.0))
                     });
                     let step = match held {
                         [true, true] => break,

@@ -29,8 +29,8 @@ use super::{NumericalDefinition, gap};
 
 mod pairs;
 pub use pairs::fitted_target_for_definition;
-pub(super) use pairs::pair_rule_check;
 pub use pairs::{FeaturePair, features_within};
+pub(super) use pairs::{Settled, pair_rule_check, settled};
 
 fn mm(numerator: i64, denominator: i64) -> Rational {
     Rational::from_ratio(numerator, denominator).expect("nonzero")

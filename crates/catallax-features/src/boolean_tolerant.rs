@@ -431,7 +431,10 @@ pub(crate) fn measured(
                 continue;
             };
             let range = edge.parameters.each_ref().map(Rational::to_f64_nearest);
-            let [low, high] = section::path_box(&path, range, 0.1);
+            // Wider than any box the search puts round the same edge: that
+            // of a closed run is over its whole turn.
+            let slack = 0.1 + 0.1 * path.speed() * (range[1] - range[0]).abs();
+            let [low, high] = section::path_box(&path, range, slack);
             for axis in 0..3 {
                 near[0][axis] = near[0][axis].min(low[axis]);
                 near[1][axis] = near[1][axis].max(high[axis]);

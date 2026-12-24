@@ -241,6 +241,7 @@ fn parameters(
     edge: &NumericalEdge,
     curve: &BSplineCurve,
     sense: Sense,
+    chords: i64,
     dec: &mut Decider,
 ) -> Result<Vec<Rational>, Refusal> {
     let mut interval = edge.parameters.clone();
@@ -259,9 +260,9 @@ fn parameters(
     let breaks: Vec<_> = breaks.into_iter().collect();
     let mut points = Vec::new();
     for span in breaks.windows(2) {
-        for i in 0..SUBDIVISIONS {
+        for i in 0..chords {
             dec.charge_work(1)?;
-            let share = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
+            let share = Rational::from_ratio(i, chords).unwrap();
             points.push(&span[0] + &(&share * &(&span[1] - &span[0])));
         }
     }
@@ -383,20 +384,9 @@ pub(super) fn check_loops(
     if analytic_family {
         analytic::check_loops(face, edges, tolerance, ends, dec)?;
     }
-    if matches!(face.surface, Surface::Plane(_)) {
-        return on_finer_chords(dec, |chords, dec| {
-            check_native_chords(face_index, face, edges, index, analytic_family, chords, dec)
-        });
-    }
-    check_native_chords(
-        face_index,
-        face,
-        edges,
-        index,
-        analytic_family,
-        SUBDIVISIONS,
-        dec,
-    )
+    on_finer_chords(dec, |chords, dec| {
+        check_native_chords(face_index, face, edges, index, analytic_family, chords, dec)
+    })
 }
 
 fn check_native_chords(
@@ -417,7 +407,7 @@ fn check_native_chords(
                 .get(trim.edge)
                 .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
             if let Some(curve) = index.get(face_index, row, use_index) {
-                let ts = parameters(edge, curve, trim.sense, dec)?;
+                let ts = parameters(edge, curve, trim.sense, chords, dec)?;
                 let mut previous = trim.uv[0].clone();
                 for t in &ts[1..] {
                     let at = if t == ts.last().unwrap() {

@@ -72,20 +72,20 @@ fn certified_edge_keys(evidence: &NumericalEvidence) -> impl Iterator<Item = &st
 /// Shared default work limit for a numerical build or continuation.
 pub const DEFAULT_WORK: u64 = 20_000_000;
 const SUBDIVISIONS: i64 = 8;
-/// The chords each curved edge of a flat face is read with, tried in order.
+/// The chords a curved edge is read with in its face's chart, tried in order.
 /// Eight chords of a long arc leave it by several percent of its radius, so
 /// a neighbour close to the arc can look as if it crosses. Only such a
 /// refusal is read again on finer chords.
-const FLAT_CHORDS: [i64; 2] = [SUBDIVISIONS, 8 * SUBDIVISIONS];
+const CHORDS: [i64; 2] = [SUBDIVISIONS, 8 * SUBDIVISIONS];
 
-/// Runs a check of a flat face on ever finer chords until one passes. The
+/// Runs a check of a face's loops on ever finer chords until one passes. The
 /// refusal is the first one.
 fn on_finer_chords(
     dec: &mut Decider,
     mut check: impl FnMut(i64, &mut Decider) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let mut first = None;
-    for chords in FLAT_CHORDS {
+    for chords in CHORDS {
         match check(chords, dec) {
             Err(refusal) if refusal.code == "numerical.invalid-trim" => {
                 first.get_or_insert(refusal);
@@ -2198,6 +2198,9 @@ fn build_inner_kind_on(
         &options,
         recorded,
         &frame,
+        continuation
+            .filter(|(_, proof)| proof.is_none())
+            .map(|(previous, _)| previous),
         dec,
     )?;
     // The body's model: every vertex and edge with the tolerance admission
@@ -2444,6 +2447,10 @@ impl ModelGeometry {
 /// local term the class cap (`options.tolerance_mm`) is compared with: the
 /// cap that applies is the smaller of the two.
 ///
+/// With `previous`, the body this one continues, rule T5 is not run again on
+/// two entities the edit left as they are. Nothing in that comparison has
+/// changed, so its warning stands too.
+///
 /// With `recorded`, every vertex and edge holds the tolerance its file
 /// recorded, and rule T5 is not run again: it compares distances, and
 /// reopening measures none.
@@ -2454,6 +2461,7 @@ fn tolerance_report(
     options: &NumericalOptions,
     recorded: Option<&Rational>,
     frame: &tolerance::BodyFrame,
+    previous: Option<&NumericalBody>,
     dec: &mut Decider,
 ) -> Result<ToleranceReport, Refusal> {
     let floor_mm = frame.floor_mm();
@@ -2473,10 +2481,29 @@ fn tolerance_report(
         });
     }
     if recorded.is_none() {
+        let settled = match previous {
+            Some(previous) => tolerance::settled(previous, definition, &entities, dec)?,
+            None => tolerance::Settled::default(),
+        };
+        if let Some(previous) = previous {
+            warnings.extend(previous.tolerances.warnings.iter().filter_map(
+                |warning| match warning {
+                    ToleranceWarning::Pair(pair) if settled.names(pair) => Some(warning.clone()),
+                    _ => None,
+                },
+            ));
+        }
         warnings.extend(
-            tolerance::pair_rule_check(definition, native, &entities, &frame.centre, dec)?
-                .into_iter()
-                .map(ToleranceWarning::Pair),
+            tolerance::pair_rule_check(
+                definition,
+                native,
+                &entities,
+                &frame.centre,
+                &settled,
+                dec,
+            )?
+            .into_iter()
+            .map(ToleranceWarning::Pair),
         );
     }
     Ok(ToleranceReport {

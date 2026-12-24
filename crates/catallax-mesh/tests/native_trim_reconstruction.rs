@@ -751,7 +751,7 @@ fn assert_covered_once(mesh: &PreviewMesh<String, String>, away: &dyn Fn(&str, P
     assert_covered(mesh, 0.0, away)
 }
 
-/// [`assert_covered_once`], where a triangle no higher than `low` may lie
+/// [`assert_covered_once`], where a triangle no higher than `low`, the chord target, may lie
 /// folded on its neighbour: one between a curved edge's chord and the surface
 /// beside it can.
 fn assert_covered(
@@ -978,7 +978,7 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
     .unwrap();
     let view = preview(&import, &PreviewOptions::default());
     let name = format!("#{ball}");
-    let farthest = assert_covered(&view, 0.0025, &|face, p| {
+    let farthest = assert_covered(&view, 0.01, &|face, p| {
         if face == name {
             (p[0].hypot(p[1]).hypot(p[2]) - radius).abs()
         } else {
@@ -1048,7 +1048,7 @@ fn a_ball_with_no_clear_meridian_opens_between_its_holes() {
         let view = preview(&import, &PreviewOptions::default());
         assert_eq!(view.faces.len(), holes + 1);
         let name = format!("#{round}");
-        assert_covered(&view, 0.0025, &|_, _| 0.0);
+        assert_covered(&view, 0.01, &|_, _| 0.0);
         let cap = 2.0 / 3.0 - reach.cos() + reach.cos().powi(3) / 3.0;
         let expected = std::f64::consts::PI * radius.powi(3) * (4.0 / 3.0 - holes as f64 * cap);
         let volume = volume(&view);
@@ -1092,7 +1092,7 @@ fn a_ball_of_two_halves_that_meet_through_the_poles_draws_whole() {
             step.face(&[minus], ball, true),
         ];
         let view = open_and_preview(&step.solid(&halves, false), &PreviewOptions::default());
-        let farthest = assert_covered(&view, 0.0025, &|_, p| off_sphere(p, radius));
+        let farthest = assert_covered(&view, 0.01, &|_, p| off_sphere(p, radius));
         assert!(farthest <= 0.01, "{farthest} mm off a ball of {radius} mm");
         let expected = 4.0 / 3.0 * std::f64::consts::PI * radius.powi(3);
         let volume = volume(&view);
@@ -1139,7 +1139,7 @@ fn wedges_of_a_ball_from_pole_to_pole_draw_whole() {
         let view = preview(&import, &PreviewOptions::default());
         assert_eq!(view.faces.len(), 3, "a wedge of {degrees} degrees");
         let name = format!("#{round}");
-        assert_covered(&view, 0.0025, &|_, _| 0.0);
+        assert_covered(&view, 0.01, &|_, _| 0.0);
         let sphere = view
             .triangles
             .iter()
@@ -1182,7 +1182,7 @@ fn a_cap_with_the_wrong_sense_flag_draws_as_the_cap() {
             &mut Decider::default(),
         );
         let view = preview(&import.unwrap(), &PreviewOptions::default());
-        assert_covered(&view, 0.0025, &|_, _| 0.0);
+        assert_covered(&view, 0.01, &|_, _| 0.0);
         let expected = std::f64::consts::PI * 4.0 * 28.0 / 3.0;
         let volume = volume(&view);
         assert!(

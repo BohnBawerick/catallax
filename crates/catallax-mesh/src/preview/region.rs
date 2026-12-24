@@ -38,11 +38,6 @@ pub(super) struct Region<'a> {
     pub natural: Option<[[f64; 2]; 2]>,
     pub periods: [Option<f64>; 2],
     pub limits: Limits,
-    /// Whether the nodes may lie off the carrier. See [`FaceOutput`].
-    pub off_carrier_nodes: bool,
-    pub skip_collapsed: bool,
-    /// How far the triangles may miss the carrier, in millimetres.
-    pub target: f64,
     /// Whether to take the sense flag as wrong where it alone tells the face
     /// from the rest of its surface. See [`misread`].
     pub misread: bool,
@@ -259,14 +254,7 @@ pub(super) fn draw(
     let mut by_flag = false;
     for mut nodes in region.boundaries {
         let charts = (periods, region.limits);
-        by_flag |= through_poles(
-            &mut nodes,
-            sense,
-            charts,
-            (carrier, region.target),
-            options,
-            dec,
-        )?;
+        by_flag |= through_poles(&mut nodes, sense, charts, (carrier, chord), options, dec)?;
         let [first, last] = [nodes[0], nodes[nodes.len() - 1]];
         let winds = periods.into_iter().enumerate().any(|(axis, period)| {
             period.is_some_and(|period| {
@@ -290,7 +278,7 @@ pub(super) fn draw(
             &mut loops,
             sense,
             charts,
-            (carrier, region.target),
+            (carrier, chord),
             mesh,
             options,
             dec,
@@ -382,16 +370,11 @@ pub(super) fn draw(
             }
         }
     }
-    let cells = (options, region.target);
-    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, cells, dec)?;
+    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
     finish_face(
         FaceOutput {
             name: region.name,
             same_sense: region.same_sense,
-            skip_collapsed: region.skip_collapsed,
-            off_carrier_nodes: region.off_carrier_nodes,
-            by_crossing: true,
-            target: region.target,
         },
         &even,
         cdt,
@@ -480,7 +463,6 @@ impl<C: SurfaceSamples> Even<'_, C> {
 }
 
 impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
-    const EVEN: bool = true;
     fn reach(&self) -> Uv {
         self.third
     }
@@ -1652,9 +1634,6 @@ mod tests {
                 natural: None,
                 periods: [Some(TAU), (ring > 0.0).then_some(TAU)],
                 limits: [None; 2],
-                off_carrier_nodes: true,
-                skip_collapsed: false,
-                target: 0.01,
                 misread: false,
             };
             let drawn = draw(region, &carrier, |_, _| Ok(false), &mut mesh, &options, dec);

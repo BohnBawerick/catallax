@@ -1,6 +1,6 @@
 # Drawing faces that turn round on themselves
 
-How `preview_tolerant_body` and `preview_numerical_body` open a face on a surface that closes on itself, and what is still written by hand. The code is `crates/catallax-mesh/src/preview/region.rs`.
+How `preview_tolerant_body`, `preview_numerical_body` and `preview_step` open a face on a surface that closes on itself, and what is still written by hand. The code is `crates/catallax-mesh/src/preview/region.rs`.
 
 ## Method
 
@@ -23,7 +23,7 @@ Root cause: a face reaches the drawing with its periods, its poles and its turns
 | A ring whose holes block every straight line round it both ways | `region.rs`, `around_holes` | One such line exists. Without it the face is left out with its reason. |
 | Two rims written as one boundary | `numerical.rs`, `pass` | Every edge of the boundary is closed. |
 | Which turn a trim runs on | `tolerant.rs`, `build_once`; `numerical.rs`, `boundary` | Neighbouring samples lie less than half a turn apart. |
-| The preview read straight from the file | `imported.rs`, `face_mesh` | No boundary crosses a seam; one that does is refused. |
+| The preview read straight from the file | `imported.rs`, `face_mesh` | Its charts name their periods but not their poles, so a ball face with one rim or with holes alone is refused. |
 
 The general method is one rule that takes any periodic domain and its poles to a common chart, once, where the surface is read:
 

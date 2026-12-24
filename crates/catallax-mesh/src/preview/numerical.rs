@@ -84,7 +84,9 @@ fn within(
         let description = describe_numerical_body(
             body,
             &DisplayOptions {
-                chord_tolerance: options.chord_tolerance.to_f64_nearest()
+                // An eighth of the target, as every other sampled edge: a
+                // straight-walled face takes no other points.
+                chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.125
                     / f64::from(1 << (2 * round)),
                 max_edge_points: options.max_vertices.saturating_add(count.saturating_mul(2)),
             },
@@ -188,9 +190,6 @@ fn pass(
                 natural: natural.then_some(face.bounds),
                 periods: face.periods,
                 limits,
-                off_carrier_nodes: true,
-                skip_collapsed: false,
-                target: chord,
                 misread: false,
             },
             &carrier,

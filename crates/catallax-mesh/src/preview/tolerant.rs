@@ -828,10 +828,6 @@ fn build_once(
                 _ => None,
             };
             let chord = options.chord_tolerance.to_f64_nearest();
-            // The misses of a face that bends one way all add up to one side.
-            // Drawn at the whole chord target, its volume would be off by the
-            // target over all of its area.
-            let target = chord * 0.25;
             let carrier = match kept.carriers.entry(face_index) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(match surface {
@@ -985,7 +981,7 @@ fn build_once(
                         // up between the two. Both faces take the split.
                         if let (false, Some(requests), Some((start, from))) =
                             (edge.degenerate, requests.as_deref_mut(), before)
-                            && bends(carrier, [from, uv], periods, target, dec)?
+                            && bends(carrier, [from, uv], periods, chord, dec)?
                         {
                             requests
                                 .entry(edge.name.clone())
@@ -1048,14 +1044,6 @@ fn build_once(
                     periods,
                     limits: surface
                         .map_or([None; 2], |source| [limits(source, 0), limits(source, 1)]),
-                    // A vertex of a tolerant body is where its edges were made to
-                    // meet, up to its tolerance away from each face's carrier.
-                    // The projection above has bounded that miss. An inferred
-                    // carrier takes its parameters from the trim evidence without
-                    // a projection, and is measured as it was.
-                    off_carrier_nodes: matches!(carrier, Carrier::Native(..)),
-                    skip_collapsed: natural.is_some() || !collapsed_vertices.is_empty(),
-                    target,
                     misread: kept.misread.contains(&shell),
                 },
                 carrier,

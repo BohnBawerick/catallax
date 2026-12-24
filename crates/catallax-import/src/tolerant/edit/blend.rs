@@ -925,6 +925,7 @@ fn replace(
     // The curves across the strip's ends: the edge, by run edge and end.
     let mut caps: Vec<[Option<usize>; 2]> = vec![[None, None]; parts.len()];
     let mut ends_done: Vec<(usize, [usize; 2], usize)> = Vec::new();
+    let mut moved: Vec<usize> = Vec::new();
     // A cap's edge goes into the face at the end of the run.
     let mut inserts: Vec<(usize, usize, usize, usize)> = Vec::new();
     for n in 0..parts.len() {
@@ -1012,8 +1013,20 @@ fn replace(
                 let (p, q) = (third(x, parts[n].faces[0]), third(y, parts[n].faces[1]));
                 match (p, q) {
                     (Some(p), Some(q)) if p == q && x != y => {
-                        made[0] = cut_back(solid, &parts[n], 0, x, v)?;
-                        made[1] = cut_back(solid, &parts[n], 1, y, v)?;
+                        let end = &before.faces[p].surface;
+                        for (i, beside) in [x, y].into_iter().enumerate() {
+                            made[i] = end_on(
+                                solid,
+                                &before,
+                                &parts[n].strip.rails[i],
+                                [e.range[k], e.range[1 - k]],
+                                end,
+                                beside,
+                                v,
+                                &kind,
+                            )?;
+                            moved.push(beside);
+                        }
                         inserts.push((p, v, x, y));
                     }
                     _ => {
@@ -1076,6 +1089,7 @@ fn replace(
         }
     }
     fresh.extend(cut.iter().map(|(edge, ..)| *edge));
+    fresh.extend(moved);
     // The rails, and the faces beside the run.
     for (n, part) in parts.iter().enumerate() {
         let mut row_uses: Vec<Use> = Vec::new();
@@ -1209,6 +1223,69 @@ fn replace(
         }
     }
     Ok(())
+}
+
+/// Moves the end of an edge beside the run to the point where a contact curve
+/// meets the face at the run's end. The edge grows where the strip ends on a
+/// step, and shrinks otherwise.
+#[allow(clippy::too_many_arguments)]
+fn end_on(
+    solid: &mut Solid,
+    before: &Solid,
+    rail: &Curve,
+    [from, to]: [f64; 2],
+    end: &Surface,
+    edge: usize,
+    v: usize,
+    kind: &Blend,
+) -> Result<usize, Refusal> {
+    let mut t = from;
+    let mut held = false;
+    for _ in 0..50 {
+        let (p, d) = rail.at(t);
+        let foot = end.foot(p, None);
+        let slope = dot(foot.normal, d);
+        if slope.abs() < 1e-9 * norm(d) {
+            break;
+        }
+        // One step goes no farther than the edge is long.
+        let step = (foot.signed / slope).clamp(-(to - from).abs(), (to - from).abs());
+        t -= step;
+        held = foot.signed.abs() < 1e-9;
+        if held && step.abs() * norm(d) < 1e-12 {
+            break;
+        }
+    }
+    if !held {
+        return Err(kind.end("the strip does not reach the face at its end"));
+    }
+    let p = rail.point(t);
+    let e = &before.edges[edge];
+    let k = usize::from(e.ends[0] != v);
+    let (own, far) = (e.range[k], e.range[1 - k]);
+    let at = e.curve.refine(p, e.curve.project(p, own), None);
+    let gap = dist(e.curve.point(at), p);
+    if gap > 1e-5 + 2.0 * e.tol {
+        return Err(kind.end(format!(
+            "the strip misses the edge beside it by {gap:.2e} mm"
+        )));
+    }
+    if (far - at) * (far - own) <= 0.0 {
+        let l = dist(e.curve.point(own), e.curve.point(far));
+        return Err(kind.large(format!(
+            "the strip runs past the whole of a neighbouring edge {l:.4} mm long"
+        )));
+    }
+    solid.vertices.push(Vertex { p, tol: gap });
+    let made = solid.vertices.len() - 1;
+    // The other end may have moved already.
+    let own = &mut solid.edges[edge];
+    own.range[k] = at;
+    own.ends[k] = made;
+    if own.range[1] <= own.range[0] {
+        return Err(kind.large("two strips meet on an edge between them"));
+    }
+    Ok(made)
 }
 
 /// The section's own arc or line between its two points, and whether it runs

@@ -581,7 +581,7 @@ impl Patch {
                 })
                 .collect();
             let mut own = self.knots[i].clone();
-            while own.iter().filter(|k| k.total_cmp(&&cut).is_eq()).count() < p {
+            while own.iter().filter(|k| k.total_cmp(&cut).is_eq()).count() < p {
                 let k = own.iter().rposition(|k| *k <= cut).expect("a knot below");
                 line = (0..=line.len())
                     .map(|j| {

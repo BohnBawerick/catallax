@@ -412,6 +412,41 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         }))
     }
 
+    /// Ends each boundary on the place it started from, some whole turns on.
+    ///
+    /// Its first and last nodes are one point, each found on the surface from its
+    /// own side, so their places can differ by a little more than whole turns.
+    /// Only at a pole does one point have places that have nothing to do with
+    /// each other.
+    pub(super) fn close(
+        &self,
+        boundaries: &[Vec<Node>],
+        dec: &mut Decider,
+    ) -> Result<Vec<Vec<Node>>, Refusal> {
+        let mut closed = boundaries.to_vec();
+        for ring in &mut closed {
+            let (first, end) = (ring[0].uv, ring.len() - 1);
+            let last = ring[end].uv;
+            if self.at_pole(first, dec)?.is_some() {
+                continue;
+            }
+            let whole: Uv = std::array::from_fn(|axis| {
+                self.periods[axis].map_or(0.0, |period| {
+                    ((last[axis] - first[axis]) / period).round() * period
+                })
+            });
+            let place = [first[0] + whole[0], first[1] + whole[1]];
+            let near = |axis: usize| {
+                self.periods[axis]
+                    .is_none_or(|period| (last[axis] - place[axis]).abs() <= period * 0.05)
+            };
+            if near(0) && near(1) {
+                ring[end].uv = place;
+            }
+        }
+        Ok(closed)
+    }
+
     /// The whole turns a boundary makes along each axis before it is back.
     #[expect(clippy::cast_possible_truncation)]
     fn turns(&self, ring: &[Node]) -> [i64; 2] {

@@ -100,9 +100,9 @@ fn outline<C: SurfaceSamples>(
         .vertex
         .map(|(at, tolerance)| (mesh.positions[at], tolerance));
     let turns = region.periods.iter().any(Option::is_some);
-    let read = |sense: bool, dec: &mut Decider| {
-        surface.read(&region.boundaries, sense, vertex, options, dec)
-    };
+    let boundaries = surface.close(&region.boundaries, dec)?;
+    let read =
+        |sense: bool, dec: &mut Decider| surface.read(&boundaries, sense, vertex, options, dec);
     let told = read(sense, dec)?;
     let other = if turns { read(!sense, dec)? } else { None };
     let choice = told.is_some() && other.is_some() && surface.closed();

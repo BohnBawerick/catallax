@@ -993,7 +993,16 @@ fn drawn_right(route: Route) {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(cell) = cells.get(i) else { break };
-                    if let Some(fault) = cell.fault() {
+                    let start = std::time::Instant::now();
+                    let fault = cell.fault();
+                    eprintln!(
+                        "TIME {:?} {:?} {:?} {}",
+                        cell.route,
+                        cell.form,
+                        cell.outline,
+                        start.elapsed().as_millis()
+                    );
+                    if let Some(fault) = fault {
                         wrong
                             .lock()
                             .unwrap()

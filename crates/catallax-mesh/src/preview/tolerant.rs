@@ -86,14 +86,20 @@ impl NativeChart {
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         self.seams.map(|seam| seam.map(|[_, width]| width))
     }
-    /// A parameter past either end of a closed axis is read one turn back.
-    /// Parameters inside the axis are left exactly as they are.
+    /// A parameter past either end of a closed axis is read one turn back, and
+    /// one past an open end by rounding alone at that end. Parameters inside the
+    /// axis are left exactly as they are.
     fn wrap(&self, mut uv: Uv) -> Uv {
-        for (value, seam) in uv.iter_mut().zip(self.seams) {
-            if let Some([low, width]) = seam
-                && !(low..=low + width).contains(value)
-            {
-                *value = low + (*value - low).rem_euclid(width);
+        for ((value, seam), limits) in uv.iter_mut().zip(self.seams).zip(self.limits) {
+            if let Some([low, width]) = seam {
+                if !(low..=low + width).contains(value) {
+                    *value = low + (*value - low).rem_euclid(width);
+                }
+            } else if let Some([low, high]) = limits {
+                let slack = 1e-12 * (high - low + low.abs());
+                if (low - slack..=high + slack).contains(value) {
+                    *value = value.clamp(low, high);
+                }
             }
         }
         uv

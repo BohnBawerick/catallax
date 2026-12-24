@@ -288,6 +288,15 @@ impl SourceChart {
                 if found.1 > tolerance && previous.is_some() {
                     found = chart.project(p, None, dec)?;
                 }
+                // The search stops where it is near enough for a fit. A trim is
+                // read as closely as the surface can be.
+                while found.1 > 0.0 {
+                    let closer = chart.project(p, Some(found.0), dec)?;
+                    if closer.1 > found.1 * 0.5 {
+                        break;
+                    }
+                    found = closer;
+                }
                 return if found.1 <= tolerance {
                     Ok(found.0)
                 } else {
@@ -306,14 +315,24 @@ impl SourceChart {
             .into_iter()
             .chain((0..3).flat_map(|i| (0..3).map(move |j| [i as f64 * 0.5, j as f64 * 0.5])));
         for mut uv in seeds {
+            // The nearest place so far. Once within the tolerance, the search
+            // goes on for as long as it halves what is left: how closely a trim
+            // is read has nothing to do with how finely it is drawn.
+            let mut best: Option<(f64, Uv)> = None;
             for _ in 0..24 {
                 dec.check_deadline()?;
                 let u = parameter(uv[0], domain[0])?;
                 let v = parameter(uv[1], domain[1])?;
                 let jet = s.jet_box([&u, &u], [&v, &v], BITS, dec)?;
                 let residual = sub(p, chart::position(&jet.value)?);
-                if norm(residual) <= tolerance {
-                    return Ok(uv);
+                let left = norm(residual);
+                if let Some((least, at)) = best
+                    && left > least * 0.5
+                {
+                    return Ok(at);
+                }
+                if left <= tolerance {
+                    best = Some((left, uv));
                 }
                 let a = chart::position(&jet.first[0])?.map(|x| x * scale[0]);
                 let b = chart::position(&jet.first[1])?.map(|x| x * scale[1]);
@@ -331,6 +350,9 @@ impl SourceChart {
                     break;
                 }
                 uv = next;
+            }
+            if let Some((_, at)) = best {
+                return Ok(at);
             }
         }
         Err(failure(

@@ -288,25 +288,27 @@ fn curve(graph: &mut Graph, edge: &Edge) -> Result<usize, IgesError> {
             graph.add(110, 0, rows)
         }
         Curve::Circle { frame, radius } => {
+            // The arc starts on the reference direction, so that its start
+            // gives the radius as it is.
+            let (s, c) = from.sin_cos();
             let mut rows = Vec::with_capacity(12);
             for i in 0..3 {
+                let (x, y) = (frame.x[i], frame.y[i]);
                 rows.extend(numbers(&[
-                    frame.x[i],
-                    frame.y[i],
+                    c * x + s * y,
+                    c * y - s * x,
                     frame.z[i],
                     frame.origin[i],
                 ])?);
             }
             let placed = graph.add(124, 0, rows);
-            let at = |t: f64| [radius * t.cos(), radius * t.sin()];
-            // A closed circle starts and ends at the same digits.
-            let start = at(from);
             let end = if edge.ends[0] == edge.ends[1] {
-                start
+                [*radius, 0.0]
             } else {
-                at(to)
+                let (s, c) = (to - from).sin_cos();
+                [radius * c, radius * s]
             };
-            let rows = numbers(&[0.0, 0.0, 0.0, start[0], start[1], end[0], end[1]])?;
+            let rows = numbers(&[0.0, 0.0, 0.0, *radius, 0.0, end[0], end[1]])?;
             let id = graph.add(100, 0, rows);
             graph.entities[index(id)].transform = placed;
             id

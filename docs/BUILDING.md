@@ -58,9 +58,9 @@ The merge replay, the rebuild corpus, the release replay, edit speed, display an
 | Grade | What it covers | Fails the check |
 | --- | --- | --- |
 | same | Identical | No |
-| better | Now answered or exact, a tighter bound, a mark gone, another file written, less work | No, listed |
+| better | Now answered or exact, a tighter bound, a mark gone, another file written, less work in edit speed | No, listed |
 | changed | Digits, order, labels, another refusal code, other face or edge counts on the same shape, an old number the measured file proves false | No, listed |
-| worse | Something the answer stated is refused, missing, looser or no longer true, or cost more work | Without an entry |
+| worse | Something the answer stated is refused, missing, looser or no longer true, a refusal is now for work, or an operation cost more work in edit speed | Without an entry |
 | disputed | The two answers cannot both hold, and nothing measured says which one is right | Without an entry |
 | wrong | An internal error, two kernels that disagree, an invalid STEP file, a STEP file that contradicts the numbers stated with it, one more than 1e-7 mm away in an answer called exact, a new number with no STEP file to check it, or a statement of an unknown kind | Always |
 

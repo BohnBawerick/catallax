@@ -788,14 +788,33 @@ fn regions(
                     forward: !d.forward,
                 }),
         );
-        let parted = |share: f64| {
-            let ways: Vec<V> = all.iter().map(|d| way(*d, share)).collect();
-            ways.iter()
-                .enumerate()
-                .all(|(i, a)| ways[i + 1..].iter().all(|b| dist(*a, *b) > 4.0 * FIT))
+        // Lines and conics are exact. A fitted curve leaves in its own true
+        // direction and may stray by FIT farther on, so it is told from its
+        // neighbour by a clear angle, or by a gap wider than it strays.
+        let stray = |d: &Dart| match &*pieces[d.piece].curve {
+            Curve::Spline(_) => 2.0 * FIT,
+            _ => 1e-12,
         };
-        let shares = [0.004, 0.02, 0.08, 0.25];
-        let share = shares.into_iter().find(|s| parted(*s)).unwrap_or(shares[0]);
+        let parted = |share: f64| {
+            let ways: Vec<(V, f64)> = all.iter().map(|d| (way(*d, share), stray(d))).collect();
+            ways.iter().enumerate().all(|(i, (a, x))| {
+                ways[i + 1..]
+                    .iter()
+                    .all(|(b, y)| turn(n, *a, *b).abs() > 1e-3 || dist(*a, *b) > x + y)
+            })
+        };
+        // No two cross between the corner and where the shortest ends, so the
+        // order is the same all the way to it.
+        let shares = (0..8).map(|k| 0.004 * f64::from(1 << k));
+        let Some(share) = shares.into_iter().find(|s| parted(*s)) else {
+            return Err(refuse(
+                "tolerant.section",
+                format!(
+                    "two curves leave a corner too close together near ({:.4}, {:.4}, {:.4})",
+                    p[0], p[1], p[2]
+                ),
+            ));
+        };
         let way = |d: Dart| way(d, share);
         let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
         for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {

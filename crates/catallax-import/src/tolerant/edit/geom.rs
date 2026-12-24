@@ -593,10 +593,11 @@ impl Curve {
             }),
         })
     }
-    /// The length of a part, from the chords between its samples.
+    /// The length of the curve's part between two parameters, by its chords.
     pub fn length(&self, range: [f64; 2]) -> f64 {
+        let ends = [range[0].min(range[1]), range[0].max(range[1])];
         let points: Vec<V> = self
-            .samples(range)
+            .samples(ends)
             .into_iter()
             .map(|t| self.point(t))
             .collect();

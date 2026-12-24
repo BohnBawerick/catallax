@@ -75,6 +75,10 @@ impl Section {
 /// they are compared in, and count as one.
 const SAME: f64 = 1e-7;
 
+/// Surfaces that go no deeper into each other than this touch, and share no
+/// curve there: the distance at which two edges or corners are one.
+const TOUCH: f64 = super::boolean::JOIN;
+
 /// The half plane section of a surface of revolution.
 enum Profile {
     /// All radii at one height.
@@ -132,7 +136,7 @@ fn shared(a: &Profile, b: &Profile) -> Vec<[f64; 2]> {
         | (Profile::Round { r, h, radius }, Profile::Level(at)) => {
             let d = at - h;
             let half = radius * radius - d * d;
-            if half > 0.0 {
+            if d.abs() < radius - TOUCH {
                 out.extend([[r + half.sqrt(), *at], [r - half.sqrt(), *at]]);
             }
         }
@@ -150,7 +154,7 @@ fn shared(a: &Profile, b: &Profile) -> Vec<[f64; 2]> {
             let b = 2.0 * (e * slope - h);
             let c = e * e + h * h - radius * radius;
             let d = b * b - 4.0 * a * c;
-            if d > 0.0 {
+            if (e + slope * h).abs() / a.sqrt() < radius - TOUCH && d > 0.0 {
                 for s in [d.sqrt(), -d.sqrt()] {
                     let x = (s - b) / (2.0 * a);
                     out.push([q + slope * x, x]);
@@ -167,7 +171,7 @@ fn shared(a: &Profile, b: &Profile) -> Vec<[f64; 2]> {
         ) => {
             let (dr, dh) = (q - r, k - h);
             let d = dr.hypot(dh);
-            if d > 1e-9 {
+            if d > 1e-9 && d < radius + s - TOUCH && d > (radius - s).abs() + TOUCH {
                 let x = (d * d + radius * radius - s * s) / (2.0 * d);
                 let y = radius * radius - x * x;
                 if y > 0.0 {
@@ -229,7 +233,7 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
             if c.abs() * size < SAME {
                 let n = unit(along(p.z, f.z, -c))?;
                 let d = dot(sub(p.o, f.o), n);
-                if d.abs() >= *r {
+                if d.abs() >= *r - TOUCH {
                     return Some(Vec::new());
                 }
                 let foot = along(f.o, n, d);
@@ -304,7 +308,7 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
             let off = sub(g.o, f.o);
             let off = along(off, f.z, -dot(off, f.z));
             let d = norm(off);
-            if d >= r + s || d <= (r - s).abs() || d < 1e-12 {
+            if d >= r + s - TOUCH || d <= (r - s).abs() + TOUCH || d < 1e-12 {
                 return Some(Vec::new());
             }
             let u = mul(off, 1.0 / d);
@@ -320,6 +324,134 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
         }
         _ => None,
     }
+}
+
+/// Points where two surfaces touch without going through each other, inside a
+/// box: several along a line or a circle. Pairs with no closed form are read
+/// by [`sections`].
+fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
+    let size = bounds.size().max(1.0);
+    let center = super::geom::mid(bounds.low, bounds.high);
+    let near = |x: f64| x.abs() <= TOUCH;
+    let along_line = |o: V, d: V| -> Vec<V> {
+        bounds.clip(o, d).map_or(Vec::new(), |[from, to]| {
+            (0..=8)
+                .map(|k| {
+                    along(
+                        o,
+                        d,
+                        from + (to - from) * (0.03 + 0.94 * f64::from(k) / 8.0),
+                    )
+                })
+                .collect()
+        })
+    };
+    // One axis for both: the half plane sections touch at a radius and height.
+    let axis = a.axis().or_else(|| b.axis()).or_else(|| match (a, b) {
+        (Surface::Sphere { f, .. }, Surface::Sphere { f: g, .. }) => {
+            unit(sub(g.o, f.o)).map(|z| (f.o, z))
+        }
+        (Surface::Sphere { f, .. }, Surface::Plane(g))
+        | (Surface::Plane(g), Surface::Sphere { f, .. }) => Some((f.o, g.z)),
+        _ => None,
+    });
+    if let Some((o, z)) = axis
+        && let (Some(p), Some(q)) = (profile(a, o, z, size), profile(b, o, z, size))
+    {
+        let mut at: Vec<[f64; 2]> = Vec::new();
+        match (&p, &q) {
+            (Profile::Level(level), Profile::Round { r, h, radius })
+            | (Profile::Round { r, h, radius }, Profile::Level(level))
+                if near((level - h).abs() - radius) =>
+            {
+                at.push([*r, *level]);
+            }
+            (Profile::Slant { r: q, slope }, Profile::Round { r, h, radius })
+            | (Profile::Round { r, h, radius }, Profile::Slant { r: q, slope }) => {
+                // The foot of the round's center on the line, on both sides
+                // of the axis.
+                let long = slope * slope + 1.0;
+                for r in [*r, -r] {
+                    let x = (h - slope * (q - r)) / long;
+                    let foot = [q + slope * x, x];
+                    if near((foot[0] - r).hypot(foot[1] - h) - radius) {
+                        at.push(foot);
+                    }
+                }
+            }
+            (
+                Profile::Round { r, h, radius },
+                Profile::Round {
+                    r: q,
+                    h: k,
+                    radius: s,
+                },
+            ) => {
+                let (dr, dh) = (q - r, k - h);
+                let d = dr.hypot(dh);
+                if d > 1e-9 && (near(d - radius - s) || near(d - (radius - s).abs())) {
+                    let way = if near(d - radius - s) || radius > s {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    at.push([r + way * radius * dr / d, h + way * radius * dh / d]);
+                }
+            }
+            _ => {}
+        }
+        return at
+            .into_iter()
+            .filter_map(|[r, h]| Some((r, Frame::new(along(o, z, h), z, None)?)))
+            .flat_map(|(r, f)| {
+                (0..16).map(move |k| {
+                    let (s, c) = libm::sincos(0.3 + f64::from(k) * std::f64::consts::PI / 8.0);
+                    f.point([r * c, r * s, 0.0])
+                })
+            })
+            .collect();
+    }
+    match (a, b) {
+        (Surface::Plane(p), Surface::Cylinder { f, r })
+        | (Surface::Cylinder { f, r }, Surface::Plane(p))
+            if dot(p.z, f.z).abs() * size < SAME =>
+        {
+            let d = dot(sub(p.o, f.o), p.z);
+            if near(d.abs() - r) {
+                return along_line(along(f.o, p.z, d), f.z);
+            }
+        }
+        (Surface::Plane(p), Surface::Cone { f, r, slope })
+        | (Surface::Cone { f, r, slope }, Surface::Plane(p)) => {
+            // Along a generator: the plane holds the apex, and leans from the
+            // axis as the cone does.
+            let apex = along(f.o, f.z, -r / slope);
+            let c = dot(p.z, f.z);
+            let lean = slope.abs() / slope.hypot(1.0);
+            if near(dot(sub(p.o, apex), p.z))
+                && ((c.abs() - lean) * size).abs() < TOUCH
+                && let Some(d) = unit(along(f.z, p.z, -c))
+            {
+                return along_line(along(center, p.z, dot(sub(apex, center), p.z)), d)
+                    .into_iter()
+                    .map(|q| along(apex, d, dot(sub(q, apex), d)))
+                    .collect();
+            }
+        }
+        (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: s })
+            if norm(cross(f.z, g.z)) * size < SAME =>
+        {
+            let off = sub(g.o, f.o);
+            let off = along(off, f.z, -dot(off, f.z));
+            let d = norm(off);
+            if d > 1e-9 && (near(d - r - s) || near(d - (r - s).abs())) {
+                let way = if near(d - r - s) || r > s { 1.0 } else { -1.0 };
+                return along_line(along(f.o, off, way * r / d), f.z);
+            }
+        }
+        _ => {}
+    }
+    Vec::new()
 }
 
 /// Two surfaces while a point is walked on both.
@@ -399,6 +531,12 @@ fn follows(step: &Step, ahead: V, h: f64, angle: f64) -> bool {
     dist(step.p, ahead) <= 0.6 * angle * h
 }
 
+/// Whether a point is on the step from another, and not beside it.
+fn on_way(from: &Step, p: V, h: f64) -> bool {
+    let ahead = along(from.p, from.t, dot(sub(p, from.p), from.t));
+    dist(p, ahead) <= 0.1 * h
+}
+
 /// Walks from a point until the curve closes or leaves the box.
 fn trace(
     walk: &mut Walk<'_>,
@@ -424,9 +562,14 @@ fn trace(
             let mut next = None;
             while h > 1e-7 {
                 let ahead = along(at.p, at.t, way * h);
-                if let Some(step) = walk.settle(ahead, Some(at.t))
+                if let Some(mut step) = walk.settle(ahead, Some(at.t))
                     && follows(&step, ahead, h, 0.1)
                 {
+                    // Past a point where the surfaces touch, their shared
+                    // direction points back.
+                    if dot(step.t, at.t) < 0.0 {
+                        step.t = mul(step.t, -1.0);
+                    }
                     let turn = dot(step.t, at.t);
                     if turn > 0.995 {
                         next = Some((step, turn));
@@ -461,7 +604,7 @@ fn trace(
             if way > 0.0
                 && path.len() > 2
                 && dist(step.p, start.p) < 1.5 * h
-                && dot(step.t, start.t) > 0.9
+                && on_way(&at, start.p, h)
                 && dot(sub(start.p, at.p), at.t) > 0.0
                 && dot(sub(start.p, step.p), step.t) <= 1e-9
             {
@@ -617,6 +760,7 @@ fn dips(
     other: &Surface,
     rows: &[Vec<(Uv, V)>],
     signs: &[Vec<Option<f64>>],
+    touch: &mut Vec<V>,
     dec: &mut Decider,
 ) -> Result<Vec<V>, Refusal> {
     let mut found = Vec::new();
@@ -645,6 +789,7 @@ fn dips(
             }
             let (mut uv, mut low) = (rows[i][j].0, here);
             let mut at = rows[i][j].1;
+            let mut through = false;
             'down: while wide > 1e-7 && low.abs() <= 2.0 * wide {
                 dec.charge_work(8)?;
                 let mut better = None;
@@ -674,6 +819,7 @@ fn dips(
                     if (foot.signed > 0.0) != (low > 0.0) {
                         let s = low / (low - foot.signed);
                         found.push(along(at, sub(q, at), s));
+                        through = true;
                         break 'down;
                     }
                     if foot.signed.abs()
@@ -690,22 +836,27 @@ fn dips(
                     }
                 }
             }
+            if !through && low.abs() <= TOUCH {
+                touch.push(at);
+            }
         }
     }
     Ok(found)
 }
 
 /// The curves two surfaces share inside a box. `known` are points already
-/// found on both.
+/// found on both. Points where they only touch are added to `touch`.
 pub(crate) fn sections(
     a: &Surface,
     b: &Surface,
     bounds: &Bounds,
     known: &[V],
+    touch: &mut Vec<V>,
     dec: &mut Decider,
 ) -> Result<Vec<Section>, Refusal> {
     dec.charge_work(4)?;
     if let Some(found) = closed_form(a, b, bounds) {
+        touch.extend(touches(a, b, bounds));
         return Ok(found);
     }
     let size = bounds.size();
@@ -725,7 +876,6 @@ pub(crate) fn sections(
     let n = 20;
     let rows = grid(over, bounds, n);
     dec.charge_work((rows.len() * (n + 1)) as u64)?;
-    let mut seed = None;
     let near = bounds.grown(0.2 * size);
     let signs: Vec<Vec<Option<f64>>> = rows
         .iter()
@@ -735,9 +885,7 @@ pub(crate) fn sections(
                     if !near.holds(*p) {
                         return None;
                     }
-                    let patch = matches!(other, Surface::Patch(_));
-                    let foot = other.foot(*p, seed.filter(|_| patch));
-                    seed = (!foot.border).then_some(foot.uv);
+                    let foot = other.foot(*p, None);
                     (!foot.border).then_some(foot.signed)
                 })
                 .collect()
@@ -758,7 +906,7 @@ pub(crate) fn sections(
             }
         }
     }
-    starts.extend(dips(over, other, &rows, &signs, dec)?);
+    starts.extend(dips(over, other, &rows, &signs, touch, dec)?);
     let largest = (size / 12.0).max(1e-4);
     let mut out: Vec<Section> = Vec::new();
     let wide = bounds.grown(1e-3 * size + 1e-6);

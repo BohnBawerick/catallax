@@ -55,6 +55,10 @@ pub(crate) struct Solid {
     pub vertices: Vec<Vertex>,
     pub edges: Vec<Edge>,
     pub faces: Vec<Face>,
+    /// Where the boundary touches itself without sharing an edge, so that the
+    /// body, or the gap between two lumps, has no thickness there: one point
+    /// for each contact of two faces.
+    pub touches: Vec<V>,
 }
 
 /// Where a point is on a face.
@@ -344,6 +348,67 @@ impl<'a> Read<'a> {
             }
         }
         best.map(|(_, q, n)| (q, n))
+    }
+
+    /// Whether separate sheets of the boundary meet at a point: faces there
+    /// that no edge through the point joins.
+    pub fn touches_itself(&self, q: V) -> bool {
+        const NEAR: f64 = 1e-5;
+        let mut sheets: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        for face in 0..self.solid.faces.len() {
+            let f = &self.solid.faces[face];
+            if !self.boxes[face].grown(NEAR).holds(q)
+                || f.surface.foot(q, None).signed.abs() > NEAR
+                || self.place(face, q, NEAR) == Place::Out
+            {
+                continue;
+            }
+            let mut faces = vec![face];
+            let mut edges: Vec<usize> = f
+                .loops
+                .iter()
+                .flatten()
+                .map(|u| u.edge)
+                .filter(|e| self.chords[*e].bounds.grown(NEAR).holds(q))
+                .filter(|e| self.nearest_on(*e, q).gap <= NEAR + self.solid.edges[*e].tol)
+                .collect();
+            // Join every sheet that has one of these edges.
+            sheets.retain(|(others, own)| {
+                let apart = own.iter().all(|e| !edges.contains(e));
+                if !apart {
+                    faces.extend(others);
+                    edges.extend(own);
+                }
+                apart
+            });
+            sheets.push((faces, edges));
+        }
+        sheets.len() > 1
+    }
+
+    /// The parts of a line inside the solid, in order. `None` where the line
+    /// grazes a face or meets an edge.
+    pub fn spans_inside(&self, o: V, dir: V) -> Option<Vec<[f64; 2]>> {
+        let dir = unit(dir)?;
+        let path = Curve::Line { o, d: dir };
+        let mut at: Vec<f64> = Vec::new();
+        for (i, face) in self.solid.faces.iter().enumerate() {
+            let Some([from, to]) = self.boxes[i].grown(1e-6).clip(o, dir) else {
+                continue;
+            };
+            for hit in super::roots::crossings(&path, [from - 1e-6, to + 1e-6], &face.surface, 1e-7)
+            {
+                match self.place(i, path.point(hit.t), 1e-6) {
+                    Place::Out => {}
+                    Place::In if hit.through => at.push(hit.t),
+                    _ => return None,
+                }
+            }
+        }
+        at.sort_by(f64::total_cmp);
+        at.len()
+            .is_multiple_of(2)
+            .then(|| at.chunks(2).map(|pair| [pair[0], pair[1]]).collect())
     }
 
     /// Whether a point is inside the solid, from the faces a ray crosses.
@@ -697,6 +762,7 @@ impl Solid {
                     continue;
                 };
                 self.edges.push(e.clone());
+                self.touches.push(at);
                 for k in [a, b] {
                     let (i, j, k) = uses[k];
                     self.faces[i].loops[j][k].edge = self.edges.len() - 1;
@@ -796,6 +862,7 @@ impl Solid {
     /// Adds another solid's shells beside this one's.
     pub fn append(&mut self, other: &Self) {
         let (v, e) = (self.vertices.len(), self.edges.len());
+        self.touches.extend(&other.touches);
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
             ends: edge.ends.map(|end| end + v),
@@ -825,6 +892,7 @@ impl Solid {
     pub fn placed(&self, map: &super::geom::Map) -> Self {
         let mirrors = map.mirrors();
         Self {
+            touches: self.touches.iter().map(|p| map.point(*p)).collect(),
             vertices: self
                 .vertices
                 .iter()

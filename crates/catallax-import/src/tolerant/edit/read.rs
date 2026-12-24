@@ -834,6 +834,7 @@ pub(crate) fn definition(
         vertices,
         edges,
         faces,
+        ..Solid::default()
     };
     settle(&mut solid)?;
     Ok(solid)
@@ -883,7 +884,8 @@ pub(crate) fn model(
                 let place = place.grown(1.0 + place.size());
                 let mut through: Vec<V> = known.iter().map(|v| solid.vertices[*v].p).collect();
                 through.push(witness);
-                let found = super::section::sections(&a, &b, &place, &through, dec)?;
+                let found =
+                    super::section::sections(&a, &b, &place, &through, &mut Vec::new(), dec)?;
                 let curve = found
                     .into_iter()
                     .find(|s| {

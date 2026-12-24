@@ -536,11 +536,18 @@ pub(crate) struct Patch {
     pub samples: Samples,
 }
 
-/// Points of a patch that a search for a foot starts from, and whether the
-/// patch closes on itself in each direction. Read once.
+/// A piece of a patch that is nearly flat, in a box that holds it.
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    bounds: Bounds,
+    middle: Uv,
+}
+
+/// The pieces of a patch that a search for a foot goes through, and whether
+/// the patch closes on itself in each direction. Read once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Samples {
-    points: std::sync::OnceLock<Vec<(Uv, V)>>,
+    cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
 }
 
@@ -696,38 +703,210 @@ impl Patch {
             samples: Samples::default(),
         }
     }
-    /// The parameters of the sample nearest a point.
-    fn near(&self, p: V) -> Uv {
-        let samples = self.samples.points.get_or_init(|| {
-            let domain = self.domain();
-            let steps: [Vec<f64>; 2] = std::array::from_fn(|i| {
-                let mut distinct: Vec<f64> = self.knots[i]
-                    .iter()
-                    .copied()
-                    .filter(|k| *k >= domain[i][0] && *k <= domain[i][1])
+    /// The control points of the patch over a part of one knot span in each
+    /// direction, as that part's own Bezier patch (Ramshaw, "Blossoming",
+    /// 1987). The part lies in their hull.
+    fn net(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<V>> {
+        let [p, q] = self.degree;
+        let blossom = |i: usize, mut d: Vec<[f64; 4]>, high: usize| {
+            let (degree, knots, s) = (self.degree[i], &self.knots[i], spans[i]);
+            for r in 1..=degree {
+                let t = part[i][usize::from(r <= high)];
+                for j in (r..=degree).rev() {
+                    let (from, to) = (knots[s + j - degree], knots[s + 1 + j - r]);
+                    let a = if to > from {
+                        (t - from) / (to - from)
+                    } else {
+                        0.0
+                    };
+                    d[j] = std::array::from_fn(|k| (1.0 - a) * d[j - 1][k] + a * d[j][k]);
+                }
+            }
+            d[degree]
+        };
+        let own = |a: usize, b: usize| {
+            let (c, w) = (
+                self.controls[a][b],
+                self.weights.as_ref().map_or(1.0, |w| w[a][b]),
+            );
+            [c[0] * w, c[1] * w, c[2] * w, w]
+        };
+        let rows: Vec<Vec<[f64; 4]>> = (0..=p)
+            .map(|a| {
+                let row: Vec<[f64; 4]> = (0..=q)
+                    .map(|b| own(spans[0] - p + a, spans[1] - q + b))
                     .collect();
-                distinct.dedup();
-                let n = if distinct.len() > 12 { 2 } else { 5 };
-                let mut all = Vec::new();
-                for pair in distinct.windows(2) {
-                    for k in 0..n {
-                        all.push(pair[0] + (pair[1] - pair[0]) * f64::from(k) / f64::from(n));
+                (0..=q).map(|high| blossom(1, row.clone(), high)).collect()
+            })
+            .collect();
+        (0..=p)
+            .map(|high| {
+                (0..=q)
+                    .map(|b| {
+                        let column: Vec<[f64; 4]> = rows.iter().map(|row| row[b]).collect();
+                        let c = blossom(0, column, high);
+                        [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    /// The patch in nearly flat pieces.
+    fn cells(&self) -> &[Cell] {
+        self.samples.cells.get_or_init(|| {
+            let count = [self.controls.len(), self.controls[0].len()];
+            let spans: [Vec<usize>; 2] = std::array::from_fn(|i| {
+                (self.degree[i]..count[i])
+                    .filter(|s| self.knots[i][s + 1] > self.knots[i][*s])
+                    .collect()
+            });
+            let mut stack: Vec<([usize; 2], [[f64; 2]; 2], usize)> = Vec::new();
+            for &a in &spans[0] {
+                for &b in &spans[1] {
+                    let part = [
+                        [self.knots[0][a], self.knots[0][a + 1]],
+                        [self.knots[1][b], self.knots[1][b + 1]],
+                    ];
+                    stack.push(([a, b], part, 0));
+                }
+            }
+            let mut out = Vec::new();
+            while let Some((spans, part, depth)) = stack.pop() {
+                let net = self.net(spans, part);
+                let mut bounds = Bounds::EMPTY;
+                // How far the net bends along each direction: its second
+                // differences against its size.
+                let mut bend = [0.0f64; 2];
+                for (a, row) in net.iter().enumerate() {
+                    for (b, c) in row.iter().enumerate() {
+                        bounds.take(*c);
+                        if a >= 2 {
+                            let d = sub(sub(*c, net[a - 1][b]), sub(net[a - 1][b], net[a - 2][b]));
+                            bend[0] = bend[0].max(norm(d));
+                        }
+                        if b >= 2 {
+                            let d = sub(sub(*c, row[b - 1]), sub(row[b - 1], row[b - 2]));
+                            bend[1] = bend[1].max(norm(d));
+                        }
                     }
                 }
-                all.push(domain[i][1]);
-                all
+                let bend: [f64; 2] = std::array::from_fn(|i| {
+                    bend[i] * (self.degree[i] * self.degree[i]) as f64 / 8.0
+                });
+                let i = usize::from(bend[1] > bend[0]);
+                let [from, to] = part[i];
+                let middle = part.map(|[a, b]| 0.5 * (a + b));
+                if bend[i] <= 0.1 * bounds.size() || depth >= 12 {
+                    out.push(Cell { bounds, middle });
+                    continue;
+                }
+                for half in [[from, middle[i]], [middle[i], to]] {
+                    let mut next = part;
+                    next[i] = half;
+                    stack.push((spans, next, depth + 1));
+                }
+            }
+            out
+        })
+    }
+    /// The parameters of the nearest point, and its distance.
+    ///
+    /// The search goes down from the middle of the piece whose box is
+    /// nearest, then from every other piece whose box is nearer than the best
+    /// point so far. A piece it leaves out has nothing nearer.
+    fn nearest(&self, p: V) -> (f64, Uv) {
+        let cells = self.cells();
+        let away = |cell: &Cell| {
+            let b = &cell.bounds;
+            let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
+            norm(off)
+        };
+        let gaps: Vec<f64> = cells.iter().map(away).collect();
+        let least = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+        let mut best = (f64::INFINITY, [0.0; 2]);
+        for (cell, gap) in cells.iter().zip(&gaps) {
+            if *gap <= least {
+                let found = self.descend(p, cell.middle);
+                if found.0 < best.0 {
+                    best = found;
+                }
+            }
+        }
+        for (cell, gap) in cells.iter().zip(&gaps) {
+            if *gap > least && *gap < best.0 - 1e-9 {
+                let found = self.descend(p, cell.middle);
+                if found.0 < best.0 {
+                    best = found;
+                }
+            }
+        }
+        best
+    }
+    /// The parameters of the nearest point that steps from a start lead to,
+    /// and its distance.
+    fn descend(&self, p: V, start: Uv) -> (f64, Uv) {
+        let domain = self.domain();
+        let closed = self.closed();
+        // A closed direction has no borders to stop at.
+        let into = |t: f64, i: usize| {
+            let [from, to] = domain[i];
+            if closed[i] && !(from..=to).contains(&t) {
+                from + (t - from).rem_euclid(to - from)
+            } else {
+                t.clamp(from, to)
+            }
+        };
+        let mut uv: Uv = std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
+        let mut best = (f64::INFINITY, uv);
+        for _ in 0..40 {
+            let (q, du, dv) = self.at(uv);
+            let off = sub(p, q);
+            let gap = norm(off);
+            if gap < best.0 {
+                best = (gap, uv);
+            }
+            // Gauss-Newton with the borders held.
+            let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
+            let (e, g) = (dot(off, du), dot(off, dv));
+            let held = [(uv[0], e, 0), (uv[1], g, 1)].map(|(t, s, i)| {
+                !closed[i] && ((t <= domain[i][0] && s <= 0.0) || (t >= domain[i][1] && s >= 0.0))
             });
-            steps[0]
-                .iter()
-                .flat_map(|&u| steps[1].iter().map(move |&v| [u, v]))
-                .map(|uv| (uv, self.at(uv).0))
-                .collect()
-        });
-        samples
-            .iter()
-            .min_by(|a, b| dist(a.1, p).total_cmp(&dist(b.1, p)))
-            .expect("a patch has samples")
-            .0
+            let step = match held {
+                [true, true] => break,
+                [true, false] => [0.0, if c > 0.0 { g / c } else { 0.0 }],
+                [false, true] => [if a > 0.0 { e / a } else { 0.0 }, 0.0],
+                _ => {
+                    let det = a * c - b * b;
+                    if det <= 1e-14 * a * c {
+                        [
+                            if a > 0.0 { e / a } else { 0.0 },
+                            if a > 0.0 || c <= 0.0 { 0.0 } else { g / c },
+                        ]
+                    } else {
+                        [(e * c - g * b) / det, (g * a - e * b) / det]
+                    }
+                }
+            };
+            let mut next = uv;
+            let mut share = 1.0;
+            for _ in 0..8 {
+                next = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
+                if dist(self.at(next).0, p) <= gap {
+                    break;
+                }
+                share *= 0.5;
+            }
+            let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
+            uv = next;
+            if moved < 1e-13 {
+                break;
+            }
+        }
+        let gap = dist(self.at(uv).0, p);
+        if gap < best.0 {
+            best = (gap, uv);
+        }
+        best
     }
 }
 
@@ -976,69 +1155,10 @@ impl Surface {
             Self::Patch(patch) => {
                 let domain = patch.domain();
                 let closed = patch.closed();
-                // A closed direction has no borders to stop at.
-                let into = |t: f64, i: usize| {
-                    let [from, to] = domain[i];
-                    if closed[i] && !(from..=to).contains(&t) {
-                        from + (t - from).rem_euclid(to - from)
-                    } else {
-                        t.clamp(from, to)
-                    }
+                let best = match seed {
+                    Some(start) => patch.descend(p, start),
+                    None => patch.nearest(p),
                 };
-                let start = seed.unwrap_or_else(|| patch.near(p));
-                let mut uv: Uv =
-                    std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
-                let mut best = (f64::INFINITY, uv);
-                for _ in 0..40 {
-                    let (q, du, dv) = patch.at(uv);
-                    let off = sub(p, q);
-                    let gap = norm(off);
-                    if gap < best.0 {
-                        best = (gap, uv);
-                    }
-                    // Gauss-Newton with the borders held.
-                    let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
-                    let (e, g) = (dot(off, du), dot(off, dv));
-                    let held = [(uv[0], e, 0), (uv[1], g, 1)].map(|(t, s, i)| {
-                        !closed[i]
-                            && ((t <= domain[i][0] && s <= 0.0) || (t >= domain[i][1] && s >= 0.0))
-                    });
-                    let step = match held {
-                        [true, true] => break,
-                        [true, false] => [0.0, if c > 0.0 { g / c } else { 0.0 }],
-                        [false, true] => [if a > 0.0 { e / a } else { 0.0 }, 0.0],
-                        _ => {
-                            let det = a * c - b * b;
-                            if det <= 1e-14 * a * c {
-                                [
-                                    if a > 0.0 { e / a } else { 0.0 },
-                                    if a > 0.0 || c <= 0.0 { 0.0 } else { g / c },
-                                ]
-                            } else {
-                                [(e * c - g * b) / det, (g * a - e * b) / det]
-                            }
-                        }
-                    };
-                    let mut next = uv;
-                    let mut share = 1.0;
-                    for _ in 0..8 {
-                        next = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
-                        if dist(patch.at(next).0, p) <= gap {
-                            break;
-                        }
-                        share *= 0.5;
-                    }
-                    let moved =
-                        norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
-                    uv = next;
-                    if moved < 1e-13 {
-                        break;
-                    }
-                }
-                let gap = dist(patch.at(uv).0, p);
-                if gap < best.0 {
-                    best = (gap, uv);
-                }
                 let border = (0..2).any(|i| {
                     !closed[i] && (best.1[i] <= domain[i][0] || best.1[i] >= domain[i][1])
                 });

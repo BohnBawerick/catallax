@@ -3,7 +3,7 @@
 
 use catallax_numbers::{
     Decider, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
-    with_operation_budget,
+    optional_work, with_operation_budget,
 };
 use catallax_recipe::StepId;
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -353,26 +353,17 @@ fn control_refusal(error: &Error) -> bool {
         || matches!(error, Error::Numerical(r) if r.code == "numbers.deadline")
 }
 
-/// The bodies the native admission still has to try: those no earlier
-/// admission took, less any that an edge's hard work cap refused (Checkpoint
-/// 2 decisions, section 4.2 step 8: "A hard per-edge work cap refuses by
+/// Whether an edge's hard work cap refused this body (Checkpoint 2
+/// decisions, section 4.2 step 8: "A hard per-edge work cap refuses by
 /// name").
-///
-/// The native admission measures a body again and gives each of its edges a
-/// fresh work allowance. A body whose refusal is the cap's has spent an
-/// edge's allowance already, so it is ended here, with its refusal, and its
-/// siblings go on. The check is of the body's own refusal. `control_refusal`
-/// stops every body and does not know the cap.
-fn still_to_admit(bodies: &[BodyOutcome]) -> Vec<bool> {
-    bodies
-        .iter()
-        .map(|body| {
-            body.tier == Tier::SurfaceBody
-                // A sheet that numerical admission took is settled.
-                && !matches!(body.storage, Storage::Numerical(_))
-                && !body.refusal.as_ref().is_some_and(admission::edge_work_cap)
-        })
-        .collect()
+fn edge_work_cap(error: &Error) -> bool {
+    matches!(error, Error::Numerical(refusal) if refusal.code == n::gap::WORK_CAP)
+}
+
+/// Whether no checked admission took the body. A sheet that numerical
+/// admission took is settled.
+fn unsettled(body: &BodyOutcome) -> bool {
+    body.tier == Tier::SurfaceBody && !matches!(body.storage, Storage::Numerical(_))
 }
 
 fn retain_surface(outcome: &mut BodyOutcome, error: Error) {
@@ -546,9 +537,25 @@ fn open_prepared(
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
     };
+    let recorded = parsed
+        .recorded_tolerance(&result.source.mm_per_unit)
+        .map(|record| record.tolerance_mm);
+    // Every body gets its tolerant solid first. That costs a little for each
+    // edge, whatever the shape, where the proofs after it can cost anything.
+    let before = current_operation_work().used;
+    let mut native = admission::admit(
+        Arc::clone(&parsed),
+        Arc::clone(&result.source),
+        angles,
+        admission::AdmissionPolicy::Opening(&vec![true; result.bodies.len()]),
+        recorded.as_ref(),
+        dec,
+    )?;
+    dec.check_deadline_if_set()?;
+    result.native_admission_work_used = current_operation_work().used.saturating_sub(before);
     let before = current_operation_work().used;
     let mut spline = PendingSplines::default();
-    let repairs = if operation_budget_active() {
+    let checked = || {
         checked_admit(
             &parsed,
             step,
@@ -557,39 +564,20 @@ fn open_prepared(
             &mut spline,
             dec,
         )
+    };
+    let repairs = if operation_budget_active() {
+        optional_work(checked).0
     } else {
         let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
-        reservation
-            .run(|| {
-                checked_admit(
-                    &parsed,
-                    step,
-                    &mut result,
-                    healing::IncidenceBounds::CapCertified,
-                    &mut spline,
-                    dec,
-                )
-            })
-            .0
+        reservation.run(checked).0
     };
     result.checked_upgrade_work_used = current_operation_work().used.saturating_sub(before);
-    let incomplete = still_to_admit(&result.bodies);
-    if incomplete.iter().all(|needed| !needed) {
+    let open: Vec<bool> = result.bodies.iter().map(unsettled).collect();
+    if open.iter().all(|open| !open) {
         return Ok(result);
     }
-    let before = current_operation_work().used;
-    // Check once: a file that records its tolerance is taken with it, in
-    // the file's own length unit.
-    let recorded = parsed.recorded_tolerance(&result.source.mm_per_unit);
-    let native = Arc::new(admission::admit(
-        Arc::clone(&parsed),
-        Arc::clone(&result.source),
-        angles,
-        admission::AdmissionPolicy::MainFirst(&incomplete),
-        recorded.as_ref().map(|record| &record.tolerance_mm),
-        dec,
-    )?);
-    result.native_admission_work_used = current_operation_work().used.saturating_sub(before);
+    native.keep(&open);
+    let native = Arc::new(native);
     for (source_index, failure) in native.body_failures() {
         result.bodies[source_index].refusal = Some(failure.error.clone());
         result.bodies[source_index].first_blocker = Some(failure.stage);
@@ -614,7 +602,7 @@ fn open_prepared(
             admit_spline_candidates(&parsed, &mut result, &mut spline, &mut native_spline, dec);
         };
         if operation_budget_active() {
-            upgrade();
+            optional_work(upgrade);
         } else {
             let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
             reservation.run(upgrade);
@@ -643,6 +631,10 @@ fn upgrade_native(
     let mut candidates = Vec::new();
     for (index, body) in native.bodies().iter().enumerate() {
         let outcome = &mut result.bodies[body.source_index()];
+        // An edge of it has spent the work a proof may take.
+        if outcome.checked_refusal.as_ref().is_some_and(edge_work_cap) {
+            continue;
+        }
         let attempt = (|| {
             let definition = native.checked_definition(index, dec)?;
             let strict_refusal = match strict_retry(outcome, &definition, step, dec)? {
@@ -674,10 +666,14 @@ fn upgrade_native(
                 dec,
             )
             .inspect_err(|_| {
-                if numerical::spline_parts(&definition) {
-                    let index = body.source_index();
-                    spline.checked.remove(&index);
-                    spline.original.remove(&index);
+                // Healing and the native passes can leave one body two
+                // definitions. The spline family tries each of them once.
+                let index = body.source_index();
+                let known = spline
+                    .checked
+                    .get(&index)
+                    .is_some_and(|candidate| candidate.definition == definition);
+                if numerical::spline_parts(&definition) && !known {
                     candidates.push((
                         index,
                         SplineCandidate {
@@ -1045,7 +1041,7 @@ fn admit_spline_family<'a>(
 /// error for the file, and the admission says which solid it was. That body
 /// is ended with the cap's refusal: it is not built, healed or measured
 /// again body by body, where its edges would get a fresh allowance, and
-/// `still_to_admit` keeps it from the native admission. The file's other
+/// [`upgrade_native`] does not try its tolerant solid. The file's other
 /// bodies go on.
 fn checked_admit_under(
     edge_work: u64,
@@ -1123,11 +1119,7 @@ fn checked_admit_under(
             break;
         }
         let outcome = &mut result.bodies[index];
-        if outcome
-            .refusal
-            .as_ref()
-            .is_some_and(admission::edge_work_cap)
-        {
+        if outcome.refusal.as_ref().is_some_and(edge_work_cap) {
             continue;
         }
         let mut refused_face = None;
@@ -1370,10 +1362,7 @@ fn repair_refused(
         }
         let outcome = &mut result.bodies[index];
         if !matches!(outcome.storage, Storage::Source | Storage::Tolerant(_))
-            || outcome
-                .refusal
-                .as_ref()
-                .is_some_and(admission::edge_work_cap)
+            || outcome.refusal.as_ref().is_some_and(edge_work_cap)
         {
             continue;
         }
@@ -2105,10 +2094,7 @@ mod tests {
         assert!(capped.admission.is_none());
         assert!(capped.file_admission_work_used > 0);
         assert!(
-            capped
-                .first_refusal
-                .as_ref()
-                .is_some_and(admission::edge_work_cap),
+            capped.first_refusal.as_ref().is_some_and(edge_work_cap),
             "{:?}",
             capped.first_refusal
         );
@@ -2116,10 +2102,7 @@ mod tests {
             panic!("two bodies")
         };
         assert!(
-            quarter
-                .refusal
-                .as_ref()
-                .is_some_and(admission::edge_work_cap),
+            quarter.refusal.as_ref().is_some_and(edge_work_cap),
             "{:?}",
             quarter.refusal
         );
@@ -2128,7 +2111,6 @@ mod tests {
         assert!(matches!(quarter.storage, Storage::Source));
         assert_eq!(quarter.tier, Tier::SurfaceBody);
         assert!(quarter.healed.is_none() && quarter.healing_failure.is_none());
-        assert_eq!(still_to_admit(&capped.bodies), [false, false]);
         // Its sibling is tried as a body of its own.
         assert!(sibling.refusal.is_none(), "{:?}", sibling.refusal);
         assert_eq!(sibling.tier, Tier::ValidSolid);
@@ -2136,29 +2118,6 @@ mod tests {
         println!(
             "quarter and box: the file is admitted with {admitted} units for an edge and refused with {refused}"
         );
-    }
-
-    #[test]
-    fn a_body_an_edge_cap_refused_is_not_given_to_the_native_admission() {
-        let unsettled = |refusal: Option<&'static str>| BodyOutcome {
-            refusal: refusal.map(|code| {
-                Error::Numerical(catallax_numbers::Refusal::new(code, "a test refusal"))
-            }),
-            ..BodyOutcome::retained()
-        };
-        let mut taken = unsettled(None);
-        taken.tier = Tier::RepairedSolid;
-        let bodies = [
-            unsettled(Some(n::gap::WORK_CAP)),
-            unsettled(Some("numbers.numerical-tolerance-exceeded")),
-            unsettled(None),
-            taken,
-        ];
-        // The capped body is ended. One refused for its geometry and one not
-        // tried yet are measured, and one already taken is left alone.
-        assert_eq!(still_to_admit(&bodies), [false, true, true, false]);
-        // What stops every body does not know the cap, and is not asked.
-        assert!(!control_refusal(bodies[0].refusal.as_ref().unwrap()));
     }
 
     #[test]

@@ -106,36 +106,37 @@ fn placement_defaults_each_optional_direction_independently() {
     }
 }
 
+/// A reference along the axis, or within rounding of it, says nothing. The
+/// placement then has the direction it has with none written, as OpenCASCADE
+/// reads it.
 #[test]
-fn placement_refuses_parallel_directions_with_the_entity_name() {
-    for (axis, reference) in [
-        (Some(["2", "3", "6"]), ["4", "6", "12"]),
-        (Some(["2", "3", "6"]), ["-4", "-6", "-12"]),
-        (None, ["0", "0", "2"]),
+fn a_placement_reference_along_the_axis_counts_as_none() {
+    for (axis, reference, expected) in [
+        (
+            Some(["2", "3", "6"]),
+            ["4", "6", "12"],
+            ["45/49", "-6/49", "-12/49"],
+        ),
+        (
+            Some(["2", "3", "6"]),
+            ["-4", "-6", "-12"],
+            ["45/49", "-6/49", "-12/49"],
+        ),
+        (None, ["0", "0", "2"], ["1", "0", "0"]),
+        (Some(["1", "0", "0"]), ["1", "1e-100", "0"], ["0", "1", "0"]),
+        (
+            Some(["1", "0", "0"]),
+            ["1", "0.001", "0"],
+            ["0", "0.001", "0"],
+        ),
     ] {
         let text = box_with_placement(0, axis, Some(reference));
-        let line = text
-            .lines()
-            .find(|l| l.contains("AXIS2_PLACEMENT_3D("))
-            .unwrap();
-        let id = line.split_once('=').unwrap().0;
-        assert_eq!(
-            read_step(text.as_bytes()).unwrap_err(),
-            ImportRefusal::Malformed {
-                detail: format!("placement {id} axis and reference direction are parallel"),
-            }
-        );
+        let file = read_step(text.as_bytes()).unwrap();
+        let Surface::Plane(p) = &file.solids[0].faces[0].surface else {
+            panic!("plane")
+        };
+        assert_eq!(p.ref_dir, expected.map(r));
     }
-}
-
-#[test]
-fn placement_keeps_arbitrarily_small_nonzero_projections() {
-    let text = box_with_placement(0, Some(["1", "0", "0"]), Some(["1", "1e-100", "0"]));
-    let file = read_step(text.as_bytes()).unwrap();
-    let Surface::Plane(p) = &file.solids[0].faces[0].surface else {
-        panic!("plane")
-    };
-    assert_eq!(p.ref_dir, ["0", "1e-100", "0"].map(r));
 }
 
 #[test]

@@ -18,6 +18,7 @@ pub use definitions::*;
 pub(crate) use enclosure::{EnclosingChart, KEPT, Patch};
 pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
+pub(crate) use mapping::{KnotReading, readable_knots};
 pub(crate) use parametric::AnalyticProjection;
 pub use parametric::{AngleUnit, Binary64Chart, CoordinateSpace, ParameterChart};
 pub(crate) use tolerant_step::{
@@ -47,9 +48,13 @@ struct SourceIdentity {
 }
 
 impl ParsedStep {
-    /// Read the Part 21 graph, charging source bytes before parsing.
+    /// Read the Part 21 graph, charging a unit for four source bytes before
+    /// parsing.
+    ///
+    /// A unit stands for about 75 ns in the passes that follow, and parsing
+    /// takes about 20 ns a byte.
     pub fn read(bytes: &[u8], dec: &mut Decider) -> Result<Self, ImportRefusal> {
-        dec.charge_work(bytes.len() as u64)
+        dec.charge_work((bytes.len() as u64).div_ceil(4))
             .map_err(|_| ImportRefusal::ResourceLimit)?;
         dec.check_deadline()
             .map_err(|_| ImportRefusal::ResourceLimit)?;
@@ -136,6 +141,39 @@ impl ParsedStep {
         dec.charge_work(1)
             .map_err(|_| ImportRefusal::ResourceLimit)?;
         decode::geometry(self, id, dec)
+    }
+
+    /// The coordinates of a point or the ratios of a direction as doubles,
+    /// with zeros for those the file leaves out. The text is read once, so it
+    /// costs a unit a number and one for the lookup.
+    pub(crate) fn coordinates64(
+        &self,
+        id: EntityId,
+        dec: &mut Decider,
+    ) -> Result<[f64; 3], ImportRefusal> {
+        dec.charge_work(4)
+            .map_err(|_| ImportRefusal::ResourceLimit)?;
+        let entity = self.entity(id)?;
+        let written = entity
+            .part("CARTESIAN_POINT")
+            .or_else(|| entity.part("DIRECTION"))
+            .and_then(<[crate::part21::Param]>::last);
+        let Some(crate::part21::Param::List(written)) = written else {
+            return Err(malformed(id, "expected Cartesian coordinates"));
+        };
+        let mut values = [0.0; 3];
+        if written.len() > 3 {
+            return Err(malformed(id, "invalid Cartesian coordinate dimension"));
+        }
+        for (value, written) in values.iter_mut().zip(written) {
+            *value = match written {
+                crate::part21::Param::Number(text) => text.parse().ok(),
+                _ => None,
+            }
+            .filter(|value: &f64| value.is_finite())
+            .ok_or_else(|| malformed(id, "expected a finite coordinate"))?;
+        }
+        Ok(values)
     }
 
     /// Read topology declarations without inferring a material region.

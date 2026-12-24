@@ -192,6 +192,7 @@ fn geometry_fields(
         "SEAM_CURVE",
         "INTERSECTION_CURVE",
         "SURFACE_CURVE",
+        "BOUNDED_SURFACE_CURVE",
         "PCURVE",
         "OUTER_BOUNDARY_CURVE",
         "BOUNDARY_CURVE",
@@ -319,7 +320,7 @@ fn declaration(
             logical(a, named + 2, id)?,
             reference(a, named + 3, id)?,
         )),
-        "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
+        "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
             let a = if named == 0 {
                 component(e, "SURFACE_CURVE", id)?
             } else {
@@ -374,18 +375,13 @@ fn declaration(
                 Surface::Torus(values.0, values.1, values.2)
             })
         }
-        // A ring that touches itself. The outer part of its tube is the same
-        // carrier as a torus of the same radii; the inner part is another.
+        // A ring that crosses itself. Both parts of its tube are the carrier
+        // of a torus of the same radii, over other angles of the tube, and
+        // the face's edges say which angles it has.
         "DEGENERATE_TOROIDAL_SURFACE" => {
             let own = component(e, "TOROIDAL_SURFACE", id).unwrap_or(a);
             let offset = if named == 1 { 2 } else { 0 };
-            let outer = if named == 1 { offset + 2 } else { 0 };
-            if !boolean(a, outer, id)? {
-                return Err(ImportRefusal::Unsupported {
-                    entity: format!("#{id}"),
-                    type_name: "DEGENERATE_TOROIDAL_SURFACE (inner part)".into(),
-                });
-            }
+            boolean(a, if named == 1 { offset + 2 } else { 0 }, id)?;
             Geometry::Surface(Surface::Torus(
                 elementary()?,
                 real(own, offset, id)?,

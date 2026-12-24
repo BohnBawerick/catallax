@@ -1,5 +1,11 @@
 review:
   max_fix_rounds: 6
+  path_instructions:
+    - path: "*"
+      instructions: |
+        Ask for the root cause of every fix: what is wrong in the method, not in the part, file or count that showed it.
+        Check that the change solves it for the whole class, names its method or source, and holds on a sibling of the failing case.
+        Report a patch for one file, shape or count as a finding, even when every test passes.
 
 ci:
   instructions: |

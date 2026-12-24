@@ -296,6 +296,11 @@ class RebuildRecordTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "case 0:"):
                     self.check(path)
 
+    def test_a_certified_recipe_that_refuses_has_no_faces_to_rank(self):
+        refused = {"format": "catallax-manifest/4", "status": "refused", "certificate": None,
+                   "refusal": {"code": "features.unsupported"}}
+        self.assertEqual(release.rebuild_manifest(self.driver, refused, {"problem": {"recipe": self.recipe}}), refused)
+
     def test_check_rejects_a_changed_request_or_allowance(self):
         for field, value in (("max_work", 40), ("problem", {"other": 1})):
             with self.subTest(field=field):

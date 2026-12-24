@@ -56,7 +56,10 @@ KINDS = {key: kind for kind, keys in {
              'sampled_distance_upper_mm sampled_max_mm distance_upper_mm upper_mm source_upper_mm '
              'display_upper_mm composed_upper_mm inertia_residual fitted_trim_bound_mm '
              'chord_tolerance_mm requested_chord_tolerance_mm requested_tolerance_mm tolerance_mm '
-             'requested_file_to_model_mm modelling_tolerance_mm comparison_accuracy_mm',
+             'requested_file_to_model_mm modelling_tolerance_mm comparison_accuracy_mm measured_bound '
+             'scalar_rounding_limit_mm max_scalar_rounding_error_mm max_direction_ratio_rounding_error '
+             'spline_rounding recorded_tolerance_mm rounding_error_mm largest_errors '
+             'largest_entity_tolerance_mm face_upper_mm edge_upper_mm',
     # Accepted work, compared operation by operation.
     'work': 'used',
     # A measured or proved quantity: two of them about one part must agree.
@@ -65,7 +68,9 @@ KINDS = {key: kind for kind, keys in {
     # How a shape is cut into pieces: free to change while the shape does not.
     'count': 'lumps shells solids faces edges ring_edges vertices faces_by_kind edges_by_kind',
     # Any other statement about the part.
-    'fact': 'result.kind empty proven_empty representation mass_bodies',
+    'fact': 'result.kind empty proven_empty representation mass_bodies seams checks complete_body_bound',
+    # A block to read into, where its key alone would name a label.
+    'block': 'numerical.source',
     # Digits, costs, labels, inputs and repeats of the above: no claim of their own.
     'note': 'format detail file sha256 bytes unit units scope coverage proof kernel version backend question_id '
             'identity certificate.evidence evidence evidence_records decide_once bounded_decisions settings '
@@ -74,11 +79,18 @@ KINDS = {key: kind for kind, keys in {
             'id face edge vertex origins name names.name reference point code kind phase gate operation log_scope '
             'nested question refusal.step refusal.stage marks.step edit.step before survived published_after '
             'faces_checked edges_checked missing missing_faces missing_edges renamed_edges '
-            'absolute relative decimal_places approximated_curves added_vertices added_edges',
+            'absolute relative decimal_places approximated_curves added_vertices added_edges surface_envelopes '
+            'display.vertices printing.vertices triangles triangle_range group forward_vertices reverse_samples '
+            'not_comparable.step reason brep_faces field_faces gap pass witness witnesses scale scale_digits '
+            'coordinate_bound_mm coordinate_encoding component_preservation cell_cap_applicable max_cells '
+            'max_vertices metadata density_metadata material_metadata field_accuracy route category rule case_kind '
+            'definition target deviation_scope parameters parameter_range before_mm after_mm levers native_trims '
+            'work_stages',
 }.items() for key in keys.split()}
 WHOLE = ('note', 'fewer', 'bound', 'number')  # These hold for everything below their key.
 WORDS = {word: rank for rank, words in {
-    3: 'answered passed agree resolved survived proven ok unique inside outside boundary',
+    3: 'answered passed agree resolved survived proven ok unique inside outside boundary admitted '
+       'proven-two-sided closed-opposite-edges-and-cyclic-vertex-links material-outward-including-cavities',
     2: 'bounded renamed',
     1: 'unresolved unproven ambiguous undefined indeterminate',
     0: 'refused failed lost missing waiting invalid invalid-question interrupted',
@@ -312,7 +324,7 @@ def step_deviation(manifest):
     """How far the answer says its STEP file may lie from the part, in mm."""
     step = manifest.get('step') or {}
     keys = ['max_deviation', 'definition_deviation', 'file_to_model_bound_mm', 'file_to_definition_bound_mm']
-    if step.get('approximate'):
+    if step.get('approximate') or 'max_deviation' not in step:
         keys += ['requested_tolerance_mm', 'tolerance_mm']
     return max([number(step.get(key)) or Fraction(0) for key in keys])
 

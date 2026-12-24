@@ -547,10 +547,19 @@ fn fitted(
         Some(out)
     };
     let node = |t: f64| -> Option<Node<10>> {
+        // Read on each side alone: the edge's curve may bend differently
+        // before and after a knot or its own end.
         let h = 1e-5 * span;
-        let (p, q, m) = (row(t - h)?, row(t + h)?, row(t)?);
-        let d: [f64; 10] = std::array::from_fn(|k| (q[k] - p[k]) / (2.0 * h));
-        Some(Node { t, p: m, d: [d, d] })
+        let m = row(t)?;
+        let side = |h: f64| -> Option<[f64; 10]> {
+            let (p, q) = (row(t + h)?, row(t + 2.0 * h)?);
+            Some(std::array::from_fn(|k| {
+                (4.0 * p[k] - 3.0 * m[k] - q[k]) / (2.0 * h)
+            }))
+        };
+        let (before, after) = (side(-h), side(h));
+        let d = [before.or(after)?, after.or(before)?];
+        Some(Node { t, p: m, d })
     };
     let inner = [wide[0] + 2e-5 * span, wide[1] - 2e-5 * span];
     let wide = if spare > 0.0 { inner } else { wide };

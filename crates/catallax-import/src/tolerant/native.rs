@@ -1335,7 +1335,7 @@ impl NativeSurface {
         self.0.periodic_location(parameters, self.1)
     }
     /// [`Self::location`], for a parameter that a u/v curve along a border
-    /// puts outside every chart by a rounding error: the border's own.
+    /// puts outside every chart by no more than its fit: the border's own.
     pub(super) fn location_at_border(&self, parameters: [f64; 2]) -> Result<NativeLocation, Error> {
         self.location(parameters).or_else(|refusal| {
             for chart in &self.0.charts {
@@ -1349,13 +1349,12 @@ impl NativeSurface {
                         .min(high.unwrap_or(f64::INFINITY));
                 }
                 let near = (0..2).all(|axis| {
-                    (held[axis] - parameters[axis]).abs() <= 1e-9 * (1.0 + parameters[axis].abs())
+                    (held[axis] - parameters[axis]).abs() <= 1e-7 * (1.0 + parameters[axis].abs())
                 });
                 if near && let Ok(location) = self.location(held) {
                     return Ok(location);
                 }
             }
-            if std::env::var("DEBUG").is_ok() { eprintln!("outside {parameters:?} charts {:?}", self.0.charts.iter().map(|c| c.domain().each_ref().map(|l| l.each_ref().map(|x| x.as_ref().map(Rational::to_f64_nearest)))).collect::<Vec<_>>()); }
             Err(refusal)
         })
     }

@@ -526,7 +526,7 @@ def grade_native(part, base, head, audit_python):
         rows.append(grade.row(part, "changed", "differs in " + ", ".join(differing)))
     rows += grade_definition(part, old_definition, new_definition)
     rows += grade_work(part, read_native_work(base / "work.txt"), read_native_work(head / "work.txt"))
-    return rows
+    return rows or [grade.row(part, "same", "")]
 
 
 def judge_revisions(rows, baseline, candidate, title):
@@ -644,15 +644,15 @@ def run(args):
                     samples.append(row)
                     print(json.dumps(row), flush=True)
                 (args.out / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-    rows = []
+    graded = []
     for name, targets in TARGETS.items():
         base, head = references[name, "baseline"], references[name, "candidate"]
         differences = application_differences(comparator, base, head, pins, verified_display[name])
-        rows += [grade.row(f"edit/{name}/{difference}", "changed", "application answers differ")
+        graded += [grade.row(f"edit/{name}/{difference}", "changed", "application answers differ")
                  for difference in differences]
-        rows += grade_calls(f"edit/{name}", kernel_calls(base), kernel_calls(head))
+        graded += grade_calls(f"edit/{name}", kernel_calls(base), kernel_calls(head))
         for number in targets:
-            rows += grade_native(f"edit/{name}/{number}", native_proofs[(name, number), "baseline"],
+            graded += grade_native(f"edit/{name}/{number}", native_proofs[(name, number), "baseline"],
                                  native_proofs[(name, number), "candidate"], args.audit_python)
     medians = []
     for name, targets in TARGETS.items():
@@ -675,12 +675,12 @@ def run(args):
                   comparison=("each revision repeats itself exactly; differences between revisions "
                               "are graded and every loss explained; live meshes checked against their "
                               "edited references"),
-                  grades=[row for row in rows if row["grade"] != "same"],
+                  grades=[row for row in graded if row["grade"] != "same"],
                   changed_viewports={name: sorted(steps) for name, steps in verified_display.items()},
                   medians=medians, samples=samples)
     (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
-    judge_revisions(rows, args.baseline, args.candidate, "Edit answers against main")
+    judge_revisions(graded, args.baseline, args.candidate, "Edit answers against main")
 
 
 def phases(args):

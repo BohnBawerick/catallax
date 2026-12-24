@@ -686,28 +686,32 @@ fn regions(
             .iter()
             .map(|d| pieces[d.piece].length())
             .fold(f64::INFINITY, f64::min);
-        let read_at = |share: f64| -> Vec<V> {
-            out.iter()
-                .map(|d| {
-                    let share = (share * least / pieces[d.piece].length()).max(1e-6);
-                    let [a, b] = leaving(pieces, *d, share);
-                    tangential(sub(b, a), n)
-                })
-                .collect()
+        let way = |d: Dart, share: f64| {
+            let share = (share * least / pieces[d.piece].length()).max(1e-6);
+            let [a, b] = leaving(pieces, d, share);
+            tangential(sub(b, a), n)
         };
-        let parted = |ways: &[V]| {
+        // Every dart that leaves, and the way back along each that arrives.
+        let mut all: BTreeSet<Dart> = out.iter().copied().collect();
+        all.extend(
+            darts
+                .iter()
+                .filter(|d| ends(pieces, **d)[1] == *v)
+                .map(|d| Dart {
+                    piece: d.piece,
+                    forward: !d.forward,
+                }),
+        );
+        let parted = |share: f64| {
+            let ways: Vec<V> = all.iter().map(|d| way(*d, share)).collect();
             ways.iter()
                 .enumerate()
-                .flat_map(|(i, a)| ways[i + 1..].iter().map(move |b| dist(*a, *b)))
-                .fold(f64::INFINITY, f64::min)
+                .all(|(i, a)| ways[i + 1..].iter().all(|b| dist(*a, *b) > 4.0 * FIT))
         };
         let shares = [0.004, 0.02, 0.08, 0.25];
-        let ways = shares
-            .iter()
-            .map(|share| read_at(*share))
-            .find(|ways| parted(ways) > 4.0 * FIT)
-            .unwrap_or_else(|| read_at(shares[0]));
-        let way = |d: Dart| ways[out.iter().position(|o| *o == d).expect("a way out")];
+        let share = shares.into_iter().find(|s| parted(*s)).unwrap_or(shares[0]);
+        let way = |d: Dart| way(d, share);
+        let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
         for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
             let back = way(Dart {
                 piece: arriving.piece,

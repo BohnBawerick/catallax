@@ -9,7 +9,7 @@
 //! Unproved preview of imported source geometry. STEP entity names remain pick
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
-use super::region::{Drawn, Region, draw, face_alike};
+use super::region::{Drawn, Limits, Region, draw, face_alike};
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
     Curve, Face, OrientedEdge, Placement, StepFile, Surface, read_step_with_decider, sha256_hex,
@@ -768,6 +768,13 @@ pub(super) fn seed_rectangles(
     Ok(())
 }
 
+/// The finite limits of a source surface's chart. A ball's latitude ends at
+/// its poles, a quarter turn from its middle.
+pub(super) fn chart_limits(surface: &Surface) -> Limits {
+    let latitude = matches!(surface, Surface::Sphere(..)).then_some([-0.25, 0.25]);
+    [None, latitude]
+}
+
 fn face_mesh(
     face: &Face,
     shared: &BTreeMap<&str, usize>,
@@ -830,7 +837,7 @@ fn face_mesh(
         vertex: None,
         natural: None,
         periods: chart.periodic().map(|turns| turns.then_some(1.0)),
-        limits: [None; 2],
+        limits: chart_limits(&face.surface),
         misread: false,
     };
     draw(region, &chart, |_, _| Ok(false), mesh, options, dec)
@@ -894,6 +901,31 @@ fn off_triangle(point: P, [a, b, c]: [P; 3]) -> f64 {
             .min(off_chord(point, [b, c]))
             .min(off_chord(point, [c, a]))
     }
+}
+
+/// How far the surface runs over the middle of a triangle's side, from the
+/// offset of a sample at the middle of the side's parameters and the normal of
+/// the two triangles that meet there.
+///
+/// Uneven parameters slide the sample along the surface, which is no gap. Along
+/// the side it then reads the gap lower than in the middle, by the square of
+/// the way. A slide that is long against the side, or sideways against the
+/// height of the triangle, counts in full: beside a pole it could lay two
+/// triangles over each other.
+fn gap_over_side(offset: P, ends: [P; 2], normal: P, height: f64) -> f64 {
+    let side = sub(ends[1], ends[0]);
+    let across = cross(normal, side);
+    let out = cross(side, across);
+    let [length, wide, high] = [side, across, out].map(norm);
+    if length == 0.0 || wide == 0.0 || high == 0.0 {
+        return norm(offset);
+    }
+    let along = dot(offset, side).abs() / (length * length);
+    let sideways = dot(offset, across).abs() / wide;
+    if along > 0.25 || sideways > height * 0.25 {
+        return norm(offset);
+    }
+    dot(offset, out).abs() / high / (1.0 - 4.0 * along * along)
 }
 
 /// What a face's drawn triangles cover, against the carrier under them.
@@ -1097,25 +1129,27 @@ impl<C: SurfaceSamples> Judge<'_, C> {
                 None => chart.position(uv, dec)?,
             };
             let mut miss = norm(sub(actual, linear));
-            // Uneven parameters slide a sample along the triangle, which is
-            // no distance from it. A slide short of the triangle's own
-            // size leaves the sample near the part it stands for.
-            if miss > chord && miss <= longest * 0.25 {
-                miss = off_triangle(actual, p);
-                // One that slid across a side lies over the triangle there. A
-                // slide as long as this one is high could lay the two over
-                // each other, as beside a pole.
-                if miss > chord
-                    && miss <= norm(normal) / longest * 0.25
-                    && let Some(side) = sides.get(sample)
-                    && let Some(beside) = side.rev().face().as_inner()
-                {
-                    let mut corners = [[0.0; 3]; 3];
-                    for (corner, node) in corners.iter_mut().zip(beside.vertices()) {
-                        *corner = self.carried(node, dec)?;
+            if miss > chord {
+                miss = match sides.get(sample) {
+                    Some(side) => {
+                        let mut out = normal;
+                        if let Some(beside) = side.rev().face().as_inner() {
+                            let mut q = [[0.0; 3]; 3];
+                            for (corner, node) in q.iter_mut().zip(beside.vertices()) {
+                                *corner = self.carried(node, dec)?;
+                            }
+                            let beside = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+                            out = std::array::from_fn(|i| normal[i] + beside[i]);
+                        }
+                        let ends = [p[sample], p[(sample + 1) % 3]];
+                        let height = norm(normal) / longest;
+                        gap_over_side(sub(actual, linear), ends, out, height)
                     }
-                    miss = miss.min(off_triangle(actual, corners));
-                }
+                    // Short of the triangle's own size, a slid sample is still
+                    // near the part it stands for.
+                    None if miss <= longest * 0.25 => off_triangle(actual, p),
+                    None => miss,
+                };
             }
             off_carrier |= miss > chord;
             if miss > worst.0 {

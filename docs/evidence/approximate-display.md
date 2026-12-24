@@ -23,7 +23,7 @@ Root cause: a face reaches the drawing with its periods, its poles and its turns
 | A ring whose holes block every straight line round it both ways | `region.rs`, `around_holes` | One such line exists. Without it the face is left out with its reason. |
 | Two rims written as one boundary | `numerical.rs`, `pass` | Every edge of the boundary is closed. |
 | Which turn a trim runs on | `tolerant.rs`, `build_once`; `numerical.rs`, `boundary` | Neighbouring samples lie less than half a turn apart. |
-| The preview read straight from the file | `imported.rs`, `face_mesh` | Its charts name their periods but not their poles, so a ball face with one rim or with holes alone is refused. |
+| The preview read straight from the file | `imported.rs`, `chart_limits` | Only a ball has poles. A ring that reaches its own axis has them too. |
 
 The general method is one rule that takes any periodic domain and its poles to a common chart, once, where the surface is read:
 

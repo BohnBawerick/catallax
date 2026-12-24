@@ -20,7 +20,7 @@ use catallax_import::{
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 
 use super::{
-    imported::{Node, SourceChart, SurfaceSamples, push},
+    imported::{Node, SourceChart, SurfaceSamples, chart_limits, push},
     region::{
         Limits, Region, bends, control, distance, draw, face_alike, failure, follows, misread,
         optional,
@@ -1042,8 +1042,10 @@ fn build_once(
                     vertex,
                     natural: natural.map(|domain| domain.bounds),
                     periods,
-                    limits: surface
-                        .map_or([None; 2], |source| [limits(source, 0), limits(source, 1)]),
+                    limits: surface.map_or_else(
+                        || chart_limits(&face.surface),
+                        |source| [limits(source, 0), limits(source, 1)],
+                    ),
                     misread: kept.misread.contains(&shell),
                 },
                 carrier,

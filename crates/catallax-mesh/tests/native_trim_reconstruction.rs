@@ -9,7 +9,7 @@ mod bore;
 mod quarter;
 
 use catallax_import::{sha256_hex, tolerant};
-use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_tolerant_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_step, preview_tolerant_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 
 type P = [f64; 3];
@@ -992,6 +992,14 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
     assert!(
         (drawn - expected).abs() < expected * 0.005,
         "area {drawn}, expected {expected}"
+    );
+    // The preview read straight from the file draws it the same way.
+    let options = PreviewOptions::default();
+    let direct = preview_step(source.as_bytes(), &options, &mut Decider::default()).unwrap();
+    let drawn = area(&direct.mesh, &name);
+    assert!(
+        (drawn - expected).abs() < expected * 0.005,
+        "area {drawn}, expected {expected}, straight from the file"
     );
 }
 

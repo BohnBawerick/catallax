@@ -373,6 +373,9 @@ impl<'a> Read<'a> {
                         continue;
                     }
                     let at = path.point(hit.t);
+                    if std::env::var("HITS").is_ok() {
+                        eprintln!("  hit face {i} t {} through {} at {at:?} {:?}", hit.t, hit.through, self.place(i, at, 1e-6));
+                    }
                     match self.place(i, at, 1e-6) {
                         Place::Out => {}
                         Place::On(_) => continue 'rays,

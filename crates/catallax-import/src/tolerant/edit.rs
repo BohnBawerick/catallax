@@ -246,6 +246,12 @@ impl EditSolid {
         let mut dec = Decider::default();
         let read = solid::Read::new(&self.solid, &mut dec).unwrap();
         eprintln!("shells {:?}", self.solid.shells().iter().map(Vec::len).collect::<Vec<_>>());
+        if std::env::var("HITS").is_ok() {
+            let i = 2;
+            let (p, n) = read.inside(i).unwrap();
+            eprintln!("{:?}", read.contains(geom::along(p, n, -1e-3), &mut Decider::default()));
+            return;
+        }
         for i in 0..self.solid.faces.len().min(40) {
             let f = &self.solid.faces[i];
             let kind = format!("{:?}", f.surface);

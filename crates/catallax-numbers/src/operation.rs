@@ -584,6 +584,45 @@ pub fn shared_attempt<T, E>(
     (result, given_back)
 }
 
+/// Runs work the request can do without. It may charge all that is left, and
+/// everything it charges stays charged.
+///
+/// Returns the run's result and whether it ran out. A run that ran out does
+/// not exhaust the request, whose answer does not depend on it. Its result is
+/// then what an exhausted request's is, and the caller must treat it so,
+/// because lower layers may have handled the refusal and gone on. An
+/// exhaustion that predates the run, and an aborted task, stay exhausted.
+/// Outside a request allowance this only runs the work.
+///
+/// [`refund_on_refusal`] and [`shared_attempt`] give a stopped attempt's
+/// charges back. This does not: a request never does more work than its limit.
+pub fn optional_work<T>(run: impl FnOnce() -> T) -> (T, bool) {
+    ask_pending_cap();
+    let before = ACTIVE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|state| (state.request, state.exhausted))
+    });
+    // A tape of one decision cannot describe an exhaustion that is cleared.
+    crate::ahead::unrecordable();
+    let result = run();
+    let ran_out = before.is_some_and(|(request, exhausted)| {
+        ACTIVE.with(|slot| {
+            slot.borrow_mut().as_mut().is_some_and(|state| {
+                let ran_out = state.request == request
+                    && state.exhausted
+                    && !exhausted
+                    && !state.aborted.load(AtomicOrdering::Acquire);
+                if ran_out {
+                    state.exhausted = false;
+                }
+                ran_out
+            })
+        })
+    });
+    (result, ran_out)
+}
+
 // One optional attempt. Returns its result and, when a cap of its own stopped
 // it, that cap in units. A cap is taken only from a `capped` attempt.
 fn attempt<T, E>(capped: bool, run: impl FnOnce() -> Result<T, E>) -> (Result<T, E>, Option<u64>) {
@@ -2321,6 +2360,26 @@ mod allowance_tests {
             assert!(charge(8));
         });
         assert_eq!((work.used, work.refunded, work.exhausted), (3, 7, true));
+    }
+
+    #[test]
+    fn optional_work_that_runs_out_does_not_exhaust_the_request() {
+        assert_eq!(optional_work(|| 1), (1, false));
+        let (_, work) = with_operation_budget(10, || {
+            assert_eq!(optional_work(|| charge(2)), (false, false));
+            // A run that runs out keeps its charges, and what it could not
+            // spend is still there.
+            let (refused, ran_out) = optional_work(|| {
+                assert!(!charge(5));
+                charge(4)
+            });
+            assert!(refused && ran_out);
+            assert_eq!(operation_work_left(), Some(3));
+            assert!(!charge(3));
+            assert!(charge(1));
+            assert!(!optional_work(|| ()).1, "it was exhausted before");
+        });
+        assert_eq!((work.used, work.refunded, work.exhausted), (10, 0, true));
     }
 
     #[test]

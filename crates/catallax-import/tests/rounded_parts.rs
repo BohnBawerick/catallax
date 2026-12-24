@@ -381,11 +381,9 @@ fn a_real_gap_opens_inside_the_allowance_as_its_own_width() {
                 &format!("#15=CIRCLE('',#14,{radius:?})"),
             );
         assert_eq!(source.matches(&format!("{radius:?}")).count(), 2);
-        // The arc passes the rim once on each side of its centre.
-        let gap = [radius + off, radius - off]
-            .map(|out| (out.hypot(height) - arc).abs())
-            .into_iter()
-            .fold(f64::INFINITY, f64::min);
+        // The trimmed arc passes the rim on one side of its centre only. The
+        // circle it is cut from comes nearer the widest rim on the other.
+        let gap = ((radius + off).hypot(height) - arc).abs();
         let tolerance = open_dome(source.as_bytes()).to_f64_nearest();
         assert!(
             tolerance >= gap - 1e-9 && tolerance <= gap + 1e-5,

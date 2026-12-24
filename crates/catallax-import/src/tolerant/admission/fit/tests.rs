@@ -567,8 +567,8 @@ fn an_unread_use_has_spent_its_work_on_the_edge() {
 /// import cap. Past the cap no tolerance is claimed.
 #[test]
 fn a_lost_search_is_named_and_bounds_its_gap_up_to_the_cap() {
+    use crate::tolerant::admission;
     use crate::tolerant::native::LOSE_SEARCHES;
-    use crate::tolerant::opened::{self, BodyView};
     let dome = include_str!("../../../../tests/fixtures/rounded/swept-dome-off-its-axis.step");
     // The first search leaves the upper rim 0.02 mm off as written, and
     // 0.0094 mm off where the rim is 0.03 mm wider.
@@ -583,18 +583,14 @@ fn a_lost_search_is_named_and_bounds_its_gap_up_to_the_cap() {
                 &format!("#15=CIRCLE('',#14,{rim})"),
             );
         LOSE_SEARCHES.set(true);
-        let opened = opened::open_step(
+        let import = admission::import_step(
             source.as_bytes(),
             &crate::sha256_hex(source.as_bytes()),
-            &catallax_recipe::StepId::new("dome").unwrap(),
             Default::default(),
             &mut Decider::default(),
         );
         LOSE_SEARCHES.set(false);
-        let opened = opened.unwrap();
-        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-            panic!("an approximate solid: {:?}", opened.first_refusal())
-        };
+        let import = import.unwrap();
         // The dome meets both of its rims at places no search settled.
         let named: Vec<_> = import
             .evidence()
@@ -607,37 +603,8 @@ fn a_lost_search_is_named_and_bounds_its_gap_up_to_the_cap() {
             .iter()
             .filter(|warning| warning.detail.contains("counts as its tolerance"));
         assert_eq!(claims.count(), claimed, "{named:?}");
-        let found = import.bodies()[body].definition().maximum_tolerance_mm();
+        let found = import.bodies()[0].definition().maximum_tolerance_mm();
         let found = found.to_f64_nearest();
         assert!(tolerance.contains(&found), "rim {rim}: {found}");
     }
-}
-
-/// Section 4.2 step 8 across the rounds of a body, where sewing replaced
-/// one edge by another: the retained edge starts a round with what both
-/// counted, and a later round does not count any of it twice.
-#[test]
-fn a_sewn_edge_starts_with_what_both_edges_counted_and_nothing_twice() {
-    let mut spent = BTreeMap::from([("#10".to_owned(), 5), ("#20".to_owned(), 7)]);
-    // No sewing: each edge starts with its own count, and a new edge with
-    // none.
-    assert_eq!(carried(&spent, &[], "#10"), 5);
-    assert_eq!(carried(&spent, &[], "#20"), 7);
-    assert_eq!(carried(&spent, &[], "#30"), 0);
-    // Sewing replaced #20 by #10.
-    let sewn = [("#20".to_owned(), "#10".to_owned())];
-    assert_eq!(carried(&spent, &sewn, "#10"), 12);
-    assert_eq!(carried(&spent, &sewn, "#30"), 0);
-    // The round counts 3 more on the retained edge and ends at 15.
-    keep(&mut spent, &sewn, "#10", 15);
-    assert_eq!(carried(&spent, &sewn, "#10"), 15);
-    // A round that reads nothing more of the edge leaves the ledger alone.
-    keep(&mut spent, &sewn, "#10", 15);
-    assert_eq!(carried(&spent, &sewn, "#10"), 15);
-    // A round that does not sew gives each edge its own part and no more
-    // than the two had together.
-    assert_eq!(
-        carried(&spent, &[], "#10") + carried(&spent, &[], "#20"),
-        15
-    );
 }

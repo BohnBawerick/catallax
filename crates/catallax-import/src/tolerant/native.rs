@@ -481,6 +481,18 @@ impl Carrier {
             .charts
             .get(location.chart)
             .ok_or_else(|| broken("native chart index is out of range"))?;
+        // A plain point inside the chart needs no exact box round it.
+        let bounded = &self.limits[location.chart].bounds;
+        let inside = (0..self.dimension).all(|axis| {
+            let [low, high] = bounded[axis];
+            let parameter = location.parameters[axis];
+            low.is_none_or(|low| low < parameter) && high.is_none_or(|high| parameter < high)
+        });
+        if inside
+            && let Some(shown) = self.shown(location.chart, &location.parameters, &[0.0; 2], dec)?
+        {
+            return Ok(shown);
+        }
         let mut bounds = std::array::from_fn::<_, 2, _>(|_| [Rational::zero(), Rational::zero()]);
         for (axis, bound) in bounds.iter_mut().enumerate().take(self.dimension) {
             let mut parameter = Rational::from_f64_exact(location.parameters[axis])
@@ -500,13 +512,37 @@ impl Carrier {
         self.sample_region(location.chart, &bounds[..self.dimension], dec)
     }
 
+    /// A display carrier's binary64 sample, or `None` where the enclosing
+    /// evaluation has to answer, at its price: binary64 has lost the carrier to
+    /// cancellation, or `radii` leave the point too loosely known, or the point
+    /// is singular.
+    fn shown(
+        &self,
+        chart: usize,
+        parameters: &[f64; 2],
+        radii: &[f64; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<NativeSample>, Error> {
+        let Some(display) = &self.display else {
+            return Ok(None);
+        };
+        let (point_mm, bound) = display[chart].evaluate(parameters, radii, dec)?;
+        let size = point_mm
+            .iter()
+            .fold(0.0f64, |size, value| size.max(value.abs()));
+        Ok((bound <= DISPLAY_ROUNDING_MM).then(|| NativeSample {
+            point_mm,
+            uncertainty_mm: bound + 8.0 * f64::EPSILON * size,
+        }))
+    }
+
     fn sample_region(
         &self,
         chart: usize,
         bounds: &[[Rational; 2]],
         dec: &mut Decider,
     ) -> Result<NativeSample, Error> {
-        if let Some(display) = &self.display {
+        if self.display.is_some() {
             // The middle of the box, which the callers have already kept
             // inside the chart's domain. A box wider than a point is a
             // periodic parameter's reduction, known only to that width: its
@@ -527,19 +563,8 @@ impl Carrier {
                         0.0
                     };
             }
-            let (point_mm, bound) = display[chart].evaluate(&parameters, &radii, dec)?;
-            // Past this bound binary64 has lost the carrier to cancellation,
-            // or the reduction leaves the point too loosely known, or the
-            // point is singular: the enclosing evaluation below answers, at
-            // its price.
-            if bound <= DISPLAY_ROUNDING_MM {
-                let size = point_mm
-                    .iter()
-                    .fold(0.0f64, |size, value| size.max(value.abs()));
-                return Ok(NativeSample {
-                    point_mm,
-                    uncertainty_mm: bound + 8.0 * f64::EPSILON * size,
-                });
+            if let Some(shown) = self.shown(chart, &parameters, &radii, dec)? {
+                return Ok(shown);
             }
         }
         let chart = &self.charts[chart];

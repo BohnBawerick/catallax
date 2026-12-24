@@ -45,8 +45,8 @@ fn point(value: &[Rational; 3]) -> Result<P, Refusal> {
     }
 }
 
-/// For each parameter axis along which a native spline closes on itself
-/// without declaring a period, the axis's lower limit and its width.
+/// For each parameter axis along which a native surface closes on itself,
+/// whether it declares a period or not, where a turn starts and its width.
 type Seams = Limits;
 
 enum Carrier {
@@ -245,7 +245,8 @@ fn seams(
 ) -> Result<Seams, Refusal> {
     let mut seams = [None; 2];
     for (axis, seam) in seams.iter_mut().enumerate() {
-        if source.periods()[axis].is_some() {
+        if let Some(period) = source.periods()[axis] {
+            *seam = Some([limits(source, axis).map_or(0.0, |[low, _]| low), period]);
             continue;
         }
         let (Some([low, high]), Some([from, to])) =

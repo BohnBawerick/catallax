@@ -1276,6 +1276,15 @@ pub(super) fn finish_face(
             }
             cover.check()?;
             triangles.sort_unstable();
+            // One point in space is many in the chart along a pole's line, so
+            // two triangles can end on the same three points, facing opposite
+            // ways. The two draw nothing.
+            let twins: Vec<_> = triangles
+                .iter()
+                .copied()
+                .filter(|&[a, b, c]| triangles.binary_search(&[a, c, b]).is_ok())
+                .collect();
+            triangles.retain(|triangle| twins.binary_search(triangle).is_err());
             mesh.triangles
                 .extend(triangles.into_iter().map(|vertices| Triangle {
                     vertices,

@@ -267,6 +267,7 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
                 visit(&face.surface, &face.key);
             }
         }
+        Ok(EvaluationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
         Err(reason) => {
             let reason = reason.to_string();
             assert!(!reason.contains("sha256 mismatch"), "{id}: {reason}");

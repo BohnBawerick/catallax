@@ -432,6 +432,7 @@ fn add_corpus(batch: &mut Batch) {
                     );
                 }
             }
+            EvaluationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
             EvaluationOutcome::Numerical(built) => {
                 fitted += 1;
                 for (index, face) in built.body().definition().faces.iter().enumerate() {

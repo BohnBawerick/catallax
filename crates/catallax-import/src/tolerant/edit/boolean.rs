@@ -1234,6 +1234,15 @@ fn pair(
     out.join_edges();
     out.compact();
     out.measure(&|_| true, dec)?;
+    // A Boolean moves nothing and fits its new edges closely, so its result
+    // is about as tight as the bodies were. A wider gap is a mistake here.
+    let (before, after) = (target.tolerance().max(tool.tolerance()), out.tolerance());
+    if after > 4.0 * before + 10.0 * JOIN {
+        return Err(refuse(
+            "tolerant.section",
+            format!("an edge of the result leaves its face by {after:.1e} mm"),
+        ));
+    }
     Ok(Outcome::Joined(out))
 }
 

@@ -634,7 +634,7 @@ fn regions(
         }
         cycles.push(row);
     }
-    let group = grouped(read, face, &cycles, pieces);
+    let group = grouped(read, face, &cycles, &cycle_of, pieces)?;
     let mut out: BTreeMap<usize, Region> = BTreeMap::new();
     for (i, cycle) in cycles.iter().enumerate() {
         out.entry(group[i])
@@ -748,12 +748,195 @@ fn nearest_cycle(
     (best.1, least)
 }
 
-/// Which cycles bound one region: two whose nearest points have nothing
-/// between them, with the space between on the left of both.
-fn grouped(read: &Read<'_>, face: usize, cycles: &[Vec<Dart>], pieces: &[Piece]) -> Vec<usize> {
+/// A face's pieces in the parameters of its surface, as chords.
+struct Chart {
+    /// Whether the surface's own normal is the face's.
+    same: bool,
+    periods: [Option<f64>; 2],
+    /// Lengths of the two parameters, so that both count as millimetres.
+    scale: [f64; 2],
+    rows: BTreeMap<usize, Vec<[f64; 2]>>,
+}
+
+/// Where a path across a face crosses a piece: how far along the path, and
+/// the darts whose left side the path comes from and goes to.
+struct Crossing {
+    at: f64,
+    from: Dart,
+    to: Dart,
+}
+
+impl Chart {
+    fn new(
+        read: &Read<'_>,
+        face: usize,
+        used: impl Iterator<Item = usize>,
+        pieces: &[Piece],
+    ) -> Self {
+        let f = &read.solid.faces[face];
+        let surface = &*f.surface;
+        let mut periods = surface.periods();
+        if let super::geom::Surface::Patch(p) = surface {
+            let (closed, d) = (p.closed(), p.domain());
+            periods = std::array::from_fn(|i| closed[i].then(|| d[i][1] - d[i][0]));
+        }
+        let mut rows = BTreeMap::new();
+        let mut scale = [0.0f64; 2];
+        for piece in used {
+            if rows.contains_key(&piece) {
+                continue;
+            }
+            let p = &pieces[piece];
+            let sag = 1e-3 * p.length();
+            let mut row: Vec<[f64; 2]> = Vec::new();
+            let stations = p.curve.stations(p.range, sag);
+            for pair in stations.windows(2) {
+                for k in 0..4 {
+                    let t = pair[0] + (pair[1] - pair[0]) * f64::from(k) / 4.0;
+                    row.push(Self::next(surface, periods, &row, p.curve.point(t)));
+                }
+            }
+            row.push(Self::next(
+                surface,
+                periods,
+                &row,
+                p.curve.point(p.range[1]),
+            ));
+            let (_, du, dv) = surface.at(row[row.len() / 2]);
+            scale[0] = scale[0].max(super::geom::norm(du));
+            scale[1] = scale[1].max(super::geom::norm(dv));
+            rows.insert(piece, row);
+        }
+        Self {
+            same: f.same,
+            periods,
+            scale: scale.map(|s| if s > 0.0 { s } else { 1.0 }),
+            rows,
+        }
+    }
+
+    /// The parameters of a point, on the turn of the last one of a row.
+    fn next(
+        surface: &super::geom::Surface,
+        periods: [Option<f64>; 2],
+        row: &[[f64; 2]],
+        p: V,
+    ) -> [f64; 2] {
+        let uv = surface.foot(p, None).uv;
+        let Some(last) = row.last() else { return uv };
+        std::array::from_fn(|i| match periods[i] {
+            Some(turn) => uv[i] + ((last[i] - uv[i]) / turn).round() * turn,
+            None => uv[i],
+        })
+    }
+
+    /// The crossings of a straight path in the parameters, in order, and how
+    /// clearly they are told apart, from 0 to 1.
+    fn crossings(&self, from: [f64; 2], to: [f64; 2]) -> (Vec<Crossing>, f64) {
+        let flat = |p: [f64; 2]| [p[0] * self.scale[0], p[1] * self.scale[1]];
+        let turn = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+        let less = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+        let (a, b) = (flat(from), flat(to));
+        let way = less(b, a);
+        let whole = way[0].hypot(way[1]);
+        let mut out: Vec<Crossing> = Vec::new();
+        let mut clear = 1.0f64;
+        if whole <= 0.0 {
+            return (out, 0.0);
+        }
+        // How far each period reaches past the path.
+        let shifts = |i: usize, row: &[[f64; 2]]| -> Vec<f64> {
+            let Some(period) = self.periods[i] else {
+                return vec![0.0];
+            };
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            for p in row {
+                (low, high) = (low.min(p[i]), high.max(p[i]));
+            }
+            let first = ((from[i].min(to[i]) - high) / period).ceil() as i64;
+            let last = ((from[i].max(to[i]) - low) / period).floor() as i64;
+            (first..=last).map(|k| k as f64 * period).collect()
+        };
+        for (&piece, row) in &self.rows {
+            for su in shifts(0, row) {
+                for sv in shifts(1, row) {
+                    let at = |p: [f64; 2]| flat([p[0] + su, p[1] + sv]);
+                    // The height of each chord end over the path.
+                    let heights: Vec<f64> = row
+                        .iter()
+                        .map(|p| turn(way, less(at(*p), a)) / whole)
+                        .collect();
+                    for (k, h) in heights.windows(2).enumerate() {
+                        let (p, q) = (at(row[k]), at(row[k + 1]));
+                        let chord = less(q, p);
+                        let long = chord[0].hypot(chord[1]);
+                        let s = if (h[0] > 0.0) == (h[1] > 0.0) {
+                            if h[0].abs().min(h[1].abs()) > 0.1 * long {
+                                continue;
+                            }
+                            // Near a miss: how near counts below.
+                            if h[0].abs() < h[1].abs() { 0.0 } else { 1.0 }
+                        } else {
+                            h[0] / (h[0] - h[1])
+                        };
+                        let spot = [p[0] + s * chord[0], p[1] + s * chord[1]];
+                        let off = less(spot, a);
+                        let along = (off[0] * way[0] + off[1] * way[1]) / (whole * whole);
+                        if !(-1e-3..=1.001).contains(&along) {
+                            continue;
+                        }
+                        if (h[0] > 0.0) == (h[1] > 0.0) {
+                            // Only the ends of the piece can be a miss: inside
+                            // it the chords next to this one say.
+                            let end = (k == 0 && s < 0.5) || (k + 2 == row.len() && s > 0.5);
+                            if end {
+                                clear = clear.min(h[0].abs().min(h[1].abs()) / (1e-3 * whole));
+                            }
+                            continue;
+                        }
+                        clear = clear
+                            .min(along.min(1.0 - along).abs() / 1e-3)
+                            .min((h[1] - h[0]).abs() / long / 0.2);
+                        // The path goes to the left of a chord that comes up
+                        // from its right.
+                        let forward = (h[1] < h[0]) == self.same;
+                        out.push(Crossing {
+                            at: along,
+                            from: Dart {
+                                piece,
+                                forward: !forward,
+                            },
+                            to: Dart { piece, forward },
+                        });
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.at.total_cmp(&b.at));
+        for pair in out.windows(2) {
+            clear = clear.min((pair[1].at - pair[0].at) / 1e-3);
+        }
+        (out, clear)
+    }
+}
+
+/// Which cycles bound one region.
+///
+/// A path across the face stays in one region from one crossing to the next,
+/// so the darts that face each other over that stretch bound the same one. A
+/// path from one cycle to another finds all it needs: on a surface without a
+/// handle, a path that leaves a region through a cycle comes back through the
+/// same one. A torus has two ways round, and a path is sent each way.
+fn grouped(
+    read: &Read<'_>,
+    face: usize,
+    cycles: &[Vec<Dart>],
+    cycle_of: &BTreeMap<Dart, usize>,
+    pieces: &[Piece],
+) -> Result<Vec<usize>, Refusal> {
     let mut group: Vec<usize> = (0..cycles.len()).collect();
     if cycles.len() < 2 {
-        return group;
+        return Ok(group);
     }
     fn root(group: &mut [usize], mut i: usize) -> usize {
         while group[i] != i {
@@ -761,92 +944,66 @@ fn grouped(read: &Read<'_>, face: usize, cycles: &[Vec<Dart>], pieces: &[Piece])
         }
         i
     }
-    let surface = &read.solid.faces[face].surface;
-    let samples: Vec<Vec<(V, usize, f64)>> = cycles
-        .iter()
-        .map(|cycle| {
-            cycle
-                .iter()
-                .flat_map(|d| {
-                    let p = &pieces[d.piece];
-                    (0..=12).map(move |k| {
-                        let t = p.range[0] + (p.range[1] - p.range[0]) * f64::from(k) / 12.0;
-                        (p.curve.point(t), d.piece, t)
-                    })
-                })
-                .collect()
-        })
-        .collect();
-    for a in 0..cycles.len() {
-        for b in a + 1..cycles.len() {
-            if root(&mut group, a) == root(&mut group, b) {
-                continue;
-            }
-            // The nearest samples of every two pieces, then the nearest
-            // points of the closest of those. Nothing lies between two cycles
-            // at their least distance.
-            let mut near: BTreeMap<(usize, usize), (f64, usize, usize)> = BTreeMap::new();
-            for (i, (p, x, _)) in samples[a].iter().enumerate() {
-                for (j, (q, y, _)) in samples[b].iter().enumerate() {
-                    let gap = dist(*p, *q);
-                    let best = near.entry((*x, *y)).or_insert((gap, i, j));
-                    if gap < best.0 {
-                        *best = (gap, i, j);
+    let chart = Chart::new(read, face, cycles.iter().flatten().map(|d| d.piece), pieces);
+    let ways: &[[f64; 2]] = if chart.periods.iter().all(Option::is_some) {
+        &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+    } else {
+        &[[0.0, 0.0]]
+    };
+    // A point of a cycle: dart by dart, at shares that repeat late.
+    let spot = |cycle: &[Dart], k: usize| {
+        let row = &chart.rows[&cycle[k * 7 % cycle.len()].piece];
+        let share = (0.381_966 + 0.618_034 * k as f64).fract();
+        let x = 0.05 + 0.9 * share;
+        let i = ((x * (row.len() - 1) as f64) as usize).min(row.len() - 2);
+        let s = x * (row.len() - 1) as f64 - i as f64;
+        let (p, q) = (row[i], row[i + 1]);
+        [p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1])]
+    };
+    for i in 1..cycles.len() {
+        for way in ways {
+            let mut best: Option<(Vec<Crossing>, f64)> = None;
+            for k in 0..64 {
+                let a = spot(&cycles[0], k);
+                let mut b = spot(&cycles[i], 3 * k + 1);
+                for x in 0..2 {
+                    if let Some(turn) = chart.periods[x] {
+                        b[x] += ((a[x] - b[x]) / turn).round() * turn;
+                        let on = if b[x] > a[x] { -1.0 } else { 1.0 };
+                        b[x] += on * way[x] * turn;
                     }
                 }
+                // Past both ends, so that the two pieces are crossed too.
+                let more: [f64; 2] = std::array::from_fn(|x| 0.05 * (b[x] - a[x]));
+                let found = chart.crossings(
+                    [a[0] - more[0], a[1] - more[1]],
+                    [b[0] + more[0], b[1] + more[1]],
+                );
+                if best.as_ref().is_none_or(|b| found.1 > b.1) {
+                    best = Some(found);
+                }
+                if best.as_ref().is_some_and(|b| b.1 >= 0.2) {
+                    break;
+                }
             }
-            let mut near: Vec<(f64, usize, usize)> = near.into_values().collect();
-            near.sort_by(|x, y| x.0.total_cmp(&y.0));
-            let refine = |(_, piece, t): (V, usize, f64), q: V| {
-                let p = &pieces[piece];
-                p.curve.point(p.curve.refine(q, t, Some(p.range)))
-            };
-            let least = near
-                .iter()
-                .take(16)
-                .map(|(_, i, j)| {
-                    let (mut p, mut q) = (samples[a][*i].0, samples[b][*j].0);
-                    for _ in 0..12 {
-                        p = refine(samples[a][*i], q);
-                        q = refine(samples[b][*j], p);
-                    }
-                    (p, q)
-                })
-                .min_by(|x, y| dist(x.0, x.1).total_cmp(&dist(y.0, y.1)));
-            // Two cycles that share a piece are the two sides of it.
-            let Some((p, q)) = least else { continue };
-            let gap = dist(p, q);
-            if gap < 1e-7 {
-                continue;
+            let Some((path, clear)) = best else { continue };
+            if clear <= 1e-6 {
+                return Err(refuse(
+                    "tolerant.section",
+                    "two boundaries of a face are too close to tell apart",
+                ));
             }
-            let foot = surface.foot(p, None);
-            let other = surface.foot(q, Some(foot.uv));
-            let m = surface.point([
-                0.5 * (foot.uv[0] + other.uv[0]),
-                0.5 * (foot.uv[1] + other.uv[1]),
-            ]);
-            // Across the pole or the axis the middle parameter says little.
-            let m = if matches!(**surface, super::geom::Surface::Plane(_)) {
-                super::geom::mid(p, q)
-            } else {
-                m
-            };
-            let (cycle, near) = nearest_cycle(read, face, cycles, pieces, m);
-            if near < 0.97 * dist(m, p).min(dist(m, q)) {
-                continue;
-            }
-            // The middle is as near to both; it must be on the left of both.
-            let left = |c: usize, from: V| {
-                let lean = surface.point(surface.foot(along(m, sub(from, m), 0.02), None).uv);
-                nearest_cycle(read, face, cycles, pieces, lean).0 == c
-            };
-            if (cycle == a || cycle == b) && left(a, p) && left(b, q) {
-                let (x, y) = (root(&mut group, a), root(&mut group, b));
+            for pair in path.windows(2) {
+                let (Some(&x), Some(&y)) = (cycle_of.get(&pair[0].to), cycle_of.get(&pair[1].from))
+                else {
+                    continue;
+                };
+                let (x, y) = (root(&mut group, x), root(&mut group, y));
                 group[x.max(y)] = x.min(y);
             }
         }
     }
-    (0..cycles.len()).map(|i| root(&mut group, i)).collect()
+    Ok((0..cycles.len()).map(|i| root(&mut group, i)).collect())
 }
 
 /// A point inside a region with the face's normal there.

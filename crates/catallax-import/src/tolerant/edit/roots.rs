@@ -1,6 +1,6 @@
 //! Where a curve goes through a surface.
 
-use super::geom::{Curve, Surface, V, dist, dot};
+use super::geom::{Curve, Surface, dot, norm};
 
 /// One meeting of a curve with a surface.
 #[derive(Clone, Copy, Debug)]
@@ -10,9 +10,28 @@ pub(crate) struct Hit {
     pub through: bool,
 }
 
+/// What a curve reads of a surface at one parameter.
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    t: f64,
+    /// The signed distance and its slope over the parameter. A point beside
+    /// a border of the surface has no slope.
+    signed: f64,
+    slope: Option<f64>,
+    speed: f64,
+}
+
 /// The meetings of a curve with a surface's whole extent, in order. A curve
 /// that stays within `tol` of the surface over a stretch gives the stretch's
-/// middle, as a touch.
+/// middle, as a touch, and so does one that goes no deeper than `tol` and
+/// comes back.
+///
+/// A signed distance changes no faster than the length of the path, so a
+/// stretch is clear when its ends are farther from the surface than its
+/// length reaches (Hart, "Sphere tracing", 1996, uses the same bound for a
+/// ray). What is left is halved until the cubic through its ends, with their
+/// slopes, also gives its middle; the cubic then says where the distance
+/// turns. No size of a feature is assumed, so none is too small to find.
 pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: f64) -> Vec<Hit> {
     let mut hits: Vec<Hit> = Vec::new();
     if range[0] >= range[1] {
@@ -38,132 +57,142 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
     }
     let mut seed = None;
     let patch = matches!(surface, Surface::Patch(_));
-    let mut signed = |t: f64| -> (f64, V) {
-        let p = curve.point(t);
+    let mut read = |t: f64| -> Reading {
+        let (p, d) = curve.at(t);
         let foot = surface.foot(p, if patch { seed } else { None });
-        if patch && !foot.border {
-            seed = Some(foot.uv);
-        } else {
-            seed = None;
+        seed = (patch && !foot.border).then_some(foot.uv);
+        Reading {
+            t,
+            signed: foot.signed,
+            slope: (!foot.border).then(|| dot(foot.normal, d)),
+            speed: norm(d),
         }
-        (foot.signed, p)
     };
-    let whole = {
-        let mut length = 0.0;
-        let mut last = curve.point(range[0]);
-        for k in 1..=16 {
-            let p = curve.point(range[0] + (range[1] - range[0]) * f64::from(k) / 16.0);
-            length += dist(p, last);
-            last = p;
-        }
-        length
+    let starts = match curve {
+        Curve::Spline(s) => s.breaks(range),
+        Curve::Line { .. } => range.to_vec(),
+        _ => (0..=4)
+            .map(|k| range[0] + (range[1] - range[0]) * f64::from(k) / 4.0)
+            .collect(),
     };
-    // Leaves as small as this are read for a change of side; a stretch whose
-    // middle is farther from the surface than its length reaches is clear.
-    let leaf = (whole / 64.0).max(1e-9);
-    let mut leaves: Vec<([f64; 2], [f64; 2])> = Vec::new();
-    let first = signed(range[0]).0;
-    let last = signed(range[1]).0;
-    let mut stack = vec![(range, [first, last], whole)];
-    while let Some((span, ends, length)) = stack.pop() {
-        let m = 0.5 * (span[0] + span[1]);
-        let (at, _) = signed(m);
-        let reach = 0.75 * length + tol;
-        if at.abs() > reach
-            && ends[0].abs() > 0.0
-            && ends[1].abs() > 0.0
-            && at.signum().total_cmp(&ends[0].signum()).is_eq()
-            && at.signum().total_cmp(&ends[1].signum()).is_eq()
-        {
+    let ends: Vec<Reading> = starts.into_iter().map(&mut read).collect();
+    let mut stack: Vec<[Reading; 2]> = ends.windows(2).map(|w| [w[0], w[1]]).collect();
+    stack.reverse();
+    let mut flat: Vec<[f64; 2]> = Vec::new();
+    while let Some([a, b]) = stack.pop() {
+        let m = read(0.5 * (a.t + b.t));
+        let step = b.t - a.t;
+        // The length of either half, with room for a speed that changes.
+        let half = 0.55 * step * a.speed.max(m.speed).max(b.speed);
+        let clear = |x: &Reading, y: &Reading| {
+            (x.signed > 0.0) == (y.signed > 0.0)
+                && 0.5 * (x.signed.abs() + y.signed.abs() - half) > tol
+        };
+        if clear(&a, &m) && clear(&m, &b) {
             continue;
         }
-        if length <= leaf {
-            leaves.push((span, ends));
-            continue;
-        }
-        stack.push(([m, span[1]], [at, ends[1]], 0.5 * length));
-        stack.push(([span[0], m], [ends[0], at], 0.5 * length));
-    }
-    let mut flat: Option<[f64; 2]> = None;
-    for (span, ends) in leaves {
-        let m = 0.5 * (span[0] + span[1]);
-        let (at, _) = signed(m);
-        if at.abs() <= tol && ends[0].abs() <= tol && ends[1].abs() <= tol {
-            flat = Some(match flat {
-                Some([a, b]) if span[0] - b <= 1e-12 * (1.0 + b.abs()) => [a, span[1]],
-                Some([a, b]) => {
-                    hits.push(Hit {
-                        t: 0.5 * (a + b),
-                        through: false,
-                    });
-                    span
-                }
-                None => span,
-            });
-            continue;
-        }
-        let sides = [ends[0], at, ends[1]];
-        let points = [span[0], m, span[1]];
-        let mut changed = false;
-        for k in 0..2 {
-            if (sides[k] > 0.0) != (sides[k + 1] > 0.0) {
-                changed = true;
-                if let Some(t) = cross_at(
-                    &mut |t| signed(t).0,
-                    [points[k], points[k + 1]],
-                    [sides[k], sides[k + 1]],
-                    tol,
-                ) {
-                    hits.push(Hit { t, through: true });
-                }
+        let small = half <= 1e-7;
+        if let [Some(da), Some(dm), Some(db)] = [a.slope, m.slope, b.slope] {
+            // The cubic's controls, and how far the middle is off it.
+            let c = [
+                a.signed,
+                a.signed + da * step / 3.0,
+                b.signed - db * step / 3.0,
+                b.signed,
+            ];
+            let middle = (c[0] + 3.0 * c[1] + 3.0 * c[2] + c[3]) / 8.0;
+            let lean = 1.5 * (b.signed - a.signed) - 0.25 * (da + db) * step;
+            let off = 4.0 * (middle - m.signed).abs() + 0.5 * (lean - dm * step).abs();
+            let least = c.iter().map(|x| x.abs()).fold(f64::INFINITY, f64::min);
+            let most = c.iter().map(|x| x.abs()).fold(0.0, f64::max);
+            if c.iter().all(|x| (*x > 0.0) == (c[0] > 0.0)) && least - off > tol {
+                continue;
             }
-        }
-        if changed {
-            continue;
-        }
-        // No change of side: the nearest approach may still touch, or go
-        // through and back.
-        let sign = if at > 0.0 { 1.0 } else { -1.0 };
-        if at.abs() <= ends[0].abs() && at.abs() <= ends[1].abs() {
-            let (mut a, mut b) = (span[0], span[1]);
-            for _ in 0..44 {
-                let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
-                if sign * signed(c).0 < sign * signed(d).0 {
-                    b = d;
+            if most + off <= tol {
+                match flat.last_mut() {
+                    Some(last) if (a.t - last[1]).abs() <= 1e-12 * (1.0 + a.t.abs()) => {
+                        last[1] = b.t;
+                    }
+                    _ => flat.push([a.t, b.t]),
+                }
+                continue;
+            }
+            let turns = [da, dm, db]
+                .windows(2)
+                .filter(|w| (w[0] > 0.0) != (w[1] > 0.0))
+                .count();
+            // The slope's own controls: it turns nowhere when all agree.
+            let slopes = [c[1] - c[0], c[2] - c[1], c[3] - c[2]];
+            let even = slopes.iter().all(|x| (*x > 0.0) == (da > 0.0));
+            let fits = off <= 0.1 * slopes.iter().map(|x| x.abs()).fold(f64::INFINITY, f64::min);
+            if turns == 0 && even && fits {
+                hits.extend(change(&mut |t| read(t).signed, [a, b], tol));
+                continue;
+            }
+            if turns == 1 && off <= 0.1 * tol.max(0.1 * (most - least)) {
+                // One turn: the distance is steady on either side of it.
+                let (mut low, mut high) = if (da > 0.0) == (dm > 0.0) {
+                    (m, b)
                 } else {
-                    a = c;
-                }
-            }
-            let t = 0.5 * (a + b);
-            let low = signed(t).0;
-            if sign * low < -1e-9 {
-                for (a, b, fa, fb) in [(span[0], t, ends[0], low), (t, span[1], low, ends[1])] {
-                    if let Some(t) = cross_at(&mut |t| signed(t).0, [a, b], [fa, fb], tol) {
-                        hits.push(Hit { t, through: true });
+                    (a, m)
+                };
+                let rising = low.slope.is_some_and(|d| d > 0.0);
+                for _ in 0..60 {
+                    let next = read(0.5 * (low.t + high.t));
+                    if next.slope.is_some_and(|d| d > 0.0) == rising {
+                        low = next;
+                    } else {
+                        high = next;
                     }
                 }
-            } else if low.abs() <= tol {
-                hits.push(Hit { t, through: false });
+                let turn = read(0.5 * (low.t + high.t));
+                let through = |x: &Reading| (x.signed > 0.0) != (turn.signed > 0.0);
+                if turn.signed.abs() <= tol && through(&a) == through(&b) {
+                    hits.push(Hit {
+                        t: turn.t,
+                        through: false,
+                    });
+                } else {
+                    hits.extend(change(&mut |t| read(t).signed, [a, turn], tol));
+                    hits.extend(change(&mut |t| read(t).signed, [turn, b], tol));
+                }
+                continue;
             }
         }
+        if small {
+            let changed = change(&mut |t| read(t).signed, [a, b], tol);
+            if changed.is_none() && m.signed.abs() <= tol {
+                flat.push([a.t, b.t]);
+            }
+            hits.extend(changed);
+            continue;
+        }
+        stack.push([m, b]);
+        stack.push([a, m]);
     }
-    if let Some([a, b]) = flat {
-        hits.push(Hit {
-            t: 0.5 * (a + b),
-            through: false,
-        });
-    }
+    hits.extend(flat.into_iter().map(|[a, b]| Hit {
+        t: 0.5 * (a + b),
+        through: false,
+    }));
     hits.sort_by(|a, b| a.t.total_cmp(&b.t));
-    let speed = whole / (range[1] - range[0]);
+    let speed = ends.iter().map(|r| r.speed).fold(0.0, f64::max);
     hits.dedup_by(|b, a| {
         let same = (b.t - a.t) * speed <= 1e-9;
         if same {
-            // Two readings of one crossing at a leaf's end.
-            a.through |= b.through;
+            // Two changes of side at one point are a touch.
+            a.through ^= b.through;
         }
         same
     });
     hits
+}
+
+/// The change of side between two readings with none or one between them.
+fn change(value: &mut dyn FnMut(f64) -> f64, [a, b]: [Reading; 2], tol: f64) -> Option<Hit> {
+    if (a.signed > 0.0) == (b.signed > 0.0) {
+        return None;
+    }
+    cross_at(value, [a.t, b.t], [a.signed, b.signed], tol).map(|t| Hit { t, through: true })
 }
 
 /// A root between two values of opposite sign, by the Illinois rule with a

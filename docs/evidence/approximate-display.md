@@ -11,6 +11,30 @@ A chart of a cylinder, ball or ring repeats every turn, and draws a pole as a li
 - **Two rims make a band**, which is cut open once (`cut_band`, `way_across`). The band and its holes are triangulated over three turns, and a walk between triangles that crosses no boundary leads from rim to rim. A band in one piece always has such a walk, however its holes lie. Cutting a surface along a path until it is a disc is the usual step before a flat parameterisation; Erickson and Har-Peled, "Optimally cutting a surface into a disk" (2004), treat the shortest cuts. This one is not the shortest.
 - **A flag that alone tells a face from the rest of its surface** is checked against the shell (`misread`). A cap with the wrong flag has the boundary of the rest of the ball.
 
+- **How finely it is drawn** is one rule for every route: edges within an eighth of the chord target, faces within the target. A cell is cut into as many pieces as its bend asks for, not halved until it fits. Each triangle is judged once, and a side by the height of the surface over it, since uneven parameters slide a sample along the surface and that is no gap.
+
+## Result
+
+The 422 public files of 24 December 2026, chord target 0.01 mm, 100M work a body. "Before" is fm/cx-tolerant-first at `6a63da4aa`, so both sides open the same 703 bodies. Times are the least of two runs a file on the shared Oracle station.
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Bodies refused | 1 | 0 |
+| Bodies not closed | 104 | 0 |
+| Triangles | 24.9 M | 6.0 M |
+| Time to draw them all | 619 s | 76 s |
+| Bodies that take over a tenth longer than before | | 33 of 702 |
+| Files more than 1% off OpenCASCADE's volume | 40 of 332 | 2 of 375 |
+| Files more than 0.1% off | 130 of 332 | 31 of 375 |
+| Median volume error | 0.029% | 0.006% |
+| Files the preview straight from the file draws, of 415 | 84 | 348 |
+
+No body drawn before is lost, and the 187 exact bodies did not change. The two files over 1% are assemblies, `pok-002` and `aut-001`: OpenCASCADE counts every placed copy and this counts each part once.
+
+Most of the bodies that take longer were drawn more coarsely before. Of 13 files that hold one, 12 are nearer OpenCASCADE's volume now, 11 of them by ten times or more. Two causes of slow drawing were in the reading of a file's own surfaces: a parameter on another turn was reduced in exact fractions, and a spline's formula was worked out for every patch, with its repeated steps, whether a face lay on it or not. Both are gone.
+
+Body 23 of `aut-001` keeps 39 neighbouring pairs of triangles that turn back on each other by a little more than the chord target, on three faces of a ring that nearly touches its own axis. The check compares a triangle with the surface and passes them.
+
 ## Open work: seam cases still written by hand
 
 Root cause: a face reaches the drawing with its periods, its poles and its turns found separately, by whichever code read it. Each source of surfaces answers in its own way, so each rule below repeats part of one question: what does this chart's edge join to?
@@ -34,3 +58,5 @@ The general method is one rule that takes any periodic domain and its poles to a
 That replaces every row above. It reaches into how `tolerant::native` and `float::describe_numerical_body` hand surfaces over, which is why it is not part of this change.
 
 A wrong flag can also stand where the shell still encloses a positive volume, such as a small dome on a large block. The flag then describes a valid part, a block with a round cavity. Telling the two apart where the cavity would break through the block takes a check of the shell against itself, which the display does not make.
+
+The display samples a file's surface through a formula made from its definition. The reader of `tolerant::plain` has its own binary64 surfaces, with the textbook forms. One of the two is enough, and the edge-gap checker uses the first, so that is a change to both.

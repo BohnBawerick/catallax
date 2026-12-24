@@ -118,6 +118,8 @@ fn main() {
                 let (result, work) = with_operation_budget(200_000_000, || {
                     let mut dec = Decider::default();
                     let tool = HoleTool::new(&at, num(2.0 * r).value(), &depth, &tip, head(kind).as_ref(), &bound, &mut dec)?;
+                    let spent = catallax_numbers::current_operation_work().used;
+                    if spent > 100_000 { eprintln!("TOOL {kind} {spent}"); }
                     through_tolerant::through(body, "drilled", &tool, &mut dec)
                 });
                 let mut row = json!({"id": id, "body": index, "place": k, "face": place.face, "tilted": place.tilted, "kind": kind, "r": r,

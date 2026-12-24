@@ -1437,7 +1437,7 @@ An imported part whose file gives it no exact model still takes the steps after 
 
 **The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap measured between an edge or corner and its faces, at four points in every smooth piece of the edge, with a tenth more. It is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. Faces keep their origins.
 
-**What the steps decide by.** Two corners, edges or faces closer than the sum of their tolerances and 0.000001 mm are one. These are the contacts of two bodies and what a Boolean makes of them:
+**What the steps decide by.** Two corners or edges closer than the sum of their tolerances and 0.000001 mm are one. Things that stay within 0.000002 mm of each other over a stretch have one contact there. Faces are exact surfaces and carry no tolerance: two that lie farther apart than that, but within the tolerance of a loose part, are not joined, and the step refuses. These are the contacts of two bodies and what a Boolean makes of them:
 
 | Contact | Rule |
 |---|---|
@@ -1446,12 +1446,15 @@ An imported part whose file gives it no exact model still takes the steps after 
 | edge in a face | The edge cuts the face where it runs from boundary to boundary. A piece with a free end separates nothing and is dropped. |
 | face on face, in one surface | The part they share is kept once, by a union on the same side and by a cut on opposite sides, and dropped otherwise. |
 | faces that cross | They are cut along the curve they share: a line, circle or ellipse where it is one, and otherwise a curve walked on both and fitted within 0.000002 mm. |
-| faces that touch at a point, along a line or round a circle | No cut. Surfaces that go no deeper than 0.000001 mm into each other only touch. |
-| faces whose shared curves cross each other, such as two bores of one size | A corner where they cross. |
+| faces that touch at a point, along a line or round a circle | No cut. Surfaces that go no deeper than 0.000002 mm into each other only touch. |
+| faces whose shared curves cross each other or themselves, such as two bores of one size or a ball that touches the wall of a bore | A corner where both faces have one normal. The curves end there. |
+| a cone whose tip is on a face | A corner at the tip. |
 
 A union joins the tool to the bodies of the part that it meets itself. The part's other bodies stay as they are, also where they run into those. Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line.
 
-A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees.
+**What is refused and not guessed.** A curve two faces share that ends inside a face, crosses an edge where no corner was found, or leaves a corner too close to another to order them, refuses with `tolerant.section`. Every result is checked along lines through the parts of its faces, and refuses with `tolerant.check` where it is not what the two bodies give, or where no line tells.
+
+A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees. Its strip may break into a hollow behind the faces, which then opens. Where it would pass through any other face it refuses.
 
 ### 4.19 Mesh import
 

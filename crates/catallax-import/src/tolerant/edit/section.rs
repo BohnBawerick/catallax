@@ -437,6 +437,23 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
     Vec::new()
 }
 
+/// The points at which a surface comes to a tip, and has no normal.
+fn apexes(s: &Surface) -> Vec<V> {
+    match s {
+        Surface::Cone { f, r, slope } => vec![along(f.o, f.z, -r / slope)],
+        Surface::Revolution { curve, f, range } => range
+            .iter()
+            .filter(|v| super::geom::on_axis(curve, f, **v))
+            .filter(|v| {
+                let way = curve.tangent(**v);
+                way.is_some_and(|way| dot(way, f.z).abs() > 1e-6)
+            })
+            .map(|v| curve.point(*v))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Two surfaces while a point is walked on both.
 struct Walk<'a> {
     surfaces: [&'a Surface; 2],
@@ -595,6 +612,18 @@ impl Walk<'_> {
     /// height to be more than a touch on both sides.
     fn arms(&mut self, p: V) -> Vec<Step> {
         let size = self.size;
+        // The surface whose apex the point is has no normal there.
+        let sharp = |s: &Surface| apexes(s).iter().any(|q| dist(*q, p) <= TOUCH);
+        if sharp(self.surfaces[0]) && !sharp(self.surfaces[1]) {
+            self.surfaces.swap(0, 1);
+            let mut out = self.arms(p);
+            self.surfaces.swap(0, 1);
+            self.seeds = [None, None];
+            for step in &mut out {
+                step.sine = -step.sine;
+            }
+            return out;
+        }
         let n = self.feet(p)[0].normal;
         let x = square_to(n);
         let y = cross(n, x);
@@ -1166,6 +1195,22 @@ pub(crate) fn sections(
     let wide = bounds.grown(1e-3 * size + 1e-6);
     // The curves from a new corner come next.
     let mut arms: Vec<Step> = Vec::new();
+    // The tip of one surface on the other is a corner of every curve there.
+    for (s, other) in [(a, b), (b, a)] {
+        for p in apexes(s) {
+            if bounds.holds(p)
+                && other.foot(p, None).signed.abs() <= TOUCH
+                && corners.iter().all(|q| dist(*q, p) > 10.0 * TOUCH)
+            {
+                dec.charge_work(64)?;
+                walk.seeds = [None, None];
+                arms.extend(walk.arms(p));
+                corners.push(p);
+            }
+        }
+    }
+    let tips = corners.clone();
+    starts.retain(|p| tips.iter().all(|q| dist(*q, *p) > 10.0 * TOUCH));
     let mut starts = starts.into_iter();
     loop {
         walk.seeds = [None, None];

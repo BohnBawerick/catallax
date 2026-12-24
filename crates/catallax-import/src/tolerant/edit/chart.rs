@@ -524,10 +524,17 @@ impl Chart {
                     }
                     let way = less(to, from);
                     let off = aside[(k + k / 5) % 5];
-                    let more: Uv = [
-                        0.05 * way[0] + off * way[1] * self.scale[1] / self.scale[0],
-                        0.05 * way[1] - off * way[0] * self.scale[0] / self.scale[1],
+                    // Aside on a closed parameter is no more than part of a
+                    // turn: a path along a thin drill would go round it as
+                    // often as it is longer than wide.
+                    let aside: Uv = [
+                        off * way[1] * self.scale[1] / self.scale[0],
+                        -off * way[0] * self.scale[0] / self.scale[1],
                     ];
+                    let more: Uv = std::array::from_fn(|i| {
+                        let most = self.periods[i].map_or(f64::INFINITY, |turn| 0.3 * turn);
+                        0.05 * way[i] + aside[i].clamp(-most, most)
+                    });
                     // Past a pole there is nothing to cross. Past a border
                     // there is the edge that lies on it.
                     let held = |p: Uv| -> Uv {

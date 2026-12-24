@@ -1511,7 +1511,7 @@ fn add_curve(
         a.1 == b.1 && (b.0 - a.0) * speed(a.0) <= 4.0 * reach
     });
     dec.charge_work(4)?;
-    if let Some(p) = crossed(work, faces, &curve, range, &at, &reach_of) {
+    if let Some(p) = crossed(work, faces, &curve, range, &at, &reach_of, dec)? {
         return Err(refuse(
             "tolerant.section",
             format!(
@@ -1636,6 +1636,7 @@ fn add_curve(
 /// it is, and the sine of the angle between them.
 struct Meeting {
     at: f64,
+    on: f64,
     edge: usize,
     sine: f64,
 }
@@ -1685,6 +1686,7 @@ fn meetings(
                         .map_or(0.0, |(a, b)| norm(super::geom::cross(a, b)));
                     out.push(Meeting {
                         at: s,
+                        on: t,
                         edge: u.edge,
                         sine,
                     });
@@ -1704,13 +1706,21 @@ fn crossed(
     range: [f64; 2],
     at: &[(f64, usize)],
     reach_of: &dyn Fn(&Vertex) -> f64,
-) -> Option<V> {
+    dec: &mut Decider,
+) -> Result<Option<V>, Refusal> {
     let turn = Some(range[1] - range[0]);
     for side in 0..2 {
         let read = &work.reads[side];
         let other = faces[1 - side];
+        let surface = &work.reads[1 - side].solid.faces[other].surface;
         let lies = |edge: usize| work.lies[side][edge].iter().any(|(face, _)| *face == other);
-        for Meeting { at: s, edge, sine } in meetings(read, faces[side], curve, range, &lies) {
+        for Meeting {
+            at: s,
+            on,
+            edge,
+            sine,
+        } in meetings(read, faces[side], curve, range, &lies)
+        {
             let p = curve.point(s);
             let reach = JOIN + read.solid.edges[edge].tol;
             let known = at.iter().any(|(t, v)| {
@@ -1721,12 +1731,38 @@ fn crossed(
                     })
             });
             // Two curves that only touch do not cross.
-            if sine > 1e-3 && !known && work.reads[1 - side].beside(other, p, reach) == Place::In {
-                return Some(p);
+            if sine <= 1e-3 || known || work.reads[1 - side].beside(other, p, reach) != Place::In {
+                continue;
+            }
+            // The edge has one corner for all of a stretch over which it keeps
+            // to the other surface, and this is where that was decided.
+            let e = &read.solid.edges[edge];
+            let turn = e.curve.period().filter(|_| e.ends[0] == e.ends[1]);
+            let mut same = false;
+            for (t, v) in &work.paves[side][edge] {
+                let v = work.stand(*v);
+                if same || !at.iter().any(|(_, w)| *w == v) {
+                    continue;
+                }
+                let mut failed = None;
+                same = one_contact(on, *t, turn, |range| {
+                    along_surface(&e.curve, range, surface, reach.max(CONTACT), dec).unwrap_or_else(
+                        |refusal| {
+                            failed = Some(refusal);
+                            false
+                        },
+                    )
+                });
+                if let Some(refusal) = failed {
+                    return Err(refusal);
+                }
+            }
+            if !same {
+                return Ok(Some(p));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// A point at which two faces of one solid go through each other, if they do.

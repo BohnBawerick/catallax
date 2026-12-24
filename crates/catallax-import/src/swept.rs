@@ -380,20 +380,13 @@ impl Reader<'_> {
         } else {
             1.0
         };
-        // The trim runs forwards from the first angle, or backwards from it.
-        let turn = if boolean(trim, 4)? {
-            (second - first) * unit
-        } else {
-            (first - second) * unit
-        }
-        .rem_euclid(std::f64::consts::TAU);
-        let turn = if turn == 0.0 {
-            std::f64::consts::TAU
-        } else {
-            turn
-        };
-        let start = if boolean(trim, 4)? { first } else { second } * unit;
-        Ok(Some(start + turn * 0.5))
+        let run = rules::turned(
+            [first, second],
+            boolean(trim, 4)?,
+            std::f64::consts::TAU / unit,
+            rules::ONE_POINT,
+        );
+        Ok(Some(0.5 * (run[0] + run[1]) * unit))
     }
 
     /// The point and direction of an `AXIS1_PLACEMENT`.

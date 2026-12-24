@@ -7,6 +7,7 @@ pub type P = [f64; 3];
 pub const Z: P = [0., 0., 1.];
 pub const DOWN: P = [0., 0., -1.];
 pub const X: P = [1., 0., 0.];
+pub const Y: P = [0., 1., 0.];
 
 /// A STEP file, its numbers written as binary64 prints them.
 #[derive(Default)]
@@ -55,7 +56,14 @@ impl File {
     }
 
     pub fn edge(&mut self, from: usize, to: usize, curve: usize) -> usize {
-        self.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
+        self.edge_along(from, to, curve, true)
+    }
+    /// An edge, and whether it runs with its curve.
+    pub fn edge_along(&mut self, from: usize, to: usize, curve: usize, same: bool) -> usize {
+        self.add(format!(
+            "EDGE_CURVE('',#{from},#{to},#{curve},{})",
+            flag(same)
+        ))
     }
 
     pub fn segment(&mut self, from: (usize, P), to: (usize, P)) -> usize {

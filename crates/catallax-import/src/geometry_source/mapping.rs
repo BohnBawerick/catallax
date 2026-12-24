@@ -235,13 +235,17 @@ impl ParsedStep {
         length_mm: &Rational,
         dec: &mut Decider,
     ) -> Result<shapes::BSplineCurve, MappingError> {
-        let Geometry::Curve(Curve::Parabola(placement, focal)) = self.geometry(id, dec)? else {
+        let Geometry::Curve(curve) = self.geometry(id, dec)? else {
             return Err(invalid("expected PARABOLA"));
         };
-        if focal <= Rational::zero() || interval[0] >= interval[1] {
-            return Err(invalid(
-                "parabola requires positive focal distance and increasing parameters",
-            ));
+        if let Some(why) = curve.undefined() {
+            return Err(invalid(why));
+        }
+        let Curve::Parabola(placement, focal) = curve else {
+            return Err(invalid("expected PARABOLA"));
+        };
+        if interval[0] >= interval[1] {
+            return Err(invalid("parabola requires increasing parameters"));
         }
         let frame = self.axis_placement(placement, length_mm, dec)?;
         let [a, b] = &interval;
@@ -294,9 +298,7 @@ impl ParsedStep {
                 let Geometry::Vector(direction, magnitude) = self.geometry(v, dec)? else {
                     return Err(invalid("expected VECTOR"));
                 };
-                if magnitude <= Rational::zero() {
-                    return Err(invalid("line VECTOR magnitude must be positive"));
-                }
+                let magnitude = rules::line_step(&magnitude);
                 let p =
                     self.cartesian_point(p, &std::array::from_fn(|_| length_mm.clone()), dec)?;
                 let [x, y, z] = p.map(Real::from_rational);
@@ -464,7 +466,7 @@ impl ParsedStep {
             Surface::Plane(p)
             | Surface::Cylinder(p, _)
             | Surface::Sphere(p, _)
-            | Surface::Torus(p, _, _) => *p,
+            | Surface::Torus(p, ..) => *p,
             _ => return Err(invalid("surface requires finite or numerical mapping")),
         };
         let f = self.axis_placement(placement, length_mm, dec)?;
@@ -489,7 +491,7 @@ impl ParsedStep {
                 f.axes[0].clone(),
                 dec,
             )?),
-            Surface::Torus(_, a, b) => shapes::Surface::Torus(shapes::Torus::new(
+            Surface::Torus(_, a, b, _) => shapes::Surface::Torus(shapes::Torus::new(
                 f.origin,
                 f.axes[2].clone(),
                 Real::from_rational(&a.abs() * length_mm),

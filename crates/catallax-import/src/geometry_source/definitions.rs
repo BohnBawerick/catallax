@@ -119,6 +119,18 @@ pub enum Curve {
     Composite(Vec<EntityId>, Option<bool>),
 }
 
+/// Which part of a ring that crosses its own axis a surface is. The tube of
+/// such a ring meets the axis at two points, which part it in two.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RingPart {
+    /// All of it: a `TOROIDAL_SURFACE`.
+    Whole,
+    /// The part away from the axis: `select_outer` true.
+    Outer,
+    /// The part between the two points: `select_outer` false.
+    Inner,
+}
+
 /// A source surface, preserving its STEP parameterization and wrappers.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Surface {
@@ -130,8 +142,9 @@ pub enum Surface {
     Cone(EntityId, Rational, Rational),
     /// Placement and radius.
     Sphere(EntityId, Rational),
-    /// Placement and the written major and minor radii.
-    Torus(EntityId, Rational, Rational),
+    /// Placement, the written major and minor radii, and which part of the
+    /// ring it is.
+    Torus(EntityId, Rational, Rational, RingPart),
     /// Polynomial or rational spline source data.
     BSpline(Box<SplineSurface>),
     /// Swept curve and extrusion VECTOR instance.

@@ -270,14 +270,20 @@ fn split_statements(text: &str) -> Result<Vec<&str>, ImportRefusal> {
     Ok(out)
 }
 
+/// How deep parameter lists may nest. The standard's own go three deep, and
+/// whatever walks a parameter goes as deep as it does.
+const LISTS: usize = 64;
+
 struct Cursor<'a> {
     s: &'a str,
     i: usize,
+    /// The lists open where it is.
+    lists: usize,
 }
 
 impl<'a> Cursor<'a> {
     fn new(s: &'a str) -> Self {
-        Self { s, i: 0 }
+        Self { s, i: 0, lists: 0 }
     }
     fn done(&self) -> bool {
         self.i >= self.s.len()
@@ -346,6 +352,15 @@ impl<'a> Cursor<'a> {
     }
     /// Parses parameters up to and including the closing ')'.
     fn list_tail(&mut self) -> Result<Vec<Param>, ImportRefusal> {
+        if self.lists == LISTS {
+            return Err(malformed("parameter lists are nested too deep"));
+        }
+        self.lists += 1;
+        let out = self.list_items();
+        self.lists -= 1;
+        out
+    }
+    fn list_items(&mut self) -> Result<Vec<Param>, ImportRefusal> {
         let mut out = Vec::new();
         self.skip_space();
         if self.peek() == Some(')') {

@@ -80,7 +80,7 @@ fn spindle_torus_is_retained_complete_and_never_replaced_by_its_outer_sheet() {
         panic!("whole source torus required")
     };
     let catallax_import::geometry_source::Geometry::Surface(
-        catallax_import::geometry_source::Surface::Torus(_, a, b),
+        catallax_import::geometry_source::Surface::Torus(_, a, b, _),
     ) = carrier
         .source()
         .geometry(carrier.entity(), &mut Decider::default())

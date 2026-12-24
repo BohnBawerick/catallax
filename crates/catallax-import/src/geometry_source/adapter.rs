@@ -504,10 +504,10 @@ impl Adapter<'_> {
         }
         self.enter(id)?;
         let result = match self.source.geometry(id, self.dec)? {
-            Geometry::Surface(Surface::Torus(_, major, minor)) if minor >= major => {
+            Geometry::Surface(Surface::Torus(_, major, minor, _)) if minor >= major => {
                 Ok(S::Retained(self.retained(id)))
             }
-            Geometry::Surface(Surface::Torus(placement, major, minor)) => Ok(S::Torus(
+            Geometry::Surface(Surface::Torus(placement, major, minor, _)) => Ok(S::Torus(
                 crate::recognize::source_placement(
                     &self.source.graph,
                     placement,

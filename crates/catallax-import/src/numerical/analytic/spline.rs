@@ -840,8 +840,8 @@ impl Carrier {
         let du = (max.x - min.x) * INSET;
         let dv = (max.y - min.y) * INSET;
         [
-            uv[0].clamp(min.x + du, max.x - du),
-            uv[1].clamp(min.y + dv, max.y - dv),
+            crate::geometry_source::rules::held(uv[0], [min.x + du, max.x - du]),
+            crate::geometry_source::rules::held(uv[1], [min.y + dv, max.y - dv]),
         ]
     }
 

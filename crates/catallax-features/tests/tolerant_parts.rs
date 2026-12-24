@@ -222,6 +222,35 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
     }
 }
 
+const UP: [i32; 4] = [1, 0, 0, 0];
+
+fn turned(rotation: [i32; 4], at: [&str; 3]) -> Value {
+    json!({"rotation": rotation.map(|x| x.to_string()), "translation": at})
+}
+
+fn cube(at: [&str; 3], size: [&str; 3]) -> Value {
+    json!({"id": "tool", "op": "block", "size": size, "pose": turned(UP, at)})
+}
+
+fn rod(at: [&str; 3], radius: &str, height: &str) -> Value {
+    json!({"id": "tool", "op": "cylinder", "radius": radius, "height": height,
+        "pose": turned(UP, at)})
+}
+
+fn cone(rotation: [i32; 4], at: [&str; 3], [base, top, height]: [&str; 3]) -> Value {
+    json!({"id": "tool", "op": "cone", "base_radius": base, "top_radius": top,
+        "height": height, "pose": turned(rotation, at)})
+}
+
+fn ball(at: [&str; 3], radius: &str) -> Value {
+    json!({"id": "tool", "op": "sphere", "radius": radius, "pose": turned(UP, at)})
+}
+
+fn ring(z: &str, major: &str) -> Value {
+    json!({"id": "tool", "op": "torus", "major": major, "minor": "1",
+        "pose": turned(UP, ["0", "0", z])})
+}
+
 /// A tool may touch the part, share a face or an edge with it, or be tangent
 /// to it, whatever its surfaces are. Bodies that share no more than a point,
 /// a line or a circle stay apart. The volumes follow from the shapes.
@@ -229,25 +258,6 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
 fn a_tool_may_touch_the_part_in_any_way() {
     use std::f64::consts::PI;
     let part = part(SAMPLED);
-    let turned = |rotation: [i32; 4], at: [&str; 3]| json!({"rotation": rotation.map(|x| x.to_string()), "translation": at});
-    let up = [1, 0, 0, 0];
-    let cube = |at: [&str; 3], size: [&str; 3]| json!({"id": "tool", "op": "block", "size": size, "pose": turned(up, at)});
-    let knife = json!({"id": "tool", "op": "block", "size": ["3", "3", "3"],
-        "pose": turned([2, 1, 0, 0], ["5", "6", "6"])});
-    let rod = |rotation, at, radius: &str, height: &str| {
-        json!({"id": "tool", "op": "cylinder", "radius": radius, "height": height,
-            "pose": turned(rotation, at)})
-    };
-    let pin = |x: &str, y: &str, radius: &str| rod(up, [x, y, "0"], radius, "6");
-    let ball = |at, radius: &str| json!({"id": "tool", "op": "sphere", "radius": radius, "pose": turned(up, at)});
-    let cone = |rotation, at, base: &str, top: &str, height: &str| {
-        json!({"id": "tool", "op": "cone", "base_radius": base, "top_radius": top,
-            "height": height, "pose": turned(rotation, at)})
-    };
-    let ring = |z: &str, major: &str| {
-        json!({"id": "tool", "op": "torus", "major": major, "minor": "1",
-            "pose": turned(up, ["0", "0", z])})
-    };
     for (name, tool, kind, change, lumps) in [
         (
             "resting on a face",
@@ -291,60 +301,72 @@ fn a_tool_may_touch_the_part_in_any_way() {
             8.0,
             2,
         ),
-        ("an edge on a face", knife, "union", 27.0, 2),
+        (
+            "an edge on a face",
+            json!({"id": "tool", "op": "block", "size": ["3", "3", "3"], "pose": turned([2, 1, 0, 0], ["5", "6", "6"])}),
+            "union",
+            27.0,
+            2,
+        ),
         (
             "a plug in the bore",
-            pin("0", "0", "3"),
+            rod(["0", "0", "0"], "3", "6"),
             "union",
             54.0 * PI,
             1,
         ),
-        ("a plug in the bore", pin("0", "0", "3"), "subtract", 0.0, 1),
+        (
+            "a plug in the bore",
+            rod(["0", "0", "0"], "3", "6"),
+            "subtract",
+            0.0,
+            1,
+        ),
         (
             "half a plug",
-            rod(up, ["0", "0", "0"], "3", "3"),
+            rod(["0", "0", "0"], "3", "3"),
             "union",
             27.0 * PI,
             1,
         ),
         (
             "a bore tangent to a side",
-            pin("6", "-7", "1"),
+            rod(["6", "-7", "0"], "1", "6"),
             "subtract",
             -6.0 * PI,
             1,
         ),
         (
             "a rod beside the part",
-            pin("6", "-9", "1"),
+            rod(["6", "-9", "0"], "1", "6"),
             "union",
             6.0 * PI,
             2,
         ),
         (
             "a pin against the bore",
-            pin("2", "0", "1"),
+            rod(["2", "0", "0"], "1", "6"),
             "union",
             6.0 * PI,
             2,
         ),
         (
             "a bore round the bore",
-            pin("1", "0", "4"),
+            rod(["1", "0", "0"], "4", "6"),
             "subtract",
             -42.0 * PI,
             1,
         ),
         (
             "a cone from the bore",
-            cone(up, ["0", "0", "3"], "3", "4", "3"),
+            cone(UP, ["0", "0", "3"], ["3", "4", "3"]),
             "subtract",
             -10.0 * PI,
             1,
         ),
         (
             "a cone on its point",
-            cone([0, 1, 0, 0], ["6", "0", "10"], "2", "0", "4"),
+            cone([0, 1, 0, 0], ["6", "0", "10"], ["2", "0", "4"]),
             "union",
             16.0 * PI / 3.0,
             2,

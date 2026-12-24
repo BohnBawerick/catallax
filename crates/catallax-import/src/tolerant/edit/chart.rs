@@ -108,7 +108,9 @@ impl Chart {
             // Every other point against the chord past it, then the chords
             // through all of them are four times closer.
             let off = at
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .zip(at.iter().skip(2).step_by(2))
                 .map(|(pair, next)| {
                     let middle = std::array::from_fn(|i| 0.5 * (pair[0][i] + next[i]));

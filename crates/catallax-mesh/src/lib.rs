@@ -44,8 +44,8 @@ mod planar;
 /// Unproved preview sampling, separate from certified display and export meshes.
 pub mod preview;
 pub use preview::{
-    PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, StepPreview, preview_mesh_body,
-    preview_numerical_body, preview_step, preview_tolerant_body,
+    PreviewEdge, PreviewFace, PreviewMesh, PreviewOmission, PreviewOptions, StepPreview,
+    preview_mesh_body, preview_numerical_body, preview_step, preview_tolerant_body,
 };
 mod rational_atlas;
 mod reuse;

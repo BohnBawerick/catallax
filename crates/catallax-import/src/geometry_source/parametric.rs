@@ -361,8 +361,82 @@ impl ParameterChart {
     pub fn binary64(&self, dec: &mut Decider) -> Result<Binary64Chart, MappingError> {
         Ok(Binary64Chart {
             program: ex::Program::compile(&self.coordinates, dec)?,
+            folded: std::sync::OnceLock::new(),
             dimension: self.dimension,
         })
+    }
+
+    /// [`Self::binary64`] with each parameter read from the middle of the
+    /// chart's domain, in units of half its width. A spline span is written in
+    /// powers of its source parameter, and at a high degree far from zero
+    /// those powers cancel past what binary64 holds. The same polynomials
+    /// about the span's middle, taken exactly, do not. `None` for a chart
+    /// with no limits, or whose coordinates are not such polynomials.
+    pub(crate) fn binary64_centred(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<Option<Binary64Chart>, MappingError> {
+        let axes = self.dimension.min(2);
+        let mut frames = [None, None];
+        let mut local = [Expr::integer(0), Expr::integer(0)];
+        for axis in 0..axes {
+            let [Some(low), Some(high)] = &self.domain[axis] else {
+                return Ok(None);
+            };
+            let (middle, half) = ((low + high).mul_pow2(-1), (high - low).mul_pow2(-1));
+            if half.is_zero() {
+                return Ok(None);
+            }
+            local[axis] = Expr::parameter(axis)
+                .sub(&Expr::rational(middle.clone()))
+                .div(&Expr::rational(half.clone()));
+            frames[axis] = Some((middle, half));
+        }
+        let Some(spans) = ex::spans(&self.coordinates, &frames, dec)? else {
+            return Ok(None);
+        };
+        let nested = |terms: &[([usize; 2], Rational)]| {
+            let zero = Expr::integer(0);
+            let mut rows = std::collections::BTreeMap::<usize, Vec<(usize, &Rational)>>::new();
+            for ([u, v], coefficient) in terms {
+                rows.entry(*v).or_default().push((*u, coefficient));
+            }
+            // Horner's rule from the highest power, one row of powers of the
+            // first parameter for each power of the second.
+            let horner = |terms: Vec<(usize, Expr)>, x: &Expr| {
+                let highest = terms.iter().map(|(power, _)| *power).max().unwrap_or(0);
+                (0..=highest).rev().fold(zero.clone(), |sum, power| {
+                    let sum = sum.mul(x);
+                    terms
+                        .iter()
+                        .filter(|(each, _)| *each == power)
+                        .fold(sum, |sum, (_, term)| sum.add(term))
+                })
+            };
+            let rows = rows
+                .into_iter()
+                .map(|(v, row)| {
+                    let row = row
+                        .into_iter()
+                        .map(|(u, coefficient)| (u, Expr::rational(coefficient.clone())))
+                        .collect();
+                    (v, horner(row, &local[0]))
+                })
+                .collect();
+            horner(rows, &local[1])
+        };
+        let coordinates = spans.map(|(terms, divisor)| {
+            let value = nested(&terms);
+            match divisor {
+                Some(divisor) => value.div(&nested(&divisor)),
+                None => value,
+            }
+        });
+        Ok(Some(Binary64Chart {
+            program: ex::Program::compile(&coordinates, dec)?,
+            folded: std::sync::OnceLock::new(),
+            dimension: self.dimension,
+        }))
     }
 
     fn evaluate_expressions(
@@ -400,9 +474,19 @@ fn parameter_ball([a, b]: &[Rational; 2], precision: u32) -> Ball {
 #[derive(Clone, Debug)]
 pub struct Binary64Chart {
     program: ex::Program,
+    /// The program with nothing worked out twice, made for the first sample: a
+    /// carrier has a chart for every patch, and most are never sampled.
+    folded: std::sync::OnceLock<ex::Program>,
     dimension: usize,
 }
 impl Binary64Chart {
+    fn folded(&self) -> &ex::Program {
+        self.folded.get_or_init(|| self.program.folded())
+    }
+    /// [`Self::evaluate`] for a single look, at the program as it was compiled.
+    pub(crate) fn glance(&self, parameters: &[f64], radii: &[f64]) -> ([f64; 3], f64) {
+        self.run(&self.program, parameters, radii)
+    }
     /// The chart's coordinates at `parameters`, which the caller keeps inside
     /// the chart's domain, and the bound on the point's distance. `radii`
     /// says how far each parameter is known: a parameter reduced modulo a
@@ -412,13 +496,16 @@ impl Binary64Chart {
     /// the caller's purpose, binary64 cannot answer and the caller needs
     /// [`ParameterChart::evaluate_box`].
     pub fn evaluate(&self, parameters: &[f64], radii: &[f64]) -> ([f64; 3], f64) {
+        self.run(self.folded(), parameters, radii)
+    }
+    fn run(&self, program: &ex::Program, parameters: &[f64], radii: &[f64]) -> ([f64; 3], f64) {
         let known: Vec<(f64, f64)> = parameters
             .iter()
             .take(self.dimension)
             .enumerate()
             .map(|(axis, parameter)| (*parameter, radii.get(axis).copied().unwrap_or(0.0)))
             .collect();
-        let values = self.program.evaluate(&known);
+        let values = program.evaluate(&known);
         (
             values.map(|(value, _)| value),
             values
@@ -429,7 +516,7 @@ impl Binary64Chart {
     /// Work one evaluation is charged: a sixty-fourth of a unit for each
     /// binary64 step, where an enclosing evaluation charges a unit per node.
     pub fn work(&self) -> u64 {
-        self.program.len().div_ceil(64) as u64
+        self.folded().len().div_ceil(64) as u64
     }
 }
 

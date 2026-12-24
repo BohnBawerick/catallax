@@ -9,6 +9,12 @@
 //! Unproved preview of imported source geometry. STEP entity names remain pick
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
+use super::{
+    region::{Drawn, Limits, Region, TURN_DEPTH, draw, draw_other, fewest_chords, turns_far},
+    shell::settle,
+    tolerant::NativeChart,
+    turning::{Closure, closes},
+};
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
     Curve, Face, OrientedEdge, Placement, StepFile, Surface, read_step_with_decider, sha256_hex,
@@ -19,9 +25,11 @@ use catallax_shapes::{
     Torus, TorusSheet, Vector3,
 };
 use spade::{
-    ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation, Triangulation,
+    CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,
+    Triangulation,
+    handles::{DirectedEdgeHandle, FaceHandle, InnerTag, VertexHandle},
 };
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type P = [f64; 3];
 type Uv = [f64; 2];
@@ -97,18 +105,33 @@ fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
 // knots before evaluation. Non-binary decimal endpoints therefore stay inside
 // their exact finite domains even when their binary64 rounding points outward.
 pub(super) enum SourceChart {
-    Analytic(Box<chart::Chart>),
-    Spline(BSplineSurface),
+    /// With the limits of its latitude, if it is a ball's.
+    Analytic(Box<chart::Chart>, Limits),
+    /// With the axes along which it closes on itself.
+    Spline(BSplineSurface, [bool; 2]),
+    /// A kind with no chart of its own here, as the file has it.
+    Retained(NativeChart),
 }
 impl SourceChart {
     pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
         let geometry = match surface {
-            Surface::Retained(_) => {
-                return Err(failure(
-                    "retained surface requires source-chart preview mapping",
-                ));
+            Surface::Retained(source) => {
+                let native = source
+                    .native_surface(dec)
+                    .map_err(|e| failure(format!("retained surface: {e:?}")))?;
+                return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
             }
-            Surface::BSpline(s) => return Ok(Self::Spline(s.geometry.to_surface(dec)?)),
+            Surface::BSpline(s) => {
+                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2]);
+                let mut closed = [false; 2];
+                for (axis, closed) in closed.iter_mut().enumerate() {
+                    *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
+                }
+                let Self::Spline(surface, _) = open else {
+                    unreachable!("made as a spline")
+                };
+                return Ok(Self::Spline(surface, closed));
+            }
             Surface::Plane(p) => GeomSurface::Plane(Plane {
                 origin: real_point(&p.origin),
                 normal: vector(&p.axis),
@@ -180,19 +203,47 @@ impl SourceChart {
                 })
             }
         };
-        Ok(Self::Analytic(Box::new(chart::Chart::new(&geometry, dec)?)))
+        // A ball's latitude ends at its poles, a quarter turn from its middle.
+        let latitude = matches!(surface, Surface::Sphere(..)).then_some([-0.25, 0.25]);
+        let chart = Box::new(chart::Chart::new(&geometry, dec)?);
+        Ok(Self::Analytic(chart, [None, latitude]))
     }
-    pub(super) fn periodic(&self) -> [bool; 2] {
+    /// The width of a turn along each axis that turns.
+    pub(super) fn periods(&self) -> [Option<f64>; 2] {
         match self {
-            Self::Analytic(c) => c.periodic,
-            Self::Spline(_) => [false; 2],
+            Self::Analytic(c, _) => c.periodic.map(|turns| turns.then_some(1.0)),
+            Self::Spline(_, closed) => closed.map(|turns| turns.then_some(1.0)),
+            Self::Retained(chart) => chart.periods(),
         }
     }
-    fn position(&self, uv: Uv, dec: &Decider) -> Result<P, Refusal> {
+    /// The finite limits of its chart along each axis.
+    pub(super) fn limits(&self) -> Limits {
+        match self {
+            Self::Analytic(_, limits) => *limits,
+            Self::Spline(..) => [Some([0.0, 1.0]); 2],
+            Self::Retained(chart) => chart.limits,
+        }
+    }
+    /// Whether the surface's normal is against that of its u and v.
+    pub(super) fn faces_back(&self) -> bool {
+        matches!(self, Self::Retained(chart) if chart.faces_back)
+    }
+    /// A place of a closed spline past either end is read one turn back.
+    fn wrap(mut uv: Uv, closed: [bool; 2]) -> Uv {
+        for (value, closed) in uv.iter_mut().zip(closed) {
+            if closed && !(0.0..=1.0).contains(value) {
+                *value -= value.floor();
+            }
+        }
+        uv
+    }
+    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         dec.check_deadline()?;
         match self {
-            Self::Analytic(c) => c.preview_position(c.canonical(uv), dec),
-            Self::Spline(s) => {
+            Self::Retained(chart) => chart.position(uv, dec),
+            Self::Analytic(c, _) => c.preview_position(c.canonical(uv), dec),
+            Self::Spline(s, closed) => {
+                let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
                 let v = parameter(uv[1], d[1])?;
@@ -200,13 +251,15 @@ impl SourceChart {
             }
         }
     }
-    fn normal(&self, uv: Uv, dec: &Decider) -> Result<P, Refusal> {
+    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         match self {
-            Self::Analytic(c) => c
+            Self::Retained(chart) => chart.normal(uv, dec),
+            Self::Analytic(c, _) => c
                 .filtered_normal(c.canonical(uv))
                 .map(|(n, _)| n.map(|v| v.mid()))
                 .ok_or_else(|| failure("preview normal unavailable")),
-            Self::Spline(s) => {
+            Self::Spline(s, closed) => {
+                let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
                 let v = parameter(uv[1], d[1])?;
@@ -223,19 +276,34 @@ impl SourceChart {
         p: P,
         previous: Option<Uv>,
         tolerance: f64,
-        dec: &Decider,
+        dec: &mut Decider,
     ) -> Result<Uv, Refusal> {
-        let Self::Spline(s) = self else {
-            let Self::Analytic(c) = self else {
-                unreachable!()
-            };
-            let uv = c.project(p);
-            return if uv.iter().all(|v| v.is_finite()) {
-                Ok(uv)
-            } else {
-                Err(failure("source chart projection is not finite"))
-            };
+        let (s, closed) = match self {
+            Self::Analytic(c, _) => {
+                let uv = c.project(p);
+                return if uv.iter().all(|v| v.is_finite()) {
+                    Ok(uv)
+                } else {
+                    Err(failure("source chart projection is not finite"))
+                };
+            }
+            Self::Retained(chart) => {
+                let mut found = chart.project(p, previous, dec)?;
+                if found.1 > tolerance && previous.is_some() {
+                    found = chart.project(p, None, dec)?;
+                }
+                return if found.1 <= tolerance {
+                    Ok(found.0)
+                } else {
+                    Err(failure(format!(
+                        "a trim point is {:e} mm off its surface",
+                        found.1
+                    )))
+                };
+            }
+            Self::Spline(s, closed) => (s, *closed),
         };
+        let previous = previous.map(|uv| Self::wrap(uv, closed));
         let domain = s.domain();
         let scale = domain.map(|d| (d[1] - d[0]).to_f64_nearest());
         let seeds = previous
@@ -260,7 +328,8 @@ impl SourceChart {
                 }
                 let (ra, rb) = (dot(residual, a), dot(residual, b));
                 let step = [(ra * bb - rb * ab) / det, (rb * aa - ra * ab) / det];
-                let next = std::array::from_fn(|i| (uv[i] + step[i]).clamp(0.0, 1.0));
+                let next = Self::wrap(std::array::from_fn(|i| uv[i] + step[i]), closed);
+                let next = next.map(|value| value.clamp(0.0, 1.0));
                 // Parameter identity detects stagnation, not geometric equality.
                 if chart::key(next) == chart::key(uv) {
                     break;
@@ -421,10 +490,13 @@ pub(super) fn push(
     Ok(index)
 }
 
+#[derive(Clone, Copy)]
 struct Segment {
     range: [f64; 2],
     ends: [usize; 2],
     depth: u32,
+    /// The fewest chords for the whole edge.
+    pieces: u32,
 }
 
 fn edge_segment(
@@ -435,7 +507,12 @@ fn edge_segment(
     options: &PreviewOptions,
     dec: &Decider,
 ) -> Result<(), Refusal> {
-    let Segment { range, ends, depth } = segment;
+    let Segment {
+        range,
+        ends,
+        depth,
+        pieces,
+    } = segment;
     dec.check_deadline()?;
     let p = [0.25, 0.5, 0.75].map(|f| curve.value(range[0] + f * (range[1] - range[0]), dec));
     let [a, b, c] = p;
@@ -448,7 +525,8 @@ fn edge_segment(
         let chord = std::array::from_fn(|i| a[i] + fraction * (b[i] - a[i]));
         norm(sub(*p, chord)) <= target
     });
-    if small {
+    let coarse = depth < TURN_DEPTH && turns_far([a, b], p[1], [p[0], p[2]]);
+    if small && !coarse && 1 << depth >= pieces {
         indices.push(ends[1]);
         return Ok(());
     }
@@ -463,6 +541,7 @@ fn edge_segment(
             range: [range[0], mid],
             ends: [ends[0], middle],
             depth: depth + 1,
+            ..segment
         },
         indices,
         mesh,
@@ -475,6 +554,7 @@ fn edge_segment(
             range: [mid, range[1]],
             ends: [middle, ends[1]],
             depth: depth + 1,
+            ..segment
         },
         indices,
         mesh,
@@ -500,16 +580,62 @@ pub(super) fn inside(uv: Uv, loops: &[Vec<Node>]) -> bool {
     let mut inside = false;
     for lp in loops {
         for i in 0..lp.len() {
-            let (a, b) = (lp[i].uv, lp[(i + 1) % lp.len()].uv);
-            if (a[1] > uv[1]) != (b[1] > uv[1])
-                && uv[0] < a[0] + (uv[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
-            {
-                inside = !inside;
-            }
+            inside ^= crosses(uv, [lp[i].uv, lp[(i + 1) % lp.len()].uv]);
         }
     }
     inside
 }
+
+/// Trim chords by the rows of the chart they cross, so that [`inside`] reads
+/// only those near a point's own height.
+struct Crossings {
+    low: f64,
+    scale: f64,
+    rows: Vec<Vec<[Uv; 2]>>,
+}
+impl Crossings {
+    fn of(loops: &[Vec<Node>]) -> Self {
+        let heights = || loops.iter().flatten().map(|node| node.uv[1]);
+        let low = heights().fold(f64::INFINITY, f64::min);
+        let high = heights().fold(f64::NEG_INFINITY, f64::max);
+        let count = heights().count().clamp(1, 256);
+        let mut crossings = Self {
+            low,
+            scale: count as f64 / (high - low),
+            rows: vec![Vec::new(); count],
+        };
+        for ring in loops {
+            for i in 0..ring.len() {
+                let [a, b] = [ring[i].uv, ring[(i + 1) % ring.len()].uv];
+                let rows = crossings.row(a[1].min(b[1]))..=crossings.row(a[1].max(b[1]));
+                for row in rows {
+                    crossings.rows[row].push([a, b]);
+                }
+            }
+        }
+        crossings
+    }
+    fn row(&self, height: f64) -> usize {
+        // Rounds the same way for a point as for the chords beside it.
+        (((height - self.low) * self.scale) as usize).min(self.rows.len() - 1)
+    }
+    /// What [`inside`] answers.
+    fn inside(&self, uv: Uv) -> bool {
+        self.rows[self.row(uv[1])]
+            .iter()
+            .filter(|chord| crosses(uv, **chord))
+            .count()
+            % 2
+            == 1
+    }
+}
+
+/// Whether a chord crosses the ray from a point along the first parameter.
+fn crosses(uv: Uv, [a, b]: [Uv; 2]) -> bool {
+    (a[1] > uv[1]) != (b[1] > uv[1])
+        && uv[0] < a[0] + (uv[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+}
+
 pub(super) fn insert(
     cdt: &mut Cdt,
     node: Node,
@@ -557,143 +683,12 @@ fn seed(
         .map_err(|e| failure(format!("source chart triangulation: {e}")))
 }
 
-pub(super) const GRID_TRIM_REFUSAL: &str = "mesh.tolerant-grid-trim";
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn grid_face(
-    name: &str,
-    same_sense: bool,
-    chart: &impl SurfaceSamples,
-    bounds: [Uv; 2],
-    loops: &mut [Vec<Node>],
-    mesh: &mut PreviewMesh<String, String>,
-    divisions: u32,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let [lo, hi] = bounds;
-    let span: Uv = std::array::from_fn(|i| hi[i] - lo[i]);
-    if span.iter().any(|s| !s.is_finite() || *s <= 0.0) {
-        return Err(failure("sampled source chart has no parameter area"));
-    }
-    let position = |uv: Uv, dec: &mut Decider| {
-        chart.position(std::array::from_fn(|i| lo[i] + span[i] * uv[i]), dec)
-    };
-    let mut cdt = Cdt::new();
-    // Use a unit chart before predicate evaluation. Insert all the shared
-    // points first so a trim point on a chord can participate in its constraint.
-    for node in loops.iter_mut().flatten() {
-        dec.charge_work(1)?;
-        let [u, v] = std::array::from_fn(|i| (node.uv[i] - lo[i]) / span[i]);
-        let safe = spade::mitigate_underflow(Point2::new(u, v));
-        node.uv = [safe.x, safe.y];
-        insert(&mut cdt, *node)?;
-    }
-    for ring in loops.iter() {
-        for i in 0..ring.len() {
-            dec.charge_work(1)?;
-            let point = |n: Node, cdt: &Cdt| match cdt.locate(n.position()) {
-                PositionInTriangulation::OnVertex(v) => v,
-                _ => unreachable!("trim node was inserted above"),
-            };
-            let a = point(ring[i], &cdt);
-            let b = point(ring[(i + 1) % ring.len()], &cdt);
-            if a == b {
-                continue;
-            }
-            if !cdt.can_add_constraint(a, b) {
-                return Err(Refusal::new(
-                    GRID_TRIM_REFUSAL,
-                    format!(
-                        "face {name}: sampled source trim constraints cross in {} rings",
-                        loops.len()
-                    ),
-                ));
-            }
-            cdt.add_constraint(a, b);
-        }
-    }
-    dec.charge_traversal(u64::from(divisions - 1).pow(2))?;
-    for v in 1..divisions {
-        for u in 1..divisions {
-            let uv = [u, v].map(|x| f64::from(x) / f64::from(divisions));
-            if inside(uv, loops) {
-                seed(&mut cdt, uv, position(uv, dec)?, mesh, options)?;
-            }
-        }
-    }
-    // A narrow region can miss every regular station. A triangle whose two
-    // corners denote one physical pole needs a carrier sample in its interior.
-    let mut extra = Vec::new();
-    let classify = crate::float::trim::label_triangles;
-    let center =
-        |nodes: [Node; 3]| std::array::from_fn(|i| nodes.iter().map(|n| n.uv[i] / 3.0).sum());
-    // A closed constraint cycle labels the interior without subtracting
-    // nearly equal UVs at a thin boundary. Overlapping constraints can
-    // contribute even multiplicity; test the original rings in that case.
-    let interior = |labels: &Result<Vec<Option<bool>>, _>, i, nodes| {
-        labels.as_ref().map_or_else(
-            |_| inside(center(nodes), loops),
-            |labels| labels[i] == Some(true),
-        )
-    };
-    dec.charge_traversal(cdt.num_inner_faces() as u64)?;
-    let mut labels = classify(&cdt);
-    for triangle in cdt.inner_faces() {
-        let nodes @ [a, b, c] = triangle.vertices().map(|v| *v.data());
-        if (a.mesh == b.mesh || b.mesh == c.mesh || c.mesh == a.mesh)
-            && interior(&labels, triangle.index(), nodes)
-        {
-            extra.push(center(nodes));
-        }
-    }
-    if !extra.is_empty() {
-        for uv in extra {
-            seed(&mut cdt, uv, position(uv, dec)?, mesh, options)?;
-        }
-        dec.charge_traversal(cdt.num_inner_faces() as u64)?;
-        labels = classify(&cdt);
-    }
-    let start = mesh.triangles.len();
-    dec.charge_traversal(cdt.num_inner_faces() as u64)?;
-    for triangle in cdt.inner_faces() {
-        let nodes = triangle.vertices().map(|v| *v.data());
-        if !interior(&labels, triangle.index(), nodes) {
-            continue;
-        }
-        let mut vertices = nodes.map(|n| n.mesh);
-        if vertices[0] == vertices[1] || vertices[1] == vertices[2] || vertices[2] == vertices[0] {
-            continue;
-        }
-        if !same_sense {
-            vertices.swap(1, 2);
-        }
-        let first = (0..3).min_by_key(|&i| vertices[i]).unwrap();
-        vertices.rotate_left(first);
-        mesh.triangles.push(Triangle {
-            vertices,
-            face: name.into(),
-        });
-    }
-    if mesh.triangles.len() == start {
-        return Err(Refusal::new(
-            GRID_TRIM_REFUSAL,
-            format!(
-                "face {name}: sampled source face has no previewable interior ({} rings, {} chart triangles)",
-                loops.len(),
-                cdt.num_inner_faces(),
-            ),
-        ));
-    }
-    mesh.triangles[start..].sort_unstable_by_key(|triangle| triangle.vertices);
-    mesh.faces.push(PreviewFace {
-        face: name.into(),
-        triangles: start..mesh.triangles.len(),
-    });
-    Ok(())
-}
-
 pub(super) trait SurfaceSamples {
+    /// How far a side may run along each axis. Round a full turn, two points
+    /// joined both ways would be one side in space for two in the chart.
+    fn reach(&self) -> Uv {
+        [f64::INFINITY; 2]
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
@@ -706,8 +701,11 @@ impl SurfaceSamples for SourceChart {
     }
 }
 
-// Donor rectangle stack and midpoint bisection, without mutable knot rescaling
-// or legacy status/sentinel arrays. Flatness samples are preview heuristics.
+// Donor rectangle stack, without mutable knot rescaling or legacy
+// status/sentinel arrays. Flatness samples are preview heuristics.
+/// Seeds the inside of a face with the corners of cells flat enough for two
+/// triangles each. The corners make rows and columns, which join up in
+/// triangles as good as the cells are.
 pub(super) fn seed_rectangles(
     chart: &impl SurfaceSamples,
     bounds: [Uv; 2],
@@ -717,78 +715,152 @@ pub(super) fn seed_rectangles(
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    // The last field says a cell lies in one that had to be halved for bending.
-    let mut stack = vec![(bounds, 0u32, false)];
-    while let Some(([lo, hi], depth, curved)) = stack.pop() {
+    let target = options.chord_tolerance.to_f64_nearest();
+    let trims = Crossings::of(loops);
+    let mut seeded = HashSet::new();
+    // A cell comes with those of its corners and middles that the cell it is
+    // part of took.
+    let mut stack = vec![(bounds, 0u32, [[None; 3]; 3])];
+    while let Some(([lo, hi], depth, mut known)) = stack.pop() {
         dec.check_deadline()?;
         let mid: Uv = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
-        let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]].map(|uv| chart.position(uv, dec));
+        let ends = [lo, mid, hi];
+        for (j, row) in known.iter_mut().enumerate() {
+            for (i, place) in row.iter_mut().enumerate() {
+                if place.is_none() {
+                    *place = Some(chart.position([ends[i][0], ends[j][1]], dec)?);
+                }
+            }
+        }
+        let places = known.map(|row| row.map(|place| place.unwrap_or_default()));
+        let corners = [places[0][0], places[0][2], places[2][2], places[2][0]];
         let [a, b, c, d] = corners;
-        let corners = [a?, b?, c?, d?];
-        let actual = chart.position(mid, dec)?;
-        let linear = std::array::from_fn(|i| corners.iter().map(|p| p[i] * 0.25).sum());
-        let mut error = norm(sub(actual, linear));
-        // How far each pair of opposite sides bows, by the axis they run along.
-        let mut bow = [0.0f64; 2];
-        for (uv, ends, along) in [
-            ([mid[0], lo[1]], [0, 1], 0),
-            ([hi[0], mid[1]], [1, 2], 1),
-            ([mid[0], hi[1]], [3, 2], 0),
-            ([lo[0], mid[1]], [0, 3], 1),
-        ] {
-            let linear = std::array::from_fn(|i| (corners[ends[0]][i] + corners[ends[1]][i]) * 0.5);
-            let side = norm(sub(chart.position(uv, dec)?, linear));
-            bow[along] = bow[along].max(side);
-            error = error.max(side);
-        }
-        if inside(mid, loops) {
-            seed(cdt, mid, actual, mesh, options)?;
-        }
-        let bent = error > options.chord_tolerance.to_f64_nearest() * 0.5;
-        // Sides along each axis, in space. Parameter extents cannot compare
-        // the axes: on a cylinder one is in radians, the other in millimetres.
-        let length = |a: usize, b: usize| norm(sub(corners[a], corners[b]));
-        let sides = [
-            length(0, 1).max(length(3, 2)),
-            length(0, 3).max(length(1, 2)),
-        ];
-        // A bent cell is halved along the axis it bends along, since halving
-        // its length never straightens an arc; one that only twists, along its
-        // longer side. A flat cell of a curved surface is halved while it is
-        // far longer than wide, so the seeds do not all fall on one line and
-        // leave the triangulation to fill a long face from its boundary.
-        let axis = if bent && bow[0] > bow[1] {
-            0
-        } else if bent && bow[1] > bow[0] {
-            1
-        } else if bent || (curved && sides[0].max(sides[1]) > 8.0 * sides[0].min(sides[1])) {
-            usize::from(sides[1] > sides[0])
-        } else {
-            continue;
+        // Either diagonal may cut the cell in two triangles.
+        let across = |halves: [[P; 3]; 2]| {
+            let [one, other] = halves.map(|half| off_triangle(places[1][1], half));
+            one.min(other)
         };
-        if depth >= 24 || !(lo[0] < mid[0] && mid[0] < hi[0] && lo[1] < mid[1] && mid[1] < hi[1]) {
+        let mut error = across([[a, b, c], [a, c, d]]).max(across([[b, c, d], [b, d, a]]));
+        // How far each pair of opposite sides bows, by the axis they run along,
+        // and how long it is.
+        let mut bow = [0.0f64; 2];
+        let mut sides = [0.0f64; 2];
+        for (middle, ends, along) in [
+            (places[0][1], [a, b], 0),
+            (places[1][2], [b, c], 1),
+            (places[2][1], [d, c], 0),
+            (places[1][0], [a, d], 1),
+        ] {
+            bow[along] = bow[along].max(off_chord(middle, ends));
+            sides[along] = sides[along].max(norm(sub(ends[1], ends[0])));
+            error = error.max(bow[along]);
+        }
+        if error <= target {
+            // One cell for a whole face still gets its middle: a corner drawn
+            // off a flat face by the body's tolerance then tilts only the part
+            // beside it.
+            let whole = (depth == 0).then_some((mid, places[1][1]));
+            let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
+                .into_iter()
+                .zip(corners);
+            for (uv, point) in corners.chain(whole) {
+                let within = |axis: usize| bounds[0][axis] < uv[axis] && uv[axis] < bounds[1][axis];
+                let key = chart::key(uv);
+                if within(0) && within(1) && !seeded.contains(&key) && trims.inside(uv) {
+                    seeded.insert(key);
+                    seed(cdt, uv, point, mesh, options)?;
+                }
+            }
+            continue;
+        }
+        // The bows along the two axes add up in the middle of a cell, so each
+        // may take half the target, or what the other leaves of it. A cell is
+        // cut along the axis that bows most, since cutting its length never
+        // straightens an arc; one that only twists, along its longer side.
+        let axis = usize::from(bow[1] > bow[0]);
+        let other = bow[1 - axis];
+        let arc = bow[axis] > target * 0.5;
+        let axis = if arc {
+            axis
+        } else {
+            usize::from(sides[1] > sides[0])
+        };
+        // The bow of a chord goes with the square of its length, once the arc
+        // turns by no more than an eighth of a circle: its bow is then a tenth
+        // of its chord. The pieces are a little shorter than that asks for, as
+        // one just too long would be cut in two.
+        let pieces = if arc && bow[axis] <= sides[axis] * 0.1 {
+            let room = if other < target * 0.5 {
+                target - other
+            } else {
+                target * 0.5
+            };
+            ((bow[axis] / room).sqrt() * 1.03).ceil().clamp(2.0, 4096.0)
+        } else {
+            2.0
+        };
+        let count = pieces as usize;
+        // The places on each cut across the cell, of which it took those at
+        // its ends and, where a cut runs through its middle, there.
+        let mut cuts = Vec::with_capacity(count + 1);
+        for i in 0..=count {
+            let own = [0, 1, 2].into_iter().find(|own| own * count == i * 2);
+            let at = own.map_or_else(
+                || lo[axis] + (hi[axis] - lo[axis]) * (i as f64 / pieces),
+                |own| ends[own][axis],
+            );
+            let mut row = [[0.0; 3]; 3];
+            for (across, place) in row.iter_mut().enumerate() {
+                *place = match own {
+                    Some(own) if axis == 0 => places[across][own],
+                    Some(own) => places[own][across],
+                    None => {
+                        let mut uv = ends[across];
+                        uv[axis] = at;
+                        chart.position(uv, dec)?
+                    }
+                };
+            }
+            cuts.push((at, row));
+        }
+        if depth >= 24 || cuts.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
             return Err(failure("surface preview subdivision limit reached"));
         }
-        let mut a = hi;
-        let mut b = lo;
-        a[axis] = mid[axis];
-        b[axis] = mid[axis];
-        stack.push(([b, hi], depth + 1, curved || bent));
-        stack.push(([lo, a], depth + 1, curved || bent));
+        for pair in cuts.windows(2).rev() {
+            let [mut a, mut b] = [lo, hi];
+            [a[axis], b[axis]] = [pair[0].0, pair[1].0];
+            let mut part = [[None; 3]; 3];
+            for (along, (_, row)) in [0, 2].into_iter().zip(pair) {
+                for (across, point) in row.iter().enumerate() {
+                    if axis == 0 {
+                        part[across][along] = Some(*point);
+                    } else {
+                        part[along][across] = Some(*point);
+                    }
+                }
+            }
+            stack.push(([a, b], depth + 1, part));
+        }
     }
     Ok(())
 }
 
-fn face_mesh(
-    face: &Face,
+/// A drawn face, with its boundary and chart where its surface has another part
+/// for it.
+type FaceDrawn<'a> = (Drawn, Option<(Region<'a>, SourceChart)>);
+
+fn face_mesh<'a>(
+    face: &'a Face,
     shared: &BTreeMap<&str, usize>,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<FaceDrawn<'a>, Refusal> {
     let chart = SourceChart::new(&face.surface, dec)?;
-    let mut loops = Vec::new();
-    let projection_target = options.chord_tolerance.to_f64_nearest() * 0.01;
+    let periods = chart.periods();
+    let mut boundaries = Vec::new();
+    // How closely a trim is read has nothing to do with how coarsely it is drawn.
+    let projection_target = (options.chord_tolerance.to_f64_nearest() * 0.01).min(1e-4);
     for lp in &face.loops {
         let mut nodes = Vec::new();
         for index in 0..lp.edges.len() {
@@ -821,7 +893,11 @@ fn face_mesh(
                 let mut uv =
                     chart.project(mesh.positions[index], previous, projection_target, dec)?;
                 if let Some(before) = previous {
-                    uv = chart::align(uv, before, chart.periodic());
+                    for (axis, period) in periods.iter().enumerate() {
+                        if let Some(period) = *period {
+                            uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
+                        }
+                    }
                 }
                 nodes.push(Node { uv, mesh: index });
             }
@@ -829,57 +905,24 @@ fn face_mesh(
         if nodes.len() < 4 || nodes.first().map(|n| n.mesh) != nodes.last().map(|n| n.mesh) {
             return Err(failure("source trim loop is not closed"));
         }
-        let last = nodes.pop().unwrap();
-        if norm([
-            last.uv[0] - nodes[0].uv[0],
-            last.uv[1] - nodes[0].uv[1],
-            0.0,
-        ]) > 1e-8
-        {
-            return Err(failure(
-                "periodic source trim requires an explicit seam chart",
-            ));
-        }
-        loops.push(nodes);
+        boundaries.push(nodes);
     }
-    if loops.is_empty() {
+    if boundaries.is_empty() {
         return Err(failure("source face has no finite trimming loop"));
     }
-    let mut bounds = [loops[0][0].uv; 2];
-    for node in loops.iter().flatten() {
-        let [lo, hi] = &mut bounds;
-        for ((lo, hi), p) in lo.iter_mut().zip(hi).zip(node.uv) {
-            *lo = (*lo).min(p);
-            *hi = (*hi).max(p);
-        }
-    }
-    let mut cdt = Cdt::new();
-    for lp in &loops {
-        for i in 0..lp.len() {
-            dec.check_deadline()?;
-            let a = insert(&mut cdt, lp[i])?;
-            let b = insert(&mut cdt, lp[(i + 1) % lp.len()])?;
-            if a == b || !cdt.can_add_constraint(a, b) {
-                return Err(failure("crossing or collapsed source trim constraints"));
-            }
-            cdt.add_constraint(a, b);
-        }
-    }
-    seed_rectangles(&chart, bounds, &loops, &mut cdt, mesh, options, dec)?;
-    finish_face(
-        FaceOutput {
-            name: &face.name,
-            same_sense: face.same_sense,
-            skip_collapsed: false,
-            off_carrier_nodes: false,
-        },
-        &chart,
-        cdt,
-        &loops,
-        mesh,
-        options,
-        dec,
-    )
+    let near = boundaries[0][0].uv;
+    let region = Region {
+        name: &face.name,
+        same_sense: face.same_sense != chart.faces_back(),
+        boundaries,
+        vertex: None,
+        natural: None,
+        closure: Closure::of((periods, chart.limits()), 0.0, near),
+    };
+    let found = draw(&region, &chart, false, |_, _| Ok(false), mesh, options, dec)?
+        .ok_or_else(|| failure("a face was left for a finer pass"))?;
+    let other = found.choice.then_some((region, chart));
+    Ok((found, other))
 }
 
 /// Whether a triangle's own normal is too poorly known to compare with the
@@ -912,18 +955,336 @@ fn needs_point(off_carrier: bool, turned: bool, longest: f64, chord: f64) -> boo
     off_carrier || (turned && longest > chord)
 }
 
+/// How far a point is from a segment.
+pub(super) fn off_chord(point: P, [a, b]: [P; 2]) -> f64 {
+    let along = sub(b, a);
+    let length = dot(along, along);
+    let t = if length > 0.0 {
+        (dot(sub(point, a), along) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    norm(sub(
+        point,
+        std::array::from_fn(|axis| a[axis] + t * along[axis]),
+    ))
+}
+
+/// How far a point is from a triangle.
+fn off_triangle(point: P, [a, b, c]: [P; 3]) -> f64 {
+    let normal = cross(sub(b, a), sub(c, a));
+    let within = [[a, b], [b, c], [c, a]]
+        .into_iter()
+        .all(|[a, b]| dot(cross(sub(b, a), sub(point, a)), normal) >= 0.0);
+    if within && norm(normal) > 0.0 {
+        (dot(sub(point, a), normal) / norm(normal)).abs()
+    } else {
+        off_chord(point, [a, b])
+            .min(off_chord(point, [b, c]))
+            .min(off_chord(point, [c, a]))
+    }
+}
+
+/// How far the surface runs over the middle of a triangle's side, from the
+/// offset of a sample at the middle of the side's parameters and the normal of
+/// the two triangles that meet there.
+///
+/// Uneven parameters slide the sample along the surface, which is no gap. Along
+/// the side it then reads the gap lower than in the middle, by the square of
+/// the way. A slide that is long against the side, or sideways against the
+/// height of the triangle, counts in full: beside a pole it could lay two
+/// triangles over each other.
+fn gap_over_side(offset: P, ends: [P; 2], normal: P, height: f64) -> f64 {
+    let side = sub(ends[1], ends[0]);
+    let across = cross(normal, side);
+    let out = cross(side, across);
+    let [length, wide, high] = [side, across, out].map(norm);
+    if length == 0.0 || wide == 0.0 || high == 0.0 {
+        return norm(offset);
+    }
+    let along = dot(offset, side).abs() / (length * length);
+    let sideways = dot(offset, across).abs() / wide;
+    if along > 0.25 || sideways > height * 0.25 {
+        return norm(offset);
+    }
+    dot(offset, out).abs() / high / (1.0 - 4.0 * along * along)
+}
+
+/// What a face's drawn triangles cover, against the carrier under them.
+#[derive(Clone, Copy, Default)]
+struct Cover {
+    /// The triangles' area, by the carrier's own points at their corners. A
+    /// corner drawn off the carrier is off it by the body's own tolerance,
+    /// which is no gap or overlap in what the triangles cover.
+    sampled: f64,
+    carrier: f64,
+    /// The area a chord target's miss along every triangle can account for.
+    allowed: f64,
+}
+impl Cover {
+    /// One triangle by its drawn corners, the carrier's points at the same
+    /// parameters and at the middles of its sides. The four triangles those
+    /// points make follow the carrier twice as closely as the one drawn. A
+    /// triangle that faces away from them is folded over its neighbours, unless
+    /// it is no higher than the chord target and its corners' own distance
+    /// from the carrier can make it.
+    fn of(drawn: [P; 3], carried: [P; 3], middles: [P; 3], chord: f64) -> Result<Self, Refusal> {
+        let doubled = |[a, b, c]: [P; 3]| cross(sub(b, a), sub(c, a));
+        let normal = doubled(drawn);
+        let longest = (0..3)
+            .map(|i| norm(sub(drawn[(i + 1) % 3], drawn[i])))
+            .fold(0.0, f64::max);
+        let mut facing = [0.0; 3];
+        let mut carrier = 0.0;
+        for part in [
+            [carried[0], middles[0], middles[2]],
+            [middles[0], carried[1], middles[1]],
+            [middles[2], middles[1], carried[2]],
+            middles,
+        ] {
+            let part = doubled(part);
+            facing = std::array::from_fn(|i| facing[i] + part[i]);
+            carrier += norm(part) * 0.5;
+        }
+        let off = (0..3)
+            .map(|i| norm(sub(drawn[i], carried[i])))
+            .fold(0.0, f64::max);
+        if dot(normal, facing) < 0.0 && norm(normal) > (chord + off) * longest {
+            return Err(failure("a drawn triangle is folded over the face"));
+        }
+        Ok(Self {
+            sampled: norm(doubled(carried)) * 0.5,
+            carrier,
+            allowed: chord * longest,
+        })
+    }
+
+    fn add(&mut self, other: Self) {
+        self.sampled += other.sampled;
+        self.carrier += other.carrier;
+        self.allowed += other.allowed;
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        if (self.sampled - self.carrier).abs() <= self.allowed {
+            Ok(())
+        } else {
+            Err(failure(format!(
+                "the triangles cover {} mm2 where the face has {} mm2",
+                self.sampled, self.carrier
+            )))
+        }
+    }
+}
+
 pub(super) struct FaceOutput<'a> {
     pub name: &'a str,
     pub same_sense: bool,
-    pub skip_collapsed: bool,
-    /// The nodes may lie off the carrier, by the tolerance their vertex or
-    /// edge was admitted with. The chord and angle targets are then measured
-    /// on the triangle of the carrier's own points at the nodes' parameters:
-    /// they ask how well the triangulation samples the carrier. A node's own
-    /// offset is the body's recorded tolerance, which no refinement removes,
-    /// and against the drawn corners a triangle at such a node would miss the
-    /// carrier however small it became.
-    pub off_carrier_nodes: bool,
+}
+
+/// What a triangle was found to be. It stays so for as long as it stands, and
+/// most outlive many rounds of refinement.
+#[derive(Clone, Copy)]
+enum Found {
+    /// Off the face, or with no area to draw.
+    Nothing,
+    /// Wants a point at a place.
+    Coarse(Uv),
+    Drawn([usize; 3], Cover),
+}
+
+/// How a face's triangles are judged against its chart.
+struct Judge<'a, C> {
+    output: &'a FaceOutput<'a>,
+    chart: &'a C,
+    chord: f64,
+    angle: Option<f64>,
+    /// The carrier's point at each node, by the node's place in the
+    /// triangulation.
+    carried: Vec<Option<P>>,
+    /// The carrier's point halfway along each side, with the side's nodes: the
+    /// triangles on both hands ask for it.
+    middles: Vec<Option<([usize; 2], P)>>,
+}
+
+impl<C: SurfaceSamples> Judge<'_, C> {
+    fn carried(
+        &mut self,
+        node: VertexHandle<'_, Node, (), CdtEdge<()>, ()>,
+        dec: &mut Decider,
+    ) -> Result<P, Refusal> {
+        let at = node.index();
+        if self.carried.len() <= at {
+            self.carried.resize(at + 1, None);
+        }
+        Ok(match self.carried[at] {
+            Some(point) => point,
+            None => *self.carried[at].insert(self.chart.position(node.data().uv, dec)?),
+        })
+    }
+
+    fn middle(
+        &mut self,
+        side: DirectedEdgeHandle<'_, Node, (), CdtEdge<()>, ()>,
+        dec: &mut Decider,
+    ) -> Result<P, Refusal> {
+        let ends = [side.from(), side.to()];
+        let [a, b] = ends.map(|end| end.index());
+        let key = [a.min(b), a.max(b)];
+        let at = side.as_undirected().index();
+        if self.middles.len() <= at {
+            self.middles.resize(at + 1, None);
+        }
+        if let Some((known, point)) = self.middles[at]
+            && known == key
+        {
+            return Ok(point);
+        }
+        let [a, b] = ends.map(|end| end.data().uv);
+        let uv = std::array::from_fn(|axis| a[axis] * 0.5 + b[axis] * 0.5);
+        let point = self.chart.position(uv, dec)?;
+        self.middles[at] = Some((key, point));
+        Ok(point)
+    }
+
+    fn find(
+        &mut self,
+        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<()>, ()>,
+        mesh: &PreviewMesh<String, String>,
+        dec: &mut Decider,
+    ) -> Result<Found, Refusal> {
+        let (chart, chord, angle) = (self.chart, self.chord, self.angle);
+        let handles = triangle.vertices();
+        let nodes = handles.map(|v| *v.data());
+        let center = std::array::from_fn(|i| nodes.iter().map(|n| n.uv[i] / 3.0).sum());
+        let drawn = nodes.map(|n| mesh.positions[n.mesh]);
+        // The chord and angle targets are measured on the triangle of the
+        // carrier's own points at the nodes' parameters: they ask how well the
+        // triangulation samples the carrier. A node may lie off it by the
+        // body's recorded tolerance, which no refinement removes.
+        let mut p = drawn;
+        for (point, handle) in p.iter_mut().zip(handles) {
+            *point = self.carried(handle, dec)?;
+        }
+        let normal = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let longest = (0..3)
+            .map(|i| norm(sub(p[(i + 1) % 3], p[i])))
+            .fold(0.0, f64::max);
+        let thin = sliver(norm(normal), longest, chord, angle);
+        // A side on a trim is a chord of the trim's own polyline, placed
+        // by the edge sampler within an eighth of the chord target and
+        // shared with the face across the edge. The carrier at the middle
+        // of that side's parameters is not on the trim, and where the
+        // trim bends in the parameter plane it is not on the face either,
+        // so it measures nothing the triangle shows.
+        let sides = triangle.adjacent_edges();
+        let mut off_carrier = false;
+        let mut turned = false;
+        let mut worst = (0.0, center);
+        let mut wide = None;
+        for (sample, weights) in [
+            [0.5, 0.5, 0.0],
+            [0.0, 0.5, 0.5],
+            [0.5, 0.0, 0.5],
+            [1.0 / 3.0; 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if sides
+                .get(sample)
+                .is_some_and(|side| side.is_constraint_edge())
+            {
+                continue;
+            }
+            let uv = std::array::from_fn(|i| (0..3).map(|j| weights[j] * nodes[j].uv[i]).sum());
+            let linear = std::array::from_fn(|i| (0..3).map(|j| weights[j] * p[j][i]).sum());
+            if sample < 3 {
+                let [a, b] = [nodes[sample].uv, nodes[(sample + 1) % 3].uv];
+                let reach = chart.reach();
+                if (0..2).any(|i| (a[i] - b[i]).abs() > reach[i]) {
+                    wide = Some(uv);
+                }
+            }
+            let actual = match sides.get(sample) {
+                Some(side) => self.middle(*side, dec)?,
+                None => chart.position(uv, dec)?,
+            };
+            let mut miss = norm(sub(actual, linear));
+            if miss > chord {
+                miss = match sides.get(sample) {
+                    Some(side) => {
+                        let mut out = normal;
+                        if let Some(beside) = side.rev().face().as_inner() {
+                            let mut q = [[0.0; 3]; 3];
+                            for (corner, node) in q.iter_mut().zip(beside.vertices()) {
+                                *corner = self.carried(node, dec)?;
+                            }
+                            let beside = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+                            out = std::array::from_fn(|i| normal[i] + beside[i]);
+                        }
+                        let ends = [p[sample], p[(sample + 1) % 3]];
+                        let height = norm(normal) / longest;
+                        gap_over_side(sub(actual, linear), ends, out, height)
+                    }
+                    // Short of the triangle's own size, a slid sample is still
+                    // near the part it stands for.
+                    None if miss <= longest * 0.25 => off_triangle(actual, p),
+                    None => miss,
+                };
+            }
+            off_carrier |= miss > chord;
+            if miss > worst.0 {
+                worst = (miss, uv);
+            }
+            if let Some(angle) = angle
+                && !thin
+            {
+                let actual = chart.normal(uv, dec)?;
+                let cosine = dot(normal, actual) / (norm(normal) * norm(actual));
+                turned |= !cosine.is_finite() || cosine.clamp(-1.0, 1.0).acos() > angle;
+            }
+        }
+        if let Some(next) = wide {
+            return Ok(Found::Coarse(next));
+        }
+        if needs_point(off_carrier, turned, longest, chord) {
+            // Where a face's own nodes line up along a curve, the centre of
+            // a hairline triangle between them is on that line too, and no
+            // number of centres shortens its long side. The sample that
+            // missed most does.
+            if off_carrier && longest < chord * 0.01 {
+                return Err(failure(
+                    "the surface breaks off between neighbouring points of the face",
+                ));
+            }
+            return Ok(Found::Coarse(if off_carrier { worst.1 } else { center }));
+        }
+        // Two nodes at one pole, or one seam point, draw nothing.
+        if nodes[0].mesh == nodes[1].mesh
+            || nodes[1].mesh == nodes[2].mesh
+            || nodes[2].mesh == nodes[0].mesh
+        {
+            return Ok(Found::Nothing);
+        }
+        let mut middles = [[0.0; 3]; 3];
+        for (i, (middle, side)) in middles.iter_mut().zip(sides).enumerate() {
+            // A side on a trim is no place on the face to measure, as above.
+            *middle = if side.is_constraint_edge() {
+                std::array::from_fn(|axis| (p[i][axis] + p[(i + 1) % 3][axis]) * 0.5)
+            } else {
+                self.middle(side, dec)?
+            };
+        }
+        let cover = Cover::of(drawn, p, middles, chord)?;
+        let mut vertices = nodes.map(|n| n.mesh);
+        if !self.output.same_sense {
+            vertices.swap(1, 2);
+        }
+        let first = (0..3).min_by_key(|&i| vertices[i]).unwrap();
+        vertices.rotate_left(first);
+        Ok(Found::Drawn(vertices, cover))
+    }
 }
 
 pub(super) fn finish_face(
@@ -935,113 +1296,89 @@ pub(super) fn finish_face(
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    let FaceOutput {
-        name,
-        same_sense,
-        skip_collapsed,
-        off_carrier_nodes,
-    } = output;
     let start = mesh.triangles.len();
-    // The carrier's point at each node, by the node's parameters.
-    let mut carried = BTreeMap::new();
-    for _ in 0..32 {
+    let mut judge = Judge {
+        output: &output,
+        chart,
+        chord: options.chord_tolerance.to_f64_nearest(),
+        angle: options
+            .angular_deviation
+            .as_ref()
+            .map(Rational::to_f64_nearest),
+        carried: Vec::new(),
+        middles: Vec::new(),
+    };
+    // What was found of each triangle, by its place, with its nodes.
+    let mut found: Vec<Option<([usize; 3], Found)>> = Vec::new();
+    for _ in 0..256 {
         let mut pending = BTreeMap::new();
         let mut triangles = Vec::new();
+        let mut cover = Cover::default();
+        // Crossing the trim constraints from outside tells the region apart.
+        // A trim that runs straight in the chart carries rounding, so hairline
+        // triangles lie between it and the chart's hull, and a test of their
+        // centres against the trim's own coordinates picks a side at random.
+        let labels = crate::float::trim::label_triangles(&cdt).ok();
+        dec.charge_traversal(cdt.num_inner_faces() as u64)?;
+        found.resize(cdt.num_all_faces(), None);
         for triangle in cdt.inner_faces() {
-            dec.check_deadline()?;
-            let nodes = triangle.vertices().map(|v| *v.data());
-            let center = std::array::from_fn(|i| nodes.iter().map(|n| n.uv[i] / 3.0).sum());
-            if !inside(center, loops) {
-                continue;
-            }
-            let drawn = nodes.map(|n| mesh.positions[n.mesh]);
-            let mut p = drawn;
-            if off_carrier_nodes {
-                for (point, node) in p.iter_mut().zip(&nodes) {
-                    *point = match carried.entry(chart::key(node.uv)) {
-                        Entry::Occupied(entry) => *entry.get(),
-                        Entry::Vacant(entry) => *entry.insert(chart.position(node.uv, dec)?),
+            let at = triangle.index();
+            let nodes = triangle.vertices().map(|v| v.index());
+            let known = match found[at] {
+                Some((known, found)) if known == nodes => found,
+                _ => {
+                    dec.check_deadline()?;
+                    let within = match &labels {
+                        Some(labels) => labels[at] == Some(true),
+                        None => {
+                            let nodes = triangle.vertices().map(|v| v.data().uv);
+                            let center =
+                                std::array::from_fn(|i| nodes.iter().map(|uv| uv[i] / 3.0).sum());
+                            inside(center, loops)
+                        }
                     };
+                    let new = if within {
+                        judge.find(triangle, mesh, dec)?
+                    } else {
+                        Found::Nothing
+                    };
+                    found[at] = Some((nodes, new));
+                    new
+                }
+            };
+            match known {
+                Found::Nothing => {}
+                Found::Coarse(uv) => {
+                    pending.insert(chart::key(uv), uv);
+                }
+                Found::Drawn(vertices, share) => {
+                    cover.add(share);
+                    triangles.push(vertices);
                 }
             }
-            let normal = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-            // What is drawn must have an area, and so must what is measured.
-            if norm(normal) == 0.0
-                || norm(cross(sub(drawn[1], drawn[0]), sub(drawn[2], drawn[0]))) == 0.0
-            {
-                if skip_collapsed {
-                    continue;
-                }
-                return Err(failure(
-                    "source preview triangle collapsed in spatial coordinates",
-                ));
-            }
-            let chord = options.chord_tolerance.to_f64_nearest();
-            let longest = (0..3)
-                .map(|i| norm(sub(p[(i + 1) % 3], p[i])))
-                .fold(0.0, f64::max);
-            let angle = options
-                .angular_deviation
-                .as_ref()
-                .map(Rational::to_f64_nearest);
-            let thin = sliver(norm(normal), longest, chord, angle);
-            // A side on a trim is a chord of the trim's own polyline, placed
-            // by the edge sampler within an eighth of the chord target and
-            // shared with the face across the edge. The carrier at the middle
-            // of that side's parameters is not on the trim, and where the
-            // trim bends in the parameter plane it is not on the face either,
-            // so it measures nothing the triangle shows.
-            let on_trim = triangle
-                .adjacent_edges()
-                .map(|side| side.is_constraint_edge());
-            let mut off_carrier = false;
-            let mut turned = false;
-            for (sample, weights) in [
-                [0.5, 0.5, 0.0],
-                [0.0, 0.5, 0.5],
-                [0.5, 0.0, 0.5],
-                [1.0 / 3.0; 3],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if on_trim.get(sample).copied().unwrap_or(false) {
-                    continue;
-                }
-                let uv = std::array::from_fn(|i| (0..3).map(|j| weights[j] * nodes[j].uv[i]).sum());
-                let linear = std::array::from_fn(|i| (0..3).map(|j| weights[j] * p[j][i]).sum());
-                off_carrier |= norm(sub(chart.position(uv, dec)?, linear)) > chord;
-                if let Some(angle) = angle
-                    && !thin
-                {
-                    let actual = chart.normal(uv, dec)?;
-                    let cosine = dot(normal, actual) / (norm(normal) * norm(actual));
-                    turned |= !cosine.is_finite() || cosine.clamp(-1.0, 1.0).acos() > angle;
-                }
-            }
-            if needs_point(off_carrier, turned, longest, chord) {
-                pending.insert(chart::key(center), center);
-                continue;
-            }
-            let mut vertices = nodes.map(|n| n.mesh);
-            if !same_sense {
-                vertices.swap(1, 2);
-            }
-            let first = (0..3).min_by_key(|&i| vertices[i]).unwrap();
-            vertices.rotate_left(first);
-            triangles.push(Triangle {
-                vertices,
-                face: name.into(),
-            });
         }
         if pending.is_empty() {
             if triangles.is_empty() {
                 return Err(failure("source face has no previewable interior"));
             }
-            triangles.sort_unstable_by_key(|t| t.vertices);
-            mesh.triangles.extend(triangles);
+            cover.check()?;
+            triangles.sort_unstable();
+            // One point in space is many in the chart along a pole's line, so
+            // two triangles can end on the same three points, facing opposite
+            // ways. The two draw nothing.
+            let twins: Vec<_> = triangles
+                .iter()
+                .copied()
+                .filter(|&[a, b, c]| triangles.binary_search(&[a, c, b]).is_ok())
+                .collect();
+            triangles.retain(|triangle| twins.binary_search(triangle).is_err());
+            mesh.triangles
+                .extend(triangles.into_iter().map(|vertices| Triangle {
+                    vertices,
+                    face: output.name.into(),
+                }));
             mesh.faces.push(PreviewFace {
-                face: name.into(),
+                face: output.name.into(),
                 triangles: start..mesh.triangles.len(),
             });
             return Ok(());
@@ -1073,6 +1410,14 @@ pub fn preview_step(
     let mut shared = BTreeMap::new();
     let mut vertices = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let mut pieces = BTreeMap::new();
+    let faces = || source.solids.iter().flat_map(|solid| &solid.faces);
+    for boundary in faces().flat_map(|face| &face.loops) {
+        for edge in &boundary.edges {
+            let fewest = pieces.entry(edge.edge.as_str()).or_insert(1);
+            *fewest = fewest_chords(boundary.edges.len()).max(*fewest);
+        }
+    }
     for face in source.solids.iter().flat_map(|s| &s.faces) {
         if !names.insert(&face.name) {
             continue;
@@ -1122,6 +1467,7 @@ pub fn preview_step(
                     range,
                     ends,
                     depth: 0,
+                    pieces: pieces[edge.edge.as_str()],
                 },
                 &mut indices,
                 &mut mesh,
@@ -1136,14 +1482,33 @@ pub fn preview_step(
         }
     }
     names.clear();
-    for face in source.solids.iter().flat_map(|s| &s.faces) {
-        if names.insert(&face.name) {
-            face_mesh(face, &shared, &mut mesh, options, dec).map_err(|mut refusal| {
-                refusal.detail = format!("face {}: {}", face.name, refusal.detail);
-                refusal
-            })?;
+    let mut drawn = Vec::new();
+    let mut others = Vec::new();
+    let mut solids = Vec::new();
+    for solid in &source.solids {
+        let first = drawn.len();
+        for face in &solid.faces {
+            if names.insert(&face.name) {
+                let (found, other) =
+                    face_mesh(face, &shared, &mut mesh, options, dec).map_err(|mut refusal| {
+                        refusal.detail = format!("face {}: {}", face.name, refusal.detail);
+                        refusal
+                    })?;
+                drawn.push(found);
+                others.push(other);
+            }
         }
+        solids.push(first..drawn.len());
     }
+    let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
+        let (region, chart) = others[face]
+            .as_ref()
+            .ok_or_else(|| failure("a face has no other part"))?;
+        draw_other(region, chart, mesh, options, dec)
+    };
+    settle(&mut mesh, &drawn, &solids, &mut other, dec)?;
+    drop(others);
+    drop(pieces);
     dec.check_deadline()?;
     Ok(StepPreview {
         source_sha256: sha256_hex(bytes),

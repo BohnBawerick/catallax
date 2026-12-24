@@ -41,7 +41,7 @@ pub(super) fn dot(a: Xyz, b: Xyz) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-pub(super) fn cross(a: Xyz, b: Xyz) -> Xyz {
+pub(crate) fn cross(a: Xyz, b: Xyz) -> Xyz {
     std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
 }
 
@@ -143,15 +143,15 @@ pub(super) fn describe(s: &Surface, origin: Xyz) -> Option<DisplaySurface> {
     })
 }
 
-pub(super) struct Projector<'a> {
+pub(crate) struct Projector<'a> {
     surface: &'a DisplaySurface,
     spline: Option<spline::Patch<'a>>,
-    pub(super) domain: [Option<[f64; 2]>; 2],
-    pub(super) periods: [Option<f64>; 2],
+    pub(crate) domain: [Option<[f64; 2]>; 2],
+    pub(crate) periods: [Option<f64>; 2],
 }
 
 impl<'a> Projector<'a> {
-    pub(super) fn new(surface: &'a DisplaySurface, source: Option<&Surface>) -> Option<Self> {
+    pub(crate) fn new(surface: &'a DisplaySurface, source: Option<&Surface>) -> Option<Self> {
         use DisplaySurface as D;
         let mut spline = None;
         let (domain, periods) = match surface {
@@ -189,7 +189,7 @@ impl<'a> Projector<'a> {
         })
     }
 
-    pub(super) fn canonical(&self, mut uv: Uv) -> Uv {
+    pub(crate) fn canonical(&self, mut uv: Uv) -> Uv {
         for (i, coord) in uv.iter_mut().enumerate() {
             if let Some(period) = self.periods[i] {
                 let base = self.domain[i].unwrap()[0];
@@ -234,7 +234,7 @@ impl<'a> Projector<'a> {
         }
     }
 
-    pub(super) fn position(&mut self, uv: Uv) -> Xyz {
+    pub(crate) fn position(&mut self, uv: Uv) -> Xyz {
         if let Some(patch) = &mut self.spline {
             patch.at(uv)
         } else {
@@ -245,7 +245,7 @@ impl<'a> Projector<'a> {
     // Closest-parameter surface point and its two parametric tangents. The
     // analytic projection is a chart inverse on the carrier; off it, only the
     // tangents and normal component of the displacement are used.
-    pub(super) fn jet(&mut self, uv: Uv) -> (Xyz, [Xyz; 2]) {
+    pub(crate) fn jet(&mut self, uv: Uv) -> (Xyz, [Xyz; 2]) {
         use DisplaySurface as D;
         if let Some(patch) = &mut self.spline {
             return patch.jet(uv);

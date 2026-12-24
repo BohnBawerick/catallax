@@ -959,7 +959,10 @@ fn replace(
     let mut ends_done: Vec<(usize, [usize; 2], usize)> = Vec::new();
     let mut moved: Vec<usize> = Vec::new();
     // A cap's edge goes into the face at the end of the run.
-    let mut inserts: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut inserts: Vec<(usize, usize, [usize; 2], [Option<usize>; 2])> = Vec::new();
+    // Pieces that lengthen a neighbouring edge: the run's edge, its end, the
+    // side, and the piece.
+    let mut growth: Vec<(usize, usize, usize, usize)> = Vec::new();
     for n in 0..parts.len() {
         let edge = parts[n].edge;
         let e = before.edges[edge].clone();
@@ -1046,21 +1049,29 @@ fn replace(
                 match (p, q) {
                     (Some(p), Some(q)) if p == q && x != y => {
                         let end = &before.faces[p].surface;
+                        let mut grown = [None; 2];
                         for (i, beside) in [x, y].into_iter().enumerate() {
-                            made[i] = end_on(
+                            let supports =
+                                [&before.faces[parts[n].faces[i]].surface, end].map(|s| &**s);
+                            (made[i], grown[i]) = end_on(
                                 solid,
                                 &before,
                                 &parts[n].strip.rails[i],
                                 [e.range[k], e.range[1 - k]],
-                                end,
+                                supports,
                                 beside,
                                 v,
                                 slack,
                                 &kind,
+                                dec,
                             )?;
                             moved.push(beside);
+                            if let Some(piece) = grown[i] {
+                                fresh.insert(piece);
+                                growth.push((n, k, i, piece));
+                            }
                         }
-                        inserts.push((p, v, x, y));
+                        inserts.push((p, v, [x, y], grown));
                     }
                     _ => {
                         return Err(kind.end(
@@ -1170,16 +1181,39 @@ fn replace(
             let own = solid.edges[rail].clone();
             dec.charge_work(8 + before.faces[face].loops.iter().flatten().count() as u64)?;
             clear(&read, &side_of(part), i, &own, &beside_run).map_err(|why| kind.large(why))?;
-            for row in &mut solid.faces[face].loops {
-                for u in row.iter_mut() {
-                    if u.edge == part.edge {
-                        u.edge = rail;
-                        row_uses.push(Use {
-                            edge: rail,
-                            forward: !u.forward,
-                        });
-                    }
+            for l in 0..solid.faces[face].loops.len() {
+                let Some(place) = solid.faces[face].loops[l]
+                    .iter()
+                    .position(|u| u.edge == part.edge)
+                else {
+                    continue;
+                };
+                let forward = solid.faces[face].loops[l][place].forward;
+                row_uses.push(Use {
+                    edge: rail,
+                    forward: !forward,
+                });
+                // The neighbours' new lengths lead to the rail and from it.
+                let piece = |k: usize| {
+                    growth
+                        .iter()
+                        .find(|(m, end, side, _)| (*m, *end, *side) == (n, k, i))
+                        .map(|(.., piece)| *piece)
+                };
+                let (from, to) = if forward { (0, 1) } else { (1, 0) };
+                let rail_use = Use { edge: rail, forward };
+                let [start, stop] = solid.run(rail_use);
+                let mut path = Vec::new();
+                if let Some(piece) = piece(from) {
+                    let forward = solid.edges[piece].ends[1] == start;
+                    path.push(Use { edge: piece, forward });
                 }
+                path.push(rail_use);
+                if let Some(piece) = piece(to) {
+                    let forward = solid.edges[piece].ends[0] == stop;
+                    path.push(Use { edge: piece, forward });
+                }
+                solid.faces[face].loops[l].splice(place..=place, path);
             }
         }
         let [first, second] = row_uses[..] else {
@@ -1239,8 +1273,8 @@ fn replace(
             tol: 0.0,
         });
     }
-    // Each end's cap, between the two edges that were cut back.
-    for (face, v, x, y) in inserts {
+    // Each end's cap, between the two edges beside it.
+    for (face, v, [x, y], grown) in inserts {
         let cap = parts
             .iter()
             .zip(&caps)
@@ -1252,23 +1286,34 @@ fn replace(
             .ok_or_else(|| kind.end("an end of the strip has no edge"))?;
         let mut done = false;
         for l in 0..solid.faces[face].loops.len() {
-            let row = solid.faces[face].loops[l].clone();
+            let row = before.faces[face].loops[l].clone();
             for k in 0..row.len() {
                 let (one, two) = (row[k], row[(k + 1) % row.len()]);
                 let pair = [one.edge, two.edge];
-                if !done && (pair == [x, y] || pair == [y, x]) {
-                    let (from, to) = (solid.run(one)[1], solid.run(two)[0]);
-                    if from == to {
-                        continue;
-                    }
-                    let ends = solid.edges[cap].ends;
-                    let forward = ends == [from, to];
-                    if !forward && ends != [to, from] {
-                        continue;
-                    }
-                    solid.faces[face].loops[l].insert(k + 1, Use { edge: cap, forward });
-                    done = true;
+                if done || before.run(one)[1] != v || (pair != [x, y] && pair != [y, x]) {
+                    continue;
                 }
+                let Some(place) = solid.faces[face].loops[l].iter().position(|u| *u == one)
+                else {
+                    continue;
+                };
+                let mut path = [grown[0], Some(cap), grown[1]];
+                if pair == [y, x] {
+                    path.reverse();
+                }
+                let mut at = solid.run(one)[1];
+                let mut uses = Vec::new();
+                for edge in path.into_iter().flatten() {
+                    let ends = solid.edges[edge].ends;
+                    let forward = ends[0] == at;
+                    if !forward && ends[1] != at {
+                        return Err(kind.end("the face at the end of the strip does not close"));
+                    }
+                    at = ends[usize::from(forward)];
+                    uses.push(Use { edge, forward });
+                }
+                solid.faces[face].loops[l].splice(place + 1..place + 1, uses);
+                done = true;
             }
         }
         if !done {
@@ -1348,20 +1393,22 @@ fn clear(
 }
 
 /// Moves the end of an edge beside the run to the point where a contact curve
-/// meets the face at the run's end. The edge grows where the strip ends on a
-/// step, and shrinks otherwise.
+/// meets the face at the run's end. The edge shrinks, or grows where the strip
+/// ends on a step. A fitted edge has no curve past its end, so it grows by a
+/// piece of its own, which is returned.
 #[allow(clippy::too_many_arguments)]
 fn end_on(
     solid: &mut Solid,
     before: &Solid,
     rail: &Curve,
     [from, to]: [f64; 2],
-    end: &Surface,
+    [own_face, end]: [&Surface; 2],
     edge: usize,
     v: usize,
     slack: f64,
     kind: &Blend,
-) -> Result<usize, Refusal> {
+    dec: &mut Decider,
+) -> Result<(usize, Option<usize>), Refusal> {
     let mut t = from;
     let mut held = false;
     for _ in 0..50 {
@@ -1387,20 +1434,34 @@ fn end_on(
     let k = usize::from(e.ends[0] != v);
     let (own, far) = (e.range[k], e.range[1 - k]);
     let at = e.curve.refine(p, e.curve.project(p, own), None);
+    solid.vertices.push(Vertex { p, tol: 0.0 });
+    let made = solid.vertices.len() - 1;
+    let grows = (at - own) * (far - own) < 0.0;
+    if grows && matches!(*e.curve, Curve::Spline(_)) {
+        let corner = before.vertices[v].p;
+        let piece = between(own_face, end, [p, corner], mid(p, corner), dec)?
+            .ok_or_else(|| kind.end("the edge beside the strip cannot be lengthened"))?;
+        solid.edges.push(Edge {
+            curve: Arc::new(piece.curve),
+            range: piece.range,
+            ends: [made, v],
+            tol: 0.0,
+        });
+        return Ok((made, Some(solid.edges.len() - 1)));
+    }
     let gap = dist(e.curve.point(at), p);
     if gap > slack {
         return Err(kind.end(format!(
             "the strip misses the edge beside it by {gap:.2e} mm"
         )));
     }
+    solid.vertices[made].tol = gap;
     if (far - at) * (far - own) <= 0.0 {
         let l = dist(e.curve.point(own), e.curve.point(far));
         return Err(kind.large(format!(
             "the strip runs past the whole of a neighbouring edge {l:.4} mm long"
         )));
     }
-    solid.vertices.push(Vertex { p, tol: gap });
-    let made = solid.vertices.len() - 1;
     // The other end may have moved already.
     let own = &mut solid.edges[edge];
     own.range[k] = at;
@@ -1408,7 +1469,7 @@ fn end_on(
     if own.range[1] <= own.range[0] {
         return Err(kind.large("two strips meet on an edge between them"));
     }
-    Ok(made)
+    Ok((made, None))
 }
 
 /// The section's own arc or line between its two points, and whether it runs

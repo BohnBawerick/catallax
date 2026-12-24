@@ -645,9 +645,9 @@ fn gather(
                 }
             }
             crossed.sort_unstable_by(f64::total_cmp);
-            for pair in crossed.chunks_exact(2) {
-                let first = pair[0].ceil();
-                if first < pair[1] {
+            for [enter, leave] in crossed.as_chunks::<2>().0 {
+                let first = enter.ceil();
+                if first < *leave {
                     let mut turns = [0; 2];
                     turns[line] = first as i64;
                     turns[across] = over;

@@ -20,11 +20,13 @@ use catallax_import::{
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 
 use super::{
-    imported::{Node, SourceChart, SurfaceSamples, chart_limits, push},
+    PreviewOmission,
+    imported::{Node, SourceChart, SurfaceSamples, push},
     region::{
-        Limits, Region, bends, control, distance, draw, face_alike, failure, follows, misread,
-        optional,
+        Limits, Region, bends, control, distance, draw, draw_other, failure, follows, optional,
     },
+    shell::settle,
+    turning::{Turning, closes},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -45,53 +47,114 @@ fn point(value: &[Rational; 3]) -> Result<P, Refusal> {
     }
 }
 
-/// For each parameter axis along which a native surface closes on itself,
-/// whether it declares a period or not, where a turn starts and its width.
-type Seams = Limits;
-
-enum Carrier {
-    /// The retained native surface, made for display, and its seams.
-    Native(Box<DisplaySurface>, Seams),
-    Inferred(SourceChart),
+/// A retained native surface, made for display, with what closes its chart.
+pub(super) struct NativeChart {
+    surface: Box<DisplaySurface>,
+    /// For each parameter axis along which the surface closes on itself,
+    /// whether it declares a period or not, where a turn starts and its width.
+    seams: Limits,
+    /// The finite limits of its charts.
+    pub limits: Limits,
 }
-impl Carrier {
+impl NativeChart {
+    /// Makes a surface for the display of a face whose edges and vertices the
+    /// body records to a tolerance.
+    pub(super) fn new(
+        source: &NativeSurface,
+        tolerance: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let limits = [limits(source, 0), limits(source, 1)];
+        let mut chart = Self {
+            surface: Box::new(source.for_display(dec).map_err(source_error)?),
+            seams: [None; 2],
+            limits,
+        };
+        let mut seams = [None; 2];
+        for (axis, seam) in seams.iter_mut().enumerate() {
+            *seam = match (source.periods()[axis], limits[axis]) {
+                (Some(period), range) => Some([range.map_or(0.0, |[low, _]| low), period]),
+                (None, Some([low, high])) if closes(&chart, (axis, limits), tolerance, dec)? => {
+                    Some([low, high - low])
+                }
+                _ => None,
+            };
+        }
+        chart.seams = seams;
+        Ok(chart)
+    }
+    pub(super) fn periods(&self) -> [Option<f64>; 2] {
+        self.seams.map(|seam| seam.map(|[_, width]| width))
+    }
     /// A parameter past either end of a closed axis is read one turn back.
     /// Parameters inside the axis are left exactly as they are.
     fn wrap(&self, mut uv: Uv) -> Uv {
-        if let Self::Native(_, seams) = self {
-            for (value, seam) in uv.iter_mut().zip(seams) {
-                if let Some([low, width]) = *seam
-                    && !(low..=low + width).contains(value)
-                {
-                    *value = low + (*value - low).rem_euclid(width);
-                }
+        for (value, seam) in uv.iter_mut().zip(self.seams) {
+            if let Some([low, width]) = seam
+                && !(low..=low + width).contains(value)
+            {
+                *value = low + (*value - low).rem_euclid(width);
             }
         }
         uv
+    }
+    /// The parameters of a point of the surface, and how far off it is.
+    pub(super) fn project(
+        &self,
+        point: P,
+        near: Option<Uv>,
+        dec: &mut Decider,
+    ) -> Result<(Uv, f64), Refusal> {
+        let seed = near.and_then(|uv| self.surface.location(self.wrap(uv)).ok());
+        let found = self
+            .surface
+            .project(point, seed, dec)
+            .map_err(source_error)?;
+        Ok((found.location.parameters, found.residual_mm))
+    }
+}
+impl SurfaceSamples for NativeChart {
+    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        let location = self.surface.location(self.wrap(uv)).map_err(source_error)?;
+        self.surface
+            .sample(location, dec)
+            .map(|sample| sample.point_mm)
+            .map_err(source_error)
+    }
+    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        let location = self.surface.location(self.wrap(uv)).map_err(source_error)?;
+        self.surface
+            .sampled_normal(location, dec)
+            .map_err(source_error)?
+            .ok_or_else(|| failure("native sampled normal collapsed"))
+    }
+}
+
+/// A face's surface: retained as the file has it, or made from what it says.
+enum Carrier {
+    Native(NativeChart),
+    Inferred(SourceChart),
+}
+impl Carrier {
+    fn charts(&self) -> ([Option<f64>; 2], Limits) {
+        match self {
+            Self::Native(chart) => (chart.periods(), chart.limits),
+            Self::Inferred(chart) => (chart.periods(), chart.limits()),
+        }
     }
 }
 impl SurfaceSamples for Carrier {
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         match self {
-            Self::Native(surface, _) => surface
-                .sample(surface.location(self.wrap(uv)).map_err(source_error)?, dec)
-                .map(|sample| sample.point_mm)
-                .map_err(source_error),
-            Self::Inferred(surface) => SurfaceSamples::position(surface, uv, dec),
+            Self::Native(chart) => chart.position(uv, dec),
+            Self::Inferred(chart) => SurfaceSamples::position(chart, uv, dec),
         }
     }
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        let Self::Native(surface, _) = self else {
-            let Self::Inferred(surface) = self else {
-                unreachable!()
-            };
-            return SurfaceSamples::normal(surface, uv, dec);
-        };
-        let location = surface.location(self.wrap(uv)).map_err(source_error)?;
-        surface
-            .sampled_normal(location, dec)
-            .map_err(source_error)?
-            .ok_or_else(|| failure("native sampled normal collapsed"))
+        match self {
+            Self::Native(chart) => chart.normal(uv, dec),
+            Self::Inferred(chart) => SurfaceSamples::normal(chart, uv, dec),
+        }
     }
 }
 
@@ -230,55 +293,6 @@ fn limits(source: &NativeSurface, axis: usize) -> Option<[f64; 2]> {
         range = Some(range.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]));
     }
     range.filter(|[low, high]| low < high)
-}
-
-/// The axes along which a native carrier with no declared period closes on
-/// itself, as a spline whose first and last control rows coincide does. Its
-/// first and last parameter lines must be one curve: nine samples along
-/// them agree within `target`. Trims on such a carrier cross the seam
-/// between those lines, and are read on one turn of the closed axis.
-fn seams(
-    source: &NativeSurface,
-    carrier: &Carrier,
-    target: f64,
-    dec: &mut Decider,
-) -> Result<Seams, Refusal> {
-    let mut seams = [None; 2];
-    for (axis, seam) in seams.iter_mut().enumerate() {
-        if let Some(period) = source.periods()[axis] {
-            *seam = Some([limits(source, axis).map_or(0.0, |[low, _]| low), period]);
-            continue;
-        }
-        let (Some([low, high]), Some([from, to])) =
-            (limits(source, axis), limits(source, 1 - axis))
-        else {
-            continue;
-        };
-        let mut closed = true;
-        for station in 0..=8 {
-            let mut start = [0.0; 2];
-            start[1 - axis] = from + (to - from) * f64::from(station) / 8.0;
-            start[axis] = low;
-            let mut end = start;
-            end[axis] = high;
-            let (Some(start), Some(end)) = (
-                optional(carrier.position(start, dec))?,
-                optional(carrier.position(end, dec))?,
-            ) else {
-                closed = false;
-                break;
-            };
-            let gap = distance(start, end);
-            if gap.is_nan() || gap > target {
-                closed = false;
-                break;
-            }
-        }
-        if closed {
-            *seam = Some([low, high - low]);
-        }
-    }
-    Ok(seams)
 }
 
 /// Whether every edge loop of a face runs out along its edges and straight
@@ -436,26 +450,16 @@ fn request_splits(
     Ok(())
 }
 
-struct Omission {
-    kind: &'static str,
-    name: String,
-    reason: Refusal,
-}
-
+/// Notes what a body's display has to do without, unless the caller's limit is
+/// the reason.
 fn omit(
-    omissions: &mut Vec<Omission>,
-    kind: &'static str,
-    name: &str,
-    reason: Refusal,
+    omitted: &mut Vec<PreviewOmission<String, String>>,
+    omission: PreviewOmission<String, String>,
 ) -> Result<(), Refusal> {
-    if control(&reason) {
-        return Err(reason);
+    if control(omission.reason()) {
+        return Err(omission.into_reason());
     }
-    omissions.push(Omission {
-        kind,
-        name: name.into(),
-        reason,
-    });
+    omitted.push(omission);
     Ok(())
 }
 
@@ -463,13 +467,13 @@ fn omit(
 /// Assembly placement remains in the source document, not in this body-local
 /// preview. The returned triangles have no watertightness or deviation claim.
 /// If a retained trim cannot be drawn, returns the usable faces and shared
-/// edges and logs the omissions. Draw the edges even when `triangles` is
+/// edges, and names each face and edge it left out, with the reason, in
+/// [`PreviewMesh::omitted`]. Draw the edges even when `triangles` is
 /// empty: some admitted bodies have a visible boundary but no drawable face.
 /// This preview never certifies a body.
 ///
 /// A face whose every boundary runs out along its edges and back over the
-/// same trace has no area, so it is left out of the face set, and the log
-/// says so.
+/// same trace has no area. It is left out of the face set and named there too.
 pub fn preview_tolerant_body(
     import: &TolerantImport,
     index: usize,
@@ -480,22 +484,21 @@ pub fn preview_tolerant_body(
     if index >= import.bodies().len() {
         return Err(failure("body index is out of range"));
     }
-    let preview = preview_body(import, index, options, dec);
-    if preview.is_ok() {
-        let body = import.bodies()[index].definition();
-        let (_, trims) = body_trims(import, body.name());
-        let mut log = std::io::stderr().lock();
-        for face in body.shells().iter().flat_map(|shell| &shell.faces) {
-            if sliver(import, body.name(), face, &trims) {
-                let _ = writeln!(
-                    log,
-                    "native preview dropped face {}: its boundary runs out and back along one trace, so it has no area to draw",
-                    face.name,
-                );
-            }
+    let mut preview = preview_body(import, index, options, dec)?;
+    let body = import.bodies()[index].definition();
+    let (_, trims) = body_trims(import, body.name());
+    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+        if sliver(import, body.name(), face, &trims) {
+            preview.omitted.push(PreviewOmission::Face {
+                face: face.name.clone(),
+                reason: Refusal::new(
+                    "mesh.preview-face-without-area",
+                    "its boundary runs out and back along one trace",
+                ),
+            });
         }
     }
-    preview
+    Ok(preview)
 }
 
 /// Draws the body at the chord target, or where the caller's limits do not
@@ -515,9 +518,8 @@ fn preview_body(
             chord_tolerance: &options.chord_tolerance * &Rational::from(scale),
             ..options.clone()
         };
-        let mut omissions = Vec::new();
-        let drawn = refund_on_refusal(|| build(import, index, &coarser, &mut omissions, dec));
-        let mesh = match drawn {
+        let drawn = refund_on_refusal(|| build(import, index, &coarser, dec));
+        let mut mesh = match drawn {
             Ok(mesh) => mesh,
             Err(reason) => {
                 limit.get_or_insert(reason);
@@ -530,23 +532,16 @@ fn preview_body(
                     .windows(2)
                     .any(|pair| distance(mesh.positions[pair[0]], mesh.positions[pair[1]]) > 0.0)
             })
-            && let Some(omitted) = omissions.pop()
+            && let Some(omitted) = mesh.omitted.pop()
         {
-            return Err(omitted.reason);
+            return Err(omitted.into_reason());
         }
-        let mut log = std::io::stderr().lock();
         if let Some(reason) = &limit {
             let _ = writeln!(
-                log,
+                std::io::stderr().lock(),
                 "native preview drawn at {scale} times the chord target: {}: {}",
-                reason.code, reason.detail,
-            );
-        }
-        for omitted in omissions {
-            let _ = writeln!(
-                log,
-                "native preview omitted {} {}: {}: {}",
-                omitted.kind, omitted.name, omitted.reason.code, omitted.reason.detail,
+                reason.code,
+                reason.detail,
             );
         }
         return Ok(mesh);
@@ -588,27 +583,22 @@ const SPLIT_ROUNDS: usize = 8;
 /// trim chords that cross, and those that bend away from their edge on a
 /// face's carrier: each round adds the source curve's own midpoint to every
 /// such chord of a shared edge and builds again, until no chord is left or
-/// none can be split. A shell that shows the sense flags of its faces to be
-/// wrong is then drawn again without them, and kept if it no longer does.
+/// none can be split.
 fn build(
     import: &TolerantImport,
     index: usize,
     options: &PreviewOptions,
-    omissions: &mut Vec<Omission>,
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     let mut kept = Kept::default();
     let mut round = 0;
-    let mut settled = false;
     loop {
-        omissions.clear();
         let mut requests = BTreeMap::new();
         let splitting = round < SPLIT_ROUNDS;
-        let (mesh, doubted) = build_once(
+        let mesh = build_once(
             import,
             index,
             options,
-            omissions,
             (&mut kept, splitting.then_some(&mut requests)),
             dec,
         )?;
@@ -626,20 +616,10 @@ fn build(
                 }
             }
         }
-        if added {
-            round += 1;
-        } else if settled || doubted.is_empty() {
+        if !added {
             return Ok(mesh);
-        } else {
-            // Shells still in doubt with their faces read the other way take
-            // the flags as the file has them.
-            settled = !kept.misread.is_empty();
-            kept.misread = if settled {
-                kept.misread.difference(&doubted).copied().collect()
-            } else {
-                doubted
-            };
         }
+        round += 1;
     }
 }
 
@@ -659,8 +639,6 @@ struct Kept {
     /// The trim chords that follow their edge on a face's carrier: by face,
     /// boundary, use and the fractions at their ends.
     straight: BTreeSet<((usize, usize, usize), [u64; 2])>,
-    /// The shells whose sense flags are read as wrong. See [`misread`].
-    misread: BTreeSet<usize>,
 }
 
 /// What earlier rounds left, and where a round may ask for more samples.
@@ -670,14 +648,14 @@ fn build_once(
     import: &TolerantImport,
     index: usize,
     options: &PreviewOptions,
-    omissions: &mut Vec<Omission>,
     (kept, mut requests): Splits<'_>,
     dec: &mut Decider,
-) -> Result<(PreviewMesh<String, String>, BTreeSet<usize>), Refusal> {
+) -> Result<PreviewMesh<String, String>, Refusal> {
     let body = import.bodies()[index].definition();
     import.compile_carriers(index, dec).map_err(source_error)?;
     let (first_trim, face_trims) = body_trims(import, body.name());
     let mut mesh = PreviewMesh::default();
+    let mut omitted = Vec::new();
     let vertices = body
         .vertices()
         .iter()
@@ -772,7 +750,8 @@ fn build_once(
             Ok(())
         };
         if let Err(reason) = sample(dec) {
-            omit(omissions, "edge", &edge.name, reason)?;
+            let edge = edge.name.clone();
+            omit(&mut omitted, PreviewOmission::Edge { edge, reason })?;
             row.clear();
             continue;
         }
@@ -799,11 +778,10 @@ fn build_once(
         .map(|edge| edge.name.as_str())
         .collect();
     let mut drawn = Vec::new();
-    // Each shell's drawn faces, and whether it drew them all.
-    let mut shells = vec![(Vec::new(), true); body.shells().len()];
-    let faces = body.shells().iter().enumerate();
-    let faces = faces.flat_map(|(shell, faces)| faces.faces.iter().map(move |face| (shell, face)));
-    for (face_index, (shell, face)) in faces.enumerate() {
+    // The boundary of each drawn face whose surface has another part for it.
+    let mut regions: BTreeMap<usize, (Region<'_>, usize)> = BTreeMap::new();
+    let faces = body.shells().iter().flat_map(|shell| &shell.faces);
+    for (face_index, face) in faces.enumerate() {
         if sliver(import, body.name(), face, &face_trims) {
             continue;
         }
@@ -833,29 +811,49 @@ fn build_once(
                 _ => None,
             };
             let chord = options.chord_tolerance.to_f64_nearest();
+            // What the body records for the face's own edges and vertices.
+            let recorded = face
+                .loops
+                .iter()
+                .flat_map(|boundary| &boundary.edges)
+                .map(|usage| &body.edges()[usage.edge])
+                .flat_map(|edge| {
+                    let ends = edge
+                        .vertices
+                        .map(|vertex| body.vertices()[vertex].tolerance_mm());
+                    ends.into_iter().chain([edge.tolerance_mm()])
+                })
+                .map(Rational::to_f64_nearest)
+                .fold(0.0, f64::max);
             let carrier = match kept.carriers.entry(face_index) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(match surface {
-                    Some(source) => {
-                        let surface = Box::new(source.for_display(dec).map_err(source_error)?);
-                        let open = Carrier::Native(surface, [None; 2]);
-                        let closed = seams(source, &open, chord * 0.125, dec)?;
-                        let Carrier::Native(surface, _) = open else {
-                            unreachable!()
-                        };
-                        Carrier::Native(surface, closed)
-                    }
+                    Some(source) => Carrier::Native(NativeChart::new(source, recorded, dec)?),
                     None => Carrier::Inferred(SourceChart::new(&face.surface, dec)?),
                 }),
             };
             let carrier = &*carrier;
             // Declared periods, and one turn of each closed spline axis.
-            let periods: [Option<f64>; 2] = match carrier {
-                Carrier::Native(surface, seams) => std::array::from_fn(|axis| {
-                    surface.periods()[axis].or(seams[axis].map(|[_, width]| width))
-                }),
-                Carrier::Inferred(surface) => surface.periodic().map(|turns| turns.then_some(1.0)),
-            };
+            let (periods, limits) = carrier.charts();
+            let natural = import
+                .evidence()
+                .native_domains
+                .iter()
+                .find(|domain| domain.body == body.name() && domain.face == face.name);
+            let near = natural
+                .map(|domain| domain.bounds.map(|[low, _]| low))
+                .or_else(|| {
+                    let mut trims = (0..face.loops.len())
+                        .filter_map(|boundary| face_trims.get(&(face.name.as_str(), boundary)));
+                    trims.find_map(|trims| Some(trims.first()?.samples.first()?.surface.parameters))
+                });
+            let surface_of_face = Turning::new(
+                carrier,
+                (periods, limits),
+                recorded,
+                near.unwrap_or_default(),
+                dec,
+            )?;
             let mut boundaries = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 if boundary.edges.is_empty() {
@@ -915,7 +913,12 @@ fn build_once(
                         let known = kept.places.get(&place).copied();
                         let mut uv = match (carrier, known) {
                             (_, Some(uv)) => uv,
-                            (Carrier::Native(display, _), None) => {
+                            (
+                                Carrier::Native(NativeChart {
+                                    surface: display, ..
+                                }),
+                                None,
+                            ) => {
                                 let target = mesh.positions[index];
                                 let project = |start, dec: &mut Decider| {
                                     display.project(target, start, dec).map_err(source_error)
@@ -991,7 +994,7 @@ fn build_once(
                             let span = (at_use, [start, fraction].map(f64::to_bits));
                             // Later rounds ask only about the chords they split.
                             if !kept.straight.contains(&span) {
-                                if bends(carrier, [from, uv], periods, chord, dec)? {
+                                if bends(&surface_of_face, [from, uv], chord, dec)? {
                                     requests
                                         .entry(edge.name.clone())
                                         .or_default()
@@ -1035,11 +1038,6 @@ fn build_once(
             if requests.as_ref().is_some_and(|asked| !asked.is_empty()) {
                 return Ok(None);
             }
-            let natural = import
-                .evidence()
-                .native_domains
-                .iter()
-                .find(|domain| domain.body == body.name() && domain.face == face.name);
             let mut poles = face.loops.iter().filter_map(|boundary| boundary.vertex);
             let vertex = poles.next().filter(|_| poles.next().is_none()).map(|i| {
                 (
@@ -1047,21 +1045,20 @@ fn build_once(
                     body.vertices()[i].tolerance_mm().to_f64_nearest(),
                 )
             });
-            draw(
-                Region {
-                    name: &face.name,
-                    same_sense: face.same_sense,
-                    boundaries,
-                    vertex,
-                    natural: natural.map(|domain| domain.bounds),
-                    periods,
-                    limits: surface.map_or_else(
-                        || chart_limits(&face.surface),
-                        |source| [limits(source, 0), limits(source, 1)],
-                    ),
-                    misread: kept.misread.contains(&shell),
-                },
-                carrier,
+            let region = Region {
+                name: &face.name,
+                same_sense: face.same_sense,
+                boundaries,
+                vertex,
+                natural: natural.map(|domain| domain.bounds),
+                periods,
+                limits,
+                tolerance: recorded,
+            };
+            let found = draw(
+                &region,
+                &surface_of_face,
+                false,
                 |loops, dec| {
                     let Some(requests) = requests.as_deref_mut() else {
                         return Ok(false);
@@ -1072,37 +1069,39 @@ fn build_once(
                 mesh,
                 options,
                 dec,
-            )
+            )?;
+            Ok(found.map(|found| (found, region)))
         };
         match face_mesh(&mut mesh, dec) {
             Ok(None) => {}
-            Ok(Some(face)) => {
-                shells[shell].0.push((drawn.len(), face));
+            Ok(Some((face, region))) => {
+                if face.choice {
+                    regions.insert(drawn.len(), (region, face_index));
+                }
                 drawn.push(face);
             }
             Err(reason) => {
-                shells[shell].1 = false;
-                omit(omissions, "face", &face.name, reason)?;
+                let face = face.name.clone();
+                omit(&mut omitted, PreviewOmission::Face { face, reason })?;
                 mesh.positions.truncate(start.0);
                 mesh.triangles.truncate(start.1);
                 mesh.faces.truncate(start.2);
             }
         }
     }
-    let mut doubted = BTreeSet::new();
-    if drawn.len() == mesh.faces.len() {
-        face_alike(&mut mesh, &drawn);
-        for (shell, (faces, whole)) in shells.iter().enumerate() {
-            // A solid's shells after its first bound its voids.
-            let void = body.declared_solid() && shell > 0;
-            let read = (void, kept.misread.contains(&shell));
-            if *whole && misread(&mesh, faces, read, dec)? {
-                doubted.insert(shell);
-            }
-        }
+    // A pass that asked for finer edges is not the one shown.
+    if requests.is_none_or(|asked| asked.is_empty()) {
+        let carriers = &kept.carriers;
+        let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
+            let (region, at) = &regions[&face];
+            draw_other(region, &carriers[at], mesh, options, dec)
+        };
+        let solid = 0..drawn.len();
+        settle(&mut mesh, &mut drawn, &[solid], &mut other, dec)?;
     }
+    mesh.omitted = omitted;
     dec.check_deadline()?;
-    Ok((mesh, doubted))
+    Ok(mesh)
 }
 
 #[cfg(test)]
@@ -1169,16 +1168,14 @@ END-ISO-10303-21;";
         assert_eq!(boundary.edges[0].edge, boundary.edges[1].edge);
         assert!(sliver(&import, body.name(), face, &trims));
         // The first pass draws the body: its edge and no face.
-        let mut omissions = Vec::new();
         let mesh = build(
             &import,
             0,
             &PreviewOptions::default(),
-            &mut omissions,
             &mut Decider::default(),
         )
         .unwrap();
-        assert!(omissions.is_empty());
+        assert!(mesh.omitted.is_empty());
         assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
         assert_eq!(mesh.edges.len(), 1);
     }

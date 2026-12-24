@@ -6,7 +6,9 @@ use catallax_topology::numerical::NumericalBody;
 
 use super::{
     imported::{Node, SurfaceSamples, push},
-    region::{Region, bends, control, draw, face_alike, failure},
+    region::{Limits, Region, bends, control, draw, draw_other, failure},
+    shell::settle,
+    turning::Turning,
 };
 use crate::float::{
     DisplayDescription, DisplayEdgeUse, DisplayFace, DisplayOptions, describe_numerical_body,
@@ -91,7 +93,9 @@ fn within(
                 max_edge_points: options.max_vertices.saturating_add(count.saturating_mul(2)),
             },
         )?;
-        if let Some(mesh) = pass(&description, round < EDGE_ROUNDS, options, dec)? {
+        let tolerance = body.tolerances().largest_mm().to_f64_nearest();
+        let finer = round < EDGE_ROUNDS;
+        if let Some(mesh) = pass(&description, (finer, tolerance), options, dec)? {
             return Ok(mesh);
         }
     }
@@ -102,7 +106,7 @@ fn within(
 /// allowed and a face needs its edges sampled more finely.
 fn pass(
     description: &DisplayDescription<String, String>,
-    finer: bool,
+    (finer, tolerance): (bool, f64),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Option<PreviewMesh<String, String>>, Refusal> {
@@ -138,15 +142,27 @@ fn pass(
     }
     let chord = options.chord_tolerance.to_f64_nearest();
     let mut wanted = false;
-    let mut faces = Vec::with_capacity(description.faces.len());
+    let mut carriers = Vec::with_capacity(description.faces.len());
     for face in &description.faces {
-        dec.check_deadline()?;
         let projector = Projector::new(&face.surface, None)
             .ok_or_else(|| failure(format!("face {} has no evaluator", face.face)))?;
+        let limits: Limits = std::array::from_fn(|axis| {
+            projector.domain[axis].filter(|_| face.periods[axis].is_none())
+        });
         let carrier = Carrier {
             projector: RefCell::new(projector),
             origin: description.origin,
         };
+        carriers.push((carrier, limits));
+    }
+    let mut faces = Vec::with_capacity(description.faces.len());
+    for (face, (carrier, limits)) in description.faces.iter().zip(&carriers) {
+        dec.check_deadline()?;
+        let mut uses = face.loops.iter().flat_map(|trim| &trim.uses);
+        let near = uses.find_map(|usage| Some(usage.samples.first()?.uv));
+        let near = near.unwrap_or(face.bounds.map(|[low, _]| low));
+        let charts = (face.periods, *limits);
+        let surface = Turning::new(carrier, charts, tolerance, near, dec)?;
         let mut boundaries = Vec::new();
         for trim in &face.loops {
             // A band's two rims can come as one loop of two closed edges.
@@ -160,39 +176,33 @@ fn pass(
                 let nodes = boundary(uses, &rows, face)?;
                 if finer {
                     for pair in nodes.windows(2).filter(|pair| pair[0].mesh != pair[1].mesh) {
-                        wanted |=
-                            bends(&carrier, [pair[0].uv, pair[1].uv], face.periods, chord, dec)?;
+                        wanted |= bends(&surface, [pair[0].uv, pair[1].uv], chord, dec)?;
                     }
                 }
                 boundaries.push(nodes);
             }
         }
-        faces.push((face, carrier, boundaries));
+        let region = Region {
+            name: &face.face,
+            same_sense: !face.reversed,
+            natural: boundaries.is_empty().then_some(face.bounds),
+            boundaries,
+            vertex: None,
+            periods: face.periods,
+            limits: *limits,
+            tolerance,
+        };
+        faces.push((region, surface));
     }
     if wanted {
         return Ok(None);
     }
-    let mut outcomes = Vec::with_capacity(faces.len());
-    for (face, carrier, boundaries) in faces {
-        let natural = boundaries.is_empty();
-        let limits = {
-            let projector = carrier.projector.borrow();
-            std::array::from_fn(|axis| {
-                projector.domain[axis].filter(|_| projector.periods[axis].is_none())
-            })
-        };
-        let drawn = draw(
-            Region {
-                name: &face.face,
-                same_sense: !face.reversed,
-                boundaries,
-                vertex: None,
-                natural: natural.then_some(face.bounds),
-                periods: face.periods,
-                limits,
-                misread: false,
-            },
-            &carrier,
+    let mut drawn = Vec::with_capacity(faces.len());
+    for (region, surface) in &faces {
+        let found = draw(
+            region,
+            surface,
+            false,
             |_, _| {
                 wanted |= finer;
                 Ok(finer)
@@ -202,15 +212,19 @@ fn pass(
             dec,
         )
         .map_err(|mut reason| {
-            reason.detail = format!("face {}: {}", face.face, reason.detail);
+            reason.detail = format!("face {}: {}", region.name, reason.detail);
             reason
         })?;
         if wanted {
             return Ok(None);
         }
-        outcomes.extend(drawn);
+        drawn.extend(found);
     }
-    face_alike(&mut mesh, &outcomes);
+    let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
+        draw_other(&faces[face].0, &carriers[face].0, mesh, options, dec)
+    };
+    let solid = 0..drawn.len();
+    settle(&mut mesh, &mut drawn, &[solid], &mut other, dec)?;
     dec.check_deadline()?;
     Ok(Some(mesh))
 }

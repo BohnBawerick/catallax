@@ -1239,7 +1239,7 @@ fn is_45_degrees(p: Option<&Param>, degrees: bool) -> bool {
 /// the context of each representation that holds the body. A body that no
 /// representation holds reads the units of the 3D geometric contexts instead. A
 /// degree unit that only a measure uses, such as a PMI angle, does not count.
-fn degree_context(g: &Graph, body: Option<u64>) -> Result<bool, ImportRefusal> {
+pub(crate) fn degree_context(g: &Graph, body: Option<u64>) -> Result<bool, ImportRefusal> {
     let mut contexts = BTreeSet::new();
     if let Some(body) = body {
         for e in g.values() {

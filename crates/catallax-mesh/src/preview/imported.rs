@@ -9,7 +9,12 @@
 //! Unproved preview of imported source geometry. STEP entity names remain pick
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
-use super::region::{Drawn, Limits, Region, draw, face_alike};
+use super::{
+    region::{Drawn, Limits, Region, draw, draw_other},
+    shell::settle,
+    tolerant::NativeChart,
+    turning::{Turning, closes},
+};
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
     Curve, Face, OrientedEdge, Placement, StepFile, Surface, read_step_with_decider, sha256_hex,
@@ -100,18 +105,33 @@ fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
 // knots before evaluation. Non-binary decimal endpoints therefore stay inside
 // their exact finite domains even when their binary64 rounding points outward.
 pub(super) enum SourceChart {
-    Analytic(Box<chart::Chart>),
-    Spline(BSplineSurface),
+    /// With the limits of its latitude, if it is a ball's.
+    Analytic(Box<chart::Chart>, Limits),
+    /// With the axes along which it closes on itself.
+    Spline(BSplineSurface, [bool; 2]),
+    /// A kind with no chart of its own here, as the file has it.
+    Retained(NativeChart),
 }
 impl SourceChart {
     pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
         let geometry = match surface {
-            Surface::Retained(_) => {
-                return Err(failure(
-                    "retained surface requires source-chart preview mapping",
-                ));
+            Surface::Retained(source) => {
+                let native = source
+                    .native_surface(dec)
+                    .map_err(|e| failure(format!("retained surface: {e:?}")))?;
+                return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
             }
-            Surface::BSpline(s) => return Ok(Self::Spline(s.geometry.to_surface(dec)?)),
+            Surface::BSpline(s) => {
+                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2]);
+                let mut closed = [false; 2];
+                for (axis, closed) in closed.iter_mut().enumerate() {
+                    *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
+                }
+                let Self::Spline(surface, _) = open else {
+                    unreachable!("made as a spline")
+                };
+                return Ok(Self::Spline(surface, closed));
+            }
             Surface::Plane(p) => GeomSurface::Plane(Plane {
                 origin: real_point(&p.origin),
                 normal: vector(&p.axis),
@@ -183,19 +203,43 @@ impl SourceChart {
                 })
             }
         };
-        Ok(Self::Analytic(Box::new(chart::Chart::new(&geometry, dec)?)))
+        // A ball's latitude ends at its poles, a quarter turn from its middle.
+        let latitude = matches!(surface, Surface::Sphere(..)).then_some([-0.25, 0.25]);
+        let chart = Box::new(chart::Chart::new(&geometry, dec)?);
+        Ok(Self::Analytic(chart, [None, latitude]))
     }
-    pub(super) fn periodic(&self) -> [bool; 2] {
+    /// The width of a turn along each axis that turns.
+    pub(super) fn periods(&self) -> [Option<f64>; 2] {
         match self {
-            Self::Analytic(c) => c.periodic,
-            Self::Spline(_) => [false; 2],
+            Self::Analytic(c, _) => c.periodic.map(|turns| turns.then_some(1.0)),
+            Self::Spline(_, closed) => closed.map(|turns| turns.then_some(1.0)),
+            Self::Retained(chart) => chart.periods(),
         }
     }
-    fn position(&self, uv: Uv, dec: &Decider) -> Result<P, Refusal> {
+    /// The finite limits of its chart along each axis.
+    pub(super) fn limits(&self) -> Limits {
+        match self {
+            Self::Analytic(_, limits) => *limits,
+            Self::Spline(..) => [Some([0.0, 1.0]); 2],
+            Self::Retained(chart) => chart.limits,
+        }
+    }
+    /// A place of a closed spline past either end is read one turn back.
+    fn wrap(mut uv: Uv, closed: [bool; 2]) -> Uv {
+        for (value, closed) in uv.iter_mut().zip(closed) {
+            if closed && !(0.0..=1.0).contains(value) {
+                *value -= value.floor();
+            }
+        }
+        uv
+    }
+    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         dec.check_deadline()?;
         match self {
-            Self::Analytic(c) => c.preview_position(c.canonical(uv), dec),
-            Self::Spline(s) => {
+            Self::Retained(chart) => chart.position(uv, dec),
+            Self::Analytic(c, _) => c.preview_position(c.canonical(uv), dec),
+            Self::Spline(s, closed) => {
+                let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
                 let v = parameter(uv[1], d[1])?;
@@ -203,13 +247,15 @@ impl SourceChart {
             }
         }
     }
-    fn normal(&self, uv: Uv, dec: &Decider) -> Result<P, Refusal> {
+    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         match self {
-            Self::Analytic(c) => c
+            Self::Retained(chart) => chart.normal(uv, dec),
+            Self::Analytic(c, _) => c
                 .filtered_normal(c.canonical(uv))
                 .map(|(n, _)| n.map(|v| v.mid()))
                 .ok_or_else(|| failure("preview normal unavailable")),
-            Self::Spline(s) => {
+            Self::Spline(s, closed) => {
+                let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
                 let v = parameter(uv[1], d[1])?;
@@ -226,19 +272,34 @@ impl SourceChart {
         p: P,
         previous: Option<Uv>,
         tolerance: f64,
-        dec: &Decider,
+        dec: &mut Decider,
     ) -> Result<Uv, Refusal> {
-        let Self::Spline(s) = self else {
-            let Self::Analytic(c) = self else {
-                unreachable!()
-            };
-            let uv = c.project(p);
-            return if uv.iter().all(|v| v.is_finite()) {
-                Ok(uv)
-            } else {
-                Err(failure("source chart projection is not finite"))
-            };
+        let (s, closed) = match self {
+            Self::Analytic(c, _) => {
+                let uv = c.project(p);
+                return if uv.iter().all(|v| v.is_finite()) {
+                    Ok(uv)
+                } else {
+                    Err(failure("source chart projection is not finite"))
+                };
+            }
+            Self::Retained(chart) => {
+                let mut found = chart.project(p, previous, dec)?;
+                if found.1 > tolerance && previous.is_some() {
+                    found = chart.project(p, None, dec)?;
+                }
+                return if found.1 <= tolerance {
+                    Ok(found.0)
+                } else {
+                    Err(failure(format!(
+                        "a trim point is {:e} mm off its surface",
+                        found.1
+                    )))
+                };
+            }
+            Self::Spline(s, closed) => (s, *closed),
         };
+        let previous = previous.map(|uv| Self::wrap(uv, closed));
         let domain = s.domain();
         let scale = domain.map(|d| (d[1] - d[0]).to_f64_nearest());
         let seeds = previous
@@ -263,7 +324,8 @@ impl SourceChart {
                 }
                 let (ra, rb) = (dot(residual, a), dot(residual, b));
                 let step = [(ra * bb - rb * ab) / det, (rb * aa - ra * ab) / det];
-                let next = std::array::from_fn(|i| (uv[i] + step[i]).clamp(0.0, 1.0));
+                let next = Self::wrap(std::array::from_fn(|i| uv[i] + step[i]), closed);
+                let next = next.map(|value| value.clamp(0.0, 1.0));
                 // Parameter identity detects stagnation, not geometric equality.
                 if chart::key(next) == chart::key(uv) {
                     break;
@@ -768,21 +830,19 @@ pub(super) fn seed_rectangles(
     Ok(())
 }
 
-/// The finite limits of a source surface's chart. A ball's latitude ends at
-/// its poles, a quarter turn from its middle.
-pub(super) fn chart_limits(surface: &Surface) -> Limits {
-    let latitude = matches!(surface, Surface::Sphere(..)).then_some([-0.25, 0.25]);
-    [None, latitude]
-}
+/// A drawn face, with its boundary and chart where its surface has another part
+/// for it.
+type FaceDrawn<'a> = (Drawn, Option<(Region<'a>, SourceChart)>);
 
-fn face_mesh(
-    face: &Face,
+fn face_mesh<'a>(
+    face: &'a Face,
     shared: &BTreeMap<&str, usize>,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<Option<Drawn>, Refusal> {
+) -> Result<FaceDrawn<'a>, Refusal> {
     let chart = SourceChart::new(&face.surface, dec)?;
+    let periods = chart.periods();
     let mut boundaries = Vec::new();
     let projection_target = options.chord_tolerance.to_f64_nearest() * 0.01;
     for lp in &face.loops {
@@ -817,7 +877,11 @@ fn face_mesh(
                 let mut uv =
                     chart.project(mesh.positions[index], previous, projection_target, dec)?;
                 if let Some(before) = previous {
-                    uv = chart::align(uv, before, chart.periodic());
+                    for (axis, period) in periods.iter().enumerate() {
+                        if let Some(period) = *period {
+                            uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
+                        }
+                    }
                 }
                 nodes.push(Node { uv, mesh: index });
             }
@@ -836,11 +900,23 @@ fn face_mesh(
         boundaries,
         vertex: None,
         natural: None,
-        periods: chart.periodic().map(|turns| turns.then_some(1.0)),
-        limits: chart_limits(&face.surface),
-        misread: false,
+        periods,
+        limits: chart.limits(),
+        tolerance: 0.0,
     };
-    draw(region, &chart, |_, _| Ok(false), mesh, options, dec)
+    let near = region.boundaries[0][0].uv;
+    let surface = Turning::new(&chart, (periods, region.limits), 0.0, near, dec)?;
+    let found = draw(
+        &region,
+        &surface,
+        false,
+        |_, _| Ok(false),
+        mesh,
+        options,
+        dec,
+    )?
+    .ok_or_else(|| failure("a face was left for a finer pass"))?;
+    Ok((found, found.choice.then_some((region, chart))))
 }
 
 /// Whether a triangle's own normal is too poorly known to compare with the
@@ -1392,17 +1468,31 @@ pub fn preview_step(
     }
     names.clear();
     let mut drawn = Vec::new();
-    for face in source.solids.iter().flat_map(|s| &s.faces) {
-        if names.insert(&face.name) {
-            let face =
-                face_mesh(face, &shared, &mut mesh, options, dec).map_err(|mut refusal| {
-                    refusal.detail = format!("face {}: {}", face.name, refusal.detail);
-                    refusal
-                })?;
-            drawn.extend(face);
+    let mut others = Vec::new();
+    let mut solids = Vec::new();
+    for solid in &source.solids {
+        let first = drawn.len();
+        for face in &solid.faces {
+            if names.insert(&face.name) {
+                let (found, other) =
+                    face_mesh(face, &shared, &mut mesh, options, dec).map_err(|mut refusal| {
+                        refusal.detail = format!("face {}: {}", face.name, refusal.detail);
+                        refusal
+                    })?;
+                drawn.push(found);
+                others.push(other);
+            }
         }
+        solids.push(first..drawn.len());
     }
-    face_alike(&mut mesh, &drawn);
+    let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
+        let (region, chart) = others[face]
+            .as_ref()
+            .ok_or_else(|| failure("a face has no other part"))?;
+        draw_other(region, chart, mesh, options, dec)
+    };
+    settle(&mut mesh, &mut drawn, &solids, &mut other, dec)?;
+    drop(others);
     dec.check_deadline()?;
     Ok(StepPreview {
         source_sha256: sha256_hex(bytes),

@@ -7,11 +7,14 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
+mod cut;
 pub(crate) mod edges;
 mod imported;
 mod numerical;
 mod region;
+mod shell;
 mod tolerant;
+mod turning;
 pub use imported::{StepPreview, preview_step};
 pub use tolerant::preview_tolerant_body;
 pub(crate) mod strips;
@@ -62,6 +65,39 @@ pub struct PreviewEdge<E = EdgeId> {
     pub vertices: Vec<usize>,
 }
 
+/// A face or an edge missing from a body's display, with the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewOmission<F = FaceId, E = EdgeId> {
+    /// A face with no triangles here.
+    Face {
+        /// Its handle or entity name.
+        face: F,
+        /// Why it was left out.
+        reason: Refusal,
+    },
+    /// An edge with no polyline here.
+    Edge {
+        /// Its handle or entity name.
+        edge: E,
+        /// Why it was left out.
+        reason: Refusal,
+    },
+}
+
+impl<F, E> PreviewOmission<F, E> {
+    /// Why it was left out.
+    pub fn reason(&self) -> &Refusal {
+        match self {
+            Self::Face { reason, .. } | Self::Edge { reason, .. } => reason,
+        }
+    }
+    pub(crate) fn into_reason(self) -> Refusal {
+        match self {
+            Self::Face { reason, .. } | Self::Edge { reason, .. } => reason,
+        }
+    }
+}
+
 /// Explicitly unproved display data. Not an `Answer<Mesh>` or an export mesh.
 ///
 /// B-rep handles resolve through the retained model; source keys through its file. No
@@ -77,6 +113,8 @@ pub struct PreviewMesh<F = FaceId, E = EdgeId> {
     pub faces: Vec<PreviewFace<F>>,
     /// Shared topological edge polylines, with no bounds.
     pub edges: Vec<PreviewEdge<E>>,
+    /// What the body has and this display does not show. Empty for a whole one.
+    pub omitted: Vec<PreviewOmission<F, E>>,
 }
 
 impl<F, E> Default for PreviewMesh<F, E> {
@@ -86,6 +124,7 @@ impl<F, E> Default for PreviewMesh<F, E> {
             triangles: Vec::new(),
             faces: Vec::new(),
             edges: Vec::new(),
+            omitted: Vec::new(),
         }
     }
 }
@@ -111,6 +150,7 @@ impl PreviewMesh {
                     vertices: edge.vertices,
                 })
                 .collect(),
+            omitted: Vec::new(),
         }
     }
 }

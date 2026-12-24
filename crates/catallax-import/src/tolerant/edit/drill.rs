@@ -20,8 +20,8 @@ pub struct DrillBand {
     pub end: Vec<Origin>,
 }
 
-pub(crate) fn solid(o: [f64; 3], z: [f64; 3], x: [f64; 3], bands: &[DrillBand]) -> Option<Solid> {
-    let f = Frame::new(o, z, Some(x))?;
+pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Solid> {
+    let f = Frame::new(o, z, None)?;
     let mut out = Solid::default();
     let mut rings: Vec<([f64; 2], usize)> = Vec::new();
     let mut ring = |out: &mut Solid, h: f64, r: f64| -> usize {

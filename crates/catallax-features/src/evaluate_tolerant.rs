@@ -8,7 +8,7 @@ use catallax_import::tolerant::{
     edit::{self, DrillBand, EditSolid},
     opened::{BodyView, OpenedStep},
 };
-use catallax_recipe::{Origin, Step};
+use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
 
 /// STEP files the caller has already opened, by the SHA-256 in the recipe.
 /// A part in here is never opened again.
@@ -318,18 +318,18 @@ impl numerical_fillet::Context {
                         .zip(&high)
                         .map(|(a, b)| a.abs().max(b.abs()))
                         .sum::<f64>();
-                    let bound = Rational::from_f64_exact(reach.ceil() + 1.0)
-                        .unwrap_or_else(Rational::one);
-                    let tool = crate::hole::HoleTool::new(
-                        placement,
-                        diameter.value(),
-                        depth,
-                        tip,
-                        head.as_ref(),
-                        &bound,
-                        dec,
-                    )?;
-                    let drill = drill(&tool, &placement.id, &step.id, dec)?;
+                    let bands = bands(diameter, depth, tip, head.as_ref(), reach, &|part| Origin {
+                        step: step.id.clone(),
+                        role: Role::Hole {
+                            at: placement.id.clone(),
+                            part,
+                        },
+                    });
+                    let [point, axis] = [&placement.point.0, &placement.direction.0]
+                        .map(|v| v.each_ref().map(|x| x.value().to_f64_nearest()));
+                    let drill = EditSolid::drill(point, axis, &bands).ok_or_else(|| {
+                        Refusal::new("hole.zero-direction", "drilling direction must not be zero")
+                    })?;
                     solid = Arc::new(solid.boolean(&drill, edit::BooleanKind::Subtract, dec)?);
                 }
                 Arc::unwrap_or_clone(solid)
@@ -444,58 +444,73 @@ impl numerical_fillet::Context {
     }
 }
 
-/// A hole's tool as a solid.
-fn drill(
-    tool: &crate::hole::HoleTool,
-    at: &catallax_recipe::ElementId,
-    step: &StepId,
-    dec: &mut Decider,
-) -> Result<EditSolid, Refusal> {
-    let origin = |part: &catallax_recipe::HolePart| Origin {
-        step: step.clone(),
-        role: Role::Hole {
-            at: at.clone(),
-            part: *part,
-        },
+/// A hole's tool as bands about its axis, from above the body down
+/// (RECIPE.md section 4.2). `reach` is the size of the body about the origin.
+fn bands(
+    diameter: &catallax_recipe::Number,
+    depth: &HoleDepth,
+    tip: &HoleTip,
+    head: Option<&HoleHead>,
+    reach: f64,
+    origin: &dyn Fn(HolePart) -> Origin,
+) -> Vec<DrillBand> {
+    let size = |n: &catallax_recipe::Number| n.value().to_f64_nearest();
+    // The radius a full angle gains over a unit of depth.
+    let slope = |angle: &catallax_recipe::Number| libm::tan(0.5 * size(angle).to_radians());
+    let r = 0.5 * size(diameter);
+    let far = 2.0 * reach + 1.0;
+    let bottom = match depth {
+        HoleDepth::Through => far,
+        HoleDepth::Blind(h) => size(h),
     };
-    let mut bands: Vec<DrillBand> = Vec::new();
-    for band in &tool.bands {
-        let wall = vec![origin(&band.part)];
-        let depth = [number(&band.depth[0], dec)?, number(&band.depth[1], dec)?];
-        let radius = [number(&band.radius[0], dec)?, number(&band.radius[1], dec)?];
-        // The part of a plain wall above the placement point is the same
-        // cylinder as the part below.
-        if let Some(last) = bands.last_mut()
-            && last.end.is_empty()
-            && [last.radius[0], last.radius[1], radius[1]]
-                .iter()
-                .all(|r| (r - radius[0]).abs() < 1e-12)
-        {
-            last.depth[1] = depth[1];
-            last.wall.extend(wall);
-            last.end = band.end.iter().map(origin).collect();
-            continue;
+    let entry = head.map_or(r, |head| match head {
+        HoleHead::Counterbore { diameter, .. } | HoleHead::Countersink { diameter, .. } => {
+            0.5 * size(diameter)
         }
-        bands.push(DrillBand {
-            depth,
-            radius,
-            wall,
-            end: band.end.iter().map(origin).collect(),
-        });
-    }
-    let point = [
-        number(&tool.point.x, dec)?,
-        number(&tool.point.y, dec)?,
-        number(&tool.point.z, dec)?,
-    ];
-    let vector = |v: &catallax_shapes::Vector3, dec: &mut Decider| {
-        Ok::<_, Refusal>([number(&v.x, dec)?, number(&v.y, dec)?, number(&v.z, dec)?])
+    });
+    let band = |depth, radius, part| DrillBand {
+        depth,
+        radius,
+        wall: vec![origin(part)],
+        end: Vec::new(),
     };
-    EditSolid::drill(
-        point,
-        vector(&tool.axis, dec)?,
-        vector(&tool.reference, dec)?,
-        &bands,
-    )
-    .ok_or_else(|| Refusal::new("hole.zero-direction", "the drill has no axis"))
+    let mut bands = vec![band([-far, 0.0], [entry, entry], HolePart::Entry)];
+    let mut at = 0.0;
+    if let Some(head) = head {
+        let (whole, narrows, part) = match head {
+            HoleHead::Counterbore { depth, .. } => (size(depth), 0.0, HolePart::CounterboreWall),
+            HoleHead::Countersink { angle, .. } => {
+                let narrows = slope(angle);
+                ((entry - r) / narrows, narrows, HolePart::Countersink)
+            }
+        };
+        at = whole.min(bottom);
+        let mut head = band([0.0, at], [entry, entry - at * narrows], part);
+        if narrows <= 0.0 && whole <= bottom {
+            head.end = vec![origin(HolePart::CounterboreFloor)];
+        }
+        bands.push(head);
+    }
+    if bottom > at {
+        if head.is_none() {
+            // One cylinder above the placement point and below it.
+            bands[0].depth[1] = bottom;
+            bands[0].wall.push(origin(HolePart::Wall));
+        } else {
+            bands.push(band([at, bottom], [r, r], HolePart::Wall));
+        }
+    }
+    if matches!(depth, HoleDepth::Blind(_)) {
+        let last = bands.last_mut().expect("a band");
+        match tip {
+            HoleTip::Flat => last.end = vec![origin(HolePart::Floor)],
+            HoleTip::Cone(angle) => {
+                if last.radius[1] > r {
+                    last.end = vec![origin(HolePart::Floor)];
+                }
+                bands.push(band([bottom, bottom + r / slope(angle)], [r, 0.0], HolePart::Tip));
+            }
+        }
+    }
+    bands
 }

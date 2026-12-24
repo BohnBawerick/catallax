@@ -149,10 +149,9 @@ impl EditSolid {
     pub fn drill(
         point: [f64; 3],
         direction: [f64; 3],
-        reference: [f64; 3],
         bands: &[DrillBand],
     ) -> Option<Self> {
-        drill::solid(point, direction, reference, bands).map(|solid| Self { solid })
+        drill::solid(point, direction, bands).map(|solid| Self { solid })
     }
 
     /// The image under a rotation or reflection, given by its rows, and a

@@ -10,8 +10,12 @@
 //! and what must be drawn.
 use std::f64::consts::TAU;
 
-use catallax_import::{sha256_hex, tolerant::admission::import_step};
-use catallax_numbers::{Decider, Rational};
+use catallax_import::{
+    sha256_hex,
+    tolerant::opened::{self, BodyView, OpenedStep},
+};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_recipe::StepId;
 
 use super::{numerical, preview_step, preview_tolerant_body};
 use crate::{
@@ -820,6 +824,22 @@ fn measure(mesh: &Mesh) -> (f64, f64) {
     (area, volume)
 }
 
+/// Opens a file as the app does, with no work left for a proof, so that what
+/// opens is the tolerant solid.
+fn open(source: &[u8]) -> Result<OpenedStep, String> {
+    let under = |allowance: u64| {
+        let step = StepId::new("cell").map_err(|error| format!("{error:?}"))?;
+        let dec = &mut Decider::default();
+        with_operation_budget(allowance, || {
+            opened::open_step(source, &sha256_hex(source), &step, Default::default(), dec)
+                .map_err(|error| format!("open: {error:?}"))
+        })
+        .0
+    };
+    let whole = under(20_000_000)?;
+    under(whole.read_work_used() + whole.native_admission_work_used() + 50)
+}
+
 impl Cell {
     fn draw(&self, flag: bool) -> Result<Mesh, String> {
         let chord = if self.coarse { "0.64" } else { "0.01" };
@@ -831,10 +851,14 @@ impl Cell {
         match self.route {
             Route::Native => {
                 let source = step_text(self, flag);
-                let bytes = source.as_bytes();
-                let import = import_step(bytes, &sha256_hex(bytes), Default::default(), dec)
-                    .map_err(|error| format!("import: {error:?}"))?;
-                preview_tolerant_body(&import, 0, &options, dec)
+                let opened = open(source.as_bytes())?;
+                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+                    return Err(format!(
+                        "opens as no tolerant body: {:?}",
+                        opened.first_refusal()
+                    ));
+                };
+                preview_tolerant_body(import, body, &options, dec)
                     .map_err(|error| format!("{error:?}"))
             }
             Route::File => preview_step(step_text(self, flag).as_bytes(), &options, dec)

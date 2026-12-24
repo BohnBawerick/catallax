@@ -374,17 +374,21 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     }
 
     /// Whether a boundary's point lies at a pole of one turning axis. The circle
-    /// through it is then next to nothing against the one through another of the
-    /// boundary's points, which is looked at first.
+    /// through it is then next to nothing against the one through the middle of
+    /// the boundary's reach, which is looked at first: the boundary's own points
+    /// can all lie by poles.
     fn pole_at(
         &self,
         axis: usize,
-        [uv, other]: [Uv; 2],
+        [uv, middle]: [Uv; 2],
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        if self.closure.periods[axis].is_none()
-            || self.width(axis, uv, dec)? > self.width(axis, other, dec)? * 0.1
-        {
+        if self.closure.periods[axis].is_none() {
+            return Ok(false);
+        }
+        let mut other = uv;
+        other[1 - axis] = middle[1 - axis];
+        if self.width(axis, uv, dec)? > self.width(axis, other, dec)? * 0.1 {
             return Ok(false);
         }
         let poles = self.poles(axis, dec)?;
@@ -396,8 +400,8 @@ impl<C: SurfaceSamples> Turning<'_, C> {
             .any(|(_, pole)| distance(*pole, point) <= reach))
     }
 
-    /// Whether the first of two points of a boundary lies at a pole, and of which
-    /// axis.
+    /// Whether a point of a boundary lies at a pole, given the middle of the
+    /// boundary's reach, and of which axis.
     pub(super) fn at_pole(
         &self,
         ends: [Uv; 2],
@@ -482,7 +486,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         for ring in &mut closed {
             let (first, end) = (ring[0].uv, ring.len() - 1);
             let last = ring[end].uv;
-            if self.at_pole([first, ring[end / 2].uv], dec)?.is_some() {
+            if self.at_pole([first, middle_of(ring)], dec)?.is_some() {
                 continue;
             }
             let whole: Uv = std::array::from_fn(|axis| {
@@ -722,28 +726,14 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         if count < 2 {
             return Ok(None);
         }
-        let by_height = |a: &&Node, b: &&Node| a.uv[across].total_cmp(&b.uv[across]);
-        let lowest = stops
-            .iter()
-            .min_by(by_height)
-            .map_or(stops[0].uv, |node| node.uv);
-        let highest = stops
-            .iter()
-            .max_by(by_height)
-            .map_or(stops[0].uv, |node| node.uv);
-        let far_from = |at: f64| {
-            let low = at - lowest[across] > highest[across] - at;
-            if low { lowest } else { highest }
-        };
+        let middle = middle_of(&stops);
         // How far the boundary turns at each node on a pole, from the node
         // before to the one after.
         let mut turns: Vec<Option<f64>> = vec![None; count];
         for i in 0..count {
             let [before, at, after] = [stops[(i + count - 1) % count], stops[i], stops[i + 1]];
             let rise = [before, after].map(|node| at.uv[across] - node.uv[across]);
-            if rise[0] * rise[1] > 0.0
-                && self.pole_at(axis, [at.uv, far_from(at.uv[across])], dec)?
-            {
+            if rise[0] * rise[1] > 0.0 && self.pole_at(axis, [at.uv, middle], dec)? {
                 let way = if (rise[0] > 0.0) == (sense == (axis == 0)) {
                     -1.0
                 } else {
@@ -829,6 +819,15 @@ pub(super) fn closes(
         }
     }
     Ok(gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0)
+}
+
+/// The middle of a boundary's reach along each axis.
+fn middle_of(ring: &[Node]) -> Uv {
+    std::array::from_fn(|axis| {
+        let places = ring.iter().map(|node| node.uv[axis]);
+        let low = places.clone().fold(f64::INFINITY, f64::min);
+        (low + places.fold(f64::NEG_INFINITY, f64::max)) * 0.5
+    })
 }
 
 /// The boundary's place farthest from another along one axis.

@@ -12,7 +12,7 @@ use super::geometry::{
     number, sub, unit,
 };
 use super::operand::{ChartJoins, Operand, OperandEdge, Place};
-use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
+use super::{CHART_JOIN, Sections, Settings, Side, Vertices, refuse};
 use crate::fillet::numerical::native::{
     Samples, exact_vector, perpendicular, quintic, real_vector,
 };
@@ -88,6 +88,9 @@ struct End {
     used: bool,
     /// The rim crossing the end is at, by its place among the crossings.
     hit: Option<usize>,
+    /// Whether the end is at the apex of one of the two surfaces, which has no
+    /// normal there.
+    apex: bool,
 }
 
 /// A box round the piece of a path between two parameters.
@@ -674,6 +677,9 @@ pub(super) struct PhysicalCrossing {
     at: f64,
     face: usize,
     point: V,
+    /// At the apex of a cone, the directions of the two curves that end
+    /// there.
+    pub branches: Option<[V; 2]>,
 }
 
 fn crossing_point(own: &Operand, edge: usize, other: &Implicit, point: V, reach: f64) -> V {
@@ -838,6 +844,7 @@ pub(super) fn crossings(
                                             point,
                                             settings.reach,
                                         ),
+                                        branches: None,
                                     });
                                 }
                                 Place::Boundary => {
@@ -940,9 +947,89 @@ pub(super) fn crossings(
             at,
             face,
             point,
+            branches: None,
         });
     }
+    if settings.measured {
+        for side in [Side::Target, Side::Tool] {
+            apex_crossings(operands, side, settings, &mut found, dec)?;
+        }
+    }
     Ok(found)
+}
+
+/// The apexes of one body's cones that lie in a face of the other.
+///
+/// A cone's apex is a vertex of its face, and a vertex in a face is an
+/// interference of its own, as in OpenCASCADE's `BOPAlgo_PaveFiller`
+/// (vertex/face). A surface through the apex cuts the cone along two curves
+/// that both end there, and leaves it in the two directions the plane that
+/// touches the surface there shares with the cone. A surface that shares none
+/// only touches the apex and cuts nothing.
+fn apex_crossings(
+    operands: [&Operand; 2],
+    side: Side,
+    settings: &Settings,
+    found: &mut Vec<PhysicalCrossing>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let (own, other) = (operands[side as usize], operands[side.other() as usize]);
+    for face in own.physical_faces() {
+        let Some(cone @ Implicit::Cone { apex, .. }) = &own.faces[face].implicit else {
+            continue;
+        };
+        let ruling = own
+            .charts(face)
+            .iter()
+            .flat_map(|&chart| own.faces[chart].loops.iter().flatten())
+            .find_map(|&(edge, _)| {
+                let ends = own.edges[edge].ends.into_iter().zip(own.edges[edge].range);
+                ends.into_iter()
+                    .find(|(end, _)| own.faces[face].at_apex(own.vertices[*end]))
+                    .map(|(_, at)| (edge, at))
+            });
+        let Some((edge, at)) = ruling else {
+            continue;
+        };
+        for index in other.physical_faces() {
+            dec.charge_work(1)?;
+            let Some(surface) = &other.faces[index].implicit else {
+                continue;
+            };
+            let slack = face_slack(other, index, settings.floor);
+            if surface.signed(*apex).abs() > slack {
+                continue;
+            }
+            let Some(branches) = surface
+                .gradient(*apex)
+                .and_then(|normal| cone.branches(normal))
+            else {
+                continue;
+            };
+            match other.physical_place(index, *apex, slack, &settings.tolerance, dec)? {
+                Place::Outside => {}
+                Place::Boundary => {
+                    return Err(refuse(
+                        "boolean.tolerant-contact",
+                        format!(
+                            "the point of {} is within tolerance of the boundary of face {}",
+                            own.faces[face].key, other.faces[index].key
+                        ),
+                    ));
+                }
+                Place::Inside => found.push(PhysicalCrossing {
+                    side,
+                    edge,
+                    origin: own.edges[edge].origin.clone(),
+                    at,
+                    face: index,
+                    point: *apex,
+                    branches: Some(branches),
+                }),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The classified rim crossings on the chart pieces: each on the piece of
@@ -1046,6 +1133,37 @@ pub(super) fn assembly_crossings(
         });
     }
     Ok(found)
+}
+
+/// Where the tool's seams must not be: what [`Sections`] holds, from the rim
+/// crossings and the traced curves.
+pub(super) fn sections(
+    tool: &Operand,
+    crossings: &[PhysicalCrossing],
+    traces: &[PhysicalTrace],
+) -> Sections {
+    Sections {
+        ends: crossings
+            .iter()
+            .filter(|hit| hit.branches.is_none())
+            .map(|hit| hit.point)
+            .collect(),
+        branches: crossings
+            .iter()
+            .filter(|hit| hit.side == Side::Tool)
+            .filter_map(|hit| hit.branches)
+            .collect(),
+        curves: traces
+            .iter()
+            .filter(|trace| {
+                !matches!(
+                    tool.surface_of(trace.faces[1]),
+                    Some(Implicit::Plane { .. })
+                )
+            })
+            .map(|trace| trace.points.clone())
+            .collect(),
+    }
 }
 
 /// The point several surfaces share next to `start`, by Gauss-Newton steps
@@ -1229,6 +1347,29 @@ fn walk(
     let mut travelled = 0.0;
     for _ in 0..200_000 {
         dec.charge_work(1)?;
+        // An apex the next step would come to or pass. The curve that leaves
+        // it straight against the walk is the one the walk is on.
+        let apex = ends
+            .iter()
+            .enumerate()
+            .filter(|(index, end)| end.apex && !end.used && *index != start)
+            .filter_map(|(index, end)| {
+                let from = sub(end.point, p);
+                let ahead = dot(from, heading);
+                let against = dot(heading, end.inward);
+                (against < 0.0
+                    && (0.0..=step).contains(&ahead)
+                    && norm(cross(from, heading)) <= 0.1 * ahead + settings.reach)
+                    .then_some((against, index))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, index)) = apex {
+            points.push(ends[index].point);
+            return Ok(Walk {
+                points,
+                arrived: index,
+            });
+        }
         let Some(next) = onto(first, second, add(p, mul(heading, step))) else {
             step *= 0.5;
             if step < 1e-9 {
@@ -1788,7 +1929,21 @@ fn steady(
     sheets: &[super::operand::Sheet<'_>],
     dec: &mut Decider,
 ) -> Result<Vec<V>, Refusal> {
+    // At an apex the angle has no value, and nothing goes round.
+    let apexes: Vec<V> = [first, second]
+        .into_iter()
+        .filter_map(|surface| match surface {
+            Implicit::Cone { apex, .. } => Some(*apex),
+            _ => None,
+        })
+        .collect();
     let far = |a: V, b: V| {
+        if apexes
+            .iter()
+            .any(|apex| distance(*apex, a) <= CHART_JOIN || distance(*apex, b) <= CHART_JOIN)
+        {
+            return false;
+        }
         sheets.iter().any(|sheet| {
             let (Some(a), Some(b)) = (sheet.parameters(a), sheet.parameters(b)) else {
                 return false;
@@ -1940,6 +2095,21 @@ pub(super) fn physical_traces(
         let second = other
             .surface_of(hit.face)
             .expect("a classified crossing has a surface");
+        if let Some(branches) = hit.branches {
+            let mut faces = [own.group_of[edge.uses[0].0]; 2];
+            faces[hit.side.other() as usize] = hit.face;
+            pairs
+                .entry(faces)
+                .or_default()
+                .extend(branches.map(|inward| End {
+                    point: hit.point,
+                    inward,
+                    used: false,
+                    hit: Some(index),
+                    apex: true,
+                }));
+            continue;
+        }
         let mut seen = BTreeSet::new();
         for &(chart, ..) in &edge.uses {
             dec.charge_work(1)?;
@@ -1967,11 +2137,14 @@ pub(super) fn physical_traces(
                 inward,
                 used: false,
                 hit: Some(index),
+                apex: false,
             });
         }
     }
     let mut traces = Vec::new();
     for (faces, mut ends) in pairs {
+        // A walk can arrive at an apex but not start from one.
+        ends.sort_by_key(|end| end.apex);
         dec.charge_work(ends.len() as u64)?;
         let [first, second] = [0, 1].map(|i| operands[i].surface_of(faces[i]).unwrap());
         if ends.len() % 2 != 0 {
@@ -2362,6 +2535,7 @@ fn round_trace(
         inward,
         used,
         hit: None,
+        apex: false,
     };
     let ends = [end(heading, true), end(mul(heading, -1.0), false)];
     let walked = walk(first, second, &ends, 0, true, settings, dec)?;

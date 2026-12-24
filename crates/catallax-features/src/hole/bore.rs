@@ -11,19 +11,30 @@
 //! rational rotation nearest the drilling direction, which is within 1e-15
 //! of it. That is far inside the tolerance of any face it is square to.
 //!
-//! Four places where a tool made to size would only touch the body are
-//! moved apart first, by a length the tolerances cannot tell from zero:
+//! # What is free
 //!
-//! - A countersink's cone goes on a little way above the face it starts in,
-//!   so its rim is not in that face. Above that the way in has the
-//!   countersink's own width.
-//! - A floor or a shoulder in the plane of a face goes a little past it when
-//!   the tool leaves the body there, and stops a little short otherwise.
-//! - A wall that lies in the wall of a bore the body has is made that little
-//!   narrower, so the old wall stays, or wider where it goes on past the old
-//!   wall's end.
-//! - A drill point on a face, as where a blind hole is centred on an edge, is
-//!   cut off just before the point.
+//! Three things about the tool are choices that do not change the hole. Each
+//! is made so that the tool crosses the body cleanly:
+//!
+//! - Where the tool is outside the material. The way in goes on past the
+//!   body, a countersink's cone goes on above the face it starts in, and a
+//!   floor in the plane of a face the tool leaves the body through goes past
+//!   that face.
+//! - Where the seams of the tool's round faces are. They are turned to the
+//!   middle of the widest gap between the places where a seam cannot be
+//!   ([`seam`]).
+//! - Where a wall is in the wall of a bore the body already has. There is
+//!   nothing to cut there, so the tool's wall runs just inside the old one.
+//!
+//! # A surface the hole shares with the body
+//!
+//! A wall can also go on past the end of the old bore it lies in, and a floor
+//! can lie in the plane of a floor beside it. The two surfaces are then one,
+//! and the tolerant Boolean has no rule for two faces on one surface whose
+//! boundaries cross. Such a surface of the tool is set off from the body's by
+//! [`CLEAR`] and the tolerances there, to the side that leaves no ledge. That
+//! is the smallest step the Boolean's own decisions can see. The hole is off
+//! its size by that much there.
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_recipe::{BooleanKind, HolePart};
@@ -37,7 +48,7 @@ use catallax_topology::{
 
 use super::HoleTool;
 pub use crate::boolean_tolerant::stock::{Admit, Stock};
-use crate::boolean_tolerant::{ToolShell, measured};
+use crate::boolean_tolerant::{Sections, ToolShell, measured_round};
 
 /// What two surfaces are kept apart by beyond their own tolerances, in
 /// millimetres.
@@ -276,17 +287,10 @@ struct Around {
     bores: Vec<(f64, f64)>,
     /// The length that is clear of every tolerance of the body.
     step: f64,
-    /// Where the drill's point is on a face, the radius its cone is cut at.
-    point: Option<f64>,
 }
 
 impl Around {
-    fn read(
-        stock: &Stock<'_>,
-        frame: &Frame,
-        bands: &[Band],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
+    fn read(stock: &Stock<'_>, frame: &Frame, dec: &mut Decider) -> Result<Self, Refusal> {
         let definition = stock.definition;
         dec.charge_work((definition.vertices.len() + definition.faces.len()) as u64)?;
         let (origin, axis) = (near(&frame.origin), near(&frame.axis));
@@ -328,11 +332,6 @@ impl Around {
         };
         let mut planes = Vec::new();
         let mut bores = Vec::new();
-        let tip = bands
-            .last()
-            .filter(|band| band.radius[1].is_zero())
-            .map(|band| near(&frame.at(&band.depth[1], &Rational::zero())));
-        let mut point: Option<f64> = None;
         for face in &definition.faces {
             let slack = 1e-6
                 + 4.0
@@ -343,14 +342,6 @@ impl Around {
                         .map(|trim| stock.edge_tolerance(&definition.edges[trim.edge].key))
                         .fold(0.0, f64::max);
             let side = if face.sense == Sense::Same { 1.0 } else { -1.0 };
-            if let Some(tip) = tip
-                && crate::boolean_tolerant::beside(&face.surface, tip, dec)?
-                    .is_some_and(|away| away <= slack + 1e-4)
-            {
-                // Two microns at least: other systems drop a shorter edge.
-                let by = 4.0 * (slack + 5e-4);
-                point = Some(point.map_or(by, |old| old.max(by)));
-            }
             match &face.surface {
                 Surface::Plane(plane) => {
                     let Some(normal) = vector(&plane.normal, dec)? else {
@@ -387,8 +378,7 @@ impl Around {
             span,
             planes,
             bores,
-            step: 1e-5 + 8.0 * stock.largest_mm(),
-            point,
+            step: CLEAR + 8.0 * stock.largest_mm(),
         })
     }
 
@@ -487,20 +477,6 @@ impl Around {
                 bands[i + 1].radius[0] = new.clone();
             }
             bands[i].radius = [new.clone(), new];
-        }
-        // A drill point on a face: two lines through one point are no clean
-        // section, so the point is cut off just before it.
-        if let Some(by) = self.point
-            && bands[last].radius[1].is_zero()
-        {
-            let band = &mut bands[last];
-            let flat = exact(by)?;
-            if flat < band.radius[0] {
-                let share = &flat / &band.radius[0];
-                band.depth[1] = &band.depth[1] - &(&(&band.depth[1] - &band.depth[0]) * &share);
-                band.radius[1] = flat;
-                band.end = vec![HolePart::Tip];
-            }
         }
         // The ends outside the body.
         let widest = bands
@@ -773,19 +749,64 @@ fn shell(frame: &Frame, bands: &[Band]) -> ToolShell {
     }
 }
 
-/// The wider cut was asked for where no wall is shared. Never returned.
-const NOT_SHARED: &str = "hole.numerical-no-shared-wall";
-
-/// Whether a refusal can come from where the tool's own lines happen to be.
-fn near_miss(refusal: &Refusal) -> bool {
-    matches!(
-        refusal.code,
-        "boolean.tolerant-contact"
-            | "boolean.tolerant-seam"
-            | "boolean.tolerant-section"
-            | "boolean.tolerant-fit"
-            | "numerical.invalid-trim"
-    )
+/// How far round the seams of the tool turn to be clear of what the tool and
+/// the body share, or `None` where they are clear as they are.
+///
+/// There are two seams, half a turn apart, so every angle is read in a half
+/// turn. A seam cannot be at an end of a shared curve, or where one runs along
+/// the axis for a moment, as at the two sides of a loop. The two curves that
+/// leave a drill point in a face are one in each half of the cone.
+fn seam(frame: &Frame, sections: &Sections) -> Option<f64> {
+    use std::f64::consts::{PI, TAU};
+    let [origin, x, y] = [&frame.origin, &frame.across[0], &frame.across[1]].map(near);
+    let angle = |v: V| libm::atan2(dot(v, y), dot(v, x));
+    let of = |p: V| angle(std::array::from_fn(|i| p[i] - origin[i]));
+    let mut kept: Vec<f64> = sections.ends.iter().map(|p| of(*p)).collect();
+    for curve in &sections.curves {
+        let steps: Vec<f64> = curve
+            .windows(2)
+            .map(|pair| {
+                let step = of(pair[1]) - of(pair[0]);
+                step - (step / TAU).round() * TAU
+            })
+            .collect();
+        for (i, pair) in steps.windows(2).enumerate() {
+            if pair[0] * pair[1] <= 0.0 {
+                kept.push(of(curve[i + 1]));
+            }
+        }
+    }
+    let sides: Vec<[f64; 2]> = sections
+        .branches
+        .iter()
+        .map(|pair| pair.map(angle))
+        .collect();
+    kept.extend(sides.iter().flatten());
+    for value in &mut kept {
+        *value = value.rem_euclid(PI);
+    }
+    kept.sort_by(f64::total_cmp);
+    let (first, last) = (*kept.first()?, *kept.last()?);
+    // The gaps, each as its middle and half its width.
+    let mut gaps: Vec<[f64; 2]> = kept
+        .windows(2)
+        .map(|pair| [0.5 * (pair[0] + pair[1]), 0.5 * (pair[1] - pair[0])])
+        .collect();
+    gaps.push([0.5 * (last + first + PI), 0.5 * (first + PI - last)]);
+    let parts = |turn: f64| {
+        sides
+            .iter()
+            .all(|pair| (pair[0] - turn).sin() * (pair[1] - turn).sin() < 0.0)
+    };
+    let widest = |all: bool| {
+        gaps.iter()
+            .filter(|gap| all || parts(gap[0]))
+            .max_by(|a, b| a[1].total_cmp(&b[1]))
+            .copied()
+    };
+    let [middle, width] = widest(false).or_else(|| widest(true))?;
+    let here = first.min(PI - last);
+    (here < 0.25 * width || !parts(0.0)).then_some(middle)
 }
 
 /// Bores `tool` out of a tolerant body. `key` names the new entities.
@@ -797,80 +818,37 @@ pub fn bore(
     tool: &HoleTool,
     dec: &mut Decider,
 ) -> Result<super::through_tolerant::Drilled, Refusal> {
-    // Where the tool's own rulings are is free. A ruling that runs through a
-    // corner of the body, or along one of its edges, is turned away from it.
-    //
-    // Where every turn only touches the body, as a wall that just grazes an
-    // edge does, the hole is made wider or narrower by a length no tolerance
-    // here can tell from zero.
-    let mut first = None;
-    for (turn, wider) in [
-        (0.0, 0.0),
-        (0.734, 0.0),
-        (1.911, 0.0),
-        (0.0, 2.0 * CLEAR),
-        (0.0, -2.0 * CLEAR),
-    ] {
-        let place = Place { turn, wider };
-        // A wall in an old bore's wall leaves the old one as it is. Where
-        // some of the new wall is left in the result it went on past the old
-        // one, and both are cut a little wider, with no ledge between them.
-        let cut = match bore_turned(stock, key, tool, place, false, dec) {
-            Ok((_, true)) => bore_turned(stock, key, tool, place, true, dec),
-            Err(refusal) if near_miss(&refusal) => {
-                match bore_turned(stock, key, tool, place, true, dec) {
-                    Err(wider) if near_miss(&wider) || wider.code == NOT_SHARED => Err(refusal),
-                    cut => cut,
-                }
-            }
-            cut => cut,
-        };
-        match cut.map(|(drilled, _)| drilled) {
-            Err(refusal) if near_miss(&refusal) => {
-                if std::env::var_os("BORE_DEBUG").is_some() {
-                    eprintln!("DEBUG turn {turn}: {refusal:?}");
-                }
-                first.get_or_insert(refusal);
-            }
-            result => return result,
-        }
+    // A wall in an old bore's wall has nothing to cut there and leaves the old
+    // one as it is. Some of the new wall is left where it goes on past the old
+    // one. Both are then one wall, just outside the old one.
+    let (drilled, goes_on) = cut(stock, key, tool, false, dec)?;
+    if goes_on {
+        return Ok(cut(stock, key, tool, true, dec)?.0);
     }
-    Err(first.expect("a refusal of the first turn"))
+    Ok(drilled)
 }
 
-/// Where a try puts the tool's own rulings, and what it adds to every radius,
-/// in millimetres.
-#[derive(Clone, Copy)]
-struct Place {
-    turn: f64,
-    wider: f64,
-}
-
-fn bore_turned(
+/// Cuts the tool with the walls it shares with an old bore just inside that
+/// bore, or just outside it with `widen`. Says whether any of such a wall is
+/// left in the result.
+fn cut(
     stock: &Stock<'_>,
     key: &str,
     tool: &HoleTool,
-    place: Place,
     widen: bool,
     dec: &mut Decider,
 ) -> Result<(super::through_tolerant::Drilled, bool), Refusal> {
-    let frame = Frame::of(tool, place.turn, dec)?;
+    let frame = Frame::of(tool, 0.0, dec)?;
     let mut bands = bands(tool, dec)?;
-    let wider = exact(place.wider)?;
-    for radius in bands.iter_mut().flat_map(|band| &mut band.radius) {
-        if !radius.is_zero() {
-            *radius = &*radius + &wider;
-        }
-    }
-    let around = Around::read(stock, &frame, &bands, dec)?;
+    let around = Around::read(stock, &frame, dec)?;
     let shared = around.clear(&mut bands, widen)?;
-    if widen && shared.is_empty() {
-        return Err(refuse(NOT_SHARED, "no wall of the hole lies in an old one"));
-    }
-    let shell = shell(&frame, &bands);
-    let built = measured(
+    let built = measured_round(
         stock,
-        &[shell],
+        &|turn| {
+            let mut dec = Decider::default();
+            Ok(shell(&Frame::of(tool, turn, &mut dec)?, &bands))
+        },
+        &|sections| seam(&frame, sections),
         BooleanKind::Subtract,
         key,
         &|_| Vec::new(),

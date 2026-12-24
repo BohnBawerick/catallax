@@ -397,7 +397,7 @@ pub(crate) fn boolean(
     {
         return measured(&stock, tool, kind, key, origins, dec);
     }
-    combine(
+    match combine(
         &stock,
         Some(source),
         tool,
@@ -406,8 +406,53 @@ pub(crate) fn boolean(
         origins,
         certified,
         None,
+        None,
         dec,
-    )
+    )? {
+        Combined::Built(built) => Ok(built),
+        Combined::Turned(_) => unreachable!("no seam was asked for"),
+    }
+}
+
+/// Where a round tool and a body meet, before the tool's seams are used.
+pub(crate) struct Sections {
+    /// Points where an edge of one goes through a face of the other.
+    pub ends: Vec<V>,
+    /// The curves on the tool's round faces.
+    pub curves: Vec<Vec<V>>,
+    /// The directions two curves leave the point of a cone of the tool in.
+    /// They have to be in different charts of the cone.
+    pub branches: Vec<[V; 2]>,
+}
+
+/// What [`combine`] comes to.
+enum Combined {
+    Built(Built),
+    /// The tool's seams have to be turned by this angle first.
+    Turned(f64),
+}
+
+/// The Boolean with a round tool whose seams can be anywhere round its axis.
+///
+/// A seam is a line of the chart and no edge of the body, so where the two
+/// bodies meet does not depend on it. The curves they share are found first.
+/// `seam` then says how far the seams have to turn to be clear of every end
+/// of those curves, and of every point where one of them runs along a seam.
+/// `tool` gives the tool with its seams turned by an angle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measured_round(
+    stock: &Stock<'_>,
+    tool: &dyn Fn(f64) -> Result<ToolShell, Refusal>,
+    seam: &dyn Fn(&Sections) -> Option<f64>,
+    kind: BooleanKind,
+    key: &str,
+    origins: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Built, Refusal> {
+    match near_tool(stock, &[tool(0.0)?], Some(seam), kind, key, origins, dec)? {
+        Combined::Built(built) => Ok(built),
+        Combined::Turned(turn) => measured(stock, &[tool(turn)?], kind, key, origins, dec),
+    }
 }
 
 /// The Boolean of a body whose edges have stored, measured tolerances.
@@ -423,6 +468,22 @@ pub(crate) fn measured(
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Built, Refusal> {
+    match near_tool(stock, tool, None, kind, key, origins, dec)? {
+        Combined::Built(built) => Ok(built),
+        Combined::Turned(_) => unreachable!("no seam was asked for"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn near_tool(
+    stock: &Stock<'_>,
+    tool: &[ToolShell],
+    seam: Option<&dyn Fn(&Sections) -> Option<f64>>,
+    kind: BooleanKind,
+    key: &str,
+    origins: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Combined, Refusal> {
     let mut near = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
     for shell in tool {
         for edge in &shell.definition.edges {
@@ -459,12 +520,13 @@ pub(crate) fn measured(
         origins,
         None,
         Some(&near),
+        seam,
         dec,
     ) {
         // The side of a part the tool does not cross is read with a ray
         // through the whole body.
         Err(refusal) if refusal.code == "boolean.tolerant-side" => {
-            combine(stock, None, tool, kind, key, origins, None, None, dec)
+            combine(stock, None, tool, kind, key, origins, None, None, seam, dec)
         }
         result => result,
     }
@@ -480,8 +542,9 @@ fn combine(
     origins: &dyn Fn(&str) -> Vec<Origin>,
     certified: Option<&CertifiedSections>,
     near: Option<&[V; 2]>,
+    seam: Option<&dyn Fn(&Sections) -> Option<f64>>,
     dec: &mut Decider,
-) -> Result<Built, Refusal> {
+) -> Result<Combined, Refusal> {
     // The tool's shells as one table.
     let mut tool_definition = NumericalDefinition {
         name: String::new(),
@@ -701,6 +764,9 @@ fn combine(
     trace("traces");
     section::unseen(operands, &contacts, &found, &mut traces, &settings, dec)?;
     trace("unseen");
+    if let Some(turn) = seam.and_then(|seam| seam(&section::sections(&tool, &physical, &traces))) {
+        return Ok(Combined::Turned(turn));
+    }
     let touched = |operand: &Operand, side: Side| -> Option<BTreeSet<usize>> {
         settings.measured.then(|| {
             traces
@@ -878,7 +944,27 @@ fn combine(
                 if std::env::var_os("BORE_DEBUG").is_some() {
                     for (i, region) in found.iter().enumerate() {
                         if root(&mut group, i) == at {
-                            eprintln!("DEBUG group {:?} {} inside {:?} loops {:?}", region.side, operands[region.side as usize].faces[region.face].key, region.inside, region.loops.iter().map(|l| l.iter().map(|d| match d.rail { Rail::Piece { side, edge, piece } => format!("{}#{piece}", operands[side as usize].edges[edge].key), Rail::Chord { chord, segment } => format!("c{chord}/{segment}") }).collect::<Vec<_>>()).collect::<Vec<_>>());
+                            eprintln!(
+                                "DEBUG group {:?} {} inside {:?} loops {:?}",
+                                region.side,
+                                operands[region.side as usize].faces[region.face].key,
+                                region.inside,
+                                region
+                                    .loops
+                                    .iter()
+                                    .map(|l| l
+                                        .iter()
+                                        .map(|d| match d.rail {
+                                            Rail::Piece { side, edge, piece } => format!(
+                                                "{}#{piece}",
+                                                operands[side as usize].edges[edge].key
+                                            ),
+                                            Rail::Chord { chord, segment } =>
+                                                format!("c{chord}/{segment}"),
+                                        })
+                                        .collect::<Vec<_>>())
+                                    .collect::<Vec<_>>()
+                            );
                         }
                     }
                 }
@@ -988,7 +1074,7 @@ fn combine(
             .all(keep)
     {
         // The tool takes nothing away and adds nothing.
-        return Ok(Built {
+        return Ok(Combined::Built(Built {
             body: admit(stock.definition.clone(), stock.native_trims.to_vec(), dec)?,
             origins: stock
                 .definition
@@ -996,7 +1082,7 @@ fn combine(
                 .iter()
                 .map(|face| (face.key.clone(), origins(&face.key)))
                 .collect(),
-        });
+        }));
     }
     if !kept.iter().any(|region| region.side == Side::Target) && kind == BooleanKind::Subtract {
         return Err(refuse(
@@ -1064,10 +1150,10 @@ fn combine(
         trace("assembled");
         let body = admit(definition, native_trims, dec);
         trace("admitted");
-        return Ok(Built {
+        return Ok(Combined::Built(Built {
             body: body?,
             origins,
-        });
+        }));
     }
 
     // The result as a model beside the source: old points, curves and
@@ -1413,24 +1499,10 @@ fn combine(
             )
         })
         .collect();
-    Ok(Built {
+    Ok(Combined::Built(Built {
         body: admitted,
         origins,
-    })
-}
-
-/// How far a point is from a surface that has a closed distance. A spline
-/// carrier has none.
-pub(crate) fn beside(
-    surface: &Surface,
-    point: [f64; 3],
-    dec: &mut Decider,
-) -> Result<Option<f64>, Refusal> {
-    if matches!(surface, Surface::BSpline(_)) {
-        return Ok(None);
-    }
-    dec.charge_work(1)?;
-    Ok(geometry::Implicit::read_any(surface, dec)?.map(|implicit| implicit.signed(point).abs()))
+    }))
 }
 
 /// The shells of an exact tool as definitions, each embedded on its own.

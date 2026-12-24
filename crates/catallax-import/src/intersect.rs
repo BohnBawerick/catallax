@@ -6,7 +6,8 @@
 //! along boundaries, at a single point, or at a vertex is allowed. Everything is
 //! rational arithmetic on the file's coordinates. Pairs with a curved surface or a
 //! circular edge are decided by the `curved` module, after two spline faces are
-//! tried against their control hulls by the `hull` module.
+//! tried against their control hulls by the `hull` module and faces that run
+//! along or square to one axis against their outlines by the `prism` module.
 
 use std::collections::BTreeSet;
 
@@ -273,7 +274,8 @@ pub(crate) fn check_faces_with_deadline(
     if let Some(verdict) = verdicts::find(name, built, faces) {
         return verdict;
     }
-    let verdict = check_pairs(name, faces, prepared, deadline);
+    let prisms = crate::prism::Prisms::default();
+    let verdict = check_pairs(name, faces, prepared, Some(prisms), deadline);
     if faces.len() > 2
         && !catallax_numbers::current_operation_work().exhausted
         && deadline.is_none_or(|limit| std::time::Instant::now() < limit)
@@ -281,6 +283,14 @@ pub(crate) fn check_faces_with_deadline(
         verdicts::keep(name, built, faces, &verdict);
     }
     verdict
+}
+
+/// Checks two faces of one solid by their surfaces alone. The numerical admission
+/// proves as many pairs as a fixed allowance reaches, on faces whose written edges
+/// may miss them by a rounding. A cheaper proof of some pairs would change which
+/// others it reaches, and so its answers.
+pub(crate) fn check_pair_by_surfaces(solid: &Solid) -> Result<(), ImportRefusal> {
+    check_pairs(&solid.name, &solid.faces, None, None, None).map_err(|failure| *failure.error)
 }
 
 pub(crate) use verdicts::scope as verdict_scope;
@@ -401,10 +411,13 @@ mod verdicts {
     }
 }
 
+/// Decides every pair, those that run along or square to one axis by their
+/// outlines first when `prisms` is given.
 fn check_pairs(
     name: &str,
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
+    mut prisms: Option<crate::prism::Prisms>,
     deadline: Option<std::time::Instant>,
 ) -> Result<(), BuildRefusal> {
     // A rim-defined cone beyond the automatic cap is refused with its numbers
@@ -490,20 +503,28 @@ fn check_pairs(
             let outcome = match ready {
                 Ok(s) => {
                     let (fa, fb) = (s.faces[i], s.faces[j]);
-                    crate::hull::apart_on_trimmed_carriers(
-                        &faces[i],
-                        &faces[j],
-                        &s.model,
-                        [fa, fb],
-                        &mut dec,
-                    )
-                    .and_then(|apart| {
-                        if apart {
-                            Ok(false)
-                        } else {
-                            crate::curved::pair_intersects(&mut s.model, fa, fb, &mut dec)
-                        }
-                    })
+                    let outlined = match &mut prisms {
+                        Some(prisms) => prisms.apart(&s.model, faces, &s.faces, [i, j], &mut dec),
+                        None => Ok(false),
+                    };
+                    outlined
+                        .and_then(|apart| {
+                            Ok(apart
+                                || crate::hull::apart_on_trimmed_carriers(
+                                    &faces[i],
+                                    &faces[j],
+                                    &s.model,
+                                    [fa, fb],
+                                    &mut dec,
+                                )?)
+                        })
+                        .and_then(|apart| {
+                            if apart {
+                                Ok(false)
+                            } else {
+                                crate::curved::pair_intersects(&mut s.model, fa, fb, &mut dec)
+                            }
+                        })
                 }
                 Err(failure) => {
                     unverified.get_or_insert_with(|| {

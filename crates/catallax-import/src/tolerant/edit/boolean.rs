@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Bounds, Curve, V, along, cross, dist, dot, mul, sub, unit};
+use super::geom::{Bounds, Curve, Frame, V, along, cross, dist, dot, mul, sub, unit};
 use super::roots;
 use super::section::sections;
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
@@ -655,7 +655,46 @@ fn regions(
             .points
             .push(*p);
     }
-    Ok(out.into_values().collect())
+    let out: Vec<Region> = out.into_values().collect();
+    // A hole that found no region round it would bound the whole plane.
+    if let Some(f) = read.solid.faces[face].surface.plane_frame()
+        && out.iter().any(|region| {
+            let darts = region.loops.iter().flatten();
+            let whole: f64 = darts.map(|d| area(&pieces[d.piece], *d, f)).sum();
+            let outward = if read.solid.faces[face].same {
+                whole
+            } else {
+                -whole
+            };
+            outward <= 0.0
+        })
+    {
+        return Err(refuse(
+            "tolerant.section",
+            "a hole in a flat face has no face round it",
+        ));
+    }
+    Ok(out)
+}
+
+/// Twice the area a piece sweeps about the origin of its plane.
+fn area(p: &Piece, d: Dart, f: &Frame) -> f64 {
+    let n = if matches!(*p.curve, Curve::Line { .. }) {
+        1
+    } else {
+        24
+    };
+    let at = |k: i32| {
+        let s = f64::from(k) / f64::from(n);
+        f.local(p.curve.point(p.range[0] + s * (p.range[1] - p.range[0])))
+    };
+    let whole: f64 = (0..n)
+        .map(|k| {
+            let (a, b) = (at(k), at(k + 1));
+            a[0] * b[1] - a[1] * b[0]
+        })
+        .sum();
+    if d.forward { whole } else { -whole }
 }
 
 /// The cycle with a point next to it on its left, and the point's distance
@@ -743,26 +782,39 @@ fn grouped(read: &Read<'_>, face: usize, cycles: &[Vec<Dart>], pieces: &[Piece])
             if root(&mut group, a) == root(&mut group, b) {
                 continue;
             }
-            // Two cycles that share a piece are the two sides of it.
-            let mut best: Option<(f64, usize, usize)> = None;
-            for (i, (p, ..)) in samples[a].iter().enumerate() {
-                for (j, (q, ..)) in samples[b].iter().enumerate() {
+            // The nearest samples of every two pieces, then the nearest
+            // points of the closest of those. Nothing lies between two cycles
+            // at their least distance.
+            let mut near: BTreeMap<(usize, usize), (f64, usize, usize)> = BTreeMap::new();
+            for (i, (p, x, _)) in samples[a].iter().enumerate() {
+                for (j, (q, y, _)) in samples[b].iter().enumerate() {
                     let gap = dist(*p, *q);
-                    if best.is_none_or(|x| gap < x.0) {
-                        best = Some((gap, i, j));
+                    let best = near.entry((*x, *y)).or_insert((gap, i, j));
+                    if gap < best.0 {
+                        *best = (gap, i, j);
                     }
                 }
             }
-            let Some((_, i, j)) = best else { continue };
+            let mut near: Vec<(f64, usize, usize)> = near.into_values().collect();
+            near.sort_by(|x, y| x.0.total_cmp(&y.0));
             let refine = |(_, piece, t): (V, usize, f64), q: V| {
                 let p = &pieces[piece];
                 p.curve.point(p.curve.refine(q, t, Some(p.range)))
             };
-            let (mut p, mut q) = (samples[a][i].0, samples[b][j].0);
-            for _ in 0..8 {
-                p = refine(samples[a][i], q);
-                q = refine(samples[b][j], p);
-            }
+            let least = near
+                .iter()
+                .take(16)
+                .map(|(_, i, j)| {
+                    let (mut p, mut q) = (samples[a][*i].0, samples[b][*j].0);
+                    for _ in 0..12 {
+                        p = refine(samples[a][*i], q);
+                        q = refine(samples[b][*j], p);
+                    }
+                    (p, q)
+                })
+                .min_by(|x, y| dist(x.0, x.1).total_cmp(&dist(y.0, y.1)));
+            // Two cycles that share a piece are the two sides of it.
+            let Some((p, q)) = least else { continue };
             let gap = dist(p, q);
             if gap < 1e-7 {
                 continue;

@@ -317,6 +317,30 @@ For 7.7, ask where the result goes when the user creates the feature. A plain cu
 
 An assembly interference command is out of scope unless the kernel clash work makes it cheap to add. Kernel clash and robot export overlap checks still matter.
 
+### Opening every STEP file
+
+Every STEP file has to open, exact or not. A file counts when it opens with every body, draws, saves, reopens and takes commands. How many bodies are exact is reported beside each count and is never the goal.
+
+The test files are three sets: 422 public files made with Claude 3D Builds (the 3D Builds set), the 3,000 frozen census files and the public assembly files. The repository does not store other people's files, so add each set's list with hashes before measuring it. Counts in steps 7.14 to 7.16 and 7.18 are at 20 million work units, and no shape changes without a record.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| 7.14 A tolerant part first | Open every body as a solid with a stated tolerance before any exact proof spends the allowance. Then make it exact where the file allows: rounded last digits, every curve and surface the kernel already has, and edges taken from the two faces that meet there. | Every body of every file in the three sets opens as a solid, saves and reopens. |
+| 7.15 Commands on tolerant parts | Run hole, cut, extrude, fillet, chamfer, shell, draft, mirror, pattern, split, measure, feature finder, STL, IGES and 3D PDF on tolerant bodies. A tolerant part takes every command, and each result states its measured tolerance. Measure volume from the faces. | Every 3D Builds file with a flat face takes a hole that stays valid after save and reopen. Each command runs, or refuses only for a geometric reason that would also stop it on an exact part. No shown volume is off by more than 0.1%. |
+| 7.16 Draw every tolerant part | Draw every face of a tolerant body from its own surface and trims. Opening a file does not use up the allowance for drawing it. | Every body in the three sets draws with no missing or folded face, as a closed mesh within its stated distance of the faces. |
+| 7.17 Memory and time | Replace the face-pair proofs that run for minutes with better methods. Keep the file's evidence once, not once per body. | Every file in the 3D Builds set opens and draws in SolidDraft within 10 s and 2 GB on the timing system. |
+| 7.18 Stated tolerance | Measure the largest gap along every edge of a tolerant body and show it on the part. The user can ask for a proof of it, which is never a condition for opening or editing. | Every body that is not exact shows its measured tolerance, also after save and reopen. A tolerance above the uncertainty the file states is reported with its cause. |
+| 7.19 Open what others open | Run the three sets through SolidDraft and OpenCASCADE, and fix the cause of every difference. | No file that OpenCASCADE opens whole with the right volume fails to count in SolidDraft. |
+| 7.20 A public import score | One script gives each file a point for each of: opens with every body, has the right shape by an outside check, draws, states its tolerance, takes a hole and stays valid, and survives save and reopen. | The script and the file lists are public, the results for the three sets are recorded, and every file without full marks is listed with its cause. |
+
+Landed on main so far ([rounded parts](docs/evidence/public-part-rounding.md), [more curves and surfaces](docs/evidence/step-curves.md)):
+
+- With no work limit, every body of all 422 files in the 3D Builds set opens as a solid.
+- At 20 million, 246 of the 422 open with no loose surfaces.
+- 137 of the 422 import exactly, up from 40, and so do 538 of 822 checked census files, up from 277.
+
+These counts are from the kernel alone. They do not cover drawing, saving or commands in SolidDraft.
+
 ### Carried from phase 6
 
 These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026).

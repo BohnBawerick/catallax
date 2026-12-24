@@ -735,6 +735,10 @@ pub(super) fn closes(
         }
         gap = gap.max(distance(row[0], row[2]));
         size = size.max(distance(row[0], row[1]));
+        // One pair of ends well apart will do.
+        if gap > size {
+            return Ok(false);
+        }
     }
     Ok(gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0)
 }

@@ -581,7 +581,7 @@ impl Patch {
                 })
                 .collect();
             let mut own = self.knots[i].clone();
-            while own.iter().filter(|k| **k == cut).count() < p {
+            while own.iter().filter(|k| k.total_cmp(&&cut).is_eq()).count() < p {
                 let k = own.iter().rposition(|k| *k <= cut).expect("a knot below");
                 line = (0..=line.len())
                     .map(|j| {
@@ -602,7 +602,10 @@ impl Patch {
                 own.insert(k + 1, cut);
             }
             // The control the surface passes through at the cut.
-            let first = own.iter().position(|k| *k == cut).expect("a cut");
+            let first = own
+                .iter()
+                .position(|k| k.total_cmp(&cut).is_eq())
+                .expect("a cut");
             let joint = first - 1;
             let scale = line[line.len() - 1][3] / line[0][3];
             let mut turned = line[joint..].to_vec();

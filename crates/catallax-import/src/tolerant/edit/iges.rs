@@ -7,7 +7,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Role;
 use catallax_topology::FaceStyle;
 
-use super::geom::{Curve, Frame, Patch, Spline, Surface, V, add, along, mul};
+use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, sub};
 use super::read::seams;
 use super::solid::Solid;
 use super::write::{as_written, lumps, outer_loop};
@@ -172,7 +172,7 @@ impl Curve {
     /// that pass the same points, at the same parameters where they join.
     fn spline(&self, range: [f64; 2]) -> Spline<3> {
         let [a, b] = range;
-        let (count, corner): (usize, Box<dyn Fn(f64, f64) -> (V, f64)>) = match self {
+        let count = match self {
             Self::Spline(s) => return s.clone(),
             Self::Line { .. } => {
                 return Spline {
@@ -182,32 +182,24 @@ impl Curve {
                     weights: None,
                 };
             }
-            Self::Ellipse { f, .. } => (
-                ((b - a) / std::f64::consts::FRAC_PI_2 - 1e-9)
-                    .ceil()
-                    .max(1.0) as usize,
-                Box::new(move |m, h| {
-                    let w = libm::cos(h);
-                    (out(f.o, self.point(m), 1.0 / w), w)
-                }),
-            ),
-            Self::Hyperbola { f, .. } => (
-                (b - a).ceil().max(1.0) as usize,
-                Box::new(move |m, h| {
-                    let w = libm::cosh(h);
-                    (out(f.o, self.point(m), 1.0 / w), w)
-                }),
-            ),
-            Self::Parabola { f, focal } => (
-                1,
-                // The end tangents meet at the product and mean of the ends.
-                Box::new(move |m, h| {
-                    (
-                        f.point([focal * (m * m - h * h), 2.0 * focal * m, 0.0]),
-                        1.0,
-                    )
-                }),
-            ),
+            Self::Ellipse { .. } => (b - a) / std::f64::consts::FRAC_PI_2 - 1e-9,
+            Self::Hyperbola { .. } => b - a,
+            Self::Parabola { .. } => 1.0,
+        };
+        let count = count.ceil().max(1.0) as usize;
+        // Where the end tangents of a piece meet, from its middle and half
+        // its length, and the weight there.
+        let corner = |m: f64, h: f64| {
+            let away = |f: &Frame, w: f64| (along(f.o, sub(self.point(m), f.o), 1.0 / w), w);
+            match self {
+                Self::Ellipse { f, .. } => away(f, libm::cos(h)),
+                Self::Hyperbola { f, .. } => away(f, libm::cosh(h)),
+                Self::Parabola { f, focal } => (
+                    f.point([focal * (m * m - h * h), 2.0 * focal * m, 0.0]),
+                    1.0,
+                ),
+                _ => (self.point(m), 1.0),
+            }
         };
         let at = |k: usize| a + (b - a) * k as f64 / count as f64;
         let mut knots = vec![a; 3];
@@ -228,9 +220,4 @@ impl Curve {
             weights: Some(weights),
         }
     }
-}
-
-/// A point moved away from a centre by a factor.
-fn out(o: V, p: V, factor: f64) -> V {
-    add(mul(p, factor), mul(along(o, o, -factor), 1.0))
 }

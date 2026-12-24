@@ -765,9 +765,9 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
             major: real(&t.major, dec)?,
             minor: real(&t.minor, dec)?,
         },
-        shapes::Surface::BSpline(shapes::SplineSupport::BezierExtrusion(b)) => {
-            patch(b.carrier(), dec)?
-        }
+        // The spline a face is written and drawn with, whatever law it was
+        // built to follow.
+        shapes::Surface::BSpline(s) => patch(s.carrier(), dec)?,
         _ => return Err(unread("a face has a surface that cannot be edited yet")),
     })
 }

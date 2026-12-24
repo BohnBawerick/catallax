@@ -391,6 +391,14 @@ impl Walk<'_> {
     }
 }
 
+/// Whether a step landed on the branch it left from. A curve that turns by an
+/// angle over a step leaves its tangent by half of that angle times the step.
+/// The other side of a narrow loop is farther off, however well its direction
+/// fits.
+fn follows(step: &Step, ahead: V, h: f64, angle: f64) -> bool {
+    dist(step.p, ahead) <= 0.6 * angle * h
+}
+
 /// Walks from a point until the curve closes or leaves the box.
 fn trace(
     walk: &mut Walk<'_>,
@@ -416,7 +424,9 @@ fn trace(
             let mut next = None;
             while h > 1e-7 {
                 let ahead = along(at.p, at.t, way * h);
-                if let Some(step) = walk.settle(ahead, Some(at.t)) {
+                if let Some(step) = walk.settle(ahead, Some(at.t))
+                    && follows(&step, ahead, h, 0.1)
+                {
                     let turn = dot(step.t, at.t);
                     if turn > 0.995 {
                         next = Some((step, turn));
@@ -451,6 +461,7 @@ fn trace(
             if way > 0.0
                 && path.len() > 2
                 && dist(step.p, start.p) < 1.5 * h
+                && dot(step.t, start.t) > 0.9
                 && dot(sub(start.p, at.p), at.t) > 0.0
                 && dot(sub(start.p, step.p), step.t) <= 1e-9
             {
@@ -829,7 +840,10 @@ pub(crate) fn between(
         }
         let mut next = None;
         while h > 1e-7 * (1.0 + whole) {
-            if let Some(mut step) = walk.settle(along(at.p, at.t, h), Some(at.t)) {
+            let ahead = along(at.p, at.t, h);
+            if let Some(mut step) = walk.settle(ahead, Some(at.t))
+                && follows(&step, ahead, h, 0.2)
+            {
                 if dot(step.t, at.t) < 0.0 {
                     step.t = mul(step.t, -1.0);
                 }

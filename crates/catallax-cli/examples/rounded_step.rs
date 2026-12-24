@@ -16,7 +16,7 @@ fn main() {
         product_name: "Part1".into(),
         ..StepOptions::default()
     };
-    let ((answer, report), work) = with_operation_budget(20_000_000, || {
+    let ((claims, report), work) = with_operation_budget(20_000_000, || {
         let body =
             catallax_app::build_incremental_without_display(&recipe, None, &mut Decider::default())
                 .unwrap();
@@ -37,12 +37,16 @@ fn main() {
         assert!(answer.value.max_deviation <= options.curve_tolerance);
         fs::write(out.join("answer.step"), bytes).unwrap();
         (
-            format!("{answer:#?}"),
+            json!({"status":"answered","marks":[],"step":{
+                "max_deviation":answer.value.max_deviation.to_string(),
+                "definition_deviation":answer.value.definition_deviation.as_ref().map(ToString::to_string),
+                "solids":answer.value.solids,"faces":answer.value.faces,
+                "edges":answer.value.edges,"vertices":answer.value.vertices}}),
             json!({"writer_ms": elapsed.as_secs_f64() * 1000.0}),
         )
     });
     assert!(!work.exhausted);
-    fs::write(out.join("answer.txt"), answer).unwrap();
+    fs::write(out.join("claims.json"), format!("{claims:#}\n")).unwrap();
     fs::write(out.join("work.txt"), work.used.to_string()).unwrap();
     println!("{report}");
 }

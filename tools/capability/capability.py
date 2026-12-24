@@ -8,7 +8,8 @@
 
 See docs/CAPABILITY-SCORECARD.md for the scoring rules and README.md in this
 folder for the tiers. Exit status 1 means the run is incomplete, a job is
-blocking (wrong or crash), or a comparison blocks promotion.
+blocking (wrong or crash), or a comparison blocks promotion (a new wrong answer
+or crash, or a loss that tools/checks/trade-offs.json does not explain).
 """
 import argparse
 import json
@@ -57,7 +58,8 @@ def cmd_reduce(args):
 
 
 def cmd_diff(args):
-    result = scorecard.compare(scorecard.read_json(args.before), scorecard.read_json(args.after))
+    accepted = scorecard.grade.explained(base_ref=args.base)
+    result = scorecard.compare(scorecard.read_json(args.before), scorecard.read_json(args.after), accepted)
     if args.out:
         out = Path(args.out)
         write_json(out / 'diff.json', result)
@@ -93,6 +95,7 @@ def main(argv=None):
     p.add_argument('before')
     p.add_argument('after')
     p.add_argument('--out')
+    p.add_argument('--base', help='commit whose trade-off entries already explained earlier changes')
     p.set_defaults(run=cmd_diff)
     p = sub.add_parser('freeze', help='write job and manifest digests into a manifest')
     p.add_argument('manifest')

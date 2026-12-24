@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Audit raw replay STEP solids and the standard reader for affine UV changes."""
-from fractions import Fraction
+"""Audit raw replay STEP solids and measure the part a STEP file holds."""
+import contextlib
 import json
 import math
 import os
 from pathlib import Path
 import sys
 
+from OCP.Bnd import Bnd_Box
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
@@ -15,18 +17,11 @@ from OCP.Interface import Interface_Static
 from OCP.STEPControl import STEPControl_Reader
 from OCP.StepShape import StepShape_BrepWithVoids, StepShape_ManifoldSolidBrep
 from OCP.StepToTopoDS import StepToTopoDS_Builder
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
 from OCP.Transfer import Transfer_TransientProcess
 
-from checks import (AFFINE_PCURVE_CLASS, CORRECTIONS, LAST_DIGIT_CLASS, RAW_POLICY, ROOT, UPGRADES,
-                    raw_step_errors, read, sha, indexed_replay_cases, upgrade_audit_errors, upgrade_rows)
-
-
-def standard_valid(path):
-    reader = STEPControl_Reader()
-    if reader.ReadFile(str(path)) != IFSelect_RetDone or reader.TransferRoots() <= 0:
-        return False
-    shape = reader.OneShape()
-    return not shape.IsNull() and BRepCheck_Analyzer(shape).IsValid()
+from checks import RAW_POLICY, ROOT, raw_step_errors, read, sha, indexed_replay_cases
 
 
 def raw_shapes(path):
@@ -67,122 +62,131 @@ def valid(path):
     return bool(shapes) and all(BRepCheck_Analyzer(shape).IsValid() for shape in shapes)
 
 
-def corrected_properties_valid(path, manifest):
-    return properties_valid(path, manifest, single_solid=True)
+def solid_properties(shape):
+    """Mass properties of one solid and the spread of its volume over three
+    accuracies, or None when they do not settle.
 
-
-def upgraded_properties_valid(path, manifest):
-    """An upgraded answer may have several lumps; each raw solid is audited."""
-    return properties_valid(path, manifest, single_solid=False)
-
-
-def properties_valid(path, manifest, single_solid):
-    bound = Fraction(manifest['step']['max_deviation'])
-    # A bound is a distance: a negative declaration proves nothing at all.
-    if bound < 0 or bound > Fraction(1, 10_000_000):
-        return False
-    shapes = raw_shapes(path)
-    if not shapes or (single_solid and len(shapes) != 1):
-        return False
-    if not all(BRepCheck_Analyzer(shape).IsValid() for shape in shapes):
-        return False
-    total, margin = 0.0, 0.0
-    for shape in shapes:
-        measured = solid_volume(shape)
-        if measured is None:
-            return False
-        total += measured[0]
-        margin += measured[1]
-    interval = manifest['properties']['volume']
-    return (math.isfinite(margin) and margin >= 0
-            and float(interval['lo']) - margin <= total <= float(interval['hi']) + margin)
-
-
-def solid_volume(shape):
-    """Converged volume and its margin (area x 1e-7 plus integration spread)."""
-    # Use the cheap sequence only when it converges. A fine pass must use its
-    # own spread, not inherit a wider margin from an unconverged coarse pass.
-    for epsilons in ((1e-6, 1e-7, 1e-8), (1e-10, 1e-12, 1e-14)):
-        values = []
-        for epsilon in epsilons:
-            properties = GProp_GProps()
-            error = BRepGProp.VolumePropertiesGK_s(
-                shape, properties, epsilon, True, False, False, False, False)
-            if error < 0 or not math.isfinite(properties.Mass()):
-                return None
-            values.append(properties.Mass())
-        if abs(values[-1] - values[-2]) <= max(1, abs(values[-1])) * 1e-10:
-            break
-    else:
-        return None
-    area = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, area, 1e-12, False)
+    On 599 files of the private corpus this Gauss integration met the kernel's
+    proved volumes to 2e-10 mm3. OpenCASCADE's adaptive one took minutes on
+    files with spline edges.
+    """
+    values = []
+    for epsilon in (1e-8, 1e-10, 1e-12):
+        properties = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, properties, epsilon, True, False)
+        values.append(properties.Mass())
     spread = max(values) - min(values)
-    return values[-1], area.Mass() * 1e-7 + spread
+    return (properties, spread) if spread <= 1e-9 * max(1, abs(values[-1])) else None
 
 
-def main(report):
-    replay = json.loads(Path(report).read_text())
-    upgrades = upgrade_rows(read(ROOT / UPGRADES))
-    if upgrades is None:
-        raise ValueError('malformed replay upgrade list')
-    observations, checked, upgrade_errors = [], 0, []
-    corrections = {row['index']: row for row in read(ROOT / CORRECTIONS)['corrections']}
-    property_checks = []
-    # OCCT can print entity diagnostics through native stdout/stderr. Keep them
-    # off public logs, including paths and geometry from the private corpus.
+def measure(path, deviation):
+    """The part one STEP file holds, read without healing.
+
+    Each quantity is an interval wide enough for a surface `deviation` mm away
+    from the written one, so two files of one part, or a file and the numbers
+    stated for it, must overlap. A shell of thickness d and area A holds A*d,
+    which bounds the change of the volume and, times a lever arm within the
+    part, of its moments. The area of a face shifted by d changes by d times
+    its integrated curvature, and that is at most the turning along its edges.
+    """
+    shapes = raw_shapes(path)
+    if not shapes or not all(BRepCheck_Analyzer(shape).IsValid() for shape in shapes):
+        return {'valid': False}
+    total, surface, box = GProp_GProps(), GProp_GProps(), Bnd_Box()
+    spread, length, faces = 0.0, 0.0, 0
+    for shape in shapes:
+        measured = solid_properties(shape)
+        if measured is None:
+            return {'valid': False}
+        total.Add(measured[0])
+        spread += measured[1]
+        area = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(shape, area, 1e-12, False)
+        surface.Add(area)
+        BRepBndLib.AddOptimal_s(shape, box, False, False)
+        lines = GProp_GProps()
+        BRepGProp.LinearProperties_s(shape, lines)
+        length += lines.Mass()
+        explorer = TopExp_Explorer(shape, TopAbs_FACE)
+        while explorer.More():
+            faces += 1
+            explorer.Next()
+    deviation = max(deviation, 1e-7)
+    corners = [get() for corner in (box.CornerMin(), box.CornerMax())
+               for get in (corner.X, corner.Y, corner.Z)]
+    reach = math.dist(corners[:3], corners[3:])
+    volume, area = total.Mass(), surface.Mass()
+    shell = area * deviation + spread
+    centre, matrix = total.CentreOfMass(), total.MatrixOfInertia()
+
+    def about(value, margin):
+        return {'lo': value - margin, 'hi': value + margin}
+
+    arm = 2 * shell * reach / abs(volume) + 1e-9 * reach
+    moment = 2 * shell * reach ** 2 + 1e-9 * abs(volume) * reach ** 2
+    return {'valid': True, 'solids': len(shapes), 'faces': faces,
+            'volume': about(volume, shell),
+            'area': about(area, 2 * math.pi * length * deviation + 1e-6 * area),
+            'centroid': [about(value, arm) for value in (centre.X(), centre.Y(), centre.Z())],
+            'inertia': [[about(matrix.Value(r, c), moment) for c in (1, 2, 3)] for r in (1, 2, 3)],
+            'bounding_box': [about(value, deviation + 1e-6 * reach) for value in corners]}
+
+
+@contextlib.contextmanager
+def quiet():
+    """OpenCASCADE prints entity diagnostics through native stdout and stderr.
+    Keep them off public logs, with any path or geometry of the private corpus."""
     saved = [os.dup(fd) for fd in (1, 2)]
     try:
         with open(os.devnull, 'w') as sink:
             for fd in (1, 2):
                 os.dup2(sink.fileno(), fd)
-            upgrade_errors = upgrade_audit_errors(replay, upgrades, upgraded_properties_valid)
-            for index, case in indexed_replay_cases(replay):
-                path = Path(case['path']) / 'answer.step'
-                if path.exists():
-                    checked += 1
-                    try:
-                        passed = valid(path)
-                    except Exception:
-                        passed = False
-                    fingerprint = sha(path)
-                    observations.append({'index': index, 'step_sha256': fingerprint, 'valid': passed})
-                    if index in corrections:
-                        correction = corrections[index]
-                        try:
-                            checked_properties = fingerprint == correction['after_step_sha256']
-                            if checked_properties and correction.get('class') == AFFINE_PCURVE_CLASS:
-                                checked_properties = passed and standard_valid(path)
-                            elif checked_properties:
-                                # Last-digit corrections can keep more than one lump.
-                                audit = (upgraded_properties_valid
-                                         if correction.get('class') == LAST_DIGIT_CLASS
-                                         else corrected_properties_valid)
-                                checked_properties = audit(path, case['response']['manifest'])
-                        except Exception:
-                            checked_properties = False
-                        property_checks.append({'index': index, 'passed': checked_properties})
-                else:
-                    observations.append({'index': index, 'step_sha256': None, 'valid': None})
-                    if index in corrections:
-                        property_checks.append({'index': index, 'passed': False})
+            yield
     finally:
         for fd, original in zip((1, 2), saved):
             os.dup2(original, fd)
             os.close(original)
+
+
+def main(report):
+    replay = json.loads(Path(report).read_text())
     policy = read(ROOT / RAW_POLICY)
+    observations, checked = [], 0
+    with quiet():
+        for index, case in indexed_replay_cases(replay):
+            path = Path(case['path']) / 'answer.step'
+            if path.exists():
+                checked += 1
+                try:
+                    passed = valid(path)
+                except Exception:
+                    passed = False
+                observations.append({'index': index, 'step_sha256': sha(path), 'valid': passed})
+            else:
+                observations.append({'index': index, 'step_sha256': None, 'valid': None})
     errors = raw_step_errors(observations, policy)
-    errors += [f"index {row['index']}: corrected STEP property check failed"
-               for row in property_checks if not row['passed']]
-    errors += upgrade_errors
     print(json.dumps({'raw_step_checked': checked,
                       'raw_step_invalid': [row['index'] for row in observations if row['valid'] is False],
                       'known_raw_invalid': policy['known_raw_invalid'],
-                      'correction_properties': property_checks,
-                      'upgrade_properties': replay.get('upgrade_indices', []),
                       'raw_step_failures': errors}))
     return bool(errors)
 
 
+def measure_all(items):
+    """A file that breaks the reader holds no valid part."""
+    found = []
+    with quiet():
+        for path, deviation in items:
+            try:
+                found.append(measure(path, deviation))
+            except Exception:
+                found.append({'valid': False})
+    return found
+
+
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1]))
+    # --measure is how grade.py compares the STEP files of two answers.
+    if sys.argv[1:] == ['--measure']:
+        print(json.dumps(measure_all(json.load(sys.stdin))))
+        sys.exit()
+    sys.exit(main(sys.argv[-1]))

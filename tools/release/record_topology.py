@@ -125,7 +125,7 @@ def _project_outputs(result, ranks, keys):
 
 
 def manifest_by_face_rank(manifest, request):
-    if manifest.get('format') != 'catallax-manifest/4' or 'certificate' not in manifest:
+    if manifest.get('format') != 'catallax-manifest/4' or not manifest.get('certificate'):
         return manifest
     problem = request['problem']
     recipe = problem.get('recipe', problem)

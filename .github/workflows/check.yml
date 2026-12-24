@@ -225,21 +225,21 @@ jobs:
         run: python3 -B -m unittest discover -s .claude/skills/verify-catallax/scripts -p 'test_*.py' -v
       - name: Generated comparison page
         run: python3 -B site/render/comparison.py --check
-      - name: Check out accepted base for STEP corrections
-        if: needs.select.outputs.base_corrections == 'true'
+      - name: Check out the base to grade moved answers against
+        if: needs.select.outputs.changed_answers == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.select.outputs.base_commit }}
           path: .ci-base-source
           persist-credentials: false
-      - name: Build accepted-base verifier for STEP corrections
-        if: needs.select.outputs.base_corrections == 'true'
+      - name: Build the base verifier
+        if: needs.select.outputs.changed_answers == 'true'
         run: |
           python3 -B tools/checks/checks.py build-base --plan "$RUNNER_TEMP/selection.json" \
             --source "$GITHUB_WORKSPACE/.ci-base-source" \
             --out "$RUNNER_TEMP/base-binary/catallax-verify-base"
       - uses: actions/upload-artifact@v4
-        if: needs.select.outputs.base_corrections == 'true'
+        if: needs.select.outputs.changed_answers == 'true'
         with:
           name: check-base-binary
           path: ${{ runner.temp }}/base-binary/catallax-verify-base
@@ -341,7 +341,7 @@ jobs:
           name: check-binary
           path: ${{ runner.temp }}/binary
       - uses: actions/download-artifact@v4
-        if: needs.select.outputs.base_corrections == 'true'
+        if: needs.select.outputs.changed_answers == 'true'
         with:
           name: check-base-binary
           path: ${{ runner.temp }}/base-binary
@@ -356,10 +356,16 @@ jobs:
           path: .private-proof-inputs
           sparse-checkout: /sets/baseline477-inputs.json
           sparse-checkout-cone-mode: false
+      # The replay measures the STEP files of moved answers with it, and the
+      # audit below reads every file.
+      - name: OpenCASCADE for the STEP checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
       - name: Fresh fixed-configuration earlier answers
         id: replay
         env:
-          BASE_CORRECTIONS: ${{ needs.select.outputs.base_corrections }}
+          CHANGED_ANSWERS: ${{ needs.select.outputs.changed_answers }}
           PARTITION: ${{ matrix.partition }}
           # The driver gives its four workers one kernel thread each on a
           # four-core runner. Two makes every earlier answer replay with a
@@ -367,22 +373,17 @@ jobs:
           CATALLAX_THREADS: '2'
         run: |
           flags=()
-          if [[ "$BASE_CORRECTIONS" == true ]]; then
+          if [[ "$CHANGED_ANSWERS" == true ]]; then
             chmod +x "$RUNNER_TEMP/base-binary/catallax-verify-base"
             flags+=(--base-binary "$RUNNER_TEMP/base-binary/catallax-verify-base")
           fi
           python3 -B tools/checks/checks.py replay \
             --plan "$RUNNER_TEMP/selection.json" --partition "$PARTITION" "${flags[@]}" \
             --inputs .private-proof-inputs/sets/baseline477-inputs.json \
-            --binary "$RUNNER_TEMP/binary/catallax-verify" \
+            --binary "$RUNNER_TEMP/binary/catallax-verify" --occt-python "$RUNNER_TEMP/occt/bin/python" \
             --out "$RUNNER_TEMP/replay" --summary "$RUNNER_TEMP/replay-summary.json"
-      - name: OpenCASCADE for the direct STEP audit
-        if: always() && (steps.replay.outcome == 'success' || steps.replay.outcome == 'failure')
-        run: |
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-      # The audit admits upgraded answers, so its failure must fail the job:
-      # pipefail keeps tee from masking a nonzero exit or an exception.
+      # The audit's failure must fail the job: pipefail keeps tee from masking
+      # a nonzero exit or an exception.
       - name: Direct no-healing STEP validity
         if: always() && (steps.replay.outcome == 'success' || steps.replay.outcome == 'failure')
         shell: bash

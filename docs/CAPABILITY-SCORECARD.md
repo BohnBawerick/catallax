@@ -57,7 +57,7 @@ The scorecard keeps three views and never averages them.
 
 ## Blocking and promotion
 
-A wrong answer or a crash blocks promotion whatever the averages say. Comparing two revisions pairs jobs by ID and digest on the same manifest. The comparison prints gained passes, lost passes, changed failures and the first failing stage of each changed job. A new wrong answer or crash, a lost pass, or a previously passing job that is now unjudged blocks promotion. Work rises above 10% on paired jobs are listed for review.
+A wrong answer or a crash blocks promotion whatever the averages say. Comparing two revisions pairs jobs by ID and digest on the same manifest. The comparison prints gained passes, lost passes, changed failures and the first failing stage of each changed job. A new wrong answer or crash blocks promotion. A lost pass, or a previously passing job that is now unjudged, blocks it unless a [trade-off entry](BUILDING.md#replacing-older-methods) explains the loss. Work rises above 10% on paired jobs are listed for review.
 
 Known failures stay visible with their witnesses and unchanged expected truth. A wrong result is not safe because it is known. Historical results are never backfilled as measured scores, and the old recount stays beside the new series.
 

@@ -190,16 +190,10 @@ jobs:
         with:
           name: display-head-4
           path: ${{ runner.temp }}/display-head
-      - name: Require display answers to match
+      - name: Grade display answers against main
         run: |
-          flags=()
-          if [[ -f head/tools/display-diff/exceptions.jsonl ]]; then
-            flags+=(--exceptions head/tools/display-diff/exceptions.jsonl)
-          fi
-          if [[ -f main/tools/display-diff/exceptions.jsonl ]]; then
-            flags+=(--baseline-exceptions main/tools/display-diff/exceptions.jsonl)
-          fi
-          python3 -B head/tools/display-diff/check.py compare "$RUNNER_TEMP/display-main" "$RUNNER_TEMP/display-head" --gate "${flags[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -B head/tools/display-diff/check.py compare "$RUNNER_TEMP/display-main" "$RUNNER_TEMP/display-head" --gate \
+            --trade-offs head/tools/checks/trade-offs.json --base-trade-offs main/tools/checks/trade-offs.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.head-four.outcome == 'success' }}
         with:

@@ -133,6 +133,8 @@ impl Sheet {
         // One point of the mesh is one corner, whichever boundary it is on: the
         // two rims of a ring cut along one closed edge run along one line.
         let mut known: BTreeMap<usize, Vec<(Uv, FixedVertexHandle)>> = BTreeMap::new();
+        // And one chord crosses a side of the turn in one place.
+        let mut split: BTreeMap<[usize; 3], Vec<(f64, [FixedVertexHandle; 2])>> = BTreeMap::new();
         let mut chords: Vec<[FixedVertexHandle; 2]> = Vec::new();
         for (trim, row) in rows.iter().enumerate() {
             let stations = row.len() - 1;
@@ -167,14 +169,26 @@ impl Sheet {
                 for (along, axis, side) in crossings([from, to], origin, frame) {
                     let up = to[axis] > from[axis];
                     let at: Uv = std::array::from_fn(|k| from[k] + along * (to[k] - from[k]));
-                    let mut place = sheet.local(at, on);
-                    place[axis] = if up { 1.0 } else { 0.0 };
-                    let leave = sheet.insert(place)?;
-                    place[axis] = if up { 0.0 } else { 1.0 };
-                    let enter = sheet.insert(place)?;
+                    let beside = sheet.local(at, on)[1 - axis];
+                    let [a, b] = [row[i].1, row[i + 1].1];
+                    let near = split.entry([a.min(b), a.max(b), axis]).or_default();
+                    let same = near.iter().find(|(at, _)| (at - beside).abs() <= 1e-7);
+                    // The point on the turn's first side, and on its last.
+                    let pair = match same {
+                        Some((_, pair)) => *pair,
+                        None => {
+                            let mut place = [beside; 2];
+                            place[axis] = 0.0;
+                            let first = sheet.insert(place)?;
+                            place[axis] = 1.0;
+                            let pair = [first, sheet.insert(place)?];
+                            near.push((beside, pair));
+                            [&mut upright, &mut level][axis].push((beside, pair));
+                            pair
+                        }
+                    };
+                    let [enter, leave] = if up { pair } else { [pair[1], pair[0]] };
                     debug_assert_eq!(side, on[axis] + i64::from(up));
-                    let pair = if up { [enter, leave] } else { [leave, enter] };
-                    [&mut upright, &mut level][axis].push((place[1 - axis], pair));
                     sheet.walls.push(Wall {
                         trim,
                         ends: [before.0, leave],

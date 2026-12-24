@@ -2942,7 +2942,7 @@ mod tests {
         let axis = RVector3::new(ratio(12, 25), ratio(-16, 25), ratio(15, 25));
         let across = RVector3::new(ratio(4, 5), ratio(3, 5), 0.into());
         let second = axis.cross(&across);
-        let center = RPoint3::new(100_000_000.into(), 100_000_000.into(), 100_000_000.into());
+        let center = RPoint3::new(100_000.into(), 100_000.into(), 100_000.into());
         let corner = center
             .plus(&across.scaled(&(-10).into()))
             .plus(&second.scaled(&(-10).into()));

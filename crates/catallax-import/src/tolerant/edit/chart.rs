@@ -428,9 +428,18 @@ impl Chart {
             }
         }
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // A path may go on round a closed patch, whose parameters do not.
+        let held = |uv: Uv| -> Uv {
+            std::array::from_fn(|i| match (&*self.surface, self.periods[i]) {
+                (Surface::Patch(_), Some(turn)) => {
+                    limits[i][0] + (uv[i] - limits[i][0]).rem_euclid(turn)
+                }
+                _ => uv[i],
+            })
+        };
         found
             .into_iter()
-            .map(|(_, uv)| self.surface.point(uv))
+            .map(|(_, uv)| self.surface.point(held(uv)))
             .collect()
     }
 }

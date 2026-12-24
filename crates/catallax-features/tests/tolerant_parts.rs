@@ -15,6 +15,9 @@ use catallax_recipe::{Recipe, StepId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "../../catallax-import/tests/common/step_file.rs"]
+mod step_file;
+
 /// The names of the top and front faces in each file.
 const NUMERICAL_FACES: [&str; 2] = ["#127", "#139"];
 const SAMPLED_FACES: [&str; 2] = ["#136", "#148"];
@@ -220,6 +223,78 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
                 assert_eq!(names, face_names(&again));
             }
         }
+    }
+}
+
+/// A rod 10 mm across and 10 mm high whose wall is one spline closed on itself.
+/// Its two rims start a quarter turn apart and no seam is written, so wherever
+/// the spline's border is put, an edge crosses it.
+fn spline_rod() -> &'static [u8] {
+    let mut file = step_file::File::default();
+    let mut rows = Vec::new();
+    for (x, y) in [
+        (5., 0.),
+        (5., 5.),
+        (0., 5.),
+        (-5., 5.),
+        (-5., 0.),
+        (-5., -5.),
+        (0., -5.),
+        (5., -5.),
+        (5., 0.),
+    ] {
+        let [low, high] = [0., 10.].map(|z| file.point([x, y, z]));
+        rows.push(format!("(#{low},#{high})"));
+    }
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let weights: Vec<String> = (0..9)
+        .map(|k| if k % 2 == 0 { 1.0 } else { half })
+        .map(|w| format!("({w:?},{w:?})"))
+        .collect();
+    let wall = file.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+         B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.)\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        rows.join(","),
+        weights.join(",")
+    ));
+    let y = [0., 1., 0.];
+    let [low, high] = [(0., step_file::X), (10., y)].map(|(z, start)| {
+        let at = file.vertex([5. * start[0], 5. * start[1], z]);
+        let circle = file.on("CIRCLE", [[0., 0., z], step_file::Z, start], "5.");
+        file.edge(at, at, circle)
+    });
+    let base = file.on("PLANE", [[0., 0., 0.], step_file::DOWN, step_file::X], "");
+    let top = file.on("PLANE", [[0., 0., 10.], step_file::Z, step_file::X], "");
+    let faces = [
+        file.face(wall, &[vec![(low, true)], vec![(high, false)]], true),
+        file.face(base, &[vec![(low, false)]], true),
+        file.face(top, &[vec![(high, true)]], true),
+    ];
+    file.solid(&faces).leak()
+}
+
+#[test]
+fn an_edge_may_cross_the_border_of_a_closed_spline() {
+    let part = part(spline_rod());
+    let whole = 250.0 * std::f64::consts::PI;
+    // A slot 2 mm wide and 3 mm high across the rod.
+    let slot = 6.0 * (24.0f64.sqrt() + 25.0 * 0.2f64.asin());
+    let cut = [
+        block("tool", [-6, -1, 4], [12, 2, 3]),
+        boolean("cut", "subtract", "part", "tool"),
+    ];
+    let mirror = [
+        json!({"id": "pair", "op": "mirror", "body": "part", "keep_original": true,
+        "plane": {"point": ["15", "0", "0"], "normal": ["1", "0", "0"]}}),
+    ];
+    for (name, steps, expected) in [
+        ("cut", &cut[..], whole - slot),
+        ("mirror", &mirror[..], 2.0 * whole),
+    ] {
+        let ratio = volume(&part.tolerant(name, steps)) / expected;
+        assert!((ratio - 1.0).abs() < 1e-3, "{name}: {ratio}");
     }
 }
 

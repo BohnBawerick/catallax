@@ -728,6 +728,7 @@ pub(crate) fn blend(
         ))
     })?;
     out.measure(&|e| fresh.contains(&e), dec)?;
+    super::read::seams(&mut out, dec)?;
     out.compact();
     Ok(out)
 }

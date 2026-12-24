@@ -14,6 +14,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::chart::{Chart, Side};
 use super::geom::{Curve, V, along, dist, dot, sub};
+use super::read::seams;
 use super::roots;
 use super::section::sections;
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
@@ -913,11 +914,26 @@ pub(crate) fn boolean(
         Kind::Unite => {
             out = targets;
             for tool in tools {
-                let mut whole = tool;
+                let mut whole = tool.clone();
                 let mut rest = Vec::new();
+                let mut joined = false;
                 for lump in out {
+                    // The lumps of one body may run into each other. Only those
+                    // that meet the tool itself join it, whatever their order.
+                    if joined
+                        && !matches!(
+                            pair(&lump, &tool, kind, &mut Vec::new(), dec)?,
+                            Outcome::Joined(_)
+                        )
+                    {
+                        rest.push(lump);
+                        continue;
+                    }
                     match pair(&lump, &whole, kind, &mut near, dec)? {
-                        Outcome::Joined(solid) => whole = solid,
+                        Outcome::Joined(solid) => {
+                            whole = solid;
+                            joined = true;
+                        }
                         Outcome::Apart | Outcome::Empty => rest.push(lump),
                     }
                 }
@@ -1342,6 +1358,10 @@ fn pair(
     out.join_edges();
     out.compact();
     out.measure(&|_| true, dec)?;
+    // The rule for the corners of the two bodies holds for the new ones too.
+    out.join_corners(JOIN);
+    seams(&mut out, dec)?;
+    out.compact();
     // A Boolean moves nothing and fits its new edges closely, so its result
     // is about as tight as the bodies were. A wider gap is a mistake here.
     let (before, after) = (target.tolerance().max(tool.tolerance()), out.tolerance());

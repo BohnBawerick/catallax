@@ -2,7 +2,7 @@
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Curve, Surface, dot, norm};
+use super::geom::{Curve, Surface, dot, mul, norm, sub, unit};
 
 /// One meeting of a curve with a surface.
 #[derive(Clone, Copy, Debug)]
@@ -16,8 +16,8 @@ pub(crate) struct Hit {
 #[derive(Clone, Copy, Debug)]
 struct Reading {
     t: f64,
-    /// The signed distance and its slope over the parameter. A point beside
-    /// a border of the surface has no slope.
+    /// The signed distance and its slope over the parameter. A point on a
+    /// border of the surface has no slope.
     signed: f64,
     slope: Option<f64>,
     speed: f64,
@@ -69,10 +69,16 @@ pub(crate) fn crossings(
     let mut read = |t: f64| -> Reading {
         let (p, d) = curve.at(t);
         let foot = surface.foot(p, None);
+        // Beside a border the distance grows straight away from it.
+        let normal = if foot.border {
+            unit(sub(p, surface.point(foot.uv))).map(|n| mul(n, foot.signed.signum()))
+        } else {
+            Some(foot.normal)
+        };
         Reading {
             t,
             signed: foot.signed,
-            slope: (!foot.border).then(|| dot(foot.normal, d)),
+            slope: normal.map(|n| dot(n, d)),
             speed: norm(d),
         }
     };

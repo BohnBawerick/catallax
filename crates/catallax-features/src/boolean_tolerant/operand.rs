@@ -1932,15 +1932,38 @@ impl Operand {
             Sheet::Patch(local) => Some(local.domain()),
             Sheet::Analytic(_) => None,
         };
-        for density in [8usize, 16, 32, 64, 128, 256] {
+        // A fitted path is smooth between its knots and less so at them, so
+        // the copy is fitted knot span by knot span.
+        let mut cuts = vec![range[0]];
+        if let Path::Spline { curve, .. } = path {
+            cuts.extend(
+                curve
+                    .internal_knots()
+                    .iter()
+                    .copied()
+                    .filter(|knot| range[0] < *knot && *knot < range[1]),
+            );
+            cuts.dedup();
+        }
+        cuts.push(range[1]);
+        for pieces in [4usize, 8, 16, 32, 64] {
+            let density = pieces * (cuts.len() - 1);
+            if density > 2048 {
+                break;
+            }
             dec.charge_work(density as u64)?;
-            let ts: Vec<f64> = (0..=density)
-                .map(|i| match i {
-                    0 => range[0],
-                    i if i == density => range[1],
-                    i => at(i as f64 / density as f64),
-                })
-                .collect();
+            let mut ts = vec![range[0]];
+            let mut breaks = vec![0];
+            for pair in cuts.windows(2) {
+                for i in 1..=pieces {
+                    ts.push(if i == pieces {
+                        pair[1]
+                    } else {
+                        pair[0] + (pair[1] - pair[0]) * i as f64 / pieces as f64
+                    });
+                }
+                breaks.push(ts.len() - 1);
+            }
             let mut uvs = Vec::with_capacity(ts.len());
             uvs.push(near[0]);
             for t in &ts[1..density] {
@@ -1956,7 +1979,7 @@ impl Operand {
             }
             uvs.push(near[1]);
             let (knots, mut controls) =
-                crate::numerical_embedding::nurbs::interpolate_quintic(&ts, &uvs, dec)?;
+                crate::numerical_embedding::piecewise_quartic(&ts, &uvs, &breaks, dec)?;
             if let Some(domain) = domain {
                 for control in &mut controls {
                     for axis in 0..2 {
@@ -1974,8 +1997,21 @@ impl Operand {
                     })
             });
             if std::env::var_os("BORE_DEBUG").is_some() && !fits {
-                let worst = ts.windows(2).map(|pair| { let t = 0.5 * (pair[0] + pair[1]); let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t); distance(sheet.point(uv), path.point(t)) }).fold(0.0, f64::max);
-                eprintln!("DEBUG uv {} density {density} bound {bound:e} worst {worst:e} range {range:?} ends {near:?} off {:?}", self.faces[face].key, (0..2).map(|i| distance(sheet.point(near[i]), path.point(range[i]))).collect::<Vec<_>>());
+                let worst = ts
+                    .windows(2)
+                    .map(|pair| {
+                        let t = 0.5 * (pair[0] + pair[1]);
+                        let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t);
+                        distance(sheet.point(uv), path.point(t))
+                    })
+                    .fold(0.0, f64::max);
+                eprintln!(
+                    "DEBUG uv {} density {density} bound {bound:e} worst {worst:e} range {range:?} ends {near:?} off {:?}",
+                    self.faces[face].key,
+                    (0..2)
+                        .map(|i| distance(sheet.point(near[i]), path.point(range[i])))
+                        .collect::<Vec<_>>()
+                );
             }
             if fits {
                 let [first, last] = ends.map(|uv| [uv[0].clone(), uv[1].clone(), Rational::zero()]);

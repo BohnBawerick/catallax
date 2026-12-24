@@ -535,14 +535,36 @@ pub(super) fn assemble(
     }
     if std::env::var_os("BORE_DEBUG").is_some() {
         for face in &tables.made.faces {
-            if stock.definition.faces.iter().any(|old| old.key == face.key && old.loops.len() == face.loops.len() && old.loops.iter().zip(&face.loops).all(|(a, b)| a.len() == b.len())) { continue }
+            if stock.definition.faces.iter().any(|old| {
+                old.key == face.key
+                    && old.loops.len() == face.loops.len()
+                    && old
+                        .loops
+                        .iter()
+                        .zip(&face.loops)
+                        .all(|(a, b)| a.len() == b.len())
+            }) {
+                continue;
+            }
             eprintln!("DEBUG face {} {:?}", face.key, face.surface.kind());
             for row in &face.loops {
                 eprintln!("  loop");
                 for trim in row {
                     let e = &tables.made.edges[trim.edge];
-                    let kind = match &e.curve { Curve::Line(_) => "line", Curve::Circle(_) => "circle", Curve::BSpline(_) => "spline", _ => "other" };
-                    eprintln!("    {} {kind} {:?} {:?} -> {:?} v{:?}", e.key, trim.sense, approx(&trim.uv[0]), approx(&trim.uv[1]), e.vertices);
+                    let kind = match &e.curve {
+                        Curve::Line(_) => "line",
+                        Curve::Circle(_) => "circle",
+                        Curve::BSpline(_) => "spline",
+                        _ => "other",
+                    };
+                    eprintln!(
+                        "    {} {kind} {:?} {:?} -> {:?} v{:?}",
+                        e.key,
+                        trim.sense,
+                        approx(&trim.uv[0]),
+                        approx(&trim.uv[1]),
+                        e.vertices
+                    );
                 }
             }
         }

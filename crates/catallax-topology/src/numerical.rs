@@ -72,6 +72,29 @@ fn certified_edge_keys(evidence: &NumericalEvidence) -> impl Iterator<Item = &st
 /// Shared default work limit for a numerical build or continuation.
 pub const DEFAULT_WORK: u64 = 20_000_000;
 const SUBDIVISIONS: i64 = 8;
+/// The chords each curved edge of a flat face is read with, tried in order.
+/// Eight chords of a long arc leave it by several percent of its radius, so
+/// a neighbour close to the arc can look as if it crosses. Only such a
+/// refusal is read again on finer chords.
+const FLAT_CHORDS: [i64; 2] = [SUBDIVISIONS, 8 * SUBDIVISIONS];
+
+/// Runs a check of a flat face on ever finer chords until one passes. The
+/// refusal is the first one.
+fn on_finer_chords(
+    dec: &mut Decider,
+    mut check: impl FnMut(i64, &mut Decider) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let mut first = None;
+    for chords in FLAT_CHORDS {
+        match check(chords, dec) {
+            Err(refusal) if refusal.code == "numerical.invalid-trim" => {
+                first.get_or_insert(refusal);
+            }
+            result => return result,
+        }
+    }
+    Err(first.expect("a refusal on the first chords"))
+}
 const BITS: u32 = 128;
 
 /// A retained vertex definition in millimetres.

@@ -248,22 +248,28 @@ pub(super) fn check_loops(
         BTreeMap::new()
     };
     let mut winding = nesting::FiniteLoops::for_face(face, edges);
-    let sampled = sample_planar_loops(face, edges, winding.as_mut(), dec)?;
-    super::check_loops(
-        &sampled,
-        Some(ClearedCircles {
-            face,
-            edges,
-            enclosed,
-        }),
-        dec,
-    )?;
+    super::on_finer_chords(dec, |chords, dec| {
+        // The exact check below starts from the first chords' readings.
+        let record = winding.as_mut().filter(|_| chords == SUBDIVISIONS);
+        let sampled = sample_planar_loops(face, edges, chords, record, dec)?;
+        super::check_loops(
+            &sampled,
+            Some(ClearedCircles {
+                face,
+                edges,
+                enclosed: &enclosed,
+                chords: chords as usize,
+            }),
+            dec,
+        )
+    })?;
     winding.map_or(Ok(()), |loops| loops.check(dec))
 }
 
 fn sample_planar_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
+    chords: i64,
     mut winding: Option<&mut nesting::FiniteLoops<'_>>,
     dec: &mut Decider,
 ) -> Result<NumericalFace, Refusal> {
@@ -281,12 +287,12 @@ fn sample_planar_loops(
                 [&edge.parameters[1], &edge.parameters[0]]
             };
             let mut previous = trim.uv[0].clone();
-            for i in 1..=SUBDIVISIONS {
+            for i in 1..=chords {
                 dec.charge_work(1)?;
-                let uv = if i == SUBDIVISIONS {
+                let uv = if i == chords {
                     trim.uv[1].clone()
                 } else {
-                    let s = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
+                    let s = Rational::from_ratio(i, chords).unwrap();
                     let t = a + &(&s * &(b - a));
                     if i == 1
                         && let Some(loops) = winding.as_deref_mut()
@@ -786,17 +792,21 @@ impl HoldingArc {
 pub(super) struct ClearedCircles<'a> {
     face: &'a NumericalFace,
     edges: &'a [NumericalEdge],
-    enclosed: EnclosedRims,
+    enclosed: &'a EnclosedRims,
+    /// The chords the sampled boundary has for each trim.
+    chords: usize,
 }
 
 impl<'a> ClearedCircles<'a> {
     /// Names the complete rims only. A native polygon keeps its sampled
     /// witnesses, and the analytic pass before it has decided the arcs.
     pub(super) fn for_native_polygon(face: &'a NumericalFace, edges: &'a [NumericalEdge]) -> Self {
+        static NONE: EnclosedRims = BTreeMap::new();
         Self {
             face,
             edges,
-            enclosed: BTreeMap::new(),
+            enclosed: &NONE,
+            chords: SUBDIVISIONS as usize,
         }
     }
 
@@ -807,7 +817,7 @@ impl<'a> ClearedCircles<'a> {
     /// Whether the complete rim `circle` lies inside `boundary`, decided
     /// against that boundary's lines and arcs. `witness` is the rim's point
     /// that the polygon check tests, and `sampled` is the boundary's polygon
-    /// from that check, with `SUBDIVISIONS` chords for each trim. The answer
+    /// from that check, with `chords` chords for each trim. The answer
     /// is `None` when no arc's carrier holds the rim, and the polygon witness
     /// then stands.
     ///
@@ -848,8 +858,8 @@ impl<'a> ClearedCircles<'a> {
                 .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)));
             if line {
                 // The sampler gives each trim its chords, in order.
-                let first = index * SUBDIVISIONS as usize;
-                for chord in &sampled[first..first + SUBDIVISIONS as usize] {
+                let first = index * self.chords;
+                for chord in &sampled[first..first + self.chords] {
                     count_uncharged_work(1);
                     inside ^= super::crosses_ray(&chord.uv, witness);
                 }
@@ -950,9 +960,8 @@ fn spline_clears(
     } else {
         [&parameters[1], &parameters[0]]
     };
-    let apart = |a: &[Ball; 2], b: &[Ball; 2]| {
-        ((&a[0] - &b[0]).square() + (&a[1] - &b[1]).square()).sqrt()
-    };
+    let apart =
+        |a: &[Ball; 2], b: &[Ball; 2]| ((&a[0] - &b[0]).square() + (&a[1] - &b[1]).square()).sqrt();
     for (span, domain) in curve.spans() {
         let (lo, hi) = (domain[0].max(from), domain[1].min(to));
         if lo >= hi {

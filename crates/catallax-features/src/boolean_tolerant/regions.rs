@@ -171,8 +171,10 @@ fn outline(
                 continue;
             }
             let mut q = operand.chart_point(face, p, &settings.tolerance, dec)?;
-            // A periodic parameter follows on from the point before it.
-            if let Some(last) = polygon.last() {
+            // A periodic parameter follows on from the point before it. Past
+            // an apex there is nothing to follow, and the point is already in
+            // the turn of the face's boundary.
+            if let Some(last) = polygon.last().filter(|_| !leaving) {
                 for axis in 0..2 {
                     if periodic[axis] {
                         let turns = ((last[axis] - q[axis]) / std::f64::consts::TAU).round();
@@ -188,6 +190,9 @@ fn outline(
     }
     if starts_at_apex && let Some(last) = polygon.last() {
         polygon.push([last[0], 0.0]);
+    }
+    if leaving && let Some(first) = polygon.first() {
+        polygon.push([first[0], 0.0]);
     }
     // The cycle as a whole is in the turn of the face's boundary.
     for axis in 0..2 {

@@ -293,16 +293,7 @@ fn trace(
         _ => None,
     };
     // Whether a patch meets itself along each pair of borders.
-    let closed: [bool; 2] = std::array::from_fn(|i| {
-        patch.is_some_and(|p| {
-            let d = p.domain();
-            [0.2, 0.5, 0.8].into_iter().all(|s| {
-                let t = d[1 - i][0] + s * (d[1 - i][1] - d[1 - i][0]);
-                let at = |x: f64| if i == 0 { [x, t] } else { [t, x] };
-                dist(p.at(at(d[i][0])).0, p.at(at(d[i][1])).0) < 1e-6
-            })
-        })
-    });
+    let closed = [0, 1].map(|i| patch.is_some_and(|p| p.closed(i)));
     let wrap: [Option<f64>; 2] = std::array::from_fn(|i| {
         periods[i].or_else(|| {
             closed[i].then(|| {

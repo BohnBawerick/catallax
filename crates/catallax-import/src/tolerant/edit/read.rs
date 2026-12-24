@@ -527,7 +527,58 @@ pub(crate) fn source_body(
         });
     }
     settle(&mut solid)?;
+    seams(&mut solid, dec)?;
     Ok(solid)
+}
+
+/// Moves the borders of closed patches off their faces. A file may let a face
+/// run across them, but a path on a patch stops at its borders.
+fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+    const STEPS: usize = 24;
+    let edges = &solid.edges;
+    for face in &mut solid.faces {
+        for i in 0..2 {
+            let Surface::Patch(patch) = &*Arc::clone(&face.surface) else {
+                break;
+            };
+            if !patch.closed(i) {
+                continue;
+            }
+            let [from, to] = patch.domain()[i];
+            let turn = to - from;
+            let mut crosses = false;
+            let mut all = Vec::new();
+            for u in face.loops.iter().flatten() {
+                dec.charge_work(8 * STEPS as u64)?;
+                let e = &edges[u.edge];
+                let path: Vec<f64> = (0..=STEPS)
+                    .map(|k| {
+                        let s = k as f64 / STEPS as f64;
+                        let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+                        face.surface.foot(p, None).uv[i]
+                    })
+                    .collect();
+                crosses |= path
+                    .windows(2)
+                    .any(|w| (w[1] - w[0]).abs() > 0.5 * turn && w.iter().all(|x| *x > from && *x < to));
+                all.extend(path);
+            }
+            if !crosses {
+                continue;
+            }
+            all.sort_by(f64::total_cmp);
+            let widest = all
+                .windows(2)
+                .map(|w| (w[1] - w[0], 0.5 * (w[0] + w[1])))
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((gap, cut)) = widest
+                && gap > 1e-3 * turn
+            {
+                face.surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Turns the loops of a solid so that the material of each face is on their

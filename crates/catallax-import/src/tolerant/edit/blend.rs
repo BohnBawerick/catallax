@@ -711,7 +711,7 @@ pub(crate) fn blend(
         ));
     }
     let mut chosen = select(source, selection, &kind, ordered)?;
-    run_on(source, &mut chosen);
+    run_on(source, &mut chosen, kind.reach());
     let mut out = source.clone();
     out.join_edges();
     // Joining may have renumbered nothing: it only drops edges.
@@ -732,8 +732,10 @@ pub(crate) fn blend(
     Ok(out)
 }
 
-/// Adds the sharp edges that go on from a chosen one without a corner.
-fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
+/// Adds the sharp edges that go on from a chosen one without a corner. A turn
+/// of half a degree is none, where two strips of this size still meet.
+fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, reach: f64) {
+    let bend = (0.5 * JOINT / reach).min(0.01);
     let users = users(solid);
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); solid.vertices.len()];
     for (i, e) in solid.edges.iter().enumerate() {
@@ -774,7 +776,7 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
                     continue;
                 }
                 let Some(on) = leaving(next, v) else { continue };
-                if dot(out, on) > -1.0 + 1e-5 {
+                if dot(out, on) > -libm::cos(bend) {
                     continue;
                 }
                 // The face on the first setback's side goes on, or its

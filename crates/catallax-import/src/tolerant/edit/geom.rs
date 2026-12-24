@@ -541,6 +541,90 @@ impl Patch {
 }
 
 impl Patch {
+    /// Whether the patch meets itself along the two borders of a direction.
+    pub fn closed(&self, i: usize) -> bool {
+        let d = self.domain();
+        [0.2, 0.5, 0.8].into_iter().all(|s| {
+            let t = d[1 - i][0] + s * (d[1 - i][1] - d[1 - i][0]);
+            let at = |x: f64| if i == 0 { [x, t] } else { [t, x] };
+            dist(self.at(at(d[i][0])).0, self.at(at(d[i][1])).0) < 1e-6
+        })
+    }
+    /// The same closed surface with its borders in direction `i` moved to
+    /// `cut`. The old seam becomes an inner knot of full multiplicity.
+    pub fn rolled(&self, i: usize, cut: f64) -> Self {
+        let p = self.degree[i];
+        let [from, to] = self.domain()[i];
+        // The control points along direction `i`, one row at a time.
+        let [m, n] = [self.controls.len(), self.controls[0].len()];
+        let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
+        let place = |row: usize, k: usize| if i == 0 { (k, row) } else { (row, k) };
+        let mut knots = Vec::new();
+        let mut out = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let mut line: Vec<[f64; 4]> = (0..length)
+                .map(|k| {
+                    let (a, b) = place(row, k);
+                    let (q, w) = (
+                        self.controls[a][b],
+                        self.weights.as_ref().map_or(1.0, |w| w[a][b]),
+                    );
+                    [q[0] * w, q[1] * w, q[2] * w, w]
+                })
+                .collect();
+            let mut own = self.knots[i].clone();
+            while own.iter().filter(|k| **k == cut).count() < p {
+                let k = own.iter().rposition(|k| *k <= cut).expect("a knot below");
+                line = (0..=line.len())
+                    .map(|j| {
+                        if j + p <= k {
+                            line[j]
+                        } else if j > k {
+                            line[j - 1]
+                        } else {
+                            let a = if own[j + p] > own[j] {
+                                ((cut - own[j]) / (own[j + p] - own[j])).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            std::array::from_fn(|c| {
+                                a * line[j][c] + (1.0 - a) * line[j - 1][c]
+                            })
+                        }
+                    })
+                    .collect();
+                own.insert(k + 1, cut);
+            }
+            // The control the surface passes through at the cut.
+            let first = own.iter().position(|k| *k == cut).expect("a cut");
+            let joint = first - 1;
+            let scale = line[line.len() - 1][3] / line[0][3];
+            let mut turned = line[joint..].to_vec();
+            turned.extend(line[1..=joint].iter().map(|c| c.map(|x| x * scale)));
+            out.push(turned);
+            knots = vec![cut; p + 1];
+            knots.extend(own.iter().filter(|k| **k > cut && **k < to));
+            knots.extend(vec![to; p]);
+            let on = to - from;
+            knots.extend(own.iter().filter(|k| **k > from && **k < cut).map(|k| k + on));
+            knots.extend(vec![cut + on; p + 1]);
+        }
+        let length = out[0].len();
+        let [m, n] = if i == 0 { [length, rows] } else { [rows, length] };
+        let read = |a: usize, b: usize| if i == 0 { out[b][a] } else { out[a][b] };
+        let grid = |a: usize| (0..n).map(move |b| read(a, b));
+        let mut both = self.knots.clone();
+        both[i] = knots;
+        Self {
+            degree: self.degree,
+            knots: both,
+            controls: (0..m)
+                .map(|a| grid(a).map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]).collect())
+                .collect(),
+            weights: Some((0..m).map(|a| grid(a).map(|c| c[3]).collect()).collect()),
+            samples: Samples::default(),
+        }
+    }
     /// The parameters of the sample nearest a point.
     fn near(&self, p: V) -> Uv {
         let samples = self.samples.0.get_or_init(|| {

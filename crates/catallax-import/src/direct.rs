@@ -212,6 +212,7 @@ fn source_solid(mut file: crate::StepFile, dec: &mut Decider) -> Result<crate::S
         return Ok(crate::Solid {
             name: source.name,
             faces: source.shells.pop().expect("one source shell").faces,
+            voids: Vec::new(),
         });
     }
     Err(bad(

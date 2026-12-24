@@ -16,7 +16,7 @@ use catallax_import::{
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface,
-    Torus, Vector3,
+    Torus, TorusSheet, Vector3,
 };
 use spade::{
     ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation, Triangulation,
@@ -127,6 +127,13 @@ impl SourceChart {
                 ref_dir: vector(&p.ref_dir),
             }),
             Surface::Torus(p, a, b) => GeomSurface::Torus(Torus {
+                center: real_point(&p.origin),
+                axis: vector(&p.axis),
+                major: a.clone().into(),
+                minor: b.clone().into(),
+                ref_dir: vector(&p.ref_dir),
+            }),
+            Surface::TorusSheet(p, a, b) => GeomSurface::TorusSheet(TorusSheet {
                 center: real_point(&p.origin),
                 axis: vector(&p.axis),
                 major: a.clone().into(),
@@ -279,7 +286,7 @@ enum EdgeCurve {
 impl EdgeCurve {
     fn new(edge: &OrientedEdge, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(match &edge.curve {
-            Curve::Retained(_) => {
+            Curve::Retained(_) | Curve::Hyperbola(..) => {
                 return Err(failure(
                     "retained curve requires source-chart preview mapping",
                 ));

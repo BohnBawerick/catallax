@@ -104,6 +104,7 @@ pub(crate) fn sew_with_reconstruction(
     file.solids.push(Solid {
         name: model.name,
         faces: shell.faces,
+        voids: Vec::new(),
     });
     reconstruct(&mut file.solids[0].faces, dec)?;
     let source_checks = intersection_checks(&file, OPTIONAL_EXACT_WORK, dec)?;

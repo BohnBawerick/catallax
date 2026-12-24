@@ -28,6 +28,7 @@ mod gap;
 /// Retained STEP geometry declarations for tolerant import.
 pub mod geometry_source;
 mod hull;
+mod hyperbola;
 mod iges;
 /// The explicit IGES repair route: a caller's policy, the record and the derived bodies.
 pub mod iges_repair;
@@ -52,6 +53,7 @@ mod planar_deviation;
 mod planar_incidence;
 /// Read and edit AP242 manufacturing information.
 pub mod pmi;
+mod prism;
 mod recognize;
 /// The tolerance a Catallax numerical export records in its file.
 pub mod recorded;
@@ -59,6 +61,7 @@ mod repair;
 mod request;
 /// Open scans as reference data, never solids.
 pub mod scan;
+mod sheet;
 mod spline_build;
 mod spline_embedding;
 mod step_text;

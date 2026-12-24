@@ -69,7 +69,9 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
         let m = 0.5 * (span[0] + span[1]);
         let (at, _) = signed(m);
         let reach = 0.75 * length + tol;
-        if at.abs() > reach && ends[0].abs() > 0.0 && ends[1].abs() > 0.0
+        if at.abs() > reach
+            && ends[0].abs() > 0.0
+            && ends[1].abs() > 0.0
             && at.signum().total_cmp(&ends[0].signum()).is_eq()
             && at.signum().total_cmp(&ends[1].signum()).is_eq()
         {

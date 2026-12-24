@@ -12,11 +12,11 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, EdgeSelection, Origin, OriginPattern, Role, StepId};
 
+use super::boolean::{chord_gap, meet};
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Spline, Surface, V, add, along, cross, dist, dot, mid, mul,
     norm, sub, unit,
 };
-use super::boolean::{chord_gap, meet};
 use super::roots::bisect;
 use super::section::{between, has_closed_form, sections};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
@@ -52,10 +52,16 @@ impl Blend {
         }
     }
     fn end(&self, detail: impl Into<String>) -> Refusal {
-        refuse(self.code("fillet.tolerant-end", "chamfer.tolerant-end"), detail)
+        refuse(
+            self.code("fillet.tolerant-end", "chamfer.tolerant-end"),
+            detail,
+        )
     }
     fn large(&self, detail: impl Into<String>) -> Refusal {
-        refuse(self.code("fillet.radius-too-large", "chamfer.tolerant-clearance"), detail)
+        refuse(
+            self.code("fillet.radius-too-large", "chamfer.tolerant-clearance"),
+            detail,
+        )
     }
 }
 
@@ -130,17 +136,10 @@ fn select(
                     let touches = reference.touching.iter().all(|pattern| {
                         solid.faces.iter().enumerate().any(|(i, face)| {
                             matches(i, pattern)
-                                && face
-                                    .loops
-                                    .iter()
-                                    .flatten()
-                                    .any(|u| {
-                                        u.edge != *edge
-                                            && solid.edges[u.edge]
-                                                .ends
-                                                .iter()
-                                                .any(|v| ends.contains(v))
-                                    })
+                                && face.loops.iter().flatten().any(|u| {
+                                    u.edge != *edge
+                                        && solid.edges[u.edge].ends.iter().any(|v| ends.contains(v))
+                                })
                         })
                     });
                     if touches {
@@ -260,10 +259,7 @@ impl Side<'_> {
                 let mut c = along(p, add(n[0], n[1]), s / (1.0 + dot(n[0], n[1])).max(0.05));
                 for _ in 0..40 {
                     let (a, b) = (self.off(0, c), self.off(1, c));
-                    let step = Self::solve(
-                        [a.1, b.1, w],
-                        [s - a.0, s - b.0, dot(w, sub(p, c))],
-                    )?;
+                    let step = Self::solve([a.1, b.1, w], [s - a.0, s - b.0, dot(w, sub(p, c))])?;
                     c = add(c, step);
                     if norm(step) < 1e-13 * (1.0 + r) {
                         break;
@@ -364,7 +360,8 @@ struct Strip {
 impl Strip {
     fn of(side: &Side<'_>, range: [f64; 2], spare: f64) -> Result<Self, Refusal> {
         let lost = || {
-            side.blend.large("the strip does not fit between the edge's two faces")
+            side.blend
+                .large("the strip does not fit between the edge's two faces")
         };
         let [a, b] = range;
         let first = side.section(a).ok_or_else(lost)?;
@@ -518,7 +515,10 @@ fn fitted(
     range: [f64; 2],
     spare: f64,
 ) -> Result<(Surface, [Arc<Curve>; 2]), Refusal> {
-    let lost = || side.blend.large("the strip does not fit between the edge's two faces");
+    let lost = || {
+        side.blend
+            .large("the strip does not fit between the edge's two faces")
+    };
     let [a, b] = range;
     let span = b - a;
     let mut wide = range;
@@ -570,8 +570,16 @@ fn fitted(
         Some(Node { t, p: m, d })
     };
     let wide = [
-        if wide[0] < a { wide[0] + 2e-5 * span } else { a },
-        if wide[1] > b { wide[1] - 2e-5 * span } else { b },
+        if wide[0] < a {
+            wide[0] + 2e-5 * span
+        } else {
+            a
+        },
+        if wide[1] > b {
+            wide[1] - 2e-5 * span
+        } else {
+            b
+        },
     ];
     let mut stops: Vec<f64> = match side.curve() {
         Curve::Spline(s) => s.breaks(wide),
@@ -610,7 +618,6 @@ fn fitted(
             }
         }
         more.push(nodes[nodes.len() - 1]);
-        if std::env::var("DEBUG").is_ok() { eprintln!("fit nodes {} grown {grown} range {range:?} wide {wide:?} curve {}", nodes.len(), &format!("{:?}", side.curve())[..200]); }
         if !grown {
             let rail = |at: usize| {
                 Arc::new(Curve::Spline(Spline {
@@ -656,9 +663,9 @@ fn fitted(
             break;
         }
     }
-    if std::env::var("DEBUG").is_ok() { let fit = Spline::hermite(&nodes); eprintln!("unfit nodes {} curve {} faces {:?}", nodes.len(), &format!("{:?}", side.curve()).chars().take(300).collect::<String>(), [0,1].map(|i| format!("{:?}", side.face(i).surface).chars().take(200).collect::<String>())); for pair in nodes.windows(2).take(400) { let t = 0.5*(pair[0].t+pair[1].t); let (have, want) = (fit.at(t).0, row(t).unwrap()); let off = (0..10).map(|k| (have[k]-want[k]).abs()).fold(0.0, f64::max); if off > FIT { eprintln!("  t {t} off {off} w {want:?} d {:?}", pair[0].d[0]); } } }
     Err(refuse(
-        side.blend.code("fillet.tolerant-support", "chamfer.tolerant-support"),
+        side.blend
+            .code("fillet.tolerant-support", "chamfer.tolerant-support"),
         "the strip could not be followed closely enough",
     ))
 }
@@ -674,7 +681,10 @@ pub(crate) fn blend(
 ) -> Result<Solid, Refusal> {
     if !(kind.reach() > 0.0 && kind.reach().is_finite()) {
         return Err(refuse(
-            kind.code("fillet.non-positive-radius", "chamfer.non-positive-distance"),
+            kind.code(
+                "fillet.non-positive-radius",
+                "chamfer.non-positive-distance",
+            ),
             "the size must be positive",
         ));
     }
@@ -685,17 +695,17 @@ pub(crate) fn blend(
     // Joining may have renumbered nothing: it only drops edges.
     chosen.retain(|(e, _)| users(&out)[*e].len() == 2);
     let runs = runs(&out, &chosen, &kind)?;
-    if std::env::var("DEBUG").is_ok() { for r in &runs { for (e, f) in r { let x = &out.edges[*e]; eprintln!("run edge {e} face {f} {:?} {:?} ends {:?} {:?} faces {:?}", format!("{:?}", x.curve).chars().take(160).collect::<String>(), x.range, x.ends, x.ends.map(|v| out.vertices[v].p), users(&out)[*e].iter().map(|(f, _)| format!("{:?}", out.faces[*f].surface).chars().take(230).collect::<String>()).collect::<Vec<_>>()); } } eprintln!("runs {:?} used {}", runs.iter().map(Vec::len).collect::<Vec<_>>(), catallax_numbers::current_operation_work().used); }
     let mut fresh: BTreeSet<usize> = BTreeSet::new();
     for run in runs {
         dec.charge_work(200 * run.len() as u64)?;
         replace(&mut out, &run, kind, step, &mut fresh, dec)?;
     }
     out.check_closed().map_err(|why| {
-        kind.end(format!("the faces round the edge do not close again: {why}"))
+        kind.end(format!(
+            "the faces round the edge do not close again: {why}"
+        ))
     })?;
     out.measure(&|e| fresh.contains(&e), dec)?;
-    if std::env::var("DEBUG").is_ok() { eprintln!("done used {}", catallax_numbers::current_operation_work().used); }
     out.compact();
     Ok(out)
 }
@@ -728,7 +738,9 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
         }
         let own = [users[edge][0].0, users[edge][1].0];
         for v in ends {
-            let Some(out) = leaving(edge, v) else { continue };
+            let Some(out) = leaving(edge, v) else {
+                continue;
+            };
             for &next in &at[v] {
                 if chosen.iter().any(|(e, _)| *e == next) {
                     continue;
@@ -841,7 +853,11 @@ fn replace(
         let e = &before.edges[run[0].0];
         e.ends[0] == e.ends[1]
     };
-    let vertex_uses = |v: usize| run.iter().filter(|(e, _)| before.edges[*e].ends.contains(&v)).count();
+    let vertex_uses = |v: usize| {
+        run.iter()
+            .filter(|(e, _)| before.edges[*e].ends.contains(&v))
+            .count()
+    };
     let mut parts: Vec<Part> = Vec::new();
     for (edge, first) in run {
         let e = &before.edges[*edge];
@@ -858,7 +874,10 @@ fn replace(
         };
         let t = e.middle();
         let p = e.curve.point(t);
-        let w = e.curve.tangent(t).ok_or_else(|| kind.end("the edge has no direction"))?;
+        let w = e
+            .curve
+            .tangent(t)
+            .ok_or_else(|| kind.end("the edge has no direction"))?;
         let bend = [0, 1].map(|i| probe.inward(i, p, w).map(|l| dot(l, probe.off(1 - i, p).1)));
         let ball = match bend {
             [Some(x), Some(y)] if x < -1e-6 && y < -1e-6 => -1.0,
@@ -872,7 +891,7 @@ fn replace(
         };
         let side = Side { ball, ..probe };
         let spare = if closed_edge { 0.0 } else { 3.0 * kind.reach() };
-        let strip = Strip::of(&side, e.range, spare).inspect_err(|_| if std::env::var("DEBUG").is_ok() { eprintln!("no strip: edge {:?} {:?} ball {ball} faces {:?} mid {:?}", e.curve, e.range, [0,1].map(|i| format!("{:?}", side.face(i).surface).chars().take(300).collect::<String>()), p); })?;
+        let strip = Strip::of(&side, e.range, spare)?;
         parts.push(Part {
             edge: *edge,
             faces,
@@ -937,7 +956,6 @@ fn replace(
             last = t;
         }
         let Some(t) = found else {
-            if std::env::var("DEBUG").is_ok() { eprintln!("no root: edge {:?} range {:?} from {from} start {start:?} i {i} face {:?} other {:?} run {:?}", e.curve, e.range, side.face(i).surface, side.face(1 - i).surface, side.curve()); for n in 0..=8 { let t = from + (to - from) * f64::from(n) / 8.0; eprintln!("  {t} {:?} {:?}", e.curve.point(t), side.past(i, e.curve.point(t))); } }
             let l = dist(e.curve.point(from), e.curve.point(to));
             return Err(kind.large(format!(
                 "the strip runs past the whole of a neighbouring edge {l:.4} mm long"
@@ -976,8 +994,7 @@ fn replace(
             let section = side_of(&parts[n])
                 .section(t)
                 .ok_or_else(|| kind.large("the strip does not reach the end of the edge"))?;
-            let neighbours: [Option<usize>; 2] =
-                [0, 1].map(|i| beside(edge, parts[n].faces[i], v));
+            let neighbours: [Option<usize>; 2] = [0, 1].map(|i| beside(edge, parts[n].faces[i], v));
             let joint = !closed_edge && vertex_uses(v) == 2;
             if let Some((_, made, cap)) = ends_done.iter().find(|(w, ..)| joint && *w == v) {
                 // The next edge of the run starts where the last ended.
@@ -1093,7 +1110,9 @@ fn replace(
                 parts[n].ends[k][i] = (at, made[i]);
             }
             // The curve across the end.
-            let third = inserts.last().filter(|(_, w, ..)| !joint && !closed_edge && *w == v);
+            let third = inserts
+                .last()
+                .filter(|(_, w, ..)| !joint && !closed_edge && *w == v);
             let across = match third {
                 Some((face, ..)) => cap_on(
                     &parts[n].strip.surface,
@@ -1105,9 +1124,7 @@ fn replace(
                 )?,
                 None => {
                     let ends = made.map(|m| solid.vertices[m].p);
-                    if closed_edge
-                        && (0..2).any(|i| dist(ends[i], section.q[i]) > 1e-6)
-                    {
+                    if closed_edge && (0..2).any(|i| dist(ends[i], section.q[i]) > 1e-6) {
                         if matches!(*parts[n].strip.surface, Surface::Patch(_)) {
                             return Err(kind.end("the seams beside the closed edge do not line up"));
                         }
@@ -1201,17 +1218,26 @@ fn replace(
                         .map(|(.., piece)| *piece)
                 };
                 let (from, to) = if forward { (0, 1) } else { (1, 0) };
-                let rail_use = Use { edge: rail, forward };
+                let rail_use = Use {
+                    edge: rail,
+                    forward,
+                };
                 let [start, stop] = solid.run(rail_use);
                 let mut path = Vec::new();
                 if let Some(piece) = piece(from) {
                     let forward = solid.edges[piece].ends[1] == start;
-                    path.push(Use { edge: piece, forward });
+                    path.push(Use {
+                        edge: piece,
+                        forward,
+                    });
                 }
                 path.push(rail_use);
                 if let Some(piece) = piece(to) {
                     let forward = solid.edges[piece].ends[0] == stop;
-                    path.push(Use { edge: piece, forward });
+                    path.push(Use {
+                        edge: piece,
+                        forward,
+                    });
                 }
                 solid.faces[face].loops[l].splice(place..=place, path);
             }
@@ -1225,7 +1251,11 @@ fn replace(
                 let high = high.unwrap_or(low);
                 let mut row = vec![first];
                 let mut at = solid.run(first)[1];
-                let mut rest = if first.forward { [high, low] } else { [low, high] };
+                let mut rest = if first.forward {
+                    [high, low]
+                } else {
+                    [low, high]
+                };
                 for step in 0..2 {
                     let cap = rest[0];
                     rest.swap(0, 1);
@@ -1280,7 +1310,9 @@ fn replace(
             .zip(&caps)
             .find_map(|(part, caps)| {
                 (0..2).find_map(|k| {
-                    (before.edges[part.edge].ends[k] == v).then(|| caps[k]).flatten()
+                    (before.edges[part.edge].ends[k] == v)
+                        .then(|| caps[k])
+                        .flatten()
                 })
             })
             .ok_or_else(|| kind.end("an end of the strip has no edge"))?;
@@ -1293,8 +1325,7 @@ fn replace(
                 if done || before.run(one)[1] != v || (pair != [x, y] && pair != [y, x]) {
                     continue;
                 }
-                let Some(place) = solid.faces[face].loops[l].iter().position(|u| *u == one)
-                else {
+                let Some(place) = solid.faces[face].loops[l].iter().position(|u| *u == one) else {
                     continue;
                 };
                 let mut path = [grown[0], Some(cap), grown[1]];
@@ -1335,7 +1366,9 @@ fn clear(
     let face = side.faces[i];
     let off = || "the strip runs off a face beside the edge".to_owned();
     for s in [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94] {
-        let p = rail.curve.point(rail.range[0] + s * (rail.range[1] - rail.range[0]));
+        let p = rail
+            .curve
+            .point(rail.range[0] + s * (rail.range[1] - rail.range[0]));
         if read.place(face, p, 1e-7) != Place::In {
             return Err(off());
         }
@@ -1533,7 +1566,11 @@ fn cap_on(
             continue;
         }
         let turned = at[1] < at[0];
-        let (low, high) = if turned { (at[1], at[0]) } else { (at[0], at[1]) };
+        let (low, high) = if turned {
+            (at[1], at[0])
+        } else {
+            (at[0], at[1])
+        };
         let mut spans = vec![([low, high], turned)];
         if let (true, Some(period)) = (s.closed, s.curve.period()) {
             spans.push(([high, low + period], !turned));

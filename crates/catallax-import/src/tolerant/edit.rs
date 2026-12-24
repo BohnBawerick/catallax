@@ -146,11 +146,7 @@ impl EditSolid {
 
     /// A drill's shape from a point along a direction. `None` where the
     /// bands have no length.
-    pub fn drill(
-        point: [f64; 3],
-        direction: [f64; 3],
-        bands: &[DrillBand],
-    ) -> Option<Self> {
+    pub fn drill(point: [f64; 3], direction: [f64; 3], bands: &[DrillBand]) -> Option<Self> {
         drill::solid(point, direction, bands).map(|solid| Self { solid })
     }
 
@@ -231,74 +227,13 @@ impl EditSolid {
         self.solid.faces.iter().map(|face| face.origins.as_slice())
     }
 
-    /// The first origins of the two faces that meet at the edge nearest a
-    /// point.
-    pub fn edge_near(&self, p: [f64; 3]) -> Option<[Origin; 2]> {
-        let mut users: Vec<Vec<usize>> = vec![Vec::new(); self.solid.edges.len()];
-        for (i, face) in self.solid.faces.iter().enumerate() {
-            for u in face.loops.iter().flatten() {
-                users[u.edge].push(i);
-            }
-        }
-        let mut best: Option<(f64, usize)> = None;
-        for (i, e) in self.solid.edges.iter().enumerate() {
-            if users[i].len() != 2 || users[i][0] == users[i][1] {
-                continue;
-            }
-            let gap = geom::dist(solid::Chords::of(e, 1e-3).near_point(e, p), p);
-            if best.is_none_or(|b| gap < b.0) {
-                best = Some((gap, i));
-            }
-        }
-        let [a, b] = users[best?.1][..] else { return None };
-        Some([
-            self.solid.faces[a].origins.first()?.clone(),
-            self.solid.faces[b].origins.first()?.clone(),
-        ])
-    }
-
-    /// Scratch.
-    #[doc(hidden)]
-    pub fn debug(&self) {
-        let mut dec = Decider::default();
-        let read = solid::Read::new(&self.solid, &mut dec).unwrap();
-        eprintln!("shells {:?}", self.solid.shells().iter().map(Vec::len).collect::<Vec<_>>());
-        if std::env::var("HITS").is_ok() {
-            let i = 2;
-            let (p, n) = read.inside(i).unwrap();
-            eprintln!("{:?}", read.contains(geom::along(p, n, -1e-3), &mut Decider::default()));
-            return;
-        }
-        for i in 0..self.solid.faces.len().min(40) {
-            let f = &self.solid.faces[i];
-            let kind = format!("{:?}", f.surface);
-            let p = read.inside(i);
-            let c = p.map(|(p, n)| {
-                let q = |s: f64| read.contains(geom::along(p, n, s), &mut Decider::default());
-                (q(-1e-3).ok(), q(1e-3).ok())
-            });
-            eprintln!("face {i} {} same {} loops {:?} points {} inside {:?} contains {:?}", &kind[..kind.len().min(60)], f.same, f.loops.iter().map(Vec::len).collect::<Vec<_>>(), f.points.len(), p, c);
-        }
-    }
-
-    /// The number of faces.
-    pub fn face_count(&self) -> usize {
-        self.solid.faces.len()
-    }
-
     /// Writes the body and opens it from the written bytes.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
         let written = write::step(&self.solid, dec)?;
-        if std::env::var("DEBUG").is_ok() { eprintln!("written {} bytes used {}", written.bytes.len(), catallax_numbers::current_operation_work().used); }
         let sha256 = crate::sha256_hex(&written.bytes);
-        let native = admission::import_step(
-            &written.bytes,
-            &sha256,
-            ToleranceOptions::default(),
-            dec,
-        )
-        .map_err(from_import)?;
-        if std::env::var("DEBUG").is_ok() { eprintln!("admitted used {}", catallax_numbers::current_operation_work().used); }
+        let native =
+            admission::import_step(&written.bytes, &sha256, ToleranceOptions::default(), dec)
+                .map_err(from_import)?;
         if let Some((_, failure)) = native.body_failures().next() {
             return Err(from_import(failure.error.clone()));
         }

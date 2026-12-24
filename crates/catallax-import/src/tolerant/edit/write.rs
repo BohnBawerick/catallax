@@ -5,7 +5,10 @@ use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm, unit};
+use super::geom::{
+    Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm,
+    unit,
+};
 use super::solid::{Read, Solid, Use, refuse};
 
 /// The bytes, and the ADVANCED_FACE written for each face.
@@ -86,9 +89,7 @@ impl Text {
                 let p = self.placement(f);
                 match c.radius() {
                     Some(r) => self.add(&format!("CIRCLE('',#{p},{})", number(r))),
-                    None => {
-                        self.add(&format!("ELLIPSE('',#{p},{},{})", number(*a), number(*b)))
-                    }
+                    None => self.add(&format!("ELLIPSE('',#{p},{},{})", number(*a), number(*b))),
                 }
             }
             Curve::Hyperbola { f, a, b } => {
@@ -376,9 +377,9 @@ fn trace(
         d,
     };
     if d[0].hypot(d[1]) > 0.0
-        && path.iter().all(|(t, uv)| {
-            dist(surface.point(line.at(inside(*t))), surface.point(*uv)) < 1e-9
-        })
+        && path
+            .iter()
+            .all(|(t, uv)| dist(surface.point(line.at(inside(*t))), surface.point(*uv)) < 1e-9)
     {
         return Ok(line);
     }
@@ -409,7 +410,11 @@ fn trace(
             }
             nodes
         }
-        _ => path.iter().step_by(4).map(|(t, uv)| node(*t, *uv)).collect(),
+        _ => path
+            .iter()
+            .step_by(4)
+            .map(|(t, uv)| node(*t, *uv))
+            .collect(),
     };
     for _ in 0..10 {
         let fit = Spline::hermite(&nodes);
@@ -442,12 +447,6 @@ fn trace(
             return Ok(Trace::Fit(fit));
         }
         nodes = more;
-    }
-    if std::env::var("DEBUG").is_ok() {
-        let fit = Spline::hermite(&nodes);
-        let k = format!("{surface:?}"); let c = format!("{:?}", e.curve);
-        eprintln!("trace {} edge {} range {:?} nodes {} tol {}", &k[..k.len().min(300)], &c[..c.len().min(400)], e.range, nodes.len(), e.tol);
-        for pair in nodes.windows(2) { let t = 0.5 * (pair[0].t + pair[1].t); let uv = fit.at(t).0; let foot = read(t, uv); let off = dist(surface.point(uv), surface.point(foot)); if off > 1e-6 { eprintln!("  t {t} uv {uv:?} foot {foot:?} off {off} d {:?} p {:?}", pair[0].d, e.curve.point(t)); } }
     }
     Err(refuse(
         "tolerant.trace",
@@ -653,7 +652,11 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 let t = e.curve.tangent(e.middle()).unwrap_or([1.0, 0.0, 0.0]);
                 let t = e.curve.tangent(start).unwrap_or(t);
                 let left = cross(n, if u.forward { t } else { mul(t, -1.0) });
-                let left = if norm(left) > 0.0 { unit(left).unwrap_or(n) } else { n };
+                let left = if norm(left) > 0.0 {
+                    unit(left).unwrap_or(n)
+                } else {
+                    n
+                };
                 // After a pole the angle may start anywhere.
                 let pole = pole_at(&written, p);
                 let path = trace(&written, solid, *u, last.filter(|_| !pole), left)?;
@@ -714,7 +717,11 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 })
                 .collect();
             let row = out.add(&format!("EDGE_LOOP('',{})", ids(&uses)));
-            let kind = if outer == Some(k) { "FACE_OUTER_BOUND" } else { "FACE_BOUND" };
+            let kind = if outer == Some(k) {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
             bounds.push(out.add(&format!("{kind}('',#{row},.T.)")));
         }
         for p in &face.points {
@@ -762,9 +769,13 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let design = out.add(&format!(
         "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
     ));
-    let part = out.add(&format!("PRODUCT_DEFINITION('design','',#{formation},#{design})"));
+    let part = out.add(&format!(
+        "PRODUCT_DEFINITION('design','',#{formation},#{design})"
+    ));
     let defined = out.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
-    out.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{defined},#{shape})"));
+    out.add(&format!(
+        "SHAPE_DEFINITION_REPRESENTATION(#{defined},#{shape})"
+    ));
     out.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     Ok(Written {
         bytes: out.text.into_bytes(),

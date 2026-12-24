@@ -156,12 +156,18 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             block("tool", [5, 3, 6], [3, 3, 4]),
             boolean("boss", "union", "part", "tool"),
         ];
-        let fillet = [json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
-            "edges": edge(faces)})];
-        let chamfer = [json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "1",
-            "edges": edge(faces)})];
-        let mirror = [json!({"id": "pair", "op": "mirror", "body": "part", "keep_original": true,
-            "plane": {"point": ["15", "0", "0"], "normal": ["1", "0", "0"]}})];
+        let fillet = [
+            json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
+            "edges": edge(faces)}),
+        ];
+        let chamfer = [
+            json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "1",
+            "edges": edge(faces)}),
+        ];
+        let mirror = [
+            json!({"id": "pair", "op": "mirror", "body": "part", "keep_original": true,
+            "plane": {"point": ["15", "0", "0"], "normal": ["1", "0", "0"]}}),
+        ];
         let pattern = [json!({"id": "row", "op": "pattern", "body": "part",
             "layout": {"linear": {"vector": ["1000", "0", "0"], "count": 2}}})];
         // What each operation takes off or adds, from its own size. The loose
@@ -177,7 +183,10 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!((0.0029..0.01).contains(&tolerance), "{which} {name}: {tolerance}");
+            assert!(
+                (0.0029..0.01).contains(&tolerance),
+                "{which} {name}: {tolerance}"
+            );
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
@@ -248,7 +257,10 @@ fn features_go_on_from_each_other() {
             })
             .count()
     };
-    assert_eq!((named("\"blend\""), named("\"wall\""), named("\"tip\"")), (3, 3, 3));
+    assert_eq!(
+        (named("\"blend\""), named("\"wall\""), named("\"tip\"")),
+        (3, 3, 3)
+    );
 }
 
 /// An exact part opened by the caller is built as it always was.
@@ -281,12 +293,7 @@ fn an_exact_part_stays_exact() {
     let files = ImportFiles::from([(part.sha256.clone(), part.bytes)]);
     let (with, work) = part.build(&steps);
     let (without, plain) = with_operation_budget(20_000_000, || {
-        evaluate_incremental_outcome(
-            &part.recipe(&steps),
-            None,
-            &files,
-            &mut Decider::default(),
-        )
+        evaluate_incremental_outcome(&part.recipe(&steps), None, &files, &mut Decider::default())
     });
     let (Ok(EvaluationOutcome::Exact(with)), Ok(EvaluationOutcome::Exact(without))) =
         (with, without)

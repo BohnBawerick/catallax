@@ -6,9 +6,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
-use super::geom::{
-    Bounds, Curve, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
-};
+use super::geom::{Bounds, Curve, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {
@@ -293,10 +291,8 @@ impl<'a> Read<'a> {
                 None => match &*f.surface {
                     Surface::Patch(p) => {
                         let d = p.domain();
-                        f.surface.point([
-                            0.4 * d[0][0] + 0.6 * d[0][1],
-                            0.4 * d[1][0] + 0.6 * d[1][1],
-                        ])
+                        f.surface
+                            .point([0.4 * d[0][0] + 0.6 * d[0][1], 0.4 * d[1][0] + 0.6 * d[1][1]])
                     }
                     _ => f.surface.point([0.3, 0.2]),
                 },
@@ -315,7 +311,11 @@ impl<'a> Read<'a> {
                 };
                 let at = e.curve.point(t);
                 let n = self.normal(face, at);
-                let tangent = if u.forward { tangent } else { mul(tangent, -1.0) };
+                let tangent = if u.forward {
+                    tangent
+                } else {
+                    mul(tangent, -1.0)
+                };
                 let Some(left) = unit(cross(n, tangent)) else {
                     continue;
                 };
@@ -323,7 +323,9 @@ impl<'a> Read<'a> {
                 for _ in 0..22 {
                     let foot = f.surface.foot(along(at, left, reach), None);
                     let q = f.surface.point(foot.uv);
-                    if !foot.border && dist(q, at) > 0.3 * reach && self.place(face, q, 0.0) == Place::In
+                    if !foot.border
+                        && dist(q, at) > 0.3 * reach
+                        && self.place(face, q, 0.0) == Place::In
                     {
                         let gap = real
                             .iter()
@@ -433,7 +435,8 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
         Surface::Revolution { curve, f, range } => {
             let mut b = Bounds::EMPTY;
             for i in 0..=64 {
-                let p = f.local(curve.point(range[0] + (range[1] - range[0]) * f64::from(i) / 64.0));
+                let p =
+                    f.local(curve.point(range[0] + (range[1] - range[0]) * f64::from(i) / 64.0));
                 let r = p[0].hypot(p[1]);
                 let c = along(f.o, f.z, p[2]);
                 b.join(&whole(c, r * 1.01));
@@ -696,10 +699,7 @@ impl Solid {
                 }
             }
             let ends: [f64; 2] = std::array::from_fn(|k| {
-                dist(
-                    e.curve.point(e.range[k]),
-                    self.vertices[e.ends[k]].p,
-                )
+                dist(e.curve.point(e.range[k]), self.vertices[e.ends[k]].p)
             });
             let tol = (1.1 * gap + 1e-12).max(1e-9);
             let ends_at = e.ends;
@@ -726,21 +726,23 @@ impl Solid {
             ends: edge.ends.map(|end| end + v),
             ..edge.clone()
         }));
-        self.faces.extend(other.faces.iter().map(|face| Face {
-            loops: face
-                .loops
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|u| Use {
-                            edge: u.edge + e,
-                            forward: u.forward,
-                        })
-                        .collect()
-                })
-                .collect(),
-            points: face.points.iter().map(|p| p + v).collect(),
-            ..face.clone()
+        self.faces.extend(other.faces.iter().map(|face| {
+            Face {
+                loops: face
+                    .loops
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|u| Use {
+                                edge: u.edge + e,
+                                forward: u.forward,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+                points: face.points.iter().map(|p| p + v).collect(),
+                ..face.clone()
+            }
         }));
     }
 

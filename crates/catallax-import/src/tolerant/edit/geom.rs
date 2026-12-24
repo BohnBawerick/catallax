@@ -319,10 +319,7 @@ impl Curve {
             Self::Line { o, d } => (along(*o, *d, t), *d),
             Self::Ellipse { f, a, b } => {
                 let (s, c) = libm::sincos(t);
-                (
-                    f.point([a * c, b * s, 0.0]),
-                    f.vector([-a * s, b * c, 0.0]),
-                )
+                (f.point([a * c, b * s, 0.0]), f.vector([-a * s, b * c, 0.0]))
             }
             Self::Hyperbola { f, a, b } => {
                 let (s, c) = (libm::sinh(t), libm::cosh(t));
@@ -407,9 +404,7 @@ impl Curve {
                 }
                 turn(best.1)
             }
-            Self::Hyperbola { f, b, .. } => {
-                self.refine(p, libm::asinh(f.local(p)[1] / b), None)
-            }
+            Self::Hyperbola { f, b, .. } => self.refine(p, libm::asinh(f.local(p)[1] / b), None),
             Self::Parabola { f, focal } => self.refine(p, f.local(p)[1] / (2.0 * focal), None),
             Self::Spline(s) => {
                 let range = s.domain();
@@ -535,14 +530,32 @@ impl Patch {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Surface {
     Plane(Frame),
-    Cylinder { f: Frame, r: f64 },
+    Cylinder {
+        f: Frame,
+        r: f64,
+    },
     /// The radius at the frame's origin and the tangent of the half angle.
-    Cone { f: Frame, r: f64, slope: f64 },
-    Sphere { f: Frame, r: f64 },
-    Torus { f: Frame, major: f64, minor: f64 },
+    Cone {
+        f: Frame,
+        r: f64,
+        slope: f64,
+    },
+    Sphere {
+        f: Frame,
+        r: f64,
+    },
+    Torus {
+        f: Frame,
+        major: f64,
+        minor: f64,
+    },
     Patch(Patch),
     /// `u` is the angle about `f.z` and `v` the curve's parameter.
-    Revolution { curve: Box<Curve>, f: Frame, range: [f64; 2] },
+    Revolution {
+        curve: Box<Curve>,
+        f: Frame,
+        range: [f64; 2],
+    },
 }
 
 /// A foot of a point on a surface.
@@ -659,9 +672,8 @@ impl Surface {
     /// The foot of a point. `seed` starts the search on a spline and picks
     /// the turn of a periodic parameter.
     pub fn foot(&self, p: V, seed: Option<Uv>) -> Foot {
-        let near = |t: f64, axis: usize| {
-            seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU)
-        };
+        let near =
+            |t: f64, axis: usize| seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU);
         match self {
             Self::Plane(f) => {
                 let l = f.local(p);
@@ -675,7 +687,11 @@ impl Surface {
             Self::Cylinder { f, r } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
-                let (c, s) = if q > 0.0 { (l[0] / q, l[1] / q) } else { (1.0, 0.0) };
+                let (c, s) = if q > 0.0 {
+                    (l[0] / q, l[1] / q)
+                } else {
+                    (1.0, 0.0)
+                };
                 Foot {
                     uv: [near(libm::atan2(s, c), 0), l[2]],
                     signed: q - r,
@@ -688,7 +704,11 @@ impl Surface {
                 let q = l[0].hypot(l[1]);
                 // The half cone that the point is nearer to, by its height.
                 let side = if r + l[2] * slope < 0.0 { -1.0 } else { 1.0 };
-                let (mut c, mut s) = if q > 0.0 { (l[0] / q, l[1] / q) } else { (1.0, 0.0) };
+                let (mut c, mut s) = if q > 0.0 {
+                    (l[0] / q, l[1] / q)
+                } else {
+                    (1.0, 0.0)
+                };
                 let size = slope.hypot(1.0);
                 let signed = (side * q - (r + l[2] * slope)) / size;
                 // The foot along the generator.
@@ -698,11 +718,7 @@ impl Surface {
                 Foot {
                     uv: [near(libm::atan2(s, c), 0), v],
                     signed: signed * side,
-                    normal: f.vector([
-                        c * side / size,
-                        s * side / size,
-                        -slope * side / size,
-                    ]),
+                    normal: f.vector([c * side / size, s * side / size, -slope * side / size]),
                     border: false,
                 }
             }
@@ -725,7 +741,11 @@ impl Surface {
             Self::Torus { f, major, minor } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
-                let (c, s) = if q > 0.0 { (l[0] / q, l[1] / q) } else { (1.0, 0.0) };
+                let (c, s) = if q > 0.0 {
+                    (l[0] / q, l[1] / q)
+                } else {
+                    (1.0, 0.0)
+                };
                 let out = q - major;
                 let whole = out.hypot(l[2]);
                 let (cv, sv) = if whole > 0.0 {
@@ -782,7 +802,8 @@ impl Surface {
                     }
                     best.1
                 });
-                let mut uv: Uv = std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
+                let mut uv: Uv =
+                    std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
                 let mut best = (f64::INFINITY, uv);
                 for _ in 0..40 {
                     let (q, du, dv) = patch.at(uv);
@@ -824,7 +845,8 @@ impl Surface {
                         }
                         share *= 0.5;
                     }
-                    let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
+                    let moved =
+                        norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
                     uv = next;
                     if moved < 1e-13 {
                         break;
@@ -834,9 +856,7 @@ impl Surface {
                 if gap < best.0 {
                     best = (gap, uv);
                 }
-                let border = (0..2).any(|i| {
-                    best.1[i] <= domain[i][0] || best.1[i] >= domain[i][1]
-                });
+                let border = (0..2).any(|i| best.1[i] <= domain[i][0] || best.1[i] >= domain[i][1]);
                 let foot = self.foot_of(p, best.1, border);
                 if seed.is_some() && foot.signed.abs() > 0.05 * self.scale() {
                     // The start may have led to another sheet.
@@ -858,9 +878,8 @@ impl Surface {
         p: V,
         seed: Option<Uv>,
     ) -> Foot {
-        let turn = |t: f64, axis: usize| {
-            seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU)
-        };
+        let turn =
+            |t: f64, axis: usize| seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU);
         let l = f.local(p);
         let (angle, q) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
         let gap = |v: f64| {
@@ -877,10 +896,7 @@ impl Surface {
             }
         }
         let step = (range[1] - range[0]) / f64::from(n);
-        let (mut a, mut b) = (
-            (best.1 - step).max(range[0]),
-            (best.1 + step).min(range[1]),
-        );
+        let (mut a, mut b) = ((best.1 - step).max(range[0]), (best.1 + step).min(range[1]));
         // A golden section search, then Newton steps on the slope.
         for _ in 0..40 {
             let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));

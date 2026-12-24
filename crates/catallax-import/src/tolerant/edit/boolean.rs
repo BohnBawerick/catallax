@@ -47,9 +47,8 @@ impl Piece {
         (0..8)
             .map(|k| {
                 let at = |k: i32| {
-                    self.curve.point(
-                        self.range[0] + (self.range[1] - self.range[0]) * f64::from(k) / 8.0,
-                    )
+                    self.curve
+                        .point(self.range[0] + (self.range[1] - self.range[0]) * f64::from(k) / 8.0)
                 };
                 dist(at(k), at(k + 1))
             })
@@ -132,9 +131,7 @@ impl<'a> Work<'a> {
         }
         let (keep, gone) = (a.min(b), a.max(b));
         let gap = dist(self.vertices[keep].p, self.vertices[gone].p);
-        self.vertices[keep].tol = self.vertices[keep]
-            .tol
-            .max(gap + self.vertices[gone].tol);
+        self.vertices[keep].tol = self.vertices[keep].tol.max(gap + self.vertices[gone].tol);
         self.stands[gone] = keep;
     }
 
@@ -168,12 +165,11 @@ impl<'a> Work<'a> {
         let v = self.stand(v);
         let e = &self.reads[side].solid.edges[edge];
         let at = e.curve.point(t);
-        for (s, w) in &self.paves[side][edge] {
-            if self.stand(*w) == v {
-                // A closed edge's own vertex is on it at both ends only.
-                let _ = s;
-                return;
-            }
+        if self.paves[side][edge]
+            .iter()
+            .any(|(_, w)| self.stand(*w) == v)
+        {
+            return;
         }
         let gap = dist(at, self.vertices[v].p);
         self.vertices[v].tol = self.vertices[v].tol.max(gap);
@@ -225,15 +221,14 @@ impl<'a> Work<'a> {
                     let ends = self.reads[other].solid.edges[edge].ends;
                     let shift = if other == 0 { 0 } else { self.starts[0] };
                     let closed = ends[0] == ends[1];
-                    let by_end = near.end.filter(|_| true).map(|k| ends[k] + shift);
+                    let by_end = near.end.map(|k| ends[k] + shift);
                     match by_end {
                         Some(w) if closed || dist(self.vertices[w].p, p) <= reach => {
                             self.join(w, v);
                         }
                         _ => {
-                            let near_end = (0..2).find(|k| {
-                                dist(self.vertices[ends[*k] + shift].p, p) <= reach
-                            });
+                            let near_end = (0..2)
+                                .find(|k| dist(self.vertices[ends[*k] + shift].p, p) <= reach);
                             match near_end {
                                 Some(k) => self.join(ends[k] + shift, v),
                                 None => self.pave(other, edge, near.t, v),
@@ -273,8 +268,7 @@ impl<'a> Work<'a> {
                 let mut found: Vec<[f64; 2]> = Vec::new();
                 for i in 0..ca.p.len() - 1 {
                     for j in 0..cb.p.len() - 1 {
-                        let (gap, s, t) =
-                            chord_gap([ca.p[i], ca.p[i + 1]], [cb.p[j], cb.p[j + 1]]);
+                        let (gap, s, t) = chord_gap([ca.p[i], ca.p[i + 1]], [cb.p[j], cb.p[j + 1]]);
                         if gap > slack {
                             continue;
                         }
@@ -380,7 +374,9 @@ impl<'a> Work<'a> {
         for pair in paves.windows(2) {
             let ((a, v), (b, w)) = (pair[0], pair[1]);
             // Two points of an edge that have become one hold no piece of it.
-            if v == w && paves.len() > 2 && dist(e.curve.point(a), e.curve.point(b)) <= 4.0 * JOIN
+            if v == w
+                && paves.len() > 2
+                && dist(e.curve.point(a), e.curve.point(b)) <= 4.0 * JOIN
                 && dist(e.curve.point(0.5 * (a + b)), e.curve.point(a)) <= 4.0 * JOIN
             {
                 continue;
@@ -408,9 +404,21 @@ pub(super) fn chord_gap(a: [V; 2], b: [V; 2]) -> (f64, f64, f64) {
     } else {
         0.5
     };
-    let mut t = if vv > 0.0 { ((uv * s + vw) / vv).clamp(0.0, 1.0) } else { 0.0 };
-    s = if uu > 0.0 { ((uv * t - uw) / uu).clamp(0.0, 1.0) } else { 0.0 };
-    t = if vv > 0.0 { ((uv * s + vw) / vv).clamp(0.0, 1.0) } else { t };
+    let mut t = if vv > 0.0 {
+        ((uv * s + vw) / vv).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    s = if uu > 0.0 {
+        ((uv * t - uw) / uu).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    t = if vv > 0.0 {
+        ((uv * s + vw) / vv).clamp(0.0, 1.0)
+    } else {
+        t
+    };
     (dist(along(a[0], u, s), along(b[0], v, t)), s, t)
 }
 
@@ -554,7 +562,6 @@ fn regions(
         let out = &leave[v];
         let p = vertices[*v].p;
         if out.len() < 2 {
-            if std::env::var("DEBUG").is_ok() { eprintln!("dangling at {v} {p:?} side {side} face {face} {:?}", read.solid.faces[face].surface); for q in inner { eprintln!("  inner {q} {:?} {:?} {:?}", pieces[*q].ends, pieces[*q].range, pieces[*q].curve); } for r in rows { for d in r { eprintln!("  row {} {:?} {:?} {:?}", d.piece, pieces[d.piece].ends, vertices[pieces[d.piece].ends[0]].p, vertices[pieces[d.piece].ends[1]].p); } } }
             return Err(refuse(
                 "tolerant.section",
                 format!(
@@ -684,7 +691,11 @@ fn nearest_cycle(
         let Some(tangent) = p.curve.tangent(t) else {
             continue;
         };
-        let tangent = if d.forward { tangent } else { mul(tangent, -1.0) };
+        let tangent = if d.forward {
+            tangent
+        } else {
+            mul(tangent, -1.0)
+        };
         let left = cross(read.normal(face, at), tangent);
         let side = unit(sub(q, at)).map_or(0.0, |o| dot(o, left));
         if side > best.0 {
@@ -783,11 +794,7 @@ fn grouped(read: &Read<'_>, face: usize, cycles: &[Vec<Dart>], pieces: &[Piece])
 }
 
 /// A point inside a region with the face's normal there.
-fn inside_region(
-    read: &Read<'_>,
-    region: &Region,
-    pieces: &[Piece],
-) -> Option<(V, V)> {
+fn inside_region(read: &Read<'_>, region: &Region, pieces: &[Piece]) -> Option<(V, V)> {
     if region.loops.is_empty() {
         return read.inside(region.face);
     }
@@ -797,7 +804,10 @@ fn inside_region(
     for d in &darts {
         for k in 0..=4 {
             let p = &pieces[d.piece];
-            size.take(p.curve.point(p.range[0] + (p.range[1] - p.range[0]) * f64::from(k) / 4.0));
+            size.take(
+                p.curve
+                    .point(p.range[0] + (p.range[1] - p.range[0]) * f64::from(k) / 4.0),
+            );
         }
     }
     let size = size.size();
@@ -812,7 +822,11 @@ fn inside_region(
             let Some(tangent) = p.curve.tangent(t) else {
                 continue;
             };
-            let tangent = if d.forward { tangent } else { mul(tangent, -1.0) };
+            let tangent = if d.forward {
+                tangent
+            } else {
+                mul(tangent, -1.0)
+            };
             let Some(left) = unit(cross(read.normal(region.face, at), tangent)) else {
                 continue;
             };
@@ -884,7 +898,11 @@ fn side_of(read: &Read<'_>, region: &Region, pieces: &[Piece], q: V) -> (bool, f
         let Some(tangent) = p.curve.tangent(t) else {
             continue;
         };
-        let tangent = if d.forward { tangent } else { mul(tangent, -1.0) };
+        let tangent = if d.forward {
+            tangent
+        } else {
+            mul(tangent, -1.0)
+        };
         if let Some(left) = unit(cross(read.normal(region.face, at), tangent)) {
             sum += dot(sub(q, at), left);
         }
@@ -934,9 +952,7 @@ pub(crate) fn boolean(
             let reach = JOIN * 4.0 + p.tol + q.tol;
             let near = [0.3, 0.5, 0.7].into_iter().all(|s| {
                 let at = p.curve.point(p.range[0] + s * (p.range[1] - p.range[0]));
-                let t = q
-                    .curve
-                    .project(at, 0.5 * (q.range[0] + q.range[1]));
+                let t = q.curve.project(at, 0.5 * (q.range[0] + q.range[1]));
                 let t = t.clamp(q.range[0], q.range[1]);
                 dist(q.curve.point(t), at) <= reach
             });
@@ -958,9 +974,8 @@ pub(crate) fn boolean(
             }
         }
     }
-    let mut inner: [Vec<BTreeSet<usize>>; 2] = std::array::from_fn(|s| {
-        vec![BTreeSet::new(); work.reads[s].solid.faces.len()]
-    });
+    let mut inner: [Vec<BTreeSet<usize>>; 2] =
+        std::array::from_fn(|s| vec![BTreeSet::new(); work.reads[s].solid.faces.len()]);
     for side in 0..2 {
         let other = 1 - side;
         for edge in 0..parts[side].len() {
@@ -983,8 +998,10 @@ pub(crate) fn boolean(
     let on: [Vec<BTreeSet<usize>>; 2] = std::array::from_fn(|side| {
         (0..work.reads[side].solid.faces.len())
             .map(|face| {
-                let mut all: BTreeSet<usize> =
-                    work.held[side][face].iter().map(|v| work.stand(*v)).collect();
+                let mut all: BTreeSet<usize> = work.held[side][face]
+                    .iter()
+                    .map(|v| work.stand(*v))
+                    .collect();
                 for u in work.reads[side].solid.faces[face].loops.iter().flatten() {
                     all.extend(work.paves[side][u.edge].iter().map(|(_, v)| work.stand(*v)));
                 }
@@ -1136,11 +1153,7 @@ pub(crate) fn boolean(
             let across: Vec<usize> = inner[side][face].iter().copied().collect();
             dec.charge_work(1 + 4 * across.len() as u64)?;
             let shift = if side == 0 { 0 } else { work.starts[0] };
-            let points: Vec<usize> = f
-                .points
-                .iter()
-                .map(|p| work.stand(p + shift))
-                .collect();
+            let points: Vec<usize> = f.points.iter().map(|p| work.stand(p + shift)).collect();
             all.extend(regions(
                 &work.reads[side],
                 side,
@@ -1369,4 +1382,3 @@ fn classify(
     }
     Ok(classes.into_iter().map(|c| c.expect("a class")).collect())
 }
-

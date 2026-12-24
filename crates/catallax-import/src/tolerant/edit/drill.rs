@@ -130,7 +130,9 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
             band.end.clone()
         };
         match bands.get(i + 1) {
-            None => out.faces.push(flat(k, true, vec![vec![one(high, true)]], end)),
+            None => out
+                .faces
+                .push(flat(k, true, vec![vec![one(high, true)]], end)),
             Some(next) if (next.radius[0] - s).abs() > 1e-9 => {
                 let other = ring(&mut out, k, next.radius[0]);
                 let narrows = next.radius[0] < s;

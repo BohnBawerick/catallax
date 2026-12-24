@@ -718,7 +718,9 @@ fn invalid(code: &'static str, detail: impl Into<String>) -> Error {
     Refusal::new(code, detail).into()
 }
 
-pub(super) fn source_angles(contexts: &[crate::geometry_source::ContextUnits]) -> Result<AngleUnit, Error> {
+pub(super) fn source_angles(
+    contexts: &[crate::geometry_source::ContextUnits],
+) -> Result<AngleUnit, Error> {
     let mut selected = None;
     for units in contexts {
         let angles = match units.plane_angle.clone().unwrap_or(AngleUnit::Radians) {
@@ -971,7 +973,6 @@ fn over_rounds<T>(
                         admitted.push(body);
                     }
                     Tried::Refused(failure) => {
-                        if std::env::var("ROUNDS").is_ok() { eprintln!("REFUSED ROUND {:?} {:?}", failure.stage, failure.error); }
                         ended[index] = edge_work_cap(&failure.error);
                         refusals[index] = Some(failure);
                     }

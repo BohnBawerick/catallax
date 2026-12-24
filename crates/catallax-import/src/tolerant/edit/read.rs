@@ -8,7 +8,9 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
-use super::geom::{Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, norm, sub, unit};
+use super::geom::{
+    Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, norm, sub, unit,
+};
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
 use crate::geometry_source::{self as source, AngleUnit, EntityId, Geometry, KnotData, ParsedStep};
 use crate::tolerant::TolerantBody;
@@ -166,7 +168,9 @@ impl Carriers<'_> {
                 }
                 Ok((curve, forward == sense, Some(ends)))
             }
-            _ => Err(unread(format!("#{id} is a curve of a kind that cannot be edited"))),
+            _ => Err(unread(format!(
+                "#{id} is a curve of a kind that cannot be edited"
+            ))),
         }
     }
     fn surface(&self, id: EntityId, dec: &mut Decider) -> Result<Surface, Refusal> {
@@ -211,9 +215,11 @@ impl Carriers<'_> {
                         knots(&s.knots[1], s.degree[1], count[1]).ok_or_else(bad)?,
                     ],
                     controls,
-                    weights: s
-                        .weights
-                        .map(|w| w.iter().map(|row| row.iter().map(number).collect()).collect()),
+                    weights: s.weights.map(|w| {
+                        w.iter()
+                            .map(|row| row.iter().map(number).collect())
+                            .collect()
+                    }),
                 })
             }
             source::Surface::Extrusion(basis, vector) => {
@@ -259,9 +265,7 @@ fn extrusion(curve: &Curve, d: V) -> Option<Surface> {
             let x = unit(*along)?;
             Some(Surface::Plane(Frame::new(*o, cross(x, d), Some(x))?))
         }
-        Curve::Ellipse { f, a, .. }
-            if curve.radius().is_some() && norm(cross(f.z, d)) < 1e-12 =>
-        {
+        Curve::Ellipse { f, a, .. } if curve.radius().is_some() && norm(cross(f.z, d)) < 1e-12 => {
             Some(Surface::Cylinder {
                 f: Frame::new(f.o, d, Some(f.x))?,
                 r: *a,
@@ -536,7 +540,11 @@ fn settle(solid: &mut Solid) -> Result<(), Refusal> {
         let mut area = [0.0; 3];
         for u in face.loops.iter().flatten() {
             let e = &solid.edges[u.edge];
-            let n = if matches!(*e.curve, Curve::Line { .. }) { 1 } else { 12 };
+            let n = if matches!(*e.curve, Curve::Line { .. }) {
+                1
+            } else {
+                12
+            };
             for k in 0..n {
                 let at = |k: i32| {
                     let s = f64::from(k) / f64::from(n);

@@ -4,7 +4,8 @@
 use catallax_numbers::{Decider, Refusal};
 
 use super::geom::{
-    Bounds, Curve, Frame, Node, Spline, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
+    Bounds, Curve, Frame, Node, Spline, Surface, V, add, along, cross, dist, dot, mul, norm, sub,
+    unit,
 };
 use super::solid::refuse;
 
@@ -44,8 +45,15 @@ enum Profile {
     /// All radii at one height.
     Level(f64),
     /// A radius that changes evenly with the height.
-    Slant { r: f64, slope: f64 },
-    Round { r: f64, h: f64, radius: f64 },
+    Slant {
+        r: f64,
+        slope: f64,
+    },
+    Round {
+        r: f64,
+        h: f64,
+        radius: f64,
+    },
 }
 
 fn profile(s: &Surface, o: V, z: V, size: f64) -> Option<Profile> {
@@ -151,10 +159,7 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
             return Some(Vec::new());
         }
         // The point of the line nearest the middle of the place.
-        let (ha, hb) = (
-            dot(sub(center, f.o), f.z),
-            dot(sub(center, g.o), g.z),
-        );
+        let (ha, hb) = (dot(sub(center, f.o), f.z), dot(sub(center, g.o), g.z));
         let c = dot(f.z, g.z);
         let det = 1.0 - c * c;
         let (x, y) = ((ha - c * hb) / det, (hb - c * ha) / det);
@@ -215,8 +220,7 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
         }
         (Surface::Plane(p), Surface::Torus { f, major, minor })
         | (Surface::Torus { f, major, minor }, Surface::Plane(p))
-            if dot(p.z, f.z).abs() * size < SAME
-                && dot(sub(p.o, f.o), p.z).abs() < SAME =>
+            if dot(p.z, f.z).abs() * size < SAME && dot(sub(p.o, f.o), p.z).abs() < SAME =>
         {
             let x = unit(cross(p.z, f.z))?;
             Some(
@@ -434,7 +438,11 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
                 let chord = dist(s.p, steps[i - 1].p);
                 let c = dot(s.t, steps[i - 1].t).clamp(-1.0, 1.0);
                 let half = 0.5 * libm::acos(c);
-                t += if half > 1e-6 { chord * half / libm::sin(half) } else { chord };
+                t += if half > 1e-6 {
+                    chord * half / libm::sin(half)
+                } else {
+                    chord
+                };
             }
             nodes.push(Node {
                 t,
@@ -549,7 +557,11 @@ pub(crate) fn sections(
     let mut starts: Vec<V> = known.to_vec();
     // A curve that no edge crosses is found from a change of side over the
     // simpler surface's points.
-    let (over, other) = if matches!(a, Surface::Patch(_)) { (b, a) } else { (a, b) };
+    let (over, other) = if matches!(a, Surface::Patch(_)) {
+        (b, a)
+    } else {
+        (a, b)
+    };
     let n = 20;
     let rows = grid(over, bounds, n);
     dec.charge_work((rows.len() * (n + 1)) as u64)?;
@@ -637,7 +649,6 @@ pub(crate) fn between(
         seeds: [None, None],
     };
     let Some(mut start) = walk.settle(p, None) else {
-        if std::env::var("DEBUG").is_ok() { let f = walk.feet(p); eprintln!("no start {p:?} {f:?}"); }
         return Ok(None);
     };
     let whole = dist(p, near) + dist(near, q);
@@ -680,7 +691,6 @@ pub(crate) fn between(
             h *= 0.5;
         }
         let Some(step) = next else {
-            if std::env::var("DEBUG").is_ok() { let f = walk.feet(at.p); eprintln!("stuck {at:?} {f:?} h {h} whole {whole} p {p:?} q {q:?} near {near:?} n {}", steps.len()); }
             return Ok(None);
         };
         length += dist(step.p, at.p);

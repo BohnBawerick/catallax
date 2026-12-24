@@ -159,9 +159,8 @@ impl numerical_fillet::Context {
                 .import(step, &opened, source_solid.as_deref(), pose, recipe, dec)
                 .map_err(|refusal| from_edit(refusal, step));
         }
-        let reads = |ids: &dyn Fn(&StepId) -> bool| {
-            step.op.inputs().into_iter().any(|(id, _)| ids(id))
-        };
+        let reads =
+            |ids: &dyn Fn(&StepId) -> bool| step.op.inputs().into_iter().any(|(id, _)| ids(id));
         if !reads(&|id| self.edits.contains_key(id) || self.imported.contains(id)) {
             return Ok(false);
         }
@@ -508,7 +507,11 @@ fn bands(
                 if last.radius[1] > r {
                     last.end = vec![origin(HolePart::Floor)];
                 }
-                bands.push(band([bottom, bottom + r / slope(angle)], [r, 0.0], HolePart::Tip));
+                bands.push(band(
+                    [bottom, bottom + r / slope(angle)],
+                    [r, 0.0],
+                    HolePart::Tip,
+                ));
             }
         }
     }

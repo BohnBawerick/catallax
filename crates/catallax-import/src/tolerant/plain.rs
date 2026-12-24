@@ -261,8 +261,9 @@ enum CurveForm {
     Pieces(Vec<(PlainCurve, Stretch)>),
 }
 
-/// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` as the native charts read it: a
-/// turn about its axes, its origin added, and all of it over its scale.
+/// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D`: a point goes to the origin and the
+/// scale times the point along the axes ([`rules::moved_axes`]), which may
+/// mirror.
 #[derive(Clone, Copy, Debug)]
 struct Motion {
     frame: Frame,
@@ -270,13 +271,13 @@ struct Motion {
 }
 impl Motion {
     fn point(&self, p: V3) -> V3 {
-        scale(self.frame.point(p[0], p[1], p[2]), self.size)
+        add(self.frame.origin, self.direction(p))
     }
     fn direction(&self, d: V3) -> V3 {
         scale(self.frame.direction(d[0], d[1], d[2]), self.size)
     }
     fn back(&self, p: V3) -> V3 {
-        self.frame.local(scale(p, 1.0 / self.size))
+        scale(self.frame.local(p), 1.0 / self.size)
     }
 }
 
@@ -1619,7 +1620,7 @@ impl<'a> PlainReader<'a> {
                     return Ok(None);
                 };
                 (
-                    motion.size.abs() * (curve.size + norm(motion.frame.origin)),
+                    motion.size.abs() * curve.size + norm(motion.frame.origin),
                     CurveForm::Moved(Box::new(curve), motion),
                 )
             }
@@ -1703,25 +1704,24 @@ impl<'a> PlainReader<'a> {
         if written.dimension == Some(2) {
             return Ok(None);
         }
-        let mut axis = |index: usize, missing: Option<V3>| match written.axes[index] {
-            Some(axis) => Ok::<_, Error>(unit(self.triple(axis, 1.0, dec)?)),
-            None => Ok(missing),
-        };
-        let x = axis(0, Some([1.0, 0.0, 0.0]))?;
-        let y = axis(1, Some([0.0, 1.0, 0.0]))?;
-        let (Some(x), Some(y)) = (x, y) else {
-            return Ok(None);
-        };
-        let Some(z) = axis(2, unit(cross(x, y)))? else {
+        let mut axes = [None, None, None];
+        for (axis, id) in axes.iter_mut().zip(written.axes) {
+            *axis = id
+                .map(|id| self.source.direction_ratios(id, dec))
+                .transpose()
+                .map_err(mapped)?;
+        }
+        let Some([Some(x), Some(y), Some(z)]) = rules::moved_axes(axes)
+            .map(|axes| axes.map(|axis| unit(axis.map(|part| part.to_f64_nearest()))))
+        else {
             return Ok(None);
         };
         let origin = self.triple(written.origin, self.length, dec)?;
         let size = written.scales[0]
             .as_ref()
-            .map_or(1.0, |scale| 1.0 / scale.to_f64_nearest());
-        Ok(frame(origin, z, Some(x))
-            .filter(|_| size != 0.0 && size.is_finite())
-            .map(|frame| Motion { frame, size }))
+            .map_or(1.0, Rational::to_f64_nearest);
+        let frame = Frame { origin, x, y, z };
+        Ok((size != 0.0 && size.is_finite()).then_some(Motion { frame, size }))
     }
 
     fn read_surface(
@@ -1883,7 +1883,7 @@ impl<'a> PlainReader<'a> {
                     return Ok(None);
                 };
                 (
-                    motion.size.abs() * (surface.size + norm(motion.frame.origin)),
+                    motion.size.abs() * surface.size + norm(motion.frame.origin),
                     SurfaceForm::Moved(Box::new(surface), motion),
                 )
             }

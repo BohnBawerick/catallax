@@ -1053,30 +1053,30 @@ impl Compiler<'_> {
                 &ex::add(&ex::scale(&x, &p[0]), &ex::scale(&y, &p[1])),
             ));
         }
-        let y = match t.axes[1] {
-            Some(id) => self.direction(id, dec)?,
-            None => [Expr::integer(0), Expr::integer(1), Expr::integer(0)],
-        };
-        let z = match t.axes[2] {
-            Some(id) => self.direction(id, dec)?,
-            None => ex::unit(&ex::cross(&x, &y)),
-        };
-        let x = ex::unit(&ex::sub(&x, &ex::scale(&z, &ex::dot(&x, &z))));
-        let y = ex::cross(&z, &x);
         let scale = t.scales[0].clone().unwrap_or_else(Rational::one);
         if scale == Rational::zero() {
             return Err(error("Cartesian transformation scale is zero"));
         }
+        let mut written = [None, None, None];
+        for (axis, id) in written.iter_mut().zip(t.axes) {
+            *axis = id
+                .map(|id| self.source.direction_ratios(id, dec))
+                .transpose()?;
+        }
+        let axes = rules::moved_axes(written)
+            .ok_or_else(|| error("Cartesian transformation direction is zero"))?;
+        let [x, y, z] = axes.map(|axis| ex::unit(&axis.map(Expr::rational)));
         let rotated = ex::add(
             &ex::add(&ex::scale(&x, &p[0]), &ex::scale(&y, &p[1])),
             &ex::scale(&z, &p[2]),
         );
-        Ok(ex::scale(
-            &ex::add(&origin, &rotated),
-            &Expr::integer(1).div(&Expr::rational(scale)),
+        Ok(ex::add(
+            &origin,
+            &ex::scale(&rotated, &Expr::rational(scale)),
         ))
     }
 }
+
 fn polynomials(
     p: &[catallax_numbers::RealPoly; 4],
     vars: &[Expr],

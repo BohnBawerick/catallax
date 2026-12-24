@@ -312,6 +312,33 @@ fn curve_ways() -> Vec<(String, Front, Curve)> {
             }
         }
     }
+    for size in [2., 0.5] {
+        add(
+            format!("CURVE_REPLICA of an arc, scale {size}"),
+            ARC,
+            Box::new(move |f, z| {
+                let frame = [[2. / size, 1.5 / size, z / size], Z, X];
+                let arc = f.on("CIRCLE", frame, &format!("{:?}", 2.5 / size));
+                let origin = f.point([0.; 3]);
+                let moved = f.add(format!(
+                    "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#{origin},{size:?},$)"
+                ));
+                (f.add(format!("CURVE_REPLICA('',#{arc},#{moved})")), true)
+            }),
+        );
+    }
+    add(
+        "CURVE_REPLICA of an arc that mirrors it".into(),
+        ARC,
+        Box::new(|f, z| {
+            let arc = f.on("CIRCLE", [[2., -1.5, z], DOWN, X], "2.5");
+            let (down, origin) = (f.direction(DOWNWARDS), f.point([0.; 3]));
+            let moved = f.add(format!(
+                "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,#{down},#{origin},$,$)"
+            ));
+            (f.add(format!("CURVE_REPLICA('',#{arc},#{moved})")), true)
+        }),
+    );
     add(
         "a CIRCLE that runs the other way".into(),
         ARC,
@@ -550,6 +577,28 @@ fn top_ways() -> Vec<(String, Surface)> {
             (patches(f, &[&[(inner, [true, true])]]), true)
         }),
     ));
+    for (size, mirror) in [(2., false), (0.5, true)] {
+        all.push((
+            format!("SURFACE_REPLICA, scale {size}, mirrored {mirror}"),
+            Box::new(move |f| {
+                let plane = f.on("PLANE", [[0., 0., 1. / size], Z, X], "");
+                let origin = f.point([0.; 3]);
+                let second = if mirror {
+                    format!("#{}", f.direction(DOWNWARDS))
+                } else {
+                    "$".into()
+                };
+                let moved = f.add(format!(
+                    "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,{second},#{origin},{size:?},$)"
+                ));
+                // Two of its directions turned leave the normal as it was.
+                (
+                    f.add(format!("SURFACE_REPLICA('',#{plane},#{moved})")),
+                    !mirror,
+                )
+            }),
+        ));
+    }
     all.push((
         "OFFSET_SURFACE by 0".into(),
         Box::new(|f| {

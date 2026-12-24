@@ -406,7 +406,7 @@ fn parameter_charts_evaluate_conics_sweeps_offsets_replicas_and_spindle_sheet() 
             assert!((coordinate.hi() - coordinate.lo()) < q("0.000000000001"));
         }
         if id == 19 {
-            for (value, expected) in value.iter().zip(["3", "10.5", "16.5"]) {
+            for (value, expected) in value.iter().zip(["2", "22", "36"]) {
                 assert!(value.lo() <= q(expected) && value.hi() >= q(expected));
             }
         }

@@ -20,10 +20,14 @@
 //! - **Values.** A value is refused only where the form has no point for it: a
 //!   focal distance of zero, a direction of no length. A negative one and a
 //!   cone that does not open have points like any other.
+//! - **Copies.** A replica's point is the operator's origin and its scale times
+//!   the point, along axes that can mirror ([`moved_axes`]).
 //! - **Rings.** A `DEGENERATE_TOROIDAL_SURFACE` is one part of a ring that
 //!   crosses its axis ([`ring_tube`]).
 
 use super::*;
+use crate::Vec3;
+use crate::exact::{cross, dot};
 use catallax_numbers::Rational;
 
 /// How many forms one may hold inside each other.
@@ -215,6 +219,36 @@ impl ParsedStep {
             _ => back,
         })
     }
+}
+
+/// The axes of a `CARTESIAN_TRANSFORMATION_OPERATOR_3D` from the directions it
+/// writes, square to each other and not yet of length one: the standard's
+/// `base_axis`. The third is as written, the first square to it, and the second
+/// on the side it is written, so that one on the other side mirrors. The
+/// operator puts a point at its origin and its scale times the point along
+/// these. `None` for a direction of no length.
+pub(crate) fn moved_axes(written: [Option<Vec3>; 3]) -> Option<[Vec3; 3]> {
+    let up = [Rational::zero(), Rational::zero(), Rational::one()];
+    let [first, second, third] = written;
+    let third = match (third, &first, &second) {
+        (Some(third), ..) => third,
+        // Along the third's default, the first two say it themselves.
+        (None, Some(first), Some(second)) if cross(first, &up).iter().all(Rational::is_zero) => {
+            cross(first, second)
+        }
+        _ => up,
+    };
+    let first = crate::recognize::placement_reference(&third, first)?;
+    let (whole, along) = (dot(&third, &third), dot(&first, &third));
+    let first = std::array::from_fn(|i| &(&first[i] * &whole) - &(&third[i] * &along));
+    let across = cross(&third, &first);
+    let mirrored = second.is_some_and(|second| dot(&second, &across) < Rational::zero());
+    let second = if mirrored {
+        across.map(|part| -&part)
+    } else {
+        across
+    };
+    Some([first, second, third])
 }
 
 /// A `LINE`'s step for one of its parameter, in the file's lengths. A vector
@@ -442,6 +476,33 @@ mod tests {
         // A curve that does not close has no other side.
         let open = edge_range::<()>([5.0, 3.0], true, false, &extent, || Ok(false));
         assert_eq!(open, Ok([5.0, 3.0]));
+    }
+
+    #[test]
+    fn a_copy_turns_and_mirrors_as_its_axes_are_written() {
+        let v = |x: i64, y: i64, z: i64| [x, y, z].map(Rational::from_i64);
+        let signs = |axes: [Vec3; 3]| {
+            axes.map(|axis| {
+                axis.map(|part| {
+                    part.to_f64_nearest().signum() * f64::from(u8::from(!part.is_zero()))
+                })
+            })
+        };
+        let moved = |written| signs(moved_axes(written).unwrap());
+        let (x, y, z) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+        assert_eq!(moved([None, None, None]), [x, y, z]);
+        // The first is taken square to the third, and the second only for its
+        // side.
+        assert_eq!(
+            moved([Some(v(3, 0, 5)), Some(v(1, 2, 7)), Some(v(0, 0, 2))]),
+            [x, y, z]
+        );
+        assert_eq!(
+            moved([None, Some(v(0, -1, 0)), None]),
+            [x, [0., -1., 0.], z]
+        );
+        assert_eq!(moved([Some(v(0, 0, 1)), Some(v(1, 0, 0)), None]), [z, x, y]);
+        assert_eq!(moved_axes([None, None, Some(v(0, 0, 0))]), None);
     }
 
     #[test]

@@ -72,7 +72,7 @@ impl ParsedStep {
     }
 
     /// The written ratios of a two- or three-dimensional DIRECTION.
-    fn direction_ratios(
+    pub(crate) fn direction_ratios(
         &self,
         id: EntityId,
         dec: &mut Decider,

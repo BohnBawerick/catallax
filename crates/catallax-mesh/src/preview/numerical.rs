@@ -8,10 +8,10 @@ use super::{
     imported::{Node, SurfaceSamples, push},
     region::{Limits, Region, bends, control, draw, draw_other, failure},
     shell::settle,
-    turning::Turning,
+    turning::{Turning, closes},
 };
 use crate::float::{
-    DisplayDescription, DisplayEdgeUse, DisplayFace, DisplayOptions, describe_numerical_body,
+    DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_numerical_body,
     evaluate::Projector,
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
@@ -29,18 +29,31 @@ const EDGE_ROUNDS: i32 = 6;
 struct Carrier<'a> {
     projector: RefCell<Projector<'a>>,
     origin: P,
+    /// Where a turn starts along each axis that closes without saying so, and
+    /// its width.
+    seams: Limits,
+}
+impl Carrier<'_> {
+    fn wrap(&self, mut uv: Uv) -> Uv {
+        for (value, seam) in uv.iter_mut().zip(self.seams) {
+            if let Some([low, width]) = seam
+                && !(low..=low + width).contains(value)
+            {
+                *value = low + (*value - low).rem_euclid(width);
+            }
+        }
+        self.projector.borrow().canonical(uv)
+    }
 }
 impl SurfaceSamples for Carrier<'_> {
     fn position(&self, uv: Uv, _: &mut Decider) -> Result<P, Refusal> {
-        let mut projector = self.projector.borrow_mut();
-        let uv = projector.canonical(uv);
-        let point = projector.position(uv);
+        let uv = self.wrap(uv);
+        let point = self.projector.borrow_mut().position(uv);
         Ok(std::array::from_fn(|axis| point[axis] + self.origin[axis]))
     }
     fn normal(&self, uv: Uv, _: &mut Decider) -> Result<P, Refusal> {
-        let mut projector = self.projector.borrow_mut();
-        let uv = projector.canonical(uv);
-        let (_, [u, v]) = projector.jet(uv);
+        let uv = self.wrap(uv);
+        let (_, [u, v]) = self.projector.borrow_mut().jet(uv);
         Ok(crate::float::evaluate::cross(u, v))
     }
 }
@@ -104,7 +117,7 @@ fn within(
 
 /// One drawing over the description's edges, or `None` where `finer` is
 /// allowed and a face needs its edges sampled more finely.
-fn pass(
+pub(super) fn pass(
     description: &DisplayDescription<String, String>,
     (finer, tolerance): (bool, f64),
     options: &PreviewOptions,
@@ -149,31 +162,39 @@ fn pass(
         let limits: Limits = std::array::from_fn(|axis| {
             projector.domain[axis].filter(|_| face.periods[axis].is_none())
         });
-        let carrier = Carrier {
+        let mut carrier = Carrier {
             projector: RefCell::new(projector),
             origin: description.origin,
+            seams: [None; 2],
         };
-        carriers.push((carrier, limits));
+        let mut periods = face.periods;
+        for axis in 0..2 {
+            if let Some([low, high]) = limits[axis]
+                && closes(&carrier, (axis, limits), tolerance, dec)?
+            {
+                carrier.seams[axis] = Some([low, high - low]);
+                periods[axis] = Some(high - low);
+            }
+        }
+        carriers.push((carrier, (periods, limits)));
     }
     let mut faces = Vec::with_capacity(description.faces.len());
-    for (face, (carrier, limits)) in description.faces.iter().zip(&carriers) {
+    for (face, (carrier, charts)) in description.faces.iter().zip(&carriers) {
         dec.check_deadline()?;
         let mut uses = face.loops.iter().flat_map(|trim| &trim.uses);
         let near = uses.find_map(|usage| Some(usage.samples.first()?.uv));
         let near = near.unwrap_or(face.bounds.map(|[low, _]| low));
-        let charts = (face.periods, *limits);
-        let surface = Turning::new(carrier, charts, tolerance, near, dec)?;
+        let surface = Turning::new(carrier, *charts, tolerance, near, dec)?;
         let mut boundaries = Vec::new();
         for trim in &face.loops {
-            // A band's two rims can come as one loop of two closed edges.
-            let apart = trim.uses.len() > 1
-                && trim.uses.iter().all(|usage| {
-                    let row = &rows[usage.edge];
-                    row.first() == row.last()
-                });
-            let width = if apart { 1 } else { trim.uses.len().max(1) };
-            for uses in trim.uses.chunks(width) {
-                let nodes = boundary(uses, &rows, face)?;
+            // A band's two rims can come as one loop, which then breaks off
+            // between them.
+            let ends = |usage: &DisplayEdgeUse| {
+                let row = &rows[usage.edge];
+                [usage.samples.first(), usage.samples.last()].map(|sample| Some(row[sample?.point]))
+            };
+            for uses in trim.uses.chunk_by(|a, b| ends(a)[1] == ends(b)[0]) {
+                let nodes = boundary(uses, &rows, charts.0)?;
                 if finer {
                     for pair in nodes.windows(2).filter(|pair| pair[0].mesh != pair[1].mesh) {
                         wanted |= bends(&surface, [pair[0].uv, pair[1].uv], chord, dec)?;
@@ -188,8 +209,8 @@ fn pass(
             natural: boundaries.is_empty().then_some(face.bounds),
             boundaries,
             vertex: None,
-            periods: face.periods,
-            limits: *limits,
+            periods: charts.0,
+            limits: charts.1,
             tolerance,
         };
         faces.push((region, surface));
@@ -234,7 +255,7 @@ fn pass(
 fn boundary(
     uses: &[DisplayEdgeUse],
     rows: &[Vec<usize>],
-    face: &DisplayFace<String>,
+    periods: [Option<f64>; 2],
 ) -> Result<Vec<Node>, Refusal> {
     let mut nodes: Vec<Node> = Vec::new();
     for usage in uses {
@@ -248,7 +269,7 @@ fn boundary(
                     return Err(failure("numerical trim loop is not connected"));
                 }
                 for axis in 0..2 {
-                    if let Some(period) = face.periods[axis] {
+                    if let Some(period) = periods[axis] {
                         shift[axis] = ((last.uv[axis] - sample.uv[axis]) / period).round() * period;
                     }
                 }

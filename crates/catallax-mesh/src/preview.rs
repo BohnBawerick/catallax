@@ -13,6 +13,8 @@ mod imported;
 mod numerical;
 mod region;
 mod shell;
+#[cfg(test)]
+mod table;
 mod tolerant;
 mod turning;
 pub use imported::{StepPreview, preview_step};

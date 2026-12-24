@@ -129,10 +129,11 @@ pub use distance_build::spline_prism::OffsetBounds;
 pub use draft_build::ConsumedFace;
 pub use evaluate::{
     BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, HoleEvaluation, HoleRetryEnd,
-    ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt, StandIn, evaluate,
+    ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt, OpenedFiles, StandIn,
+    TolerantEvaluation, evaluate,
     evaluate_certified, evaluate_incremental, evaluate_incremental_outcome,
     evaluate_incremental_with_files, evaluate_numerical, evaluate_numerical_hole,
-    evaluate_with_files, evaluate_with_numerical_hole, fitted_verdict, numerical_hole_eligible,
+    evaluate_with_files, evaluate_outcome_with_opened, evaluate_with_numerical_hole, fitted_verdict, numerical_hole_eligible,
     replay_numerical, result_ancestry, retry_numerical_hole,
 };
 pub use extrude::extrude;

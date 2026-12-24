@@ -6,7 +6,7 @@ use std::sync::Arc;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_recipe::Origin;
 use catallax_shapes as shapes;
-use catallax_topology::{Sense, numerical as n};
+use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, norm, sub, unit};
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
@@ -773,6 +773,122 @@ pub(crate) fn definition(
         edges,
         faces,
     };
+    settle(&mut solid)?;
+    Ok(solid)
+}
+
+/// Reads an exact body: the recipe's own geometry, as a tool or a target.
+pub(crate) fn model(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let geometry = model.geom();
+    let mut solid = Solid::default();
+    let mut vertices: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for id in model.vertices_of_body(body) {
+        dec.charge_work(1)?;
+        vertices.insert(id, solid.vertices.len());
+        solid.vertices.push(Vertex {
+            p: point3(&geometry.position(model.vertex(id).point), dec)?,
+            tol: 0.0,
+        });
+    }
+    let mut edges: BTreeMap<EdgeId, (usize, bool)> = BTreeMap::new();
+    for id in model.edges_of_body(body) {
+        dec.charge_work(4)?;
+        let e = model.edge(id);
+        let with = e.sense == Sense::Same;
+        let known: Vec<usize> = [e.start, e.end]
+            .into_iter()
+            .flatten()
+            .map(|v| vertices[&v])
+            .collect();
+        let curve = match geometry.curve(e.curve) {
+            shapes::Curve::Intersection(cut) => {
+                let pair = cut
+                    .surfaces
+                    .map(|s| exact_surface(geometry.surface(s), dec));
+                let [a, b] = pair;
+                let (a, b) = (a?, b?);
+                let witness = point3(&geometry.position(cut.witness), dec)?;
+                let mut place = super::geom::Bounds::EMPTY;
+                for v in &solid.vertices {
+                    place.take(v.p);
+                }
+                place.take(witness);
+                let place = place.grown(1.0 + place.size());
+                let mut through: Vec<V> = known.iter().map(|v| solid.vertices[*v].p).collect();
+                through.push(witness);
+                let found = super::section::sections(&a, &b, &place, &through, dec)?;
+                let curve = found
+                    .into_iter()
+                    .find(|s| {
+                        through
+                            .iter()
+                            .all(|p| dist(s.curve.point(s.curve.project(*p, 0.0)), *p) < 1e-5)
+                    })
+                    .ok_or_else(|| unread("a tool edge could not be followed"))?
+                    .curve;
+                // The natural direction is the cross product of the two
+                // surfaces' normals, the way the walk runs.
+                let t = curve.project(witness, 0.0);
+                let way = cross(a.foot(witness, None).normal, b.foot(witness, None).normal);
+                if curve.tangent(t).is_some_and(|d| dot(d, way) < 0.0) {
+                    return Err(unread("a tool edge runs against its surfaces"));
+                }
+                curve
+            }
+            other => exact_curve(other, dec)?,
+        };
+        let ends = match known[..] {
+            [a, b] => [a, b],
+            _ => {
+                // A full turn without a vertex starts at its parameter zero.
+                let at = match &curve {
+                    Curve::Spline(s) => curve.point(s.domain()[0]),
+                    _ => curve.point(0.0),
+                };
+                solid.vertices.push(Vertex { p: at, tol: 0.0 });
+                [solid.vertices.len() - 1; 2]
+            }
+        };
+        let (edge, along) = edge_between(curve, ends, with, &solid.vertices, 0.0)?;
+        edges.insert(id, (solid.edges.len(), along));
+        solid.edges.push(edge);
+    }
+    for id in model.faces_of_body(body) {
+        dec.charge_work(4)?;
+        let face = model.face(id);
+        let mut loops = Vec::new();
+        let mut points = Vec::new();
+        for boundary in &face.loops {
+            match model.loop_(*boundary) {
+                Loop::Vertex(v) => points.push(vertices[v]),
+                Loop::Coedges(row) => loops.push(
+                    row.iter()
+                        .map(|c| {
+                            let c = model.coedge(*c);
+                            let (edge, along) = edges[&c.edge];
+                            Use {
+                                edge,
+                                forward: (c.sense == Sense::Same) == along,
+                            }
+                        })
+                        .collect(),
+                ),
+            }
+        }
+        solid.faces.push(Face {
+            surface: Arc::new(exact_surface(geometry.surface(face.surface), dec)?),
+            same: face.sense == Sense::Same,
+            loops,
+            points,
+            origins: origin(id),
+            tol: 0.0,
+        });
+    }
     settle(&mut solid)?;
     Ok(solid)
 }

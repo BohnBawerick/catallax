@@ -104,6 +104,11 @@ impl Chords {
             sag,
         }
     }
+    /// The nearest point of the edge itself.
+    pub fn near_point(&self, edge: &Edge, q: V) -> V {
+        let (_, t) = self.nearest(q);
+        edge.curve.point(edge.curve.refine(q, t, Some(edge.range)))
+    }
     /// The nearest chord point: its distance and parameter.
     pub fn nearest(&self, q: V) -> (f64, f64) {
         let mut best = (f64::INFINITY, self.t[0]);

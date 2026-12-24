@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::{Origin, Role, StepId};
-use catallax_topology::numerical as n;
+use catallax_topology::{BodyId, Model, numerical as n};
 
 use super::{
     ToleranceOptions, admission,
@@ -31,6 +31,7 @@ use super::{
 };
 
 mod boolean;
+mod drill;
 mod geom;
 mod read;
 mod roots;
@@ -39,6 +40,7 @@ mod solid;
 mod write;
 
 pub use boolean::Kind as BooleanKind;
+pub use drill::DrillBand;
 
 use solid::{Solid, refuse};
 
@@ -133,22 +135,61 @@ impl EditSolid {
         })
     }
 
-    /// Reads one closed shell from its definition. Its entities are taken as
-    /// exact.
-    pub fn of_definition(
-        body: &n::NumericalDefinition,
-        origins: &dyn Fn(&str) -> Vec<Origin>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
+    /// Reads an exact body of a model, with its faces' origins.
+    pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {
-            solid: read::definition(body, &|_, _| 0.0, origins, dec)?,
+            solid: read::model(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
         })
     }
 
-    /// Adds another body's lumps beside this one's, without a check that they
-    /// are apart.
-    pub fn beside(&mut self, other: &Self) {
-        self.solid.append(&other.solid);
+    /// A drill's shape from a point along a direction. `None` where the
+    /// bands have no length.
+    pub fn drill(
+        point: [f64; 3],
+        direction: [f64; 3],
+        reference: [f64; 3],
+        bands: &[DrillBand],
+    ) -> Option<Self> {
+        drill::solid(point, direction, reference, bands).map(|solid| Self { solid })
+    }
+
+    /// The image under a rotation or reflection, given by its rows, and a
+    /// shift. `origin` names a copied face from its source's origin.
+    pub fn placed(
+        &self,
+        rows: [[f64; 3]; 3],
+        shift: [f64; 3],
+        origin: &dyn Fn(&Origin) -> Origin,
+    ) -> Self {
+        let mut solid = self.solid.placed(&geom::Map { rows, shift });
+        for face in &mut solid.faces {
+            for own in &mut face.origins {
+                *own = origin(own);
+            }
+        }
+        Self { solid }
+    }
+
+    /// Joins another body: beside this one where the two are apart, and as
+    /// their union where they meet.
+    pub fn joined(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        let bounds = [
+            solid::Read::new(&self.solid, dec)?.bounds,
+            solid::Read::new(&other.solid, dec)?.bounds,
+        ];
+        let reach = 1e-6 + self.tolerance_mm() + other.tolerance_mm();
+        if bounds[0].grown(reach).meets(&bounds[1]) {
+            return self.boolean(other, BooleanKind::Unite, dec);
+        }
+        let mut solid = self.solid.clone();
+        solid.append(&other.solid);
+        Ok(Self { solid })
+    }
+
+    /// The least and greatest corner of the body.
+    pub fn bounds(&self, dec: &mut Decider) -> Result<[[f64; 3]; 2], Refusal> {
+        let b = solid::Read::new(&self.solid, dec)?.bounds;
+        Ok([b.low, b.high])
     }
 
     /// The Boolean of two solids.
@@ -166,6 +207,37 @@ impl EditSolid {
     /// The largest tolerance stored on the body, in millimetres.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.tolerance()
+    }
+
+    /// The origins of each face.
+    pub fn origins(&self) -> impl Iterator<Item = &[Origin]> {
+        self.solid.faces.iter().map(|face| face.origins.as_slice())
+    }
+
+    /// The first origins of the two faces that meet at the edge nearest a
+    /// point.
+    pub fn edge_near(&self, p: [f64; 3]) -> Option<[Origin; 2]> {
+        let mut users: Vec<Vec<usize>> = vec![Vec::new(); self.solid.edges.len()];
+        for (i, face) in self.solid.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push(i);
+            }
+        }
+        let mut best: Option<(f64, usize)> = None;
+        for (i, e) in self.solid.edges.iter().enumerate() {
+            if users[i].len() != 2 || users[i][0] == users[i][1] {
+                continue;
+            }
+            let gap = geom::dist(solid::Chords::of(e, 1e-3).near_point(e, p), p);
+            if best.is_none_or(|b| gap < b.0) {
+                best = Some((gap, i));
+            }
+        }
+        let [a, b] = users[best?.1][..] else { return None };
+        Some([
+            self.solid.faces[a].origins.first()?.clone(),
+            self.solid.faces[b].origins.first()?.clone(),
+        ])
     }
 
     /// The number of faces.

@@ -13,6 +13,9 @@ pub enum EvaluatedApplicationOutcome {
     Exact(EvaluatedApplicationBody),
     /// Numerical geometry with declared tolerance and scoped evidence.
     Numerical(Arc<NumericalApplicationBody>),
+    /// A recipe on an imported part that is not exact, with its stated
+    /// tolerance. Its body is an opened file, read as any import is.
+    Tolerant(Arc<catallax_features::TolerantEvaluation>),
 }
 
 /// Retained numerical geometry, authored controls and canonical face origins.

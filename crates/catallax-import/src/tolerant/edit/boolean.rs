@@ -306,7 +306,16 @@ impl<'a> Work<'a> {
                     |at: &[f64; 2]| dist(edges[0].curve.point(at[0]), edges[1].curve.point(at[1]));
                 found.sort_by(|x, y| gap(x).total_cmp(&gap(y)));
                 found.retain(|[s, _]| {
-                    let new = !met.iter().any(|m| together(edges, [*s, *m], reach));
+                    let turn = edges[0].curve.period();
+                    let turn = turn.filter(|_| edges[0].ends[0] == edges[0].ends[1]);
+                    let beside = |p: V| {
+                        let c = &edges[1].curve;
+                        let middle = 0.5 * (edges[1].range[0] + edges[1].range[1]);
+                        dist(c.point(c.project(p, middle)), p) <= reach
+                    };
+                    let new = !met
+                        .iter()
+                        .any(|m| one_contact(&edges[0].curve, [*s, *m], turn, beside));
                     if new {
                         met.push(*s);
                     }
@@ -351,14 +360,21 @@ impl<'a> Work<'a> {
                         continue;
                     }
                     let (curve, range) = (Arc::clone(&e.curve), e.range);
+                    let closed = e.ends[0] == e.ends[1];
                     for hit in roots::crossings(&curve, range, &surface, reach) {
                         let p = curve.point(hit.t);
+                        let turn = curve.period().filter(|_| closed);
                         let near = self.paves[side][edge]
                             .iter()
-                            .map(|(_, v)| self.stand(*v))
-                            .find(|v| {
-                                dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
-                            });
+                            .map(|(t, v)| (*t, self.stand(*v)))
+                            .find(|(t, v)| {
+                                let gap = dist(self.vertices[*v].p, p);
+                                gap <= reach + self.vertices[*v].tol
+                                    || one_contact(&curve, [hit.t, *t], turn, |p| {
+                                        surface.foot(p, None).signed.abs() <= reach
+                                    })
+                            })
+                            .map(|(_, v)| v);
                         let place = self.reads[other].place(face, p, reach);
                         // An edge that touches a face from one side is a point
                         // of both: the faces beside the edge cross the other
@@ -425,19 +441,17 @@ impl<'a> Work<'a> {
     }
 }
 
-/// Whether two edges stay within a distance of each other from one parameter
-/// of the first to another. Edges that touch at an angle of nothing are that
-/// near over a stretch, and the whole stretch is one contact.
-fn together([a, b]: [&Edge; 2], [s, m]: [f64; 2], reach: f64) -> bool {
-    let near = |to: f64| {
-        (1..=4).all(|k| {
-            let p = a.curve.point(s + (to - s) * f64::from(k) / 4.0);
-            let t = b.curve.project(p, 0.5 * (b.range[0] + b.range[1]));
-            dist(b.curve.point(t), p) <= reach
-        })
-    };
-    let turn = a.curve.period().filter(|_| a.ends[0] == a.ends[1]);
-    near(m) || turn.is_some_and(|turn| near(m + turn) || near(m - turn))
+/// Whether a curve stays near something from one parameter to another. A curve
+/// that touches at an angle of nothing is within the tolerance over a stretch,
+/// and the whole stretch is one contact. `turn` is the period of a closed edge.
+fn one_contact(
+    curve: &Curve,
+    [from, to]: [f64; 2],
+    turn: Option<f64>,
+    near: impl Fn(V) -> bool,
+) -> bool {
+    let all = |to: f64| (0..=4).all(|k| near(curve.point(from + (to - from) * f64::from(k) / 4.0)));
+    all(to) || turn.is_some_and(|turn| all(to + turn) || all(to - turn))
 }
 
 /// The least distance of two chords and where on each it is.
@@ -727,7 +741,8 @@ fn regions(
             .loops
             .push(cycle.clone());
     }
-    for p in points {
+    // The apex of a cone where a curve ends is a corner of the parts beside it.
+    for p in points.iter().filter(|p| !leave.contains_key(p)) {
         let q = vertices[*p].p;
         let seen = chart
             .seen(q)

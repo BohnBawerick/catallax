@@ -292,6 +292,26 @@ impl<'a> Work<'a> {
                         }
                     }
                 }
+                let edges = [&self.reads[0].solid.edges[a], &self.reads[1].solid.edges[b]];
+                // The points of both so far, and the closest crossing first.
+                let mut met: Vec<f64> = self.paves[0][a]
+                    .iter()
+                    .filter(|(_, v)| {
+                        let v = self.stand(*v);
+                        self.paves[1][b].iter().any(|(_, w)| self.stand(*w) == v)
+                    })
+                    .map(|(s, _)| *s)
+                    .collect();
+                let gap =
+                    |at: &[f64; 2]| dist(edges[0].curve.point(at[0]), edges[1].curve.point(at[1]));
+                found.sort_by(|x, y| gap(x).total_cmp(&gap(y)));
+                found.retain(|[s, _]| {
+                    let new = !met.iter().any(|m| together(edges, [*s, *m], reach));
+                    if new {
+                        met.push(*s);
+                    }
+                    new
+                });
                 for [s, t] in found {
                     let p = self.reads[0].solid.edges[a].curve.point(s);
                     let q = self.reads[1].solid.edges[b].curve.point(t);
@@ -403,6 +423,21 @@ impl<'a> Work<'a> {
         }
         out
     }
+}
+
+/// Whether two edges stay within a distance of each other from one parameter
+/// of the first to another. Edges that touch at an angle of nothing are that
+/// near over a stretch, and the whole stretch is one contact.
+fn together([a, b]: [&Edge; 2], [s, m]: [f64; 2], reach: f64) -> bool {
+    let near = |to: f64| {
+        (1..=4).all(|k| {
+            let p = a.curve.point(s + (to - s) * f64::from(k) / 4.0);
+            let t = b.curve.project(p, 0.5 * (b.range[0] + b.range[1]));
+            dist(b.curve.point(t), p) <= reach
+        })
+    };
+    let turn = a.curve.period().filter(|_| a.ends[0] == a.ends[1]);
+    near(m) || turn.is_some_and(|turn| near(m + turn) || near(m - turn))
 }
 
 /// The least distance of two chords and where on each it is.
@@ -913,25 +948,7 @@ fn pair(
         };
         for other in others {
             let q = &work.pieces[*other];
-            let reach = JOIN * 4.0 + p.tol + q.tol;
-            let near = [0.3, 0.5, 0.7].into_iter().all(|s| {
-                let at = p.curve.point(p.range[0] + s * (p.range[1] - p.range[0]));
-                let t = q.curve.project(at, 0.5 * (q.range[0] + q.range[1]));
-                let t = t.clamp(q.range[0], q.range[1]);
-                dist(q.curve.point(t), at) <= reach
-            });
-            if near {
-                let same = if p.ends[0] == p.ends[1] {
-                    let (a, b) = (
-                        p.curve.tangent(p.range[0]).unwrap_or([0.0; 3]),
-                        q.curve
-                            .tangent(q.curve.project(p.curve.point(p.range[0]), q.range[0]))
-                            .unwrap_or([0.0; 3]),
-                    );
-                    dot(a, b) > 0.0
-                } else {
-                    p.ends == q.ends
-                };
+            if let Some(same) = runs_with(p, q) {
                 stands[*piece] = (*other, same);
                 shared.extend([*piece, *other]);
                 break;
@@ -1103,12 +1120,28 @@ fn pair(
                             for (range, ends) in
                                 [(pieces[0], [ends[0], v]), (pieces[1], [v, ends[1]])]
                             {
-                                add_section(&mut work, &mut inner, [a, b], &curve, range, ends);
+                                add_section(
+                                    &mut work,
+                                    &parts,
+                                    &mut inner,
+                                    [a, b],
+                                    &curve,
+                                    range,
+                                    ends,
+                                );
                             }
                             continue;
                         }
                     }
-                    add_section(&mut work, &mut inner, [a, b], &curve, pieces[0], ends);
+                    add_section(
+                        &mut work,
+                        &parts,
+                        &mut inner,
+                        [a, b],
+                        &curve,
+                        pieces[0],
+                        ends,
+                    );
                 }
             }
         }
@@ -1243,9 +1276,41 @@ fn pair(
     Ok(Outcome::Joined(out))
 }
 
+/// Whether a piece runs along another from end to end, and if so whether both
+/// go the same way.
+fn runs_with(p: &Piece, q: &Piece) -> Option<bool> {
+    if p.ends != q.ends && p.ends != [q.ends[1], q.ends[0]] {
+        return None;
+    }
+    let reach = JOIN * 4.0 + p.tol + q.tol;
+    let near = [0.3, 0.5, 0.7].into_iter().all(|s| {
+        let at = p.curve.point(p.range[0] + s * (p.range[1] - p.range[0]));
+        let t = q.curve.project(at, 0.5 * (q.range[0] + q.range[1]));
+        let t = t.clamp(q.range[0], q.range[1]);
+        dist(q.curve.point(t), at) <= reach
+    });
+    near.then(|| {
+        if p.ends[0] == p.ends[1] {
+            let (a, b) = (
+                p.curve.tangent(p.range[0]).unwrap_or([0.0; 3]),
+                q.curve
+                    .tangent(q.curve.project(p.curve.point(p.range[0]), q.range[0]))
+                    .unwrap_or([0.0; 3]),
+            );
+            dot(a, b) > 0.0
+        } else {
+            p.ends == q.ends
+        }
+    })
+}
+
 /// Adds one piece of a shared curve to both faces, where it is inside both.
+/// Where an edge already runs there, such as the seam of a drill in a wall it
+/// halves, the edge's own piece is the shared one: two pieces in one place
+/// have no order round their ends.
 fn add_section(
     work: &mut Work<'_>,
+    parts: &[Vec<Vec<usize>>; 2],
     inner: &mut [Vec<BTreeSet<usize>>; 2],
     [a, b]: [usize; 2],
     curve: &Arc<Curve>,
@@ -1269,9 +1334,26 @@ fn add_section(
     if work.reads[0].place(a, middle, reach) == Place::In
         && work.reads[1].place(b, middle, reach) == Place::In
     {
-        inner[0][a].insert(work.pieces.len());
-        inner[1][b].insert(work.pieces.len());
-        work.pieces.push(piece);
+        let there = inner[0][a]
+            .iter()
+            .chain(&inner[1][b])
+            .copied()
+            .find(|i| runs_with(&piece, &work.pieces[*i]).is_some());
+        let own = there.unwrap_or(work.pieces.len());
+        if there.is_none() {
+            work.pieces.push(piece);
+        }
+        for (side, face) in [(0, a), (1, b)] {
+            // A face's own boundary, a seam too, cuts it as it is.
+            let bounds = work.reads[side].solid.faces[face]
+                .loops
+                .iter()
+                .flatten()
+                .any(|u| parts[side][u.edge].contains(&own));
+            if !bounds {
+                inner[side][face].insert(own);
+            }
+        }
     }
 }
 

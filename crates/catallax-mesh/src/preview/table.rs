@@ -308,9 +308,12 @@ impl Circle {
     }
 }
 
+/// A control point in a half plane, or across the axis, with its weight.
+type Weighted = ([f64; 2], f64);
+
 /// The control points of an outline and their weights and knots, over the whole
 /// surface.
-fn profile(outline: Outline, rims: Rims) -> (Vec<([f64; 2], f64)>, usize, Vec<f64>) {
+fn profile(outline: Outline, rims: Rims) -> (Vec<Weighted>, usize, Vec<f64>) {
     match outline {
         Outline::Line { .. } => {
             let Rims::Parallels(low, high) = rims else {
@@ -356,7 +359,7 @@ fn arc_knots(quarters: i32) -> Vec<f64> {
 }
 
 /// The control points of a full circle about the axis, of radius one.
-fn round() -> Vec<([f64; 2], f64)> {
+fn round() -> Vec<Weighted> {
     (0..=8)
         .map(|i| {
             let (sin, cos) = (f64::from(i) * TAU / 8.0).sin_cos();
@@ -678,14 +681,14 @@ fn description(cell: &Cell, flag: bool, chord: f64) -> DisplayDescription<String
                     let [low, high] = [ends[0].0[1], ends[1].0[1]];
                     (whole[1] - low) / (high - low)
                 }
-                Outline::Circle { major, .. } if major == 0.0 => arc_parameter(whole[1] + 90.0),
+                Outline::Circle { major: 0.0, .. } => arc_parameter(whole[1] + 90.0),
                 Outline::Circle { .. } => arc_parameter(whole[1]),
             };
             [arc_parameter(whole[0]), v]
         }
     };
     let (surface, periods) = match (cell.form, cell.outline) {
-        (Form::Plain, Outline::Line { radius, slope }) if slope == 0.0 => (
+        (Form::Plain, Outline::Line { radius, slope: 0.0 }) => (
             DisplaySurface::Cylinder { frame, radius },
             [Some(1.0), None],
         ),
@@ -699,7 +702,7 @@ fn description(cell: &Cell, flag: bool, chord: f64) -> DisplayDescription<String
             },
             [Some(1.0), None],
         ),
-        (Form::Plain, Outline::Circle { major, minor }) if major == 0.0 => (
+        (Form::Plain, Outline::Circle { major: 0.0, minor }) => (
             DisplaySurface::Sphere {
                 frame,
                 radius: minor,
@@ -993,16 +996,7 @@ fn drawn_right(route: Route) {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(cell) = cells.get(i) else { break };
-                    let start = std::time::Instant::now();
-                    let fault = cell.fault();
-                    eprintln!(
-                        "TIME {:?} {:?} {:?} {}",
-                        cell.route,
-                        cell.form,
-                        cell.outline,
-                        start.elapsed().as_millis()
-                    );
-                    if let Some(fault) = fault {
+                    if let Some(fault) = cell.fault() {
                         wrong
                             .lock()
                             .unwrap()

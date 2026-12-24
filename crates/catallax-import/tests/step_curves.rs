@@ -422,6 +422,47 @@ fn a_ring_that_touches_itself_imports_exactly() {
     ));
 }
 
+/// The dimpled top of a ring of radii 3 and 5 that crosses itself: from a rim
+/// over the ring and down to its axis, where its outer part has no smooth
+/// surface. Read as exact it measured 923.55 for 211.98, so it is refused,
+/// whether written as the degenerate ring with one rim or as a revolved arc
+/// with a seam to the axis.
+#[test]
+fn a_ring_face_that_reaches_its_axis_is_refused() {
+    for revolved in [false, true] {
+        let mut f = File::default();
+        let rim = f.rim(3., 7.);
+        let mut bound = vec![(rim, true)];
+        let dome = if revolved {
+            let (from, to) = (f.vertex([7., 0., 3.]), f.vertex([0., 0., 4.]));
+            let circle = f.on("CIRCLE", [[3., 0., 0.], [0., -1., 0.], X], "5.");
+            let seam = f.edge(from, to, circle);
+            bound.extend([(seam, true), (seam, false)]);
+            let trim = [0.75f64.atan(), (-0.6f64).acos()];
+            swept(&mut f, [3., 0., 0.], 5., trim, true)
+        } else {
+            f.on(
+                "DEGENERATE_TOROIDAL_SURFACE",
+                [[0., 0., 0.], Z, X],
+                "3.,5.,.T.",
+            )
+        };
+        let floor = f.on("PLANE", [[0., 0., 3.], DOWN, X], "");
+        let faces = [
+            f.face(dome, &[bound], true),
+            f.face(floor, &[vec![(rim, false)]], true),
+        ];
+        let source = f.solid(&faces);
+        let refusal = import(&source).1.map(|imported| imported.bodies.len());
+        assert!(
+            matches!(&refusal, Err(ImportRefusal::Unsupported { type_name, .. })
+                if type_name.contains("reaches its axis")),
+            "{refusal:?}"
+        );
+        assert!(!opens_certified(&source));
+    }
+}
+
 /// The surface an arc of a circle in the xz plane sweeps about the z axis.
 fn swept(f: &mut File, centre: P, radius: f64, trim: [f64; 2], forward: bool) -> usize {
     let circle = f.on("CIRCLE", [centre, [0., -1., 0.], X], &format!("{radius:?}"));

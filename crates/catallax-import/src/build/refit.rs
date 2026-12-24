@@ -100,15 +100,12 @@ fn boundary(face: &Face) -> Result<Vec<&OrientedEdge>, ImportRefusal> {
 }
 
 fn vertices<'f>(edges: &[&'f OrientedEdge]) -> Vec<&'f Vec3> {
-    let mut out: Vec<&Vec3> = Vec::new();
-    for edge in edges {
-        for p in [&edge.start.point, &edge.end.point] {
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
-    }
-    out
+    let mut seen = BTreeSet::new();
+    edges
+        .iter()
+        .flat_map(|edge| [&edge.start.point, &edge.end.point])
+        .filter(|p| seen.insert(*p))
+        .collect()
 }
 
 /// The plane through a flat's vertices, facing the way the written one does.
@@ -240,6 +237,8 @@ struct Work<'f> {
     /// Written vertices no carrier is held to: they are placed where their
     /// edges and faces meet instead.
     loose: BTreeSet<&'f Vec3>,
+    /// How many faces have a corner at each written vertex.
+    corners: BTreeMap<&'f Vec3, usize>,
 }
 
 impl<'f> Work<'f> {
@@ -255,28 +254,29 @@ impl<'f> Work<'f> {
     /// faces is only there by its written place, so the flat goes through
     /// those. When it cannot, it stays as written and all its corners come
     /// loose.
-    fn fit_anchored(&mut self, face: usize, written: &Placement, mut points: Vec<&'f Vec3>) {
-        let faces_at = |p: &Vec3| {
-            self.edges
-                .iter()
-                .filter(|edges| {
-                    edges
-                        .iter()
-                        .any(|edge| edge.start.point == *p || edge.end.point == *p)
-                })
-                .count()
-        };
+    fn fit_anchored(
+        &mut self,
+        face: usize,
+        written: &Placement,
+        mut points: Vec<&'f Vec3>,
+        dec: &mut Decider,
+    ) -> Option<()> {
+        // The order, the search for a turn and the corners left off each pass
+        // over the vertices.
+        dec.charge_work(3 * points.len() as u64).ok()?;
+        let faces_at = |p: &Vec3| self.corners.get(p).copied().unwrap_or(0);
         points.sort_by_cached_key(|p| std::cmp::Reverse(faces_at(p)));
-        // The fewest corners, most tied ones first, that turn the flat.
-        let fit = (3..=points.len())
-            .find(|&count| {
-                let [first, second, rest @ ..] = &points[..count] else {
-                    return false;
-                };
+        // The fewest corners, most tied ones first, that turn the flat: those
+        // up to the first one off the line through the leading two.
+        let fit = match points.as_slice() {
+            [first, second, rest @ ..] => {
                 let side = sub(second, first);
-                rest.iter().any(|p| !is_zero(&cross(&side, &sub(p, first))))
-            })
-            .and_then(|count| fit_plane(written, &points[..count]));
+                rest.iter()
+                    .position(|p| !is_zero(&cross(&side, &sub(p, first))))
+                    .and_then(|at| fit_plane(written, &points[..at + 3]))
+            }
+            _ => None,
+        };
         let off: Vec<&'f Vec3> = match &fit {
             Some(Fit::Plane { origin, normal }) => points
                 .iter()
@@ -292,6 +292,7 @@ impl<'f> Work<'f> {
             }
             _ => self.loose.extend(points),
         }
+        Some(())
     }
 
     /// Fits every flat and cylinder through its firm vertices. A flat or
@@ -312,7 +313,7 @@ impl<'f> Work<'f> {
                 }
                 match fit_plane(p, &points) {
                     Some(fit) => self.fits[i] = fit,
-                    None => self.fit_anchored(i, p, points),
+                    None => self.fit_anchored(i, p, points, dec)?,
                 }
             }
             self.fit_cylinders(dec)?;
@@ -622,6 +623,7 @@ pub(crate) fn refit(
         users: BTreeMap::new(),
         fits: vec![Fit::Written; faces.len()],
         loose: BTreeSet::new(),
+        corners: BTreeMap::new(),
     };
     for (i, face) in faces.iter().enumerate() {
         if matches!(face.surface, Surface::BSpline(_) | Surface::Retained(_)) {
@@ -640,6 +642,9 @@ pub(crate) fn refit(
             if !users.contains(&i) {
                 users.push(i);
             }
+        }
+        for p in vertices(&edges) {
+            *work.corners.entry(p).or_default() += 1;
         }
         work.edges.push(edges);
     }
@@ -787,4 +792,43 @@ pub(crate) fn refit(
         },
         tolerances,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    /// A flat with one corner off a long straight side: the search for the
+    /// corners that turn it must pass the whole side, and be charged for it.
+    #[test]
+    fn the_search_for_a_turning_corner_is_charged() {
+        let q = |v: i64| Rational::from_i64(v);
+        let written = Placement {
+            origin: [q(0), q(0), q(0)],
+            axis: [q(0), q(0), q(1)],
+            ref_dir: [q(1), q(0), q(0)],
+        };
+        let mut corners: Vec<Vec3> = (0..1000).map(|x| [q(x), q(0), q(0)]).collect();
+        corners.push([q(0), q(1), q(0)]);
+        corners.push([q(1), q(1), q(1)]);
+        let search = |limit| {
+            let mut work = Work {
+                faces: &[],
+                edges: Vec::new(),
+                users: BTreeMap::new(),
+                fits: vec![Fit::Written],
+                loose: BTreeSet::new(),
+                corners: BTreeMap::new(),
+            };
+            with_operation_budget(limit, || {
+                let points = corners.iter().collect();
+                work.fit_anchored(0, &written, points, &mut Decider::default())
+            })
+        };
+        let (found, work) = search(20_000_000);
+        assert!(found.is_some() && !work.exhausted);
+        assert!(work.used >= corners.len() as u64, "{}", work.used);
+        assert!(search(corners.len() as u64).0.is_none());
+    }
 }

@@ -957,6 +957,9 @@ impl Builder<'_> {
                 "ADVANCED_FACE (no bounds)",
             )));
         }
+        if !self.scratch && matches!(face.surface, Surface::TorusSheet(..)) {
+            check_off_axis(face).map_err(at_face)?;
+        }
         let id = self.model.add_named_face(
             Face {
                 surface,
@@ -1197,6 +1200,71 @@ fn on_closed_surface(surface: &Surface, p: &Vec3) -> bool {
         Surface::Torus(c, major, minor) => on_torus(c, major, minor, p),
         _ => false,
     }
+}
+
+/// A self-touching ring's outer part has no smooth surface on the ring's axis,
+/// so its face must stay clear of it. The only edges it takes are circles about
+/// that axis, and between circles it is clear of the axis only as the band from
+/// one to another. With any other number of rims, or with two turned to keep
+/// what lies outside them, the face reaches the axis, where the volume would
+/// come out wrong.
+fn check_off_axis(face: &StepFace) -> Result<(), ImportRefusal> {
+    let refused = || {
+        unsupported(
+            &face.name,
+            "ADVANCED_FACE (a ring that touches itself, on a face that reaches its axis)",
+        )
+    };
+    let Surface::TorusSheet(ring, major, _) = &face.surface else {
+        return Ok(());
+    };
+    // Each rim's height along the axis, its radius past the major radius, and
+    // whether it runs counterclockwise about the axis.
+    let mut rims = Vec::new();
+    for bound in &face.loops {
+        for chain in Builder::chains(&face.name, bound.orientation, &bound.edges)? {
+            let mut rim: Option<(Rational, Rational, bool)> = None;
+            for (edge, forward) in chain {
+                let Curve::Circle(circle, radius) = &edge.curve else {
+                    return Err(refused());
+                };
+                let turns = dot(&circle.axis, &ring.axis).sign();
+                let next = (
+                    dot(&sub(&circle.origin, &ring.origin), &ring.axis),
+                    radius - major,
+                    (turns == catallax_numbers::Sign::Positive)
+                        == (forward == edge.curve_same_sense),
+                );
+                if rim.as_ref().is_some_and(|(.., ccw)| *ccw != next.2) {
+                    return Err(refused());
+                }
+                rim = Some(next);
+            }
+            rims.extend(rim);
+        }
+    }
+    let [a, b] = &rims[..] else {
+        return Err(refused());
+    };
+    // Lower and upper by the angle round the tube, which runs from below the
+    // ring's middle plane, over its outer equator, to above it.
+    let side = |rim: &(Rational, Rational, bool)| rim.0.cmp(&Rational::zero());
+    let order = side(a).cmp(&side(b)).then_with(|| match side(a) {
+        std::cmp::Ordering::Greater => b.1.cmp(&a.1),
+        std::cmp::Ordering::Less => a.1.cmp(&b.1),
+        std::cmp::Ordering::Equal => std::cmp::Ordering::Equal,
+    });
+    let (low, high) = match order {
+        std::cmp::Ordering::Less => (a, b),
+        std::cmp::Ordering::Greater => (b, a),
+        std::cmp::Ordering::Equal => return Err(refused()),
+    };
+    // A face lies to the left of its rim, seen from outside: above a
+    // counterclockwise one when it looks away from the tube's centre.
+    if low.2 != face.same_sense || high.2 == face.same_sense {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// Exact test that the edge's curve lies on the face's surface.

@@ -719,10 +719,19 @@ fn request_splits(
 /// Where along `axis` to cut a band whose first rim starts at `start`, so that
 /// the seam runs clear of the band's own holes. The first rim's start serves
 /// when no hole spans it. Otherwise the seam goes through the middle of the
-/// widest stretch no hole spans, and each hole moves by whole turns to lie
-/// between the seam and its copy one turn on. Holes that leave no stretch free
-/// keep the start.
-fn clear_of_holes(start: f64, axis: usize, period: f64, holes: &mut [Vec<Node>]) -> f64 {
+/// widest stretch no hole spans; holes that leave no stretch free keep the
+/// start. Either way each hole then moves by whole turns to lie between the
+/// seam and its copy one turn on, which is the turn the band is drawn on.
+fn clear_of_holes(
+    start: f64,
+    axis: usize,
+    period: f64,
+    holes: &mut [Vec<Node>],
+    dec: &mut Decider,
+) -> Result<f64, Refusal> {
+    // Every hole is read, and each hole's end is held against every other.
+    let nodes: usize = holes.iter().map(Vec::len).sum();
+    dec.charge_traversal(nodes as u64 + (holes.len() as u64).pow(2))?;
     let spans: Vec<[f64; 2]> = holes
         .iter()
         .map(|hole| {
@@ -735,23 +744,23 @@ fn clear_of_holes(start: f64, axis: usize, period: f64, holes: &mut [Vec<Node>])
         .collect();
     let past = |from: f64, u: f64| (u - from).rem_euclid(period);
     let spanned = |u: f64| spans.iter().any(|[low, high]| past(*low, u) <= high - low);
-    if !spanned(start) {
-        return start;
-    }
     // A free stretch starts where a hole ends and runs to the next hole.
-    let widest = spans
-        .iter()
-        .map(|[_, end]| {
-            let width = spans
-                .iter()
-                .map(|[low, _]| past(*end, *low))
-                .fold(period, f64::min);
-            (width, end + width * 0.5)
-        })
-        .filter(|(width, middle)| *width > 0.0 && !spanned(*middle))
-        .max_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((_, cut)) = widest else {
-        return start;
+    let widest = || {
+        spans
+            .iter()
+            .map(|[_, end]| {
+                let width = spans
+                    .iter()
+                    .map(|[low, _]| past(*end, *low))
+                    .fold(period, f64::min);
+                (width, end + width * 0.5)
+            })
+            .filter(|(width, middle)| *width > 0.0 && !spanned(*middle))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let cut = match spanned(start).then(widest).flatten() {
+        Some((_, cut)) => cut,
+        None => start,
     };
     for (hole, [low, _]) in holes.iter_mut().zip(&spans) {
         let shift = -((low - cut) / period).floor() * period;
@@ -759,7 +768,7 @@ fn clear_of_holes(start: f64, axis: usize, period: f64, holes: &mut [Vec<Node>])
             node.uv[axis] += shift;
         }
     }
-    cut
+    Ok(cut)
 }
 
 // Cut two noncontractible rims along one common source-parameter seam. The
@@ -792,7 +801,7 @@ fn cut_band(
         return Err(failure("periodic rim has no finite winding"));
     }
     let start = rims[0][0].uv[axis];
-    let cut = clear_of_holes(start, axis, period, holes);
+    let cut = clear_of_holes(start, axis, period, holes, dec)?;
     // A coarse pass cuts each rim at its nearest station, unless the seam had
     // to move into a stretch that may be narrower than a station.
     let at_stations = grid.is_some() && cut.to_bits() == start.to_bits();
@@ -1561,6 +1570,34 @@ fn build_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finding_a_clear_seam_is_charged() {
+        let hole = |at: f64| {
+            [at - 0.1, at + 0.1]
+                .map(|u| Node {
+                    uv: [u, 0.0],
+                    mesh: 0,
+                })
+                .to_vec()
+        };
+        let mut holes: Vec<Vec<Node>> = (0..100).map(|i| hole(f64::from(i) * 0.06)).collect();
+        let search = |limit, holes: &mut [Vec<Node>]| {
+            catallax_numbers::with_operation_budget(limit, || {
+                clear_of_holes(
+                    0.0,
+                    0,
+                    std::f64::consts::TAU,
+                    holes,
+                    &mut Decider::default(),
+                )
+            })
+        };
+        // Each hole is held against every other one.
+        assert!(search(100 * 100, &mut holes).0.is_err());
+        let (cut, work) = search(20_000_000, &mut holes);
+        assert!(cut.is_ok() && work.used > 100 * 100, "{}", work.used);
+    }
 
     /// Two straight degree-one splines between the same two vertices, 1.5 um
     /// apart, which admission welds into one edge.

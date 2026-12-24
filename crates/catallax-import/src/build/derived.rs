@@ -163,6 +163,18 @@ pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option
     derived
 }
 
+/// The refit these faces are built from now, `None` when they are built from
+/// what is written. A verdict proved on one does not hold for another.
+pub(crate) fn refit_of(faces: &[StepFace]) -> Option<Rc<Derived>> {
+    KEPT.with(|kept| {
+        kept.borrow()
+            .as_ref()?
+            .iter()
+            .find(|(seen, _, refit)| *refit && seen.as_slice() == faces)
+            .and_then(|(_, derived, _)| derived.clone())
+    })
+}
+
 /// Builds these faces from their refit until [`forget_refits`] or the end of
 /// the outermost scope.
 pub(crate) fn keep_refit(faces: &[StepFace], derived: Derived) {

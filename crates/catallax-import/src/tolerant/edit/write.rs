@@ -420,6 +420,21 @@ fn trace(
         }
         nodes = more;
     }
+    if std::env::var("DEBUG").is_ok() {
+        let fit = Spline::hermite(&nodes);
+        let k = format!("{surface:?}");
+        let c = format!("{:?}", e.curve);
+        eprintln!("trace {} edge {} range {:?} nodes {}", &k[..k.len().min(200)], &c[..c.len().min(900)], e.range, nodes.len());
+        for pair in nodes.windows(2) {
+            let t = 0.5 * (pair[0].0 + pair[1].0);
+            let uv = fit.at(t).0;
+            let foot = read(t, uv);
+            let off = dist(surface.point(uv), surface.point(foot));
+            if off > 1e-6 {
+                eprintln!("  t {t} uv {uv:?} foot {foot:?} off {off} d {:?}", pair[0].2);
+            }
+        }
+    }
     Err(refuse(
         "tolerant.trace",
         "an edge does not follow its face closely enough",

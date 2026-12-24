@@ -486,9 +486,13 @@ pub(crate) struct Patch {
     pub samples: Samples,
 }
 
-/// Points of a patch that a search for a foot starts from, read once.
+/// Points of a patch that a search for a foot starts from, and whether the
+/// patch closes on itself in each direction. Read once.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Samples(std::sync::OnceLock<Vec<(Uv, V)>>);
+pub(crate) struct Samples {
+    points: std::sync::OnceLock<Vec<(Uv, V)>>,
+    closed: std::sync::OnceLock<[bool; 2]>,
+}
 
 impl PartialEq for Samples {
     /// They follow from the patch, so they never tell two patches apart.
@@ -541,13 +545,17 @@ impl Patch {
 }
 
 impl Patch {
-    /// Whether the patch meets itself along the two borders of a direction.
-    pub fn closed(&self, i: usize) -> bool {
-        let d = self.domain();
-        [0.2, 0.5, 0.8].into_iter().all(|s| {
-            let t = d[1 - i][0] + s * (d[1 - i][1] - d[1 - i][0]);
-            let at = |x: f64| if i == 0 { [x, t] } else { [t, x] };
-            dist(self.at(at(d[i][0])).0, self.at(at(d[i][1])).0) < 1e-6
+    /// Whether the patch meets itself along the two borders of each direction.
+    pub fn closed(&self) -> [bool; 2] {
+        *self.samples.closed.get_or_init(|| {
+            let d = self.domain();
+            [0, 1].map(|i| {
+                [0.2, 0.5, 0.8].into_iter().all(|s| {
+                    let t = d[1 - i][0] + s * (d[1 - i][1] - d[1 - i][0]);
+                    let at = |x: f64| if i == 0 { [x, t] } else { [t, x] };
+                    dist(self.at(at(d[i][0])).0, self.at(at(d[i][1])).0) < 1e-6
+                })
+            })
         })
     }
     /// The same closed surface with its borders in direction `i` moved to
@@ -627,7 +635,7 @@ impl Patch {
     }
     /// The parameters of the sample nearest a point.
     fn near(&self, p: V) -> Uv {
-        let samples = self.samples.0.get_or_init(|| {
+        let samples = self.samples.points.get_or_init(|| {
             let domain = self.domain();
             let steps: [Vec<f64>; 2] = std::array::from_fn(|i| {
                 let mut distinct: Vec<f64> = self.knots[i]
@@ -904,6 +912,16 @@ impl Surface {
             }
             Self::Patch(patch) => {
                 let domain = patch.domain();
+                let closed = patch.closed();
+                // A closed direction has no borders to stop at.
+                let into = |t: f64, i: usize| {
+                    let [from, to] = domain[i];
+                    if closed[i] && !(from..=to).contains(&t) {
+                        from + (t - from).rem_euclid(to - from)
+                    } else {
+                        t.clamp(from, to)
+                    }
+                };
                 let start = seed.unwrap_or_else(|| patch.near(p));
                 let mut uv: Uv =
                     std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
@@ -919,7 +937,9 @@ impl Surface {
                     let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
                     let (e, g) = (dot(off, du), dot(off, dv));
                     let held = [(uv[0], e, 0), (uv[1], g, 1)].map(|(t, s, i)| {
-                        (t <= domain[i][0] && s <= 0.0) || (t >= domain[i][1] && s >= 0.0)
+                        !closed[i]
+                            && ((t <= domain[i][0] && s <= 0.0)
+                                || (t >= domain[i][1] && s >= 0.0))
                     });
                     let step = match held {
                         [true, true] => break,
@@ -940,9 +960,7 @@ impl Surface {
                     let mut next = uv;
                     let mut share = 1.0;
                     for _ in 0..8 {
-                        next = std::array::from_fn(|i| {
-                            (uv[i] + share * step[i]).clamp(domain[i][0], domain[i][1])
-                        });
+                        next = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
                         if dist(patch.at(next).0, p) <= gap {
                             break;
                         }
@@ -959,7 +977,9 @@ impl Surface {
                 if gap < best.0 {
                     best = (gap, uv);
                 }
-                let border = (0..2).any(|i| best.1[i] <= domain[i][0] || best.1[i] >= domain[i][1]);
+                let border = (0..2).any(|i| {
+                    !closed[i] && (best.1[i] <= domain[i][0] || best.1[i] >= domain[i][1])
+                });
                 let foot = self.foot_of(p, best.1, border);
                 if seed.is_some() && foot.signed.abs() > 0.05 * self.scale() {
                     // The start may have led to another sheet.

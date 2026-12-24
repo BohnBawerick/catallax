@@ -293,7 +293,7 @@ fn trace(
         _ => None,
     };
     // Whether a patch meets itself along each pair of borders.
-    let closed = [0, 1].map(|i| patch.is_some_and(|p| p.closed(i)));
+    let closed = patch.map_or([false; 2], Patch::closed);
     let wrap: [Option<f64>; 2] = std::array::from_fn(|i| {
         periods[i].or_else(|| {
             closed[i].then(|| {

@@ -171,11 +171,20 @@ pub(super) fn cut(
                             if ordinary_endpoint {
                                 continue;
                             }
-                            let displacement =
+                            let from = |vertex: usize| {
                                 norm(subtract(found.1.point_mm, state.vertices[vertex].point_mm))
                                     + found.1.uncertainty_mm
-                                    + state.vertices[vertex].uncertainty_mm;
-                            if displacement <= precision {
+                                    + state.vertices[vertex].uncertainty_mm
+                            };
+                            // Two edges that close a loop between them also meet
+                            // at their other common vertex.
+                            let closes = body.edges[left.edge].vertices.into_iter().any(|other| {
+                                other != vertex
+                                    && body.edges[right.edge].vertices.contains(&other)
+                                    && from(other) <= precision
+                            });
+                            let displacement = from(vertex);
+                            if closes || displacement <= precision {
                                 continue;
                             }
                             if displacement > context.repair_cap {

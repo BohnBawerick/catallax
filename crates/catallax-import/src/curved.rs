@@ -12,19 +12,19 @@ use catallax_intersect::{
     Component, CurveSurface, Cyclic, SurfacePair, arc_point, curve_is_closed, cyclic_order,
     intersect_curve_surface, intersect_surfaces, on_curve, order_on_curve, same_curve,
 };
-use catallax_numbers::{Decider, Outcome, Rational, Refusal, StrictOrder};
+use catallax_numbers::{Decider, Outcome, Rational, Refusal, Sign, StrictOrder};
 use catallax_shapes::{CurveId, PointDef, PointId};
 use catallax_topology::{EdgeId, FaceId, Loop, Model, Sense};
 
 use crate::exact::{cross, dot, is_zero, sub, unit};
-use crate::{Curve, Face, Surface, Vec3};
+use crate::{Curve, Face, OrientedEdge, Placement, Surface, Vec3};
 
 /// Why a pair could not be decided: the engine's refusal, which keeps the
 /// undecided decision it stopped on with its `numbers.*` code and bound, or
 /// `import.pair-undecided` where the pair is outside what this check covers.
 pub(crate) type NotVerified = Refusal;
 
-fn uncovered(detail: impl Into<String>) -> NotVerified {
+pub(crate) fn uncovered(detail: impl Into<String>) -> NotVerified {
     Refusal::new("import.pair-undecided", detail)
 }
 
@@ -189,6 +189,14 @@ pub(crate) fn pair_intersects(
                 "an unbounded face has no boundary to trim against",
             ));
         }
+    }
+    if let Some(circles) = crate::sheet::circles(model, [sa, sb], dec)? {
+        for circle in circles {
+            if curve_pieces_intersect(model, fa, fb, circle, dec)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     let pair = intersect_surfaces(model.geom_mut(), sa, sb, dec)?;
     match exact(pair, "surface intersection")? {
@@ -384,7 +392,9 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
             );
         }
         Surface::Sphere(p, r) => return Some(around(&p.origin, r)),
-        Surface::Torus(p, major, minor) => return Some(around(&p.origin, &(major + minor))),
+        Surface::Torus(p, major, minor) | Surface::TorusSheet(p, major, minor) => {
+            return Some(around(&p.origin, &(major + minor)));
+        }
         _ => {}
     }
     if face.loops.is_empty() {
@@ -406,6 +416,13 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
             Curve::Circle(c, _) | Curve::Ellipse(c, ..) => {
                 boxes.push(around(&c.origin, &half_width(&e.curve)));
             }
+            // Only a cone's flats and the cone itself end on a hyperbola.
+            Curve::Hyperbola(c, a, b) if axial.is_none() => boxes.push(crate::hyperbola::bounds(
+                c,
+                [a, b],
+                [&e.start.point, &e.end.point],
+            )),
+            Curve::Hyperbola(..) => return None,
         }
     }
     let planar = matches!(face.surface, Surface::Plane(_));
@@ -438,6 +455,99 @@ pub(crate) fn face_bounds(face: &Face) -> Option<Bounds> {
     hull([around(&p0, &radius), around(&p1, &radius)])
 }
 
+/// A box around the face as its edges bound it. A flat lies in the hull of its
+/// edges. So do a cylinder and a cone: every straight line of theirs enters and
+/// leaves the face at an edge, or ends at the apex, which a vertex loop or a
+/// seam names. This is no wider than [`face_bounds`], which other faces keep.
+pub(crate) fn edge_bounds(face: &Face) -> Option<Bounds> {
+    if face.loops.is_empty()
+        || !matches!(
+            face.surface,
+            Surface::Plane(_) | Surface::Cylinder(..) | Surface::Cone(..) | Surface::Cone45(..)
+        )
+    {
+        return face_bounds(face);
+    }
+    let mut boxes = Vec::new();
+    for bound in &face.loops {
+        for e in &bound.edges {
+            boxes.push(match &e.curve {
+                Curve::Retained(_) | Curve::BSpline(_) => return face_bounds(face),
+                Curve::Line(..) => {
+                    let ends = [&e.start.point, &e.end.point].map(|p| [p.clone(), p.clone()]);
+                    hull(ends)?
+                }
+                Curve::Circle(c, r) => arc_box(e, c, r),
+                Curve::Ellipse(c, ..) => around(&c.origin, &half_width(&e.curve)),
+                Curve::Hyperbola(c, a, b) => {
+                    crate::hyperbola::bounds(c, [a, b], [&e.start.point, &e.end.point])
+                }
+            });
+        }
+        boxes.extend(
+            bound
+                .vertex
+                .iter()
+                .map(|v| [v.point.clone(), v.point.clone()]),
+        );
+    }
+    hull(boxes)
+}
+
+/// A box around an edge's arc of a circle. The arc reaches the circle's own
+/// extent along an axis only where it passes the circle's farthest point that
+/// way.
+fn arc_box(e: &OrientedEdge, c: &Placement, r: &Rational) -> Bounds {
+    let (start, end) = if e.curve_same_sense {
+        (&e.start.point, &e.end.point)
+    } else {
+        (&e.end.point, &e.start.point)
+    };
+    let norm = dot(&c.axis, &c.axis);
+    if norm.is_zero() {
+        return around(&c.origin, r);
+    }
+    let (from, to) = (sub(start, &c.origin), sub(end, &c.origin));
+    // Whether a turn about the axis from a to b is less than half a turn.
+    let turns = |a: &Vec3, b: &Vec3| dot(&cross(a, b), &c.axis).sign() == Sign::Positive;
+    let mut low: Vec3 = std::array::from_fn(|i| start[i].clone().min(end[i].clone()));
+    let mut high: Vec3 = std::array::from_fn(|i| start[i].clone().max(end[i].clone()));
+    for i in 0..3 {
+        // The farthest direction in the circle's plane along this axis.
+        let along = &c.axis[i] / &norm;
+        let up: Vec3 = std::array::from_fn(|k| {
+            let unit = if k == i {
+                Rational::one()
+            } else {
+                Rational::zero()
+            };
+            &unit - &(&c.axis[k] * &along)
+        });
+        if is_zero(&up) {
+            continue;
+        }
+        // Its length is also its reach along the axis.
+        let reach = r * &crate::gap::sqrt_enclosure(&dot(&up, &up)).1;
+        // The rest of the circle runs on from the arc's end to its start.
+        let passes = |v: &Vec3| {
+            if start == end {
+                true
+            } else if turns(&from, &to) {
+                !turns(v, &from) && !turns(&to, v)
+            } else {
+                !(turns(&to, v) && turns(v, &from))
+            }
+        };
+        if passes(&up) {
+            high[i] = high[i].clone().max(&c.origin[i] + &reach);
+        }
+        if passes(&up.map(|v| -v)) {
+            low[i] = low[i].clone().min(&c.origin[i] - &reach);
+        }
+    }
+    [low, high]
+}
+
 /// The radius of a circle, or an ellipse's longer half-axis.
 fn half_width(curve: &Curve) -> Rational {
     match curve {
@@ -458,7 +568,7 @@ fn axial_range(face: &Face, a: &crate::Placement) -> Option<(Rational, Rational)
     let mut ts: Vec<Rational> = Vec::new();
     for e in face.loops.iter().flat_map(|l| &l.edges) {
         match &e.curve {
-            Curve::Retained(_) | Curve::BSpline(_) => return None,
+            Curve::Retained(_) | Curve::BSpline(_) | Curve::Hyperbola(..) => return None,
             Curve::Line(..) => ts.extend([at(&e.start.point), at(&e.end.point)]),
             Curve::Circle(c, _) | Curve::Ellipse(c, ..) => {
                 let t = at(&c.origin);
@@ -583,6 +693,41 @@ mod tests {
         // the unit axis, 1 either way, instead of the box being lost.
         let tilted = super::face_bounds(&band("1/1000")).unwrap();
         assert_eq!(tilted, [v("-1", "-1", "-2"), v("1", "1", "4")]);
+    }
+
+    /// Quarter arcs of a radius-5 circle, whose ends are the exact points
+    /// (3, 4) and (-4, 3), and the rest of the circle between them.
+    #[test]
+    fn an_arc_is_boxed_by_the_part_of_the_circle_it_covers() {
+        let q = |v: i64| Rational::from_i64(v);
+        let vertex = |x, y| crate::Vertex {
+            name: String::new(),
+            point: [q(x), q(y), q(7)],
+        };
+        let edge = |forward| OrientedEdge {
+            edge: String::new(),
+            start: vertex(3, 4),
+            end: vertex(-4, 3),
+            curve_same_sense: forward,
+            curve: Curve::Circle(
+                Placement {
+                    origin: [q(0), q(0), q(7)],
+                    axis: [q(0), q(0), q(2)],
+                    ref_dir: [q(1), q(0), q(0)],
+                },
+                q(5),
+            ),
+            forward: true,
+        };
+        let boxed = |forward| {
+            let edge = edge(forward);
+            let Curve::Circle(c, r) = &edge.curve else {
+                unreachable!()
+            };
+            super::arc_box(&edge, c, r)
+        };
+        assert_eq!(boxed(true), [[q(-4), q(3), q(7)], [q(3), q(5), q(7)]]);
+        assert_eq!(boxed(false), [[q(-5), q(-5), q(7)], [q(5), q(4), q(7)]]);
     }
 
     #[test]

@@ -399,6 +399,12 @@ pub(super) fn carry(
                         a::offset(&frame.origin, translation, &Rational::one(), '+', dec)?;
                     Curve::Ellipse(next, major.clone(), minor.clone())
                 }
+                Curve::Hyperbola(frame, major, minor) => {
+                    let mut next = frame.clone();
+                    next.origin =
+                        a::offset(&frame.origin, translation, &Rational::one(), '+', dec)?;
+                    Curve::Hyperbola(next, major.clone(), minor.clone())
+                }
                 _ => {
                     return Err(bad(
                         "direct.boundary-curve",

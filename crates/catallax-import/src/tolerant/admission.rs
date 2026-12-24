@@ -472,6 +472,7 @@ impl TolerantImport {
             file.solids.push(crate::Solid {
                 name: model.name,
                 faces: model.shells.into_iter().next().expect("one shell").faces,
+                voids: Vec::new(),
             });
         }
         Ok(file)

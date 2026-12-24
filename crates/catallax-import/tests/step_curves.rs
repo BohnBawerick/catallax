@@ -1,0 +1,712 @@
+//! Exact import of the curves and surfaces the kernel builds itself: hyperbolas,
+//! ellipses, rings that touch themselves, revolved arcs, trimmed curves and
+//! hollow solids.
+//!
+//! The files are generated here from binary64 numbers, the way public parts
+//! are written. No published file is copied.
+
+use std::f64::consts::PI;
+
+use catallax_import::tolerant::opened::{self, BodyView};
+use catallax_import::{ImportRefusal, Imported, apply, sha256_hex};
+use catallax_measure::{Accuracy, volume};
+use catallax_numbers::{Decider, with_operation_budget};
+use catallax_recipe::StepId;
+use catallax_topology::Model;
+
+type P = [f64; 3];
+
+const Z: P = [0., 0., 1.];
+const DOWN: P = [0., 0., -1.];
+const X: P = [1., 0., 0.];
+
+/// A STEP file, its numbers written as binary64 prints them.
+#[derive(Default)]
+struct File {
+    lines: Vec<String>,
+}
+
+impl File {
+    fn add(&mut self, entity: String) -> usize {
+        self.lines.push(entity);
+        self.lines.len()
+    }
+
+    fn point(&mut self, p: P) -> usize {
+        self.add(format!(
+            "CARTESIAN_POINT('',({:?},{:?},{:?}))",
+            p[0], p[1], p[2]
+        ))
+    }
+
+    fn direction(&mut self, p: P) -> usize {
+        self.add(format!("DIRECTION('',({:?},{:?},{:?}))", p[0], p[1], p[2]))
+    }
+
+    fn vertex(&mut self, p: P) -> usize {
+        let at = self.point(p);
+        self.add(format!("VERTEX_POINT('',#{at})"))
+    }
+
+    fn frame(&mut self, origin: P, axis: P, reference: P) -> usize {
+        let (origin, axis, reference) = (
+            self.point(origin),
+            self.direction(axis),
+            self.direction(reference),
+        );
+        self.add(format!(
+            "AXIS2_PLACEMENT_3D('',#{origin},#{axis},#{reference})"
+        ))
+    }
+
+    /// A surface or curve on a frame, such as `CIRCLE` with its radius.
+    fn on(&mut self, kind: &str, frame: [P; 3], sizes: &str) -> usize {
+        let frame = self.frame(frame[0], frame[1], frame[2]);
+        let comma = if sizes.is_empty() { "" } else { "," };
+        self.add(format!("{kind}('',#{frame}{comma}{sizes})"))
+    }
+
+    fn edge(&mut self, from: usize, to: usize, curve: usize) -> usize {
+        self.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
+    }
+
+    fn segment(&mut self, from: (usize, P), to: (usize, P)) -> usize {
+        let d: P = std::array::from_fn(|i| to.1[i] - from.1[i]);
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let origin = self.point(from.1);
+        let direction = self.direction(d.map(|c| c / length));
+        let vector = self.add(format!("VECTOR('',#{direction},1.)"));
+        let line = self.add(format!("LINE('',#{origin},#{vector})"));
+        self.edge(from.0, to.0, line)
+    }
+
+    /// A whole circle about the z axis.
+    fn rim(&mut self, z: f64, radius: f64) -> usize {
+        let at = self.vertex([radius, 0., z]);
+        let circle = self.on("CIRCLE", [[0., 0., z], Z, X], &format!("{radius:?}"));
+        self.edge(at, at, circle)
+    }
+
+    fn face(&mut self, surface: usize, bounds: &[Vec<(usize, bool)>], same: bool) -> usize {
+        let mut list = Vec::new();
+        for bound in bounds {
+            let uses: Vec<String> = bound
+                .iter()
+                .map(|&(edge, forward)| {
+                    let id = self.add(format!("ORIENTED_EDGE('',*,*,#{edge},{})", flag(forward)));
+                    format!("#{id}")
+                })
+                .collect();
+            let ring = self.add(format!("EDGE_LOOP('',({}))", uses.join(",")));
+            let bound = self.add(format!("FACE_BOUND('',#{ring},.T.)"));
+            list.push(format!("#{bound}"));
+        }
+        self.add(format!(
+            "ADVANCED_FACE('',({}),#{surface},{})",
+            list.join(","),
+            flag(same)
+        ))
+    }
+
+    fn shell(&mut self, faces: &[usize]) -> usize {
+        let faces: Vec<String> = faces.iter().map(|face| format!("#{face}")).collect();
+        self.add(format!("CLOSED_SHELL('',({}))", faces.join(",")))
+    }
+
+    fn solid(mut self, faces: &[usize]) -> Vec<u8> {
+        let shell = self.shell(faces);
+        self.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        self.finish()
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        let unit = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+        let angle = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
+        let spread = self.add(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#{unit},'distance_accuracy_value','')"
+        ));
+        self.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{spread}))\
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit},#{angle}))REPRESENTATION_CONTEXT('',''))"
+        ));
+        let mut out = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
+        );
+        for (i, line) in self.lines.iter().enumerate() {
+            out.push_str(&format!("#{}={line};\n", i + 1));
+        }
+        out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+        out.into_bytes()
+    }
+}
+
+fn flag(yes: bool) -> &'static str {
+    if yes { ".T." } else { ".F." }
+}
+
+/// Imports under the ordinary 20M allowance.
+fn import(source: &[u8]) -> (Model, Result<Imported, ImportRefusal>) {
+    let mut model = Model::new();
+    let (result, work) = with_operation_budget(20_000_000, || {
+        apply(
+            &mut model,
+            source,
+            "part.step",
+            &Default::default(),
+            &[],
+            None,
+        )
+    });
+    assert!(
+        !work.exhausted,
+        "the import must fit the ordinary allowance"
+    );
+    (model, result)
+}
+
+/// The one exact body's volume, with everything the import records as moved.
+fn exact_volume(source: &[u8]) -> f64 {
+    let (model, imported) = import(source);
+    let imported = imported.unwrap_or_else(|refusal| panic!("{refusal:?}"));
+    let [(_, body)] = imported.bodies[..] else {
+        panic!("one body")
+    };
+    for tolerance in &imported.record.face_tolerances {
+        assert!(tolerance.deviation_upper_mm.parse::<f64>().unwrap() < 1e-9);
+    }
+    let measured = volume(&model, body, &Accuracy::default(), &mut Decider::default()).unwrap();
+    measured.value.lo.to_f64_nearest()
+}
+
+fn close(measured: f64, expected: f64) {
+    assert!(
+        (measured / expected - 1.0).abs() < 1e-9,
+        "{measured} is not {expected}"
+    );
+}
+
+/// Whether opening the file gives a certified solid.
+fn opens_certified(source: &[u8]) -> bool {
+    let opened = opened::open_step(
+        source,
+        &sha256_hex(source),
+        &StepId::new("import").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    matches!(opened.body(0), Some(BodyView::Certified { .. }))
+}
+
+const NUT_FLAT: f64 = 2.75;
+const NUT_HEIGHT: f64 = 2.4;
+const NUT_BORE: f64 = 1.55;
+/// Radius where each chamfer meets its end, and its drop per unit radius.
+const NUT_CHAMFER: (f64, f64) = (2.6125, 0.53);
+
+/// A hex nut whose two chamfer cones cut its six flats in hyperbolas.
+fn hex_nut() -> Vec<u8> {
+    let (inner, slope) = NUT_CHAMFER;
+    let corner = NUT_FLAT / (PI / 6.).cos();
+    let drop = slope * (corner - inner);
+    let mut f = File::default();
+    let corners: Vec<[(usize, P); 2]> = (0..6)
+        .map(|i| {
+            let (s, c) = (PI / 3. * i as f64).sin_cos();
+            [drop, NUT_HEIGHT - drop].map(|z| {
+                let p = [corner * c, corner * s, z];
+                (f.vertex(p), p)
+            })
+        })
+        .collect();
+    let posts: Vec<usize> = corners.iter().map(|[a, b]| f.segment(*a, *b)).collect();
+    let apex = slope * inner;
+    let arches: Vec<[usize; 2]> = (0..6)
+        .map(|i| {
+            let (s, c) = (PI / 3. * i as f64 + PI / 6.).sin_cos();
+            let next = (i + 1) % 6;
+            let sizes = format!("{:?},{NUT_FLAT:?}", slope * NUT_FLAT);
+            // Each branch runs forwards about its flat's normal from its opening.
+            let low = f.on(
+                "HYPERBOLA",
+                [[NUT_FLAT * c, NUT_FLAT * s, -apex], [-c, -s, 0.], Z],
+                &sizes,
+            );
+            let high = f.on(
+                "HYPERBOLA",
+                [
+                    [NUT_FLAT * c, NUT_FLAT * s, NUT_HEIGHT + apex],
+                    [c, s, 0.],
+                    DOWN,
+                ],
+                &sizes,
+            );
+            [
+                f.edge(corners[i][0].0, corners[next][0].0, low),
+                f.edge(corners[i][1].0, corners[next][1].0, high),
+            ]
+        })
+        .collect();
+    let mut faces = Vec::new();
+    for i in 0..6 {
+        let (s, c) = (PI / 3. * i as f64 + PI / 6.).sin_cos();
+        let plane = f.on("PLANE", [corners[i][0].1, [c, s, 0.], Z], "");
+        let around = vec![
+            (arches[i][0], true),
+            (posts[(i + 1) % 6], true),
+            (arches[i][1], false),
+            (posts[i], false),
+        ];
+        faces.push(f.face(plane, &[around], true));
+    }
+    let rims = [0., NUT_HEIGHT].map(|z| [f.rim(z, inner), f.rim(z, NUT_BORE)]);
+    let angle = format!("{inner:?},{:?}", (1. / slope).atan());
+    for (end, z, axis) in [(0, 0., Z), (1, NUT_HEIGHT, DOWN)] {
+        let up = end == 1;
+        let plane = f.on("PLANE", [[0., 0., z], if up { Z } else { DOWN }, X], "");
+        let [outer, bore] = rims[end];
+        faces.push(f.face(plane, &[vec![(outer, up)], vec![(bore, !up)]], true));
+        let cone = f.on("CONICAL_SURFACE", [[0., 0., z], axis, X], &angle);
+        let teeth = (0..6)
+            .map(|i| if up { i } else { 5 - i })
+            .map(|i| (arches[i][end], up))
+            .collect();
+        faces.push(f.face(cone, &[teeth, vec![(outer, !up)]], true));
+    }
+    let bore = f.on(
+        "CYLINDRICAL_SURFACE",
+        [[0., 0., 0.], Z, X],
+        &format!("{NUT_BORE:?}"),
+    );
+    let [low, high] = [rims[0][1], rims[1][1]];
+    faces.push(f.face(bore, &[vec![(high, true)], vec![(low, false)]], false));
+    f.solid(&faces)
+}
+
+#[test]
+fn a_chamfered_hex_nut_imports_exactly() {
+    let source = hex_nut();
+    // The chamfers take slope * (r - inner) off both ends beyond the inner
+    // radius. Integrate over one twelfth of the hexagon.
+    let (inner, slope) = NUT_CHAMFER;
+    let cut = |angle: f64| {
+        let r = NUT_FLAT / angle.cos();
+        slope * ((r.powi(3) - inner.powi(3)) / 3. - inner * (r * r - inner * inner) / 2.)
+    };
+    let steps = 2000;
+    let h = PI / 6. / steps as f64;
+    let sum: f64 = (0..=steps)
+        .map(|i| {
+            let weight = match i {
+                0 => 1.,
+                i if i == steps => 1.,
+                i if i % 2 == 1 => 4.,
+                _ => 2.,
+            };
+            weight * cut(h * i as f64)
+        })
+        .sum::<f64>()
+        * h
+        / 3.;
+    let hexagon = 2. * 3f64.sqrt() * NUT_FLAT * NUT_FLAT;
+    let expected = (hexagon - PI * NUT_BORE * NUT_BORE) * NUT_HEIGHT - 24. * sum;
+    close(exact_volume(&source), expected);
+    assert!(opens_certified(&source));
+
+    // Our own writer's nut reads back exactly too.
+    let (model, imported) = import(&source);
+    let mut written = Vec::new();
+    catallax_step::write_step(
+        &model,
+        &[imported.unwrap().bodies[0].1],
+        &Default::default(),
+        &mut Decider::default(),
+        &mut written,
+    )
+    .unwrap();
+    assert!(String::from_utf8_lossy(&written).contains("=HYPERBOLA("));
+    close(exact_volume(&written), expected);
+
+    // A hyperbola that is not where its cone and flat meet is refused.
+    let text = String::from_utf8(source).unwrap();
+    let written = format!("{:?}", slope * NUT_FLAT);
+    let moved = text.replacen(&format!("{written},"), "1.4577,", 1);
+    assert_ne!(moved, text);
+    assert!(import(moved.as_bytes()).1.is_err());
+}
+
+/// A round bar cut square at the bottom and on the slant at the top, so its
+/// top edge is one closed ellipse. The top edge's curve comes trimmed.
+#[test]
+fn a_bar_cut_on_the_slant_imports_exactly() {
+    let (radius, height, lean) = (4., 10., 0.3f64);
+    let slope = lean.tan();
+    let mut f = File::default();
+    let low = f.rim(0., radius);
+    let end = f.vertex([radius, 0., height + slope * radius]);
+    let (s, c) = lean.sin_cos();
+    let ellipse = f.on(
+        "ELLIPSE",
+        [[0., 0., height], [-s, 0., c], [c, 0., s]],
+        &format!("{:?},{radius:?}", radius / c),
+    );
+    let trimmed = f.add(format!(
+        "TRIMMED_CURVE('',#{ellipse},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({:?})),.T.,.PARAMETER.)",
+        2. * PI
+    ));
+    let high = f.edge(end, end, trimmed);
+    let wall = f.on(
+        "CYLINDRICAL_SURFACE",
+        [[0., 0., 0.], Z, X],
+        &format!("{radius:?}"),
+    );
+    let bottom = f.on("PLANE", [[0., 0., 0.], DOWN, X], "");
+    let top = f.on("PLANE", [[0., 0., height], [-s, 0., c], [c, 0., s]], "");
+    let faces = [
+        f.face(wall, &[vec![(low, true)], vec![(high, false)]], true),
+        f.face(bottom, &[vec![(low, false)]], true),
+        f.face(top, &[vec![(high, true)]], true),
+    ];
+    let source = f.solid(&faces);
+    close(exact_volume(&source), PI * radius * radius * height);
+    assert!(opens_certified(&source));
+}
+
+/// The volume a flat region turns through, by Pappus: a quarter disc of radius
+/// `tube` centred at radius `major`, and the core inside it.
+fn rounded_disc(major: f64, tube: f64) -> f64 {
+    let quarter = PI * tube * tube / 4.;
+    PI * major * major * tube + 2. * PI * (major + 4. * tube / (3. * PI)) * quarter
+}
+
+/// A disc whose edge round is wider than its flat, so the round is the outer
+/// part of a ring that crosses itself. `surface` adds the round's surface.
+fn wide_round(major: f64, tube: f64, surface: impl FnOnce(&mut File) -> (usize, bool)) -> Vec<u8> {
+    let mut f = File::default();
+    let low = f.rim(0., major + tube);
+    let high = f.rim(tube, major);
+    let round = surface(&mut f);
+    let bottom = f.on("PLANE", [[0., 0., 0.], DOWN, X], "");
+    let top = f.on("PLANE", [[0., 0., tube], Z, X], "");
+    let faces = [
+        f.face(round.0, &[vec![(low, true)], vec![(high, false)]], round.1),
+        f.face(bottom, &[vec![(low, false)]], true),
+        f.face(top, &[vec![(high, true)]], true),
+    ];
+    f.solid(&faces)
+}
+
+#[test]
+fn a_ring_that_touches_itself_imports_exactly() {
+    let base = [[0., 0., 0.], Z, X];
+    let crossing = wide_round(1., 3., |f| {
+        (f.on("DEGENERATE_TOROIDAL_SURFACE", base, "1.,3.,.T."), true)
+    });
+    close(exact_volume(&crossing), rounded_disc(1., 3.));
+    assert!(opens_certified(&crossing));
+    let touching = wide_round(3., 3., |f| (f.on("TOROIDAL_SURFACE", base, "3.,3."), true));
+    close(exact_volume(&touching), rounded_disc(3., 3.));
+    // Radii that were equal before the writer rounded them.
+    let nearly = wide_round(2.999999999999999, 3., |f| {
+        (f.on("TOROIDAL_SURFACE", base, "2.999999999999999,3."), true)
+    });
+    close(exact_volume(&nearly), rounded_disc(3., 3.));
+    // The inner part of the same ring is another surface.
+    let inner = wide_round(1., 3., |f| {
+        (f.on("DEGENERATE_TOROIDAL_SURFACE", base, "1.,3.,.F."), true)
+    });
+    assert!(matches!(
+        import(&inner).1,
+        Err(ImportRefusal::Unsupported { .. })
+    ));
+}
+
+/// The dimpled top of a ring of radii 3 and 5 that crosses itself: from a rim
+/// over the ring and down to its axis, where its outer part has no smooth
+/// surface. Read as exact it measured 923.55 for 211.98, so it is refused,
+/// whether written as the degenerate ring with one rim or as a revolved arc
+/// with a seam to the axis.
+#[test]
+fn a_ring_face_that_reaches_its_axis_is_refused() {
+    for revolved in [false, true] {
+        let mut f = File::default();
+        let rim = f.rim(3., 7.);
+        let mut bound = vec![(rim, true)];
+        let dome = if revolved {
+            let (from, to) = (f.vertex([7., 0., 3.]), f.vertex([0., 0., 4.]));
+            let circle = f.on("CIRCLE", [[3., 0., 0.], [0., -1., 0.], X], "5.");
+            let seam = f.edge(from, to, circle);
+            bound.extend([(seam, true), (seam, false)]);
+            let trim = [0.75f64.atan(), (-0.6f64).acos()];
+            swept(&mut f, [3., 0., 0.], 5., trim, true)
+        } else {
+            f.on(
+                "DEGENERATE_TOROIDAL_SURFACE",
+                [[0., 0., 0.], Z, X],
+                "3.,5.,.T.",
+            )
+        };
+        let floor = f.on("PLANE", [[0., 0., 3.], DOWN, X], "");
+        let faces = [
+            f.face(dome, &[bound], true),
+            f.face(floor, &[vec![(rim, false)]], true),
+        ];
+        let source = f.solid(&faces);
+        let refusal = import(&source).1.map(|imported| imported.bodies.len());
+        assert!(
+            matches!(&refusal, Err(ImportRefusal::Unsupported { type_name, .. })
+                if type_name.contains("reaches its axis")),
+            "{refusal:?}"
+        );
+        assert!(!opens_certified(&source));
+    }
+}
+
+/// The surface an arc of a circle in the xz plane sweeps about the z axis.
+fn swept(f: &mut File, centre: P, radius: f64, trim: [f64; 2], forward: bool) -> usize {
+    let circle = f.on("CIRCLE", [centre, [0., -1., 0.], X], &format!("{radius:?}"));
+    let arc = f.add(format!(
+        "TRIMMED_CURVE('',#{circle},(PARAMETER_VALUE({:?})),(PARAMETER_VALUE({:?})),{},.PARAMETER.)",
+        trim[0],
+        trim[1],
+        flag(forward)
+    ));
+    let (at, up) = (f.point([0., 0., 0.]), f.direction(Z));
+    let axis = f.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+    f.add(format!("SURFACE_OF_REVOLUTION('',#{arc},#{axis})"))
+}
+
+#[test]
+fn a_revolved_arc_imports_as_its_sphere_or_ring() {
+    // Upwards along the arc the sweep looks outwards; downwards it looks in.
+    for (trim, forward) in [([0., PI / 2.], true), ([PI / 2., 0.], false)] {
+        let ring = wide_round(1., 3., |f| {
+            (swept(f, [1., 0., 0.], 3., trim, forward), forward)
+        });
+        close(exact_volume(&ring), rounded_disc(1., 3.));
+    }
+    // A dome of radius 5 over a rim of radius 4, whose cap is 2 high.
+    let mut f = File::default();
+    let rim = f.rim(3., 4.);
+    let dome = swept(&mut f, [0., 0., 0.], 5., [0.6435, PI / 2.], true);
+    let floor = f.on("PLANE", [[0., 0., 3.], DOWN, X], "");
+    let faces = [
+        f.face(dome, &[vec![(rim, true)]], true),
+        f.face(floor, &[vec![(rim, false)]], true),
+    ];
+    let source = f.solid(&faces);
+    close(exact_volume(&source), PI * 4. * (15. - 2.) / 3.);
+}
+
+/// An upright box as a shell, looking out of itself.
+fn block(f: &mut File, low: P, high: P) -> usize {
+    let corner =
+        |i: usize| -> P { std::array::from_fn(|k| if i >> k & 1 == 1 { high[k] } else { low[k] }) };
+    let vertices: Vec<(usize, P)> = (0..8).map(|i| (f.vertex(corner(i)), corner(i))).collect();
+    let mut edges = std::collections::BTreeMap::new();
+    let mut faces = Vec::new();
+    for axis in 0..3 {
+        let (u, v) = (1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3));
+        for side in [0, 1] {
+            let base = side << axis;
+            let mut ring = [base, base | u, base | u | v, base | v];
+            if side == 0 {
+                ring.reverse();
+            }
+            let bound = (0..4)
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % 4]);
+                    let key = (a.min(b), a.max(b));
+                    let edge = *edges
+                        .entry(key)
+                        .or_insert_with(|| f.segment(vertices[key.0], vertices[key.1]));
+                    (edge, a < b)
+                })
+                .collect();
+            let mut normal = [0.; 3];
+            normal[axis] = if side == 1 { 1. } else { -1. };
+            let mut reference = [0.; 3];
+            reference[(axis + 1) % 3] = 1.;
+            let plane = f.on("PLANE", [corner(base), normal, reference], "");
+            faces.push(f.face(plane, &[bound], true));
+        }
+    }
+    f.shell(&faces)
+}
+
+fn hollow(holes: &[(P, P)]) -> Vec<u8> {
+    let mut f = File::default();
+    let outer = block(&mut f, [0., 0., 0.], [10., 10., 10.]);
+    let voids: Vec<String> = holes
+        .iter()
+        .map(|&(low, high)| {
+            let shell = block(&mut f, low, high);
+            let turned = f.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
+            format!("#{turned}")
+        })
+        .collect();
+    f.add(format!(
+        "BREP_WITH_VOIDS('',#{outer},({}))",
+        voids.join(",")
+    ));
+    f.finish()
+}
+
+#[test]
+fn a_hollow_solid_imports_with_its_voids() {
+    let small = ([1., 1., 1.], [3., 4., 5.]);
+    let other = ([5., 5., 5.], [9., 9., 9.]);
+    close(exact_volume(&hollow(&[small, other])), 1000. - 24. - 64.);
+    // Outside the solid, inside another hollow, or through the wall.
+    for bad in [
+        ([11., 1., 1.], [12., 2., 2.]),
+        ([6., 6., 6.], [7., 7., 7.]),
+        ([5., 0.5, 0.5], [12., 2., 2.]),
+    ] {
+        assert!(import(&hollow(&[other, bad])).1.is_err(), "{bad:?}");
+    }
+}
+
+/// A block turned to no particular angle with a bore through it. No binary64
+/// corner lies on its flats, and the flats are held by a curved face too.
+#[test]
+fn a_turned_block_with_a_bore_imports_exactly() {
+    let turn = |p: P| -> P {
+        let (s, c) = 0.7f64.sin_cos();
+        let p = [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+        let (s, c) = 0.4f64.sin_cos();
+        [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]]
+    };
+    let mut f = File::default();
+    let corners: Vec<(usize, P)> = [0., 6.]
+        .iter()
+        .flat_map(|&z| [[0., 0., z], [12., 0., z], [12., 9., z], [0., 9., z]])
+        .map(|p| {
+            let p = turn(p);
+            (f.vertex(p), p)
+        })
+        .collect();
+    let mut sides = Vec::new();
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        sides.push([
+            f.segment(corners[i], corners[next]),
+            f.segment(corners[i + 4], corners[next + 4]),
+            f.segment(corners[i], corners[i + 4]),
+        ]);
+    }
+    let bore: Vec<usize> = [0., 6.]
+        .iter()
+        .map(|&z| {
+            let at = f.vertex(turn([7., 4., z]));
+            let circle = f.on("CIRCLE", [turn([5., 4., z]), turn(Z), turn(X)], "2.");
+            f.edge(at, at, circle)
+        })
+        .collect();
+    let mut faces = Vec::new();
+    for (i, normal) in [[0., -1., 0.], X, [0., 1., 0.], [-1., 0., 0.]]
+        .into_iter()
+        .enumerate()
+    {
+        let plane = f.on("PLANE", [corners[i].1, turn(normal), turn(Z)], "");
+        let around = vec![
+            (sides[i][0], true),
+            (sides[(i + 1) % 4][2], true),
+            (sides[i][1], false),
+            (sides[i][2], false),
+        ];
+        faces.push(f.face(plane, &[around], true));
+    }
+    for (end, normal) in [(0, DOWN), (1, Z)] {
+        let plane = f.on("PLANE", [corners[4 * end].1, turn(normal), turn(X)], "");
+        let up = end == 1;
+        let around = (0..4)
+            .map(|i| if up { i } else { 3 - i })
+            .map(|i| (sides[i][end], up))
+            .collect();
+        faces.push(f.face(plane, &[around, vec![(bore[end], !up)]], true));
+    }
+    let wall = f.on(
+        "CYLINDRICAL_SURFACE",
+        [turn([5., 4., 0.]), turn(Z), turn(X)],
+        "2.",
+    );
+    faces.push(f.face(
+        wall,
+        &[vec![(bore[1], true)], vec![(bore[0], false)]],
+        false,
+    ));
+    let source = f.solid(&faces);
+    close(exact_volume(&source), 12. * 9. * 6. - PI * 4. * 6.);
+}
+
+/// A half-round bar at no particular angle. Its ends are flats with two edges,
+/// whose rounded lines and arcs meet a hair off both common corners. The
+/// approximate reading must not take the second corner for a crossing.
+#[test]
+fn a_loop_of_two_edges_is_not_a_crossing() {
+    for turn in [0.3f64, 1.1, 2.7] {
+        let (radius, height) = (2.7, 5.);
+        let (s, c) = turn.sin_cos();
+        let mut f = File::default();
+        let ends: Vec<[(usize, P); 2]> = [0., height]
+            .iter()
+            .map(|&z| {
+                [1., -1.].map(|side| {
+                    let p = [side * radius * c, side * radius * s, z];
+                    (f.vertex(p), p)
+                })
+            })
+            .collect();
+        let rims: Vec<[usize; 2]> = ends
+            .iter()
+            .map(|[a, b]| {
+                let circle = f.on("CIRCLE", [[0., 0., a.1[2]], Z, X], &format!("{radius:?}"));
+                [f.edge(a.0, b.0, circle), f.segment(*b, *a)]
+            })
+            .collect();
+        let posts = [0, 1].map(|i| f.segment(ends[0][i], ends[1][i]));
+        let round = f.on(
+            "CYLINDRICAL_SURFACE",
+            [[0., 0., 0.], Z, X],
+            &format!("{radius:?}"),
+        );
+        let flat = f.on("PLANE", [ends[0][0].1, [s, -c, 0.], Z], "");
+        let bottom = f.on("PLANE", [[0., 0., 0.], DOWN, X], "");
+        let top = f.on("PLANE", [[0., 0., height], Z, X], "");
+        let [low, high] = [rims[0], rims[1]];
+        let faces = [
+            f.face(
+                round,
+                &[vec![
+                    (low[0], true),
+                    (posts[1], true),
+                    (high[0], false),
+                    (posts[0], false),
+                ]],
+                true,
+            ),
+            f.face(
+                flat,
+                &[vec![
+                    (low[1], true),
+                    (posts[0], true),
+                    (high[1], false),
+                    (posts[1], false),
+                ]],
+                true,
+            ),
+            f.face(bottom, &[vec![(low[1], false), (low[0], false)]], true),
+            f.face(top, &[vec![(high[0], true), (high[1], true)]], true),
+        ];
+        let source = f.solid(&faces);
+        let read = catallax_import::tolerant::admission::import_step(
+            &source,
+            &sha256_hex(&source),
+            Default::default(),
+            &mut Decider::default(),
+        );
+        assert_eq!(read.unwrap().bodies().len(), 1, "turned by {turn}");
+    }
+}

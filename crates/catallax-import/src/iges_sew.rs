@@ -527,7 +527,11 @@ pub(crate) fn sew(
                     }
                 }
             }
-            solids.push(Solid { name, faces: group });
+            solids.push(Solid {
+                name,
+                faces: group,
+                voids: Vec::new(),
+            });
         } else {
             surfaces.push(SurfaceModel {
                 name: name.clone(),
@@ -550,6 +554,7 @@ fn inside_out(name: &str, faces: &[Face], dec: &Decider) -> Result<bool, ImportR
     let solid = Solid {
         name: name.to_string(),
         faces: faces.to_vec(),
+        voids: Vec::new(),
     };
     let mut scratch = Model::new();
     let mut local = Decider::new(*dec.policy());

@@ -134,6 +134,14 @@ pub(crate) fn rim_cone(face: &Face) -> Result<Option<RimCone>, ImportRefusal> {
                         // Positive weights keep the entire curve inside this hull.
                         heights.extend(c.geometry.controls().iter().map(height));
                     }
+                    Curve::Hyperbola(c, a, b) => {
+                        let ends = [&edge.start.point, &edge.end.point];
+                        let start = dot(&p.origin, &axis);
+                        heights.extend(
+                            crate::hyperbola::range(c, [a, b], ends, &axis)
+                                .map(|at| &(&at - &start) / &axis_norm2),
+                        );
+                    }
                     Curve::Ellipse(c, major, minor) => {
                         let y = cross(&c.axis, &c.ref_dir);
                         let xh = dot(&c.ref_dir, &axis);

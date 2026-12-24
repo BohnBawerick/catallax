@@ -361,6 +361,7 @@ impl ParameterChart {
     pub fn binary64(&self, dec: &mut Decider) -> Result<Binary64Chart, MappingError> {
         Ok(Binary64Chart {
             program: ex::Program::compile(&self.coordinates, dec)?,
+            folded: std::sync::OnceLock::new(),
             dimension: self.dimension,
         })
     }
@@ -433,6 +434,7 @@ impl ParameterChart {
         });
         Ok(Some(Binary64Chart {
             program: ex::Program::compile(&coordinates, dec)?,
+            folded: std::sync::OnceLock::new(),
             dimension: self.dimension,
         }))
     }
@@ -472,9 +474,19 @@ fn parameter_ball([a, b]: &[Rational; 2], precision: u32) -> Ball {
 #[derive(Clone, Debug)]
 pub struct Binary64Chart {
     program: ex::Program,
+    /// The program with nothing worked out twice, made for the first sample: a
+    /// carrier has a chart for every patch, and most are never sampled.
+    folded: std::sync::OnceLock<ex::Program>,
     dimension: usize,
 }
 impl Binary64Chart {
+    fn folded(&self) -> &ex::Program {
+        self.folded.get_or_init(|| self.program.folded())
+    }
+    /// [`Self::evaluate`] for a single look, at the program as it was compiled.
+    pub(crate) fn glance(&self, parameters: &[f64], radii: &[f64]) -> ([f64; 3], f64) {
+        self.run(&self.program, parameters, radii)
+    }
     /// The chart's coordinates at `parameters`, which the caller keeps inside
     /// the chart's domain, and the bound on the point's distance. `radii`
     /// says how far each parameter is known: a parameter reduced modulo a
@@ -484,13 +496,16 @@ impl Binary64Chart {
     /// the caller's purpose, binary64 cannot answer and the caller needs
     /// [`ParameterChart::evaluate_box`].
     pub fn evaluate(&self, parameters: &[f64], radii: &[f64]) -> ([f64; 3], f64) {
+        self.run(self.folded(), parameters, radii)
+    }
+    fn run(&self, program: &ex::Program, parameters: &[f64], radii: &[f64]) -> ([f64; 3], f64) {
         let known: Vec<(f64, f64)> = parameters
             .iter()
             .take(self.dimension)
             .enumerate()
             .map(|(axis, parameter)| (*parameter, radii.get(axis).copied().unwrap_or(0.0)))
             .collect();
-        let values = self.program.evaluate(&known);
+        let values = program.evaluate(&known);
         (
             values.map(|(value, _)| value),
             values
@@ -501,7 +516,7 @@ impl Binary64Chart {
     /// Work one evaluation is charged: a sixty-fourth of a unit for each
     /// binary64 step, where an enclosing evaluation charges a unit per node.
     pub fn work(&self) -> u64 {
-        self.program.len().div_ceil(64) as u64
+        self.folded().len().div_ceil(64) as u64
     }
 }
 

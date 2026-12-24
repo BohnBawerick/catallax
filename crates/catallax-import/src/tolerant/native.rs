@@ -112,7 +112,7 @@ impl DisplayChart {
             .bounds
             .map(|[low, high]| [low, high].map(|end| end.unwrap_or(0.0)));
         let cancels = [[0, 0], [0, 1], [1, 0], [1, 1]].into_iter().any(|[u, v]| {
-            let (_, bound) = source.evaluate(&[ends[0][u], ends[1][v]], &[0.0; 2]);
+            let (_, bound) = source.glance(&[ends[0][u], ends[1][v]], &[0.0; 2]);
             bound.is_nan() || bound > DISPLAY_ROUNDING_MM
         });
         let centred = if cancels {
@@ -151,8 +151,9 @@ struct Carrier {
     limits: Vec<Limits>,
     dimension: usize,
     period: f64,
-    /// The charts compiled for binary64, in a carrier made for display.
-    display: Option<Vec<DisplayChart>>,
+    /// Each chart's display form, made for the first sample taken on it: a
+    /// spline has a chart for every patch, and a face may lie on few of them.
+    display: Option<Vec<OnceLock<Box<DisplayChart>>>>,
     filters: Filters,
 }
 
@@ -339,11 +340,8 @@ impl Carrier {
     /// This carrier with its samples evaluated in binary64 where that
     /// resolves them. Only [`DisplaySurface`] and [`DisplayCurve`] hold one.
     fn for_display(&self, dec: &mut Decider) -> Result<Self, Error> {
-        let display = self
-            .charts
-            .iter()
-            .map(|chart| DisplayChart::new(chart, dec))
-            .collect::<Result<_, _>>()?;
+        dec.charge_work(1)?;
+        let display = self.charts.iter().map(|_| OnceLock::new()).collect();
         Ok(Self {
             display: Some(display),
             source: self.source,
@@ -526,7 +524,15 @@ impl Carrier {
         let Some(display) = &self.display else {
             return Ok(None);
         };
-        let (point_mm, bound) = display[chart].evaluate(parameters, radii, dec)?;
+        let form = &display[chart];
+        let form = match form.get() {
+            Some(form) => form,
+            None => {
+                let made = Box::new(DisplayChart::new(&self.charts[chart], dec)?);
+                form.get_or_init(|| made)
+            }
+        };
+        let (point_mm, bound) = form.evaluate(parameters, radii, dec)?;
         let size = point_mm
             .iter()
             .fold(0.0f64, |size, value| size.max(value.abs()));

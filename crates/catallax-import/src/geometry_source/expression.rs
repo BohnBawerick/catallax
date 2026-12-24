@@ -222,15 +222,16 @@ impl Program {
         for (output, expression) in outputs.iter_mut().zip(coordinates) {
             *output = Self::step(expression, &mut steps, &mut seen, dec)?;
         }
-        Ok(Self { steps, outputs }.folded())
+        Ok(Self { steps, outputs })
     }
 
     /// The same program, to the bit, with everything no parameter reaches worked
     /// out once, as a placement's axes are, and nothing worked out twice.
-    fn folded(mut self) -> Self {
+    pub(super) fn folded(&self) -> Self {
+        let mut own = self.steps.clone();
         let values = self.run(&[]);
         let mut moves = vec![false; self.steps.len()];
-        for (at, step) in self.steps.iter_mut().enumerate() {
+        for (at, step) in own.iter_mut().enumerate() {
             moves[at] = match *step {
                 Step::Constant(..) => false,
                 Step::Parameter(_) => true,
@@ -246,7 +247,7 @@ impl Program {
         for output in self.outputs {
             needed[output] = true;
         }
-        for (at, step) in self.steps.iter().enumerate().rev() {
+        for (at, step) in own.iter().enumerate().rev() {
             if needed[at] {
                 for operand in step.operands().into_iter().flatten() {
                     needed[operand] = true;
@@ -258,7 +259,7 @@ impl Program {
         let mut done = std::collections::BTreeMap::new();
         let mut places = vec![0; self.steps.len()];
         let mut steps = Vec::new();
-        for (at, step) in self.steps.iter().enumerate().filter(|(at, _)| needed[*at]) {
+        for (at, step) in own.iter().enumerate().filter(|(at, _)| needed[*at]) {
             let step = step.moved(&places);
             places[at] = *done.entry(step.key()).or_insert_with(|| {
                 steps.push(step);
@@ -428,7 +429,9 @@ mod tests {
     use super::*;
 
     fn program(coordinates: &Triple) -> Program {
-        Program::compile(coordinates, &mut Decider::default()).unwrap()
+        Program::compile(coordinates, &mut Decider::default())
+            .unwrap()
+            .folded()
     }
 
     #[test]

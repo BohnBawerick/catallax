@@ -2598,6 +2598,7 @@ pub(super) fn unseen(
                         }
                     }
                 }
+                if std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG ring {} {} {state:?} target {:?} tool {:?} at {:?}", target_face.key, tool_face.key, ring.iter().map(|p| target.physical_place(face, *p, settings.floor, &settings.tolerance, dec)).collect::<Vec<_>>(), ring.iter().map(|p| tool.physical_place(tool_index, *p, settings.floor, &settings.tolerance, dec)).collect::<Vec<_>>(), ring[0]); }
                 match state {
                     Place::Outside => {}
                     Place::Boundary => {

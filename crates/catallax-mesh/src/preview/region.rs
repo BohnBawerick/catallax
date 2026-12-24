@@ -1000,100 +1000,109 @@ mod tests {
         }
     }
 
-    /// Two staggered rows of round holes that leave no straight line from one
-    /// end of a tube to the other, nor round a ring's tube between them.
+    /// How a perforated tube comes out: its drawn area and its true one. The holes
+    /// lie in rows round it, every other row half a step on, and overlap so that
+    /// they block every straight line, along the tube and round it.
+    fn perforated(ring: f64, rows: u32, around: u32) -> [f64; 2] {
+        let carrier = Tube { ring, radius: 4.0 };
+        let options = PreviewOptions::default();
+        let dec = &mut Decider::default();
+        let mut mesh = PreviewMesh::default();
+        let mut boundaries = Vec::new();
+        let mut rim = |at: &dyn Fn(f64) -> Uv, closed: bool, dec: &mut Decider| {
+            let mut nodes: Vec<Node> = (0..64)
+                .map(|i| {
+                    let uv = at(TAU * f64::from(i) / 64.0);
+                    let point = carrier.position(uv, dec).unwrap();
+                    let mesh = push(&mut mesh, point, &options).unwrap();
+                    Node { uv, mesh }
+                })
+                .collect();
+            let first = nodes[0];
+            let uv = if closed { first.uv } else { at(TAU) };
+            nodes.push(Node { uv, ..first });
+            nodes
+        };
+        let [step, pitch] = [TAU / f64::from(around), TAU / f64::from(rows)];
+        let mut removed = 0.0;
+        for row in 0..rows {
+            for i in 0..around {
+                let centre = [
+                    step * (f64::from(i) + 0.5 * f64::from(row % 2)),
+                    pitch * f64::from(row),
+                ];
+                let reach = [step * 0.26, pitch * 0.52];
+                // Clockwise, with the face on its left. Each a turn away from the
+                // last.
+                let turns = TAU * (f64::from(i) - 2.0);
+                let corner = std::f64::consts::PI / 64.0;
+                let hole = |t: f64| {
+                    [
+                        centre[0] + reach[0] * t.cos() + turns,
+                        centre[1] - reach[1] * t.sin(),
+                    ]
+                };
+                boundaries.push(rim(&hole, true, dec));
+                // A tube's width goes with the cosine round it: the hole takes
+                // its middle's, less what the curve of that takes off.
+                let polygon = 64.0 * corner.sin() * corner.cos() * reach[0] * reach[1];
+                let out = if ring > 0.0 {
+                    ring + 4.0 * centre[1].cos() * (1.0 - reach[1] * reach[1] / 8.0)
+                } else {
+                    1.0
+                };
+                removed += 4.0 * out * polygon;
+            }
+        }
+        let whole = if ring > 0.0 {
+            TAU * TAU * ring * 4.0
+        } else {
+            boundaries.push(rim(&|t| [t, -pitch], false, dec));
+            boundaries.push(rim(&|t| [7.0 * TAU - t, TAU], false, dec));
+            TAU * 4.0 * (TAU + pitch)
+        };
+        let region = Region {
+            name: "tube",
+            same_sense: true,
+            boundaries,
+            vertex: None,
+            natural: None,
+            periods: [Some(TAU), (ring > 0.0).then_some(TAU)],
+            limits: [None; 2],
+            tolerance: 0.0,
+        };
+        let charts = (region.periods, region.limits);
+        let surface = Turning::new(&carrier, charts, 0.0, [0.0; 2], dec).unwrap();
+        let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
+        let drawn = draw(
+            &region, &surface, false, whole_pass, &mut mesh, &options, dec,
+        );
+        assert!(!drawn.unwrap().unwrap().against);
+        let area = mesh
+            .triangles
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.vertices.map(|i| mesh.positions[i]);
+                let [u, v]: [P; 2] = [b, c].map(|p| std::array::from_fn(|i| p[i] - a[i]));
+                let part = |i: usize, j: usize| u[i] * v[j] - u[j] * v[i];
+                part(0, 1).hypot(part(1, 2)).hypot(part(2, 0)) * 0.5
+            })
+            .sum();
+        [area, whole - removed]
+    }
+
+    /// The way through winds as far round, and round a ring as often through its
+    /// hole, as the holes make it.
     #[test]
     fn a_tube_opens_between_holes_that_block_every_straight_cut() {
         for ring in [0.0, 12.0] {
-            let carrier = Tube { ring, radius: 4.0 };
-            let options = PreviewOptions::default();
-            let dec = &mut Decider::default();
-            let mut mesh = PreviewMesh::default();
-            let mut boundaries = Vec::new();
-            let mut rim = |at: &dyn Fn(f64) -> Uv, closed: bool, dec: &mut Decider| {
-                let mut nodes: Vec<Node> = (0..256)
-                    .map(|i| {
-                        let uv = at(TAU * f64::from(i) / 256.0);
-                        let point = carrier.position(uv, dec).unwrap();
-                        let mesh = push(&mut mesh, point, &options).unwrap();
-                        Node { uv, mesh }
-                    })
-                    .collect();
-                let first = nodes[0];
-                let uv = if closed { first.uv } else { at(TAU) };
-                nodes.push(Node { uv, ..first });
-                nodes
-            };
-            let mut removed = 0.0;
-            for row in 0..2 {
-                for i in 0..5 {
-                    let centre = [
-                        TAU * (f64::from(i) + 0.5 * f64::from(row)) / 5.0,
-                        if row == 0 { 1.0 } else { 2.4 },
-                    ];
-                    // Clockwise, with the face on its left. Each a turn away
-                    // from the last.
-                    let reach = 0.4;
-                    let hole = |t: f64| {
-                        [
-                            centre[0] + reach * t.cos() + TAU * f64::from(i - 2),
-                            centre[1] - reach * t.sin(),
-                        ]
-                    };
-                    boundaries.push(rim(&hole, true, dec));
-                    for j in 0..100 {
-                        let r = reach * (f64::from(j) + 0.5) / 100.0;
-                        for k in 0..100 {
-                            let v = centre[1] + r * (TAU * f64::from(k) / 100.0).sin();
-                            let out = if ring > 0.0 {
-                                4.0 * (ring + 4.0 * v.cos())
-                            } else {
-                                4.0
-                            };
-                            removed += out * r * (reach / 100.0) * (TAU / 100.0);
-                        }
-                    }
-                }
+            for (rows, around) in [(2, 5), (4, 4), (10, 8), (20, 6), (40, 3), (6, 40)] {
+                let [area, expected] = perforated(ring, rows, around);
+                assert!(
+                    (area - expected).abs() < expected * 0.01,
+                    "ring {ring}, {rows} rows of {around}: {area} of {expected}"
+                );
             }
-            let whole = if ring > 0.0 {
-                TAU * TAU * ring * 4.0
-            } else {
-                boundaries.push(rim(&|t| [t, 0.0], false, dec));
-                boundaries.push(rim(&|t| [7.0 * TAU - t, 4.0], false, dec));
-                TAU * 4.0 * 4.0
-            };
-            let region = Region {
-                name: "tube",
-                same_sense: true,
-                boundaries,
-                vertex: None,
-                natural: None,
-                periods: [Some(TAU), (ring > 0.0).then_some(TAU)],
-                limits: [None; 2],
-                tolerance: 0.0,
-            };
-            let charts = (region.periods, region.limits);
-            let surface = Turning::new(&carrier, charts, 0.0, [0.0; 2], dec).unwrap();
-            let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
-            let drawn = draw(
-                &region, &surface, false, whole_pass, &mut mesh, &options, dec,
-            );
-            assert!(!drawn.unwrap().unwrap().against);
-            let area: f64 = mesh
-                .triangles
-                .iter()
-                .map(|triangle| {
-                    let [a, b, c] = triangle.vertices.map(|i| mesh.positions[i]);
-                    let [u, v]: [P; 2] = [b, c].map(|p| std::array::from_fn(|i| p[i] - a[i]));
-                    let part = |i: usize, j: usize| u[i] * v[j] - u[j] * v[i];
-                    part(0, 1).hypot(part(1, 2)).hypot(part(2, 0)) * 0.5
-                })
-                .sum();
-            let expected = whole - removed;
-            assert!(
-                (area - expected).abs() < expected * 0.005,
-                "ring {ring}: {area} of {expected}"
-            );
         }
     }
 }

@@ -615,3 +615,123 @@ pub(super) fn way_round(
     places.push(on(from));
     Ok((places, round))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    /// Rims and staggered holes of a band one turn round and `rows` high.
+    fn band(rows: u32, around: u32) -> (Vec<Node>, Vec<Node>, Vec<Vec<Node>>) {
+        let mut mesh = 0;
+        let mut ring = |places: Vec<Uv>, round: f64| {
+            let start = mesh;
+            let mut nodes: Vec<Node> = places
+                .into_iter()
+                .map(|uv| {
+                    mesh += 1;
+                    Node { uv, mesh: mesh - 1 }
+                })
+                .collect();
+            let uv = [nodes[0].uv[0] + round, nodes[0].uv[1]];
+            nodes.push(Node { uv, mesh: start });
+            nodes
+        };
+        let mut rim = |height: f64| {
+            let places = (0..32).map(|i| [f64::from(i) / 32.0, height]).collect();
+            ring(places, 1.0)
+        };
+        let (low, high) = (rim(-1.0), rim(f64::from(rows)));
+        let step = 1.0 / f64::from(around);
+        let mut holes = Vec::new();
+        for row in 0..rows {
+            for i in 0..around {
+                let u = step * (f64::from(i) + 0.5 * f64::from(row % 2));
+                let places = (0..16)
+                    .map(|k| {
+                        let (sin, cos) = (std::f64::consts::TAU * f64::from(k) / 16.0).sin_cos();
+                        [u + step * 0.3 * cos, f64::from(row) - 0.4 * sin]
+                    })
+                    .collect();
+                holes.push(ring(places, 0.0));
+            }
+        }
+        (low, high, holes)
+    }
+
+    fn meets(from: Uv, to: Uv, hole: &[Node]) -> bool {
+        hole.windows(2).any(|pair| {
+            (-60..=60).any(|turns| {
+                let [a, b] = [pair[0].uv, pair[1].uv].map(|uv| [uv[0] + f64::from(turns), uv[1]]);
+                turn(from, to, a) * turn(from, to, b) <= 0.0
+                    && turn(a, b, from) * turn(a, b, to) <= 0.0
+            })
+        })
+    }
+
+    /// The way meets no hole on any turn, and four times the holes cost four
+    /// times the work, however many places the way has.
+    #[test]
+    fn the_way_between_holes_is_clear_and_costs_what_the_holes_do() {
+        let frame = Frame::along([1, 0], [Some(1.0), None]).unwrap();
+        let mut costs = Vec::new();
+        for (rows, around) in [(5, 8), (20, 8), (80, 8), (320, 8), (320, 2)] {
+            let (low, high, holes) = band(rows, around);
+            let (cut, work) = with_operation_budget(10_000_000, || {
+                way_across([&low, &high], &holes, &frame, &mut Decider::default())
+            });
+            let cut = cut.unwrap().unwrap();
+            costs.push(work.used as f64);
+            let end = |rim: &[Node], (station, turns): (usize, Turns)| {
+                let by = frame.shift(turns);
+                [rim[station].uv[0] + by[0], rim[station].uv[1] + by[1]]
+            };
+            let mut places = vec![end(&low, cut.low)];
+            places.extend(cut.places);
+            places.push(end(&high, cut.high));
+            for pair in places.windows(2) {
+                assert!(
+                    !holes.iter().any(|hole| meets(pair[0], pair[1], hole)),
+                    "{rows} rows of {around}: {pair:?}"
+                );
+            }
+        }
+        for pair in costs[..4].windows(2) {
+            assert!(pair[1] < pair[0] * 4.4, "{costs:?}");
+        }
+    }
+
+    /// Each gate is looked at once, and the pulled way goes through every one.
+    #[test]
+    fn a_pulled_way_goes_through_its_gates() {
+        // Gates up a stair that turns back on itself.
+        let gates: Vec<[Uv; 2]> = (1..200)
+            .map(|i| {
+                let y = f64::from(i);
+                let x = 6.0 * (y * 0.35).sin();
+                [[x + 1.0, y], [x - 1.0, y]]
+            })
+            .collect();
+        let places = pull_straight([0.0, 0.0], &gates, [0.0, 200.0]);
+        assert!(places.len() < 120, "{}", places.len());
+        let way: Vec<Uv> = [[0.0, 0.0]]
+            .into_iter()
+            .chain(places)
+            .chain([[0.0, 200.0]])
+            .collect();
+        for [right, left] in gates {
+            let height = right[1];
+            let leg = way
+                .windows(2)
+                .find(|leg| leg[0][1] <= height && leg[1][1] >= height);
+            let [a, b] = [leg.unwrap()[0], leg.unwrap()[1]];
+            let along = if b[1] > a[1] {
+                (height - a[1]) / (b[1] - a[1])
+            } else {
+                0.0
+            };
+            let x = a[0] + along * (b[0] - a[0]);
+            assert!((left[0]..=right[0]).contains(&x), "{x} at {height}");
+        }
+    }
+}

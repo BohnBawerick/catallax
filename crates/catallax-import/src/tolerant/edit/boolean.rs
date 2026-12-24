@@ -14,6 +14,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::chart::{Chart, Side};
 use super::geom::{Curve, V, along, dist, dot, sub};
+use super::read::seams;
 use super::roots;
 use super::section::sections;
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
@@ -1236,6 +1237,7 @@ fn pair(
     out.measure(&|_| true, dec)?;
     // The rule for the corners of the two bodies holds for the new ones too.
     out.join_corners(JOIN);
+    seams(&mut out, dec)?;
     out.compact();
     // A Boolean moves nothing and fits its new edges closely, so its result
     // is about as tight as the bodies were. A wider gap is a mistake here.

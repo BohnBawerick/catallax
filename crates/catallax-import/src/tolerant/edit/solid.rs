@@ -610,6 +610,50 @@ impl Solid {
         self.vertices = vertices;
     }
 
+    /// Makes one corner of the two ends of an edge that is no longer than their
+    /// tolerances and `join` together, and drops the edge.
+    pub fn join_corners(&mut self, join: f64) {
+        for i in 0..self.edges.len() {
+            let e = &self.edges[i];
+            let [a, b] = e.ends;
+            let reach = self.vertices[a].tol + self.vertices[b].tol + join;
+            let p = self.vertices[a].p;
+            let far = (1..=4)
+                .map(|k| {
+                    let s = f64::from(k) / 4.0;
+                    dist(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])), p)
+                })
+                .fold(0.0, f64::max);
+            // A loop of its own is an edge round something, however small.
+            let alone = self
+                .faces
+                .iter()
+                .flat_map(|f| &f.loops)
+                .any(|row| row.len() < 2 && row.iter().any(|u| u.edge == i));
+            if a == b || far > reach || alone {
+                continue;
+            }
+            self.vertices[a].tol = self.vertices[a].tol.max(far + self.vertices[b].tol);
+            for edge in &mut self.edges {
+                for end in &mut edge.ends {
+                    if *end == b {
+                        *end = a;
+                    }
+                }
+            }
+            for face in &mut self.faces {
+                for p in &mut face.points {
+                    if *p == b {
+                        *p = a;
+                    }
+                }
+                for row in &mut face.loops {
+                    row.retain(|u| u.edge != i);
+                }
+            }
+        }
+    }
+
     /// Joins the pieces of a cut edge again where nothing else meets them.
     /// The later piece loses its uses and is dropped by [`Self::compact`].
     pub fn join_edges(&mut self) {

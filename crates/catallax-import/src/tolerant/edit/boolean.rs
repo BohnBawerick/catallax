@@ -1234,6 +1234,9 @@ fn pair(
     out.join_edges();
     out.compact();
     out.measure(&|_| true, dec)?;
+    // The rule for the corners of the two bodies holds for the new ones too.
+    out.join_corners(JOIN);
+    out.compact();
     // A Boolean moves nothing and fits its new edges closely, so its result
     // is about as tight as the bodies were. A wider gap is a mistake here.
     let (before, after) = (target.tolerance().max(tool.tolerance()), out.tolerance());

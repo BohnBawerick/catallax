@@ -419,9 +419,23 @@ fn trace(
         }
         more.push(nodes[nodes.len() - 1]);
         if !grown {
+            let mut fit = fit;
+            if let Some(p) = patch {
+                // The whole path stays in the patch when its controls do.
+                let d = p.domain();
+                for c in &mut fit.controls {
+                    *c = std::array::from_fn(|i| c[i].clamp(d[i][0], d[i][1]));
+                }
+            }
             return Ok(Trace::Fit(fit));
         }
         nodes = more;
+    }
+    if std::env::var("DEBUG").is_ok() {
+        let fit = Spline::hermite(&nodes);
+        let k = format!("{surface:?}"); let c = format!("{:?}", e.curve);
+        eprintln!("trace {} edge {} range {:?} nodes {} tol {}", &k[..k.len().min(300)], &c[..c.len().min(400)], e.range, nodes.len(), e.tol);
+        for pair in nodes.windows(2) { let t = 0.5 * (pair[0].t + pair[1].t); let uv = fit.at(t).0; let foot = read(t, uv); let off = dist(surface.point(uv), surface.point(foot)); if off > 1e-6 { eprintln!("  t {t} uv {uv:?} foot {foot:?} off {off} d {:?} p {:?}", pair[0].d, e.curve.point(t)); } }
     }
     Err(refuse(
         "tolerant.trace",

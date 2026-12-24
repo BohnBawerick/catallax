@@ -554,6 +554,7 @@ fn regions(
         let out = &leave[v];
         let p = vertices[*v].p;
         if out.len() < 2 {
+            if std::env::var("DEBUG").is_ok() { eprintln!("dangling at {v} {p:?} side {side} face {face} {:?}", read.solid.faces[face].surface); for q in inner { eprintln!("  inner {q} {:?} {:?} {:?}", pieces[*q].ends, pieces[*q].range, pieces[*q].curve); } for r in rows { for d in r { eprintln!("  row {} {:?} {:?} {:?}", d.piece, pieces[d.piece].ends, vertices[pieces[d.piece].ends[0]].p, vertices[pieces[d.piece].ends[1]].p); } } }
             return Err(refuse(
                 "tolerant.section",
                 format!(

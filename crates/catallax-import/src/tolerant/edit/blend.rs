@@ -627,6 +627,7 @@ fn fitted(
             break;
         }
     }
+    if std::env::var("DEBUG").is_ok() { let fit = Spline::hermite(&nodes); eprintln!("unfit nodes {} curve {} faces {:?}", nodes.len(), &format!("{:?}", side.curve()).chars().take(300).collect::<String>(), [0,1].map(|i| format!("{:?}", side.face(i).surface).chars().take(200).collect::<String>())); for pair in nodes.windows(2).take(400) { let t = 0.5*(pair[0].t+pair[1].t); let (have, want) = (fit.at(t).0, row(t).unwrap()); let off = (0..10).map(|k| (have[k]-want[k]).abs()).fold(0.0, f64::max); if off > FIT { eprintln!("  t {t} off {off} w {want:?} d {:?}", pair[0].d[0]); } } }
     Err(refuse(
         side.blend.code("fillet.tolerant-support", "chamfer.tolerant-support"),
         "the strip could not be followed closely enough",
@@ -840,7 +841,7 @@ fn replace(
         };
         let side = Side { ball, ..probe };
         let spare = if closed_edge { 0.0 } else { 3.0 * kind.reach() };
-        let strip = Strip::of(&side, e.range, spare)?;
+        let strip = Strip::of(&side, e.range, spare).inspect_err(|_| if std::env::var("DEBUG").is_ok() { eprintln!("no strip: edge {:?} {:?} ball {ball} faces {:?} mid {:?}", e.curve, e.range, [0,1].map(|i| format!("{:?}", side.face(i).surface).chars().take(300).collect::<String>()), p); })?;
         parts.push(Part {
             edge: *edge,
             faces,

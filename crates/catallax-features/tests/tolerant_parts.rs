@@ -267,7 +267,7 @@ fn features_go_on_from_each_other() {
 #[test]
 fn a_loose_part_writes_iges() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
-    let part = part(SAMPLED);
+    let part = part(NUMERICAL);
     let cut = part.tolerant(
         "cut",
         &[

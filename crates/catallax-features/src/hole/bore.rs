@@ -347,7 +347,8 @@ impl Around {
                 && crate::boolean_tolerant::beside(&face.surface, tip, dec)?
                     .is_some_and(|away| away <= slack + 1e-4)
             {
-                let by = 4.0 * (slack + 1e-4);
+                // Two microns at least: other systems drop a shorter edge.
+                let by = 4.0 * (slack + 5e-4);
                 point = Some(point.map_or(by, |old| old.max(by)));
             }
             match &face.surface {

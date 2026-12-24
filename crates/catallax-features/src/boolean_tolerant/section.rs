@@ -2057,6 +2057,81 @@ pub(super) fn physical_traces(
     Ok(traces)
 }
 
+/// The whole of the curve two surfaces share through a point, as far as it
+/// stays in a box: its points, and whether it comes back to the first one.
+/// `None` where it cannot be followed, as at a point where the two touch.
+fn component(
+    first: &Implicit,
+    second: &Implicit,
+    start: V,
+    [low, high]: [V; 2],
+    dec: &mut Decider,
+) -> Result<Option<(Vec<V>, bool)>, Refusal> {
+    let widest = match (first.radius(), second.radius()) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => distance(low, high),
+    } / 4.0;
+    let outside = |p: V| (0..3).any(|k| p[k] < low[k] - widest || p[k] > high[k] + widest);
+    let Some(leaving) = along(first, second, start) else {
+        return Ok(None);
+    };
+    let mut halves: [Vec<V>; 2] = Default::default();
+    for (half, way) in halves.iter_mut().zip([1.0, -1.0]) {
+        let mut p = start;
+        let mut heading = mul(leaving, way);
+        let mut step = widest / 4.0;
+        half.push(p);
+        loop {
+            dec.charge_work(1)?;
+            if half.len() > 20_000 {
+                return Ok(None);
+            }
+            let next = onto(first, second, add(p, mul(heading, step)));
+            let turned = next.and_then(|next| {
+                let direction = along(first, second, next)?;
+                let direction = if dot(direction, heading) < 0.0 {
+                    mul(direction, -1.0)
+                } else {
+                    direction
+                };
+                Some((next, direction, dot(direction, heading)))
+            });
+            let Some((next, direction, turn)) = turned.filter(|(.., turn)| *turn >= 0.995) else {
+                step *= 0.5;
+                if step < 1e-9 {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let chord = sub(next, p);
+            let length = norm(chord);
+            let ahead = dot(sub(start, p), chord) / (length * length);
+            if half.len() > 3
+                && (0.0..=1.0).contains(&ahead)
+                && distance(start, lerp(p, next, ahead)) <= 0.25 * length
+                && dot(direction, mul(leaving, way)) > 0.9
+            {
+                half.push(start);
+                return Ok(Some((std::mem::take(half), true)));
+            }
+            half.push(next);
+            if outside(next) {
+                break;
+            }
+            p = next;
+            heading = direction;
+            if turn > 0.9995 {
+                step = (step * 1.5).min(widest);
+            }
+        }
+    }
+    let [ahead, behind] = halves;
+    let mut points: Vec<V> = behind.into_iter().rev().collect();
+    points.extend(ahead.into_iter().skip(1));
+    Ok(Some((points, false)))
+}
+
 /// Points round the one curve a plane and a cylinder share. An empty vector
 /// signals that the pair needs a parallelism decision. Other pairs return `None`.
 fn ring(first: &Implicit, second: &Implicit) -> Option<Vec<V>> {
@@ -2589,6 +2664,8 @@ pub(super) fn unseen(
             let low: V = std::array::from_fn(|axis| a[0][axis].max(b[0][axis]));
             let high: V = std::array::from_fn(|axis| a[1][axis].min(b[1][axis]));
             let mut pending = vec![(lerp(low, high, 0.5), mul(sub(high, low), 0.5))];
+            // Curves of the two surfaces that are not in both faces.
+            let mut elsewhere: Vec<Vec<V>> = Vec::new();
             for visited in 0.. {
                 let Some((centre, half)) = pending.pop() else {
                     if std::env::var_os("BORE_DEBUG").is_some() && visited > 20_000 {
@@ -2623,6 +2700,77 @@ pub(super) fn unseen(
                 }
                 let near = onto(first, second, centre)
                     .filter(|point| distance(*point, centre) <= 3.0 * reach);
+                // On measured bodies a curve is followed once, all the way,
+                // and its points say whether it is in both faces.
+                if settings.measured
+                    && reach <= fine
+                    && let Some(point) = near
+                {
+                    let known = traces
+                        .iter()
+                        .filter(|trace| trace.faces == [face, tool_index])
+                        .any(|trace| {
+                            off_trace(&trace.points, point) <= 2.0 * reach + settings.reach
+                        })
+                        || elsewhere
+                            .iter()
+                            .any(|points| off_trace(points, point) <= 2.0 * reach + margin);
+                    if known {
+                        continue;
+                    }
+                    if let Some((points, closed)) =
+                        component(first, second, point, [low, high], dec)?
+                    {
+                        let mut state = Place::Inside;
+                        let stride = (points.len() / 32).max(1);
+                        'along: for point in points.iter().step_by(stride) {
+                            for (operand, index) in [(target, face), (tool, tool_index)] {
+                                match operand.physical_place(
+                                    index,
+                                    *point,
+                                    margin,
+                                    &settings.tolerance,
+                                    dec,
+                                )? {
+                                    Place::Outside => {
+                                        state = Place::Outside;
+                                        break 'along;
+                                    }
+                                    Place::Boundary => state = Place::Boundary,
+                                    Place::Inside => {}
+                                }
+                            }
+                        }
+                        match state {
+                            Place::Inside if closed => {
+                                let points = round_trace(
+                                    first,
+                                    second,
+                                    point,
+                                    [&target_face.key, &tool_face.key],
+                                    settings,
+                                    dec,
+                                )?;
+                                traces.push(PhysicalTrace {
+                                    faces: [face, tool_index],
+                                    points,
+                                    ends: None,
+                                });
+                            }
+                            Place::Boundary if closed => {
+                                return Err(refuse(
+                                    "boolean.tolerant-contact",
+                                    format!(
+                                        "faces {} and {} share a curve that runs within tolerance of a boundary without crossing it",
+                                        target_face.key, tool_face.key
+                                    ),
+                                ));
+                            }
+                            _ => elsewhere.push(points),
+                        }
+                        continue;
+                    }
+                }
                 if let Some(point) = near {
                     // A small cell on a curve already found holds nothing
                     // else.

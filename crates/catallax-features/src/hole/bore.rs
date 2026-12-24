@@ -765,6 +765,21 @@ fn shell(frame: &Frame, bands: &[Band]) -> ToolShell {
     }
 }
 
+/// The wider cut was asked for where no wall is shared. Never returned.
+const NOT_SHARED: &str = "hole.numerical-no-shared-wall";
+
+/// Whether a refusal can come from where the tool's own lines happen to be.
+fn near_miss(refusal: &Refusal) -> bool {
+    matches!(
+        refusal.code,
+        "boolean.tolerant-contact"
+            | "boolean.tolerant-seam"
+            | "boolean.tolerant-section"
+            | "boolean.tolerant-fit"
+            | "numerical.invalid-trim"
+    )
+}
+
 /// Bores `tool` out of a tolerant body. `key` names the new entities.
 ///
 /// A tool that takes nothing away leaves the body as it is, with no walls.
@@ -783,19 +798,16 @@ pub fn bore(
         // one, and both are cut a little wider, with no ledge between them.
         let cut = match bore_turned(stock, key, tool, turn, false, dec) {
             Ok((_, true)) => bore_turned(stock, key, tool, turn, true, dec),
+            Err(refusal) if near_miss(&refusal) => {
+                match bore_turned(stock, key, tool, turn, true, dec) {
+                    Err(wider) if near_miss(&wider) || wider.code == NOT_SHARED => Err(refusal),
+                    cut => cut,
+                }
+            }
             cut => cut,
         };
         match cut.map(|(drilled, _)| drilled) {
-            Err(refusal)
-                if matches!(
-                    refusal.code,
-                    "boolean.tolerant-contact"
-                        | "boolean.tolerant-seam"
-                        | "boolean.tolerant-section"
-                        | "boolean.tolerant-fit"
-                        | "numerical.invalid-trim"
-                ) =>
-            {
+            Err(refusal) if near_miss(&refusal) => {
                 if std::env::var_os("BORE_DEBUG").is_some() {
                     eprintln!("DEBUG turn {turn}: {refusal:?}");
                 }
@@ -819,6 +831,9 @@ fn bore_turned(
     let mut bands = bands(tool, dec)?;
     let around = Around::read(stock, &frame, &bands, dec)?;
     let shared = around.clear(&mut bands, widen)?;
+    if widen && shared.is_empty() {
+        return Err(refuse(NOT_SHARED, "no wall of the hole lies in an old one"));
+    }
     let shell = shell(&frame, &bands);
     let built = measured(
         stock,

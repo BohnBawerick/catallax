@@ -1959,8 +1959,8 @@ For an approximate STEP body, `catallax_mesh::preview_tolerant_body` and
 its triangles cover it once: every chord of its boundary carries one triangle,
 on the face's side, every other side joins two, no triangle higher than the
 chord target is folded over its neighbours, and their area agrees with the
-carrier's. Where the caller's limits
-do not reach the chord target, the whole body is drawn at 4, 16 or 64 times it,
+carrier's. A corner the body's own tolerance allows off a face is not counted
+as a fold or a gap. Where the caller's limits do not reach the chord target, the whole body is drawn at 4, 16 or 64 times it,
 under the same checks. A native body can return its drawable faces when another
 face fails; a fitted body refuses. Draw the shared edge polylines even when no
 face triangles are available. Omitted geometry and a coarser target are logged;

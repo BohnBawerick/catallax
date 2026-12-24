@@ -8,6 +8,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
+use catallax_import::tolerant::edit::{BooleanKind, EditSolid};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
@@ -222,6 +223,78 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
     }
 }
 
+/// Numbers in a range that look random and are the same each run.
+struct Random(u64);
+impl Random {
+    fn next(&mut self, low: f64, high: f64) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        low + (high - low) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// Lines through points in and near the block, in any direction.
+    fn lines(&mut self, count: usize) -> Vec<[[f64; 3]; 2]> {
+        (0..count)
+            .map(|_| {
+                let at = [(11.0, 0.0), (9.0, 0.0), (5.0, 3.0)]
+                    .map(|(half, middle)| middle + self.next(-half, half));
+                [at, [(); 3].map(|()| self.next(-1.0, 1.0))]
+            })
+            .collect()
+    }
+}
+
+/// The tool of a recipe step as a solid by itself.
+fn tool_solid(tool: &Value) -> EditSolid {
+    let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
+        "steps": [tool], "result": "tool"});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let built = catallax_features::evaluate(&recipe, dec).unwrap();
+    EditSolid::of_model(&built.model, built.result, dec).unwrap()
+}
+
+/// Compares a result with its two bodies along lines, where a Boolean of
+/// solids is one of intervals and needs no geometry. No other kernel, mesh or
+/// volume is asked. Returns the first line that is wrong.
+fn wrong_line(
+    [target, tool, result]: [&EditSolid; 3],
+    kind: BooleanKind,
+    lines: &[[[f64; 3]; 2]],
+) -> Option<String> {
+    let dec = &mut Decider::default();
+    let [a, b, found] = [target, tool, result].map(|s| s.spans_inside(lines, dec).unwrap());
+    let inside = |spans: &[[f64; 2]], t: f64| spans.iter().any(|s| s[0] < t && t < s[1]);
+    let mut read = 0;
+    for (i, line) in lines.iter().enumerate() {
+        let (Some(a), Some(b), Some(found)) = (&a[i], &b[i], &found[i]) else {
+            continue;
+        };
+        read += 1;
+        let mut ends: Vec<f64> = [a, b, found]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+        ends.sort_by(f64::total_cmp);
+        for pair in ends.windows(2) {
+            let t = 0.5 * (pair[0] + pair[1]);
+            let (a, b) = (inside(a, t), inside(b, t));
+            let expected = match kind {
+                BooleanKind::Unite => a || b,
+                BooleanKind::Subtract => a && !b,
+                BooleanKind::Intersect => a && b,
+            };
+            // The part's loose corner is 0.003 mm off its faces.
+            if pair[1] - pair[0] > 0.02 && expected != inside(found, t) {
+                return Some(format!("{pair:?} along {line:?}: {a} {b}"));
+            }
+        }
+    }
+    (10 * read < 9 * lines.len()).then(|| format!("only {read} of {} lines read", lines.len()))
+}
+
 const UP: [i32; 4] = [1, 0, 0, 0];
 
 fn turned(rotation: [i32; 4], at: [&str; 3]) -> Value {
@@ -253,22 +326,23 @@ fn ring(z: &str, major: &str) -> Value {
 
 /// A tool may touch the part, share a face or an edge with it, or be tangent
 /// to it, whatever its surfaces are. Bodies that share no more than a point,
-/// a line or a circle stay apart. The volumes follow from the shapes.
+/// a line or a circle stay apart, and the result says where they touch.
 #[test]
 fn a_tool_may_touch_the_part_in_any_way() {
-    use std::f64::consts::PI;
     let part = part(SAMPLED);
+    let step = StepId::new("part").unwrap();
+    let block = EditSolid::of_opened(&part.opened, &step, None, &mut Decider::default()).unwrap();
     let knife = json!({"id": "tool", "op": "block", "size": ["3", "3", "3"],
         "pose": turned([2, 1, 0, 0], ["5", "6", "6"])});
+    let lines = Random(1).lines(400);
     let mut wrong = Vec::new();
-    // The change in volume, the lumps, and whether a contact without an edge
-    // is left for the maker to be told of.
-    for (name, tool, kind, change, lumps, touches) in [
+    // The lumps, and whether a contact without an edge is left for the maker
+    // to be told of.
+    for (name, tool, kind, lumps, touches) in [
         (
             "resting on a face",
             cube(["5", "3", "6"], ["3", "3", "4"]),
             "union",
-            36.0,
             1,
             false,
         ),
@@ -276,7 +350,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "resting on a face",
             cube(["5", "3", "6"], ["3", "3", "4"]),
             "subtract",
-            0.0,
             1,
             false,
         ),
@@ -284,7 +357,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "three faces in common",
             cube(["5", "-8", "3"], ["5", "4", "3"]),
             "subtract",
-            -60.0,
             1,
             false,
         ),
@@ -292,7 +364,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "three faces in common",
             cube(["5", "-8", "3"], ["5", "4", "3"]),
             "union",
-            0.0,
             1,
             false,
         ),
@@ -300,7 +371,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "one edge",
             cube(["10", "-2", "6"], ["3", "4", "2"]),
             "union",
-            24.0,
             2,
             true,
         ),
@@ -308,16 +378,14 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "one corner",
             cube(["10", "8", "6"], ["2", "2", "2"]),
             "union",
-            8.0,
             2,
             true,
         ),
-        ("an edge on a face", knife, "union", 27.0, 2, true),
+        ("an edge on a face", knife, "union", 2, true),
         (
             "a plug in the bore",
             rod(["0", "0", "0"], "3", "6"),
             "union",
-            54.0 * PI,
             1,
             false,
         ),
@@ -325,7 +393,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a plug in the bore",
             rod(["0", "0", "0"], "3", "6"),
             "subtract",
-            0.0,
             1,
             false,
         ),
@@ -333,7 +400,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "half a plug",
             rod(["0", "0", "0"], "3", "3"),
             "union",
-            27.0 * PI,
             1,
             false,
         ),
@@ -341,7 +407,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a bore tangent to a side",
             rod(["6", "-7", "0"], "1", "6"),
             "subtract",
-            -6.0 * PI,
             1,
             true,
         ),
@@ -349,7 +414,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a rod beside the part",
             rod(["6", "-9", "0"], "1", "6"),
             "union",
-            6.0 * PI,
             2,
             true,
         ),
@@ -357,7 +421,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a pin against the bore",
             rod(["2", "0", "0"], "1", "6"),
             "union",
-            6.0 * PI,
             2,
             true,
         ),
@@ -365,7 +428,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a bore inside the bore",
             rod(["1", "0", "0"], "2", "6"),
             "subtract",
-            0.0,
             1,
             false,
         ),
@@ -373,7 +435,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a bore beside the bore",
             rod(["0", "5", "0"], "2", "6"),
             "subtract",
-            -24.0 * PI,
             1,
             true,
         ),
@@ -381,7 +442,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a bore round the bore",
             rod(["1", "0", "0"], "4", "6"),
             "subtract",
-            -42.0 * PI,
             1,
             false,
         ),
@@ -389,7 +449,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a bore through a corner edge",
             rod(["7", "4", "-1"], "5", "8"),
             "subtract",
-            -75.0 * PI - 144.0,
             1,
             false,
         ),
@@ -397,7 +456,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a cone from the bore",
             cone(UP, ["0", "0", "3"], ["3", "4", "3"]),
             "subtract",
-            -10.0 * PI,
             1,
             false,
         ),
@@ -405,7 +463,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a cone on its point",
             cone([0, 1, 0, 0], ["6", "0", "10"], ["2", "0", "4"]),
             "union",
-            16.0 * PI / 3.0,
             2,
             true,
         ),
@@ -413,7 +470,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a ball on a face",
             ball(["6", "0", "8"], "2"),
             "union",
-            32.0 * PI / 3.0,
             2,
             true,
         ),
@@ -421,7 +477,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a ball in the bore",
             ball(["0", "0", "3"], "3"),
             "union",
-            36.0 * PI,
             2,
             true,
         ),
@@ -429,7 +484,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a ball in the bore",
             ball(["0", "0", "3"], "3"),
             "subtract",
-            0.0,
             1,
             false,
         ),
@@ -437,7 +491,6 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a ball round the bore",
             ball(["0", "0", "3"], "4"),
             "subtract",
-            -28.0 * 7f64.sqrt() * PI / 3.0,
             1,
             false,
         ),
@@ -445,86 +498,59 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a ring half in a face",
             ring("6", "5"),
             "subtract",
-            -5.0 * PI * PI,
             1,
             false,
         ),
-        (
-            "a ring on a face",
-            ring("7", "5"),
-            "union",
-            10.0 * PI * PI,
-            2,
-            true,
-        ),
-        (
-            "a ring round the bore",
-            ring("3", "4"),
-            "subtract",
-            -8.0 * PI * PI,
-            1,
-            true,
-        ),
+        ("a ring on a face", ring("7", "5"), "union", 2, true),
+        ("a ring round the bore", ring("3", "4"), "subtract", 1, true),
     ] {
         let name = format!("{name}, {kind}");
+        let solid = tool_solid(&tool);
         let (built, work) = part.build(&[tool, boolean("result", kind, "part", "tool")]);
         assert!(work.used < 2_000_000, "{name}: {work:?}");
-        let found = built.map(|built| match built {
-            EvaluationOutcome::Tolerant(result) => (
-                volume(&result) - BLOCK,
-                result.opened().bodies().len(),
-                !result.touches().is_empty(),
-            ),
-            other => panic!("{name}: {other:?}"),
-        });
-        // The display mesh has sixteen sides round a small tool.
-        let near = 0.05 + 0.06 * f64::abs(change);
-        if !found.as_ref().is_ok_and(|found| {
-            (found.0 - change).abs() < near && (found.1, found.2) == (lumps, touches)
-        }) {
-            wrong.push(format!(
-                "{name}: {found:?}, not {:?}",
-                (change, lumps, touches)
-            ));
+        let result = match built {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {other:?}"));
+                continue;
+            }
+        };
+        let found = (result.opened().bodies().len(), !result.touches().is_empty());
+        if found != (lumps, touches) {
+            wrong.push(format!("{name}: {found:?}, not {:?}", (lumps, touches)));
         }
+        let kind = if kind == "union" {
+            BooleanKind::Unite
+        } else {
+            BooleanKind::Subtract
+        };
+        let result =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        wrong.extend(
+            wrong_line([&block, &solid, &result], kind, &lines).map(|why| format!("{name}: {why}")),
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // Two bores of one size that cross, whose walls touch at two points.
-    let along = json!({"id": "along", "op": "cylinder", "radius": "2", "height": "30",
-        "pose": turned([1, 0, 1, 0], ["-15", "5.5", "3"])});
-    let across = json!({"id": "across", "op": "cylinder", "radius": "2", "height": "7.5",
-        "pose": turned([1, 1, 0, 0], ["6", "10", "3"])});
-    let result = part.tolerant(
-        "two equal bores",
-        &[
-            along,
-            boolean("first", "subtract", "part", "along"),
-            across,
-            boolean("result", "subtract", "first", "across"),
-        ],
-    );
-    let found = volume(&result) - BLOCK;
-    let change = 128.0 / 3.0 - 102.0 * PI;
-    assert!((found - change).abs() < 0.3, "{found}, not {change}");
 }
 
-/// For any two solids, what is in either and what is in both make up the two:
-/// along every line, not only in all. The tools stand at random places and
-/// angles, and no other kernel is asked.
+/// Tools at random places and angles, and a pair of bores of one size whose
+/// walls touch where they cross. What is in either and what is in both make up
+/// the two solids, along every line and so in volume.
 #[test]
-fn a_union_and_an_intersection_make_up_both_solids() {
-    use catallax_import::tolerant::edit::{BooleanKind, EditSolid};
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut random = |low: f64, high: f64| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        low + (high - low) * (seed >> 11) as f64 / (1u64 << 53) as f64
-    };
+fn a_boolean_is_one_of_intervals_along_every_line() {
     let dec = &mut Decider::default();
     let opened = part(SAMPLED).opened;
     let block = EditSolid::of_opened(&opened, &StepId::new("part").unwrap(), None, dec).unwrap();
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let origin = ["0", "0", "0"];
+    let turned_rod = |rotation, at, height: &str| {
+        json!({"id": "tool", "op": "cylinder", "radius": "2", "height": height,
+            "pose": turned(rotation, at)})
+    };
+    let along = tool_solid(&turned_rod([1, 0, 1, 0], ["-15", "5.5", "3"], "30"));
+    let across = tool_solid(&turned_rod([1, 1, 0, 0], ["6", "10", "3"], "7.5"));
+    let bored = block.boolean(&along, BooleanKind::Subtract, dec).unwrap();
+    let mut pairs = vec![("equal bores", bored, across)];
     for (name, tool) in [
         ("block", cube(origin, ["9", "5", "7"])),
         ("cylinder", rod(origin, "2.5", "14")),
@@ -532,73 +558,38 @@ fn a_union_and_an_intersection_make_up_both_solids() {
         ("ball", ball(origin, "4")),
         ("ring", ring("0", "5")),
     ] {
-        let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
-            "steps": [tool], "result": "tool"});
-        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
-        let built = catallax_features::evaluate(&recipe, dec).unwrap();
-        let tool = EditSolid::of_model(&built.model, built.result, dec).unwrap();
-        for turn in 0..6 {
-            // A random rotation, from a random quaternion.
-            let q = [(); 4].map(|()| random(-1.0, 1.0));
+        let tool = tool_solid(&tool);
+        for _ in 0..6 {
+            let q = [(); 4].map(|()| random.next(-1.0, 1.0));
             let n: f64 = q.iter().map(|x| x * x).sum();
             let [w, x, y, z] = q;
+            let of = |a: f64, b: f64| 2.0 * (a + b) / n;
             let rows = [
-                [
-                    1.0 - 2.0 * (y * y + z * z) / n,
-                    2.0 * (x * y - w * z) / n,
-                    2.0 * (x * z + w * y) / n,
-                ],
-                [
-                    2.0 * (x * y + w * z) / n,
-                    1.0 - 2.0 * (x * x + z * z) / n,
-                    2.0 * (y * z - w * x) / n,
-                ],
-                [
-                    2.0 * (x * z - w * y) / n,
-                    2.0 * (y * z + w * x) / n,
-                    1.0 - 2.0 * (x * x + y * y) / n,
-                ],
+                [1.0 - of(y * y, z * z), of(x * y, -w * z), of(x * z, w * y)],
+                [of(x * y, w * z), 1.0 - of(x * x, z * z), of(y * z, -w * x)],
+                [of(x * z, -w * y), of(y * z, w * x), 1.0 - of(x * x, y * y)],
             ];
-            let shift = [random(-9.0, 9.0), random(-7.0, 7.0), random(0.0, 6.0)];
-            let tool = tool.placed(rows, shift, &Clone::clone);
-            let lines: Vec<[[f64; 3]; 2]> = (0..200)
-                .map(|_| {
-                    [
-                        [random(-10.0, 10.0), random(-8.0, 8.0), random(0.0, 6.0)],
-                        [(); 3].map(|()| random(-1.0, 1.0)),
-                    ]
-                })
-                .collect();
-            let mut inside = |kind| match block.boolean(&tool, kind, dec) {
-                Ok(solid) => solid.lengths_inside(&lines, dec).unwrap(),
-                Err(refusal) if refusal.code == "tolerant.empty" => vec![Some(0.0); lines.len()],
-                Err(refusal) => panic!("{name} {turn} {kind:?}: {refusal:?}"),
-            };
-            let [either, both, rest] = [
-                BooleanKind::Unite,
-                BooleanKind::Intersect,
-                BooleanKind::Subtract,
-            ]
-            .map(&mut inside);
-            let [a, b] = [&block, &tool].map(|solid| solid.lengths_inside(&lines, dec).unwrap());
-            let mut read = 0;
-            for i in 0..lines.len() {
-                let (Some(a), Some(b), Some(either), Some(both), Some(rest)) =
-                    (a[i], b[i], either[i], both[i], rest[i])
-                else {
-                    continue;
-                };
-                read += 1;
-                let off = (a + b - either - both).abs().max((a - both - rest).abs());
-                assert!(
-                    off < 1e-4,
-                    "{name} {turn}: {a} {b} {either} {both} {rest} along {:?}",
-                    lines[i]
-                );
-            }
-            assert!(read > 180, "{name} {turn}: {read} lines read");
+            let shift = [9.0, 7.0, 3.0].map(|half| random.next(-half, half));
+            pairs.push((name, block.clone(), tool.placed(rows, shift, &Clone::clone)));
         }
     }
+    let mut wrong = Vec::new();
+    for (i, (name, target, tool)) in pairs.iter().enumerate() {
+        let lines = random.lines(200);
+        for kind in [
+            BooleanKind::Unite,
+            BooleanKind::Intersect,
+            BooleanKind::Subtract,
+        ] {
+            let why = match target.boolean(tool, kind, dec) {
+                Ok(result) => wrong_line([target, tool, &result], kind, &lines),
+                Err(refusal) if refusal.code == "tolerant.empty" => None,
+                Err(refusal) => Some(format!("{refusal:?}")),
+            };
+            wrong.extend(why.map(|why| format!("{name} {i} {kind:?}: {why}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Features follow each other, and later ones find earlier faces by name.

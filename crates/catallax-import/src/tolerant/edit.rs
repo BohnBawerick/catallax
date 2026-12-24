@@ -202,18 +202,20 @@ impl EditSolid {
         &self.solid.touches
     }
 
-    /// The length inside the body of each line, given by a point and a
-    /// direction. `None` for a line that grazes a face or meets an edge.
-    pub fn lengths_inside(
+    /// The parts of each line inside the body, as distances along it from its
+    /// point. A line is a point and a direction. `None` for a line that grazes
+    /// a face or meets an edge.
+    #[allow(clippy::type_complexity)]
+    pub fn spans_inside(
         &self,
         lines: &[[[f64; 3]; 2]],
         dec: &mut Decider,
-    ) -> Result<Vec<Option<f64>>, Refusal> {
+    ) -> Result<Vec<Option<Vec<[f64; 2]>>>, Refusal> {
         let read = solid::Read::new(&self.solid, dec)?;
         dec.charge_work(4 * (lines.len() * self.solid.faces.len()) as u64)?;
         Ok(lines
             .iter()
-            .map(|[o, d]| read.length_inside(*o, *d))
+            .map(|[o, d]| read.spans_inside(*o, *d))
             .collect())
     }
 

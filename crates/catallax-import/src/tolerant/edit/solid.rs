@@ -386,11 +386,10 @@ impl<'a> Read<'a> {
         sheets.len() > 1
     }
 
-    /// The length of a line inside the solid. `None` where the line grazes
-    /// a face or meets an edge.
-    pub fn length_inside(&self, o: V, dir: V) -> Option<f64> {
+    /// The parts of a line inside the solid, in order. `None` where the line
+    /// grazes a face or meets an edge.
+    pub fn spans_inside(&self, o: V, dir: V) -> Option<Vec<[f64; 2]>> {
         let dir = unit(dir)?;
-        let [low, high] = self.bounds.grown(1.0).clip(o, dir)?;
         let path = Curve::Line { o, d: dir };
         let mut at: Vec<f64> = Vec::new();
         for (i, face) in self.solid.faces.iter().enumerate() {
@@ -407,8 +406,9 @@ impl<'a> Read<'a> {
             }
         }
         at.sort_by(f64::total_cmp);
-        let clean = at.len().is_multiple_of(2) && at.iter().all(|t| (low..=high).contains(t));
-        clean.then(|| at.chunks(2).map(|pair| pair[1] - pair[0]).sum())
+        at.len()
+            .is_multiple_of(2)
+            .then(|| at.chunks(2).map(|pair| [pair[0], pair[1]]).collect())
     }
 
     /// Whether a point is inside the solid, from the faces a ray crosses.

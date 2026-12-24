@@ -419,6 +419,16 @@ impl Chart {
                 }
             }
         }
-        best.map(|(_, uv)| self.surface.point(uv))
+        // A path may go on round a closed patch, whose parameters do not.
+        best.map(|(_, uv)| {
+            self.surface.point(std::array::from_fn(|i| {
+                match (&*self.surface, self.periods[i]) {
+                    (Surface::Patch(_), Some(turn)) => {
+                        limits[i][0] + (uv[i] - limits[i][0]).rem_euclid(turn)
+                    }
+                    _ => uv[i],
+                }
+            }))
+        })
     }
 }

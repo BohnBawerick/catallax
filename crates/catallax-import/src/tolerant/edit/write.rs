@@ -318,8 +318,15 @@ fn trace(
             None => uv[i],
         })
     };
-    // Read a little inside the ends, where a pole has no angle.
-    let inside = |t: f64| t.clamp(a + 1e-7 * span, b - 1e-7 * span);
+    // Read a little inside an end at a pole, where there is no angle.
+    let short = [a, b].map(|t| {
+        if pole_at(surface, e.curve.point(t)) {
+            1e-7 * span
+        } else {
+            0.0
+        }
+    });
+    let inside = |t: f64| t.clamp(a + short[0], b - short[1]);
     let ends = if u.forward { [a, b] } else { [b, a] };
     // The first point's sheet: the last use's end, or the material's side.
     let first = {
@@ -357,10 +364,9 @@ fn trace(
         d,
     };
     if d[0].hypot(d[1]) > 0.0
-        && path[1..path.len() - 1]
-            .iter()
-            .chain([&path[0], &path[path.len() - 1]])
-            .all(|(t, uv)| dist(surface.point(line.at(*t)), surface.point(*uv)) < 1e-9)
+        && path.iter().all(|(t, uv)| {
+            dist(surface.point(line.at(inside(*t))), surface.point(*uv)) < 1e-9
+        })
     {
         return Ok(line);
     }

@@ -583,7 +583,7 @@ impl Solid {
                 }
             }
         }
-        match uses.iter().position(|u| *u != [1, 1]) {
+        match uses.iter().position(|u| *u != [1, 1] && *u != [0, 0]) {
             Some(edge) => {
                 let e = &self.edges[edge];
                 Err(format!(

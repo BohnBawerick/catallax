@@ -35,6 +35,9 @@ fn main() {
         .collect();
     let upgrade: Vec<String> = opened.bodies().iter().filter_map(|b| b.upgrade_refusal()).map(|e| format!("{e:?}").chars().take(160).collect()).collect();
     println!("{}", json!({"id": id, "views": views, "upgrade": upgrade, "open_s": t.elapsed().as_secs_f64()}));
+    if std::env::var("DEBUG").is_ok() {
+        catallax_import::tolerant::edit::EditSolid::of_opened(&opened, &step, None, &mut Decider::default()).unwrap().debug();
+    }
     let mut files = ImportFiles::new();
     files.insert(sha.clone(), &bytes);
     let mut known = OpenedFiles::new();

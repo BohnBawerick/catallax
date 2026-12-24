@@ -240,6 +240,24 @@ impl EditSolid {
         ])
     }
 
+    /// Scratch.
+    #[doc(hidden)]
+    pub fn debug(&self) {
+        let mut dec = Decider::default();
+        let read = solid::Read::new(&self.solid, &mut dec).unwrap();
+        eprintln!("shells {:?}", self.solid.shells().iter().map(Vec::len).collect::<Vec<_>>());
+        for i in 0..self.solid.faces.len().min(40) {
+            let f = &self.solid.faces[i];
+            let kind = format!("{:?}", f.surface);
+            let p = read.inside(i);
+            let c = p.map(|(p, n)| {
+                let q = |s: f64| read.contains(geom::along(p, n, s), &mut Decider::default());
+                (q(-1e-3).ok(), q(1e-3).ok())
+            });
+            eprintln!("face {i} {} same {} loops {:?} points {} inside {:?} contains {:?}", &kind[..kind.len().min(60)], f.same, f.loops.iter().map(Vec::len).collect::<Vec<_>>(), f.points.len(), p, c);
+        }
+    }
+
     /// The number of faces.
     pub fn face_count(&self) -> usize {
         self.solid.faces.len()

@@ -55,15 +55,7 @@ impl Piece {
         self.curve.point(0.5 * (self.range[0] + self.range[1]))
     }
     fn length(&self) -> f64 {
-        (0..8)
-            .map(|k| {
-                let at = |k: i32| {
-                    self.curve
-                        .point(self.range[0] + (self.range[1] - self.range[0]) * f64::from(k) / 8.0)
-                };
-                dist(at(k), at(k + 1))
-            })
-            .sum()
+        self.curve.length(self.range)
     }
 }
 
@@ -319,14 +311,18 @@ impl<'a> Work<'a> {
                 found.retain(|[s, _]| {
                     let turn = edges[0].curve.period();
                     let turn = turn.filter(|_| edges[0].ends[0] == edges[0].ends[1]);
-                    let beside = |p: V| {
-                        let c = &edges[1].curve;
-                        let middle = 0.5 * (edges[1].range[0] + edges[1].range[1]);
-                        dist(c.point(c.project(p, middle)), p) <= reach.max(CONTACT)
+                    let beside = |range| {
+                        along_edge(
+                            &edges[0].curve,
+                            range,
+                            &self.reads[1],
+                            b,
+                            reach.max(CONTACT),
+                        )
                     };
                     let new = !met
                         .iter()
-                        .any(|m| one_contact(&edges[0].curve, [*s, *m], turn, beside));
+                        .any(|m| one_contact(*s, *m, turn, beside));
                     if new {
                         met.push(*s);
                     }
@@ -404,17 +400,27 @@ impl<'a> Work<'a> {
             let turn = curve.period().filter(|_| e.ends[0] == e.ends[1]);
             let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
             let p = curve.point(hit.t);
-            let near = self.paves[side][edge]
-                .iter()
-                .map(|(t, v)| (*t, self.stand(*v)))
-                .find(|(t, v)| {
-                    dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
-                        || steep.is_finite()
-                            && one_contact(&curve, [hit.t, *t], turn, |p| {
-                                surface.foot(p, None).signed.abs() <= reach.max(CONTACT)
-                            })
-                })
-                .map(|(_, v)| v);
+            let mut near = None;
+            for (t, v) in &self.paves[side][edge] {
+                let v = self.stand(*v);
+                let mut failed = None;
+                if dist(self.vertices[v].p, p) <= reach + self.vertices[v].tol
+                    || steep.is_finite()
+                        && one_contact(hit.t, *t, turn, |range| {
+                            along_surface(&curve, range, &surface, reach.max(CONTACT), dec)
+                                .unwrap_or_else(|refusal| {
+                                    failed = Some(refusal);
+                                    false
+                                })
+                        })
+                {
+                    near = Some(v);
+                    break;
+                }
+                if let Some(refusal) = failed {
+                    return Err(refusal);
+                }
+            }
             let place = self.reads[other].place(face, p, reach);
             // An edge that touches a face from one side is a point of both:
             // the faces beside the edge cross the other one along curves that
@@ -494,13 +500,41 @@ fn lying(curve: &Curve, [from, to]: [f64; 2], surface: &Surface, reach: f64) -> 
 /// that touches at an angle of nothing is within the tolerance over a stretch,
 /// and the whole stretch is one contact. `turn` is the period of a closed edge.
 fn one_contact(
-    curve: &Curve,
-    [from, to]: [f64; 2],
+    from: f64,
+    to: f64,
     turn: Option<f64>,
-    near: impl Fn(V) -> bool,
+    mut near: impl FnMut([f64; 2]) -> bool,
 ) -> bool {
-    let all = |to: f64| (0..=4).all(|k| near(curve.point(from + (to - from) * f64::from(k) / 4.0)));
+    let mut all = |to: f64| near([from.min(to), from.max(to)]);
     all(to) || turn.is_some_and(|turn| all(to + turn) || all(to - turn))
+}
+
+/// Whether a stretch of a curve keeps within a distance of an edge, read at
+/// steps a few times that distance long, the coarsest first.
+fn along_edge(curve: &Curve, [from, to]: [f64; 2], read: &Read<'_>, edge: usize, tol: f64) -> bool {
+    let long = curve.length([from, to]);
+    let depth = (long / (32.0 * tol)).log2().ceil().clamp(2.0, 9.0) as u32;
+    let near = |s: f64| read.nearest_on(edge, curve.point(from + s * (to - from))).gap <= tol;
+    near(0.0)
+        && near(1.0)
+        && (1..=depth).all(|depth| {
+            let n = 1 << depth;
+            (1..n)
+                .step_by(2)
+                .all(|k| near(f64::from(k) / f64::from(n)))
+        })
+}
+
+/// Whether a stretch of a curve keeps within a distance of a surface.
+fn along_surface(
+    curve: &Curve,
+    range: [f64; 2],
+    surface: &Surface,
+    tol: f64,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let hits = roots::crossings(curve, range, surface, tol, dec)?;
+    Ok(range[0] >= range[1] || hits.iter().any(|hit| hit.covers(range)))
 }
 
 /// The least distance of two chords and where on each it is.
@@ -1626,8 +1660,8 @@ fn crossed(
                     let known = at.iter().any(|(t, v)| {
                         let v = &work.vertices[*v];
                         dist(v.p, p) <= reach_of(v) + reach / sine.max(1e-3)
-                            || one_contact(curve, [s, *t], turn, |p| {
-                                read.nearest_on(u.edge, p).gap <= reach.max(CONTACT)
+                            || one_contact(s, *t, turn, |range| {
+                                along_edge(curve, range, read, u.edge, reach.max(CONTACT))
                             })
                     });
                     if sine > 1e-3

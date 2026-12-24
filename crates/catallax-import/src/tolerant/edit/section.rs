@@ -755,6 +755,15 @@ fn trace(
                 walk.seeds = [None, None];
                 h *= 0.5;
             }
+            // A curve that can go no farther, with both surfaces going on, has
+            // come to a corner of one of them.
+            if next.is_none() && corner.is_none() {
+                walk.seeds = [None, None];
+                let ahead = walk.feet(along(at.p, at.t, way * 1e-6));
+                if ahead.iter().all(|foot| !foot.border) {
+                    corner = Some(at.p);
+                }
+            }
             if let Some(p) = corner {
                 let p = match corners.iter().find(|q| dist(**q, p) <= 10.0 * TOUCH) {
                     Some(known) => *known,
@@ -763,6 +772,10 @@ fn trace(
                         p
                     }
                 };
+                if dist(p, at.p) <= 10.0 * TOUCH && !path.is_empty() {
+                    path.pop();
+                    at = path.last().copied().unwrap_or(start);
+                }
                 // The tangent of the arc that leaves the last step.
                 let chord = unit(sub(p, at.p)).unwrap_or(at.t);
                 let t = sub(mul(chord, 2.0 * dot(chord, at.t)), at.t);

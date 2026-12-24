@@ -568,6 +568,15 @@ impl Curve {
             }),
         })
     }
+    /// The length of a part, from the chords between its samples.
+    pub fn length(&self, range: [f64; 2]) -> f64 {
+        let points: Vec<V> = self
+            .samples(range)
+            .into_iter()
+            .map(|t| self.point(t))
+            .collect();
+        points.windows(2).map(|w| dist(w[0], w[1])).sum()
+    }
     /// Parameters to measure a curve's part at: 17 evenly spaced, and for a
     /// spline four steps to every span.
     pub fn samples(&self, range: [f64; 2]) -> Vec<f64> {

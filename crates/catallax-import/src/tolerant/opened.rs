@@ -186,6 +186,33 @@ pub struct OpenedStep {
     checked_upgrade_work_used: u64,
 }
 impl OpenedStep {
+    /// A file that only the native admission has read. No body of it has an
+    /// exact or a numerical model.
+    pub(super) fn of_native(native: admission::TolerantImport) -> Self {
+        let (parsed, source) = native.shared();
+        let mut bodies: Vec<_> = source
+            .bodies
+            .iter()
+            .map(|_| BodyOutcome::retained())
+            .collect();
+        for (index, body) in native.bodies().iter().enumerate() {
+            let outcome = &mut bodies[body.source_index()];
+            outcome.storage = Storage::Tolerant(index);
+            outcome.tier = Tier::TolerantSolid;
+        }
+        Self {
+            source,
+            source_graph: Some(parsed),
+            bodies,
+            admission: None,
+            native_admission: Some(Arc::new(native)),
+            first_refusal: None,
+            read_work_used: 0,
+            file_admission_work_used: 0,
+            native_admission_work_used: 0,
+            checked_upgrade_work_used: 0,
+        }
+    }
     /// Immutable original body definitions, before any repair.
     pub fn source(&self) -> &TolerantFile {
         &self.source

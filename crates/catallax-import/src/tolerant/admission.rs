@@ -692,6 +692,14 @@ impl TolerantImport {
         };
         [self.source.mm_per_unit.to_f64_nearest(), angle, 1.0]
     }
+    /// The source's plane-angle unit.
+    pub(super) fn angles(&self) -> &AngleUnit {
+        &self.carriers.angles
+    }
+    /// The shared parsed file and its body definitions.
+    pub(super) fn shared(&self) -> (Arc<ParsedStep>, Arc<TolerantFile>) {
+        (Arc::clone(&self.parsed), Arc::clone(&self.source))
+    }
     /// Original parsed geometry and occurrence declarations for native display.
     pub fn parsed_source(&self) -> &ParsedStep {
         &self.parsed
@@ -710,7 +718,7 @@ fn invalid(code: &'static str, detail: impl Into<String>) -> Error {
     Refusal::new(code, detail).into()
 }
 
-fn source_angles(contexts: &[crate::geometry_source::ContextUnits]) -> Result<AngleUnit, Error> {
+pub(super) fn source_angles(contexts: &[crate::geometry_source::ContextUnits]) -> Result<AngleUnit, Error> {
     let mut selected = None;
     for units in contexts {
         let angles = match units.plane_angle.clone().unwrap_or(AngleUnit::Radians) {

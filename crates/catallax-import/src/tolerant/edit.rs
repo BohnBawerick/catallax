@@ -1,0 +1,246 @@
+//! Edits a closed body within its stored tolerances, whatever its surfaces.
+//!
+//! An imported part that misses its own corners by a rounding error has no
+//! exact model, and most have no numerical one. This module reads any opened
+//! solid in binary64, together with the tolerance stored on each vertex and
+//! edge, and builds the usual features on it: a cut, a boss, a round, a bevel
+//! and placed copies.
+//!
+//! - What an edit does not touch keeps its geometry, and nothing is fitted
+//!   twice. A new edge is the line, circle or ellipse two faces share, or a
+//!   cubic walked on both and fitted once.
+//! - Every edge of a result is measured against its faces, and the largest gap
+//!   is stored. A result always states a tolerance and is never exact.
+//! - A result is written as STEP with that tolerance in its header and opened
+//!   from those bytes ("check once", [`crate::recorded`]). So a result is an
+//!   opened body like any other, and reads back as itself.
+//!
+//! The checks are samples. They establish a closed, oriented boundary whose
+//! edges lie on their faces within the stated tolerance; they do not prove
+//! that no two faces pass through each other away from their edges.
+
+use std::collections::BTreeMap;
+
+use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_recipe::{Origin, Role, StepId};
+use catallax_topology::numerical as n;
+
+use super::{
+    ToleranceOptions, admission,
+    opened::{BodyView, OpenedStep},
+};
+
+mod boolean;
+mod geom;
+mod read;
+mod roots;
+mod section;
+mod solid;
+mod write;
+
+pub use boolean::Kind as BooleanKind;
+
+use solid::{Solid, refuse};
+
+/// A closed solid of one or more separate lumps, in binary64, with a
+/// tolerance on every vertex and edge and the origins of every face.
+#[derive(Clone, Debug)]
+pub struct EditSolid {
+    solid: Solid,
+}
+
+/// An edited body, written and opened again.
+#[derive(Debug)]
+pub struct Published {
+    /// The body as any opened file gives it: one entry for each lump.
+    pub opened: OpenedStep,
+    /// The STEP bytes it was opened from.
+    pub bytes: Vec<u8>,
+    /// The origins of each face, by its name in the opened body.
+    pub origins: BTreeMap<String, Vec<Origin>>,
+    /// The tolerance the body states, in millimetres.
+    pub tolerance_mm: Rational,
+}
+
+fn from_import(error: super::Error) -> Refusal {
+    match error {
+        super::Error::Numerical(refusal) => refusal,
+        super::Error::Source(source) => refuse("tolerant.admission", format!("{source:?}")),
+    }
+}
+
+impl EditSolid {
+    /// Reads every solid of an opened file as one body. A face's origin is
+    /// its name in the file.
+    pub fn of_opened(
+        opened: &OpenedStep,
+        step: &StepId,
+        only: Option<&str>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let origin = |key: &str| {
+            vec![Origin {
+                step: step.clone(),
+                role: Role::Imported { key: key.into() },
+            }]
+        };
+        let mut solid = Solid::default();
+        for (index, source) in opened.source().bodies().iter().enumerate() {
+            if only.is_some_and(|name| name != source.name()) {
+                continue;
+            }
+            let part = match opened.body(index) {
+                Some(BodyView::Tolerant { import, body }) => read::source_body(
+                    import.bodies()[body].definition(),
+                    import.parsed_source(),
+                    import.source().mm_per_unit(),
+                    import.angles(),
+                    &origin,
+                    dec,
+                )?,
+                Some(BodyView::Numerical(body)) => match numerical(body, &origin, dec) {
+                    Ok(part) => part,
+                    Err(refusal) if refusal.code == "tolerant.geometry" => {
+                        source_part(opened, index, &origin, dec)?
+                    }
+                    Err(refusal) => return Err(refusal),
+                },
+                Some(BodyView::Certified { .. }) => source_part(opened, index, &origin, dec)?,
+                Some(BodyView::Surfaces { .. }) | None => {
+                    return Err(refuse(
+                        "tolerant.open",
+                        "the imported body is not a closed solid",
+                    ));
+                }
+            };
+            solid.append(&part);
+        }
+        if solid.faces.is_empty() {
+            return Err(refuse("tolerant.open", "the file holds no solid"));
+        }
+        Ok(Self { solid })
+    }
+
+    /// Reads a body the numerical checks admitted, with its stored
+    /// tolerances.
+    pub fn of_numerical(
+        body: &n::NumericalBody,
+        origins: &dyn Fn(&str) -> Vec<Origin>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            solid: numerical(body, origins, dec)?,
+        })
+    }
+
+    /// Reads one closed shell from its definition. Its entities are taken as
+    /// exact.
+    pub fn of_definition(
+        body: &n::NumericalDefinition,
+        origins: &dyn Fn(&str) -> Vec<Origin>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            solid: read::definition(body, &|_, _| 0.0, origins, dec)?,
+        })
+    }
+
+    /// Adds another body's lumps beside this one's, without a check that they
+    /// are apart.
+    pub fn beside(&mut self, other: &Self) {
+        self.solid.append(&other.solid);
+    }
+
+    /// The Boolean of two solids.
+    pub fn boolean(
+        &self,
+        tool: &Self,
+        kind: BooleanKind,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
+        })
+    }
+
+    /// The largest tolerance stored on the body, in millimetres.
+    pub fn tolerance_mm(&self) -> f64 {
+        self.solid.tolerance()
+    }
+
+    /// The number of faces.
+    pub fn face_count(&self) -> usize {
+        self.solid.faces.len()
+    }
+
+    /// Writes the body and opens it from the written bytes.
+    pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
+        let written = write::step(&self.solid, dec)?;
+        let sha256 = crate::sha256_hex(&written.bytes);
+        let native = admission::import_step(
+            &written.bytes,
+            &sha256,
+            ToleranceOptions::default(),
+            dec,
+        )
+        .map_err(from_import)?;
+        if let Some((_, failure)) = native.body_failures().next() {
+            return Err(from_import(failure.error.clone()));
+        }
+        let tolerance_mm = native
+            .bodies()
+            .iter()
+            .map(|body| body.definition().maximum_tolerance_mm().clone())
+            .max()
+            .unwrap_or_else(Rational::zero);
+        let origins = written
+            .faces
+            .iter()
+            .zip(&self.solid.faces)
+            .map(|(id, face)| (format!("#{id}"), face.origins.clone()))
+            .collect();
+        Ok(Published {
+            opened: OpenedStep::of_native(native),
+            bytes: written.bytes,
+            origins,
+            tolerance_mm,
+        })
+    }
+}
+
+fn numerical(
+    body: &n::NumericalBody,
+    origins: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    read::definition(
+        body.definition(),
+        &|kind, key| {
+            body.stored_tolerance(kind, key)
+                .map_or(0.0, |t| t.mm().to_f64_nearest())
+        },
+        origins,
+        dec,
+    )
+}
+
+/// A body as its file declares it.
+fn source_part(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let parsed = opened
+        .parsed_source()
+        .ok_or_else(|| refuse("tolerant.open", "the file's own geometry was not kept"))?;
+    let (_, _, contexts) = parsed
+        .native_inventory(dec)
+        .map_err(|e| from_import(e.into()))?;
+    let angles = admission::source_angles(&contexts).map_err(from_import)?;
+    let source = opened.source();
+    let body = source.bodies()[index]
+        .materialize(dec)
+        .map_err(from_import)?;
+    read::source_body(&body, parsed, source.mm_per_unit(), &angles, origin, dec)
+}

@@ -1209,6 +1209,7 @@ pub(crate) fn boolean(
             format!("the parts of the two bodies do not close into a solid: {why}"),
         )
     })?;
+    out.join_edges();
     out.compact();
     out.measure(&|_| true, dec)?;
     Ok(out)

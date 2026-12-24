@@ -1,5 +1,6 @@
 //! A closed solid in binary64, and where a point is on its faces and in it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
@@ -536,6 +537,70 @@ impl Solid {
         }
         self.edges = edges;
         self.vertices = vertices;
+    }
+
+    /// Joins the pieces of a cut edge again where nothing else meets them.
+    /// The later piece loses its uses and is dropped by [`Self::compact`].
+    pub fn join_edges(&mut self) {
+        let mut at: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.vertices.len()];
+        let mut users = vec![Vec::new(); self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push(i);
+                for v in self.edges[u.edge].ends {
+                    at[v].insert(u.edge);
+                }
+            }
+        }
+        for v in 0..self.vertices.len() {
+            let pair: Vec<usize> = at[v].iter().copied().collect();
+            let [a, b] = pair[..] else { continue };
+            let (one, two) = (&self.edges[a], &self.edges[b]);
+            if one.curve != two.curve || {
+                let (mut x, mut y) = (users[a].clone(), users[b].clone());
+                x.sort_unstable();
+                y.sort_unstable();
+                x != y
+            } {
+                continue;
+            }
+            // The piece that ends at the vertex, then the one that starts.
+            let (first, second) = if one.ends[1] == v && two.ends[0] == v {
+                (a, b)
+            } else if two.ends[1] == v && one.ends[0] == v {
+                (b, a)
+            } else {
+                continue;
+            };
+            let (p, q) = (self.edges[first].clone(), self.edges[second].clone());
+            let mut shift = p.range[1] - q.range[0];
+            if let Some(period) = p.curve.period() {
+                shift = (shift / period).round() * period;
+            } else {
+                shift = 0.0;
+            }
+            if (p.range[1] - q.range[0] - shift).abs() > 1e-6 * (1.0 + p.range[1].abs())
+                || p.ends[0] == q.ends[1]
+            {
+                continue;
+            }
+            self.edges[first].range = [p.range[0], q.range[1] + shift];
+            self.edges[first].ends = [p.ends[0], q.ends[1]];
+            self.edges[first].tol = p.tol.max(q.tol);
+            for face in &mut self.faces {
+                for row in &mut face.loops {
+                    if row.len() > 1 {
+                        row.retain(|u| u.edge != second);
+                    }
+                }
+            }
+            at[v].clear();
+            for w in q.ends {
+                if at[w].remove(&second) {
+                    at[w].insert(first);
+                }
+            }
+        }
     }
 
     /// The faces of each connected shell.

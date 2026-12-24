@@ -403,6 +403,35 @@ impl numerical_fillet::Context {
                 }
                 Arc::unwrap_or_clone(solid)
             }
+            Operation::Fillet {
+                body,
+                edges,
+                radius,
+                overflow,
+                corner,
+                ..
+            } => {
+                if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
+                    return Err(numerical_fillet::closure_refusal());
+                }
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let size = edit::Blend::Round(radius.value().to_f64_nearest());
+                solid.blend(edges, size, false, &step.id, dec)?
+            }
+            Operation::Chamfer {
+                body,
+                edges,
+                distance,
+                other_distance,
+            } => {
+                let solid = self.solid_of(body, bodies, model, dec)?;
+                let first = distance.value().to_f64_nearest();
+                let second = other_distance
+                    .as_ref()
+                    .map_or(first, |d| d.value().to_f64_nearest());
+                let size = edit::Blend::Bevel([first, second]);
+                solid.blend(edges, size, other_distance.is_some(), &step.id, dec)?
+            }
             Operation::Pattern { body, layout } => {
                 crate::pattern_placement(layout, 0, dec)?;
                 let source = self.solid_of(body, bodies, model, dec)?;

@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_recipe::{Origin, Role, StepId};
+use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
 use catallax_topology::{BodyId, Model, numerical as n};
 
 use super::{
@@ -30,6 +30,7 @@ use super::{
     opened::{BodyView, OpenedStep},
 };
 
+mod blend;
 mod boolean;
 mod drill;
 mod geom;
@@ -39,6 +40,7 @@ mod section;
 mod solid;
 mod write;
 
+pub use blend::Blend;
 pub use boolean::Kind as BooleanKind;
 pub use drill::DrillBand;
 
@@ -201,6 +203,22 @@ impl EditSolid {
     ) -> Result<Self, Refusal> {
         Ok(Self {
             solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
+        })
+    }
+
+    /// Rounds or bevels the edges a selection names, and the edges that run on
+    /// from them without a corner. `ordered` says that the two setbacks of a
+    /// bevel differ, so each edge must match its reference one way only.
+    pub fn blend(
+        &self,
+        selection: &EdgeSelection,
+        blend: Blend,
+        ordered: bool,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            solid: blend::blend(&self.solid, selection, blend, ordered, step, dec)?,
         })
     }
 

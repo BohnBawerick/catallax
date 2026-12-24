@@ -642,13 +642,7 @@ pub(super) fn seed_rectangles<C: SurfaceSamples>(
             }
             usize::from(sides[1] > sides[0])
         } else if curved && sides[0].max(sides[1]) > 8.0 * sides[0].min(sides[1]) {
-            let axis = usize::from(sides[1] > sides[0]);
-            // Toward a pole both sides shrink alike: halving never evens them.
-            let ends = [[length(0, 1), length(3, 2)], [length(0, 3), length(1, 2)]][1 - axis];
-            if ends[0].min(ends[1]) <= 1e-6 * ends[0].max(ends[1]) {
-                continue;
-            }
-            axis
+            usize::from(sides[1] > sides[0])
         } else {
             continue;
         };
@@ -752,35 +746,21 @@ fn face_mesh(
         }
     }
     seed_rectangles(&chart, bounds, &loops, &mut cdt, mesh, options, dec)?;
-    // The trims' own crossings tell the inside best. A hairline triangle they
-    // keep can be one this chart's refinement never settles, and the test by
-    // coordinates may leave it out.
-    let start = (mesh.positions.len(), mesh.triangles.len());
-    for by_crossing in [true, false] {
-        let drawn = finish_face(
-            FaceOutput {
-                name: &face.name,
-                same_sense: face.same_sense,
-                skip_collapsed: false,
-                off_carrier_nodes: false,
-                by_crossing,
-            },
-            &chart,
-            cdt.clone(),
-            &loops,
-            mesh,
-            options,
-            dec,
-        );
-        match drawn {
-            Err(reason) if by_crossing && reason.code == "mesh.import-preview-unresolved" => {
-                mesh.positions.truncate(start.0);
-                mesh.triangles.truncate(start.1);
-            }
-            drawn => return drawn,
-        }
-    }
-    unreachable!("the second test answers")
+    finish_face(
+        FaceOutput {
+            name: &face.name,
+            same_sense: face.same_sense,
+            skip_collapsed: false,
+            off_carrier_nodes: false,
+            by_crossing: false,
+        },
+        &chart,
+        cdt,
+        &loops,
+        mesh,
+        options,
+        dec,
+    )
 }
 
 /// Whether a triangle's own normal is too poorly known to compare with the
@@ -846,7 +826,10 @@ fn off_triangle(point: P, [a, b, c]: [P; 3]) -> f64 {
 /// What a face's drawn triangles cover, against the carrier under them.
 #[derive(Default)]
 struct Cover {
-    drawn: f64,
+    /// The triangles' area, by the carrier's own points at their corners. A
+    /// corner drawn off the carrier is off it by the body's own tolerance,
+    /// which is no gap or overlap in what the triangles cover.
+    sampled: f64,
     carrier: f64,
     /// The area a chord target's miss along every triangle can account for.
     allowed: f64,
@@ -855,8 +838,9 @@ impl Cover {
     /// Adds a triangle by its drawn corners, the carrier's points at the same
     /// parameters and at the middles of its sides. The four triangles those
     /// points make follow the carrier twice as closely as the one drawn. A
-    /// triangle higher than the chord target that faces away from them is
-    /// folded over its neighbours.
+    /// triangle that faces away from them is folded over its neighbours, unless
+    /// it is no higher than the chord target and its corners' own distance
+    /// from the carrier can make it.
     fn add(
         &mut self,
         drawn: [P; 3],
@@ -880,21 +864,24 @@ impl Cover {
             facing = std::array::from_fn(|i| facing[i] + part[i]);
             self.carrier += norm(part) * 0.5;
         }
-        if dot(normal, facing) < 0.0 && norm(normal) > chord * longest {
+        let off = (0..3)
+            .map(|i| norm(sub(drawn[i], carried[i])))
+            .fold(0.0, f64::max);
+        if dot(normal, facing) < 0.0 && norm(normal) > (chord + off) * longest {
             return Err(failure("a drawn triangle is folded over the face"));
         }
-        self.drawn += norm(normal) * 0.5;
+        self.sampled += norm(doubled(carried)) * 0.5;
         self.allowed += chord * longest;
         Ok(())
     }
 
     fn check(&self) -> Result<(), Refusal> {
-        if (self.drawn - self.carrier).abs() <= self.allowed {
+        if (self.sampled - self.carrier).abs() <= self.allowed {
             Ok(())
         } else {
             Err(failure(format!(
                 "the triangles cover {} mm2 where the face has {} mm2",
-                self.drawn, self.carrier
+                self.sampled, self.carrier
             )))
         }
     }

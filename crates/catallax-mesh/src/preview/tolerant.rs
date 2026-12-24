@@ -4,7 +4,7 @@
 //! preview takes thousands of samples per face and claims no bound on any of
 //! them, and an enclosing evaluation of each costs a body's whole allowance.
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::Write,
 };
 
@@ -22,7 +22,8 @@ use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use super::{
     imported::{Node, SourceChart, SurfaceSamples, push},
     region::{
-        Limits, Region, bends, control, distance, draw, face_alike, failure, follows, optional,
+        Limits, Region, bends, control, distance, draw, face_alike, failure, follows, misread,
+        optional,
     },
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
@@ -367,7 +368,7 @@ fn crossing_chords(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Vec<[usize;
         (a[0].min(b[0])..=a[0].max(b[0])).contains(&c[0])
             && (a[1].min(b[1])..=a[1].max(b[1])).contains(&c[1])
     };
-    let mut crossing = std::collections::BTreeSet::new();
+    let mut crossing = BTreeSet::new();
     let mut tests = 0u64;
     for (i, p) in chords.iter().enumerate() {
         let reach = span(p)[1];
@@ -410,7 +411,7 @@ fn crossing_chords(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Vec<[usize;
 fn request_splits(
     loops: &[Vec<Node>],
     rows: &EdgeRows<'_>,
-    curved: &std::collections::BTreeSet<&str>,
+    curved: &BTreeSet<&str>,
     requests: &mut BTreeMap<String, Vec<f64>>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -586,7 +587,8 @@ const SPLIT_ROUNDS: usize = 8;
 /// trim chords that cross, and those that bend away from their edge on a
 /// face's carrier: each round adds the source curve's own midpoint to every
 /// such chord of a shared edge and builds again, until no chord is left or
-/// none can be split.
+/// none can be split. A shell that shows the sense flags of its faces to be
+/// wrong is then drawn again without them, and kept if it no longer does.
 fn build(
     import: &TolerantImport,
     index: usize,
@@ -595,11 +597,13 @@ fn build(
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     let mut kept = Kept::default();
-    for round in 0.. {
+    let mut round = 0;
+    let mut settled = false;
+    loop {
         omissions.clear();
         let mut requests = BTreeMap::new();
         let splitting = round < SPLIT_ROUNDS;
-        let mesh = build_once(
+        let (mesh, doubted) = build_once(
             import,
             index,
             options,
@@ -621,11 +625,21 @@ fn build(
                 }
             }
         }
-        if !added {
+        if added {
+            round += 1;
+        } else if settled || doubted.is_empty() {
             return Ok(mesh);
+        } else {
+            // Shells still in doubt with their faces read the other way take
+            // the flags as the file has them.
+            settled = !kept.misread.is_empty();
+            kept.misread = if settled {
+                kept.misread.difference(&doubted).copied().collect()
+            } else {
+                doubted
+            };
         }
     }
-    unreachable!("the rounds above end")
 }
 
 /// What one round of splitting leaves to the next. Only the chords split in
@@ -641,6 +655,8 @@ struct Kept {
     /// Where an edge's sample lies on a face: by face, boundary, use and
     /// fraction.
     places: BTreeMap<(usize, usize, usize, u64), Uv>,
+    /// The shells whose sense flags are read as wrong. See [`misread`].
+    misread: BTreeSet<usize>,
 }
 
 /// What earlier rounds left, and where a round may ask for more samples.
@@ -653,7 +669,7 @@ fn build_once(
     omissions: &mut Vec<Omission>,
     (kept, mut requests): Splits<'_>,
     dec: &mut Decider,
-) -> Result<PreviewMesh<String, String>, Refusal> {
+) -> Result<(PreviewMesh<String, String>, BTreeSet<usize>), Refusal> {
     let body = import.bodies()[index].definition();
     let (first_trim, face_trims) = body_trims(import, body.name());
     let mut mesh = PreviewMesh::default();
@@ -770,16 +786,19 @@ fn build_once(
     }
     // Only a curved edge's own points can move its chords; a straight
     // edge's chord is the edge.
-    let curved: std::collections::BTreeSet<&str> = body
+    let curved: BTreeSet<&str> = body
         .edges()
         .iter()
         .filter(|edge| requests.is_some() && !edge.degenerate)
         .filter(|edge| !matches!(edge.curve, Curve::Line(..)))
         .map(|edge| edge.name.as_str())
         .collect();
-    let mut against = Vec::new();
-    let faces = body.shells().iter().flat_map(|shell| &shell.faces);
-    for (face_index, face) in faces.enumerate() {
+    let mut drawn = Vec::new();
+    // Each shell's drawn faces, and whether it drew them all.
+    let mut shells = vec![(Vec::new(), true); body.shells().len()];
+    let faces = body.shells().iter().enumerate();
+    let faces = faces.flat_map(|(shell, faces)| faces.faces.iter().map(move |face| (shell, face)));
+    for (face_index, (shell, face)) in faces.enumerate() {
         if sliver(import, body.name(), face, &face_trims) {
             continue;
         }
@@ -792,7 +811,7 @@ fn build_once(
                 .map(|usage| &body.edges()[usage.edge])
                 .filter(|edge| edge.degenerate)
                 .flat_map(|edge| edge.vertices.map(|vertex| vertices[vertex]))
-                .collect::<std::collections::BTreeSet<_>>();
+                .collect::<BTreeSet<_>>();
             let source_id = face
                 .name
                 .strip_prefix('#')
@@ -983,7 +1002,7 @@ fn build_once(
                         // up between the two. Both faces take the split.
                         if let (false, Some(requests), Some((start, from))) =
                             (edge.degenerate, requests.as_deref_mut(), before)
-                            && bends(carrier, [from, uv], chord, dec)?
+                            && bends(carrier, [from, uv], periods, chord, dec)?
                         {
                             requests
                                 .entry(edge.name.clone())
@@ -1053,6 +1072,7 @@ fn build_once(
                     // a projection, and is measured as it was.
                     off_carrier_nodes: matches!(carrier, Carrier::Native(..)),
                     skip_collapsed: natural.is_some() || !collapsed_vertices.is_empty(),
+                    misread: kept.misread.contains(&shell),
                 },
                 carrier,
                 |loops, dec| {
@@ -1068,8 +1088,13 @@ fn build_once(
             )
         };
         match face_mesh(&mut mesh, dec) {
-            Ok(drawn) => against.extend(drawn),
+            Ok(None) => {}
+            Ok(Some(face)) => {
+                shells[shell].0.push((drawn.len(), face));
+                drawn.push(face);
+            }
             Err(reason) => {
+                shells[shell].1 = false;
                 omit(omissions, "face", &face.name, reason)?;
                 mesh.positions.truncate(start.0);
                 mesh.triangles.truncate(start.1);
@@ -1077,11 +1102,20 @@ fn build_once(
             }
         }
     }
-    if against.len() == mesh.faces.len() {
-        face_alike(&mut mesh, &against);
+    let mut doubted = BTreeSet::new();
+    if drawn.len() == mesh.faces.len() {
+        face_alike(&mut mesh, &drawn);
+        for (shell, (faces, whole)) in shells.iter().enumerate() {
+            // A solid's shells after its first bound its voids.
+            let void = body.declared_solid() && shell > 0;
+            let read = (void, kept.misread.contains(&shell));
+            if *whole && misread(&mesh, faces, read, dec)? {
+                doubted.insert(shell);
+            }
+        }
     }
     dec.check_deadline()?;
-    Ok(mesh)
+    Ok((mesh, doubted))
 }
 
 #[cfg(test)]

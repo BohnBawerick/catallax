@@ -41,6 +41,19 @@ pub(super) struct Region<'a> {
     /// Whether the nodes may lie off the carrier. See [`FaceOutput`].
     pub off_carrier_nodes: bool,
     pub skip_collapsed: bool,
+    /// Whether to take the sense flag as wrong where it alone tells the face
+    /// from the rest of its surface. See [`misread`].
+    pub misread: bool,
+}
+
+/// How a face came out.
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    /// Its sense flag contradicts its boundary. See [`face_alike`].
+    pub against: bool,
+    /// Its boundary cuts a closed surface in two, and the sense flag alone
+    /// told which part is the face.
+    pub by_flag: bool,
 }
 
 /// Whether a chord between two parameter points bends off its own line in
@@ -48,18 +61,185 @@ pub(super) struct Region<'a> {
 pub(super) fn bends(
     carrier: &impl SurfaceSamples,
     [from, to]: [Uv; 2],
+    periods: [Option<f64>; 2],
     chord: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let middle = std::array::from_fn(|i| (from[i] + to[i]) * 0.5);
+    let middle = |a: Uv, b: Uv| std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
     let ends = [carrier.position(from, dec)?, carrier.position(to, dec)?];
-    Ok(off_chord(carrier.position(middle, dec)?, ends) > chord * 0.25)
+    let strays =
+        |at: Uv, dec: &mut Decider| Ok(off_chord(carrier.position(at, dec)?, ends) > chord * 0.25);
+    if !strays(middle(from, to), dec)? {
+        return Ok(false);
+    }
+    // A pole's own longitude says nothing. The chord leaves it along the
+    // meridian of its other end.
+    for (axis, period) in periods.into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        for [mut pole, other] in [[from, to], [to, from]] {
+            if collapses(carrier, pole, (axis, period), chord, dec)? {
+                pole[axis] = other[axis];
+                return strays(middle(pole, other), dec);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether a chart's turning axis has no length at a place: a pole, whatever
+/// longitude is written for it.
+fn collapses(
+    carrier: &impl SurfaceSamples,
+    uv: Uv,
+    (axis, period): (usize, f64),
+    chord: f64,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let mut opposite = uv;
+    opposite[axis] += period * 0.5;
+    let across = distance(carrier.position(uv, dec)?, carrier.position(opposite, dec)?);
+    Ok(across <= chord * 0.25)
+}
+
+/// Runs a boundary along the line a chart draws for a pole, wherever it passes
+/// one, and says whether the sense flag chose the way.
+///
+/// A boundary that reaches a pole on one meridian and leaves it on another
+/// runs along that line in between, the way that keeps the face on its left.
+/// The nearest turn of the second meridian does not say which way that is,
+/// least of all for the edges of half a ball, half a turn apart either way.
+/// Where the surface has a pole at one end alone, only one way closes the
+/// boundary, whatever the flag. A way that leaves the boundary winding round
+/// a surface with two poles makes the face the part round the other pole.
+fn through_poles(
+    nodes: &mut Vec<Node>,
+    sense: bool,
+    (periods, limits): ([Option<f64>; 2], Limits),
+    carrier: &impl SurfaceSamples,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let chord = options.chord_tolerance.to_f64_nearest();
+    let (axis, period) = match periods {
+        [Some(period), None] => (0, period),
+        [None, Some(period)] => (1, period),
+        _ => return Ok(false),
+    };
+    let across = 1 - axis;
+    dec.charge_traversal(nodes.len() as u64)?;
+    // A pole can come as one node or as several, from an edge with no length.
+    let mut stops = nodes.clone();
+    stops.dedup_by_key(|node| node.mesh);
+    let count = stops.len() - 1;
+    if count < 2 {
+        return Ok(false);
+    }
+    // How far the boundary turns at each node on a pole, from the node before
+    // to the one after.
+    let mut turns = BTreeMap::<usize, f64>::new();
+    let way = |high: bool| {
+        if high == (sense == (axis == 0)) {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let turn = |from: Node, to: Node, way: f64| {
+        let turn = ((to.uv[axis] - from.uv[axis]) * way).rem_euclid(period);
+        // Out and back along one meridian is a whole turn.
+        let whole = turn <= period * 1e-6 || turn >= period * (1.0 - 1e-6);
+        way * if whole { period } else { turn }
+    };
+    for i in 0..count {
+        let [before, at, after] = [stops[(i + count - 1) % count], stops[i], stops[i + 1]];
+        let rise = [before, after].map(|node| at.uv[across] - node.uv[across]);
+        if rise[0] * rise[1] > 0.0 && collapses(carrier, at.uv, (axis, period), chord, dec)? {
+            turns.insert(i, turn(before, after, way(rise[0] > 0.0)));
+        }
+    }
+    let run = |i: usize| stops[i + 1].uv[axis] - stops[i].uv[axis];
+    let turned_at = |i: usize| turns.contains_key(&(i % count));
+    let repeated = nodes.windows(2).filter(|pair| pair[0].mesh == pair[1].mesh);
+    let at_pole = |mesh: usize| turns.keys().any(|&i| stops[i].mesh == mesh);
+    if turns.is_empty() || !repeated.map(|pair| pair[0].mesh).all(at_pole) {
+        return Ok(false);
+    }
+    let mut round = false;
+    if let Some(ends) = limits[across] {
+        round = true;
+        for end in ends {
+            let mut uv = stops[0].uv;
+            uv[across] = end;
+            round = round && collapses(carrier, uv, (axis, period), chord, dec)?;
+        }
+    }
+    // How far the boundary has gone round when it is back at its start.
+    let straight: f64 = (0..count)
+        .filter(|&i| !turned_at(i) && !turned_at(i + 1))
+        .map(run)
+        .sum();
+    let net = |other: bool| {
+        turns.values().fold(straight, |net, turn| {
+            net + turn - if other { period.copysign(*turn) } else { 0.0 }
+        })
+    };
+    let near = |net: f64, turns: f64| (net.abs() - turns * period).abs() <= period * 1e-3;
+    let other = if near(net(false), 0.0) || (round && near(net(false), 1.0)) {
+        false
+    } else if near(net(true), 0.0) {
+        true
+    } else {
+        return Ok(false);
+    };
+    let turn = |turn: f64| turn - if other { period.copysign(turn) } else { 0.0 };
+    let farthest = |from: f64| {
+        stops
+            .iter()
+            .map(|node| node.uv[across])
+            .fold(from, |far, at| {
+                if (at - from).abs() > (far - from).abs() {
+                    at
+                } else {
+                    far
+                }
+            })
+    };
+    let first = (0..count)
+        .find(|&i| !turned_at(i))
+        .ok_or_else(|| failure("a boundary lies in one point of its face"))?;
+    let mut ring = vec![stops[first]];
+    let mut uv = stops[first].uv;
+    for i in (0..count).map(|step| (first + step) % count) {
+        let node = stops[i + 1];
+        uv[across] = node.uv[across];
+        if let Some(&along) = turns.get(&((i + 1) % count)) {
+            // Split as a parallel halfway to the boundary's other end is, so
+            // that no one triangle spans the whole turn.
+            let mut ends = [uv; 2];
+            ends[1][axis] += turn(along);
+            let halfway = ends.map(|mut end| {
+                end[across] = (end[across] + farthest(end[across])) * 0.5;
+                end
+            });
+            let places = seam_places(carrier, halfway, options, dec)?;
+            let line = places.iter().map(|place| place[axis]);
+            for station in std::iter::once(ends[0][axis]).chain(line) {
+                uv[axis] = station;
+                ring.push(Node { uv, ..node });
+            }
+            uv[axis] = ends[1][axis];
+        } else if !turned_at(i) {
+            uv[axis] += run(i);
+        }
+        ring.push(Node { uv, ..node });
+    }
+    *nodes = ring;
+    Ok(round)
 }
 
 /// Draws a face. Where its boundary's chords cross in the chart, `split` is
 /// given them, and says whether it asked for a finer boundary: the face is
-/// then left undrawn, for the pass that has one. The answer says whether the
-/// face was drawn against its boundary, for [`face_alike`].
+/// then left undrawn, for the pass that has one.
 pub(super) fn draw(
     region: Region<'_>,
     carrier: &impl SurfaceSamples,
@@ -67,7 +247,7 @@ pub(super) fn draw(
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<Option<bool>, Refusal> {
+) -> Result<Option<Drawn>, Refusal> {
     let start = mesh.triangles.len();
     let chord = options.chord_tolerance.to_f64_nearest();
     let periods = region.periods;
@@ -78,7 +258,11 @@ pub(super) fn draw(
         .collect();
     let mut loops: Vec<Vec<Node>> = Vec::new();
     let mut winding: Vec<Vec<Node>> = Vec::new();
+    let sense = region.same_sense != region.misread;
+    let mut by_flag = false;
     for (mut nodes, reach) in region.boundaries {
+        let charts = (periods, region.limits);
+        by_flag |= through_poles(&mut nodes, sense, charts, carrier, options, dec)?;
         let [first, last] = [nodes[0], nodes[nodes.len() - 1]];
         let winds = periods.into_iter().enumerate().any(|(axis, period)| {
             period.is_some_and(|period| {
@@ -97,12 +281,11 @@ pub(super) fn draw(
             loops.push(nodes);
         }
     }
-    let natural = region.natural.or_else(|| {
-        if !winding.is_empty() || loops.is_empty() {
-            return None;
-        }
-        around_holes(&loops, region.same_sense, periods, region.limits)
-    });
+    let mut natural = region.natural;
+    if natural.is_none() && winding.is_empty() && !loops.is_empty() {
+        natural = around_holes(&loops, sense, periods, region.limits)?;
+        by_flag |= natural.is_some();
+    }
     if let Some(bounds) = natural {
         loops.push(domain_loop(carrier, bounds, mesh, options, dec)?);
     }
@@ -115,7 +298,7 @@ pub(super) fn draw(
             region.limits,
             periods,
             carrier,
-            (region.same_sense, region.vertex),
+            (sense, region.vertex),
             options,
             dec,
         );
@@ -190,7 +373,8 @@ pub(super) fn draw(
         options,
         dec,
     )?;
-    covered_once(&borders, start, mesh, dec).map(Some)
+    let against = covered_once(&borders, start, mesh, dec)?;
+    Ok(Some(Drawn { against, by_flag }))
 }
 
 /// A carrier read with its first parameter stretched, so that a chord of the
@@ -857,10 +1041,10 @@ fn covered_once(
 /// the fewer. Neighbours are joined by their boundaries, so a face drawn
 /// against its own faces the other way than they do. Where most faces are
 /// drawn against theirs, it is the rest that face the other way.
-pub(super) fn face_alike(mesh: &mut PreviewMesh<String, String>, against: &[bool]) {
-    let fewer = against.iter().filter(|against| **against).count() * 2 <= against.len();
-    for (face, against) in mesh.faces.iter().zip(against) {
-        if *against == fewer {
+pub(super) fn face_alike(mesh: &mut PreviewMesh<String, String>, drawn: &[Drawn]) {
+    let fewer = drawn.iter().filter(|face| face.against).count() * 2 <= drawn.len();
+    for (face, drawn) in mesh.faces.iter().zip(drawn) {
+        if drawn.against == fewer {
             let triangles = &mut mesh.triangles[face.triangles.clone()];
             for triangle in triangles.iter_mut() {
                 let [a, b, c] = triangle.vertices;
@@ -871,16 +1055,67 @@ pub(super) fn face_alike(mesh: &mut PreviewMesh<String, String>, against: &[bool
     }
 }
 
+/// Whether a shell shows that the sense flags its faces were told apart by are
+/// wrong, from its drawn faces as [`face_alike`] left them.
+///
+/// A cap of a ball with the wrong flag has the boundary of the rest of the
+/// ball with the right one, so the face alone cannot tell. Its shell can: most
+/// of the other faces contradict their own flags, or the closed shell comes
+/// out with its inside outside. `flipped` faces were already read without
+/// their flags.
+pub(super) fn misread(
+    mesh: &PreviewMesh<String, String>,
+    faces: &[(usize, Drawn)],
+    (void, flipped): (bool, bool),
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    if !faces.iter().any(|(_, drawn)| drawn.by_flag) {
+        return Ok(false);
+    }
+    let plain = faces.iter().filter(|(_, drawn)| !drawn.by_flag);
+    let against = plain.clone().filter(|(_, drawn)| drawn.against).count();
+    if against * 2 > plain.count() {
+        return Ok(!flipped);
+    }
+    let mut sides = BTreeMap::<[usize; 2], i32>::new();
+    let mut volume = 0.0;
+    for (face, _) in faces {
+        let triangles = &mesh.triangles[mesh.faces[*face].triangles.clone()];
+        dec.charge_traversal(triangles.len() as u64)?;
+        for triangle in triangles {
+            let home = mesh.positions[triangle.vertices[0]];
+            let base = mesh.positions[mesh.triangles[0].vertices[0]];
+            let from =
+                |at: P, to: usize| -> P { std::array::from_fn(|i| mesh.positions[to][i] - at[i]) };
+            let [u, v] = [1, 2].map(|i| from(home, triangle.vertices[i]));
+            let out = from(base, triangle.vertices[0]);
+            volume += (0..3)
+                .map(|i| {
+                    let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+                    out[i] * (u[j] * v[k] - u[k] * v[j])
+                })
+                .sum::<f64>();
+            for i in 0..3 {
+                let [a, b] = [triangle.vertices[i], triangle.vertices[(i + 1) % 3]];
+                *sides.entry([a.min(b), a.max(b)]).or_default() += if a < b { 1 } else { -1 };
+            }
+        }
+    }
+    let closed = sides.values().all(|run| *run == 0);
+    Ok(closed && if void { volume > 0.0 } else { volume < 0.0 })
+}
+
 /// The chart limits of a face whose every boundary is a hole, on a surface that
 /// closes on itself: a ball with pockets in it. The outline is cut open where
-/// no hole lies. `None` where some boundary goes round the face, the surface
-/// has an open end, or the holes leave no such place.
+/// no hole lies. `None` where some boundary goes round the face or the surface
+/// has an open end. Holes that leave no place for the cut refuse the face: its
+/// boundaries alone would draw the holes instead of it.
 fn around_holes(
     loops: &[Vec<Node>],
     same_sense: bool,
     periods: [Option<f64>; 2],
     limits: Limits,
-) -> Option<[[f64; 2]; 2]> {
+) -> Result<Option<[[f64; 2]; 2]>, Refusal> {
     let hole = |ring: &Vec<Node>| {
         let doubled: f64 = (0..ring.len())
             .map(|i| {
@@ -892,21 +1127,23 @@ fn around_holes(
         (doubled < 0.0) == same_sense
     };
     if !loops.iter().all(hole) {
-        return None;
+        return Ok(None);
     }
     let mut bounds = [[0.0; 2]; 2];
     for axis in 0..2 {
         bounds[axis] = match (periods[axis], limits[axis]) {
             (Some(period), _) => {
-                let start = free_place(loops, axis, period)?;
+                let start = free_place(loops, axis, period).ok_or_else(|| {
+                    failure("the face's holes leave no straight cut between them")
+                })?;
                 [start, start + period]
             }
             // A limit beside a turning axis is a pole.
             (None, Some(range)) if periods[1 - axis].is_some() => range,
-            _ => return None,
+            _ => return Ok(None),
         };
     }
-    Some(bounds)
+    Ok(Some(bounds))
 }
 
 /// The middle of the widest stretch of a turning axis that no boundary covers.

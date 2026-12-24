@@ -4,6 +4,9 @@
 #[path = "../../catallax-topology/tests/common/periodic.rs"]
 #[allow(dead_code)]
 mod bore;
+#[path = "../../catallax-topology/tests/common/analytic.rs"]
+#[allow(dead_code)]
+mod quarter;
 
 use catallax_import::{sha256_hex, tolerant};
 use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_tolerant_body};
@@ -82,8 +85,18 @@ impl Step {
         self.add(format!("LINE('',#{origin},#{vector})"))
     }
     fn circle(&mut self, center: P, normal: P, radius: f64) -> usize {
-        let placement = self.placement(center, normal, [1.0, 0.0, 0.0]);
+        self.arc(center, normal, [1.0, 0.0, 0.0], radius)
+    }
+    fn arc(&mut self, center: P, normal: P, reference: P, radius: f64) -> usize {
+        let placement = self.placement(center, normal, reference);
         self.add(format!("CIRCLE('',#{placement},{})", real(radius)))
+    }
+    fn sphere(&mut self, radius: f64) -> usize {
+        let placement = self.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        self.add(format!(
+            "SPHERICAL_SURFACE('',#{placement},{})",
+            real(radius)
+        ))
     }
     fn bound(&mut self, uses: &[(usize, bool)], outer: bool) -> usize {
         let oriented: Vec<_> = uses
@@ -735,6 +748,17 @@ fn a_closed_polynomial_spline_cap_closes_at_its_declared_vertex() {
 /// and how far the middles of its sides and triangles are from a face's
 /// surface at most, by the surface's own distance.
 fn assert_covered_once(mesh: &PreviewMesh<String, String>, away: &dyn Fn(&str, P) -> f64) -> f64 {
+    assert_covered(mesh, 0.0, away)
+}
+
+/// [`assert_covered_once`], where a triangle no higher than `low` may lie
+/// folded on its neighbour: one between a curved edge's chord and the surface
+/// beside it can.
+fn assert_covered(
+    mesh: &PreviewMesh<String, String>,
+    low: f64,
+    away: &dyn Fn(&str, P) -> f64,
+) -> f64 {
     use std::collections::BTreeMap;
     let mut sides = BTreeMap::<(usize, usize), Vec<usize>>::new();
     let mut farthest = 0.0f64;
@@ -771,7 +795,16 @@ fn assert_covered_once(mesh: &PreviewMesh<String, String>, away: &dyn Fn(&str, P
         let [one, other] = [run[0], sides[&(*b, *a)][0]];
         if mesh.triangles[one].face == mesh.triangles[other].face {
             let facing: f64 = (0..3).map(|i| normals[one][i] * normals[other][i]).sum();
-            assert!(facing >= 0.0, "triangles {one} and {other} fold together");
+            let height = |i: usize| {
+                let [a, b, c] = corners(mesh, &mesh.triangles[i]);
+                let side = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+                let longest = side(a, b).max(side(b, c)).max(side(c, a));
+                normals[i][0].hypot(normals[i][1]).hypot(normals[i][2]) / longest
+            };
+            assert!(
+                facing >= 0.0 || height(one).min(height(other)) <= low,
+                "triangles {one} and {other} fold together"
+            );
         }
     }
     farthest
@@ -882,6 +915,34 @@ fn a_fitted_bore_is_covered_once_within_the_chord_target() {
     );
 }
 
+/// A quarter cylinder whose one corner lies 0.015 mm off its edges, which its
+/// own tolerance allows. Drawn ten times finer than that, its flat faces were
+/// refused: their triangles reach the corner, and cover that much less.
+#[test]
+fn a_corner_off_its_faces_by_its_tolerance_draws_at_a_finer_chord() {
+    use catallax_topology::numerical::{NumericalOptions, admit_import};
+    let mut definition = quarter::quarter();
+    definition.vertices[0].position[2] = Rational::parse("0.015").unwrap();
+    let options = NumericalOptions {
+        tolerance_mm: Rational::parse("0.01").unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let dec = &mut Decider::default();
+    let body = admit_import(definition, Vec::new(), options, dec).unwrap();
+    let fine = PreviewOptions {
+        chord_tolerance: Rational::parse("0.001").unwrap(),
+        ..PreviewOptions::default()
+    };
+    let view = catallax_mesh::preview_numerical_body(&body, &fine, dec).unwrap();
+    assert_eq!(view.faces.len(), 5);
+    assert_covered_once(&view, &|_, _| 0.0);
+    let volume = volume(&view);
+    assert!(
+        (volume - std::f64::consts::FRAC_PI_4).abs() < 0.01,
+        "volume {volume}"
+    );
+}
+
 /// A ball with a flat pocket, its face bounded by the pocket's rim alone. The
 /// rim keeps the face on its left, so the face is everything outside it; it
 /// used to be drawn as the cap inside.
@@ -932,4 +993,180 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
         (drawn - expected).abs() < expected * 0.005,
         "area {drawn}, expected {expected}"
     );
+}
+
+/// A ball cut flat in eight places, so close together that no meridian runs
+/// clear of all eight. Every one of its round face's boundaries is a hole, and
+/// with no cut to open the ball along, the holes alone used to be drawn as the
+/// face. It is left out with its reason instead.
+#[test]
+fn a_ball_with_no_clear_meridian_does_not_draw_its_holes() {
+    let radius = 10.0;
+    let reach = 20.0_f64.to_radians();
+    let mut step = Step::default();
+    let ball = step.sphere(radius);
+    let mut rims = Vec::new();
+    let mut faces = Vec::new();
+    for i in 0..8 {
+        let around = (45.0 * f64::from(i)).to_radians();
+        let up = if i % 2 == 0 { 0.5 } else { -0.5 };
+        let level = 0.75_f64.sqrt();
+        let out = [level * around.cos(), level * around.sin(), up];
+        // Straight up the ball from the middle of the cut.
+        let along = [-up * around.cos(), -up * around.sin(), level];
+        let centre = out.map(|v| v * radius * reach.cos());
+        let rim = radius * reach.sin();
+        let vertex = step.vertex(std::array::from_fn(|k| centre[k] + along[k] * rim));
+        let circle = step.arc(centre, out, along, rim);
+        let edge = step.edge(vertex, vertex, circle);
+        rims.push(step.bound(&[(edge, false)], i == 0));
+        let plane = step.plane(centre, out);
+        let bound = step.bound(&[(edge, true)], true);
+        faces.push(step.face(&[bound], plane, true));
+    }
+    let round = step.face(&rims, ball, true);
+    faces.push(round);
+    let source = step.solid(&faces, false);
+    let import = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let view = preview(&import, &PreviewOptions::default());
+    let drawn: Vec<_> = view.faces.iter().map(|face| face.face.as_str()).collect();
+    assert_eq!(drawn.len(), 8, "{drawn:?}");
+    assert!(!drawn.contains(&format!("#{round}").as_str()));
+}
+
+/// How far a point is from the sphere of a radius at the origin.
+fn off_sphere(p: P, radius: f64) -> f64 {
+    (p[0].hypot(p[1]).hypot(p[2]) - radius).abs()
+}
+
+/// A ball as two faces that meet along one great circle through both poles.
+/// Each face's edges leave a pole half a turn from where they reached it, and
+/// the choice between the two ways round used to fall on rounding: both faces
+/// were left out, and the ball drew as nothing.
+#[test]
+fn a_ball_of_two_halves_that_meet_through_the_poles_draws_whole() {
+    for radius in [1.0, 10.0, 25.0] {
+        let mut step = Step::default();
+        let ball = step.sphere(radius);
+        let north = step.vertex([0.0, 0.0, radius]);
+        let south = step.vertex([0.0, 0.0, -radius]);
+        let circle = step.arc([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], radius);
+        let up = step.edge(south, north, circle);
+        let down = step.edge(north, south, circle);
+        let plus = step.bound(&[(up, true), (down, true)], true);
+        let minus = step.bound(&[(down, false), (up, false)], true);
+        let halves = [
+            step.face(&[plus], ball, true),
+            step.face(&[minus], ball, true),
+        ];
+        let view = open_and_preview(&step.solid(&halves, false), &PreviewOptions::default());
+        let farthest = assert_covered(&view, 0.0025, &|_, p| off_sphere(p, radius));
+        assert!(farthest <= 0.01, "{farthest} mm off a ball of {radius} mm");
+        let expected = 4.0 / 3.0 * std::f64::consts::PI * radius.powi(3);
+        let volume = volume(&view);
+        let short = expected - volume;
+        assert!(
+            (0.0..=0.01 * 4.0 * std::f64::consts::PI * radius * radius).contains(&short),
+            "volume {volume} of {expected}"
+        );
+    }
+}
+
+/// Wedges of a ball: one sphere face between two half meridians from pole to
+/// pole, closed by two half discs. Narrow or wide, the face is the part its
+/// sense flag and its boundary's direction give.
+#[test]
+fn wedges_of_a_ball_from_pole_to_pole_draw_whole() {
+    let radius = 10.0;
+    for degrees in [20.0_f64, 90.0, 180.0, 270.0, 340.0] {
+        let angle = degrees.to_radians();
+        let mut step = Step::default();
+        let ball = step.sphere(radius);
+        let ends = [[0.0, 0.0, -radius], [0.0, 0.0, radius]];
+        let [south, north] = ends.map(|p| step.vertex(p));
+        let axis = step.line(ends[0], ends[1]);
+        let axis = step.edge(south, north, axis);
+        let mut faces = Vec::new();
+        let sides = [0.0, angle].map(|at: f64| {
+            // The meridian at this longitude, run from the south pole.
+            let normal = [at.sin(), -at.cos(), 0.0];
+            let circle = step.arc([0.0; 3], normal, [0.0, 0.0, -1.0], radius);
+            (step.edge(south, north, circle), normal)
+        });
+        for (i, (meridian, normal)) in sides.into_iter().enumerate() {
+            let first = i == 0;
+            let out = if first { normal } else { normal.map(|v| -v) };
+            let plane = step.plane([0.0; 3], out);
+            let bound = step.bound(&[(meridian, first), (axis, !first)], true);
+            faces.push(step.face(&[bound], plane, true));
+        }
+        let bound = step.bound(&[(sides[1].0, true), (sides[0].0, false)], true);
+        let round = step.face(&[bound], ball, true);
+        faces.push(round);
+        let import = import(&step.solid(&faces, false));
+        let view = preview(&import, &PreviewOptions::default());
+        assert_eq!(view.faces.len(), 3, "a wedge of {degrees} degrees");
+        let name = format!("#{round}");
+        assert_covered(&view, 0.0025, &|_, _| 0.0);
+        let sphere = view
+            .triangles
+            .iter()
+            .filter(|triangle| triangle.face == name);
+        let farthest = sphere
+            .flat_map(|triangle| corners(&view, triangle))
+            .map(|p| off_sphere(p, radius))
+            .fold(0.0, f64::max);
+        assert!(farthest <= 0.01, "{farthest}");
+        let expected = 2.0 / 3.0 * angle * radius.powi(3);
+        let volume = volume(&view);
+        assert!(
+            (volume - expected).abs() <= 0.01 * 2.0 * angle * radius * radius + 0.01,
+            "a wedge of {degrees} degrees: volume {volume} of {expected}"
+        );
+    }
+}
+
+/// A cap of a ball whose round face carries the wrong sense flag. Its boundary
+/// is then the boundary of the rest of the ball, which used to be drawn: a
+/// closed picture 1,244 mm2 in area where the cap has 239, inside out.
+#[test]
+fn a_cap_with_the_wrong_sense_flag_draws_as_the_cap() {
+    for flag in [true, false] {
+        let mut step = Step::default();
+        let ball = step.sphere(10.0);
+        let circle = step.arc([8.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 6.0);
+        let vertex = step.vertex([8.0, 0.0, 6.0]);
+        let edge = step.edge(vertex, vertex, circle);
+        let plane = step.plane([8.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let bound = step.bound(&[(edge, true)], true);
+        let dome = step.face(&[bound], ball, flag);
+        let bound = step.bound(&[(edge, false)], true);
+        let disk = step.face(&[bound], plane, false);
+        let source = step.solid(&[dome, disk], false);
+        let import = tolerant::admission::import_step(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            Default::default(),
+            &mut Decider::default(),
+        );
+        let view = preview(&import.unwrap(), &PreviewOptions::default());
+        assert_covered(&view, 0.0025, &|_, _| 0.0);
+        let expected = std::f64::consts::PI * 4.0 * 28.0 / 3.0;
+        let volume = volume(&view);
+        assert!(
+            (volume - expected).abs() < 1.0,
+            "flag {flag}: {volume} of {expected}"
+        );
+        let dome = area(&view, &format!("#{dome}"));
+        assert!(
+            (dome - 40.0 * std::f64::consts::PI).abs() < 0.5,
+            "flag {flag}: {dome}"
+        );
+    }
 }

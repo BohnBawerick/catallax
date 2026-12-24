@@ -15,7 +15,8 @@
 //! moved apart first, by a length the tolerances cannot tell from zero:
 //!
 //! - A countersink's cone goes on a little way above the face it starts in,
-//!   so its rim is not in that face.
+//!   so its rim is not in that face. Above that the way in has the
+//!   countersink's own width.
 //! - A floor or a shoulder in the plane of a face goes a little past it when
 //!   the tool leaves the body there, and stops a little short otherwise.
 //! - A wall that lies in the wall of a bore the body has is made that little
@@ -422,7 +423,7 @@ impl Around {
                 let depth = &cone.depth[0] - &step;
                 let radius = &cone.radius[0] + &(&slope * &step);
                 above.depth[1] = depth.clone();
-                above.radius = [radius.clone(), radius.clone()];
+                above.end = vec![HolePart::Countersink];
                 cone.depth[0] = depth;
                 cone.radius[0] = radius;
             }
@@ -748,9 +749,15 @@ fn shell(frame: &Frame, bands: &[Band]) -> ToolShell {
         low = match bands.get(i + 1) {
             Some(next) if next.radius[0] == band.radius[1] => high,
             Some(next) => {
-                let inner = lathe.ring(&format!("{i}-in"), &next.depth[0], &next.radius[0]);
-                lathe.flat(format!("floor/{i}"), &high, Some(&inner), true);
-                inner
+                let other = lathe.ring(&format!("{i}-in"), &next.depth[0], &next.radius[0]);
+                // A shoulder faces down the hole where the tool gets narrower,
+                // and up where it gets wider.
+                if next.radius[0] < band.radius[1] {
+                    lathe.flat(format!("floor/{i}"), &high, Some(&other), true);
+                } else {
+                    lathe.flat(format!("floor/{i}"), &other, Some(&high), false);
+                }
+                other
             }
             None => {
                 lathe.flat(format!("floor/{i}"), &high, None, true);

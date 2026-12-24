@@ -78,6 +78,7 @@ fn bands(tool: &HoleTool) -> Value {
     json!(tool.bands.iter().map(|b| [b.depth[0].to_f64().max(-1e4), b.depth[1].to_f64().min(1e4), b.radius[0].to_f64(), b.radius[1].to_f64()]).collect::<Vec<_>>())
 }
 
+thread_local! { static LAST: std::cell::RefCell<Value> = const { std::cell::RefCell::new(Value::Null) }; }
 struct Job { kind: String, at: V, dir: V, r: f64, depth: Option<f64>, head: Option<(bool, f64, f64)>, tip: bool }
 
 fn hard(body: &NumericalBody) -> Vec<Job> {
@@ -200,13 +201,15 @@ fn main() {
                     let depth = job.depth.map_or(HoleDepth::Through, |d| HoleDepth::Blind(Number::new(Rational::from_f64_exact(d).unwrap())));
                     let tip = if job.tip { HoleTip::Cone(num(118.0)) } else { HoleTip::Flat };
                     let tool = HoleTool::new(&at, num(2.0 * job.r).value(), &depth, &tip, head.as_ref(), &Rational::from_i64(100_000), &mut dec)?;
+                    let shape = json!({"point": at.point.0.each_ref().map(|v| v.value().to_f64_nearest()), "dir": job.dir, "bands": bands(&tool)});
+                    LAST.with(|last| *last.borrow_mut() = shape);
                     through_tolerant::through(body, key, &tool, &mut dec).map(|d| (d, json!({"point": at.point.0.each_ref().map(|v| v.value().to_f64_nearest()), "dir": job.dir, "bands": bands(&tool)})))
                 })
             };
             let mut report = |k: usize, kind: &str, result: Result<(through_tolerant::Drilled, Vec<Value>), catallax_numbers::Refusal>, used: u64, s: f64, r: f64| {
                 let mut row = json!({"id": id, "body": index, "place": k, "kind": kind, "r": r, "used": used, "s": s, "tilted": false});
                 match result {
-                    Err(e) => { row["code"] = e.code.into(); row["detail"] = Value::from(e.detail.chars().take(300).collect::<String>()); }
+                    Err(e) => { row["code"] = e.code.into(); row["detail"] = Value::from(e.detail.chars().take(300).collect::<String>()); row["tools"] = LAST.with(|last| json!([last.borrow().clone()])); }
                     Ok((drilled, tools)) => {
                         row["walls"] = drilled.walls.len().into();
                         row["faults"] = drilled.body.topology_faults().len().into();

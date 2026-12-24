@@ -845,7 +845,7 @@ fn a_strip_may_break_into_a_hollow() {
     let hollow = boolean("hollow", "subtract", "part", "tool");
     let mut wrong = Vec::new();
     for (op, size, value) in [("fillet", "radius", "3"), ("chamfer", "distance", "2")] {
-        let mut strip = |body: &str| {
+        let strip = |body: &str| {
             let mut strip =
                 json!({"id": "strip", "op": op, "body": body, "edges": edge(SAMPLED_FACES)});
             strip[size] = json!(value);

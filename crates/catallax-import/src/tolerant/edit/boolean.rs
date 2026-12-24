@@ -71,6 +71,10 @@ impl Dart {
     }
 }
 
+/// A face of the other solid whose surface an edge lies in, and the stretch of
+/// the edge that does.
+type Lie = (usize, [f64; 2]);
+
 struct Work<'a> {
     reads: [Read<'a>; 2],
     vertices: Vec<Vertex>,
@@ -84,7 +88,7 @@ struct Work<'a> {
     held: [Vec<BTreeSet<usize>>; 2],
     /// Faces of the other solid whose surface each edge lies in, and the
     /// stretch of the edge that does.
-    lies: [Vec<Vec<(usize, [f64; 2])>>; 2],
+    lies: [Vec<Vec<Lie>>; 2],
     pieces: Vec<Piece>,
     /// How many of the pieces are pieces of edges; the rest are of curves
     /// two faces share.

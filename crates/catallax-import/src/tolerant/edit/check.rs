@@ -58,9 +58,9 @@ fn between(passes: &[(&Read<'_>, Vec<Pass>)]) -> Vec<f64> {
     out
 }
 
-/// Some points of a part of a face, and the face where the part is all of it:
-/// the body it is of and its number there.
-pub(super) type Mark = (Vec<V>, Option<[usize; 2]>);
+/// The points of a part of a face, which are found when they are asked for, and
+/// the face where the part is all of it: the body it is of and its number there.
+pub(super) type Mark<'a> = (Box<dyn Fn() -> Vec<V> + 'a>, Option<[usize; 2]>);
 
 /// The passes of some bodies along one line. `None` where the line says
 /// nothing: it grazes a face, or slips through a joint of a body that is not
@@ -105,18 +105,23 @@ pub(super) fn agrees(
     [a, b]: [&Read<'_>; 2],
     kind: Kind,
     result: &[&Read<'_>],
-    parts: &[Mark],
+    parts: &[Mark<'_>],
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let bodies: Vec<&Read<'_>> = [a, b].into_iter().chain(result.iter().copied()).collect();
     let mut met: BTreeSet<[usize; 2]> = BTreeSet::new();
-    let mut missed: Vec<&Mark> = Vec::new();
-    'parts: for part in parts {
-        let (points, whole) = part;
+    let mut missed: Vec<(V, Option<[usize; 2]>)> = Vec::new();
+    'parts: for (points, whole) in parts {
         if whole.is_some_and(|face| met.contains(&face)) {
             continue;
         }
-        for (p, dir) in points.iter().flat_map(|p| rays().map(move |dir| (p, dir))) {
+        dec.charge_work(4)?;
+        let points = points();
+        for (p, dir) in points
+            .iter()
+            .take(TRIES)
+            .flat_map(|p| rays().map(move |dir| (p, dir)))
+        {
             let Some(lines) = line(&bodies, *p, dir, dec)? else {
                 continue;
             };
@@ -145,16 +150,13 @@ pub(super) fn agrees(
             }
             continue 'parts;
         }
-        missed.push(part);
+        missed.extend(points.first().map(|p| (*p, *whole)));
     }
     // A later line may have told of a whole face.
     let left = missed
         .into_iter()
         .find(|(_, whole)| whole.is_none_or(|face| !met.contains(&face)));
-    match left.and_then(|(points, _)| points.first()) {
-        Some(p) => Err(untold(*p)),
-        None => Ok(()),
-    }
+    left.map_or(Ok(()), |(p, _)| Err(untold(p)))
 }
 
 /// Checks along a line through each of some faces that no part of a body runs
@@ -226,8 +228,7 @@ mod tests {
         let mut parts: Vec<Mark> = Vec::new();
         for (body, read) in [post, bore].into_iter().enumerate() {
             for face in 0..read.solid.faces.len() {
-                let points = read.points_in(face).into_iter().take(TRIES).collect();
-                parts.push((points, Some([body, face])));
+                parts.push((Box::new(move || read.points_in(face)), Some([body, face])));
             }
         }
         let mut told =

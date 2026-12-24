@@ -641,19 +641,18 @@ pub(crate) fn lumps(
     let mut voids = vec![false; shells.len()];
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
     for (i, faces) in shells.iter().enumerate() {
-        let points: Vec<V> = faces
-            .iter()
-            .flat_map(|face| read.points_in(*face))
-            .collect();
         // The first line through a point of this shell that crosses another
         // cleanly.
         let mut cross = |shell: usize| -> Result<Vec<super::solid::Pass>, Refusal> {
-            for p in &points {
+            // One point is mostly enough, and finding those of a face is work.
+            for p in faces.iter().flat_map(|face| read.points_in(*face)) {
                 for dir in super::solid::rays() {
                     let of = shells[shell].iter().copied();
-                    let passes = read.passes_of(of, *p, dir, f64::NEG_INFINITY, dec)?;
-                    // A shell that touches this one here says nothing of it.
+                    let passes = read.passes_of(of, p, dir, f64::NEG_INFINITY, dec)?;
+                    // A shell that touches this one here says nothing of it, nor
+                    // does a line that slips through a joint of a loose one.
                     if let Some(passes) = passes
+                        && super::solid::depth(&passes, f64::NEG_INFINITY) == 0
                         && (shell == i && !passes.is_empty()
                             || shell != i && passes.iter().all(|pass| pass.t.abs() > 1e-5))
                     {

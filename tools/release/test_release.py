@@ -184,6 +184,9 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("- Leaning holes open (4 parts). Lost: a touching hole is refused (1 parts). "
                       "Contact has no rule yet.\n", notes)
         self.assertNotIn("internal", notes)
+        corrected = self.notes([{"cause": "internal", "corrected_parts": ["replay/3"],
+                                 "why": "The old volume counted a hole twice."}])
+        self.assertIn("- Corrected on 1 parts. The old volume counted a hole twice.\n", corrected)
         self.assertIn("blob/v0.6.0/docs/archive/milestones/M6.md", notes)
         self.assertTrue(notes.endswith("## Merged pull requests\n\n* Merged change\n"))
 

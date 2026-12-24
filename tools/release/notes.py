@@ -13,7 +13,9 @@ args = parser.parse_args()
 label = " alpha" if args.alpha == "true" else ""
 ROOT = Path(__file__).resolve().parents[2]
 entries = json.loads((ROOT / "tools/checks/trade-offs.json").read_text())["entries"]
-changed = ("".join(f"- {entry['gained']} ({entry['gained_parts']} parts). Lost: {entry['lost']} "
+changed = ("".join(f"- Corrected on {len(entry['corrected_parts'])} parts. {entry['why']}\n"
+                   if "corrected_parts" in entry else
+                   f"- {entry['gained']} ({entry['gained_parts']} parts). Lost: {entry['lost']} "
                    f"({len(entry['lost_parts'])} parts). {entry['why']}\n" for entry in entries) + "\n"
            if entries else "No earlier answer got worse against the previous release.\n\n")
 minor = args.tag.removeprefix("v").split(".")[1]

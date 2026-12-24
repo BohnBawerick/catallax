@@ -90,18 +90,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, pathlib, statistics, subprocess
-          from workflow.tools.checks.edit_speed import (DefinitionBounds,
-                                                        compare_rounded_step,
-                                                        grade_rounded_step,
-                                                        judge_revisions,
-                                                        read_native_work)
+          from workflow.tools.checks.edit_speed import (grade_native, judge_revisions,
+                                                        read_native_work, repeats)
           out = pathlib.Path(os.environ['PROOF'])
           out.mkdir()
           core = min(os.sched_getaffinity(0))
           os.sched_setaffinity(0, {core})
           samples = []
           references = {}
-          bounds = DefinitionBounds()
           for pair in range(4):
               order = ['baseline', 'candidate'] if pair % 2 == 0 else ['candidate', 'baseline']
               for revision in order:
@@ -111,10 +107,7 @@ jobs:
                                        text=True, capture_output=True, check=True)
                   (dest / 'stderr.txt').write_text(run.stderr)
                   # Every sample of one revision repeats its first one exactly.
-                  reference = references.setdefault(revision, dest)
-                  work = read_native_work(dest / 'work.txt', read_native_work(reference / 'work.txt'))
-                  head_definition = compare_rounded_step(reference, dest)
-                  bounds.compare('rounded-step', revision, head_definition, dest)
+                  work = repeats(references.setdefault(revision, dest), dest, ('answer.step', 'claims.json'))
                   row = dict(pair=pair, warmup=pair == 0, revision=revision,
                              base_work=read_native_work(references.get('baseline', dest) / 'work.txt'), head_work=work if revision == 'candidate' else None,
                              accepted_work=work,
@@ -128,8 +121,8 @@ jobs:
                             for revision in ['baseline', 'candidate']})
           (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
           print(json.dumps(report, indent=2))
-          judge_revisions(grade_rounded_step(references['baseline'], references['candidate'],
-                                             os.environ['RUNNER_TEMP'] + '/occt/bin/python'),
+          judge_revisions(grade_native('rounded-step/P3', references['baseline'], references['candidate'],
+                                       os.environ['RUNNER_TEMP'] + '/occt/bin/python'),
                           pathlib.Path('baseline'), pathlib.Path('candidate'), 'Rounded STEP against main')
           PY
       - uses: actions/upload-artifact@v4

@@ -439,7 +439,8 @@ class ReplayFamilyTests(unittest.TestCase):
                                       'replay_partitions': checks.replay_catalog(metadata)}}
                 checks.write(root / 'plan.json', plan)
                 args = SimpleNamespace(plan=root / 'plan.json', partition=1, inputs=root / 'inputs.json',
-                                       binary=root / 'binary', out=root / 'out', summary=root / 'summary.json')
+                                       binary=root / 'binary', out=root / 'out', summary=root / 'summary.json',
+                                       occt_python=None)
                 seen = []
 
                 def run(_driver, binary, requests, out, workers):
@@ -572,12 +573,16 @@ class GradedReplayTests(unittest.TestCase):
             'identity': {'commit': 'candidate', 'metadata_sha256': checks.sha(root / checks.INVENTORY),
                          'trade_offs_sha256': checks.sha(root / checks.grade.TRADE_OFFS)},
             'changed_base_answers': [base] if base != record else [],
-            'accepted_trade_offs': list(entries),
+            'accepted_trade_offs': checks.grade.accepted((root / checks.grade.TRADE_OFFS).read_text()),
             'selection': {'jobs': {'fmt': 1, 'build': 1, 'replay': 1}, 'selected_cases': 1,
                           'replay_partitions': checks.replay_catalog([record])}})
         args = SimpleNamespace(plan=root / 'plan.json', partition=1, inputs=root / 'inputs.json',
                                binary=root / 'binary', base_binary=root / 'base-binary',
-                               out=root / 'out', summary=root / 'summary.json')
+                               occt_python='python-with-occt', out=root / 'out', summary=root / 'summary.json')
+
+        def measure(_python, items):
+            # Every planted file holds the one block; its text only says how it is cut.
+            return [{'valid': True, 'volume': {'lo': 6, 'hi': 6}, 'area': {'lo': 22, 'hi': 22}} for _ in items]
 
         def run(_driver, binary, requests, out, workers):
             target = Path(out) / 'case-0'
@@ -595,6 +600,7 @@ class GradedReplayTests(unittest.TestCase):
         with patch.object(checks, 'ROOT', root), patch.object(checks, 'git', return_value=b'candidate\n'), \
                 patch.object(checks.os, 'sched_getaffinity', return_value=set(range(4))), \
                 patch.object(checks, 'run_fresh', side_effect=run), \
+                patch.object(checks.grade, 'measure', side_effect=measure), \
                 patch.object(checks, 'load_module', side_effect=[self.driver, self.release]), \
                 patch.dict(checks.os.environ, GITHUB_STEP_SUMMARY=''), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -610,7 +616,7 @@ class GradedReplayTests(unittest.TestCase):
         self.assertEqual(summary['graded_indices'], [0])
         [row] = summary['grades']
         self.assertEqual((row['part'], row['grade']), ('replay/0', 'changed'))
-        self.assertIn('result', row['cause'])
+        self.assertEqual(row['cause'], 'other result.faces on the same shape')
 
     def test_a_worse_answer_needs_an_entry(self):
         failure, _ = self.replay(self.ANSWER, self.REFUSAL)
@@ -622,7 +628,7 @@ class GradedReplayTests(unittest.TestCase):
 
     def test_a_wrong_number_fails_with_or_without_an_entry(self):
         wrong = dict(self.ANSWER, properties={'volume': {'lo': '6', 'hi': '6'}, 'area': {'lo': '23', 'hi': '23'}})
-        cause = 'properties.area contradicts the old enclosure'
+        cause = 'answer.step contradicts the stated area'
         for entries in ((), [self.entry(cause)]):
             failure, _ = self.replay(self.ANSWER, wrong, entries)
             self.assertIn(f'wrong: replay/0: {cause}', failure)

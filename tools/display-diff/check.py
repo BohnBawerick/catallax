@@ -438,8 +438,8 @@ def compare_gate(baseline, candidate, trade_offs, base_trade_offs):
         rows.append(grade.row("display/" + "::".join(key[:4]), name, cause))
         if name != "same":
             print(json.dumps({"grade": name, "key": key, "main": before, "candidate": head.get(key)}))
-    accepted = grade.new_entries(*(path.read_text() if path and path.exists() else None
-                                   for path in (trade_offs, base_trade_offs)))
+    accepted = grade.accepted(*(path.read_text() if path and path.exists() else None
+                                for path in (trade_offs, base_trade_offs)))
     errors = grade.report(rows, accepted, "Display answers")
     for error in errors:
         print(error)

@@ -210,7 +210,7 @@ class Compare(unittest.TestCase):
         self.assertTrue(diff['blocks_promotion'])
         self.assertIn('Gained 1, lost 1', scorecard.render_diff(diff))
         # An entry can accept a lost pass. It can never accept a wrong answer.
-        accepted = [{'cause': row['cause'], 'lost_parts': [row['part']]} for row in
+        accepted = [['worse', row['cause'], row['part']] for row in
                     (scorecard.graded_row(job) for job in diff['rows']) if row['grade'] != 'better']
         self.assertTrue(scorecard.compare(before, after, accepted)['blocks_promotion'])
 
@@ -235,7 +235,7 @@ class Compare(unittest.TestCase):
         self.assertEqual(diff['newly_unjudged'], ['a'])
         self.assertTrue(diff['blocks_promotion'])
         lost = scorecard.graded_row(diff['rows'][0])
-        accepted = [{'cause': lost['cause'], 'lost_parts': [lost['part']]}]
+        accepted = [['worse', lost['cause'], lost['part']]]
         self.assertFalse(scorecard.compare(before, after, accepted)['blocks_promotion'])
 
 

@@ -13,9 +13,10 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools/checks"))
+sys.path[:0] = [str(ROOT / "tools/checks"), str(ROOT / "tools/release")]
 import checks
 import grade
+from record_topology import manifest_by_face_rank
 
 LABELS = ("baseline-w1", "candidate-w1", "candidate-w2", "candidate-w4")
 COMPARISONS = ("baseline-w1 vs candidate-w1", "candidate-w1 vs candidate-w2", "candidate-w1 vs candidate-w4")
@@ -29,9 +30,9 @@ TRADE_OFFS = ROOT / grade.TRADE_OFFS
 REBUILD_CORPUS = ROOT / "tools/release/rebuild-corpus.jsonl"
 REBUILD_ANSWERS = ROOT / "tools/release/rebuild-answers.json"
 REBUILD_FORMAT = "catallax-release-rebuild/2"
-REBUILD_ANSWERS_FORMAT = "catallax-rebuild-answers/3"
+REBUILD_ANSWERS_FORMAT = "catallax-rebuild-answers/2"
 REBUILD_ROW_FIELDS = {"index", "request_sha256", "answer_sha256", "manifest_sha256",
-                      "faces", "step_faces", "names", "facts"}
+                      "faces", "step_faces", "names"}
 REBUILD_SUMMARY_FIELDS = {"format", "corpus_sha256", "answers_sha256", "base_sha",
                           "candidate_sha", "runs", "comparisons", "changes"}
 REBUILD_RUN_FIELDS = {"cases", "cache_hits", "crashes", "outcomes", "work_total",
@@ -82,12 +83,12 @@ def committed_bytes(path):
 
 
 def trade_offs():
-    """The release baseline and every accepted loss recorded since it."""
+    """The release baseline and every loss accepted since it."""
     text = TRADE_OFFS.read_text()
     baseline = json.loads(text).get("release_baseline")
     require(isinstance(baseline, str) and re.fullmatch(r"[0-9a-f]{40}", baseline),
             "invalid release baseline")
-    return baseline, grade.entries(text)
+    return baseline, grade.accepted(text)
 
 
 def output_digests(directory):
@@ -116,33 +117,18 @@ def answer_changes(failures):
     return [failure["index"] for failure in failures]
 
 
-def compare_baseline(driver, baseline, candidate):
+def compare_baseline(driver, baseline, candidate, python):
     """Every case that differs from the baseline, graded."""
     result = driver.compare(baseline, candidate)
     before, after = [read_json(path)["cases"] for path in (baseline, candidate)]
-    rows = []
+    moved = []
     for index in answer_changes(result["failures"]):
         old, new = [(Path(report).parent / cases[index]["path"]).resolve()
                     for report, cases in ((baseline, before), (candidate, after))]
-        rows.append(checks.graded(
-            driver, sys.modules[__name__], index,
-            (read_json(old / "manifest.json"), old), (read_json(new / "manifest.json"), new),
-            read_json(new / "request.json").get("problem")))
-    return {"cases": result["cases"], "equal": result["equal"], "failures": [], "grades": rows}
-
-
-def audit_steps(python, report, indices):
-    """Measure every changed STEP file with the independent reader."""
-    with tempfile.TemporaryDirectory() as temporary:
-        audited = read_json(report)
-        for case in audited["cases"]:
-            case["path"] = str((Path(report).parent / case["path"]).resolve())
-        audited["changed_indices"] = indices
-        path = Path(temporary) / "run.json"
-        write_json(path, audited)
-        result = subprocess.run([python, "-B", str(ROOT / "tools/checks/raw_step.py"), "--changed", str(path)],
-                                cwd=ROOT)
-    require(result.returncode == 0, "a changed STEP file holds a wrong shape or volume")
+        moved.append((f"replay/{index}", (read_json(old / "manifest.json"), old),
+                      (read_json(new / "manifest.json"), new), read_json(new / "request.json")))
+    return {"cases": result["cases"], "equal": result["equal"], "failures": [],
+            "grades": checks.graded(driver, sys.modules[__name__], python, moved)}
 
 
 def check_grades(rows, accepted, prefix, count):
@@ -151,7 +137,7 @@ def check_grades(rows, accepted, prefix, count):
         row["grade"] in grade.GRADES and isinstance(row["cause"], str) and
         re.fullmatch(prefix + r"/(0|[1-9][0-9]*)", str(row["part"])) and
         int(row["part"].split("/")[1]) < count for row in rows), "invalid graded case list")
-    require(len({row["part"] for row in rows}) == len(rows), "duplicate graded case")
+    require(len({(row["part"], row["cause"]) for row in rows}) == len(rows), "duplicate graded case")
     errors = grade.judge(rows, accepted)
     require(not errors, "\n".join(errors))
 
@@ -221,7 +207,7 @@ def replay_summary(args):
     for name in COMPARISONS:
         left, right = name.split(" vs ")
         if name == COMPARISONS[0]:
-            result = compare_baseline(driver, paths[left], paths[right])
+            result = compare_baseline(driver, paths[left], paths[right], args.occt_python)
         else:
             result = driver.compare(paths[left], paths[right])
             require(result["equal"], "candidate worker replay differs; inspect the local comparison")
@@ -229,12 +215,11 @@ def replay_summary(args):
     rows = comparisons[COMPARISONS[0]]["grades"]
     errors = grade.report(rows, accepted, "Release replay against the previous release")
     require(not errors, "\n".join(errors))
-    audit_steps(args.occt_python, paths["candidate-w1"], sorted(int(row["part"].split("/")[1]) for row in rows))
     summary = {"format": "catallax-release-replay/4", "trade_offs_sha256": sha256(TRADE_OFFS),
                "base_sha": commits[LABELS[0]], "candidate_sha": commits[LABELS[1]],
                "runs": summaries, "comparisons": comparisons}
     write_json(args.out, check_summary(summary, commits[LABELS[1]]))
-    print(f"477 cases audited, {len(rows)} changed; public aggregate written to {args.out}")
+    print(f"477 cases audited, {len({row['part'] for row in rows})} changed; public aggregate written to {args.out}")
 
 
 def check_evidence(directory, commit, allow_historical=False):
@@ -303,8 +288,6 @@ def rebuild_case_facts(driver, directory, manifest):
 
 
 def rebuild_manifest(driver, manifest, request):
-    from record_topology import manifest_by_face_rank
-
     return manifest_by_face_rank(driver.comparable(manifest), request)
 
 
@@ -335,12 +318,10 @@ def rebuild_case_row(driver, case, index, expected_request):
     faces, step_faces, names = rebuild_case_facts(driver, directory, manifest)
     comparable = rebuild_manifest(driver, manifest, request)
     files = output_digests(directory)
-    facts = grade.facts(comparable, files)
-    facts["parts"]["face counts"] = grade.digest([faces, step_faces])
     return {"index": index, "request_sha256": driver.digest(request),
             "answer_sha256": driver.digest({"manifest": comparable, "files": files}),
             "manifest_sha256": driver.digest(comparable),
-            "faces": faces, "step_faces": step_faces, "names": names, "facts": facts}
+            "faces": faces, "step_faces": step_faces, "names": names}
 
 
 def rebuild_case_check(driver, case, index, expected_request, row):
@@ -369,20 +350,29 @@ def rebuild_fresh_run(report, case_count, workers):
     return report
 
 
-def rebuild_grades(base, cases):
-    """Grade the committed record against the one on the base commit."""
-    old = {row["request_sha256"]: row for row in (json.loads(base)["cases"] if base else [])}
-    rows = []
-    for row in cases:
-        before = old.get(row["request_sha256"])
-        part = f"rebuild/{row['index']}"
-        if before is None or before["answer_sha256"] == row["answer_sha256"]:
-            continue
-        if "facts" not in before:
-            rows.append(grade.row(part, "wrong", "the base record holds nothing to grade this change by"))
-        else:
-            rows.append(grade.row(part, *grade.grade(before["facts"], row["facts"])))
-    return rows
+def grade_rebuild(driver, cases, base, python, base_binary=None):
+    """Grade a fresh run's (record row, folder) cases against the base commit's.
+
+    The committed record only says which answers moved. The base commit's own
+    verifier answers those again, so both sides are whole answers.
+    """
+    text = grade.at(base, "tools/release/rebuild-answers.json")
+    old = {row["request_sha256"]: row["answer_sha256"] for row in (json.loads(text)["cases"] if text else [])}
+    moved = [(row, Path(directory)) for row, directory in cases
+             if old.get(row["request_sha256"], row["answer_sha256"]) != row["answer_sha256"]]
+    if not moved:
+        return []
+    requests = [read_json(directory / "request.json") for _, directory in moved]
+    checks.target_directory().mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="rebuild-base-", dir=checks.target_directory()) as work:
+        report = checks.replay_requests(driver, base_binary or checks.base_verifier(base, work), [
+            {key: value for key, value in request.items() if key != "out"} for request in requests],
+            Path(work) / "base", 1)
+        require(len(report["cases"]) == len(moved), "incomplete base rebuild")
+        return checks.graded(driver, sys.modules[__name__], python, [
+            (f"rebuild/{row['index']}", (case["response"]["manifest"], case["path"]),
+             (read_json(directory / "manifest.json"), directory), request)
+            for (row, directory), case, request in zip(moved, report["cases"], requests)])
 
 
 def check_rebuild_record(args):
@@ -401,12 +391,10 @@ def check_rebuild_record(args):
                                               answers["cases"][index])]
     require(not errors, "; ".join(errors) + "; to update the record run tools/checks/record.py")
     if args.base:
-        graded = rebuild_grades(grade.at(args.base, "tools/release/rebuild-answers.json"), answers["cases"])
+        graded = grade_rebuild(driver, list(zip(answers["cases"], (case["path"] for case in report["cases"]))),
+                               args.base, args.occt_python, args.base_binary)
         errors = grade.report(graded, grade.explained(TRADE_OFFS, args.base), "Rebuild corpus")
         require(not errors, "\n".join(errors))
-        if graded:
-            require(args.occt_python, "changed answers need --occt-python to measure their STEP files")
-            audit_steps(args.occt_python, args.run, sorted(int(row["part"].split("/")[1]) for row in graded))
     print(f"rebuild record holds: {len(rows)} cases, binary {report['config']['binary_sha256'][:12]}")
 
 
@@ -419,7 +407,7 @@ def rebuild_summary(args):
     for path in (REBUILD_CORPUS, REBUILD_ANSWERS, TRADE_OFFS):
         require(committed_bytes(path) == path.read_bytes(), f"{path.name} must be committed")
     paths = dict(zip(LABELS, map(Path, args.runs)))
-    summaries, commits, before = {}, {}, {}
+    summaries, commits, answered = {}, {}, {}
     for name, path in paths.items():
         report = rebuild_fresh_run(read_json(path), len(rows), int(name[-1]))
         require(read_json(path.parent / "config.json")["workers"] == int(name[-1]),
@@ -431,11 +419,12 @@ def rebuild_summary(args):
                 # The baseline answer need not equal the new record, but its
                 # artifact, request, allowance, cache flag and status must be
                 # valid evidence on their own.
-                before[index] = rebuild_case_row(driver, case, index, expected)
+                rebuild_case_row(driver, case, index, expected)
             else:
                 errors = rebuild_case_check(driver, case, index, expected, answers["cases"][index])
                 require(not errors, "; ".join(errors))
             manifest = read_json(Path(case["path"]) / "manifest.json")
+            answered[name, index] = manifest, case["path"]
             seen_commits.add(manifest["kernel"]["commit"])
             outcome = (manifest.get("refusal") or {}).get("code", manifest["status"])
             outcomes[outcome] = outcomes.get(outcome, 0) + 1
@@ -457,20 +446,19 @@ def rebuild_summary(args):
         comparisons[name] = result
     baseline = driver.compare(paths[LABELS[0]], paths[LABELS[1]],
                               project=lambda manifest, request: rebuild_manifest(driver, manifest, request))
-    changes = [grade.row(f"rebuild/{index}", *grade.grade(before[index]["facts"], answers["cases"][index]["facts"]))
-               for index in answer_changes(baseline["failures"])]
+    changes = checks.graded(driver, sys.modules[__name__], args.occt_python, [
+        (f"rebuild/{index}", answered[LABELS[0], index], answered[LABELS[1], index],
+         rebuild_expected_request(driver, rows[index])) for index in answer_changes(baseline["failures"])])
     comparisons[COMPARISONS[0]] = {"cases": baseline["cases"], "equal": baseline["equal"],
                                    "failures": []}
     errors = grade.report(changes, trade_offs()[1], "Rebuild corpus against the previous release")
     require(not errors, "\n".join(errors))
-    if changes:
-        audit_steps(args.occt_python, paths["candidate-w1"], sorted(int(row["part"].split("/")[1]) for row in changes))
     summary = {"format": REBUILD_FORMAT, "corpus_sha256": sha256(REBUILD_CORPUS),
                "answers_sha256": sha256(REBUILD_ANSWERS), "base_sha": commits[LABELS[0]],
                "candidate_sha": commits[LABELS[1]], "runs": summaries,
                "comparisons": comparisons, "changes": changes}
     write_json(args.out, summary)
-    print(f"{len(rows)} rebuild cases audited, {len(changes)} changed; public aggregate written to {args.out}")
+    print(f"{len(rows)} rebuild cases audited, {len({row['part'] for row in changes})} changed; public aggregate written to {args.out}")
 
 
 def check_rebuild(args):
@@ -556,8 +544,9 @@ def main():
     p.add_argument("run", help="run.json of a fresh replay of the committed rebuild corpus")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--allow-uncommitted", action="store_true", help="local runs before the record is committed")
-    p.add_argument("--base", help="grade the record against this commit's record")
-    p.add_argument("--occt-python")
+    p.add_argument("--base", help="grade what moved since this commit against its own verifier's answers")
+    p.add_argument("--base-binary", help="the base commit's catallax-verify, built when an answer moved")
+    p.add_argument("--occt-python", help="a Python with cadquery-ocp, to measure the STEP files of moved answers")
     p = commands.add_parser("rebuild-summary", help="run on the replay machine; exports aggregates only")
     p.add_argument("runs", nargs=4, metavar="RUN_JSON", help="baseline-w1, candidate-w1, candidate-w2, candidate-w4, in order")
     p.add_argument("--out", required=True)

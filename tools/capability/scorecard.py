@@ -399,8 +399,8 @@ def graded_row(row):
 def compare(before, after, accepted=()):
     """Pair two scorecards job by job. Both must have been graded by the same oracle.
 
-    `accepted` are the trade-off entries this change adds: a lost pass they
-    name does not block promotion.
+    `accepted` holds the losses this change's trade-off entries accept: a lost
+    pass among them does not block promotion.
     """
     if before.get('format') != SCORECARD_FORMAT or after.get('format') != SCORECARD_FORMAT:
         raise ContractError('compare: both inputs must be scorecards')

@@ -2,7 +2,6 @@
 """Pair the five released SolidDraft edits and compare their exact native answers."""
 import argparse
 from collections import Counter, defaultdict
-from fractions import Fraction
 import hashlib
 import importlib.util
 import json
@@ -20,8 +19,23 @@ import grade
 TARGETS = {"bracket": {27: "edit_dimension", 43: "set_value"},
            "drawing": {24: "edit_extrude"},
            "references": {17: "edit_extrude", 18: "edit_dimension"}}
-FILES = ("answer.step", "answer.txt", "display.obj", "mesh.txt",
-         "names.txt", "operations.txt")
+OUTPUTS = ("answer.step", "display.obj", "mesh.txt")
+FILES = (*OUTPUTS, "claims.json")
+# What the released application says beside its kernel's answers: the command it
+# was given, counters, window state and drawing text. Its commit is pinned, so
+# this list is complete, and a new kernel statement still has no kind here.
+grade.KINDS.update({key: kind for kind, keys in {
+    "note": "arguments output rebuild request revision tool undo part planes selection values configurations "
+            "auto_apply edit_state drawing title_block feature feature_id slot of origin kernel_origins "
+            "carrier_counts carrier_origin_counts features.depth features.entities features.expressions "
+            "features.flip features.offset features.plane features.sketch features.state features.through_all "
+            "features.type via_assistant bodies_placed live_document mesh method adapter renderer size "
+            "questions max_work on_capture_thread wall_ms after",
+    "verdict": "annotations.state",
+    "bad": "edit_state.failed edit_state.pending",
+    "good": "edit_state.display_ready drawing.up_to_date",
+}.items() for key in keys.split()})
+grade.WORDS["rolled back"] = 1
 MEASURED_PAIRS = 9
 
 # Released edit witnesses: integer probes measure an axis extent; (x, y) probes
@@ -63,22 +77,6 @@ def instrument_scene(app):
     text = source.read_text()
     assert text.count(CAPTURE_ANCHOR) == 1, "unexpected released viewport capture"
     source.write_text(text.replace(CAPTURE_ANCHOR, CAPTURE_SCENE + CAPTURE_ANCHOR))
-
-# The STEP answer states two exact bounds: max_deviation, the file against the
-# represented model, and the optional definition_deviation, the file against the
-# exact definition. The definition bound is report-only metadata computed from
-# the model the file was written from, so a revision that predates the field
-# cannot state it. Both are normalized out of the text compared for equality
-# and checked as non-increasing bounds instead; every other report byte,
-# including the marks, stays under exact comparison.
-RATIONAL = (rb'Rational\s*\{\s*n: Integer\(\s*(-?\d+),?\s*\),\s*'
-            rb'd: Integer\(\s*(-?\d+),?\s*\),?\s*\}')
-DEFINITION_FIELD = (rb'definition_deviation: (?P<value>None|Some\(\s*(?:'
-                    + RATIONAL + rb'),?\s*\)),')
-DEFINITION_LINE = re.compile(rb'(?m)^[ \t]*' + DEFINITION_FIELD + rb'[ \t]*\n')
-DEFINITION_INLINE = re.compile(DEFINITION_FIELD + rb'[ \t]*')
-DEFINITION_FIELDS = re.compile(DEFINITION_FIELD)
-
 
 def load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -190,117 +188,12 @@ def read_native_work(path, reference_work=None):
     return work
 
 
-def without_definition(report, path):
-    """Split the optional definition bound from the report text.
-
-    Returns the text with the field removed and what it stated: `False` when
-    the revision predates the field, `None` when it states no bound, or the
-    exact Fraction. Removing the field keeps an old revision's report
-    comparable with a new revision's; the bound itself is compared separately
-    so a lost or increased bound still fails.
-    """
-    matches = list(DEFINITION_FIELDS.finditer(report))
-    if len(matches) > 1:
-        raise ValueError(f"expected at most one definition deviation field: {path}")
-    if not matches:
-        return report, False
-    match = matches[0]
-    line = DEFINITION_LINE.search(report)
-    if line is not None:
-        text = report[:line.start()] + report[line.end():]
-    else:
-        inline = DEFINITION_INLINE.search(report)
-        text = report[:inline.start()] + report[inline.end():]
-    if match.group("value") == b"None":
-        return text, None
-    numerator, denominator = int(match.group(2)), int(match.group(3))
-    if numerator < 0 or denominator <= 0:
-        raise ValueError(f"invalid exact definition deviation bound: {path}")
-    return text, Fraction(numerator, denominator)
-
-
-def rounded_certificate(path):
-    report, definition = without_definition(path.read_bytes(), path)
-    pattern = rb'max_deviation: Rational\s*\{\s*n: Integer\(\s*(-?\d+),?\s*\),\s*d: Integer\(\s*(-?\d+),?\s*\),\s*\}'
-    matches = list(re.finditer(pattern, report))
-    if len(matches) != 1:
-        raise ValueError(f"expected one exact STEP deviation bound: {path}")
-    match = matches[0]
-    numerator, denominator = map(int, match.groups())
-    if numerator < 0 or denominator <= 0:
-        raise ValueError(f"invalid exact STEP deviation bound: {path}")
-    rest = (report[:match.start(1)] + b'<numerator>'
-            + report[match.end(1):match.start(2)] + b'<denominator>'
-            + report[match.end(2):])
-    return rest, Fraction(numerator, denominator), definition
-
-
-def compare_definition_bound(reference, candidate, where):
-    """A report-only bound may be added by a newer revision and must not rise."""
-    if candidate is False:
-        assert reference is False, f"definition deviation field removed: {where}"
-        return
-    if reference is False or reference is None:
-        return
-    assert candidate is not None, f"definition deviation bound removed: {where}"
-    assert candidate <= reference, \
-        f"definition deviation increased from {reference} to {candidate}: {where}"
-
-
-class DefinitionBounds:
-    """The first concrete bound for each revision and answer.
-
-    A revision that predates the definition field states `False`, and a
-    revision that states the field may state no bound (`None`). Neither can
-    bound a later sample, so the first concrete bound a revision states is
-    latched as its reference: every later sample must then state a bound and
-    must not raise it. Without this promotion an absence-first warmup would
-    keep the reference at `False`/`None`, and `compare_definition_bound` would
-    keep accepting later raises and removals.
-    """
-
-    def __init__(self):
-        self.reference = {}
-
-    def compare(self, answer, revision, definition, where):
-        key = answer, revision
-        if key not in self.reference:
-            self.reference[key] = definition
-            return
-        reference = self.reference[key]
-        if (definition is not False and definition is not None
-                and (reference is False or reference is None)):
-            self.reference[key] = definition
-            return
-        compare_definition_bound(reference, definition, where)
-
-
-def compare_rounded_step(base, candidate):
-    assert (base / 'answer.step').read_bytes() == (candidate / 'answer.step').read_bytes(), \
-        f"STEP bytes changed: {candidate}"
-    before, base_bound, base_definition = rounded_certificate(base / 'answer.txt')
-    after, head_bound, head_definition = rounded_certificate(candidate / 'answer.txt')
-    assert before == after, f"STEP report fields or marks changed: {candidate}"
-    assert head_bound <= base_bound, \
-        f"STEP deviation bound increased from {base_bound} to {head_bound}: {candidate}"
-    compare_definition_bound(base_definition, head_definition, candidate)
-    return head_definition
-
-
-def native_certificate(proof):
-    """Exact answer hashes and the report's definition bound.
-
-    The definition bound is report-only metadata computed from the model the
-    file was written from: a revision that predates the field cannot state it,
-    and when both revisions state it the head must not increase it. Every other
-    byte of answer.txt, including the exact report and its marks, stays hashed.
-    """
-    text, definition = without_definition((proof / "answer.txt").read_bytes(),
-                                         proof / "answer.txt")
-    answer = {name: hashlib.sha256((proof / name).read_bytes()).hexdigest()
-              for name in FILES if name != "answer.txt"}
-    answer["answer.txt"] = hashlib.sha256(text).hexdigest()
-    return answer, definition
+def repeats(reference, dest, files):
+    """One revision gives one answer: every byte again, for no more work."""
+    for name in files:
+        assert (reference / name).read_bytes() == (dest / name).read_bytes(), \
+            f"exact answer changed between runs of one revision: {dest / name}"
+    return read_native_work(dest / "work.txt", read_native_work(reference / "work.txt"))
 
 
 def compare_calls(left, right, where):
@@ -378,25 +271,34 @@ def observe_mesh(mesh, probe):
 
 
 def compare_display(baseline, candidate, probes, targets):
-    """Validate the post-edit viewport once; later repetitions must match it."""
+    """Validate the post-edit viewport once; later repetitions must match it.
+
+    Returns the steps whose live mesh moved, each proved against its recipe
+    below, and the grades of what else moved on screen.
+    """
     assert baseline.name == candidate.name
     (base_images, base_meshes), (head_images, head_meshes) = map(capture_scene, (baseline, candidate))
     assert base_meshes.keys() == head_meshes.keys(), f"missing viewport capture: {candidate}"
     def geometry(data):
         return [(m["positions"], m["indices"]) for m in data["meshes"]]
 
-    changed = set()
+    changed, rows = set(), []
     for step in base_meshes:
         if base_meshes[step] == head_meshes[step]:
             continue
         before, after = (json.loads(meshes[step]) for meshes in (base_meshes, head_meshes))
         assert before["params"] == after["params"], f"viewport controls changed: {candidate}/{step}"
-        assert before["provisional"] == after["provisional"], f"provisional scene changed: {candidate}/{step}"
+        part = f"edit/{candidate.name}/{step}"
+        if bool(before["provisional"]) != bool(after["provisional"]):
+            rows.append(grade.row(part, "worse", "no longer shows a preview") if before["provisional"]
+                        else grade.row(part, "better", "now shows a preview"))
+        elif before["provisional"] != after["provisional"]:
+            rows.append(grade.row(part, "changed", "another preview mesh"))
         if geometry(before) != geometry(after):
             changed.add(step)
-    assert "0002" in base_images.keys() - changed, "missing fixed renderer control scene"
-    # The unchanged scenes are the pinned renderer controls. Their bytes must
-    # match under the released renderer's fixed camera and exact viewport metadata.
+            rows.append(grade.row(part, "changed", "another live mesh, proved against its recipe"))
+    # The unchanged scenes are the renderer's controls: one mesh under one
+    # camera must give one picture. A scene that moved is proved instead.
     for step in base_images.keys() - changed:
         assert base_images[step] == head_images[step], f"renderer changed for identical scene: {candidate}/{step}"
     proved = changed | {f"{s:04}" for n in targets for s in (n - 1, n)}
@@ -415,16 +317,12 @@ def compare_display(baseline, candidate, probes, targets):
                                text=True, stdout=subprocess.PIPE)
         (root.parent / f"{root.name}-display-proof.jsonl").write_text(proof.stdout)
         (root.parent / f"{root.name}-display-witnesses.json").write_text(json.dumps(witnesses, indent=2) + "\n")
-    return changed
+    return changed, rows
 
 
-def application_differences(comparator, left, right, pins, verified_display=()):
-    assert not verified_display or left.name == right.name, "display proof belongs to a different scenario"
-    verified_images = {f"{step}/viewport.png" for step in verified_display}
+def application_differences(comparator, left, right, pins):
     differences = []
     for difference in comparator.problems(left, right, pins):
-        if difference in verified_images:
-            continue
         if re.fullmatch(r"\d{4}/command.json", difference):
             values = [json.loads(comparator.text(root / "commands" / difference, root, pins))
                       for root in (left, right)]
@@ -443,8 +341,8 @@ def kernel_calls(root):
             for call in json.loads(path.read_text())["calls"]]
 
 
-def compare_application(comparator, left, right, pins, *, verified_display=()):
-    for difference in application_differences(comparator, left, right, pins, verified_display):
+def compare_application(comparator, left, right, pins):
+    for difference in application_differences(comparator, left, right, pins):
         raise AssertionError(f"application answer differences in {right}: {difference}")
     compare_calls(kernel_calls(left), kernel_calls(right), right)
 
@@ -452,88 +350,55 @@ def compare_application(comparator, left, right, pins, *, verified_display=()):
 # Between revisions nothing above applies: a better method may change answers.
 # Each difference is graded (docs/BUILDING.md, "Replacing older methods").
 
-def grade_calls(part, left, right):
-    """Refusals and work between two revisions' operation calls."""
-    def refused(calls):
-        return sum(call.get("status") != "answered" for call in calls)
+CLAIMS = ("command.json", "display.json", "measurement.json", "view.json", "viewport.json")
+PICTURES = ("drawing.svg", "view.svg", "viewport.png")
 
-    def used(calls):
-        return sum(accepted_work(call["work"]["used"], part) for call in calls
-                   if call["work"] is not None and not call.get("nested", False))
 
-    def answers(calls):
-        return sorted(json.dumps(call_answer(call), sort_keys=True) for call in calls)
-
+def grade_application(comparator, base, head, pins, audit_python):
+    """One scenario in the released application, on two kernels."""
+    part, commands = f"edit/{head.name}", [root / "commands" for root in (base, head)]
+    differences = set(application_differences(comparator, base, head, pins))
+    # A background mesh may land in the next command's log, so calls are
+    # paired over the whole run, operation by operation.
+    pairs = [(part, *(({"calls": sorted(without_clock(kernel_calls(root)), key=json.dumps)}, {})
+                      for root in (base, head)), False)]
     rows = []
-    if refused(right) > refused(left):
-        rows.append(grade.row(part, "worse", "an operation now refuses"))
-    if used(right) > used(left):
-        rows.append(grade.row(part, "worse", "more accepted work"))
-    elif used(right) < used(left):
-        rows.append(grade.row(part, "better", "less accepted work"))
-    if answers(left) != answers(right):
-        rows.append(grade.row(part, "changed", "operation answers differ"))
-    return rows
+    for path in sorted({path.relative_to(root) for root in commands for path in root.glob("*/*")
+                        if path.name in (*CLAIMS, *PICTURES) or path.suffix == ".step"}):
+        name, sides = f"{part}/{path}", [root / path for root in commands]
+        moved = {str(path), f"commands/{path}: STEP bytes differ"} & differences
+        differences -= moved
+        if not all(side.exists() for side in sides):
+            rows.append(grade.row(name, "worse", f"no longer writes {path.name}") if sides[0].exists()
+                        else grade.row(name, "better", f"now writes {path.name}"))
+        elif not moved:
+            rows.append(grade.row(name, "same", ""))
+        elif path.name in CLAIMS:
+            pairs.append((name, *((json.loads(side.read_text()), {}) for side in sides), False))
+        elif path.suffix == ".step":
+            pairs.append((name, *(({}, {"answer.step": side}) for side in sides), False))
+        else:
+            rows.append(grade.row(name, "changed", f"another picture in {path.name}"))
+    rows += [grade.row(part, "changed", f"other application files: {item}") for item in sorted(differences)]
+    return rows + grade.grade_answers(pairs, audit_python)
 
 
-def grade_definition(part, base, head):
-    try:
-        compare_definition_bound(base, head, part)
-    except AssertionError:
-        return [grade.row(part, "worse", "definition bound lost or larger")]
-    return []
-
-
-def grade_step(part, base, head, audit_python):
-    """A changed STEP file must still be a valid shape."""
-    if base.read_bytes() == head.read_bytes():
-        return []
-    checker = Path(__file__).with_name("raw_step.py")
-    valid = subprocess.run([audit_python, "-B", str(checker), "--valid", str(head)]).returncode == 0
-    return [grade.row(part, "changed", "STEP bytes differ") if valid
-            else grade.row(part, "wrong", "the changed STEP file is not a valid solid")]
-
-
-def grade_work(part, base, head):
-    if head > base:
-        return [grade.row(part, "worse", "more accepted work")]
-    return [grade.row(part, "better", "less accepted work")] if head < base else []
-
-
-def grade_rounded_step(base, head, audit_python):
-    """The rounded STEP probe's two revisions, each already self-consistent."""
-    part = "rounded-step/P3"
-    old, old_bound, old_definition = rounded_certificate(base / "answer.txt")
-    new, new_bound, new_definition = rounded_certificate(head / "answer.txt")
-    rows = grade_step(part, base / "answer.step", head / "answer.step", audit_python)
-    if old != new:
-        rows.append(grade.row(part, "changed", "STEP report fields or marks differ"))
-    if new_bound > old_bound:
-        rows.append(grade.row(part, "worse", "larger STEP deviation bound"))
-    elif new_bound < old_bound:
-        rows.append(grade.row(part, "better", "smaller STEP deviation bound"))
-    rows += grade_definition(part, old_definition, new_definition)
-    rows += grade_work(part, read_native_work(base / "work.txt"), read_native_work(head / "work.txt"))
-    return rows or [grade.row(part, "same", "")]
+def native_answer(folder):
+    """What one probe run states, with its work, and the files it wrote."""
+    claims = json.loads((folder / "claims.json").read_text())
+    return ({**claims, "work": {"used": read_native_work(folder / "work.txt")}},
+            {name: folder / name for name in OUTPUTS})
 
 
 def grade_native(part, base, head, audit_python):
-    """One edited recipe's exact answer, certificate and work."""
-    (old, old_definition), (new, new_definition) = native_certificate(base), native_certificate(head)
-    differing = sorted(name for name in old if old[name] != new[name] and name != "answer.step")
-    rows = grade_step(part, base / "answer.step", head / "answer.step", audit_python)
-    if differing:
-        rows.append(grade.row(part, "changed", "differs in " + ", ".join(differing)))
-    rows += grade_definition(part, old_definition, new_definition)
-    rows += grade_work(part, read_native_work(base / "work.txt"), read_native_work(head / "work.txt"))
-    return rows or [grade.row(part, "same", "")]
+    return grade.grade_answers([(part, native_answer(base), native_answer(head), False)], audit_python)
 
 
 def judge_revisions(rows, baseline, candidate, title):
     """Print the table; fail on a wrong answer or a loss the change does not explain."""
-    accepted = grade.new_entries(*((root / grade.TRADE_OFFS).read_text()
-                                   if (root / grade.TRADE_OFFS).exists() else None
-                                   for root in (candidate, baseline)))
+    accepted = grade.accepted(*((root / grade.TRADE_OFFS).read_text()
+                                if (root / grade.TRADE_OFFS).exists() else None
+                                for root in (candidate, baseline)))
     errors = grade.report(rows, accepted, title)
     assert not errors, "\n".join(errors)
 
@@ -545,9 +410,7 @@ def run(args):
     comparator = load(args.app / "ci/compare-scenario-bundles.py", "compare_bundles")
     pins = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
     samples, references, native_references = [], {}, {}
-    native_proofs = {}
-    display_runs, verified_display = {}, {}
-    definition_bounds = DefinitionBounds()
+    display_runs, verified_display, graded = {}, {}, []
     scenarios = args.out / "inputs"
     scenarios.mkdir()
     for name, targets in TARGETS.items():
@@ -590,7 +453,8 @@ def run(args):
                         base = display_runs[name, "baseline"]
                         probes = {out: kernel / "target/release/examples/edit_display"
                                   for out, kernel in ((base, args.baseline), (dest, args.candidate))}
-                        changes = compare_display(base, dest, probes, targets)
+                        changes, moved = compare_display(base, dest, probes, targets)
+                        graded += moved
                         verified_display[name] = changes
                         print(f"verified {name} display changes: {', '.join(sorted(changes))}", flush=True)
                 else:
@@ -621,39 +485,27 @@ def run(args):
                                               text=True, capture_output=True, check=True)
                     (proof / "timing.json").write_text(captured.stdout)
                     key = name, number
-                    answer, definition = native_certificate(proof)
-                    work = read_native_work(proof / "work.txt")
-                    if (key, revision) not in native_references:
-                        native_references[key, revision] = dict(answer=answer, work=work,
-                                                                definition=definition)
-                        native_proofs[key, revision] = proof
-                    reference = native_references[key, revision]
-                    assert answer == reference["answer"], f"exact answer/certificate changed: {proof}"
-                    compare_definition_bound(reference["definition"], definition, proof)
-                    definition_bounds.compare(key, revision, definition, proof)
-                    assert work <= reference["work"], \
-                        f"accepted native work rose from {reference['work']} to {work}: {proof}"
+                    reference = native_references.setdefault((key, revision), proof)
+                    work = repeats(reference, proof, FILES)
                     row = dict(pair=pair, warmup=pair == 0, revision=revision, scenario=name, step=number,
                                tool=step["tool"], click_ms=timing["elapsed_ms"], split_ms=timing["split_ms"],
                                kernel_ms=sum(c["wall_ms"] for c in foreground),
                                work=timing["work"], certified=json.loads(captured.stdout),
-                               base_work=native_references[key, "baseline"]["work"],
+                               base_work=read_native_work(native_references[key, "baseline"] / "work.txt"),
                                head_work=work if revision == "candidate" else None,
                                accepted_work=work,
-                               answer_sha256=answer, load_before=load_before, load_after=os.getloadavg())
+                               answer_sha256={name: hashlib.sha256((proof / name).read_bytes()).hexdigest() for name in FILES},
+                               load_before=load_before, load_after=os.getloadavg())
                     samples.append(row)
                     print(json.dumps(row), flush=True)
                 (args.out / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-    graded = []
     for name, targets in TARGETS.items():
-        base, head = references[name, "baseline"], references[name, "candidate"]
-        differences = application_differences(comparator, base, head, pins, verified_display[name])
-        graded += [grade.row(f"edit/{name}/{difference}", "changed", "application answers differ")
-                 for difference in differences]
-        graded += grade_calls(f"edit/{name}", kernel_calls(base), kernel_calls(head))
+        graded += grade_application(comparator, references[name, "baseline"], references[name, "candidate"],
+                                    pins, args.audit_python)
         for number in targets:
-            graded += grade_native(f"edit/{name}/{number}", native_proofs[(name, number), "baseline"],
-                                 native_proofs[(name, number), "candidate"], args.audit_python)
+            graded += grade_native(f"edit/{name}/{number}", *(native_references[(name, number), revision]
+                                                              for revision in ("baseline", "candidate")),
+                                   args.audit_python)
     medians = []
     for name, targets in TARGETS.items():
         for number in targets:

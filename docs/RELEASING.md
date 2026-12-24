@@ -48,7 +48,7 @@ The freeze holds release scope, not `main`. Finish exact-pin application accepta
 
 For every release, an `X.Y.0` phase release or an `X.Y.Z` patch, use the previous release tag as the replay baseline: 0.1.2 replays against v0.1.1, and the next phase release against the latest tag before it. When no earlier release exists, use the candidate commit immediately before the version-and-release-note merge, the release commit's first parent. That first-release merge must change only release metadata and documentation, not kernel code or recipes. Record the selected baseline and why in the milestone review. Per-change preservation replays remain the cumulative evidence for the kernel work preceding that baseline.
 
-Changed baseline cases do not fail a release by themselves. A worse one needs an entry in `tools/checks/trade-offs.json`, and a wrong answer or a changed STEP file with the wrong shape or volume fails whatever the file says. The release review reads the graded table and the entries. After the release, set `release_baseline` in that file to the released commit and empty `entries`.
+Changed baseline cases do not fail a release by themselves. A worse or disputed one needs an entry in `tools/checks/trade-offs.json`, and a wrong one fails whatever the file says. The release review reads the graded table and the entries. After the release, set `release_baseline` in that file to the released commit and empty `entries`.
 
 ### Joint SolidDraft release handoff
 
@@ -197,14 +197,10 @@ record that is out of date. Where a change moved a recorded answer, the build jo
 also builds the base revision's verifier. The replay job runs those cases through
 it, checks that it reproduces the base record byte for byte, and grades the
 candidate against it ([replacing older methods](BUILDING.md#replacing-older-methods)).
-The direct no-healing STEP job measures every moved case: each raw solid must be
-valid and the converged volume must lie inside the certified interval, widened by
-imported face area times the deviation and the integration spread. An answer
-called exact states at most 1e-7 mm. A new empty answer writes no file, so the
-replay job proves it exactly from the question: the result subtracts a block that
-holds every piece it is subtracted from. Base manifests stay private; the public
-summary carries only indices, grades and causes. A candidate's own metadata proves
-nothing: the base verifier and the STEP audit do.
+For that it measures both STEP files in OpenCASCADE, without healing. A new empty
+answer writes no file, so the job proves it exactly from the question: the result
+subtracts a block that holds every piece it is subtracted from. Base manifests
+stay private; the public summary carries only indices, grades and causes.
 
 The captain's 29 October 2026 option-A ruling, "Go with the recomended",
 grandfathers exactly the inherited raw-invalid STEP files at indices 262 and
@@ -231,8 +227,9 @@ elapsed time and selection decisions. It cannot measure its own completion.
 For parallel replay, elapsed time means the longest family execution, not a sum;
 the workflow's time to gate remains the observed wall time, including queueing.
 The separate rounded STEP/edit workflow requires each revision to repeat itself
-exactly and grades head against base, with more work counted as worse. Its probe builds use Rust dependency caches for both
-revisions and the released application; Cargo still builds each pinned source.
+exactly and grades head against base, with more work on any one operation counted as worse. Its probe builds use Rust
+dependency caches for both revisions and the released application; Cargo still
+builds each pinned source.
 Cache benefits require observed warm runs and are not inferred from case counts.
 Record final-head control and planted-fault timings with run/artifact links in
 the pull request body, not in a new commit that would change the tested head.
@@ -254,11 +251,11 @@ What is regenerated. At a release everything is rebuilt from source: the baselin
 
 What is pinned. The request bytes and their original allowance; the corpus digest in `rules.json`; the recorded-answer digests in `tools/checks/earlier-answers.json`; the trade-off file whose digest the evidence binds; and the worker configurations. Every replayed answer is compared against those digests byte-strictly, at every worker count, from a fresh, crash-free, cache-free run whose work stays inside the original allowance. A record moves only through `tools/checks/record.py`, and the move is graded.
 
-The promise for saved recipes: a recipe saved under release N, reopened under release N+1, opens, and every difference in faces, names, exact regions or fitted bounds is one the release has graded and explained. A better method changes what a saved recipe rebuilds; no old method is kept alive for it. The 477-question replay proves bytes but carries no names and no fitted faces, so the release replay grows past it. `tools/release/rebuild-corpus.jsonl` is the committed wider corpus: every recipe in `parts/`, every portable question the application loop exported, and one name-edit case per configured parameter edit. `tools/release/rebuild-answers.json` records its answers: request digest, comparable-manifest digest, answer digest, the rebuilt body's face count, the STEP face count when the writer reports regularizations, the name-edit survival summary, and the facts grading reads. `rebuild_corpus.py --check` proves the committed corpus still matches its sources.
+The promise for saved recipes: a recipe saved under release N, reopened under release N+1, opens, and every difference in faces, names, exact regions or fitted bounds is one the release has graded and explained. A better method changes what a saved recipe rebuilds; no old method is kept alive for it. The 477-question replay proves bytes but carries no names and no fitted faces, so the release replay grows past it. `tools/release/rebuild-corpus.jsonl` is the committed wider corpus: every recipe in `parts/`, every portable question the application loop exported, and one name-edit case per configured parameter edit. `tools/release/rebuild-answers.json` records its answers: request digest, comparable-manifest digest, answer digest, the rebuilt body's face count, the STEP face count when the writer reports regularizations, and the name-edit survival summary. `rebuild_corpus.py --check` proves the committed corpus still matches its sources.
 
-The wider replay follows the same release-time shape: fresh baseline and candidate runs at one, two and four workers, no cache, no internal errors, work inside each request's allowance. The candidate runs must be strictly equal to each other and reproduce the committed record. Baseline differences are graded and listed. At merge, the pull-request workflow replays the corpus at four fresh workers, rejects an unreproduced record and grades the record against the base's.
+The wider replay follows the same release-time shape: fresh baseline and candidate runs at one, two and four workers, no cache, no internal errors, work inside each request's allowance. The candidate runs must be strictly equal to each other and reproduce the committed record. Baseline differences are graded and listed. At merge, the pull-request workflow replays the corpus at four fresh workers, rejects an unreproduced record and, for each answer that moved, builds the base commit's verifier and grades the new answer against the one it gives.
 
-The wider answer record (`catallax-rebuild-answers/3`) compares certified faces by their order in the result certificate. It checks each legacy region key against its source face before expressing that key and its references by rank. Origins, bounds, trim domains, and the SHA-256 of every output file remain recorded. The earlier inventory and same-binary worker comparisons still use the unprojected comparable manifest.
+The wider answer record (`catallax-rebuild-answers/2`) compares certified faces by their order in the result certificate. It checks each legacy region key against its source face before expressing that key and its references by rank. Origins, bounds, trim domains, and the SHA-256 of every output file remain recorded. The earlier inventory and same-binary worker comparisons still use the unprojected comparable manifest.
 Intermediate prism evidence uses its producing step and the rank of the face in that step's certificate. STEP face labels, OBJ group labels, and certified meshes are unchanged by the record format.
 
 ## Generate the replay aggregate

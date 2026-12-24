@@ -19,6 +19,11 @@ import release
 from record_topology import face_key
 
 
+def one_shape(_python, items):
+    """Every planted STEP file holds the same part."""
+    return [{"valid": True, "volume": {"lo": 1, "hi": 1}} for _ in items]
+
+
 class GradedReleaseReplayTests(unittest.TestCase):
     """The release replay grades each case that differs from the previous release."""
 
@@ -53,7 +58,8 @@ class GradedReleaseReplayTests(unittest.TestCase):
             path = self.root / (name + ".json")
             release.write_json(path, {"cases": cases, "config": {"binary_sha256": name}})
             reports.append(path)
-        return release.compare_baseline(self.driver, *reports)
+        with patch.object(release.grade, "measure", side_effect=one_shape):
+            return release.compare_baseline(self.driver, *reports, "python-with-occt")
 
     def test_same_better_changed_and_worse_are_told_apart(self):
         result = self.compare(
@@ -175,7 +181,7 @@ class RebuildRecordTests(unittest.TestCase):
 
     def check(self, path, base=None):
         args = SimpleNamespace(run=str(path), workers=4, allow_uncommitted=True, base=base,
-                               occt_python="python-with-occt")
+                               base_binary="base-binary", occt_python="python-with-occt")
         with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
             release.check_rebuild_record(args)
 
@@ -183,13 +189,13 @@ class RebuildRecordTests(unittest.TestCase):
         summary_path = self.root / "summary.json"
         args = SimpleNamespace(runs=[str(path) for path in paths], out=str(summary_path),
                                occt_python="python-with-occt")
-        with patch.object(release, "audit_steps") as audit, contextlib.redirect_stdout(io.StringIO()), \
-                patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+        with patch.object(release.grade, "measure", side_effect=one_shape), \
+                contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
             release.rebuild_summary(args)
-        self.audited = [call.args[2] for call in audit.call_args_list]
         return summary_path
 
-    def test_a_recorded_change_is_graded_against_the_base_record(self):
+    def test_a_recorded_change_is_graded_against_the_base_verifier(self):
+        # The base record is main's: it says what moved, and holds no facts.
         def recorded(**second):
             path = self.report(f"r{next(self.serial)}",
                                [self.run_case(0), self.run_case(1, **dict({"value": 1}, **second))])
@@ -198,11 +204,18 @@ class RebuildRecordTests(unittest.TestCase):
 
         recorded()
         base = self.answers.read_text()
+
+        def base_run(_driver, binary, requests, _out, _workers):
+            self.assertEqual((binary, len(requests)), ("base-binary", 1))
+            return {"cases": [self.run_case(1, value=1)]}
+
         with patch.object(release.grade, "at", return_value=base), \
                 patch.object(release.grade, "explained", return_value=[]), \
-                patch.object(release, "audit_steps") as audit:
-            self.check(recorded(value=3), base="main")
-            self.assertEqual(audit.call_args.args[2], [1])
+                patch.object(release.checks, "replay_requests", side_effect=base_run) as replayed, \
+                patch.object(release.grade, "measure", side_effect=one_shape):
+            self.check(recorded(), base="main")
+            replayed.assert_not_called()
+            self.check(recorded(value=3, step=b"another cut of the same part"), base="main")
             with self.assertRaisesRegex(ValueError, "unexplained worse: now refused"):
                 self.check(recorded(status="refused"), base="main")
 
@@ -210,7 +223,7 @@ class RebuildRecordTests(unittest.TestCase):
         path = self.report("w4", [self.run_case(0), self.run_case(1, value=1)])
         self.record_run(path)
         document = self.record()
-        self.assertEqual(document["format"], "catallax-rebuild-answers/3")
+        self.assertEqual(document["format"], "catallax-rebuild-answers/2")
         self.assertEqual(document["corpus_sha256"], release.sha256(self.corpus))
         self.assertEqual([row["index"] for row in document["cases"]], [0, 1])
         self.assertEqual(document["cases"][0]["faces"], 2)
@@ -349,7 +362,6 @@ class RebuildRecordTests(unittest.TestCase):
         self.assertEqual(summary["answers_sha256"], release.sha256(self.answers))
         self.assertEqual([(row["part"], row["grade"]) for row in summary["changes"]],
                          [("rebuild/1", "better")])
-        self.assertEqual(self.audited, [[1]])
         self.assertFalse(summary["comparisons"]["baseline-w1 vs candidate-w1"]["equal"])
         for name in release.COMPARISONS[1:]:
             self.assertTrue(summary["comparisons"][name]["equal"])

@@ -371,21 +371,13 @@ def valid_digest(value):
     return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
 
 
-def answer_facts(driver, release, manifest, directory):
-    return grade.facts(driver.comparable(manifest), release.output_digests(Path(directory)))
-
-
-def graded(driver, release, index, before, after, problem):
-    """One case whose recorded answer moved, graded from both replays."""
-    (base_manifest, base_directory), (manifest, directory) = before, after
-    old = answer_facts(driver, release, base_manifest, base_directory)
-    new = answer_facts(driver, release, manifest, directory)
-    name, cause = grade.grade(old, new)
-    empty = all(Fraction(value) == 0 for value in new['intervals'].get('properties.volume', ['1']))
-    if (old['status'] != 'answered' and new['status'] == 'answered'
-            and 'answer.step' not in new['files'] and not (empty and empty_proved(problem))):
-        name, cause = 'wrong', 'a new answer with no STEP file and nothing to check it by'
-    return grade.row(f'replay/{index}', name, cause)
+def graded(driver, release, python, cases):
+    """Grade (part, before, after, request) cases, each side a manifest and its folder."""
+    return grade.grade_answers([
+        (part, *((release.rebuild_manifest(driver, manifest, request),
+                  {name: Path(directory) / name for name in release.OUTPUTS})
+                 for manifest, directory in sides), empty_proved(request.get('problem')))
+        for part, *sides, request in cases], python)
 
 
 def raw_step_errors(observations, policy):
@@ -610,6 +602,25 @@ def gate(args):
     print('Every selected check and partition passed with exact-candidate evidence')
 
 
+def build_verifier(source, target):
+    subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'catallax-cli', '--bin', 'catallax-verify',
+                    '--target-dir', str(target)], cwd=source, check=True)
+    return Path(target) / 'release' / 'catallax-verify'
+
+
+def target_directory():
+    return Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
+
+
+def base_verifier(commit, work):
+    """The verifier built from the base commit's own source."""
+    # The build names its commit from Git, so the source must be a repository.
+    source = Path(work) / 'base-source'
+    subprocess.run(['git', 'clone', '--quiet', '--no-checkout', str(ROOT), str(source)], check=True)
+    subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach', commit], check=True)
+    return build_verifier(source, target_directory() / 'record-base')
+
+
 def build_base(args):
     plan = read(args.plan)
     if not plan['changed_base_answers']:
@@ -620,14 +631,9 @@ def build_base(args):
         raise ValueError('base verifier checkout does not match the selected base')
     if subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain']).strip():
         raise ValueError('base verifier checkout is not clean')
-    target = ROOT / 'target' / 'check-base'
-    subprocess.run([
-        'cargo', 'build', '--release', '--locked', '-p', 'catallax-cli',
-        '--bin', 'catallax-verify', '--manifest-path', str(source / 'Cargo.toml'),
-        '--target-dir', str(target)], cwd=source, check=True)
     destination = Path(args.out)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(target / 'release' / 'catallax-verify', destination)
+    shutil.copy2(build_verifier(source, ROOT / 'target' / 'check-base'), destination)
     print(json.dumps({'base_commit': plan['base'], 'binary_sha256': sha(destination)}))
 
 
@@ -642,6 +648,14 @@ def run_fresh(driver, binary, requests, out, workers):
     return read(Path(out) / 'run.json')
 
 
+def replay_requests(driver, binary, requests, out, workers):
+    path = Path(out).with_suffix('.jsonl')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(''.join(driver.canonical({'max_work': 100_000_000, **request, 'format': driver.CONTRACT}) + '\n'
+                            for request in requests))
+    return run_fresh(driver, binary, path, out, workers)
+
+
 def base_answers(args, plan, driver, release, inputs, indices):
     """The base's own answers for every case whose record moved."""
     accepted = [row for row in plan['changed_base_answers'] if row['index'] in indices]
@@ -649,13 +663,8 @@ def base_answers(args, plan, driver, release, inputs, indices):
         return {}
     if not args.base_binary:
         raise ValueError('moved recorded answers require the base verifier')
-    source = Path(args.out) / 'base-requests.jsonl'
-    source.parent.mkdir(parents=True, exist_ok=True)
-    with source.open('w') as stream:
-        for row in accepted:
-            stream.write(driver.canonical({'max_work': 100_000_000, **inputs[row['index']],
-                                           'format': driver.CONTRACT}) + '\n')
-    report = run_fresh(driver, args.base_binary, source, Path(args.out) / 'base', 1)
+    report = replay_requests(driver, args.base_binary, [inputs[row['index']] for row in accepted],
+                             Path(args.out) / 'base', 1)
     if (len(report['cases']) != len(accepted)
             or report['execution']['worker_exits'] != {'0': 0}
             or report['config']['binary_sha256'] != sha(args.base_binary)):
@@ -701,14 +710,7 @@ def replay(args):
     base = base_answers(args, plan, driver, release, inputs, indices)
     # Do not invoke the CLI: its ordinary JSON summary contains private ids.
     # The pinned file is an array; the public driver accepts request JSONL.
-    normalized = Path(args.out) / 'replay-requests.jsonl'
-    normalized.parent.mkdir(parents=True, exist_ok=True)
-    with normalized.open('w') as stream:
-        for index in indices:
-            row = inputs[index]
-            stream.write(driver.canonical({'max_work': 100_000_000, **row,
-                                           'format': driver.CONTRACT}) + '\n')
-    report = run_fresh(driver, args.binary, normalized, args.out, 4)
+    report = replay_requests(driver, args.binary, [inputs[index] for index in indices], args.out, 4)
     execution = report['execution']
     if execution['workers'] != 4 or execution['fresh'] is not True:
         raise ValueError('replay requires four fresh workers')
@@ -716,15 +718,13 @@ def replay(args):
         raise ValueError('replay has missing or failed workers')
     if report['config']['binary_sha256'] != sha(args.binary):
         raise ValueError('binary_sha256 changed during replay')
-    failures, outcomes, work, rows = [], Counter(), 0, []
+    failures, outcomes, work, rows, moved = [], Counter(), 0, [], []
     work_cases = []
     cases = report['cases']
     if len(cases) != len(indices):
         raise ValueError('replay needs every selected case')
-    # Preserve original corpus positions for the raw STEP audit, which also
-    # measures every case whose recorded answer moved.
+    # Preserve original corpus positions for the raw STEP audit.
     report['replay_indices'] = indices
-    report['changed_indices'] = sorted(base)
     write(Path(args.out) / 'run.json', report)
     for index, case in zip(indices, cases):
         accepted = metadata[index]
@@ -741,8 +741,7 @@ def replay(args):
         if cause is None and answer_sha256 != accepted['accepted_answer_sha256']:
             cause = 'recorded answer is out of date: run tools/checks/record.py'
         if index in base:
-            rows.append(graded(driver, release, index, base[index], (manifest, directory),
-                               inputs[index].get('problem')))
+            moved.append((f'replay/{index}', base[index], (manifest, directory), inputs[index]))
         elif answer_sha256 == accepted['accepted_answer_sha256']:
             rows.append(grade.row(f'replay/{index}', 'same', ''))
         if response['work']['used'] > 100_000_000:
@@ -756,6 +755,7 @@ def replay(args):
         outcomes[refusal['code'] if refusal else manifest['status']] += 1
         work += response['work']['used']
         work_cases.append({'index': index, 'used': response['work']['used']})
+    rows += graded(driver, release, args.occt_python, moved)
     errors = grade.report(rows, plan['accepted_trade_offs'], f"Replay: {selected['family']}")
     summary = {'workers': execution['workers'], 'fresh': execution['fresh'],
                'commit': plan['identity']['commit'],
@@ -811,6 +811,7 @@ def main():
     p.add_argument('--plan', required=True)
     p.add_argument('--partition', type=int, required=True)
     p.add_argument('--base-binary')
+    p.add_argument('--occt-python', help='a Python with cadquery-ocp, to measure the STEP files of moved answers')
     p.add_argument('--inputs', required=True)
     p.add_argument('--binary', required=True)
     p.add_argument('--out', required=True)

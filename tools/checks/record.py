@@ -8,18 +8,14 @@ Run it in a change that moves answers (docs/BUILDING.md, "Replacing older
 methods"). It builds this checkout's verifier, rewrites
 tools/release/rebuild-answers.json and, given the private corpus,
 tools/checks/earlier-answers.json, then prints the graded table. A case that
-moved in the private corpus is graded against the base commit's verifier,
-which it builds under target/.
+moved is graded against the answer of the base commit's verifier, which it
+builds under target/.
 """
 import argparse
-import io
 import json
-import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
-import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,36 +27,16 @@ import release
 ROOT = checks.ROOT
 
 
-def target_directory():
-    return Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
-
-
-def build(source, target):
-    subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'catallax-cli', '--bin', 'catallax-verify',
-                    '--target-dir', str(target)], cwd=source, check=True)
-    return target / 'release' / 'catallax-verify'
-
-
-def base_binary(base, work):
-    """The verifier built from the base commit's own source."""
-    source = work / 'base-source'
-    source.mkdir(parents=True)
-    with tarfile.open(fileobj=io.BytesIO(checks.git('archive', base))) as archive:
-        archive.extractall(source, filter='data')
-    return build(source, target_directory() / 'record-base')
-
-
-def record_rebuild(driver, binary, work, base):
+def record_rebuild(args, driver, binary, work, base):
     rows = release.read_rebuild_corpus()
     report = checks.run_fresh(driver, binary, release.REBUILD_CORPUS, work / 'rebuild', 4)
     cases = [release.rebuild_case_row(driver, case, index, release.rebuild_expected_request(driver, row))
              for index, (row, case) in enumerate(zip(rows, report['cases']))]
-    document = {'format': release.REBUILD_ANSWERS_FORMAT,
-                'corpus_sha256': release.sha256(release.REBUILD_CORPUS), 'cases': cases}
-    release.REBUILD_ANSWERS.write_text(json.dumps(document, indent=1, sort_keys=True) + '\n')
-    graded = release.rebuild_grades(grade.at(base, release.REBUILD_ANSWERS.relative_to(ROOT).as_posix()), cases)
-    changed = {int(row['part'].split('/')[1]) for row in graded}
-    return graded, report, changed, len(cases)
+    release.write_json(release.REBUILD_ANSWERS, {
+        'format': release.REBUILD_ANSWERS_FORMAT,
+        'corpus_sha256': release.sha256(release.REBUILD_CORPUS), 'cases': cases})
+    return release.grade_rebuild(driver, list(zip(cases, (case['path'] for case in report['cases']))),
+                                 base, args.occt_python, args.base_binary), len(cases)
 
 
 def record_replay(args, driver, binary, work, base):
@@ -71,18 +47,9 @@ def record_replay(args, driver, binary, work, base):
     inputs = checks.read(args.inputs)
     if len(inputs) != len(metadata):
         raise ValueError('the corpus does not match the recorded inventory')
-
-    def requests(indices, name):
-        path = work / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(''.join(driver.canonical({'max_work': 100_000_000, **inputs[index],
-                                                  'format': driver.CONTRACT}) + '\n' for index in indices))
-        return path
-
-    every = list(range(len(metadata)))
-    report = checks.run_fresh(driver, binary, requests(every, 'replay.jsonl'), work / 'replay', 4)
+    report = checks.replay_requests(driver, binary, inputs, work / 'replay', 4)
     moved = []
-    for index, case in zip(every, report['cases']):
+    for index, case in enumerate(report['cases']):
         directory = Path(case['path'])
         request = checks.read(directory / 'request.json')
         request.pop('out', None)
@@ -97,15 +64,14 @@ def record_replay(args, driver, binary, work, base):
             moved.append(index)
     if metadata != checks.read(inventory):
         inventory.write_text(json.dumps(metadata, indent=2) + '\n')
-    graded = []
-    if moved:
-        older = Path(args.base_binary).resolve() if args.base_binary else base_binary(base, work)
-        before = checks.run_fresh(driver, older, requests(moved, 'base.jsonl'), work / 'base', 1)
-        for index, old, new in zip(moved, before['cases'], (report['cases'][i] for i in moved)):
-            graded.append(checks.graded(
-                driver, release, index, (old['response']['manifest'], Path(old['path'])),
-                (new['response']['manifest'], Path(new['path'])), inputs[index].get('problem')))
-    return graded, report, set(moved), len(metadata)
+    if not moved:
+        return [], len(metadata)
+    before = checks.replay_requests(driver, args.base_binary or checks.base_verifier(base, work),
+                                    [inputs[index] for index in moved], work / 'base', 1)
+    return checks.graded(driver, release, args.occt_python, [
+        (f'replay/{index}', *((case['response']['manifest'], case['path'])
+                              for case in (old, report['cases'][index])), inputs[index])
+        for index, old in zip(moved, before['cases'])]), len(metadata)
 
 
 def main():
@@ -114,33 +80,25 @@ def main():
     parser.add_argument('--base', help='commit to grade against; default: where this branch left origin/main')
     parser.add_argument('--binary', help='this checkout\'s catallax-verify, built here when absent')
     parser.add_argument('--base-binary', help='the base commit\'s catallax-verify, built when needed')
-    parser.add_argument('--occt-python', help='a Python with cadquery-ocp, to measure changed STEP files')
+    parser.add_argument('--occt-python', help='a Python with cadquery-ocp; needed when a STEP file changed')
     args = parser.parse_args()
     base = args.base or checks.git('merge-base', 'HEAD', 'origin/main').decode().strip()
-    binary = Path(args.binary).resolve() if args.binary else build(ROOT, target_directory())
+    target = checks.target_directory()
+    binary = Path(args.binary).resolve() if args.binary else checks.build_verifier(ROOT, target)
     driver = checks.load_module('catallax_record_driver', ROOT / checks.DRIVER)
-    target_directory().mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix='record-', dir=target_directory()))
-    errors, rows = [], []
+    target.mkdir(parents=True, exist_ok=True)
+    work, rows = Path(tempfile.mkdtemp(prefix='record-', dir=target)), []
     try:
-        corpora = [('rebuild', record_rebuild(driver, binary, work, base))]
-        if args.inputs:
-            corpora.append(('replay', record_replay(args, driver, binary, work, base)))
-        for name, (graded, report, changed, count) in corpora:
+        for name, record in (('rebuild', record_rebuild), ('replay', record_replay)):
+            if name == 'replay' and not args.inputs:
+                print('The 477-case record was not touched; pass --inputs to update it.')
+                continue
+            graded, count = record(args, driver, binary, work, base)
             rows += graded
-            print(f'{name}: {count} cases, {len(graded)} moved')
-            if args.occt_python and changed:
-                report['changed_indices'] = sorted(changed)
-                checks.write(work / f'{name}-audit.json', report)
-                audit = subprocess.run([args.occt_python, '-B', str(ROOT / 'tools/checks/raw_step.py'),
-                                        '--changed', str(work / f'{name}-audit.json')], cwd=ROOT)
-                if audit.returncode:
-                    errors.append(f'{name}: a changed STEP file holds a wrong shape or volume')
-        errors += grade.report(rows, grade.explained(base_ref=base), 'Recorded answers that moved')
+            print(f"{name}: {count} cases, {len({row['part'] for row in graded})} moved")
+        errors = grade.report(rows, grade.explained(base_ref=base), 'Recorded answers that moved')
     finally:
         shutil.rmtree(work)
-    if not args.inputs:
-        print('The 477-case record was not touched; pass --inputs to update it.')
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1
@@ -148,4 +106,7 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except ValueError as error:
+        sys.exit(str(error))

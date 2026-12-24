@@ -53,19 +53,31 @@ A general solution should replace the older methods, and results will change. A 
 
 ### How the checks grade a change
 
-The merge replay, the rebuild corpus, the release replay, display answers, edit speed and the capability comparison set each new answer against a recorded or base one with `tools/checks/grade.py`, and print a table grouped by cause.
+The merge replay, the rebuild corpus, the release replay, edit speed, display answers and the capability comparison set each new answer against a recorded or base one, and print a table grouped by cause. [`tools/checks/grade.py`](../tools/checks/grade.py) holds the grades and decides what fails.
 
 | Grade | What it covers | Fails the check |
 | --- | --- | --- |
 | same | Identical | No |
-| better | Now answered or exact, a tighter bound, another file written, more names kept, less work | No, listed |
-| changed | Everything else: digits, order, another refusal code, other file bytes | No, listed |
-| worse | Now refused or no longer exact, a file no longer written, a looser or missing bound, a new approximation mark, saved names lost, more work where work is compared | Only without a trade-off entry |
-| wrong | Two proved values that cannot both hold, an internal error, an invalid STEP file or one with the wrong volume, a new empty answer nothing proves | Always |
+| better | Now answered or exact, a tighter bound, a mark gone, another file written, less work | No, listed |
+| changed | Digits, order, labels, another refusal code, other face or edge counts on the same shape, an old number the measured file proves false | No, listed |
+| worse | Something the answer stated is refused, missing, looser or no longer true, or cost more work | Without an entry |
+| disputed | The two answers cannot both hold, and nothing measured says which one is right | Without an entry |
+| wrong | An internal error, two kernels that disagree, an invalid STEP file, a STEP file that contradicts the numbers stated with it, one more than 1e-7 mm away in an answer called exact, a new number with no STEP file to check it, or a statement of an unknown kind | Always |
 
-An enclosure or stated error below 1e-12 relative or 1e-12 mm moving is digits. Display records are digests, so a changed mesh is listed as changed; the display tests judge whether it is correct.
+**Statements.** The two replays, the rebuild corpus and edit speed read everything an answer states, at any depth. `KINDS` in `grade.py` names the kind of each statement by its key: a status, a flag, a count, a bound, a quantity, or a note that claims nothing. The kind decides what better and worse mean. A changed statement with no kind fails and asks for one, so add the kind in the change that adds the field. An enclosure or stated error below 1e-12 relative or 1e-12 mm moving is digits. A number stated without an enclosure counts as rounded at 1e-9 of its value.
 
-A worse group is accepted by an entry in [`tools/checks/trade-offs.json`](../tools/checks/trade-offs.json). The failing check prints the entry with its cause and parts filled in:
+**STEP files.** When a STEP file or a stated volume, area, centroid or inertia moves, OpenCASCADE reads both files without healing. It compares validity, volume, area, centroid, inertia and bounding box between them, and checks the new file against the numbers stated with it. The margins come from the deviation each answer states.
+
+- The file measures the same and a stated number changed: the file settles which number is right.
+- The file measures as another shape: the entry has to say why the old one was wrong. The new number agreeing with the new file proves nothing here, because a dropped fillet does that too.
+
+This is not a full comparison of two shapes: a change that keeps all of these measurements passes as the same shape. Mesh, STL and IGES files are not measured. A changed one is listed, and its stated bounds are graded.
+
+**Display and capability.** Display records are digests, so a changed mesh is listed as changed; the display tests judge whether it is correct. In edit speed a changed live mesh is proved against its recipe, and a changed preview mesh is only listed. The capability comparison grades each job's verdict.
+
+### Explaining a loss
+
+Each cause on each part needs an entry in [`tools/checks/trade-offs.json`](../tools/checks/trade-offs.json). The failing check prints the entry with its cause and parts filled in. For a worse group, say what was gained and lost:
 
 ```json
 {"cause": "now refused (boolean.tolerant-contact)",
@@ -74,16 +86,26 @@ A worse group is accepted by an entry in [`tools/checks/trade-offs.json`](../too
  "why": "No rule for contact yet. A shared-face step would win it back."}
 ```
 
-`gained`, `lost` and `why` go into the release notes, so write them for a user of the part. An entry counts for the change that adds it: once on main it cannot cover a later loss. Entries stay until the next release, which grades everything again against the previous one, and are then removed.
+For a disputed one, say why the old answer was wrong:
+
+```json
+{"cause": "answer.step holds another shape: area, volume",
+ "corrected_parts": ["replay/31"],
+ "why": "The old part kept a sliver the cut should have removed."}
+```
+
+The checks cannot tell whether an explanation is true. The reviewer judges that.
+
+These texts go into the release notes, so write them for a user of the part. An entry covers the parts and causes its change adds. One that is already on main covers nothing new, also after an edit, so a second loss on the same part and cause needs an entry of its own. Entries stay until the next release, which grades everything again against the previous one, and are then removed.
 
 ### Updating recorded answers
 
 Run this in the change that moves them, and commit what it writes:
 
 ```sh
-python3 -B tools/checks/record.py --inputs baseline477-inputs.json
+python3 -B tools/checks/record.py --inputs baseline477-inputs.json --occt-python /tmp/occt/bin/python
 ```
 
-It builds the verifier, rewrites `tools/release/rebuild-answers.json` and `tools/checks/earlier-answers.json`, and prints the table. `--inputs` is the private corpus named in [releasing](RELEASING.md#merge-checks); without it only the rebuild corpus is updated. CI fails when a recorded answer is out of date.
+It builds the verifier, rewrites `tools/release/rebuild-answers.json` and `tools/checks/earlier-answers.json`, and prints the table. When an answer moved it also builds the base commit's verifier, to have the whole old answer to grade against. `--inputs` is the private corpus named in [releasing](RELEASING.md#merge-checks); without it only the rebuild corpus is updated. `--occt-python` is a Python with `cadquery-ocp==8.0.1.1.0`, needed when a STEP file moved. CI fails when a recorded answer is out of date.
 
 Nothing here loosens a limit. Work allowances and tolerances stay, every worker count must give the same answer, and repeated runs of one revision must match exactly. A test that pins an older answer or work count moves in the change that improves it, which says how the answer is graded.

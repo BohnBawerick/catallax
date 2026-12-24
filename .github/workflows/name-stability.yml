@@ -107,9 +107,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The base commit's record is what changed answers are graded against.
+          # The base commit's record says which answers moved. Those are graded
+          # against its own verifier, built here only when there are any.
           fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
       - uses: actions/download-artifact@v4
         with:
           name: name-stability-binary

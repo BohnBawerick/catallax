@@ -637,6 +637,74 @@ impl Solid {
         shells
     }
 
+    /// Gives each pair of faces round one wedge of material its own copy of an
+    /// edge that more than two faces use.
+    ///
+    /// A body that touches itself along an edge has no manifold boundary
+    /// there. Its material on either side of the edge has, so the boundary of
+    /// each wedge is closed by itself (Hoffmann, "Geometric and Solid
+    /// Modeling", 1989, chapter 2).
+    pub fn part_edges(&mut self) {
+        let mut users: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for (j, row) in face.loops.iter().enumerate() {
+                for (k, u) in row.iter().enumerate() {
+                    users[u.edge].push((i, j, k));
+                }
+            }
+        }
+        for edge in 0..users.len() {
+            let uses = users[edge].clone();
+            if uses.len() < 4 || !uses.len().is_multiple_of(2) {
+                continue;
+            }
+            let e = self.edges[edge].clone();
+            let t = e.range[0] + 0.437 * (e.range[1] - e.range[0]);
+            let (at, Some(axis)) = (e.curve.point(t), e.curve.tangent(t)) else {
+                continue;
+            };
+            let reach = 0.02 * dist(at, self.vertices[e.ends[0]].p).max(1e-3);
+            // The way into each face from the edge, and whether its material
+            // is met turning on or back about the edge.
+            let ways: Vec<(V, bool)> = uses
+                .iter()
+                .map(|&(i, j, k)| {
+                    let face = &self.faces[i];
+                    let n = face.surface.foot(at, None).normal;
+                    let n = if face.same { n } else { mul(n, -1.0) };
+                    let forward = face.loops[j][k].forward;
+                    let side = mul(cross(n, axis), if forward { 1.0 } else { -1.0 });
+                    let on = face.surface.foot(along(at, side, reach), None).uv;
+                    // The surface bends, so faces that leave the edge the
+                    // same way are told apart a little way out.
+                    let way = sub(face.surface.point(on), at);
+                    (way, dot(cross(axis, side), n) < 0.0)
+                })
+                .collect();
+            let first = ways[0].0;
+            let angle: Vec<f64> = ways
+                .iter()
+                .map(|(way, _)| turn(axis, first, *way).rem_euclid(std::f64::consts::TAU))
+                .collect();
+            let mut left: Vec<usize> = (0..uses.len()).filter(|k| ways[*k].1).collect();
+            // One wedge keeps the edge.
+            left.remove(0);
+            for a in left {
+                let Some(b) = (0..uses.len()).filter(|k| !ways[*k].1).min_by(|x, y| {
+                    let gap = |k: usize| (angle[k] - angle[a]).rem_euclid(std::f64::consts::TAU);
+                    gap(*x).total_cmp(&gap(*y))
+                }) else {
+                    continue;
+                };
+                self.edges.push(e.clone());
+                for k in [a, b] {
+                    let (i, j, k) = uses[k];
+                    self.faces[i].loops[j][k].edge = self.edges.len() - 1;
+                }
+            }
+        }
+    }
+
     /// Every edge is used twice, once each way, and every loop closes.
     pub fn check_closed(&self) -> Result<(), String> {
         let mut uses = vec![[0usize; 2]; self.edges.len()];

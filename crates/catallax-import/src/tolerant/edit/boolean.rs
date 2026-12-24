@@ -656,45 +656,7 @@ fn regions(
             .push(*p);
     }
     let out: Vec<Region> = out.into_values().collect();
-    // A hole that found no region round it would bound the whole plane.
-    if let Some(f) = read.solid.faces[face].surface.plane_frame()
-        && out.iter().any(|region| {
-            let darts = region.loops.iter().flatten();
-            let whole: f64 = darts.map(|d| area(&pieces[d.piece], *d, f)).sum();
-            let outward = if read.solid.faces[face].same {
-                whole
-            } else {
-                -whole
-            };
-            outward <= 0.0
-        })
-    {
-        return Err(refuse(
-            "tolerant.section",
-            "a hole in a flat face has no face round it",
-        ));
-    }
     Ok(out)
-}
-
-/// Twice the area a piece sweeps about the origin of its plane.
-fn area(p: &Piece, d: Dart, f: &Frame) -> f64 {
-    let n = if matches!(*p.curve, Curve::Line { .. }) {
-        1
-    } else {
-        24
-    };
-    let at = |k: i32| {
-        let s = f64::from(k) / f64::from(n);
-        f.local(p.curve.point(p.range[0] + s * (p.range[1] - p.range[0])))
-    };
-    let whole: f64 = (0..n)
-        .map(|k| {
-            let (a, b) = (at(k), at(k + 1));
-            a[0] * b[1] - a[1] * b[0]
-        })
-        .sum();
-    if d.forward { whole } else { -whole }
 }
 
 /// The cycle with a point next to it on its left, and the point's distance
@@ -1124,13 +1086,98 @@ fn side_of(read: &Read<'_>, region: &Region, pieces: &[Piece], q: V) -> (bool, f
 }
 
 /// The Boolean of two solids. Faces keep their origins.
+///
+/// Each lump of a body is taken by itself, because the lumps of one part may
+/// touch each other. Lumps the tool does not join stay lumps.
 pub(crate) fn boolean(
     target: &Solid,
     tool: &Solid,
     kind: Kind,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    let (targets, tools) = (
+        super::write::parts(target, dec)?,
+        super::write::parts(tool, dec)?,
+    );
+    let mut out: Vec<Solid> = Vec::new();
+    match kind {
+        Kind::Subtract => {
+            for lump in targets {
+                let mut rest = vec![lump];
+                for tool in &tools {
+                    let mut next = Vec::new();
+                    for lump in rest {
+                        match pair(&lump, tool, kind, dec)? {
+                            Outcome::Apart => next.push(lump),
+                            Outcome::Empty => {}
+                            Outcome::Joined(solid) => {
+                                next.extend(super::write::parts(&solid, dec)?)
+                            }
+                        }
+                    }
+                    rest = next;
+                }
+                out.extend(rest);
+            }
+        }
+        Kind::Unite => {
+            out = targets;
+            for tool in tools {
+                let mut whole = tool;
+                let mut rest = Vec::new();
+                for lump in out {
+                    match pair(&lump, &whole, kind, dec)? {
+                        Outcome::Joined(solid) => whole = solid,
+                        Outcome::Apart | Outcome::Empty => rest.push(lump),
+                    }
+                }
+                rest.push(whole);
+                out = rest;
+            }
+        }
+        Kind::Intersect => {
+            for lump in &targets {
+                for tool in &tools {
+                    if let Outcome::Joined(solid) = pair(lump, tool, kind, dec)? {
+                        out.push(solid);
+                    }
+                }
+            }
+        }
+    }
+    let mut all = Solid::default();
+    for lump in &out {
+        all.append(lump);
+    }
+    if all.faces.is_empty() {
+        return Err(refuse("tolerant.empty", "nothing is left of the body"));
+    }
+    Ok(all)
+}
+
+/// What two lumps make.
+enum Outcome {
+    /// They share no more than edges and points, so neither changes.
+    Apart,
+    /// Nothing is left.
+    Empty,
+    Joined(Solid),
+}
+
+/// The Boolean of two lumps.
+fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<Outcome, Refusal> {
     let mut work = Work::new(target, tool, dec)?;
+    if !work.reads[0]
+        .bounds
+        .grown(JOIN)
+        .meets(&work.reads[1].bounds)
+    {
+        return Ok(if kind == Kind::Intersect {
+            Outcome::Empty
+        } else {
+            Outcome::Apart
+        });
+    }
     work.touch_vertices(dec)?;
     work.cross_edges(dec)?;
     work.cross_faces(dec)?;
@@ -1381,6 +1428,19 @@ pub(crate) fn boolean(
         }
     }
     let classes = classify(&work, &all, &partners, &shared, dec)?;
+    // Bodies with nothing in each other stay as they are, whether or not
+    // they touch. A union also joins them where they share part of a face.
+    let meet = classes.iter().any(|class| match kind {
+        Kind::Unite => *class != Class::Out,
+        Kind::Subtract | Kind::Intersect => matches!(class, Class::In | Class::Along),
+    });
+    if !meet {
+        return Ok(if kind == Kind::Intersect {
+            Outcome::Empty
+        } else {
+            Outcome::Apart
+        });
+    }
     // Keep what the operation keeps.
     let mut out = Solid {
         vertices: work.vertices.clone(),
@@ -1435,8 +1495,9 @@ pub(crate) fn boolean(
         out.faces.push(face);
     }
     if out.faces.is_empty() {
-        return Err(refuse("tolerant.empty", "nothing is left of the body"));
+        return Ok(Outcome::Empty);
     }
+    out.part_edges();
     out.check_closed().map_err(|why| {
         refuse(
             "tolerant.section",
@@ -1446,7 +1507,7 @@ pub(crate) fn boolean(
     out.join_edges();
     out.compact();
     out.measure(&|_| true, dec)?;
-    Ok(out)
+    Ok(Outcome::Joined(out))
 }
 
 /// Adds one piece of a shared curve to both faces, where it is inside both.

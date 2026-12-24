@@ -526,6 +526,31 @@ fn in_first_turn(solid: &Solid) -> Solid {
     out
 }
 
+/// Each lump of a solid by itself, with its voids.
+pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refusal> {
+    let shells = solid.shells();
+    if shells.len() == 1 {
+        return Ok(vec![solid.clone()]);
+    }
+    let lumps = lumps(solid, &shells, dec)?;
+    Ok(lumps
+        .into_iter()
+        .map(|(outer, voids)| {
+            let mut part = Solid {
+                vertices: solid.vertices.clone(),
+                edges: solid.edges.clone(),
+                faces: std::iter::once(outer)
+                    .chain(voids)
+                    .flat_map(|shell| &shells[shell])
+                    .map(|face| solid.faces[*face].clone())
+                    .collect(),
+            };
+            part.compact();
+            part
+        })
+        .collect())
+}
+
 /// The shells as separate solids: each outer shell with the voids in it.
 pub(crate) fn lumps(
     solid: &Solid,

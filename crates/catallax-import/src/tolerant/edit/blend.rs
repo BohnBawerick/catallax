@@ -797,13 +797,10 @@ fn runs(solid: &Solid, chosen: &[Chosen], blend: &Blend) -> Result<Vec<Vec<Chose
         let mut run = vec![first];
         let [mut a, mut b] = solid.edges[first.0].ends;
         if a != b {
-            loop {
-                let Some(k) = left
-                    .iter()
-                    .position(|(e, _)| solid.edges[*e].ends.iter().any(|v| *v == a || *v == b))
-                else {
-                    break;
-                };
+            while let Some(k) = left
+                .iter()
+                .position(|(e, _)| solid.edges[*e].ends.iter().any(|v| *v == a || *v == b))
+            {
                 let next = left.remove(k);
                 let ends = solid.edges[next.0].ends;
                 if ends.contains(&b) {
@@ -836,6 +833,11 @@ struct Part {
     /// The rails' parameters and vertices at the edge's two ends.
     ends: [[(f64, usize); 2]; 2],
 }
+
+/// The end of a run on one face: that face, the run's end vertex, the edges
+/// beside the run there, and the pieces that lengthen those. The strip's cap
+/// goes into the face between them.
+type End = (usize, usize, [usize; 2], [Option<usize>; 2]);
 
 fn replace(
     solid: &mut Solid,
@@ -976,8 +978,7 @@ fn replace(
     let mut caps: Vec<[Option<usize>; 2]> = vec![[None, None]; parts.len()];
     let mut ends_done: Vec<(usize, [usize; 2], usize)> = Vec::new();
     let mut moved: Vec<usize> = Vec::new();
-    // A cap's edge goes into the face at the end of the run.
-    let mut inserts: Vec<(usize, usize, [usize; 2], [Option<usize>; 2])> = Vec::new();
+    let mut inserts: Vec<End> = Vec::new();
     // Pieces that lengthen a neighbouring edge: the run's edge, its end, the
     // side, and the piece.
     let mut growth: Vec<(usize, usize, usize, usize)> = Vec::new();

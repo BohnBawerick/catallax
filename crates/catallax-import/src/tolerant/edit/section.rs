@@ -512,7 +512,8 @@ fn grid(s: &Surface, bounds: &Bounds, n: usize) -> Vec<Vec<V>> {
     let [u, v] = match s {
         Surface::Plane(f) => [range(f, 0), range(f, 1)],
         Surface::Cylinder { f, .. } | Surface::Cone { f, .. } => [turn, range(f, 2)],
-        Surface::Sphere { .. } => [turn, [-1.5707, 1.5707]],
+        // Just inside the poles.
+        Surface::Sphere { .. } => [turn, [-1.57, 1.57]],
         Surface::Torus { .. } => [turn, turn],
         Surface::Patch(p) => {
             let d = p.domain();
@@ -520,7 +521,8 @@ fn grid(s: &Surface, bounds: &Bounds, n: usize) -> Vec<Vec<V>> {
         }
         Surface::Revolution { range, .. } => [turn, *range],
     };
-    let k = if u[1] - u[0] == turn[1] { 2 * n } else { n };
+    let round = !matches!(s, Surface::Plane(_) | Surface::Patch(_));
+    let k = if round { 2 * n } else { n };
     (0..=k)
         .map(|i| {
             (0..=n)

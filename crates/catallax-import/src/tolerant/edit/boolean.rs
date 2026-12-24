@@ -449,8 +449,11 @@ pub(super) fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> 
     (dist(a.curve.point(s), b.curve.point(t)) <= reach).then_some([s, t])
 }
 
+/// A point inside a face with the outward normal there.
+type Spot = Option<(V, V)>;
+
 /// Whether two faces lie in one surface.
-fn one_surface(reads: &[Read<'_>; 2], a: usize, b: usize, inside: &[Option<(V, V)>; 2]) -> bool {
+fn one_surface(reads: &[Read<'_>; 2], a: usize, b: usize, inside: &[Spot; 2]) -> bool {
     let tol = JOIN;
     let on = |side: usize, face: usize, other: usize| {
         let surface = &reads[1 - side].solid.faces[other].surface;
@@ -519,6 +522,7 @@ fn leaving(pieces: &[Piece], d: Dart, share: f64) -> [V; 2] {
 }
 
 /// Cuts a face along the pieces inside it.
+#[allow(clippy::too_many_arguments)]
 fn regions(
     read: &Read<'_>,
     side: usize,
@@ -1009,7 +1013,8 @@ pub(crate) fn boolean(
             })
             .collect()
     });
-    let mut inside: [Vec<Option<Option<(V, V)>>>; 2] =
+    // Read once for each face: a point inside it with its normal, if any.
+    let mut inside: [Vec<Option<Spot>>; 2] =
         std::array::from_fn(|s| vec![None; work.reads[s].solid.faces.len()]);
     let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     for a in 0..target.faces.len() {

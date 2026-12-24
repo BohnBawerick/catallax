@@ -500,3 +500,114 @@ fn native_edges_remain_drawable_when_no_face_has_a_finite_trim() {
         "rim length {length}"
     );
 }
+
+/// A ball cut flat above, below and on one side. The seam of its round face
+/// starts where the top cut's edge does, and there it runs through the side cut.
+/// With the two cuts' circles started a quarter turn round, the seam is clear
+/// and the side cut lies a whole turn away from the band that is drawn.
+#[test]
+fn a_round_face_draws_with_an_opening_on_its_seam() {
+    for across in [[1., 0., 0.], [0., 1., 0.]] {
+        a_ball_with_three_cuts_draws_whole(across);
+    }
+}
+
+fn a_ball_with_three_cuts_draws_whole(across: [f64; 3]) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut add = |entity: String| {
+        lines.push(entity);
+        lines.len()
+    };
+    let mut frame = |at: [f64; 3], axis: [f64; 3], across: [f64; 3]| {
+        let ids = [
+            ("CARTESIAN_POINT", at),
+            ("DIRECTION", axis),
+            ("DIRECTION", across),
+        ]
+        .map(|(kind, v)| add(format!("{kind}('',({:?},{:?},{:?}))", v[0], v[1], v[2])));
+        let start: [f64; 3] = std::array::from_fn(|i| at[i] + 3. * across[i]);
+        let start = add(format!(
+            "CARTESIAN_POINT('',({:?},{:?},{:?}))",
+            start[0], start[1], start[2]
+        ));
+        let placement = add(format!(
+            "AXIS2_PLACEMENT_3D('',#{},#{},#{})",
+            ids[0], ids[1], ids[2]
+        ));
+        (placement, start)
+    };
+    let cuts = [
+        frame([0., 0., 4.], [0., 0., 1.], across),
+        frame([0., 0., -4.], [0., 0., -1.], across),
+        frame([4., 0., 0.], [1., 0., 0.], [0., 1., 0.]),
+    ];
+    let centre = frame([0., 0., 0.], [0., 0., 1.], [1., 0., 0.]).0;
+    let mut bounds = Vec::new();
+    let mut faces = Vec::new();
+    for (placement, start) in cuts {
+        let vertex = add(format!("VERTEX_POINT('',#{start})"));
+        let circle = add(format!("CIRCLE('',#{placement},3.)"));
+        let edge = add(format!("EDGE_CURVE('',#{vertex},#{vertex},#{circle},.T.)"));
+        let mut bound = |sense: &str| {
+            let oriented = add(format!("ORIENTED_EDGE('',*,*,#{edge},{sense})"));
+            let ring = add(format!("EDGE_LOOP('',(#{oriented}))"));
+            add(format!("FACE_BOUND('',#{ring},.T.)"))
+        };
+        let (flat, round) = (bound(".T."), bound(".F."));
+        bounds.push(format!("#{round}"));
+        let plane = add(format!("PLANE('',#{placement})"));
+        faces.push(add(format!("ADVANCED_FACE('',(#{flat}),#{plane},.T.)")));
+    }
+    let sphere = add(format!("SPHERICAL_SURFACE('',#{centre},5.)"));
+    let ball = add(format!(
+        "ADVANCED_FACE('',({}),#{sphere},.T.)",
+        bounds.join(",")
+    ));
+    faces.push(ball);
+    let faces: Vec<String> = faces.iter().map(|face| format!("#{face}")).collect();
+    let shell = add(format!("CLOSED_SHELL('',({}))", faces.join(",")));
+    add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let unit = add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+    add(format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit}))\
+         REPRESENTATION_CONTEXT('',''))"
+    ));
+    let mut source =
+        String::from("ISO-10303-21;HEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;\n");
+    for (i, line) in lines.iter().enumerate() {
+        source.push_str(&format!("#{}={line};\n", i + 1));
+    }
+    source.push_str("ENDSEC;END-ISO-10303-21;");
+    let import = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.02").unwrap(),
+        angular_deviation: None,
+        max_vertices: 20_000,
+    };
+    let preview = preview_tolerant_body(&import, 0, &options, &mut Decider::default()).unwrap();
+    let area: f64 = preview
+        .triangles
+        .iter()
+        .filter(|triangle| triangle.face == format!("#{ball}"))
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|index| preview.positions[index]);
+            let [u, v]: [[f64; 3]; 2] = [b, c].map(|p| std::array::from_fn(|i| p[i] - a[i]));
+            (u[1] * v[2] - u[2] * v[1])
+                .hypot(u[2] * v[0] - u[0] * v[2])
+                .hypot(u[0] * v[1] - u[1] * v[0])
+                * 0.5
+        })
+        .sum();
+    // Each cut takes a cap one deep off the ball's 100 pi.
+    let expected = 70. * std::f64::consts::PI;
+    assert!(
+        (area / expected - 1.).abs() < 0.02,
+        "{area} is not {expected} with the cuts started toward {across:?}"
+    );
+}

@@ -629,6 +629,7 @@ impl TolerantFile {
                 file.solids.push(crate::Solid {
                     name: body.name.clone(),
                     faces: shells.remove(0).faces,
+                    voids: Vec::new(),
                 });
             } else {
                 file.surface_models.push(crate::SurfaceModel {

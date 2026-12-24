@@ -6,7 +6,8 @@
 //! along boundaries, at a single point, or at a vertex is allowed. Everything is
 //! rational arithmetic on the file's coordinates. Pairs with a curved surface or a
 //! circular edge are decided by the `curved` module, after two spline faces are
-//! tried against their control hulls by the `hull` module.
+//! tried against their control hulls by the `hull` module and faces that run
+//! along or square to one axis against their outlines by the `prism` module.
 
 use std::collections::BTreeSet;
 
@@ -273,7 +274,8 @@ pub(crate) fn check_faces_with_deadline(
     if let Some(verdict) = verdicts::find(name, built, faces) {
         return verdict;
     }
-    let verdict = check_pairs(name, faces, prepared, deadline);
+    let prisms = crate::prism::Prisms::default();
+    let verdict = check_pairs(name, faces, prepared, Some(prisms), deadline);
     if faces.len() > 2
         && !catallax_numbers::current_operation_work().exhausted
         && deadline.is_none_or(|limit| std::time::Instant::now() < limit)
@@ -283,14 +285,24 @@ pub(crate) fn check_faces_with_deadline(
     verdict
 }
 
+/// Checks two faces of one solid by their surfaces alone. The numerical admission
+/// proves as many pairs as a fixed allowance reaches, on faces whose written edges
+/// may miss them by a rounding. A cheaper proof of some pairs would change which
+/// others it reaches, and so its answers.
+pub(crate) fn check_pair_by_surfaces(solid: &Solid) -> Result<(), ImportRefusal> {
+    check_pairs(&solid.name, &solid.faces, None, None, None).map_err(|failure| *failure.error)
+}
+
 pub(crate) use verdicts::scope as verdict_scope;
 
 /// Whole solids' exact verdicts kept for the length of one opening.
 mod verdicts {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     use crate::build::BuildRefusal;
+    use crate::build::derived::{self, Derived};
     use crate::{Face, ImportRefusal};
 
     /// A kept verdict: the refusal and its face, or none for a solid that
@@ -302,7 +314,18 @@ mod verdicts {
 
     struct Kept {
         faces: Vec<Face>,
+        /// The refit the pairs were proved on. A later one builds other
+        /// geometry from the same written faces.
+        refit: Option<Rc<Derived>>,
         verdict: Verdict,
+    }
+
+    impl Kept {
+        fn answers(&self, faces: &[Face]) -> bool {
+            let refit = derived::refit_of(faces);
+            self.faces == faces
+                && self.refit.as_ref().map(Rc::as_ptr) == refit.as_ref().map(Rc::as_ptr)
+        }
     }
 
     thread_local! {
@@ -351,7 +374,7 @@ mod verdicts {
                 .as_ref()?
                 .get(&key(name, built, faces))?
                 .iter()
-                .find(|entry| entry.faces == faces)?;
+                .find(|entry| entry.answers(faces))?;
             Some(match &entry.verdict {
                 None => Ok(()),
                 Some((error, face)) => Err(BuildRefusal {
@@ -380,6 +403,7 @@ mod verdicts {
             if let Some(kept) = kept.borrow_mut().as_mut() {
                 kept.entry(key(name, built, faces)).or_default().push(Kept {
                     faces: faces.to_vec(),
+                    refit: derived::refit_of(faces),
                     verdict,
                 });
             }
@@ -387,10 +411,13 @@ mod verdicts {
     }
 }
 
+/// Decides every pair, those that run along or square to one axis by their
+/// outlines first when `prisms` is given.
 fn check_pairs(
     name: &str,
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
+    mut prisms: Option<crate::prism::Prisms>,
     deadline: Option<std::time::Instant>,
 ) -> Result<(), BuildRefusal> {
     // A rim-defined cone beyond the automatic cap is refused with its numbers
@@ -435,7 +462,13 @@ fn check_pairs(
     let bounds: Vec<_> = faces
         .iter()
         .map(|face| {
-            let bounds = crate::curved::face_bounds(face);
+            // The numerical admission proves pairs one at a time, as many as a
+            // fixed allowance reaches. A tighter box would change which.
+            let bounds = if faces.len() > 2 {
+                crate::curved::edge_bounds(face)
+            } else {
+                crate::curved::face_bounds(face)
+            };
             if rebuilt(face) {
                 bounds.map(crate::build::derived::widen)
             } else {
@@ -470,20 +503,28 @@ fn check_pairs(
             let outcome = match ready {
                 Ok(s) => {
                     let (fa, fb) = (s.faces[i], s.faces[j]);
-                    crate::hull::apart_on_trimmed_carriers(
-                        &faces[i],
-                        &faces[j],
-                        &s.model,
-                        [fa, fb],
-                        &mut dec,
-                    )
-                    .and_then(|apart| {
-                        if apart {
-                            Ok(false)
-                        } else {
-                            crate::curved::pair_intersects(&mut s.model, fa, fb, &mut dec)
-                        }
-                    })
+                    let outlined = match &mut prisms {
+                        Some(prisms) => prisms.apart(&s.model, faces, &s.faces, [i, j], &mut dec),
+                        None => Ok(false),
+                    };
+                    outlined
+                        .and_then(|apart| {
+                            Ok(apart
+                                || crate::hull::apart_on_trimmed_carriers(
+                                    &faces[i],
+                                    &faces[j],
+                                    &s.model,
+                                    [fa, fb],
+                                    &mut dec,
+                                )?)
+                        })
+                        .and_then(|apart| {
+                            if apart {
+                                Ok(false)
+                            } else {
+                                crate::curved::pair_intersects(&mut s.model, fa, fb, &mut dec)
+                            }
+                        })
                 }
                 Err(failure) => {
                     unverified.get_or_insert_with(|| {
@@ -587,6 +628,40 @@ mod verdict_tests {
             current_operation_work().used - before
         });
         assert!(fresh > 0);
+    }
+
+    #[test]
+    fn a_refit_is_proved_on_what_it_builds() {
+        use crate::build::derived;
+        // A refit builds other geometry from the same written faces, so the
+        // verdict reached on them does not answer for it.
+        let solid = cylinder();
+        let check = || {
+            let before = current_operation_work().used;
+            check_faces(&solid.name, &solid.faces, None).unwrap();
+            current_operation_work().used - before
+        };
+        let refit = derived::Derived {
+            points: Default::default(),
+            surfaces: Default::default(),
+            curves: Default::default(),
+            sections: Default::default(),
+            whole: true,
+            faces: Default::default(),
+        };
+        let (paid, work) = with_operation_budget(20_000_000, || {
+            let _rebuild = derived::scope();
+            let _verdicts = verdict_scope();
+            let written = check();
+            derived::keep_refit(&solid.faces, refit);
+            let refitted = [check(), check()];
+            derived::forget_refits();
+            [written, refitted[0], refitted[1], check()]
+        });
+        assert!(!work.exhausted);
+        assert!(paid[0] > 0 && paid[1] > 0, "{paid:?}");
+        // Each geometry's own verdict is still reused.
+        assert_eq!(&paid[2..], [0, 0], "{paid:?}");
     }
 
     #[test]

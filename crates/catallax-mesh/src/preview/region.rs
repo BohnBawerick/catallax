@@ -1,7 +1,7 @@
 //! One face of an approximate part, drawn from its boundary on its carrier:
 //! seams and poles opened, holes brought to the face's turn, the inside
 //! triangulated within the chord target and checked to be covered once.
-use std::{cell::RefCell, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Refusal};
 use spade::Triangulation;
@@ -41,6 +41,8 @@ pub(super) struct Region<'a> {
     /// Whether the nodes may lie off the carrier. See [`FaceOutput`].
     pub off_carrier_nodes: bool,
     pub skip_collapsed: bool,
+    /// How far the triangles may miss the carrier, in millimetres.
+    pub target: f64,
     /// Whether to take the sense flag as wrong where it alone tells the face
     /// from the rest of its surface. See [`misread`].
     pub misread: bool,
@@ -62,13 +64,13 @@ pub(super) fn bends(
     carrier: &impl SurfaceSamples,
     [from, to]: [Uv; 2],
     periods: [Option<f64>; 2],
-    chord: f64,
+    target: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let middle = |a: Uv, b: Uv| std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
     let ends = [carrier.position(from, dec)?, carrier.position(to, dec)?];
     let strays =
-        |at: Uv, dec: &mut Decider| Ok(off_chord(carrier.position(at, dec)?, ends) > chord * 0.25);
+        |at: Uv, dec: &mut Decider| Ok(off_chord(carrier.position(at, dec)?, ends) > target);
     if !strays(middle(from, to), dec)? {
         return Ok(false);
     }
@@ -77,7 +79,7 @@ pub(super) fn bends(
     for (axis, period) in periods.into_iter().enumerate() {
         let Some(period) = period else { continue };
         for [mut pole, other] in [[from, to], [to, from]] {
-            if collapses(carrier, pole, (axis, period), chord, dec)? {
+            if collapses(carrier, pole, (axis, period), target, dec)? {
                 pole[axis] = other[axis];
                 return strays(middle(pole, other), dec);
             }
@@ -92,13 +94,13 @@ fn collapses(
     carrier: &impl SurfaceSamples,
     uv: Uv,
     (axis, period): (usize, f64),
-    chord: f64,
+    target: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let mut opposite = uv;
     opposite[axis] += period * 0.5;
     let across = distance(carrier.position(uv, dec)?, carrier.position(opposite, dec)?);
-    Ok(across <= chord * 0.25)
+    Ok(across <= target)
 }
 
 /// Runs a boundary along the line a chart draws for a pole, wherever it passes
@@ -115,11 +117,10 @@ fn through_poles(
     nodes: &mut Vec<Node>,
     sense: bool,
     (periods, limits): ([Option<f64>; 2], Limits),
-    carrier: &impl SurfaceSamples,
+    (carrier, target): (&impl SurfaceSamples, f64),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let chord = options.chord_tolerance.to_f64_nearest();
     let (axis, period) = match periods {
         [Some(period), None] => (0, period),
         [None, Some(period)] => (1, period),
@@ -153,7 +154,7 @@ fn through_poles(
     for i in 0..count {
         let [before, at, after] = [stops[(i + count - 1) % count], stops[i], stops[i + 1]];
         let rise = [before, after].map(|node| at.uv[across] - node.uv[across]);
-        if rise[0] * rise[1] > 0.0 && collapses(carrier, at.uv, (axis, period), chord, dec)? {
+        if rise[0] * rise[1] > 0.0 && collapses(carrier, at.uv, (axis, period), target, dec)? {
             turns.insert(i, turn(before, after, way(rise[0] > 0.0)));
         }
     }
@@ -170,7 +171,7 @@ fn through_poles(
         for end in ends {
             let mut uv = stops[0].uv;
             uv[across] = end;
-            round = round && collapses(carrier, uv, (axis, period), chord, dec)?;
+            round = round && collapses(carrier, uv, (axis, period), target, dec)?;
         }
     }
     // How far the boundary has gone round when it is back at its start.
@@ -262,7 +263,14 @@ pub(super) fn draw(
     let mut by_flag = false;
     for (mut nodes, reach) in region.boundaries {
         let charts = (periods, region.limits);
-        by_flag |= through_poles(&mut nodes, sense, charts, carrier, options, dec)?;
+        by_flag |= through_poles(
+            &mut nodes,
+            sense,
+            charts,
+            (carrier, region.target),
+            options,
+            dec,
+        )?;
         let [first, last] = [nodes[0], nodes[nodes.len() - 1]];
         let winds = periods.into_iter().enumerate().any(|(axis, period)| {
             period.is_some_and(|period| {
@@ -342,22 +350,45 @@ pub(super) fn draw(
     }
     let bounds = bounds.map(|uv| even.stretched(uv));
     let mut cdt = Cdt::new();
+    let mut rings = Vec::with_capacity(loops.len());
     for boundary in &loops {
-        for i in 0..boundary.len() {
-            dec.charge_work(1)?;
-            let a = insert(&mut cdt, boundary[i])?;
-            let b = insert(&mut cdt, boundary[(i + 1) % boundary.len()])?;
-            if a == b || !cdt.can_add_constraint(a, b) {
+        dec.charge_traversal(boundary.len() as u64)?;
+        // Every other point of those left, from far apart to neighbours. One
+        // after the next round a fine circle, each new point would lie outside
+        // all the ones before it and be joined to them all over again.
+        let mut points = vec![None; boundary.len()];
+        let mut stride = boundary.len().next_power_of_two();
+        points[0] = Some(insert(&mut cdt, boundary[0])?);
+        while stride > 1 {
+            for i in (stride / 2..boundary.len()).step_by(stride) {
+                points[i] = Some(insert(&mut cdt, boundary[i])?);
+            }
+            stride /= 2;
+        }
+        rings.push(points);
+    }
+    for points in rings {
+        dec.charge_traversal(points.len() as u64)?;
+        for i in 0..points.len() {
+            let ends = points[i].zip(points[(i + 1) % points.len()]);
+            let joined = ends.is_some_and(|(a, b)| {
+                a != b && cdt.can_add_constraint(a, b) && {
+                    cdt.add_constraint(a, b);
+                    // A chord through another point comes out in two pieces.
+                    cdt.get_edge_from_neighbors(a, b).is_some()
+                }
+            });
+            if !joined {
                 return if split(&loops, dec)? {
                     Ok(None)
                 } else {
                     Err(failure("native preview trim constraints cross or collapse"))
                 };
             }
-            cdt.add_constraint(a, b);
         }
     }
-    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
+    let cells = (options, region.target);
+    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, cells, dec)?;
     finish_face(
         FaceOutput {
             name: region.name,
@@ -365,6 +396,7 @@ pub(super) fn draw(
             skip_collapsed: region.skip_collapsed,
             off_carrier_nodes: region.off_carrier_nodes,
             by_crossing: true,
+            target: region.target,
         },
         &even,
         cdt,
@@ -382,19 +414,14 @@ pub(super) fn draw(
 /// the parameter plane then make triangles that follow the face: across the
 /// raw parameters of a cone, radians against millimetres, a triangulation
 /// joins points far round the cone from each other, and along a cylinder it
-/// would take rows of points that no chord needs. A face that is flat, or
-/// bends both ways, keeps its own proportions. The stretch is a power of two,
+/// would take rows of points that no chord needs. A face that is flat keeps its
+/// own proportions. The stretch is a power of two,
 /// so it rounds nothing.
-///
-/// Neighbouring cells and triangles ask for the same points, and most
-/// triangles outlive a round of refinement, so each point is sampled once and
-/// kept.
 struct Even<'a, C> {
     carrier: &'a C,
     stretch: f64,
     /// A third of a turn along each axis that turns.
     third: Uv,
-    points: RefCell<BTreeMap<[u64; 2], P>>,
 }
 
 impl<C: SurfaceSamples> Even<'_, C> {
@@ -428,7 +455,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
         // Chords an axis takes at the target: the bow of a chord goes with the
         // square of its length, and each of these spans two steps.
         let chords = bows.map(|bow| (f64::from(STEPS) * 0.5 * (2.0 * bow / chord).sqrt()).max(1.0));
-        let measures = if (chords[0] > 1.0) == (chords[1] > 1.0) {
+        let measures = if chords[0].max(chords[1]) <= 1.0 {
             lengths
         } else {
             chords
@@ -447,7 +474,6 @@ impl<C: SurfaceSamples> Even<'_, C> {
             carrier,
             stretch,
             third: [u * stretch, v],
-            points: RefCell::default(),
         })
     }
     fn stretched(&self, [u, v]: Uv) -> Uv {
@@ -464,13 +490,7 @@ impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
         self.third
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        let key = crate::chart::key(uv);
-        if let Some(&point) = self.points.borrow().get(&key) {
-            return Ok(point);
-        }
-        let point = self.carrier.position(self.source(uv), dec)?;
-        self.points.borrow_mut().insert(key, point);
-        Ok(point)
+        self.carrier.position(self.source(uv), dec)
     }
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.carrier.normal(self.source(uv), dec)
@@ -992,44 +1012,46 @@ fn covered_once(
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     dec.charge_traversal((mesh.triangles.len() - start) as u64)?;
-    // How often a side is run from its lower point to its higher one, and back.
-    let mut sides = BTreeMap::<[usize; 2], [i32; 2]>::new();
-    for triangle in &mesh.triangles[start..] {
-        for i in 0..3 {
-            let [a, b] = [triangle.vertices[i], triangle.vertices[(i + 1) % 3]];
-            sides.entry([a.min(b), a.max(b)]).or_default()[usize::from(a > b)] += 1;
-        }
-    }
-    // A chord the boundary runs both ways is a seam: the face is on both
-    // sides of it.
-    let mut chords = BTreeMap::<[usize; 2], [i32; 2]>::new();
-    for border in borders {
-        for pair in border.windows(2).filter(|pair| pair[0] != pair[1]) {
-            let [a, b] = [pair[0], pair[1]];
-            chords.entry([a.min(b), a.max(b)]).or_default()[usize::from(a > b)] += 1;
-        }
-    }
-    let uncovered = |side: &[usize; 2], run: &[i32; 2]| {
-        failure(format!(
-            "the face's triangles do not cover it once: the side from {:?} to {:?} has {} on one hand and {} on the other",
-            mesh.positions[side[0]], mesh.positions[side[1]], run[0], run[1]
-        ))
+    // Every run of a side, by its ends and its direction: first by triangles,
+    // then by the boundary. A chord the boundary runs both ways is a seam: the
+    // face is on both sides of it.
+    let run = |[a, b]: [usize; 2], chord: bool| {
+        let back = usize::from(a > b);
+        ([a.min(b), a.max(b)], back + if chord { 2 } else { 0 })
     };
+    let mut runs: Vec<_> = mesh.triangles[start..]
+        .iter()
+        .flat_map(|triangle| {
+            let [a, b, c] = triangle.vertices;
+            [[a, b], [b, c], [c, a]]
+        })
+        .map(|side| run(side, false))
+        .collect();
+    let chords = borders.iter().flat_map(|border| border.windows(2));
+    let chords = chords.filter(|pair| pair[0] != pair[1]);
+    runs.extend(chords.map(|pair| run([pair[0], pair[1]], true)));
+    runs.sort_unstable();
     let (mut along, mut against) = (false, false);
-    for (side, run) in &sides {
-        match chords.remove(side).unwrap_or_default() {
-            [a, b] if a == b => {
-                if run[0] != run[1] || run[0] != 1 {
-                    return Err(uncovered(side, run));
-                }
-            }
-            chord if chord == *run => along = true,
-            [a, b] if [b, a] == *run => against = true,
-            _ => return Err(uncovered(side, run)),
+    for side in runs.chunk_by(|a, b| a.0 == b.0) {
+        let mut counts = [0; 4];
+        for (_, kind) in side {
+            counts[*kind] += 1;
         }
-    }
-    if let Some((side, _)) = chords.iter().find(|(_, [a, b])| a != b) {
-        return Err(uncovered(side, &[0; 2]));
+        let [there, back, chord, chord_back] = counts;
+        if chord == chord_back && there == back && there <= 1 {
+            continue;
+        }
+        if chord != chord_back && [there, back] == [chord, chord_back] {
+            along = true;
+        } else if chord != chord_back && [there, back] == [chord_back, chord] {
+            against = true;
+        } else {
+            let ends = side[0].0.map(|end| mesh.positions[end]);
+            return Err(failure(format!(
+                "the face's triangles do not cover it once: the side from {:?} to {:?} has {there} on one hand and {back} on the other",
+                ends[0], ends[1]
+            )));
+        }
     }
     if along && against {
         return Err(failure("the face lies on both sides of its boundary"));

@@ -21,21 +21,21 @@ type Uv = [f64; 2];
 /// bends in its chart or crosses itself there.
 const EDGE_ROUNDS: i32 = 6;
 
-/// A described surface, sampled in the body's own coordinates.
+/// A described surface, sampled in the body's own coordinates. A sample is a
+/// few dozen products; the cells, triangles and chords that ask for them are
+/// what is charged.
 struct Carrier<'a> {
     projector: RefCell<Projector<'a>>,
     origin: P,
 }
 impl SurfaceSamples for Carrier<'_> {
-    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        dec.charge_work(1)?;
+    fn position(&self, uv: Uv, _: &mut Decider) -> Result<P, Refusal> {
         let mut projector = self.projector.borrow_mut();
         let uv = projector.canonical(uv);
         let point = projector.position(uv);
         Ok(std::array::from_fn(|axis| point[axis] + self.origin[axis]))
     }
-    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        dec.charge_work(1)?;
+    fn normal(&self, uv: Uv, _: &mut Decider) -> Result<P, Refusal> {
         let mut projector = self.projector.borrow_mut();
         let uv = projector.canonical(uv);
         let (_, [u, v]) = projector.jet(uv);
@@ -79,7 +79,7 @@ fn within(
         let description = describe_numerical_body(
             body,
             &DisplayOptions {
-                chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.125
+                chord_tolerance: options.chord_tolerance.to_f64_nearest()
                     / f64::from(1 << (2 * round)),
                 max_edge_points: options.max_vertices.saturating_add(count.saturating_mul(2)),
             },
@@ -185,6 +185,7 @@ fn pass(
                 limits,
                 off_carrier_nodes: true,
                 skip_collapsed: false,
+                target: chord,
                 misread: false,
             },
             &carrier,

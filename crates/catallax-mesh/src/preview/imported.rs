@@ -13,7 +13,7 @@ use super::{
     region::{Drawn, Limits, Region, TURN_DEPTH, draw, draw_other, fewest_chords, turns_far},
     shell::settle,
     tolerant::NativeChart,
-    turning::{Turning, closes},
+    turning::{Closure, closes},
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
@@ -906,29 +906,19 @@ fn face_mesh<'a>(
     if boundaries.is_empty() {
         return Err(failure("source face has no finite trimming loop"));
     }
+    let near = boundaries[0][0].uv;
     let region = Region {
         name: &face.name,
         same_sense: face.same_sense,
         boundaries,
         vertex: None,
         natural: None,
-        periods,
-        limits: chart.limits(),
-        tolerance: 0.0,
+        closure: Closure::of(&chart, (periods, chart.limits()), 0.0, near, dec)?,
     };
-    let near = region.boundaries[0][0].uv;
-    let surface = Turning::new(&chart, (periods, region.limits), 0.0, near, dec)?;
-    let found = draw(
-        &region,
-        &surface,
-        false,
-        |_, _| Ok(false),
-        mesh,
-        options,
-        dec,
-    )?
-    .ok_or_else(|| failure("a face was left for a finer pass"))?;
-    Ok((found, found.choice.then_some((region, chart))))
+    let found = draw(&region, &chart, false, |_, _| Ok(false), mesh, options, dec)?
+        .ok_or_else(|| failure("a face was left for a finer pass"))?;
+    let other = found.choice.then_some((region, chart));
+    Ok((found, other))
 }
 
 /// Whether a triangle's own normal is too poorly known to compare with the
@@ -1512,7 +1502,7 @@ pub fn preview_step(
             .ok_or_else(|| failure("a face has no other part"))?;
         draw_other(region, chart, mesh, options, dec)
     };
-    settle(&mut mesh, &mut drawn, &solids, &mut other, dec)?;
+    settle(&mut mesh, &drawn, &solids, &mut other, dec)?;
     drop(others);
     drop(pieces);
     dec.check_deadline()?;

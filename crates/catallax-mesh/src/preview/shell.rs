@@ -38,6 +38,7 @@ struct Side {
     other: bool,
     triangles: Vec<[usize; 3]>,
     against: bool,
+    border: Vec<[usize; 2]>,
 }
 
 /// Gives every face of a body the part of its surface its shell asks for, and
@@ -49,40 +50,58 @@ struct Side {
 /// hollows are seen with its outside, and apart from other solids.
 pub(super) fn settle(
     mesh: &mut Mesh,
-    drawn: &mut [Drawn],
+    drawn: &[Drawn],
     solids: &[Range<usize>],
     other: &mut Other<'_>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    if drawn.is_empty() {
+    let shells = shells(drawn, mesh.positions.len());
+    let mostly_against = |shell: &[usize], against: &dyn Fn(usize) -> bool| {
+        shell.iter().filter(|&&face| against(face)).count() * 2 > shell.len()
+    };
+    if !drawn.iter().any(|face| face.choice) {
+        // Turned as a shell, faces whose flags most others contradict face the
+        // other way with them.
+        for shell in &shells {
+            if mostly_against(shell, &|face| drawn[face].against) {
+                for &face in shell {
+                    let place = mesh.faces[face].triangles.clone();
+                    let triangles = &mut mesh.triangles[place];
+                    for triangle in triangles.iter_mut() {
+                        triangle.vertices.swap(1, 2);
+                    }
+                    triangles.sort_unstable_by_key(|triangle| triangle.vertices);
+                }
+            }
+        }
         return Ok(());
     }
     let mut scratch = Mesh {
         positions: mesh.positions.clone(),
         ..Mesh::default()
     };
-    let shells = shells(mesh, drawn.len());
-    let mut chosen: Vec<Side> = (0..drawn.len())
-        .map(|face| Side {
-            face,
-            other: false,
-            triangles: mesh.triangles[mesh.faces[face].triangles.clone()]
-                .iter()
-                .map(|triangle| triangle.vertices)
-                .collect(),
-            against: drawn[face].against,
-        })
-        .collect();
-    let mut changed = false;
-    let open = |chosen: &[Side], shell: &[usize]| {
-        !closed(shell.iter().flat_map(|&face| &chosen[face].triangles))
+    // Each face as its flag gives it.
+    let told = |mesh: &Mesh, face: usize| Side {
+        face,
+        other: false,
+        triangles: mesh.triangles[mesh.faces[face].triangles.clone()]
+            .iter()
+            .map(|triangle| triangle.vertices)
+            .collect(),
+        against: drawn[face].against,
+        border: drawn[face].border.clone(),
     };
+    let mut chosen: Vec<Side> = (0..drawn.len()).map(|face| told(mesh, face)).collect();
+    let mut changed = false;
     // Where most faces that have no choice contradict their flags, so do those
     // that have one.
     for shell in &shells {
-        let plain = || shell.iter().filter(|&&face| !drawn[face].choice);
-        let against = plain().filter(|&&face| drawn[face].against).count();
-        if against * 2 > plain().count() {
+        let plain: Vec<usize> = shell
+            .iter()
+            .copied()
+            .filter(|&face| !drawn[face].choice)
+            .collect();
+        if mostly_against(&plain, &|face| drawn[face].against) {
             for &face in shell.iter().filter(|&&face| drawn[face].choice) {
                 if let Some(side) = optional(read_other(face, &mut scratch, other, dec))? {
                     chosen[face] = side;
@@ -91,25 +110,19 @@ pub(super) fn settle(
             }
         }
     }
-    // Turned as a shell, faces whose flags most others contradict face the
-    // other way with them.
-    let turned: Vec<bool> = {
-        let mut turned = vec![false; drawn.len()];
-        for shell in &shells {
-            let against = shell.iter().filter(|&&face| chosen[face].against).count();
+    let mut turned = vec![false; drawn.len()];
+    for shell in &shells {
+        if mostly_against(shell, &|face| chosen[face].against) {
             for &face in shell {
-                turned[face] = against * 2 > shell.len();
+                turned[face] = true;
+                chosen[face].turn();
             }
         }
-        turned
-    };
-    for side in &mut chosen {
-        side.turn(turned[side.face]);
     }
     // A shell with a side open goes round no place a whole number of times.
     let whole: Vec<&Vec<usize>> = shells
         .iter()
-        .filter(|shell| !open(&chosen, shell))
+        .filter(|shell| closed(shell.iter().flat_map(|&face| &chosen[face].border)))
         .collect();
     for solid in solids {
         let whole: Vec<usize> = whole
@@ -135,21 +148,14 @@ pub(super) fn settle(
         let mut others = Vec::with_capacity(doubted.len());
         for &face in &doubted {
             let side = if chosen[face].other {
-                // The part its flag gives is the one drawn first.
-                Some(Side {
-                    face,
-                    other: false,
-                    triangles: mesh.triangles[mesh.faces[face].triangles.clone()]
-                        .iter()
-                        .map(|triangle| triangle.vertices)
-                        .collect(),
-                    against: drawn[face].against,
-                })
+                Some(told(mesh, face))
             } else {
                 optional(read_other(face, &mut scratch, other, dec))?
             };
             others.extend(side.map(|mut side| {
-                side.turn(turned[face]);
+                if turned[face] {
+                    side.turn();
+                }
                 side
             }));
         }
@@ -162,12 +168,9 @@ pub(super) fn settle(
             }
         }
     }
-    for side in &chosen {
-        drawn[side.face].against = side.against;
-    }
     if changed {
         relay(mesh, scratch, &chosen);
-    } else {
+    } else if turned.contains(&true) {
         for side in chosen {
             let place = mesh.faces[side.face].triangles.clone();
             for (triangle, vertices) in mesh.triangles[place].iter_mut().zip(side.triangles) {
@@ -180,12 +183,13 @@ pub(super) fn settle(
 
 impl Side {
     /// Faces the triangles the other way.
-    fn turn(&mut self, turned: bool) {
-        if turned {
-            for triangle in &mut self.triangles {
-                triangle.swap(1, 2);
-            }
-            self.triangles.sort_unstable();
+    fn turn(&mut self) {
+        for triangle in &mut self.triangles {
+            triangle.swap(1, 2);
+        }
+        self.triangles.sort_unstable();
+        for side in &mut self.border {
+            side.swap(0, 1);
         }
     }
 }
@@ -207,6 +211,7 @@ fn read_other(
             .map(|triangle| triangle.vertices)
             .collect(),
         against: drawn.against,
+        border: drawn.border,
     })
 }
 
@@ -263,10 +268,8 @@ fn relay(mesh: &mut Mesh, scratch: Mesh, chosen: &[Side]) {
     }
 }
 
-/// The faces that hang together by the points they share.
-fn shells(mesh: &Mesh, count: usize) -> Vec<Vec<usize>> {
-    let mut owner = vec![usize::MAX; mesh.positions.len()];
-    let mut parent: Vec<usize> = (0..count).collect();
+/// The faces that hang together by the points of their boundaries.
+fn shells(drawn: &[Drawn], points: usize) -> Vec<Vec<usize>> {
     fn root(parent: &mut [usize], mut at: usize) -> usize {
         while parent[at] != at {
             parent[at] = parent[parent[at]];
@@ -274,20 +277,20 @@ fn shells(mesh: &Mesh, count: usize) -> Vec<Vec<usize>> {
         }
         at
     }
-    for (face, place) in mesh.faces.iter().take(count).enumerate() {
-        for triangle in &mesh.triangles[place.triangles.clone()] {
-            for at in triangle.vertices {
-                if owner[at] == usize::MAX {
-                    owner[at] = face;
-                } else if owner[at] != face {
-                    let [a, b] = [owner[at], face].map(|face| root(&mut parent, face));
-                    parent[a.max(b)] = a.min(b);
-                }
+    let mut owner = vec![usize::MAX; points];
+    let mut parent: Vec<usize> = (0..drawn.len()).collect();
+    for (face, drawn) in drawn.iter().enumerate() {
+        for &at in drawn.border.iter().flatten() {
+            if owner[at] == usize::MAX {
+                owner[at] = face;
+            } else if owner[at] != face {
+                let [a, b] = [owner[at], face].map(|face| root(&mut parent, face));
+                parent[a.max(b)] = a.min(b);
             }
         }
     }
     let mut shells: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for face in 0..count {
+    for face in 0..drawn.len() {
         shells
             .entry(root(&mut parent, face))
             .or_default()
@@ -296,11 +299,11 @@ fn shells(mesh: &Mesh, count: usize) -> Vec<Vec<usize>> {
     shells.into_values().collect()
 }
 
-/// Whether every side of some triangles is run as often one way as the other.
-fn closed<'a>(triangles: impl Iterator<Item = &'a [usize; 3]>) -> bool {
-    let mut sides: Vec<([usize; 2], i32)> = triangles
-        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
-        .map(|[a, b]| ([a.min(b), a.max(b)], if a < b { 1 } else { -1 }))
+/// Whether some faces' borders meet, each side run as often one way as the
+/// other. Every face is checked to close up to its border when it is drawn.
+fn closed<'a>(borders: impl Iterator<Item = &'a [usize; 2]>) -> bool {
+    let mut sides: Vec<([usize; 2], i32)> = borders
+        .map(|&[a, b]| ([a.min(b), a.max(b)], if a < b { 1 } else { -1 }))
         .collect();
     sides.sort_unstable();
     sides

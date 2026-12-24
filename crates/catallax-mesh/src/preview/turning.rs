@@ -30,14 +30,21 @@ const STATIONS: usize = 8;
 /// leave a point that is meant to lie there.
 const ROUNDING: f64 = 1e-5;
 
+/// What a carrier's chart joins up, found once for a face.
+#[derive(Clone)]
+pub(super) struct Closure {
+    pub periods: [Option<f64>; 2],
+    limits: Limits,
+    /// What the body records for the face's edges and vertices, in millimetres.
+    tolerance: f64,
+    poles: [Poles; 2],
+}
+
 /// A carrier with what its chart joins up.
+#[derive(Clone, Copy)]
 pub(super) struct Turning<'a, C> {
     pub carrier: &'a C,
-    pub periods: [Option<f64>; 2],
-    pub limits: Limits,
-    /// What the body records for the face's edges and vertices, in millimetres.
-    pub tolerance: f64,
-    poles: [Poles; 2],
+    pub closure: &'a Closure,
 }
 
 /// The places across a turning axis where its circle has no length, with the
@@ -137,16 +144,16 @@ pub(super) struct Reading {
     pub part: Part,
 }
 
-impl<'a, C: SurfaceSamples> Turning<'a, C> {
-    pub(super) fn new(
-        carrier: &'a C,
+impl Closure {
+    /// `near` is a place of the face.
+    pub(super) fn of(
+        carrier: &impl SurfaceSamples,
         (periods, limits): ([Option<f64>; 2], Limits),
         tolerance: f64,
         near: Uv,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let mut turning = Self {
-            carrier,
+        let mut closure = Self {
             periods,
             limits,
             tolerance,
@@ -154,12 +161,18 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         };
         for axis in 0..2 {
             if let Some(period) = periods[axis] {
-                turning.poles[axis] = turning.find_poles((axis, period), near, dec)?;
+                let turning = Turning {
+                    carrier,
+                    closure: &closure,
+                };
+                closure.poles[axis] = turning.find_poles((axis, period), near, dec)?;
             }
         }
-        Ok(turning)
+        Ok(closure)
     }
+}
 
+impl<C: SurfaceSamples> Turning<'_, C> {
     /// From one side of a turning circle to the other.
     fn across(
         &self,
@@ -187,14 +200,14 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         dec: &mut Decider,
     ) -> Result<Poles, Refusal> {
         let other = 1 - axis;
-        let turns = self.periods[other];
+        let turns = self.closure.periods[other];
         let place = |at: f64| {
             let mut uv = near;
             uv[other] = at;
             uv
         };
         let wide = |at: f64, dec: &mut Decider| self.across((axis, period), place(at), dec);
-        let range = match (self.limits[other], turns) {
+        let range = match (self.closure.limits[other], turns) {
             (Some([low, _]), Some(turn)) => Some([low, low + turn]),
             (Some(range), None) => Some(range),
             (None, Some(turn)) => Some([near[other], near[other] + turn]),
@@ -314,7 +327,11 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         }
         // A pole is one point whichever meridian it is reached on, and next to
         // nothing beside the rest of its surface: a thin tube has none.
-        let reach = self.tolerance.min(widest * 1e-3).max(widest * ROUNDING);
+        let reach = self
+            .closure
+            .tolerance
+            .min(widest * 1e-3)
+            .max(widest * ROUNDING);
         let apart = range.map_or(0.0, |[low, high]| (high - low) / STATIONS as f64);
         let mut poles: Vec<(f64, P)> = Vec::new();
         for at in found {
@@ -339,11 +356,12 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
 
     /// The pole of one turning axis a boundary's point lies at.
     fn pole_at(&self, axis: usize, uv: Uv, dec: &mut Decider) -> Result<Option<f64>, Refusal> {
-        let poles = &self.poles[axis];
+        let poles = &self.closure.poles[axis];
         if poles.at.is_empty() {
             return Ok(None);
         }
         let reach = self
+            .closure
             .tolerance
             .min(poles.widest * 1e-3)
             .max(poles.widest * ROUNDING);
@@ -368,14 +386,14 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
     /// a finite part on either side: it turns along both axes, or along one from
     /// pole to pole.
     pub(super) fn closed(&self) -> bool {
-        match self.periods {
+        match self.closure.periods {
             [Some(_), Some(_)] => true,
             [None, None] => false,
             periods => {
                 let axis = usize::from(periods[0].is_none());
-                self.limits[1 - axis].is_some_and(|ends| {
+                self.closure.limits[1 - axis].is_some_and(|ends| {
                     let [low, high] = ends.map(f64::to_bits);
-                    let poles = &self.poles[axis].at;
+                    let poles = &self.closure.poles[axis].at;
                     let ends = poles.first().zip(poles.last());
                     ends.is_some_and(|(first, last)| {
                         poles.len() >= 2 && [first.0, last.0].map(f64::to_bits) == [low, high]
@@ -431,13 +449,13 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
                 continue;
             }
             let whole: Uv = std::array::from_fn(|axis| {
-                self.periods[axis].map_or(0.0, |period| {
+                self.closure.periods[axis].map_or(0.0, |period| {
                     ((last[axis] - first[axis]) / period).round() * period
                 })
             });
             let place = [first[0] + whole[0], first[1] + whole[1]];
             let near = |axis: usize| {
-                self.periods[axis]
+                self.closure.periods[axis]
                     .is_none_or(|period| (last[axis] - place[axis]).abs() <= period * 0.05)
             };
             if near(0) && near(1) {
@@ -452,7 +470,7 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
     fn turns(&self, ring: &[Node]) -> [i64; 2] {
         let [first, last] = [ring[0].uv, ring[ring.len() - 1].uv];
         std::array::from_fn(|axis| {
-            self.periods[axis].map_or(0, |period| {
+            self.closure.periods[axis].map_or(0, |period| {
                 let turns = (last[axis] - first[axis]) / period;
                 let whole = turns.round();
                 if (turns - whole).abs() <= 1e-6 {
@@ -479,7 +497,7 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         } else {
             first.map(|turn| -turn)
         };
-        let frame = Frame::along(class, self.periods)?;
+        let frame = Frame::along(class, self.closure.periods)?;
         let (mut below, mut above) = (Vec::new(), Vec::new());
         for &i in around {
             let along = turns[i] == class;
@@ -528,10 +546,11 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
     /// Whether a vertex the file names, with its tolerance, is the pole at a point.
     pub(super) fn names(&self, (vertex, tolerance): (P, f64), pole: P) -> bool {
         let widest = self
+            .closure
             .poles
             .iter()
             .fold(0.0, |most, poles| poles.widest.max(most));
-        distance(pole, vertex) <= tolerance.max(self.tolerance).max(widest * ROUNDING)
+        distance(pole, vertex) <= tolerance.max(self.closure.tolerance).max(widest * ROUNDING)
     }
 
     /// The nearest pole above or below a boundary, on any turn of a ring. Where
@@ -544,7 +563,7 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         vertex: Option<(P, f64)>,
     ) -> Option<(f64, P)> {
         let axis = frame.axis()?;
-        let poles = &self.poles[axis].at;
+        let poles = &self.closure.poles[axis].at;
         let declared =
             vertex.and_then(|vertex| poles.iter().position(|(_, pole)| self.names(vertex, *pole)));
         let found = poles.iter().enumerate().filter_map(|(i, &(at, point))| {
@@ -576,14 +595,14 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
             return Some(Part::Inside);
         }
         let outlines = rings.iter().filter(|ring| (area(ring) > 0.0) == sense);
-        match (outlines.count(), self.periods) {
+        match (outlines.count(), self.closure.periods) {
             (1, _) => Some(Part::Inside),
             (0, periods) => {
                 // From pole to pole, or all round where there is none.
                 let turning = (0..2).filter(|&axis| periods[axis].is_some());
                 let Some(axis) = turning
                     .into_iter()
-                    .find(|&axis| !self.poles[axis].at.is_empty())
+                    .find(|&axis| !self.closure.poles[axis].at.is_empty())
                 else {
                     return Some(Part::Ring);
                 };
@@ -621,8 +640,8 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         dec: &mut Decider,
     ) -> Result<Vec<Node>, Refusal> {
         for axis in 0..2 {
-            if let Some(period) = self.periods[axis]
-                && !self.poles[axis].at.is_empty()
+            if let Some(period) = self.closure.periods[axis]
+                && !self.closure.poles[axis].at.is_empty()
                 && let Some(ring) =
                     self.past_poles_of(nodes, sense, (axis, period), options, dec)?
             {

@@ -8,7 +8,7 @@ use super::{
     imported::{Node, SurfaceSamples, push},
     region::{Limits, Region, bends, control, draw, draw_other, failure},
     shell::settle,
-    turning::{Turning, closes},
+    turning::{Closure, Turning, closes},
 };
 use crate::float::{
     DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_numerical_body,
@@ -184,7 +184,11 @@ pub(super) fn pass(
         let mut uses = face.loops.iter().flat_map(|trim| &trim.uses);
         let near = uses.find_map(|usage| Some(usage.samples.first()?.uv));
         let near = near.unwrap_or(face.bounds.map(|[low, _]| low));
-        let surface = Turning::new(carrier, *charts, tolerance, near, dec)?;
+        let closure = Closure::of(carrier, *charts, tolerance, near, dec)?;
+        let surface = Turning {
+            carrier,
+            closure: &closure,
+        };
         let mut boundaries = Vec::new();
         for trim in &face.loops {
             // A band's two rims can come as one loop, which then breaks off
@@ -209,20 +213,18 @@ pub(super) fn pass(
             natural: boundaries.is_empty().then_some(face.bounds),
             boundaries,
             vertex: None,
-            periods: charts.0,
-            limits: charts.1,
-            tolerance,
+            closure,
         };
-        faces.push((region, surface));
+        faces.push((region, carrier));
     }
     if wanted {
         return Ok(None);
     }
     let mut drawn = Vec::with_capacity(faces.len());
-    for (region, surface) in &faces {
+    for (region, carrier) in &faces {
         let found = draw(
             region,
-            surface,
+            *carrier,
             false,
             |_, _| {
                 wanted |= finer;
@@ -242,10 +244,10 @@ pub(super) fn pass(
         drawn.extend(found);
     }
     let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
-        draw_other(&faces[face].0, &carriers[face].0, mesh, options, dec)
+        draw_other(&faces[face].0, faces[face].1, mesh, options, dec)
     };
     let solid = 0..drawn.len();
-    settle(&mut mesh, &mut drawn, &[solid], &mut other, dec)?;
+    settle(&mut mesh, &drawn, &[solid], &mut other, dec)?;
     dec.check_deadline()?;
     Ok(Some(mesh))
 }

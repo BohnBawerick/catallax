@@ -12,7 +12,7 @@ use super::{
         Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, off_chord, push,
         seed_rectangles,
     },
-    turning::{Frame, Part, Rim, Turning, mean_height, turn_above},
+    turning::{Closure, Frame, Part, Rim, Turning, mean_height, turn_above},
 };
 use crate::{PreviewMesh, PreviewOptions};
 
@@ -30,7 +30,6 @@ pub(super) fn distance(a: P, b: P) -> f64 {
 }
 
 /// A face as its boundary gives it.
-#[derive(Clone)]
 pub(super) struct Region<'a> {
     pub name: &'a str,
     pub same_sense: bool,
@@ -41,14 +40,11 @@ pub(super) struct Region<'a> {
     pub vertex: Option<(usize, f64)>,
     /// The chart limits that bound a face with no boundary.
     pub natural: Option<[[f64; 2]; 2]>,
-    pub periods: [Option<f64>; 2],
-    pub limits: Limits,
-    /// What the body records for the face's edges and vertices, in millimetres.
-    pub tolerance: f64,
+    pub closure: Closure,
 }
 
 /// How a face came out.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Drawn {
     /// Its sense flag contradicts the way its boundary runs. Its triangles
     /// follow the boundary.
@@ -56,6 +52,8 @@ pub(super) struct Drawn {
     /// Its boundary leaves a finite part of its surface on either side, so the
     /// sense flag alone told which is the face. See [`super::shell`].
     pub choice: bool,
+    /// The sides of its triangles along its boundary, as they run.
+    pub border: Vec<[usize; 2]>,
 }
 
 /// Whether a chord between two parameter points bends off its own line in
@@ -99,7 +97,7 @@ fn outline<C: SurfaceSamples>(
     let vertex = region
         .vertex
         .map(|(at, tolerance)| (mesh.positions[at], tolerance));
-    let turns = region.periods.iter().any(Option::is_some);
+    let turns = region.closure.periods.iter().any(Option::is_some);
     let boundaries = surface.close(&region.boundaries, dec)?;
     let read =
         |sense: bool, dec: &mut Decider| surface.read(&boundaries, sense, vertex, options, dec);
@@ -122,7 +120,7 @@ fn outline<C: SurfaceSamples>(
             for ring in &mut boundaries {
                 ring.pop();
             }
-            gather(&mut boundaries, region.periods, dec)?;
+            gather(&mut boundaries, region.closure.periods, dec)?;
             return Ok((boundaries, sense, choice));
         }
         Part::Band { frame, low, high } => {
@@ -164,10 +162,10 @@ fn outline<C: SurfaceSamples>(
             frame
         }
         Part::Ring => {
-            let frame = Frame::along([1, 0], region.periods)
+            let frame = Frame::along([1, 0], region.closure.periods)
                 .ok_or_else(|| failure("a ring has no turns"))?;
             let (places, round) = way_round(&boundaries, sense, &frame, dec)?;
-            let line = Frame::along(round, region.periods)
+            let line = Frame::along(round, region.closure.periods)
                 .ok_or_else(|| failure("the way round a ring is no single turn"))?;
             let places: Vec<Uv> = places.into_iter().map(|at| frame.back(at)).collect();
             let mut low: Vec<Node> = Vec::new();
@@ -209,7 +207,7 @@ fn outline<C: SurfaceSamples>(
         hole.pop();
         loops.push(hole);
     }
-    gather(&mut loops, region.periods, dec)?;
+    gather(&mut loops, region.closure.periods, dec)?;
     Ok((loops, sense, choice))
 }
 
@@ -217,9 +215,9 @@ fn outline<C: SurfaceSamples>(
 /// as the `other`. Where its boundary's chords cross in the chart, `split` is
 /// given them, and says whether it asked for a finer boundary: the face is
 /// then left undrawn, for the pass that has one.
-pub(super) fn draw<C: SurfaceSamples>(
+pub(super) fn draw(
     region: &Region<'_>,
-    surface: &Turning<'_, C>,
+    carrier: &impl SurfaceSamples,
     other: bool,
     mut split: impl FnMut(&[Vec<Node>], &mut Decider) -> Result<bool, Refusal>,
     mesh: &mut PreviewMesh<String, String>,
@@ -228,7 +226,10 @@ pub(super) fn draw<C: SurfaceSamples>(
 ) -> Result<Option<Drawn>, Refusal> {
     let start = mesh.triangles.len();
     let chord = options.chord_tolerance.to_f64_nearest();
-    let carrier = surface.carrier;
+    let surface = &Turning {
+        carrier,
+        closure: &region.closure,
+    };
     let borders: Vec<Vec<usize>> = region
         .boundaries
         .iter()
@@ -254,7 +255,7 @@ pub(super) fn draw<C: SurfaceSamples>(
             bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
         }
     }
-    let even = Even::new(carrier, bounds, region.periods, chord, dec)?;
+    let even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
     for node in loops.iter_mut().flatten() {
         // The triangulation takes no coordinate this close to zero.
         let [u, v] = even.stretched(node.uv);
@@ -313,35 +314,31 @@ pub(super) fn draw<C: SurfaceSamples>(
         options,
         dec,
     )?;
-    let against = covered_once(&borders, start, mesh, dec)?;
+    let (against, mut border) = covered_once(&borders, start, mesh, dec)?;
     if against {
         let triangles = &mut mesh.triangles[start..];
         for triangle in triangles.iter_mut() {
-            let [a, b, c] = triangle.vertices;
-            triangle.vertices = [a, c, b];
+            triangle.vertices.swap(1, 2);
         }
         triangles.sort_unstable_by_key(|triangle| triangle.vertices);
+        border.iter_mut().for_each(|side| side.swap(0, 1));
     }
     Ok(Some(Drawn {
         against: against != (sense != region.same_sense),
         choice,
+        border,
     }))
 }
 
 /// Draws a face as the part of its surface its sense flag does not give.
-pub(super) fn draw_other<C: SurfaceSamples>(
+pub(super) fn draw_other(
     region: &Region<'_>,
-    carrier: &C,
+    carrier: &impl SurfaceSamples,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Drawn, Refusal> {
-    let near = region.boundaries.first().map(|ring| ring[0].uv);
-    let near = near.or(region.natural.map(|bounds| bounds.map(|[low, _]| low)));
-    let charts = (region.periods, region.limits);
-    let near = near.unwrap_or_default();
-    let surface = Turning::new(carrier, charts, region.tolerance, near, dec)?;
-    draw(region, &surface, true, |_, _| Ok(false), mesh, options, dec)?
+    draw(region, carrier, true, |_, _| Ok(false), mesh, options, dec)?
         .ok_or_else(|| failure("the other part of a surface was left undrawn"))
 }
 
@@ -710,7 +707,7 @@ fn open_band<C: SurfaceSamples>(
     ];
     let trims = || [&low, &high].into_iter().chain(holes);
     dec.charge_traversal(trims().map(Vec::len).sum::<usize>() as u64)?;
-    let blocked = trims().any(|trim| meets(trim, surface.periods, ends));
+    let blocked = trims().any(|trim| meets(trim, surface.closure.periods, ends));
     let cut = if blocked {
         way_across([&low, &high], holes, frame, dec)?.unwrap_or(straight)
     } else {
@@ -777,13 +774,13 @@ fn straight_cut([low, high]: [&[Node]; 2], frame: &Frame) -> Cut {
 /// keeps the face on its left, so each of its chords is run the same way by
 /// that triangle: with a hole on the wrong side, some would be run backwards.
 /// Where all of them are, the triangles face against the boundary, and the answer
-/// is true.
+/// is true. With it come the sides along the boundary, as the triangles run them.
 fn covered_once(
     borders: &[Vec<usize>],
     start: usize,
     mesh: &PreviewMesh<String, String>,
     dec: &mut Decider,
-) -> Result<bool, Refusal> {
+) -> Result<(bool, Vec<[usize; 2]>), Refusal> {
     dec.charge_traversal((mesh.triangles.len() - start) as u64)?;
     // Every run of a side, by its ends and its direction: first by triangles,
     // then by the boundary. A chord the boundary runs both ways is a seam: the
@@ -805,6 +802,7 @@ fn covered_once(
     runs.extend(chords.map(|pair| run([pair[0], pair[1]], true)));
     runs.sort_unstable();
     let (mut along, mut against) = (false, false);
+    let mut border = Vec::new();
     for side in runs.chunk_by(|a, b| a.0 == b.0) {
         let mut counts = [0; 4];
         for (_, kind) in side {
@@ -814,6 +812,9 @@ fn covered_once(
         if chord == chord_back && there == back && there <= 1 {
             continue;
         }
+        let [low, high] = side[0].0;
+        border.extend(std::iter::repeat_n([low, high], there));
+        border.extend(std::iter::repeat_n([high, low], back));
         if chord != chord_back && [there, back] == [chord, chord_back] {
             along = true;
         } else if chord != chord_back && [there, back] == [chord_back, chord] {
@@ -829,7 +830,7 @@ fn covered_once(
     if along && against {
         return Err(failure("the face lies on both sides of its boundary"));
     }
-    Ok(against)
+    Ok((against, border))
 }
 
 /// The outline of a face with no boundary of its own, cut open along its
@@ -1084,21 +1085,18 @@ mod tests {
             boundaries.push(rim(&|t| [7.0 * TAU - t, TAU], false, dec));
             TAU * 4.0 * (TAU + pitch)
         };
+        let charts = ([Some(TAU), (ring > 0.0).then_some(TAU)], [None; 2]);
         let region = Region {
             name: "tube",
             same_sense: true,
             boundaries,
             vertex: None,
             natural: None,
-            periods: [Some(TAU), (ring > 0.0).then_some(TAU)],
-            limits: [None; 2],
-            tolerance: 0.0,
+            closure: Closure::of(&carrier, charts, 0.0, [0.0; 2], dec).unwrap(),
         };
-        let charts = (region.periods, region.limits);
-        let surface = Turning::new(&carrier, charts, 0.0, [0.0; 2], dec).unwrap();
         let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
         let drawn = draw(
-            &region, &surface, false, whole_pass, &mut mesh, &options, dec,
+            &region, &carrier, false, whole_pass, &mut mesh, &options, dec,
         );
         let drawn =
             drawn.unwrap_or_else(|reason| panic!("ring {ring}, {rows} by {around}: {reason:?}"));

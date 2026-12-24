@@ -27,7 +27,7 @@ use super::{
         fewest_chords, follows, optional, turns_far,
     },
     shell::settle,
-    turning::{Turning, closes},
+    turning::{Closure, Turning, closes},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -640,8 +640,8 @@ struct Kept {
     refined: BTreeMap<String, Vec<f64>>,
     /// Each edge's samples, by its place in the body.
     rows: BTreeMap<usize, Vec<(f64, P)>>,
-    /// Each face's carrier, by its place in the body.
-    carriers: BTreeMap<usize, Carrier>,
+    /// Each face's carrier and what closes it, by its place in the body.
+    carriers: BTreeMap<usize, (Carrier, Closure)>,
     /// Where an edge's sample lies on a face: by face, boundary, use and
     /// fraction.
     places: BTreeMap<(usize, usize, usize, u64), Uv>,
@@ -829,35 +829,33 @@ fn build_once(
                 })
                 .map(Rational::to_f64_nearest)
                 .fold(0.0, f64::max);
-            let carrier = match kept.carriers.entry(face_index) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(match surface {
-                    Some(source) => Carrier::Native(NativeChart::new(source, recorded, dec)?),
-                    None => Carrier::Inferred(SourceChart::new(&face.surface, dec)?),
-                }),
-            };
-            let carrier = &*carrier;
-            // Declared periods, and one turn of each closed spline axis.
-            let (periods, limits) = carrier.charts();
             let natural = import
                 .evidence()
                 .native_domains
                 .iter()
                 .find(|domain| domain.body == body.name() && domain.face == face.name);
-            let near = natural
-                .map(|domain| domain.bounds.map(|[low, _]| low))
-                .or_else(|| {
-                    let mut trims = (0..face.loops.len())
-                        .filter_map(|boundary| face_trims.get(&(face.name.as_str(), boundary)));
-                    trims.find_map(|trims| Some(trims.first()?.samples.first()?.surface.parameters))
-                });
-            let surface_of_face = Turning::new(
-                carrier,
-                (periods, limits),
-                recorded,
-                near.unwrap_or_default(),
-                dec,
-            )?;
+            let (carrier, closure) = match kept.carriers.entry(face_index) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let carrier = match surface {
+                        Some(source) => Carrier::Native(NativeChart::new(source, recorded, dec)?),
+                        None => Carrier::Inferred(SourceChart::new(&face.surface, dec)?),
+                    };
+                    let near = natural.map(|domain| domain.bounds.map(|[low, _]| low));
+                    let near = near.or_else(|| {
+                        let mut trims = (0..face.loops.len())
+                            .filter_map(|boundary| face_trims.get(&(face.name.as_str(), boundary)));
+                        let seed = trims.find_map(|trims| trims.first()?.samples.first());
+                        Some(seed?.surface.parameters)
+                    });
+                    let near = near.unwrap_or_default();
+                    let closure = Closure::of(&carrier, carrier.charts(), recorded, near, dec)?;
+                    entry.insert((carrier, closure))
+                }
+            };
+            let (carrier, closure) = (&*carrier, &*closure);
+            let surface_of_face = Turning { carrier, closure };
+            let periods = closure.periods;
             let mut boundaries = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 if boundary.edges.is_empty() {
@@ -1055,13 +1053,11 @@ fn build_once(
                 boundaries,
                 vertex,
                 natural: natural.map(|domain| domain.bounds),
-                periods,
-                limits,
-                tolerance: recorded,
+                closure: closure.clone(),
             };
             let found = draw(
                 &region,
-                &surface_of_face,
+                carrier,
                 false,
                 |loops, dec| {
                     let Some(requests) = requests.as_deref_mut() else {
@@ -1098,10 +1094,10 @@ fn build_once(
         let carriers = &kept.carriers;
         let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
             let (region, at) = &regions[&face];
-            draw_other(region, &carriers[at], mesh, options, dec)
+            draw_other(region, &carriers[at].0, mesh, options, dec)
         };
         let solid = 0..drawn.len();
-        settle(&mut mesh, &mut drawn, &[solid], &mut other, dec)?;
+        settle(&mut mesh, &drawn, &[solid], &mut other, dec)?;
     }
     mesh.omitted = omitted;
     dec.check_deadline()?;

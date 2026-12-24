@@ -21,7 +21,7 @@ use catallax_shapes::{
 use spade::{
     CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,
     Triangulation,
-    handles::{DirectedEdgeHandle, FaceHandle, InnerTag},
+    handles::{DirectedEdgeHandle, FaceHandle, InnerTag, VertexHandle},
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -1052,6 +1052,21 @@ struct Judge<'a, C> {
 }
 
 impl<C: SurfaceSamples> Judge<'_, C> {
+    fn carried(
+        &mut self,
+        node: VertexHandle<'_, Node, (), CdtEdge<()>, ()>,
+        dec: &mut Decider,
+    ) -> Result<P, Refusal> {
+        let at = node.index();
+        if self.carried.len() <= at {
+            self.carried.resize(at + 1, None);
+        }
+        Ok(match self.carried[at] {
+            Some(point) => point,
+            None => *self.carried[at].insert(self.chart.position(node.data().uv, dec)?),
+        })
+    }
+
     fn middle(
         &mut self,
         side: DirectedEdgeHandle<'_, Node, (), CdtEdge<()>, ()>,
@@ -1092,14 +1107,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         let mut p = drawn;
         if off_carrier_nodes {
             for (point, handle) in p.iter_mut().zip(handles) {
-                let at = handle.index();
-                if self.carried.len() <= at {
-                    self.carried.resize(at + 1, None);
-                }
-                *point = match self.carried[at] {
-                    Some(point) => point,
-                    None => *self.carried[at].insert(chart.position(handle.data().uv, dec)?),
-                };
+                *point = self.carried(handle, dec)?;
             }
         }
         let normal = cross(sub(p[1], p[0]), sub(p[2], p[0]));
@@ -1164,6 +1172,20 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             // size leaves the sample near the part it stands for.
             if off_carrier_nodes && miss > target && miss <= longest * 0.25 {
                 miss = off_triangle(actual, p);
+                // One that slid across a side lies over the triangle there. A
+                // slide as long as this one is high could lay the two over
+                // each other, as beside a pole.
+                if miss > target
+                    && miss <= norm(normal) / longest * 0.25
+                    && let Some(side) = sides.get(sample)
+                    && let Some(beside) = side.rev().face().as_inner()
+                {
+                    let mut corners = [[0.0; 3]; 3];
+                    for (corner, node) in corners.iter_mut().zip(beside.vertices()) {
+                        *corner = self.carried(node, dec)?;
+                    }
+                    miss = miss.min(off_triangle(actual, corners));
+                }
             }
             off_carrier |= miss > target;
             if miss > worst.0 {

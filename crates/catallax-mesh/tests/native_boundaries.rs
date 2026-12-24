@@ -316,9 +316,12 @@ fn a_reopened_rolling_ball_rim_previews_within_the_request_allowance() {
     assert!(work.used < 20_000_000, "preview work {}", work.used);
     assert_eq!(preview.faces.len(), 19);
     // The rim's volume is 318,005.673 mm3 by OpenCASCADE 8.0.1.1, the same at
-    // every integration accuracy from 1e-3 to 1e-9.
+    // every integration accuracy from 1e-3 to 1e-9. This test once held 0.5
+    // mm3 round a volume that was itself 7 mm3 under that. The triangles come
+    // to 318,003.71: they may miss the round faces by a quarter of the chord
+    // target, and that is what the 2 mm3 are.
     let volume = volume(&preview);
-    assert!((volume - 318_005.673).abs() < 2.5, "volume {volume}");
+    assert!((volume - 318_005.673).abs() < 2.0, "volume {volume}");
     let (coarse, budget) = with_operation_budget(work.used - 1, || {
         preview_tolerant_body(import, body, &options, &mut Decider::default())
     });

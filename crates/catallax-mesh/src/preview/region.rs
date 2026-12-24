@@ -117,15 +117,31 @@ fn through_poles(
     nodes: &mut Vec<Node>,
     sense: bool,
     (periods, limits): ([Option<f64>; 2], Limits),
-    (carrier, target): (&impl SurfaceSamples, f64),
+    on: (&impl SurfaceSamples, f64),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let (axis, period) = match periods {
-        [Some(period), None] => (0, period),
-        [None, Some(period)] => (1, period),
-        _ => return Ok(false),
-    };
+    for (axis, period) in periods.into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        let axis = (axis, period);
+        if let Some(round) = through_poles_along(nodes, sense, axis, limits, on, options, dec)? {
+            return Ok(round);
+        }
+    }
+    Ok(false)
+}
+
+/// [`through_poles`] for the poles where one turning axis has no length, or
+/// `None` where the boundary passes none it can be run along.
+fn through_poles_along(
+    nodes: &mut Vec<Node>,
+    sense: bool,
+    (axis, period): (usize, f64),
+    limits: Limits,
+    (carrier, target): (&impl SurfaceSamples, f64),
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Option<bool>, Refusal> {
     let across = 1 - axis;
     dec.charge_traversal(nodes.len() as u64)?;
     // A pole can come as one node or as several, from an edge with no length.
@@ -133,7 +149,7 @@ fn through_poles(
     stops.dedup_by_key(|node| node.mesh);
     let count = stops.len() - 1;
     if count < 2 {
-        return Ok(false);
+        return Ok(None);
     }
     // How far the boundary turns at each node on a pole, from the node before
     // to the one after.
@@ -163,7 +179,7 @@ fn through_poles(
     let repeated = nodes.windows(2).filter(|pair| pair[0].mesh == pair[1].mesh);
     let at_pole = |mesh: usize| turns.keys().any(|&i| stops[i].mesh == mesh);
     if turns.is_empty() || !repeated.map(|pair| pair[0].mesh).all(at_pole) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut round = false;
     if let Some(ends) = limits[across] {
@@ -190,7 +206,7 @@ fn through_poles(
     } else if near(net(true), 0.0) {
         true
     } else {
-        return Ok(false);
+        return Ok(None);
     };
     let turn = |turn: f64| turn - if other { period.copysign(turn) } else { 0.0 };
     let first = (0..count)
@@ -215,7 +231,7 @@ fn through_poles(
         ring.push(Node { uv, ..node });
     }
     *nodes = ring;
-    Ok(round)
+    Ok(Some(round))
 }
 
 /// Draws a face. Where its boundary's chords cross in the chart, `split` is

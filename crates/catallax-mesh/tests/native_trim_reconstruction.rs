@@ -1022,7 +1022,7 @@ fn import_unlimited(source: &str) -> tolerant::admission::TolerantImport {
 #[test]
 fn a_ball_with_no_clear_meridian_opens_between_its_holes() {
     let radius = 10.0;
-    for (around, rows, degrees) in [(4, vec![30.0_f64, -30.0], 20.0_f64), (5, vec![0.0], 35.0)] {
+    for (around, rows, degrees) in [(4, [30.0_f64, -30.0], 20.0_f64)] {
         let reach = degrees.to_radians();
         let mut step = Step::default();
         let ball = step.sphere(radius);

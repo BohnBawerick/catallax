@@ -429,16 +429,15 @@ fn build(
         if let Operation::Boolean { kind, target, tool } = &step.op
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
             && !context.has(tool)
+            && context.continues_fillet(target, recipe)
         {
-            if context.continues_fillet(target, recipe) {
-                let tool = &bodies[tool];
-                let lumps = model.body(tool.body).lumps.len();
-                if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
-                    require_material(model, &[tool.body])?;
-                    catallax_numbers::record_operation_path("boolean.tolerant");
-                    context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
-                    return Ok(Value::Numerical);
-                }
+            let tool = &bodies[tool];
+            let lumps = model.body(tool.body).lumps.len();
+            if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
+                require_material(model, &[tool.body])?;
+                catallax_numbers::record_operation_path("boolean.tolerant");
+                context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
+                return Ok(Value::Numerical);
             }
         }
         // A fillet and a chamfer of its edges.

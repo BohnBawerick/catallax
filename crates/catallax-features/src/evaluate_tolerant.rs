@@ -402,22 +402,28 @@ fn drill(
         },
     };
     let mut bands: Vec<DrillBand> = Vec::with_capacity(tool.bands.len());
+    let mut before: Option<&crate::hole::HoleBand> = None;
     for band in &tool.bands {
         let [low, high] = [number(&band.depth[0], dec)?, number(&band.depth[1], dec)?];
-        let radius = [number(&band.radius[0], dec)?, number(&band.radius[1], dec)?];
-        let end = band.end.iter().copied().map(origin).collect();
+        let end: Vec<Origin> = band.end.iter().copied().map(origin).collect();
+        // Bands of one cylinder with no ledge between them are one wall.
+        let goes_on = before.replace(band).is_some_and(|last| {
+            last.end.is_empty()
+                && last
+                    .radius
+                    .iter()
+                    .chain([&band.radius[1]])
+                    .all(|r| r.same_definition(&band.radius[0]))
+        });
         match bands.last_mut() {
-            // Bands of one cylinder with no ledge between them are one wall.
-            Some(last)
-                if last.end.is_empty() && last.radius == radius && radius[0] == radius[1] =>
-            {
+            Some(last) if goes_on => {
                 last.depth[1] = high;
                 last.wall.push(origin(band.part));
                 last.end = end;
             }
             _ => bands.push(DrillBand {
                 depth: [low, high],
-                radius,
+                radius: [number(&band.radius[0], dec)?, number(&band.radius[1], dec)?],
                 wall: vec![origin(band.part)],
                 end,
             }),

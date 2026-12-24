@@ -32,6 +32,7 @@ use super::{
 
 mod blend;
 mod boolean;
+mod chart;
 mod drill;
 mod geom;
 mod iges;

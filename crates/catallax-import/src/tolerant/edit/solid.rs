@@ -1,11 +1,13 @@
 //! A closed solid in binary64, and where a point is on its faces and in it.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
+use super::chart::{Chart, Side};
 use super::geom::{Bounds, Curve, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit};
 
 #[derive(Clone, Copy, Debug)]
@@ -142,6 +144,7 @@ pub(crate) struct Read<'a> {
     /// The faces that use each edge, once for each use.
     pub users: Vec<Vec<(usize, bool)>>,
     pub bounds: Bounds,
+    charts: Vec<OnceCell<Chart>>,
 }
 
 impl<'a> Read<'a> {
@@ -178,6 +181,7 @@ impl<'a> Read<'a> {
             boxes,
             users,
             bounds,
+            charts: vec![OnceCell::new(); solid.faces.len()],
         })
     }
 
@@ -213,8 +217,20 @@ impl<'a> Read<'a> {
         if f.same { n } else { mul(n, -1.0) }
     }
 
-    /// Where a point of a face's surface is against the face's boundary: the
-    /// side of the nearest boundary point it is on.
+    /// A face's boundary in the parameters of its surface.
+    fn chart(&self, face: usize) -> &Chart {
+        self.charts[face].get_or_init(|| {
+            let uses = || self.solid.faces[face].loops.iter().flatten();
+            let pieces = uses().map(|u| {
+                let e = &self.solid.edges[u.edge];
+                (u.edge, &*e.curve, e.range)
+            });
+            let sides = uses().map(|u| (u.edge, u.forward)).collect();
+            Chart::new(&self.solid.faces[face], pieces, sides)
+        })
+    }
+
+    /// Where a point of a face's surface is against the face's boundary.
     pub fn place(&self, face: usize, q: V, tol: f64) -> Place {
         let f = &self.solid.faces[face];
         let mut uses: Vec<(f64, Use)> = Vec::new();
@@ -237,9 +253,20 @@ impl<'a> Read<'a> {
         if near.gap <= tol {
             return Place::On(first.edge);
         }
+        // Farther out than the chart's chords leave the boundary, a path tells.
+        let chart = self.chart(face);
+        if near.gap > 4.0 * chart.off(first.edge) + 1e-9
+            && let Some(seen) = chart.seen(q)
+        {
+            return if seen.is_some() {
+                Place::In
+            } else {
+                Place::Out
+            };
+        }
         let foot = self.solid.edges[first.edge].curve.point(near.t);
-        // The left of every edge that comes as near. Two edges that meet at
-        // the nearest vertex count together, which gives the side at a corner.
+        // This close, the point is on the left of the nearest edge or on its
+        // right. Two edges that meet at the nearest vertex count together.
         let mut left = [0.0; 3];
         for (other, u) in &found {
             let same = other.gap - near.gap <= 1e-9 + 1e-7 * near.gap;
@@ -277,15 +304,8 @@ impl<'a> Read<'a> {
     /// normal there.
     pub fn inside(&self, face: usize) -> Option<(V, V)> {
         let f = &self.solid.faces[face];
-        let mut best: Option<(f64, V, V)> = None;
-        let real: Vec<Use> = f
-            .loops
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|u| !self.is_seam(face, u.edge))
-            .collect();
-        if real.is_empty() {
+        let mut uses = f.loops.iter().flatten();
+        if uses.all(|u| self.is_seam(face, u.edge)) {
             // A closed face, cut only along seams or not at all.
             let q = match f.loops.iter().flatten().next() {
                 Some(u) => {
@@ -303,51 +323,14 @@ impl<'a> Read<'a> {
             };
             return Some((q, self.normal(face, q)));
         }
-        let size = self.boxes[face].size();
-        let take = real.len().min(12);
-        for k in 0..take {
-            let u = real[k * real.len() / take];
-            let e = &self.solid.edges[u.edge];
-            for share in [0.5, 0.31] {
-                let t = e.range[0] + share * (e.range[1] - e.range[0]);
-                let Some(tangent) = e.curve.tangent(t) else {
-                    continue;
-                };
-                let at = e.curve.point(t);
-                let n = self.normal(face, at);
-                let tangent = if u.forward {
-                    tangent
-                } else {
-                    mul(tangent, -1.0)
-                };
-                let Some(left) = unit(cross(n, tangent)) else {
-                    continue;
-                };
-                let mut reach = 0.35 * size;
-                for _ in 0..22 {
-                    let foot = f.surface.foot(along(at, left, reach), None);
-                    let q = f.surface.point(foot.uv);
-                    if !foot.border
-                        && dist(q, at) > 0.3 * reach
-                        && self.place(face, q, 0.0) == Place::In
-                    {
-                        let gap = real
-                            .iter()
-                            .map(|u| self.chords[u.edge].nearest(q).0)
-                            .fold(f64::INFINITY, f64::min);
-                        if best.as_ref().is_none_or(|b| gap > b.0) {
-                            best = Some((gap, q, self.normal(face, q)));
-                        }
-                        break;
-                    }
-                    reach *= 0.55;
-                }
-            }
-            if best.as_ref().is_some_and(|b| b.0 > 0.05 * size) {
-                break;
-            }
-        }
-        best.map(|(_, q, n)| (q, n))
+        let sides: Vec<Side> = f
+            .loops
+            .iter()
+            .flatten()
+            .map(|u| (u.edge, u.forward))
+            .collect();
+        let q = self.chart(face).interior(&sides)?;
+        Some((q, self.normal(face, q)))
     }
 
     /// Whether separate sheets of the boundary meet at a point: faces there

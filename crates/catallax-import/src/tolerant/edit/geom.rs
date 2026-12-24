@@ -419,7 +419,7 @@ impl Curve {
             Self::Line { .. } => return vec![range[0], range[1]],
             Self::Ellipse { a, b, .. } => {
                 let r = a.max(*b);
-                let step = 2.0 * libm::acos((1.0 - sag / r).clamp(0.0, 0.93));
+                let step = 2.0 * libm::acos((1.0 - sag / r).clamp(0.93, 1.0 - 1e-12));
                 let n = ((range[1] - range[0]) / step).ceil().max(2.0) as usize;
                 return (0..=n)
                     .map(|i| range[0] + (range[1] - range[0]) * i as f64 / n as f64)

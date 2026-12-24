@@ -1038,9 +1038,10 @@ fn source_pair(
     // remains on the active caller/optional-proof counter.
     charge_face(a, dec)?;
     charge_face(b, dec)?;
-    crate::intersect::check_solid(&Solid {
+    crate::intersect::check_pair_by_surfaces(&Solid {
         name: solid.to_owned(),
         faces: vec![a.clone(), b.clone()],
+        voids: Vec::new(),
     })
     .map_err(Into::into)
 }
@@ -1661,6 +1662,7 @@ pub(super) fn surface_sheet(
         solids: vec![Solid {
             name: model.name.clone(),
             faces: shell.faces.clone(),
+            voids: Vec::new(),
         }],
         surface_models: Vec::new(),
     }))

@@ -103,6 +103,9 @@ pub fn apply_source(
     // Every attempt below may rebuild rounded vertices and edges on their
     // exact carriers; see `build::derived`.
     let _rebuild = crate::build::derived::scope();
+    // The faces are checked before the repairs and again by the build. Their
+    // pairs are proved once.
+    let _verdicts = crate::intersect::verdict_scope();
     let sha = sha256_hex(source);
     let mut candidate = model.clone();
     let exact = format.read(source).and_then(|file| {
@@ -220,29 +223,37 @@ pub fn apply_source(
         .ok()
         .map(|file| (file, Rational::zero(), None));
     let cleaned = cleaned.map(|(file, moved, feature)| (file, moved, Some(feature)));
-    for (file, moved, feature) in written.into_iter().chain(cleaned) {
-        if format != SourceFormat::Step {
-            break;
-        }
-        let Some(tolerances) = refit_file(&file, source, &moved) else {
-            continue;
-        };
-        let mut candidate = model.clone();
-        if let Ok(imported) = apply_file(
-            &mut candidate,
-            file,
-            &sha,
-            name,
-            options,
-            decisions,
-            step,
-            Attempt::Refitted {
-                tolerances,
-                cleaned: feature.map(|feature| (moved, feature)),
-            },
-        ) {
-            *model = candidate;
-            return Ok(imported);
+    let readings: Vec<_> = written.into_iter().chain(cleaned).collect();
+    // Vertices that no refitted flat or cylinder holds are placed where their
+    // edges and faces meet, once keeping every vertex has failed.
+    for placed in [false, true] {
+        for (file, moved, feature) in &readings {
+            if format != SourceFormat::Step {
+                break;
+            }
+            let attempt = catallax_numbers::refund_on_refusal(|| {
+                let tolerances = refit_file(file, source, moved, placed).ok_or(())?;
+                let mut candidate = model.clone();
+                let imported = apply_file(
+                    &mut candidate,
+                    file.clone(),
+                    &sha,
+                    name,
+                    options,
+                    decisions,
+                    step,
+                    Attempt::Refitted {
+                        tolerances,
+                        cleaned: feature.clone().map(|feature| (moved.clone(), feature)),
+                    },
+                )
+                .map_err(|_| ())?;
+                Ok::<_, ()>((candidate, imported))
+            });
+            if let Ok((candidate, imported)) = attempt {
+                *model = candidate;
+                return Ok(imported);
+            }
         }
     }
     Err(error)
@@ -251,9 +262,15 @@ pub fn apply_source(
 /// Refits every solid of `file` that misses its own vertices, for the builds
 /// of the open scope, and gives the movement of each face. `None` unless every
 /// miss is refitted within the tolerance the file states, counting the distance
-/// a cleanup already `moved` its faces. Refits of an earlier attempt are dropped
-/// first, and none is kept unless every one succeeds.
-fn refit_file(file: &StepFile, source: &[u8], moved: &Rational) -> Option<Vec<FaceTolerance>> {
+/// a cleanup already `moved` its faces. With `placed`, a vertex no refitted
+/// face holds goes where its edges and faces meet. Refits of an earlier attempt
+/// are dropped first, and none is kept unless every one succeeds.
+fn refit_file(
+    file: &StepFile,
+    source: &[u8],
+    moved: &Rational,
+    placed: bool,
+) -> Option<Vec<FaceTolerance>> {
     if !file.surface_models.is_empty() {
         return None;
     }
@@ -261,7 +278,10 @@ fn refit_file(file: &StepFile, source: &[u8], moved: &Rational) -> Option<Vec<Fa
     let missing: Vec<&Solid> = file
         .solids
         .iter()
-        .filter(|solid| crate::build::check_incidence(solid).is_err())
+        .filter(|solid| {
+            crate::build::check_incidence(solid).is_err()
+                || (placed && crate::build::lacks_conics(solid))
+        })
         .collect();
     if missing.is_empty() {
         return None;
@@ -271,7 +291,7 @@ fn refit_file(file: &StepFile, source: &[u8], moved: &Rational) -> Option<Vec<Fa
     let refits = missing
         .into_iter()
         .map(|solid| {
-            let refit = crate::build::refit::refit(solid, &stated, moved, &mut dec)?;
+            let refit = crate::build::refit::refit(solid, &stated, moved, placed, &mut dec)?;
             Some((solid, refit))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -961,6 +981,9 @@ pub fn canonical_bytes(file: &StepFile) -> Vec<u8> {
     for solid in &file.solids {
         out.push_str(&format!("solid {}\n", solid.name));
         canonical_faces(&mut out, &solid.faces);
+        for start in &solid.voids {
+            out.push_str(&format!("void {start}\n"));
+        }
     }
     for surface in &file.surface_models {
         out.push_str(&format!("surface {}\n", surface.name));
@@ -987,6 +1010,7 @@ fn canonical_faces(out: &mut String, faces: &[crate::Face]) {
             ),
             Surface::Sphere(p, r) => format!("sphere {} {r}", placement(p)),
             Surface::Torus(p, a, b) => format!("torus {} {a} {b}", placement(p)),
+            Surface::TorusSheet(p, a, b) => format!("torus-sheet {} {a} {b}", placement(p)),
             Surface::BSpline(s) => format!(
                 "spline {} {} {} {} {} {}|{}",
                 s.geometry.degrees()[0],
@@ -1013,6 +1037,9 @@ fn canonical_faces(out: &mut String, faces: &[crate::Face]) {
                     Curve::Line(o, d) => format!("line {}|{}", v3(o), v3(d)),
                     Curve::Circle(p, r) => format!("circle {} {r}", placement(p)),
                     Curve::Ellipse(p, a, b) => format!("ellipse {} {a} {b}", placement(p)),
+                    Curve::Hyperbola(p, a, b) => {
+                        format!("hyperbola {} {a} {b}", placement(p))
+                    }
                     Curve::BSpline(c) => format!(
                         "spline {} {} {} {}|{}",
                         c.geometry.degree(),

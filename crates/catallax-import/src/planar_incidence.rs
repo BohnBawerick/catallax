@@ -448,6 +448,10 @@ pub(crate) fn prepare(file: &StepFile, sha: &str) -> Result<Prepared, ImportRefu
                 break;
             }
         }
+        // A solid rebuilt from where its faces meet keeps every flat as written.
+        bad = bad
+            && !crate::build::derived::for_faces(&solid.faces, None)
+                .is_some_and(|derived| derived.whole);
         affected.push(bad);
     }
     for (si, solid) in file.solids.iter().enumerate() {

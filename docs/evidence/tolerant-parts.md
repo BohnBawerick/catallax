@@ -72,6 +72,7 @@ A result is written as STEP and read from those bytes. The reader used to place 
 - **Fillets and chamfers.** OpenCASCADE builds a valid body for 247 of the 326 refused fillets and 271 of the 365 refused chamfers, so most of these refusals are limits of this construction and not of the shape. 73 of the chamfers are on exact parts, where picking the edge nearest a point is not supported. In 212 refusals the strip does not end cleanly: it does not reach the face at its end, misses the edge beside it, or meets the next strip at an angle. The outline has a corner of 0.5 to 6 degrees in 108 of these. In 62 more the face at the end leans less than 10 degrees from the edge. The other 42 are not traced.
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Near tangency.** Two faces that almost touch along a long stretch may be refused, as in the two placements of the scan.
+- **The display of a closed spline face.** After a step, a face whose edges start on its border can be drawn too coarsely. The fine display pass reaches its refinement limit there and a coarse one takes over. A rod with such a wall is drawn with 2.5% too little volume. The solid is right, and so is the file.
 - **The gap is measured and not proved.** It is read at four points in every smooth piece of an edge.
 
 ## Next steps

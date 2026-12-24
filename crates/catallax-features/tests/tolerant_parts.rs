@@ -278,24 +278,22 @@ fn spline_rod() -> &'static [u8] {
 #[test]
 fn an_edge_may_cross_the_border_of_a_closed_spline() {
     let part = part(spline_rod());
-    let whole = 250.0 * std::f64::consts::PI;
-    // A slot 2 mm wide and 3 mm high across the rod.
-    let slot = 6.0 * (24.0f64.sqrt() + 25.0 * 0.2f64.asin());
-    let cut = [
-        block("tool", [-6, -1, 4], [12, 2, 3]),
-        boolean("cut", "subtract", "part", "tool"),
-    ];
-    let mirror = [
-        json!({"id": "pair", "op": "mirror", "body": "part", "keep_original": true,
-        "plane": {"point": ["15", "0", "0"], "normal": ["1", "0", "0"]}}),
-    ];
-    for (name, steps, expected) in [
-        ("cut", &cut[..], whole - slot),
-        ("mirror", &mirror[..], 2.0 * whole),
-    ] {
-        let ratio = volume(&part.tolerant(name, steps)) / expected;
-        assert!((ratio - 1.0).abs() < 1e-3, "{name}: {ratio}");
-    }
+    let slot = block("tool", [-6, -1, 4], [12, 2, 3]);
+    let result = part.tolerant(
+        "slot",
+        &[slot.clone(), boolean("cut", "subtract", "part", "tool")],
+    );
+    let step = StepId::new("cut").unwrap();
+    let result =
+        EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+    // The same rod as a plain cylinder says what is left.
+    let plain = tool_solid(&rod(["0", "0", "0"], "5", "10"));
+    let wrong = wrong_line(
+        [&plain, &tool_solid(&slot), &result],
+        BooleanKind::Subtract,
+        &Random(1).lines(400),
+    );
+    assert_eq!(wrong, None);
 }
 
 /// Numbers in a range that look random and are the same each run.

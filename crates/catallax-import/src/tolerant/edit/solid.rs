@@ -627,6 +627,25 @@ impl Solid {
             let pair: Vec<usize> = at[v].iter().copied().collect();
             let [a, b] = pair[..] else { continue };
             let (one, two) = (&self.edges[a], &self.edges[b]);
+            // A path on a closed patch stops at the patch's borders, so an edge
+            // that crosses one stays in two pieces.
+            let borders = users[a].iter().any(|f| {
+                let surface = &self.faces[*f].surface;
+                let Surface::Patch(patch) = &**surface else {
+                    return false;
+                };
+                let closed = patch.closed();
+                (closed[0] || closed[1]) && {
+                    let uv = surface.foot(self.vertices[v].p, None).uv;
+                    (0..2).any(|i| {
+                        let [low, high] = patch.domain()[i];
+                        closed[i] && (uv[i] - low).min(high - uv[i]) < 1e-6 * (high - low)
+                    })
+                }
+            });
+            if borders {
+                continue;
+            }
             if one.curve != two.curve || {
                 let (mut x, mut y) = (users[a].clone(), users[b].clone());
                 x.sort_unstable();

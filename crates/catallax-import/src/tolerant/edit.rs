@@ -290,6 +290,7 @@ impl EditSolid {
     /// Writes the body and opens it from the written bytes.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
         let written = write::step(&self.solid, dec)?;
+        if std::env::var("DEBUG").is_ok() { eprintln!("written {} bytes used {}", written.bytes.len(), catallax_numbers::current_operation_work().used); }
         let sha256 = crate::sha256_hex(&written.bytes);
         let native = admission::import_step(
             &written.bytes,
@@ -298,6 +299,7 @@ impl EditSolid {
             dec,
         )
         .map_err(from_import)?;
+        if std::env::var("DEBUG").is_ok() { eprintln!("admitted used {}", catallax_numbers::current_operation_work().used); }
         if let Some((_, failure)) = native.body_failures().next() {
             return Err(from_import(failure.error.clone()));
         }

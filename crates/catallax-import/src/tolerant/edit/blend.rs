@@ -20,6 +20,9 @@ use super::roots::bisect;
 use super::section::{between, has_closed_form, sections};
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 
+/// How far a fitted strip may stray from its sections, in millimetres.
+const FIT: f64 = 2e-6;
+
 /// What replaces a chosen edge.
 #[derive(Clone, Copy, Debug)]
 pub enum Blend {
@@ -572,7 +575,7 @@ fn fitted(
                     off = off.max((have[k] - want[k]).abs());
                 }
             }
-            if off > 5e-7 {
+            if off > FIT {
                 more.push(node(0.5 * (pair[0].t + pair[1].t)).ok_or_else(lost)?);
                 grown = true;
             }
@@ -1247,6 +1250,13 @@ fn cap_on(
     }
     place.take(near);
     let place = place.grown(0.5 * place.size() + 0.1 * kind.reach());
+    if let Surface::Patch(patch) = strip {
+        return across(patch, end, ends)
+            .map(|(curve, range)| (curve, range, false))
+            .ok_or_else(|| {
+                kind.end("the strip does not meet the face at its end along one curve")
+            });
+    }
     if !has_closed_form(strip, end, &place) {
         return between(strip, end, ends, near, dec)?
             .map(|s| (s.curve, s.range, false))
@@ -1279,4 +1289,60 @@ fn cap_on(
     }
     best.map(|(_, curve, range, turned)| (curve, range, turned))
         .ok_or_else(|| kind.end("the strip does not meet the face at its end along one curve"))
+}
+
+/// The curve a fitted strip shares with the face at its end, read along the
+/// strip at each place across it.
+fn across(strip: &Patch, end: &Surface, ends: [V; 2]) -> Option<(Curve, [f64; 2])> {
+    let [[low, high], _] = strip.domain();
+    let first = Surface::Patch(strip.clone()).foot(ends[0], None).uv[0];
+    let last = Surface::Patch(strip.clone()).foot(ends[1], None).uv[0];
+    let at = |v: f64| -> Option<Node<3>> {
+        let mut t = first + v * (last - first);
+        for _ in 0..40 {
+            let (p, dt, _) = strip.at([t, v]);
+            let foot = end.foot(p, None);
+            let slope = dot(foot.normal, dt);
+            if slope.abs() < 1e-9 {
+                return None;
+            }
+            let next = (t - foot.signed / slope).clamp(low, high);
+            let moved = (next - t).abs();
+            t = next;
+            if moved < 1e-14 * (1.0 + t.abs()) {
+                break;
+            }
+        }
+        let (p, dt, dv) = strip.at([t, v]);
+        let foot = end.foot(p, None);
+        if foot.signed.abs() > 1e-7 {
+            return None;
+        }
+        let run = -dot(foot.normal, dv) / dot(foot.normal, dt);
+        let d = add(mul(dt, run), dv);
+        Some(Node { t: v, p, d: [d, d] })
+    };
+    let mut nodes = (0..=4)
+        .map(|k| at(f64::from(k) / 4.0))
+        .collect::<Option<Vec<_>>>()?;
+    for _ in 0..7 {
+        let fit = Spline::hermite(&nodes);
+        let mut more = Vec::with_capacity(nodes.len());
+        let mut grown = false;
+        for pair in nodes.windows(2) {
+            more.push(pair[0]);
+            let middle = 0.5 * (pair[0].t + pair[1].t);
+            let want = at(middle)?;
+            if dist(fit.at(middle).0, want.p) > FIT {
+                more.push(want);
+                grown = true;
+            }
+        }
+        more.push(nodes[nodes.len() - 1]);
+        if !grown {
+            return Some((Curve::Spline(fit), [0.0, 1.0]));
+        }
+        nodes = more;
+    }
+    None
 }

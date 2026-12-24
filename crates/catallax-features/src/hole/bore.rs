@@ -11,30 +11,17 @@
 //! rational rotation nearest the drilling direction, which is within 1e-15
 //! of it. That is far inside the tolerance of any face it is square to.
 //!
-//! # What is free
+//! # Where the tool is
 //!
-//! Three things about the tool are choices that do not change the hole. Each
-//! is made so that the tool crosses the body cleanly:
+//! The tool is where the hole was put and has the size it was given. Two
+//! things about it are free, because neither changes the hole: how far it goes
+//! on outside the body, and where the seams of its round faces are. The seams
+//! are turned to the middle of the widest gap between the places where a seam
+//! cannot be ([`seam`]).
 //!
-//! - Where the tool is outside the material. The way in goes on past the
-//!   body, a countersink's cone goes on above the face it starts in, and a
-//!   floor in the plane of a face the tool leaves the body through goes past
-//!   that face.
-//! - Where the seams of the tool's round faces are. They are turned to the
-//!   middle of the widest gap between the places where a seam cannot be
-//!   ([`seam`]).
-//! - Where a wall is in the wall of a bore the body already has. There is
-//!   nothing to cut there, so the tool's wall runs just inside the old one.
-//!
-//! # A surface the hole shares with the body
-//!
-//! A wall can also go on past the end of the old bore it lies in, and a floor
-//! can lie in the plane of a floor beside it. The two surfaces are then one,
-//! and the tolerant Boolean has no rule for two faces on one surface whose
-//! boundaries cross. Such a surface of the tool is set off from the body's by
-//! [`CLEAR`] and the tolerances there, to the side that leaves no ledge. That
-//! is the smallest step the Boolean's own decisions can see. The hole is off
-//! its size by that much there.
+//! A wall in the wall of a bore the body already has, or a floor in the plane
+//! of a face beside it, is one surface with the body's. The Boolean has to
+//! have an answer for that. The tool is never set off from it.
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_recipe::{BooleanKind, HolePart};
@@ -49,10 +36,6 @@ use catallax_topology::{
 use super::HoleTool;
 pub use crate::boolean_tolerant::stock::{Admit, Stock};
 use crate::boolean_tolerant::{Round, Sections, ToolShell, measured_round};
-
-/// What two surfaces are kept apart by beyond their own tolerances, in
-/// millimetres.
-const CLEAR: f64 = 1e-5;
 
 /// Precision of the tool's irrational sizes and of half a turn, in bits: what
 /// admission encloses at.
@@ -275,223 +258,40 @@ fn bands(tool: &HoleTool, dec: &mut Decider) -> Result<Vec<Band>, Refusal> {
     Ok(made)
 }
 
-/// Where the body is along the tool's axis, and what the tool is moved clear
-/// of. All lengths are in millimetres.
-struct Around {
-    /// The least and the greatest depth of any part of the body.
-    span: [f64; 2],
-    /// Planes square to the axis: the depth, whether the tool leaves the
-    /// material there, and how far apart two planes have to be to be two.
-    planes: Vec<(f64, bool, f64)>,
-    /// Bores on the axis: the radius, and the same length.
-    bores: Vec<(f64, f64)>,
-    /// The length that is clear of every tolerance of the body.
-    step: f64,
+/// The least and the greatest depth of any part of the body along the tool's
+/// axis, in millimetres.
+fn span(stock: &Stock<'_>, frame: &Frame, dec: &mut Decider) -> Result<[f64; 2], Refusal> {
+    let (origin, axis) = (near(&frame.origin), near(&frame.axis));
+    let body = catallax_topology::numerical::tolerance::BodyFrame::of(stock.definition, dec)?;
+    let centre = near(&body.centre);
+    let middle = dot(std::array::from_fn(|i| centre[i] - origin[i]), axis);
+    // The box of the body is at most this far from its middle.
+    let reach = body.extent_mm.to_f64_nearest() * 3.0f64.sqrt() / 2.0;
+    let span = [middle - reach, middle + reach];
+    if span.iter().all(|end| end.is_finite()) {
+        Ok(span)
+    } else {
+        Err(refuse(
+            "hole.numerical-frame",
+            "the body has no finite size",
+        ))
+    }
 }
 
-impl Around {
-    fn read(stock: &Stock<'_>, frame: &Frame, dec: &mut Decider) -> Result<Self, Refusal> {
-        let definition = stock.definition;
-        dec.charge_work((definition.vertices.len() + definition.faces.len()) as u64)?;
-        let (origin, axis) = (near(&frame.origin), near(&frame.axis));
-        let depth = |p: V| dot(std::array::from_fn(|i| p[i] - origin[i]), axis);
-        let mut span = [f64::INFINITY, f64::NEG_INFINITY];
-        let mut size = 0.0f64;
-        for frame_point in catallax_topology::numerical::tolerance::BodyFrame::of(definition, dec)
-            .map(|body| {
-                let half = body.extent_mm.to_f64_nearest();
-                (near(&body.centre), half)
-            })
-            .into_iter()
-        {
-            // The box of the body is at most this far from its middle.
-            let (centre, extent) = frame_point;
-            let reach = extent * 3.0f64.sqrt() / 2.0;
-            size = extent;
-            span = [depth(centre) - reach, depth(centre) + reach];
-        }
-        if !(span[0].is_finite() && span[1].is_finite()) {
-            return Err(refuse(
-                "hole.numerical-frame",
-                "the body has no finite size",
-            ));
-        }
-        let vector = |v: &Vector3, dec: &mut Decider| -> Result<Option<V>, Refusal> {
-            Ok(unit([
-                rational(&v.x, dec)?.to_f64_nearest(),
-                rational(&v.y, dec)?.to_f64_nearest(),
-                rational(&v.z, dec)?.to_f64_nearest(),
-            ]))
-        };
-        let place = |p: &Point3, dec: &mut Decider| -> Result<V, Refusal> {
-            Ok([
-                rational(&p.x, dec)?.to_f64_nearest(),
-                rational(&p.y, dec)?.to_f64_nearest(),
-                rational(&p.z, dec)?.to_f64_nearest(),
-            ])
-        };
-        let mut planes = Vec::new();
-        let mut bores = Vec::new();
-        for face in &definition.faces {
-            let slack = 1e-6
-                + 4.0
-                    * face
-                        .loops
-                        .iter()
-                        .flatten()
-                        .map(|trim| stock.edge_tolerance(&definition.edges[trim.edge].key))
-                        .fold(0.0, f64::max);
-            let side = if face.sense == Sense::Same { 1.0 } else { -1.0 };
-            match &face.surface {
-                Surface::Plane(plane) => {
-                    let Some(normal) = vector(&plane.normal, dec)? else {
-                        continue;
-                    };
-                    let square = dot(normal, axis);
-                    if square.abs() > 1.0 - 1e-12 {
-                        planes.push((
-                            depth(place(&plane.origin, dec)?),
-                            square * side > 0.0,
-                            slack,
-                        ));
-                    }
-                }
-                Surface::Cylinder(cylinder) if side < 0.0 => {
-                    let Some(own) = vector(&cylinder.axis, dec)? else {
-                        continue;
-                    };
-                    let at = place(&cylinder.origin, dec)?;
-                    let from: V = std::array::from_fn(|i| at[i] - origin[i]);
-                    let off = cross(from, axis);
-                    let tilt = cross(own, axis);
-                    if dot(tilt, tilt).sqrt() * size <= slack && dot(off, off).sqrt() <= slack {
-                        bores.push((
-                            rational(&cylinder.radius_sq, dec)?.to_f64_nearest().sqrt(),
-                            slack,
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(Self {
-            span,
-            planes,
-            bores,
-            step: CLEAR + 8.0 * stock.largest_mm(),
-        })
+/// Ends the tool a little outside the body, where it goes on for ever.
+fn trim_ends(bands: &mut [Band], span: [f64; 2]) -> Result<(), Refusal> {
+    let widest = bands
+        .iter()
+        .map(|band| band.radius[0].to_f64_nearest())
+        .fold(0.0, f64::max);
+    let margin = 1.0 + widest;
+    let first = &mut bands[0];
+    first.depth[0] = exact(span[0] - margin)?.min(&first.depth[1] - &exact(margin)?);
+    let last = bands.last_mut().expect("a band");
+    if last.end.is_empty() && !last.radius[1].is_zero() {
+        last.depth[1] = exact(span[1] + margin)?.max(&last.depth[0] + &exact(margin)?);
     }
-
-    /// Cuts the tool to the body's length and moves it clear of what it
-    /// would only touch.
-    ///
-    /// Returns the bands whose wall lies in an old one. Such a wall is taken
-    /// just inside the old one, or just outside it with `widen`.
-    fn clear(&self, bands: &mut [Band], widen: bool) -> Result<Vec<usize>, Refusal> {
-        let mut shared = Vec::new();
-        // The rim of a countersink: the cone goes on above the face.
-        for i in 1..bands.len() {
-            let (before, after) = bands.split_at_mut(i);
-            let (above, cone) = (&mut before[i - 1], &mut after[0]);
-            if above.round()
-                && above.end.is_empty()
-                && !cone.round()
-                && cone.radius[0] > cone.radius[1]
-                && cone.parts[0].0 == HolePart::Countersink
-            {
-                // On a round face the rim goes in and out of the face, so it is
-                // taken far enough above it to cross at a clear angle.
-                let at = cone.depth[0].to_f64_nearest();
-                let slack = self
-                    .planes
-                    .iter()
-                    .filter(|(plane, _, slack)| (plane - at).abs() <= *slack)
-                    .map(|(_, _, slack)| slack + CLEAR)
-                    .fold(CLEAR, f64::max);
-                let step = exact(slack.max(2e-3 * cone.radius[0].to_f64_nearest()))?;
-                let slope =
-                    &(&cone.radius[0] - &cone.radius[1]) / &(&cone.depth[1] - &cone.depth[0]);
-                let depth = &cone.depth[0] - &step;
-                let radius = &cone.radius[0] + &(&slope * &step);
-                above.depth[1] = depth.clone();
-                above.end = vec![HolePart::Countersink];
-                cone.depth[0] = depth;
-                cone.radius[0] = radius;
-            }
-        }
-        // Rings, shoulders and floors in the plane of a face.
-        let last = bands.len() - 1;
-        for i in 0..bands.len() {
-            let tip = bands[i].radius[1].is_zero();
-            if tip {
-                continue;
-            }
-            let depth = bands[i].depth[1].to_f64_nearest();
-            let Some((_, leaves, slack)) = self
-                .planes
-                .iter()
-                .find(|(plane, _, slack)| (plane - depth).abs() <= *slack)
-            else {
-                continue;
-            };
-            let by = exact(slack + CLEAR)?;
-            let moved = if *leaves {
-                &bands[i].depth[1] + &by
-            } else {
-                &bands[i].depth[1] - &by
-            };
-            if moved <= bands[i].depth[0] || (i < last && moved >= bands[i + 1].depth[1]) {
-                continue;
-            }
-            bands[i].depth[1] = moved.clone();
-            if i < last {
-                bands[i + 1].depth[0] = moved;
-            }
-        }
-        for i in 0..bands.len() {
-            if !bands[i].round() {
-                continue;
-            }
-            let radius = bands[i].radius[0].to_f64_nearest();
-            let Some(slack) = self
-                .bores
-                .iter()
-                .filter(|(bore, slack)| (bore - radius).abs() <= *slack)
-                .map(|(_, slack)| *slack)
-                .reduce(f64::max)
-            else {
-                continue;
-            };
-            shared.push(i);
-            let by = exact(slack + CLEAR)?;
-            let old = bands[i].radius[0].clone();
-            let new = if widen { &old + &by } else { &old - &by };
-            if new <= Rational::zero() {
-                continue;
-            }
-            // A cone that meets the wall goes on meeting it.
-            if i > 0 && !bands[i - 1].round() && bands[i - 1].radius[1] == old {
-                bands[i - 1].radius[1] = new.clone();
-            }
-            if i < last && !bands[i + 1].round() && bands[i + 1].radius[0] == old {
-                bands[i + 1].radius[0] = new.clone();
-            }
-            bands[i].radius = [new.clone(), new];
-        }
-        // The ends outside the body.
-        let widest = bands
-            .iter()
-            .map(|band| band.radius[0].to_f64_nearest())
-            .fold(0.0, f64::max);
-        let margin = 1.0 + widest;
-        let start = exact(self.span[0] - margin)?.min(&bands[0].depth[1] - &exact(margin)?);
-        bands[0].depth[0] = start;
-        if bands[last].end.is_empty() && !bands[last].radius[1].is_zero() {
-            let end = exact(self.span[1] + margin)?.max(&bands[last].depth[0] + &exact(margin)?);
-            bands[last].depth[1] = end;
-        }
-        Ok(shared)
-    }
+    Ok(())
 }
 
 /// The tables of the tool while it is written.
@@ -818,50 +618,25 @@ pub fn bore(
     tool: &HoleTool,
     dec: &mut Decider,
 ) -> Result<super::through_tolerant::Drilled, Refusal> {
-    // A wall in an old bore's wall has nothing to cut there and leaves the old
-    // one as it is. Some of the new wall is left where it goes on past the old
-    // one. Both are then one wall, just outside the old one.
-    match cut(stock, key, tool, false, dec)? {
-        Some(drilled) => Ok(drilled),
-        None => Ok(cut(stock, key, tool, true, dec)?.expect("no wall is idle")),
-    }
-}
-
-/// Cuts the tool with the walls it shares with an old bore just inside that
-/// bore, or just outside it with `widen`. `None` where a wall inside the bore
-/// would still be in the result.
-fn cut(
-    stock: &Stock<'_>,
-    key: &str,
-    tool: &HoleTool,
-    widen: bool,
-    dec: &mut Decider,
-) -> Result<Option<super::through_tolerant::Drilled>, Refusal> {
     let frame = Frame::of(tool, 0.0, dec)?;
     let mut bands = bands(tool, dec)?;
-    let around = Around::read(stock, &frame, dec)?;
-    let shared = around.clear(&mut bands, widen)?;
-    let band_of =
-        |key: &str| -> Option<usize> { key.strip_prefix("wall/")?.split('/').next()?.parse().ok() };
+    trim_ends(&mut bands, span(stock, &frame, dec)?)?;
+    let least = 16.0 * stock.largest_mm();
     let round = Round {
         tool: &|turn| {
             let mut dec = Decider::default();
             Ok(shell(&Frame::of(tool, turn, &mut dec)?, &bands))
         },
         seam: &|sections| seam(&frame, sections),
-        idle: &|key| !widen && band_of(key).is_some_and(|band| shared.contains(&band)),
     };
-    let Some(built) = measured_round(
+    let built = measured_round(
         stock,
         &round,
         BooleanKind::Subtract,
         key,
         &|_| Vec::new(),
         dec,
-    )?
-    else {
-        return Ok(None);
-    };
+    )?;
     let definition = built.body.definition();
     let (origin, axis) = (near(&frame.origin), near(&frame.axis));
     let mut walls = Vec::new();
@@ -912,7 +687,7 @@ fn cut(
             .iter()
             .filter(|(_, depth)| {
                 let [low, high] = depth.each_ref().map(Rational::to_f64_nearest);
-                span[1].min(high) - span[0].max(low) > 2.0 * around.step
+                span[1].min(high) - span[0].max(low) > least
             })
             .map(|(part, _)| *part)
             .collect();
@@ -947,12 +722,12 @@ fn cut(
             Some((face.key.clone(), (*whole).to_owned()))
         })
         .collect();
-    Ok(Some(super::through_tolerant::Drilled {
+    Ok(super::through_tolerant::Drilled {
         body: built.body,
         walls,
         pieces,
         parts,
         stages: Default::default(),
         boxes: 0,
-    }))
+    })
 }

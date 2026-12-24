@@ -431,8 +431,6 @@ pub(crate) struct Round<'a> {
     pub tool: &'a dyn Fn(f64) -> Result<ToolShell, Refusal>,
     /// How far the seams have to turn to be clear of what the bodies share.
     pub seam: &'a dyn Fn(&Sections) -> Option<f64>,
-    /// Whether a face of the tool, by its key, is one that has nothing to cut.
-    pub idle: &'a dyn Fn(&str) -> bool,
 }
 
 /// What [`combine`] comes to.
@@ -440,12 +438,9 @@ enum Combined {
     Built(Built),
     /// The tool's seams have to be turned by this angle first.
     Turned(f64),
-    /// A face of the tool that was to have nothing to cut is in the result.
-    Busy,
 }
 
-/// The Boolean with a round tool. `None` where an idle face of the tool
-/// would be left in the result.
+/// The Boolean with a round tool.
 ///
 /// A seam is a line of the chart and no edge of the body, so where the two
 /// bodies meet does not depend on it. The curves they share are found first,
@@ -458,7 +453,7 @@ pub(crate) fn measured_round(
     key: &str,
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
-) -> Result<Option<Built>, Refusal> {
+) -> Result<Built, Refusal> {
     let mut turn = None;
     loop {
         let tool = (round.tool)(turn.unwrap_or(0.0))?;
@@ -471,8 +466,7 @@ pub(crate) fn measured_round(
             origins,
             dec,
         )? {
-            Combined::Built(built) => return Ok(Some(built)),
-            Combined::Busy => return Ok(None),
+            Combined::Built(built) => return Ok(built),
             Combined::Turned(by) => turn = Some(by),
         }
     }
@@ -1092,13 +1086,6 @@ fn combine(
     };
     let flipped = |region: &Region| kind == BooleanKind::Subtract && region.side == Side::Tool;
     let kept: Vec<&Region> = found.iter().filter(|region| keep(region)).collect();
-    if let Some((round, _)) = round
-        && kept
-            .iter()
-            .any(|region| region.side == Side::Tool && (round.idle)(&tool.faces[region.face].key))
-    {
-        return Ok(Combined::Busy);
-    }
     if kept.iter().all(|region| region.side == Side::Target)
         && found
             .iter()

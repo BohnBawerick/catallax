@@ -45,6 +45,9 @@ struct Reading {
     signed: f64,
     slope: Option<f64>,
     speed: f64,
+    /// How far the parameter may go before the distance can turn in a way that
+    /// its value and slope here do not show.
+    smooth: f64,
 }
 
 /// The meetings of a curve with a surface's whole extent, in order. A curve
@@ -55,8 +58,9 @@ struct Reading {
 /// A signed distance changes no faster than the length of the path, so a
 /// stretch is clear when its ends are farther from the surface than its
 /// length reaches (Hart, "Sphere tracing", 1996, uses the same bound for a
-/// ray). What is left is halved until the cubic through its ends, with their
-/// slopes, also gives its middle; the cubic then says where the distance
+/// ray). What is left is halved until the distance is smooth over it, which the
+/// surface says ([`Surface::smooth_way`]), and the cubic through its ends, with
+/// their slopes, also gives its middle; the cubic then says where the distance
 /// turns. No size of a feature is assumed, so none is too small to find.
 pub(crate) fn crossings(
     curve: &Curve,
@@ -104,6 +108,7 @@ pub(crate) fn crossings(
             signed: foot.signed,
             slope: normal.map(|n| dot(n, d)),
             speed: norm(d),
+            smooth: surface.smooth_way(p, d, foot.uv),
         }
     };
     let starts = match curve {
@@ -145,7 +150,10 @@ pub(crate) fn crossings(
         }
         // Shorter than the tolerance, a stretch has one side or none.
         let small = half.is_nan() || half <= 0.5 * tol;
-        if let [Some(da), Some(dm), Some(db)] = [a.slope, m.slope, b.slope] {
+        // Three readings speak for no more than the way over which the distance
+        // is smooth: past the tip of a cone it may dip and come back.
+        let smooth = step <= 2.0 * a.smooth.min(m.smooth).min(b.smooth);
+        if let ([Some(da), Some(dm), Some(db)], true) = ([a.slope, m.slope, b.slope], smooth) {
             // The cubic's controls, and how far the middle is off it.
             let c = [
                 a.signed,
@@ -312,4 +320,37 @@ pub(crate) fn bisect(
         }
     }
     Some(0.5 * (a + b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tolerant::edit::geom::Frame;
+
+    /// A line that dips into a cone for a seventh of a millimetre just below
+    /// its tip, in a stretch of five millimetres.
+    #[test]
+    fn a_dip_beside_a_tip_is_found() {
+        let f = Frame {
+            o: [0.0, 0.0, 3.0],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, -1.0, 0.0],
+            z: [0.0, 0.0, -1.0],
+        };
+        let cone = Surface::Cone {
+            f,
+            r: 0.0,
+            slope: 0.74,
+        };
+        let line = Curve::Line {
+            o: [-0.374_996, 0.316_198, 2.431_546],
+            d: [-0.436_4, 0.571_7, -0.694_1],
+        };
+        let dec = &mut Decider::default();
+        for range in [[-0.818_6, 4.348_6], [-0.818_6, 40.0], [-9.0, 4.0]] {
+            let hits = crossings(&line, range, &cone, 1e-7, dec).unwrap();
+            let below = hits.iter().filter(|hit| hit.t > -0.8);
+            assert_eq!(below.filter(|hit| hit.through).count(), 2, "{hits:?}");
+        }
+    }
 }

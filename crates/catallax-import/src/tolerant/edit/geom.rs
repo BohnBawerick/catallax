@@ -1211,6 +1211,60 @@ impl Surface {
             },
         }
     }
+    /// How far a parameter may go from a point that moves by `d` for each unit
+    /// of it before the distance from this surface can turn in a way that it
+    /// does not show at the point. The distance bends at an axis or a centre,
+    /// and is smooth over as long a way as the point is from it. On a spline it
+    /// is smooth while the foot is in one span. `uv` is the foot.
+    pub fn smooth_way(&self, p: V, d: V, uv: Uv) -> f64 {
+        let speed = norm(d).max(1e-300);
+        let axis = |f: &Frame| {
+            let l = f.local(p);
+            l[0].hypot(l[1])
+        };
+        // The spans the foot goes through, by its speed in each parameter.
+        let spans = |knots: &[f64], domain: [f64; 2], t: f64, along: V| {
+            let own = dot(along, along);
+            let rate = dot(d, along).abs() / own.max(1e-300);
+            let inner = |k: &&f64| **k > domain[0] && **k < domain[1];
+            let low = knots.iter().filter(inner).filter(|k| **k <= t);
+            let high = knots.iter().filter(inner).find(|k| **k > t);
+            let low = low.copied().fold(domain[0], f64::max);
+            (high.copied().unwrap_or(domain[1]) - low) / rate.max(1e-300)
+        };
+        match self {
+            Self::Plane(_) => f64::INFINITY,
+            Self::Cylinder { f, .. } | Self::Cone { f, .. } => axis(f) / speed,
+            Self::Sphere { f, .. } => dist(p, f.o) / speed,
+            Self::Torus { f, major, .. } => {
+                let l = f.local(p);
+                let ring = (l[0].hypot(l[1]) - major).hypot(l[2]);
+                axis(f).min(ring) / speed
+            }
+            Self::Patch(patch) => {
+                let (_, du, dv) = patch.at(uv);
+                let domain = patch.domain();
+                spans(&patch.knots[0], domain[0], uv[0], du).min(spans(
+                    &patch.knots[1],
+                    domain[1],
+                    uv[1],
+                    dv,
+                ))
+            }
+            Self::Revolution { curve, f, range } => {
+                let (_, _, dv) = self.at(uv);
+                let own = match &**curve {
+                    Curve::Spline(s) => spans(&s.knots, *range, uv[1], dv),
+                    // An arc by its own radius, or a quarter of what it covers.
+                    other => {
+                        let long = other.length(*range);
+                        other.radius().unwrap_or(long).min(long) / speed
+                    }
+                };
+                own.min(axis(f) / speed)
+            }
+        }
+    }
     /// Whether the motion that carries a line or a circle along itself carries
     /// this surface along itself too. All that is made square to the curve from
     /// such surfaces is the same at each of its points. `long` is the length of

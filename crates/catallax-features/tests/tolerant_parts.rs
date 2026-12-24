@@ -14,6 +14,9 @@ use catallax_recipe::{Recipe, StepId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+/// The names of the top and front faces in each file.
+const NUMERICAL_FACES: [&str; 2] = ["#127", "#139"];
+const SAMPLED_FACES: [&str; 2] = ["#136", "#148"];
 const NUMERICAL: &[u8] = include_bytes!("fixtures/bored-block.step");
 const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
@@ -99,31 +102,6 @@ fn edge(faces: [&str; 2]) -> Value {
     json!([{"between": faces.map(|key| json!({"step": "part", "role": {"imported": {"key": key}}}))}])
 }
 
-/// The name of the part's plane face that a point is on.
-fn face_at(part: &Part, normal: [f64; 3], p: [f64; 3]) -> String {
-    let source = part.opened.source().bodies()[0]
-        .materialize(&mut Decider::default())
-        .unwrap()
-        .into_owned();
-    source
-        .shells()
-        .iter()
-        .flat_map(|shell| &shell.faces)
-        .find(|face| match &face.surface {
-            catallax_import::Surface::Plane(plane) => {
-                let f = |v: &[Rational; 3]| v.each_ref().map(Rational::to_f64_nearest);
-                let (o, n) = (f(&plane.origin), f(&plane.axis));
-                let along: f64 = (0..3).map(|i| n[i] * normal[i]).sum();
-                let off: f64 = (0..3).map(|i| (p[i] - o[i]) * n[i]).sum();
-                along.abs() > 0.999 && off.abs() < 0.01
-            }
-            _ => false,
-        })
-        .unwrap()
-        .name
-        .clone()
-}
-
 /// The volume inside the display mesh, which is close on these parts.
 fn volume(result: &TolerantEvaluation) -> f64 {
     let opened = result.opened();
@@ -160,15 +138,16 @@ fn volume(result: &TolerantEvaluation) -> f64 {
 
 #[test]
 fn a_part_with_a_loose_corner_takes_every_feature() {
-    for (which, bytes) in [("numerical", NUMERICAL), ("sampled", SAMPLED)] {
+    for (which, bytes, faces) in [
+        ("numerical", NUMERICAL, NUMERICAL_FACES),
+        ("sampled", SAMPLED, SAMPLED_FACES),
+    ] {
         let part = part(bytes);
         assert!(match part.opened.body(0) {
             Some(BodyView::Numerical(_)) => which == "numerical",
             Some(BodyView::Tolerant { .. }) => which == "sampled",
             _ => false,
         });
-        let top = face_at(&part, [0.0, 0.0, 1.0], [5.0, 5.0, 6.0]);
-        let front = face_at(&part, [0.0, 1.0, 0.0], [0.0, -8.0, 3.0]);
         let cut = [
             block("tool", [5, -9, 3], [3, 4, 4]),
             boolean("cut", "subtract", "part", "tool"),
@@ -178,9 +157,9 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             boolean("boss", "union", "part", "tool"),
         ];
         let fillet = [json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
-            "edges": edge([&top, &front])})];
+            "edges": edge(faces)})];
         let chamfer = [json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "1",
-            "edges": edge([&top, &front])})];
+            "edges": edge(faces)})];
         let mirror = [json!({"id": "pair", "op": "mirror", "body": "part", "keep_original": true,
             "plane": {"point": ["15", "0", "0"], "normal": ["1", "0", "0"]}})];
         let pattern = [json!({"id": "row", "op": "pattern", "body": "part",
@@ -213,7 +192,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             )
             .unwrap();
             assert_eq!(again.bodies().len(), lumps);
-            let faces = |opened: &OpenedStep| -> Vec<String> {
+            let face_names = |opened: &OpenedStep| -> Vec<String> {
                 opened
                     .tolerant_admission()
                     .unwrap()
@@ -224,11 +203,11 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
                     .map(|face| face.name.clone())
                     .collect()
             };
-            let names = faces(result.opened());
+            let names = face_names(result.opened());
             assert_eq!(names.len(), result.face_origins().len());
             assert!(result.face_origins().values().all(|o| !o.is_empty()));
             if again.tolerant_admission().is_some() {
-                assert_eq!(names, faces(&again));
+                assert_eq!(names, face_names(&again));
             }
         }
     }
@@ -238,7 +217,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
 #[test]
 fn features_go_on_from_each_other() {
     let part = part(SAMPLED);
-    let top = face_at(&part, [0.0, 0.0, 1.0], [5.0, 5.0, 6.0]);
+    let [top, _] = SAMPLED_FACES;
     let result = part.tolerant(
         "chain",
         &[
@@ -247,7 +226,7 @@ fn features_go_on_from_each_other() {
             json!({"id": "round", "op": "fillet", "body": "boss", "radius": "0.5", "edges": [{
                 "between": [
                     {"step": "part", "role": {"imported": {"key": top}}},
-                    {"step": "post", "role": {"side": {"segment": "front"}}},
+                    {"step": "post", "role": {"side": {"segment": "y_min"}}},
                 ],
             }]}),
             json!({"id": "drilled", "op": "hole", "target": "round", "diameter": "2",
@@ -325,10 +304,8 @@ fn an_exact_part_stays_exact() {
 #[test]
 fn a_round_too_large_for_its_faces_refuses() {
     let part = part(SAMPLED);
-    let top = face_at(&part, [0.0, 0.0, 1.0], [5.0, 5.0, 6.0]);
-    let front = face_at(&part, [0.0, 1.0, 0.0], [0.0, -8.0, 3.0]);
     let (built, _) = part.build(&[json!({"id": "round", "op": "fillet", "body": "part",
-        "radius": "5.5", "edges": edge([&top, &front])})]);
+        "radius": "5.5", "edges": edge(SAMPLED_FACES)})]);
     let Err(BuildError::Geometry { step, refusal }) = built else {
         panic!("a 5.5 mm round reaches the bore");
     };

@@ -723,7 +723,7 @@ fn a_hole_goes_where_a_person_puts_it() {
 /// The volume of a solid over the block, from its spans along upright lines.
 fn volume_along(solid: &EditSolid) -> f64 {
     const STEP: f64 = 0.08;
-    let at = |k: i32| (f64::from(k) + 0.437) * STEP;
+    let at = |k: i32| (f64::from(k) + 0.5) * STEP;
     let lines: Vec<_> = (-130..130)
         .flat_map(|i| (-105..105).map(move |j| [[at(i), at(j), -20.0], [0.0, 0.0, 1.0]]))
         .collect();

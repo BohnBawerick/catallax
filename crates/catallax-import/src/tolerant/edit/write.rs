@@ -547,6 +547,7 @@ pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refu
                     .flat_map(|shell| &shells[shell])
                     .map(|face| solid.faces[*face].clone())
                     .collect(),
+                ..Solid::default()
             };
             part.compact();
             part
@@ -569,6 +570,7 @@ pub(crate) fn lumps(
             vertices: solid.vertices.clone(),
             edges: solid.edges.clone(),
             faces: faces.iter().map(|f| solid.faces[*f].clone()).collect(),
+            ..Solid::default()
         };
         part.compact();
         parts.push(part);

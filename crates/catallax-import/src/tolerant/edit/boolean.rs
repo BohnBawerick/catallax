@@ -29,7 +29,7 @@ pub enum Kind {
 }
 
 /// Two entities closer than this are one, on top of their own tolerances.
-const JOIN: f64 = 1e-6;
+pub(super) const JOIN: f64 = 1e-6;
 
 /// A piece of an edge, or of a curve two faces share.
 #[derive(Clone, Debug)]
@@ -1123,6 +1123,13 @@ pub(crate) fn boolean(
         super::write::parts(tool, dec)?,
     );
     let mut out: Vec<Solid> = Vec::new();
+    // Where the two may touch: a few points for each contact.
+    let mut near: Vec<Vec<V>> = target
+        .touches
+        .iter()
+        .chain(&tool.touches)
+        .map(|p| vec![*p])
+        .collect();
     match kind {
         Kind::Subtract => {
             for lump in targets {
@@ -1130,7 +1137,7 @@ pub(crate) fn boolean(
                 for tool in &tools {
                     let mut next = Vec::new();
                     for lump in rest {
-                        match pair(&lump, tool, kind, dec)? {
+                        match pair(&lump, tool, kind, &mut near, dec)? {
                             Outcome::Apart => next.push(lump),
                             Outcome::Empty => {}
                             Outcome::Joined(solid) => {
@@ -1149,7 +1156,7 @@ pub(crate) fn boolean(
                 let mut whole = tool;
                 let mut rest = Vec::new();
                 for lump in out {
-                    match pair(&lump, &whole, kind, dec)? {
+                    match pair(&lump, &whole, kind, &mut near, dec)? {
                         Outcome::Joined(solid) => whole = solid,
                         Outcome::Apart | Outcome::Empty => rest.push(lump),
                     }
@@ -1161,7 +1168,7 @@ pub(crate) fn boolean(
         Kind::Intersect => {
             for lump in &targets {
                 for tool in &tools {
-                    if let Outcome::Joined(solid) = pair(lump, tool, kind, dec)? {
+                    if let Outcome::Joined(solid) = pair(lump, tool, kind, &mut near, dec)? {
                         out.push(solid);
                     }
                 }
@@ -1174,6 +1181,17 @@ pub(crate) fn boolean(
     }
     if all.faces.is_empty() {
         return Err(refuse("tolerant.empty", "nothing is left of the body"));
+    }
+    near.extend(all.touches.drain(..).map(|p| vec![p]));
+    if !near.is_empty() {
+        let read = Read::new(&all, dec)?;
+        let mut touches: Vec<V> = Vec::new();
+        for points in near {
+            dec.charge_work(4 * points.len() as u64)?;
+            let found = points.into_iter().find(|p| read.touches_itself(*p));
+            touches.extend(found.filter(|p| touches.iter().all(|q| dist(*p, *q) > 1e-5)));
+        }
+        all.touches = touches;
     }
     Ok(all)
 }
@@ -1188,7 +1206,13 @@ enum Outcome {
 }
 
 /// The Boolean of two lumps.
-fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<Outcome, Refusal> {
+fn pair(
+    target: &Solid,
+    tool: &Solid,
+    kind: Kind,
+    near: &mut Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<Outcome, Refusal> {
     let mut work = Work::new(target, tool, dec)?;
     if !work.reads[0]
         .bounds
@@ -1257,6 +1281,12 @@ fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<O
             }
         }
     }
+    for v in work.starts[0]..work.starts[1] {
+        let own = work.stand(v);
+        if own < work.starts[0] || work.held[0].iter().any(|held| held.contains(&own)) {
+            near.push(vec![work.vertices[own].p]);
+        }
+    }
     let mut inner: [Vec<BTreeSet<usize>>; 2] =
         std::array::from_fn(|s| vec![BTreeSet::new(); work.reads[s].solid.faces.len()]);
     for side in 0..2 {
@@ -1277,6 +1307,11 @@ fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<O
             }
         }
     }
+    near.extend(
+        shared
+            .iter()
+            .map(|piece| vec![work.pieces[*piece].middle()]),
+    );
     // The vertices on each face: on its boundary and inside it.
     let on: [Vec<BTreeSet<usize>>; 2] = std::array::from_fn(|side| {
         (0..work.reads[side].solid.faces.len())
@@ -1321,13 +1356,22 @@ fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<O
             let bounds = work.reads[0].boxes[a]
                 .overlap(&work.reads[1].boxes[b])
                 .grown(1e-3 + 1e-3 * work.reads[1].bounds.size());
+            let mut touch = Vec::new();
             let found = sections(
                 &target.faces[a].surface,
                 &tool.faces[b].surface,
                 &bounds,
                 &known,
+                &mut touch,
                 dec,
             )?;
+            touch.retain(|p| {
+                work.reads[0].place(a, *p, JOIN) != Place::Out
+                    && work.reads[1].place(b, *p, JOIN) != Place::Out
+            });
+            if !touch.is_empty() {
+                near.push(touch);
+            }
             // Curves of one pair cross each other where the surfaces touch.
             for (i, one) in found.iter().enumerate() {
                 for two in &found[i + 1..] {
@@ -1485,7 +1529,7 @@ fn pair(target: &Solid, tool: &Solid, kind: Kind, dec: &mut Decider) -> Result<O
                 tol: p.tol,
             })
             .collect(),
-        faces: Vec::new(),
+        ..Solid::default()
     };
     for (region, class) in all.iter().zip(&classes) {
         let keep = match (kind, region.side, class) {

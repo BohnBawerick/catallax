@@ -65,6 +65,8 @@ pub struct Published {
     pub origins: BTreeMap<String, Vec<Origin>>,
     /// The tolerance the body states, in millimetres.
     pub tolerance_mm: Rational,
+    /// Where it touches itself ([`EditSolid::touches`]).
+    pub touches: Vec<[f64; 3]>,
 }
 
 fn from_import(error: super::Error) -> Refusal {
@@ -193,6 +195,28 @@ impl EditSolid {
         })
     }
 
+    /// Where the body touches itself, or two of its lumps touch, without a
+    /// shared edge: one point for each contact of two faces. The body or the
+    /// gap has no thickness there.
+    pub fn touches(&self) -> &[[f64; 3]] {
+        &self.solid.touches
+    }
+
+    /// The length inside the body of each line, given by a point and a
+    /// direction. `None` for a line that grazes a face or meets an edge.
+    pub fn lengths_inside(
+        &self,
+        lines: &[[[f64; 3]; 2]],
+        dec: &mut Decider,
+    ) -> Result<Vec<Option<f64>>, Refusal> {
+        let read = solid::Read::new(&self.solid, dec)?;
+        dec.charge_work(4 * (lines.len() * self.solid.faces.len()) as u64)?;
+        Ok(lines
+            .iter()
+            .map(|[o, d]| read.length_inside(*o, *d))
+            .collect())
+    }
+
     /// The largest tolerance stored on the body, in millimetres.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.tolerance()
@@ -229,6 +253,7 @@ impl EditSolid {
             bytes: written.bytes,
             origins,
             tolerance_mm,
+            touches: self.solid.touches.clone(),
         })
     }
 }

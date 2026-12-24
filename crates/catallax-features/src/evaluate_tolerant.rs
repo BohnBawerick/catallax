@@ -22,6 +22,7 @@ pub struct TolerantEvaluation {
     opened: Arc<OpenedStep>,
     origins: BTreeMap<String, Vec<Origin>>,
     tolerance_mm: Rational,
+    touches: Vec<[f64; 3]>,
     step: Option<Arc<Vec<u8>>>,
 }
 
@@ -43,6 +44,13 @@ impl TolerantEvaluation {
     /// body was measured from its faces, with a margin.
     pub fn tolerance_mm(&self) -> &Rational {
         &self.tolerance_mm
+    }
+    /// Where the body touches itself, or two of its lumps touch, without a
+    /// shared edge, such as two bores that meet along a line: one point for
+    /// each contact of two faces. The wall or the gap has no thickness there,
+    /// so a maker should be told.
+    pub fn touches(&self) -> &[[f64; 3]] {
+        &self.touches
     }
     /// The names of the body's edges in the opened file.
     pub fn edge_names(&self) -> impl Iterator<Item = String> + '_ {
@@ -361,6 +369,7 @@ impl numerical_fillet::Context {
                 origins,
                 tolerance_mm: Rational::from_f64_exact(edited.solid.tolerance_mm())
                     .unwrap_or_else(Rational::zero),
+                touches: Vec::new(),
                 step: None,
             }));
         }
@@ -370,6 +379,7 @@ impl numerical_fillet::Context {
             opened: Arc::new(published.opened),
             origins: published.origins,
             tolerance_mm: published.tolerance_mm,
+            touches: published.touches,
             step: Some(Arc::new(published.bytes)),
         }))
     }

@@ -741,70 +741,13 @@ impl Surface {
                 }
             }
             Self::Revolution { curve, f, range } => {
+                let own = self.turned_foot(curve, f, *range, p, seed);
+                if !own.border || curve.period().is_none() {
+                    return own;
+                }
                 // An arc goes on past its ends, so that the surface has a
                 // distance on both sides of its rims.
-                let range = &if curve.period().is_some() {
-                    [range[0] - 0.2, range[1] + 0.2]
-                } else {
-                    *range
-                };
-                let l = f.local(p);
-                let (angle, q) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
-                let gap = |v: f64| {
-                    let m = f.local(curve.point(v));
-                    (m[0].hypot(m[1]) - q).hypot(m[2] - l[2])
-                };
-                let n = 48;
-                let mut best = (f64::INFINITY, range[0]);
-                for i in 0..=n {
-                    let v = range[0] + (range[1] - range[0]) * f64::from(i) / f64::from(n);
-                    let g = gap(v);
-                    if g < best.0 {
-                        best = (g, v);
-                    }
-                }
-                let step = (range[1] - range[0]) / f64::from(n);
-                let (mut a, mut b) = (
-                    (best.1 - step).max(range[0]),
-                    (best.1 + step).min(range[1]),
-                );
-                // A golden section search, then Newton steps on the slope.
-                for _ in 0..40 {
-                    let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
-                    if gap(c) < gap(d) {
-                        b = d;
-                    } else {
-                        a = c;
-                    }
-                }
-                let mut v = 0.5 * (a + b);
-                for _ in 0..4 {
-                    let slope = |v: f64| {
-                        let (m, d) = curve.at(v);
-                        let (m, d) = (f.local(m), f.vector_local(d));
-                        let radius = m[0].hypot(m[1]);
-                        let dr = if radius > 0.0 {
-                            (m[0] * d[0] + m[1] * d[1]) / radius
-                        } else {
-                            0.0
-                        };
-                        (radius - q) * dr + (m[2] - l[2]) * d[2]
-                    };
-                    let h = 1e-6 * (range[1] - range[0]);
-                    let bend = (slope(v + h) - slope(v - h)) / (2.0 * h);
-                    if bend.abs() < 1e-14 {
-                        break;
-                    }
-                    let next = v - slope(v) / bend;
-                    if !(next >= a - step && next <= b + step) {
-                        break;
-                    }
-                    v = next.clamp(range[0], range[1]);
-                }
-                let m = f.local(curve.point(v));
-                let u = near(angle - libm::atan2(m[1], m[0]), 0);
-                let border = v <= range[0] || v >= range[1];
-                self.foot_of(p, [u, v], border && curve.period().is_none())
+                self.turned_foot(curve, f, [range[0] - 0.2, range[1] + 0.2], p, seed)
             }
             Self::Patch(patch) => {
                 let domain = patch.domain();
@@ -906,6 +849,77 @@ impl Surface {
             }
         }
     }
+    /// The foot on a turned curve, between two of the curve's parameters.
+    fn turned_foot(
+        &self,
+        curve: &Curve,
+        f: &Frame,
+        range: [f64; 2],
+        p: V,
+        seed: Option<Uv>,
+    ) -> Foot {
+        let turn = |t: f64, axis: usize| {
+            seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU)
+        };
+        let l = f.local(p);
+        let (angle, q) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
+        let gap = |v: f64| {
+            let m = f.local(curve.point(v));
+            (m[0].hypot(m[1]) - q).hypot(m[2] - l[2])
+        };
+        let n = 48;
+        let mut best = (f64::INFINITY, range[0]);
+        for i in 0..=n {
+            let v = range[0] + (range[1] - range[0]) * f64::from(i) / f64::from(n);
+            let g = gap(v);
+            if g < best.0 {
+                best = (g, v);
+            }
+        }
+        let step = (range[1] - range[0]) / f64::from(n);
+        let (mut a, mut b) = (
+            (best.1 - step).max(range[0]),
+            (best.1 + step).min(range[1]),
+        );
+        // A golden section search, then Newton steps on the slope.
+        for _ in 0..40 {
+            let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
+            if gap(c) < gap(d) {
+                b = d;
+            } else {
+                a = c;
+            }
+        }
+        let mut v = 0.5 * (a + b);
+        for _ in 0..4 {
+            let slope = |v: f64| {
+                let (m, d) = curve.at(v);
+                let (m, d) = (f.local(m), f.vector_local(d));
+                let radius = m[0].hypot(m[1]);
+                let dr = if radius > 0.0 {
+                    (m[0] * d[0] + m[1] * d[1]) / radius
+                } else {
+                    0.0
+                };
+                (radius - q) * dr + (m[2] - l[2]) * d[2]
+            };
+            let h = 1e-6 * (range[1] - range[0]);
+            let bend = (slope(v + h) - slope(v - h)) / (2.0 * h);
+            if bend.abs() < 1e-14 {
+                break;
+            }
+            let next = v - slope(v) / bend;
+            if !(next >= a - step && next <= b + step) {
+                break;
+            }
+            v = next.clamp(range[0], range[1]);
+        }
+        let m = f.local(curve.point(v));
+        let u = turn(angle - libm::atan2(m[1], m[0]), 0);
+        let rim = 1e-7 * (range[1] - range[0]);
+        let border = v <= range[0] + rim || v >= range[1] - rim;
+        self.foot_of(p, [u, v], border)
+    }
     /// A length typical of a spline surface.
     pub fn scale(&self) -> f64 {
         match self {
@@ -917,21 +931,6 @@ impl Surface {
                 bounds.size()
             }
             _ => 1.0,
-        }
-    }
-    /// Whether two surfaces are the same point set, from their definitions.
-    pub fn same(&self, other: &Self, tol: f64) -> bool {
-        let axis = |a: &Frame, b: &Frame| {
-            norm(cross(a.z, b.z)) < 1e-6 && norm(cross(sub(b.o, a.o), a.z)) < tol
-        };
-        match (self, other) {
-            (Self::Cylinder { f, r }, Self::Cylinder { f: g, r: s }) => {
-                axis(f, g) && (r - s).abs() < tol
-            }
-            (Self::Sphere { f, r }, Self::Sphere { f: g, r: s }) => {
-                dist(f.o, g.o) < tol && (r - s).abs() < tol
-            }
-            _ => self == other,
         }
     }
 }

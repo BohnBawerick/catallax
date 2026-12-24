@@ -374,9 +374,6 @@ impl<'a> Read<'a> {
                         continue;
                     }
                     let at = path.point(hit.t);
-                    if std::env::var("HITS").is_ok() {
-                        eprintln!("  hit face {i} t {} through {} at {at:?} {:?}", hit.t, hit.through, self.place(i, at, 1e-6));
-                    }
                     match self.place(i, at, 1e-6) {
                         Place::Out => {}
                         Place::On(_) => continue 'rays,
@@ -719,32 +716,6 @@ impl Solid {
             }
         }
         Ok(largest)
-    }
-
-    /// The volume, from the boundary: each face as a fan over its chords is
-    /// enough to tell an inside-out shell from a sound one.
-    pub fn rough_volume(&self, faces: &[usize]) -> f64 {
-        let mut six = 0.0;
-        for &i in faces {
-            let face = &self.faces[i];
-            for row in &face.loops {
-                let mut points = Vec::new();
-                for u in row {
-                    let e = &self.edges[u.edge];
-                    let n = if matches!(*e.curve, Curve::Line { .. }) { 1 } else { 16 };
-                    for k in 0..n {
-                        let s = f64::from(k) / f64::from(n);
-                        let s = if u.forward { s } else { 1.0 - s };
-                        points.push(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])));
-                    }
-                }
-                let Some(&o) = points.first() else { continue };
-                for pair in points[1..].windows(2) {
-                    six += dot(o, cross(pair[0], pair[1]));
-                }
-            }
-        }
-        six / 6.0
     }
 
     /// Adds another solid's shells beside this one's.

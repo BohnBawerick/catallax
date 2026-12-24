@@ -16,7 +16,8 @@ Drill placements that touch something need these rules:
 | An edge that touches a face from one side is a point of both. | A countersink's rim touches a round face at two points. |
 | Nothing past a cone's apex is on a face. | A cone's equation has a second half there. |
 | A part of a face is judged away from where the solids touch. | A point on a shared line says nothing of the rest. |
-| Touching curves are told apart where they have parted by more than a fit may be off. | Closer in, rounding decides their order. |
+| Fitted curves that leave a corner together are told apart where they have parted by more than they may stray, and refuse where they never do. | Closer in, rounding decides their order. |
+| Two solids that share a curve are never "apart". | An incomplete cut would come back as no cut. |
 
 An edge's gap from a plane, cylinder, cone, sphere or torus is a bound over its whole length. The surface's equation along a Bezier piece of the edge is a polynomial that is no larger than its largest coefficient (Sederberg and Meyers, 1988). Against a spline patch or a turned curve the gap is sampled, four times in every smooth piece, and is no proved bound.
 
@@ -27,7 +28,7 @@ The parts are 88 public STEP files that open with a numerical body and two test 
 | Set | Holes | Built | Volume within 1 part in 10,000 | Volume off | Called invalid by OpenCASCADE |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Plain | 3,570 | 3,559 | 3,559 | 0 | 0 |
-| Hard | 6,565 | 6,537 | 6,524 | 9 | 79 |
+| Hard | 6,565 | 6,531 | 6,518 | 9 | 79 |
 
 OpenCASCADE ran out of time on 4 hard holes of one part, so they are not compared. 283 hard holes split a part, and each gives the same number of pieces as OpenCASCADE.
 
@@ -35,12 +36,13 @@ Every part takes a through hole, a slanted hole, a blind hole, a drill point, a 
 
 The 9 volumes that differ were looked at one by one. Six were settled by random points in the drill, tested against the source part: they agree with this result and not with OpenCASCADE, which on a pipe cut one wall of two. In the other three OpenCASCADE's cut leaves a body of no volume. They were not sampled.
 
-Of the 28 hard holes that refuse, 13 leave nothing of the body.
+Of the 34 hard holes that refuse, 13 leave nothing of the body.
 
 ## What still refuses or is disputed
 
 - **Curves with a sharp bend beside a cone's apex.** The curve a drill point or countersink shares with a round face cannot always be followed (9 hard cases and 11 plain ones).
-- **Six single cases.** Four are countersinks into round faces of two parts that also have a spline face. None is traced yet.
+- **Countersinks in a round face whose rim and cut leave a corner almost together** (9 hard cases). A fitted curve may stray by more than the two are apart, so their order is not known and the hole refuses.
+- **Three single cases.** None is traced yet.
 - **Rims that touch at a point.** OpenCASCADE calls 79 results invalid, nearly all where two boundaries of a face touch at one corner. Their volumes agree to 7 parts in 100 million. One such file is valid when its coordinates are rounded to 12 digits.
 
 ## Holes after a numerical fillet

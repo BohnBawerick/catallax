@@ -108,6 +108,15 @@ impl NativeChart {
         }
         uv
     }
+    /// A trim's place as a search can start from it. A trim runs on past the seam
+    /// of a surface that closes without saying so, and the surface does not.
+    fn start(&self, place: NativeLocation) -> NativeLocation {
+        let wrapped = self.wrap(place.parameters);
+        if wrapped.map(f64::to_bits) == place.parameters.map(f64::to_bits) {
+            return place;
+        }
+        self.surface.location(wrapped).unwrap_or(place)
+    }
     /// The parameters of a point of the surface, and how far off it is.
     pub(super) fn project(
         &self,
@@ -935,24 +944,26 @@ fn build_once(
                         let mut uv = match (carrier, known) {
                             (_, Some(uv)) => uv,
                             (
-                                Carrier::Native(NativeChart {
-                                    surface: display, ..
-                                }),
+                                Carrier::Native(
+                                    chart @ NativeChart {
+                                        surface: display, ..
+                                    },
+                                ),
                                 None,
                             ) => {
                                 let target = mesh.positions[index];
                                 let project = |start, dec: &mut Decider| {
                                     display.project(target, start, dec).map_err(source_error)
                                 };
-                                let mut projection = project(Some(seed), dec)?;
+                                let mut projection = project(Some(chart.start(seed)), dec)?;
                                 // The evidence keeps the start of a search that
                                 // failed. The node before this one, or the
                                 // nearest of a grid, can still lead to the point.
                                 if projection.residual_mm > chord {
                                     let near = nodes.last().map_or(seed.parameters, |node| node.uv);
-                                    let previous = nodes
-                                        .last()
-                                        .and_then(|node| display.location(node.uv).ok());
+                                    let previous = nodes.last().and_then(|node| {
+                                        display.location(chart.wrap(node.uv)).ok()
+                                    });
                                     if previous.is_some() {
                                         let other = project(previous, dec)?;
                                         if other.residual_mm < projection.residual_mm {

@@ -9,7 +9,7 @@ use spade::Triangulation;
 use super::{
     cut::{Cut, way_across, way_round},
     imported::{
-        Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, inside, off_chord, push,
+        Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, off_chord, push,
         seed_rectangles,
     },
     turning::{Frame, Part, Rim, Turning, mean_height, turn_above},
@@ -686,9 +686,10 @@ fn open_band<C: SurfaceSamples>(
         .next()
         .map_or(low[0].uv, |node| node.uv),
     ];
-    let mut trims = [&low, &high].into_iter().chain(holes);
-    dec.charge_traversal(trims.clone().map(Vec::len).sum::<usize>() as u64)?;
-    let cut = if trims.any(|trim| meets(trim, surface.periods, ends)) {
+    let trims = || [&low, &high].into_iter().chain(holes);
+    dec.charge_traversal(trims().map(Vec::len).sum::<usize>() as u64)?;
+    let blocked = trims().any(|trim| meets(trim, surface.periods, ends));
+    let cut = if blocked {
         way_across([&low, &high], holes, frame, dec)?.unwrap_or(straight)
     } else {
         straight
@@ -1070,9 +1071,14 @@ mod tests {
                 natural: None,
                 periods: [Some(TAU), (ring > 0.0).then_some(TAU)],
                 limits: [None; 2],
-                misread: false,
+                tolerance: 0.0,
             };
-            let drawn = draw(region, &carrier, |_, _| Ok(false), &mut mesh, &options, dec);
+            let charts = (region.periods, region.limits);
+            let surface = Turning::new(&carrier, charts, 0.0, [0.0; 2], dec).unwrap();
+            let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
+            let drawn = draw(
+                &region, &surface, false, whole_pass, &mut mesh, &options, dec,
+            );
             assert!(!drawn.unwrap().unwrap().against);
             let area: f64 = mesh
                 .triangles

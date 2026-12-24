@@ -201,7 +201,7 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
             (None, None) => None,
         };
         let mut found = Vec::new();
-        let mut widest = 0.0f64;
+        let widest;
         if let Some([low, high]) = range {
             let step = (high - low) / STATIONS as f64;
             let mut rows = Vec::with_capacity(STATIONS + 1);

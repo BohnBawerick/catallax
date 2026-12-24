@@ -623,3 +623,70 @@ pub(crate) fn sections(
     }
     Ok(out)
 }
+
+/// The curve two surfaces share from one point to another, by way of a third.
+pub(crate) fn between(
+    a: &Surface,
+    b: &Surface,
+    [p, q]: [V; 2],
+    near: V,
+    dec: &mut Decider,
+) -> Result<Option<Section>, Refusal> {
+    let mut walk = Walk {
+        surfaces: [a, b],
+        seeds: [None, None],
+    };
+    let Some(mut start) = walk.settle(p, None) else {
+        return Ok(None);
+    };
+    let whole = dist(p, near) + dist(near, q);
+    if dot(start.t, sub(near, p)) < 0.0 {
+        start.t = mul(start.t, -1.0);
+    }
+    let mut steps = vec![start];
+    let mut at = start;
+    let mut h = whole / 12.0;
+    let mut length = 0.0;
+    loop {
+        dec.charge_work(8)?;
+        if length > 6.0 * whole || steps.len() > 2000 {
+            return Ok(None);
+        }
+        // Past the end point: finish there.
+        let left = sub(q, at.p);
+        if norm(left) <= 1.2 * h && dot(left, at.t) > 0.0 {
+            let Some(mut last) = walk.settle(q, None) else {
+                return Ok(None);
+            };
+            if dot(last.t, at.t) < 0.0 {
+                last.t = mul(last.t, -1.0);
+            }
+            steps.push(last);
+            return Ok(fit(&mut walk, steps, false, 1e-6));
+        }
+        let mut next = None;
+        while h > 1e-7 * (1.0 + whole) {
+            if let Some(mut step) = walk.settle(along(at.p, at.t, h), Some(at.t)) {
+                if dot(step.t, at.t) < 0.0 {
+                    step.t = mul(step.t, -1.0);
+                }
+                if dot(step.t, at.t) > 0.98 {
+                    next = Some(step);
+                    break;
+                }
+            }
+            walk.seeds = [None, None];
+            h *= 0.5;
+        }
+        let Some(step) = next else { return Ok(None) };
+        length += dist(step.p, at.p);
+        steps.push(step);
+        at = step;
+        h = (1.5 * h).min(whole / 6.0);
+    }
+}
+
+/// Whether two surfaces share a curve with a closed form.
+pub(crate) fn has_closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> bool {
+    closed_form(a, b, bounds).is_some()
+}

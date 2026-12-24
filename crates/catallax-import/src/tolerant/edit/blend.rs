@@ -17,7 +17,7 @@ use super::geom::{
     norm, sub, unit,
 };
 use super::roots::bisect;
-use super::section::sections;
+use super::section::{between, has_closed_form, sections};
 use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 
 /// What replaces a chosen edge.
@@ -899,6 +899,7 @@ fn replace(
             last = t;
         }
         let Some(t) = found else {
+            if std::env::var("DEBUG").is_ok() { eprintln!("no root: edge {:?} range {:?} from {from} start {start:?} i {i} face {:?} other {:?} run {:?}", e.curve, e.range, side.face(i).surface, side.face(1 - i).surface, side.curve()); for n in 0..=8 { let t = from + (to - from) * f64::from(n) / 8.0; eprintln!("  {t} {:?} {:?}", e.curve.point(t), side.past(i, e.curve.point(t))); } }
             let l = dist(e.curve.point(from), e.curve.point(to));
             return Err(kind.large(format!(
                 "the strip runs past the whole of a neighbouring edge {l:.4} mm long"
@@ -1090,6 +1091,7 @@ fn replace(
             for s in [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94] {
                 let p = part.strip.rails[i].point(a + s * (b - a));
                 if read.place(face, p, 1e-7) != Place::In {
+                    if std::env::var("DEBUG").is_ok() { eprintln!("rail off: s {s} p {p:?} place {:?} face {face} {:?} rail {:?} [{a},{b}] edge {:?} {:?}", read.place(face, p, 1e-7), before.faces[face].surface, part.strip.rails[i], before.edges[part.edge].curve, before.edges[part.edge].range); for u in before.faces[face].loops.iter().flatten() { let e = &before.edges[u.edge]; eprintln!("   {} {:?}..{:?}", u.edge, e.curve.point(e.range[0]), e.curve.point(e.range[1])); } }
                     return Err(kind.large(
                         "the strip runs off a face beside the edge",
                     ));
@@ -1242,6 +1244,13 @@ fn cap_on(
     }
     place.take(near);
     let place = place.grown(0.5 * place.size() + 0.1 * kind.reach());
+    if !has_closed_form(strip, end, &place) {
+        return between(strip, end, ends, near, dec)?
+            .map(|s| (s.curve, s.range, false))
+            .ok_or_else(|| {
+                kind.end("the strip does not meet the face at its end along one curve")
+            });
+    }
     let found = sections(strip, end, &place, &ends, dec)?;
     let mut best: Option<(f64, Curve, [f64; 2], bool)> = None;
     for s in found {

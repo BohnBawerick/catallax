@@ -741,6 +741,13 @@ impl Surface {
                 }
             }
             Self::Revolution { curve, f, range } => {
+                // An arc goes on past its ends, so that the surface has a
+                // distance on both sides of its rims.
+                let range = &if curve.period().is_some() {
+                    [range[0] - 0.2, range[1] + 0.2]
+                } else {
+                    *range
+                };
                 let l = f.local(p);
                 let (angle, q) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
                 let gap = |v: f64| {

@@ -396,6 +396,16 @@ impl Strip {
                     let l = f.local(p);
                     [l[0].hypot(l[1]), l[2]]
                 };
+                // A contact point across the axis has passed its own centre.
+                let across = all.iter().any(|s| {
+                    s.q.iter().any(|q| {
+                        let (l, m) = (f.local(*q), f.local(s.m));
+                        l[0] * m[0] + l[1] * m[1] <= 0.0
+                    })
+                });
+                if across {
+                    return Err(lost());
+                }
                 let round = |pick: &dyn Fn(&Section) -> V| {
                     let [r, h] = at(pick(&first));
                     all.iter().all(|s| {

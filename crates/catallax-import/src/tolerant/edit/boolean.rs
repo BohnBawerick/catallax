@@ -869,12 +869,18 @@ fn side_of(read: &Read<'_>, region: &Region, pieces: &[Piece], q: V) -> (bool, f
         return (true, f64::INFINITY);
     };
     let mut sum = 0.0;
+    let mut foot: Option<V> = None;
     for (gap, d, t) in near {
         if gap > least + 1e-9 + 1e-7 * least {
             continue;
         }
         let p = &pieces[d.piece];
         let at = p.curve.point(t);
+        // Pieces that meet at the nearest point count together, and another
+        // point as near does not.
+        if dist(*foot.get_or_insert(at), at) > 1e-6 {
+            continue;
+        }
         let Some(tangent) = p.curve.tangent(t) else {
             continue;
         };

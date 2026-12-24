@@ -235,7 +235,7 @@ impl<'a> Read<'a> {
         if near.gap <= tol {
             return Place::On(first.edge);
         }
-        let n = self.normal(face, q);
+        let foot = self.solid.edges[first.edge].curve.point(near.t);
         // The left of every edge that comes as near. Two edges that meet at
         // the nearest vertex count together, which gives the side at a corner.
         let mut left = [0.0; 3];
@@ -252,6 +252,9 @@ impl<'a> Read<'a> {
                 t = mul(t, -1.0);
             }
             let at = e.curve.point(other.t);
+            if dist(at, foot) > 1e-6 {
+                continue;
+            }
             let side = f.surface.foot(at, None).normal;
             let side = if f.same { side } else { mul(side, -1.0) };
             if let Some(l) = unit(cross(side, t)) {
@@ -261,10 +264,7 @@ impl<'a> Read<'a> {
                 break;
             }
         }
-        let e = &self.solid.edges[first.edge];
-        let off = sub(q, e.curve.point(near.t));
-        let _ = n;
-        if dot(off, left) > 0.0 {
+        if dot(sub(q, foot), left) > 0.0 {
             Place::In
         } else {
             Place::Out

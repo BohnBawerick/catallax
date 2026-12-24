@@ -1355,6 +1355,7 @@ impl NativeSurface {
                     return Ok(location);
                 }
             }
+            if std::env::var("DEBUG").is_ok() { eprintln!("outside {parameters:?} charts {:?}", self.0.charts.iter().map(|c| c.domain().each_ref().map(|l| l.each_ref().map(|x| x.as_ref().map(Rational::to_f64_nearest)))).collect::<Vec<_>>()); }
             Err(refusal)
         })
     }

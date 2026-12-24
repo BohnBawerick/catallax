@@ -86,6 +86,33 @@ fn the_thread_unites_with_its_boss() {
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
+    // Drawing it once measured every triangle again in every round of
+    // refinement: 5.4M units, 309,000 triangles and 25 times the time.
+    let (drawn, work) = with_operation_budget(400_000, || {
+        catallax_mesh::preview_numerical_body(
+            body.body(),
+            &(&MeshOptions::default()).into(),
+            &mut Decider::default(),
+        )
+    });
+    let drawn = drawn.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert_eq!(drawn.faces.len(), 170);
+    assert!(work.used > 0 && !work.exhausted, "{work:?}");
+    assert!(drawn.triangles.len() < 60_000, "{}", drawn.triangles.len());
+    let volume: f64 = drawn
+        .triangles
+        .iter()
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|index| drawn.positions[index]);
+            (a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum();
+    // 14,255.4 mm3 at a chord target ten times finer. A body drawn at 4 times
+    // the target for want of work would be 0.15% light.
+    assert!((volume - 14_255.4).abs() < 14.0, "{volume}");
 }
 
 fn assert_spring_junction(body: &numerical_sweeps::SweepBody, cap_z: f64) {

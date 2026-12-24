@@ -64,6 +64,9 @@ fn drawn(way: &Way) -> Result<(f64, Vec<u8>), String> {
     };
     let preview = preview_tolerant_body(import, body, &options, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;
+    if !preview.omitted.is_empty() {
+        return Err(format!("left out {:?}", preview.omitted));
+    }
     let written = import
         .export_body(body, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;

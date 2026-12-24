@@ -216,11 +216,25 @@ fn sample(
     out(start, ends[0])?;
     match &edge.curve {
         Curve::Line(_) => out(end, ends[1]),
-        Curve::Circle(c) => {
-            let f = frame(&c.center, &c.normal, &c.ref_dir, origin)?;
-            let radius = positive(libm::sqrt(scalar(&c.radius_sq)))?;
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let (f, squares) = match &edge.curve {
+                Curve::Circle(c) => (
+                    frame(&c.center, &c.normal, &c.ref_dir, origin)?,
+                    [&c.radius_sq; 2],
+                ),
+                Curve::Ellipse(c) => (
+                    frame(&c.center, &c.normal, &c.major_dir, origin)?,
+                    [&c.major_sq, &c.minor_sq],
+                ),
+                _ => unreachable!(),
+            };
+            let [Some(major), Some(minor)] =
+                squares.map(|square| positive(libm::sqrt(scalar(square))))
+            else {
+                return None;
+            };
             let span = end - start;
-            let step = libm::sqrt(8.0 * tolerance / radius).min(TAU / 8.0);
+            let step = libm::sqrt(8.0 * tolerance / major).min(TAU / 8.0);
             let count =
                 (libm::ceil(span.abs() / step) as usize).max(if force_split { 4 } else { 1 });
             for i in 1..count {
@@ -228,10 +242,7 @@ fn sample(
                 let (s, c) = libm::sincos(t);
                 out(
                     t,
-                    add(
-                        f.origin,
-                        add(scale(f.x, radius * c), scale(f.y, radius * s)),
-                    ),
+                    add(f.origin, add(scale(f.x, major * c), scale(f.y, minor * s))),
                 )?;
             }
             out(end, ends[1])

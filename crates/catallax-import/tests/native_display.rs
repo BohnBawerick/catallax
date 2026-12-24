@@ -35,6 +35,12 @@ fn a_display_sample_is_the_enclosed_sample_at_a_fraction_of_its_work() {
                 .unwrap()
         })
     });
+    // The first sample on a chart also compiles it, once.
+    let ((), first) = with_operation_budget(1_000_000, || {
+        let location = display.location([1.0, 0.5]).unwrap();
+        display.sample(location, &mut Decider::default()).unwrap();
+    });
+    assert!(first.used < enclosing.used, "{} to start", first.used);
     let (rounded, rounding) = with_operation_budget(1_000_000, || {
         STATIONS.map(|uv| {
             let mut dec = Decider::default();

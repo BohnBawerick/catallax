@@ -315,6 +315,18 @@ impl<const D: usize> Spline<D> {
             })
             .collect()
     }
+    /// The part of a smooth cubic between two parameters, as a curve by itself.
+    pub fn part(&self, range: [f64; 2]) -> Self {
+        let nodes: Vec<Node<D>> = self
+            .breaks(range)
+            .into_iter()
+            .map(|t| {
+                let (p, d) = self.at(t);
+                Node { t, p, d: [d, d] }
+            })
+            .collect();
+        Self::hermite(&nodes)
+    }
     /// The distinct knots inside a range, with its ends.
     pub fn breaks(&self, range: [f64; 2]) -> Vec<f64> {
         let mut out = vec![range[0]];

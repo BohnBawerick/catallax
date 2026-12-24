@@ -1189,7 +1189,15 @@ fn pair(
                         }
                     }
                 }
+                // Both ends of a curve at one corner would leave a reader to
+                // guess which end an edge from there starts at.
+                let twice =
+                    !s.closed && at.len() > 1 && at.first().map(|x| x.1) == at.last().map(|x| x.1);
                 for (range, ends) in spans {
+                    let curve = match &*curve {
+                        Curve::Spline(whole) if twice => Arc::new(Curve::Spline(whole.part(range))),
+                        _ => Arc::clone(&curve),
+                    };
                     let mut pieces = vec![range];
                     // A closed spline has no parameters past its end.
                     if s.closed && period.is_none() && range[1] > s.range[1] + 1e-12 {

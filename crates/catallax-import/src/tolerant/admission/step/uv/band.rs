@@ -126,6 +126,8 @@ impl Writer<'_> {
         };
         use crate::geometry_source::Surface as Carrier;
         let geometry = builder.parsed.geometry(id, dec)?;
+        // The face's sense against the surface's u and v.
+        let same_sense = face.same_sense != surface.faces_back();
         let mut bounded_u = None;
         let (mut low, period) = match (&geometry, surface.periods()[0]) {
             (
@@ -191,7 +193,7 @@ impl Writer<'_> {
                 let Some(v) = pole else { return Ok(()) };
                 vertices[i] = index;
                 ends[i] = [[0., v], [period, v]];
-                if (v > 0.) == face.same_sense {
+                if (v > 0.) == same_sense {
                     ends[i].reverse();
                 }
                 continue;
@@ -361,7 +363,7 @@ impl Writer<'_> {
         let [[a, b], [c, d]] = ends;
         if vertices[0] == vertices[1]
             || (b[0] > a[0]) == (d[0] > c[0])
-            || ((b[0] - a[0]) * (c[1] - b[1]) > 0.) != face.same_sense
+            || ((b[0] - a[0]) * (c[1] - b[1]) > 0.) != same_sense
         {
             return Ok(());
         }
@@ -628,7 +630,11 @@ impl Writer<'_> {
             }
             uses.push(builder.oriented(edge, i == 0)?);
         }
-        if face.same_sense {
+        let back = self
+            .import
+            .native_surface(surface)
+            .is_some_and(crate::tolerant::native::NativeSurface::faces_back);
+        if face.same_sense != back {
             uses.rotate_left(second);
         }
         let wire = builder.add("EDGE_LOOP", vec![text(""), references(uses)])?;

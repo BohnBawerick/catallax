@@ -372,20 +372,24 @@ fn declaration(
             Geometry::Surface(if kind == "CONICAL_SURFACE" {
                 Surface::Cone(values.0, values.1, values.2)
             } else {
-                Surface::Torus(values.0, values.1, values.2)
+                Surface::Torus(values.0, values.1, values.2, RingPart::Whole)
             })
         }
         // A ring that crosses itself. Both parts of its tube are the carrier
-        // of a torus of the same radii, over other angles of the tube, and
-        // the face's edges say which angles it has.
+        // of a torus of the same radii, over other angles of the tube.
         "DEGENERATE_TOROIDAL_SURFACE" => {
             let own = component(e, "TOROIDAL_SURFACE", id).unwrap_or(a);
             let offset = if named == 1 { 2 } else { 0 };
-            boolean(a, if named == 1 { offset + 2 } else { 0 }, id)?;
+            let outer = boolean(a, if named == 1 { offset + 2 } else { 0 }, id)?;
             Geometry::Surface(Surface::Torus(
                 elementary()?,
                 real(own, offset, id)?,
                 real(own, offset + 1, id)?,
+                if outer {
+                    RingPart::Outer
+                } else {
+                    RingPart::Inner
+                },
             ))
         }
         "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => {

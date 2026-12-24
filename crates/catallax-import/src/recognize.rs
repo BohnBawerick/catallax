@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
 
+use crate::geometry_source::rules;
 use crate::part21::{Entity, Graph, Param, parse};
 use crate::{ImportRefusal, SourceFormat};
 
@@ -861,6 +862,12 @@ impl<'a> Reader<'a> {
     }
 
     fn curve(&self, id: u64) -> Result<Curve, ImportRefusal> {
+        self.curve_inside(id, 0)
+    }
+    fn curve_inside(&self, id: u64, depth: usize) -> Result<Curve, ImportRefusal> {
+        if depth > rules::NESTED {
+            return Err(rules::too_deep(id));
+        }
         let e = self.entity(id)?;
         if let Some(curve) = self.spline_curve(id, e)? {
             return Ok(Curve::BSpline(curve));
@@ -870,7 +877,7 @@ impl<'a> Reader<'a> {
         };
         Ok(match ty.as_str() {
             // The 3D curve decides; the parameter-space curves are not read.
-            "SURFACE_CURVE" | "SEAM_CURVE" => self.curve(reference(a, 1)?)?,
+            "SURFACE_CURVE" | "SEAM_CURVE" => self.curve_inside(reference(a, 1)?, depth + 1)?,
             // A curve trimmed by parameter to exactly the domain of its
             // B-spline basis is that basis. The numerical writer bounds every
             // native spline edge this way. Any other trim stays unread.
@@ -882,7 +889,7 @@ impl<'a> Reader<'a> {
                     if !self.built {
                         return Err(unsupported(id, e));
                     }
-                    let whole = self.curve(basis)?;
+                    let whole = self.curve_inside(basis, depth + 1)?;
                     return Ok(if boolean(a, 4)? {
                         whole
                     } else {

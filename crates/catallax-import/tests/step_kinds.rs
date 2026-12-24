@@ -8,16 +8,21 @@
 //! names the ones that are not.
 #[path = "common/step_file.rs"]
 mod step_file;
+#[path = "common/step_parts.rs"]
+mod step_parts;
+#[path = "common/step_ways.rs"]
+mod step_ways;
 
 use std::f64::consts::PI;
 
+use catallax_import::geometry_source::Topology;
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
-use step_file::{DOWN, File, P, X, Z};
-
-const Y: P = [0., 1., 0.];
+use step_file::{DOWN, File, P, X, Y, Z};
+use step_parts::{block, corners3, drum_with, plate};
+use step_ways::{Way, endless, ways};
 
 fn open_with(source: &[u8], allowance: u64) -> OpenedStep {
     let (opened, _) = with_operation_budget(allowance, || {
@@ -35,7 +40,8 @@ fn open_with(source: &[u8], allowance: u64) -> OpenedStep {
 
 /// Opens with no work left for a proof, so what opens is the tolerant solid.
 fn open(source: &[u8]) -> OpenedStep {
-    let whole = open_with(source, 20_000_000);
+    // More than any part here takes to open, so that little is left to prove.
+    let whole = open_with(source, 1_000_000);
     let reading = whole.read_work_used() + whole.native_admission_work_used();
     open_with(source, reading + 50)
 }
@@ -65,61 +71,6 @@ fn opens_whole(what: &str, source: &[u8], faces: usize) {
 fn list(ids: &[usize]) -> String {
     let ids: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
     ids.join(",")
-}
-
-/// A plate 4 by 3 by 1 whose front follows `curve` from (0, 0) to (4, 0), at
-/// the height it is given. The front is the curve swept upwards.
-fn plate(curve: impl Fn(&mut File, f64) -> usize) -> Vec<u8> {
-    let mut f = File::default();
-    let corners = [[0., 0.], [4., 0.], [4., 3.], [0., 3.]];
-    let at = |z: f64| corners.map(|[x, y]| -> P { [x, y, z] });
-    let (low, high) = (at(0.), at(1.));
-    let [a, b] = [low, high].map(|ring| ring.map(|p| f.vertex(p)));
-    let fronts = [0., 1.].map(|z| curve(&mut f, z));
-    let mut rings = [[0; 4]; 2];
-    for (ring, (points, ids)) in [(low, a), (high, b)].into_iter().enumerate() {
-        rings[ring][0] = f.edge(ids[0], ids[1], fronts[ring]);
-        for i in 1..4 {
-            let j = (i + 1) % 4;
-            rings[ring][i] = f.segment((ids[i], points[i]), (ids[j], points[j]));
-        }
-    }
-    let posts: Vec<usize> = (0..4)
-        .map(|i| f.segment((a[i], low[i]), (b[i], high[i])))
-        .collect();
-    let up = f.direction(Z);
-    let up = f.add(format!("VECTOR('',#{up},1.)"));
-    let front = f.add(format!(
-        "SURFACE_OF_LINEAR_EXTRUSION('',#{},#{up})",
-        fronts[0]
-    ));
-    let sides = [
-        front,
-        f.on("PLANE", [corners3(1), X, Y], ""),
-        f.on("PLANE", [corners3(2), Y, X], ""),
-        f.on("PLANE", [corners3(3), [-1., 0., 0.], Y], ""),
-    ];
-    let mut faces: Vec<usize> = (0..4)
-        .map(|i| {
-            let ring = vec![
-                (rings[0][i], true),
-                (posts[(i + 1) % 4], true),
-                (rings[1][i], false),
-                (posts[i], false),
-            ];
-            f.face(sides[i], &[ring], true)
-        })
-        .collect();
-    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
-    let top = f.on("PLANE", [[0., 0., 1.], Z, X], "");
-    let ring = (0..4).map(|i| (rings[0][3 - i], false)).collect();
-    faces.push(f.face(bottom, &[ring], true));
-    let ring = (0..4).map(|i| (rings[1][i], true)).collect();
-    faces.push(f.face(top, &[ring], true));
-    f.solid(&faces)
-}
-fn corners3(index: usize) -> P {
-    [[0., 0., 0.], [4., 0., 0.], [4., 3., 0.], [0., 3., 0.]][index]
 }
 
 fn points(f: &mut File, z: f64, plan: &[[f64; 2]]) -> String {
@@ -281,42 +232,6 @@ fn segments(f: &mut File, z: f64) -> String {
     list(&segments)
 }
 
-/// A block 4 by 3 whose top is `top`, with its corners at these heights.
-fn block(heights: [f64; 4], top: impl Fn(&mut File) -> usize) -> Vec<u8> {
-    let mut f = File::default();
-    let low: [P; 4] = [0, 1, 2, 3].map(corners3);
-    let high: [P; 4] = [0, 1, 2, 3].map(|i| [low[i][0], low[i][1], heights[i]]);
-    let [a, b] = [low, high].map(|ring| ring.map(|p| f.vertex(p)));
-    let mut ring = |points: [P; 4], ids: [usize; 4]| {
-        [0, 1, 2, 3].map(|i| {
-            let j = (i + 1) % 4;
-            f.segment((ids[i], points[i]), (ids[j], points[j]))
-        })
-    };
-    let rings = [ring(low, a), ring(high, b)];
-    let posts = [0, 1, 2, 3].map(|i| f.segment((a[i], low[i]), (b[i], high[i])));
-    let outward: [P; 4] = [[0., -1., 0.], X, Y, [-1., 0., 0.]];
-    let mut faces: Vec<usize> = (0..4)
-        .map(|i| {
-            let side = f.on("PLANE", [low[i], outward[i], Z], "");
-            let ring = vec![
-                (rings[0][i], true),
-                (posts[(i + 1) % 4], true),
-                (rings[1][i], false),
-                (posts[i], false),
-            ];
-            f.face(side, &[ring], true)
-        })
-        .collect();
-    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
-    let under = (0..4).map(|i| (rings[0][3 - i], false)).collect();
-    faces.push(f.face(bottom, &[under], true));
-    let top = top(&mut f);
-    let over = (0..4).map(|i| (rings[1][i], true)).collect();
-    faces.push(f.face(top, &[over], true));
-    f.solid(&faces)
-}
-
 const WARPED: [f64; 4] = [1., 2., 1., 2.];
 /// The bilinear patch over the block's warped corners, u along y and v along
 /// x turned so that its normal is up.
@@ -348,22 +263,6 @@ fn warped(f: &mut File, kind: &str) -> usize {
     ];
     parts.retain(|part| !part.is_empty());
     f.add(format!("({})", parts.concat()))
-}
-
-/// A solid between two flats at `-z` and `z`, turned about the z axis, with
-/// rims of one radius and `wall` for its side.
-fn drum(z: f64, radii: [f64; 2], wall: impl Fn(&mut File) -> usize) -> Vec<u8> {
-    let mut f = File::default();
-    let [low, high] = [(-z, radii[0]), (z, radii[1])].map(|(z, radius)| f.rim(z, radius));
-    let wall = wall(&mut f);
-    let bottom = f.on("PLANE", [[0., 0., -z], DOWN, X], "");
-    let top = f.on("PLANE", [[0., 0., z], Z, X], "");
-    let faces = [
-        f.face(wall, &[vec![(low, true)], vec![(high, false)]], true),
-        f.face(bottom, &[vec![(low, false)]], true),
-        f.face(top, &[vec![(high, true)]], true),
-    ];
-    f.solid(&faces)
 }
 
 #[test]
@@ -460,7 +359,248 @@ fn every_surface_kind_opens() {
         }),
     ];
     for (kind, z, radii, wall) in drums {
-        opens_whole(kind, &drum(z, radii, wall), 3);
+        // The inner part's u and v face the axis.
+        let same = !kind.ends_with("inner");
+        opens_whole(
+            kind,
+            &drum_with(z, radii, File::rim, |f| (wall(f), same)),
+            3,
+        );
+    }
+}
+
+/// How far the edges of an opened way are from the true ones and how long they
+/// are, read where the opening put them, on the edges' curves and on the faces.
+fn measured(way: &Way, opened: &OpenedStep) -> Result<(f64, f64), String> {
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        return Err(format!(
+            "{:?} {:?}",
+            opened.bodies()[0].tier(),
+            opened.first_refusal()
+        ));
+    };
+    let mut dec = Decider::default();
+    let solid = &import.bodies()[body];
+    let stated = solid.definition().maximum_tolerance_mm().to_f64_nearest();
+    if solid.counts().faces != way.faces || stated > 1e-6 {
+        return Err(format!("{} faces, {stated} mm", solid.counts().faces));
+    }
+    import
+        .compile_carriers(body, &mut dec)
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    import
+        .export_body(body, &mut dec)
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let source = import.parsed_source();
+    let entity = |name: &str| name.strip_prefix('#').unwrap().parse::<u64>().unwrap();
+    let (mut off, mut length) = (0_f64, 0.);
+    for trim in &import.evidence().native_trims {
+        let Topology::Edge {
+            curve: Some(curve), ..
+        } = source.topology(entity(&trim.edge), &mut dec).unwrap()
+        else {
+            panic!("{}: {} has no curve", way.name, trim.edge)
+        };
+        let Topology::Face {
+            surface: Some(surface),
+            ..
+        } = source.topology(entity(&trim.face), &mut dec).unwrap()
+        else {
+            panic!("{}: {} has no surface", way.name, trim.face)
+        };
+        let curve = import.native_curve(curve).expect("compiled");
+        let surface = import.native_surface(surface).expect("compiled");
+        let mut last: Option<P> = None;
+        for sample in &trim.samples {
+            let at = curve
+                .location(sample.curve.parameters[0])
+                .map_err(|refusal| format!("{refusal:?}"))?;
+            let on_curve = curve.sample(at, &mut dec).unwrap().point_mm;
+            let at = surface
+                .location(sample.surface.parameters)
+                .map_err(|refusal| format!("{refusal:?}"))?;
+            let on_face = surface.sample(at, &mut dec).unwrap().point_mm;
+            off = off.max((way.off)(on_curve)).max((way.off)(on_face));
+            let apart = |a: P, b: P| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+            // Every edge is used twice.
+            length += 0.5 * last.map_or(0., |last| apart(last, on_curve));
+            last = Some(on_curve);
+        }
+    }
+    Ok((off, length))
+}
+
+/// Every legal way of writing a form is the shape the standard says: both
+/// senses, over the start of a closed curve, trimmed by parameters, by points
+/// and by both, values of zero and below where the standard has them, and one
+/// form in another.
+#[test]
+fn every_way_of_writing_a_form_is_its_true_shape() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        match measured(&way, &open(&way.source)) {
+            // Straight steps between stations are up to 0.7 % short of a turn.
+            Ok((off, length))
+                if off < 1e-6 && (0.99 * way.length..=way.length + 1e-6).contains(&length) => {}
+            found => wrong.push(format!("{}: {found:?}, not {}", way.name, way.length)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The part of a ring that crosses itself is the part the file asks for, also
+/// where no edge says so.
+#[test]
+fn a_part_of_a_ring_without_edges_is_that_part() {
+    let apex = 2. * PI / 3.;
+    let parts: Vec<Way> = ways()
+        .into_iter()
+        .filter(|way| way.name.contains("part of a ring"))
+        .collect();
+    let expected = [[apex, 2. * PI - apex], [-apex, apex]];
+    assert_eq!(parts.len(), 2);
+    for (way, expected) in parts.iter().zip(expected) {
+        let opened = open(&way.source);
+        let Some(BodyView::Tolerant { import, .. }) = opened.body(0) else {
+            panic!("{}: {:?}", way.name, opened.first_refusal());
+        };
+        let [round, tube] = import.evidence().native_domains[0].bounds;
+        assert_eq!(round, [0., 2. * PI], "{}", way.name);
+        for (found, expected) in tube.iter().zip(expected) {
+            assert!((found - expected).abs() < 1e-12, "{}: {tube:?}", way.name);
+        }
+    }
+}
+
+/// A form that holds itself has no shape. It is refused, by every reader, and
+/// ends neither the stack nor the allowance.
+#[test]
+fn a_form_that_holds_itself_is_refused() {
+    for (kind, source) in endless() {
+        let opened = open_with(&source, 20_000_000);
+        assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody, "{kind}");
+        assert!(opened.first_refusal().is_some(), "{kind}");
+    }
+}
+
+/// Offsets of offsets, as deep as they may go. Those of a surface add up to one
+/// and open. Those of a curve do not, and cost what they are allowed and no
+/// more.
+#[test]
+fn a_deep_stack_of_offsets_ends_with_its_allowance() {
+    const DEEP: usize = 32;
+    let top = block([1.; 4], |f| {
+        let mut surface = f.on("PLANE", [[0.; 3], Z, X], "");
+        for _ in 0..DEEP {
+            surface = f.add(format!("OFFSET_SURFACE('',#{surface},0.03125,.F.)"));
+        }
+        surface
+    });
+    opens_whole("offset surfaces", &top, 6);
+    let front = plate(|f, z| {
+        let up = f.direction(Z);
+        let mut curve = f.on("CIRCLE", [[2., 1.5, z], Z, X], "1.5");
+        for _ in 0..DEEP {
+            curve = f.add(format!("OFFSET_CURVE_3D('',#{curve},-0.03125,.F.,#{up})"));
+        }
+        curve
+    });
+    let started = std::time::Instant::now();
+    let opened = open_with(&front, 5_000_000);
+    assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
+    assert!(started.elapsed().as_secs() < 300, "{:?}", started.elapsed());
+}
+
+/// A flat top of straight spans with one control on its front edge raised, so
+/// that the edge is off it only there. The gap is stated as wide as it is.
+#[test]
+fn a_gap_is_stated_as_wide_as_it_is() {
+    const LIFT: f64 = 0.2;
+    for spans in [64_usize, 200] {
+        let top = |f: &mut File| {
+            let mut grid = Vec::new();
+            for i in 0..=spans {
+                let x = 4. * i as f64 / spans as f64;
+                let lift = if i == spans / 2 { LIFT } else { 0. };
+                let row = [[x, 0., 1. + lift], [x, 1.5, 1.], [x, 3., 1.]];
+                grid.push(format!("({})", list(&row.map(|p| f.point(p)))));
+            }
+            let knots: Vec<String> = (0..=spans).map(|i| format!("{i}.")).collect();
+            let repeats = |inner: usize| {
+                let mut counts = vec!["1"; inner];
+                counts.insert(0, "2");
+                counts.push("2");
+                counts.join(",")
+            };
+            f.add(format!(
+                "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,({}),({}),({}),(0.,1.,2.),.UNSPECIFIED.)",
+                grid.join(","),
+                repeats(spans - 1),
+                repeats(1),
+                knots.join(","),
+            ))
+        };
+        let opened = open(&block([1.; 4], top));
+        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+            panic!("{spans}: {:?}", opened.first_refusal());
+        };
+        let stated = import.bodies()[body]
+            .definition()
+            .maximum_tolerance_mm()
+            .to_f64_nearest();
+        // The top falls away from under the edge's middle to both sides and
+        // inwards: the nearest point is square to that slope.
+        let slopes = [LIFT * spans as f64 / 4., LIFT / 1.5];
+        let real = LIFT / (1. + slopes[0] * slopes[0] + slopes[1] * slopes[1]).sqrt();
+        assert!(
+            stated > 0.99 * real && stated < 1.01 * real,
+            "{spans} spans: {stated}, not {real}"
+        );
+    }
+}
+
+/// A file that records its tolerance has its plain solid before the pass that
+/// takes the record spends anything, so it opens on what any file does.
+#[test]
+fn a_recorded_tolerance_does_not_cost_a_file_its_solid() {
+    let spans = 60;
+    let top = |f: &mut File| {
+        let mut grid = Vec::new();
+        for i in 0..=spans {
+            let row: Vec<usize> = (0..=spans)
+                .map(|j| {
+                    f.point([
+                        4. * f64::from(i) / f64::from(spans),
+                        3. * f64::from(j) / f64::from(spans),
+                        1.,
+                    ])
+                })
+                .collect();
+            grid.push(format!("({})", list(&row)));
+        }
+        let knots: Vec<String> = (0..=spans).map(|i| format!("{i}.")).collect();
+        let mut counts = vec!["1"; spans as usize - 1];
+        counts.insert(0, "2");
+        counts.push("2");
+        let (counts, knots) = (counts.join(","), knots.join(","));
+        f.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,({counts}),({counts}),({knots}),({knots}),.UNSPECIFIED.)",
+            grid.join(",")
+        ))
+    };
+    let plain = block([1.; 4], top);
+    let recorded = String::from_utf8(plain.clone()).unwrap().replace(
+        "FILE_DESCRIPTION((''),'2;1');",
+        "FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;rounding_error_mm=0.0000001;recorded_tolerance_mm=0.000001'),'2;1');",
+    );
+    let whole = open_with(&plain, 20_000_000);
+    let allowance = whole.read_work_used() + whole.native_admission_work_used() + 200;
+    for (what, source) in [
+        ("plain", plain.as_slice()),
+        ("recorded", recorded.as_bytes()),
+    ] {
+        let opened = open_with(source, allowance);
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid, "{what}");
     }
 }
 

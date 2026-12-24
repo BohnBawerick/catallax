@@ -56,6 +56,8 @@ pub(super) struct NativeChart {
     seams: Limits,
     /// The finite limits of its charts.
     pub limits: Limits,
+    /// Whether the surface's normal is against that of its u and v.
+    pub faces_back: bool,
 }
 impl NativeChart {
     /// Makes a surface for the display of a face whose edges and vertices the
@@ -70,6 +72,7 @@ impl NativeChart {
             surface: Box::new(source.for_display(dec).map_err(source_error)?),
             seams: [None; 2],
             limits,
+            faces_back: source.faces_back(),
         };
         let mut seams = [None; 2];
         for (axis, seam) in seams.iter_mut().enumerate() {
@@ -147,6 +150,12 @@ impl Carrier {
         match self {
             Self::Native(chart) => (chart.periods(), chart.limits),
             Self::Inferred(chart) => (chart.periods(), chart.limits()),
+        }
+    }
+    fn faces_back(&self) -> bool {
+        match self {
+            Self::Native(chart) => chart.faces_back,
+            Self::Inferred(chart) => chart.faces_back(),
         }
     }
 }
@@ -272,7 +281,9 @@ fn nearest_place(
     Ok(best.map(|(_, location)| location))
 }
 
-fn trim_seed(trim: &NativeTrim, fraction: f64) -> NativeLocation {
+/// Where the evidence puts a trim at a fraction of its edge. Two stations a trim
+/// has on either side of a seam are taken the short way, over it.
+fn trim_seed(trim: &NativeTrim, fraction: f64, periods: [Option<f64>; 2]) -> NativeLocation {
     let next = trim
         .samples
         .partition_point(|sample| sample.fraction < fraction)
@@ -286,7 +297,11 @@ fn trim_seed(trim: &NativeTrim, fraction: f64) -> NativeLocation {
     NativeLocation {
         chart: a.chart,
         parameters: std::array::from_fn(|axis| {
-            a.parameters[axis] + weight * (b.parameters[axis] - a.parameters[axis])
+            let mut step = b.parameters[axis] - a.parameters[axis];
+            if let Some(period) = periods[axis] {
+                step -= (step / period).round() * period;
+            }
+            a.parameters[axis] + weight * step
         }),
     }
 }
@@ -314,7 +329,10 @@ fn encloses_nothing(face: &TolerantFace, trims: &FaceTrims<'_>) -> bool {
             && b.samples.len() >= 2
             && (0..=8).all(|station| {
                 let fraction = f64::from(station) / 8.0;
-                let [p, q] = [trim_seed(a, fraction), trim_seed(b, 1.0 - fraction)];
+                let [p, q] = [
+                    trim_seed(a, fraction, [None; 2]),
+                    trim_seed(b, 1.0 - fraction, [None; 2]),
+                ];
                 (0..2).all(|i| {
                     (p.parameters[i] - q.parameters[i]).abs()
                         <= 1e-9 * (1.0 + p.parameters[i].abs())
@@ -910,6 +928,7 @@ fn build_once(
                             } else {
                                 1.0 - fraction
                             },
+                            periods,
                         );
                         let place = (face_index, boundary_index, usage_index, fraction.to_bits());
                         let known = kept.places.get(&place).copied();
@@ -1049,7 +1068,8 @@ fn build_once(
             });
             let region = Region {
                 name: &face.name,
-                same_sense: face.same_sense,
+                // Against the surface's u and v, which its boundaries are in.
+                same_sense: face.same_sense != carrier.faces_back(),
                 boundaries,
                 vertex,
                 natural: natural.map(|domain| domain.bounds),

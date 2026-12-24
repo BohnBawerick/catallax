@@ -11,6 +11,7 @@ mod expression;
 mod fitting;
 mod mapping;
 mod parametric;
+pub(crate) mod rules;
 mod tolerant_step;
 mod topology;
 mod units;

@@ -224,6 +224,10 @@ impl SourceChart {
             Self::Retained(chart) => chart.limits,
         }
     }
+    /// Whether the surface's normal is against that of its u and v.
+    pub(super) fn faces_back(&self) -> bool {
+        matches!(self, Self::Retained(chart) if chart.faces_back)
+    }
     /// A place of a closed spline past either end is read one turn back.
     fn wrap(mut uv: Uv, closed: [bool; 2]) -> Uv {
         for (value, closed) in uv.iter_mut().zip(closed) {
@@ -909,7 +913,7 @@ fn face_mesh<'a>(
     let near = boundaries[0][0].uv;
     let region = Region {
         name: &face.name,
-        same_sense: face.same_sense,
+        same_sense: face.same_sense != chart.faces_back(),
         boundaries,
         vertex: None,
         natural: None,

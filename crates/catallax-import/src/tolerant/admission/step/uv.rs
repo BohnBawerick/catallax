@@ -108,6 +108,9 @@ pub(super) struct Writer<'a> {
     bands: BTreeMap<String, band::Band>,
     // Face, boundary and vertex of each edge use written without a trace.
     untraced: std::collections::BTreeSet<(String, usize, usize)>,
+    // The traces of each face, and the faces asked of [`Self::over_a_start`].
+    faces: BTreeMap<&'a str, Vec<&'a NativeTrim>>,
+    over_a_start: BTreeMap<String, bool>,
 }
 
 impl<'a> Writer<'a> {
@@ -119,6 +122,8 @@ impl<'a> Writer<'a> {
             bases: BTreeMap::new(),
             bands: BTreeMap::new(),
             untraced: std::collections::BTreeSet::new(),
+            faces: BTreeMap::new(),
+            over_a_start: BTreeMap::new(),
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -652,7 +657,7 @@ impl<'a> Writer<'a> {
         if let Some(&basis) = self.bases.get(&original) {
             return Ok(basis);
         }
-        if depth == 128 {
+        if depth > crate::geometry_source::rules::NESTED {
             return Err(invalid(
                 "import.tolerant-broken-reference",
                 "cyclic or excessive curve wrappers",
@@ -834,6 +839,30 @@ impl<'a> Writer<'a> {
         Ok(Some(pcurve))
     }
 
+    /// Whether a trace of a face passes the start of a surface that closes and
+    /// does not repeat. Its two sides are at either limit there, and no curve
+    /// inside the limits joins them. A reader may put the whole face on one
+    /// side or go on past the limit, so it finds every trace of the face
+    /// itself.
+    fn over_a_start(&mut self, face: &str, surface: u64) -> bool {
+        if let Some(over) = self.over_a_start.get(face) {
+            return *over;
+        }
+        let import = self.import;
+        if self.faces.is_empty() {
+            for trim in &import.evidence.native_trims {
+                self.faces.entry(&trim.face).or_default().push(trim);
+            }
+        }
+        let over = import.native_surface(surface).is_some_and(|surface| {
+            self.faces
+                .get(face)
+                .is_some_and(|trims| trims.iter().any(|trim| passes_a_start(surface, trim)))
+        });
+        self.over_a_start.insert(face.to_owned(), over);
+        over
+    }
+
     pub(super) fn edge_geometry(
         &mut self,
         builder: &mut Builder<'_>,
@@ -865,7 +894,7 @@ impl<'a> Writer<'a> {
                 && self
                     .untraced
                     .contains(&(trim.face.clone(), trim.boundary, edge.vertices[0]));
-            let curve = if unmatched {
+            let curve = if unmatched || self.over_a_start(&trim.face, surface) {
                 None
             } else if let Some(projected) = &trim.projected {
                 Some(self.projected(builder, surface, projected)?)
@@ -920,6 +949,32 @@ impl<'a> Writer<'a> {
             ],
         )
     }
+}
+
+/// Whether two stations of a trace are on either side of the start of a surface
+/// that closes and does not repeat.
+fn passes_a_start(surface: &crate::tolerant::native::NativeSurface, trim: &NativeTrim) -> bool {
+    (0..2).any(|axis| {
+        if surface.periods()[axis].is_some() {
+            return false;
+        }
+        let ends = |side: usize| {
+            (0..surface.chart_count()).map(move |chart| {
+                surface.domain(chart)[axis][side]
+                    .as_ref()
+                    .map(Rational::to_f64_nearest)
+            })
+        };
+        let low = ends(0).try_fold(f64::INFINITY, |low, end| Some(low.min(end?)));
+        let high = ends(1).try_fold(f64::NEG_INFINITY, |high, end| Some(high.max(end?)));
+        let (Some(low), Some(high)) = (low, high) else {
+            return false;
+        };
+        trim.samples.windows(2).any(|pair| {
+            let [a, b] = [0, 1].map(|at| pair[at].surface.parameters[axis]);
+            (b - a).abs() > 0.5 * (high - low)
+        })
+    })
 }
 
 /// The latitude both ends of a closed whole-turn trace take: of the two

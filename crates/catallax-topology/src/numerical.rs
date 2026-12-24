@@ -1819,6 +1819,7 @@ fn build_inner_kind_on(
             ));
         }
     }
+    eprintln!("TRACE structure {}", catallax_numbers::current_operation_work().used);
     let certified = continuation.is_some_and(|(_, proof)| proof.is_some());
     let mut certificates = match continuation {
         Some((previous, certify)) => {
@@ -2129,6 +2130,7 @@ fn build_inner_kind_on(
             });
         }
     }
+    eprintln!("TRACE uses {}", catallax_numbers::current_operation_work().used);
     // Rule T3 caps a vertex apart from its edges and faces. Every record of an
     // edge end's distance to its vertex is held to the vertex cap with T4's
     // margin, and every other record to the class cap.
@@ -2165,6 +2167,7 @@ fn build_inner_kind_on(
         &frame,
         dec,
     )?;
+    eprintln!("TRACE report {}", catallax_numbers::current_operation_work().used);
     // The body's model: every vertex and edge with the tolerance admission
     // just stored for it, and every face with none, since a face's surface is
     // the authoritative copy and the gap lives on its edges. The model then

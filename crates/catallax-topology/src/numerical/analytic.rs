@@ -168,10 +168,10 @@ pub(super) fn check_loops(
         for trim in face.loops.iter().flatten() {
             for uv in &trim.uv {
                 dec.charge_work(1)?;
-                // Only a ruling may end at the apex, where the loop closes
-                // along the chart's one-point side.
-                let ruling = trim.uv[0][0] == trim.uv[1][0];
-                if uv[1].sign() == Sign::Negative || (uv[1].is_zero() && !ruling) {
+                // A use may end at the apex, where the loop closes along the
+                // chart's one-point side. None runs along that side.
+                let flat = trim.uv.iter().all(|end| end[1].is_zero());
+                if uv[1].sign() == Sign::Negative || flat {
                     return Err(bad(
                         "trim",
                         "a finite cone chart must remain strictly above its apex",
@@ -932,6 +932,79 @@ fn opposite(sign: Sign) -> Sign {
     }
 }
 
+/// Whether a spline edge keeps clear of a complete rim along its whole
+/// length: inside the cleared disk of an outer rim, or outside that of a hole.
+///
+/// Each piece lies in the hull of its Bezier controls, so the farthest
+/// control bounds how far a piece goes from its first one. A piece that this
+/// does not decide is halved, up to 2^12 pieces of one span.
+fn spline_clears(
+    face: &NumericalFace,
+    curve: &catallax_shapes::BSplineCurve,
+    parameters: &[Rational; 2],
+    circle: &ProjectedCircle,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let [from, to] = if parameters[0] < parameters[1] {
+        [&parameters[0], &parameters[1]]
+    } else {
+        [&parameters[1], &parameters[0]]
+    };
+    let apart = |a: &[Ball; 2], b: &[Ball; 2]| {
+        ((&a[0] - &b[0]).square() + (&a[1] - &b[1]).square()).sqrt()
+    };
+    for (span, domain) in curve.spans() {
+        let (lo, hi) = (domain[0].max(from), domain[1].min(to));
+        if lo >= hi {
+            continue;
+        }
+        let mut pending = vec![(lo.clone(), hi.clone(), 0u32)];
+        while let Some((lo, hi, depth)) = pending.pop() {
+            let mut flat = Vec::with_capacity(curve.degree() + 1);
+            for control in curve.span_bezier_controls_on(span, [&lo, &hi], dec)? {
+                dec.charge_work(1)?;
+                let weight = dec.enclose_at(&control[3], BITS)?;
+                let mut point = Vec::with_capacity(3);
+                for value in &control[..3] {
+                    let Some(value) = dec.enclose_at(value, BITS)?.checked_div(&weight) else {
+                        return Ok(false);
+                    };
+                    point.push(value);
+                }
+                let [x, y, z] = <[Ball; 3]>::try_from(point).expect("three coordinates");
+                let Some(uv) = face.surface.parameters_of(&[x, y, z], dec)? else {
+                    return Ok(false);
+                };
+                flat.push(uv);
+            }
+            let Some(away) = apart(&flat[0], &circle.center) else {
+                return Ok(false);
+            };
+            let mut reach = Rational::zero();
+            for point in &flat[1..] {
+                let Some(length) = apart(point, &flat[0]) else {
+                    return Ok(false);
+                };
+                reach = reach.max(length.hi());
+            }
+            let clear = match &circle.interior_radius {
+                Some(radius) => &away.hi() + &reach < *radius,
+                None => &away.lo() - &reach > circle.enclosing_radius,
+            };
+            if clear {
+                continue;
+            }
+            if depth == 12 {
+                return Ok(false);
+            }
+            let middle = (&lo + &hi).mul_pow2(-1);
+            pending.push((middle.clone(), hi, depth + 1));
+            pending.push((lo, middle, depth + 1));
+        }
+    }
+    Ok(true)
+}
+
 fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
@@ -1062,10 +1135,16 @@ fn circle_clearance(
                     }
                     continue;
                 }
+                if let Curve::BSpline(curve) = &edge.curve {
+                    if !spline_clears(face, curve, &edge.parameters, circle, dec)? {
+                        return Err(bad("trim", "a spline edge lacks continuous rim clearance"));
+                    }
+                    continue;
+                }
                 if !matches!(edge.curve, Curve::Line(_)) {
                     return Err(bad(
                         "trim",
-                        "complete circular boundaries need finite-line, circular-arc or complete-circle neighbours",
+                        "complete circular boundaries need finite-line, circular-arc, spline or complete-circle neighbours",
                     ));
                 }
                 if let Some(radius) = &circle.interior_radius {

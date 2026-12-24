@@ -167,6 +167,18 @@ pub fn describe_numerical_body(
                     }
                     samples.push(DisplayTrimSample { point, uv });
                 }
+                // At a cone's apex the loop goes on along the chart's
+                // one-point side, from this ruling to the next.
+                let next = &row[(use_index + 1) % row.len()].uv[0];
+                if matches!(face.surface, Surface::Cone(_))
+                    && next[1].is_zero()
+                    && trim.uv[1][1].is_zero()
+                    && next[0] != trim.uv[1][0]
+                    && let Some(point) = samples.last().map(|sample| sample.point)
+                {
+                    let uv = into_chart(next.each_ref().map(Rational::to_f64_nearest));
+                    samples.push(DisplayTrimSample { point, uv });
+                }
                 uses.push(DisplayEdgeUse { edge, samples });
             }
             loops.push(DisplayLoop { uses, vertex: None });

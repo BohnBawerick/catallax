@@ -49,6 +49,9 @@ pub(crate) struct Face {
     pub points: Vec<usize>,
     pub origins: Vec<Origin>,
     pub tol: f64,
+    /// Which body of the solid it belongs to. The bodies of a file may run into
+    /// each other, and only the file says whose a hollow is.
+    pub body: usize,
 }
 
 impl Face {
@@ -256,6 +259,14 @@ impl<'a> Read<'a> {
 
     fn place_by(&self, face: usize, q: V, tol: f64, own: &dyn Fn(usize) -> f64) -> Place {
         let f = &self.solid.faces[face];
+        // The apex of a cone is a corner of its face.
+        let corner = |p: &usize| {
+            let v = &self.solid.vertices[*p];
+            dist(v.p, q) <= tol + v.tol
+        };
+        if f.points.iter().any(corner) {
+            return Place::In;
+        }
         let mut uses: Vec<(f64, Use)> = Vec::new();
         for u in f.loops.iter().flatten() {
             if !self.is_seam(face, u.edge) {
@@ -419,9 +430,22 @@ impl<'a> Read<'a> {
         after: f64,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Pass>>, Refusal> {
+        self.passes_of(0..self.solid.faces.len(), o, dir, after, dec)
+    }
+
+    /// [`Self::passes`] through some of the faces.
+    pub fn passes_of(
+        &self,
+        faces: impl Iterator<Item = usize>,
+        o: V,
+        dir: V,
+        after: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Pass>>, Refusal> {
         let path = Curve::Line { o, d: dir };
         let mut out: Vec<Pass> = Vec::new();
-        for (face, f) in self.solid.faces.iter().enumerate() {
+        for face in faces {
+            let f = &self.solid.faces[face];
             let Some([low, high]) = self.boxes[face].grown(1e-6).clip(o, dir) else {
                 continue;
             };
@@ -1072,6 +1096,12 @@ impl Solid {
     /// Adds another solid's shells beside this one's.
     pub fn append(&mut self, other: &Self) {
         let (v, e) = (self.vertices.len(), self.edges.len());
+        let body = self
+            .faces
+            .iter()
+            .map(|face| face.body + 1)
+            .max()
+            .unwrap_or(0);
         self.touches.extend(&other.touches);
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
@@ -1093,6 +1123,7 @@ impl Solid {
                     })
                     .collect(),
                 points: face.points.iter().map(|p| p + v).collect(),
+                body: face.body + body,
                 ..face.clone()
             }
         }));

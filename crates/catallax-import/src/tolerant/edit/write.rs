@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use catallax_numbers::{Decider, Refusal};
 
 use super::geom::{
-    Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul, norm,
-    unit,
+    Bounds, Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul,
+    norm, unit,
 };
 use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
@@ -614,60 +614,66 @@ pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refu
 
 /// The shells as separate solids: each outer shell with the voids in it.
 ///
-/// One line through a shell tells all there is to know of it: the shell is a
-/// void where the line leaves it into material, and lies in every other shell
-/// the line is inside of. A void belongs to the innermost outer shell round it,
-/// the one that itself lies in all the others.
+/// A line through a shell tells all there is to know of it: the shell is a void
+/// where the line leaves it into material, and lies in every other shell the
+/// line is inside of. A void belongs to the innermost outer shell round it, the
+/// one that itself lies in all the others. Only shells of one body are asked,
+/// because bodies may run into each other.
 pub(crate) fn lumps(
     solid: &Solid,
     shells: &[Vec<usize>],
     dec: &mut Decider,
 ) -> Result<Vec<(usize, Vec<usize>)>, Refusal> {
     let read = Read::new(solid, dec)?;
-    let mut shell_of = vec![0; solid.faces.len()];
-    for (i, faces) in shells.iter().enumerate() {
-        for face in faces {
-            shell_of[*face] = i;
-        }
-    }
+    let body = |shell: usize| solid.faces[shells[shell][0]].body;
+    let boxes: Vec<Bounds> = shells
+        .iter()
+        .map(|faces| {
+            let mut own = Bounds::EMPTY;
+            for face in faces {
+                own.join(&read.boxes[*face]);
+            }
+            own
+        })
+        .collect();
     let mut voids = vec![false; shells.len()];
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
     for (i, faces) in shells.iter().enumerate() {
-        let mut found = None;
-        'faces: for face in faces {
-            for p in read.points_in(*face).into_iter().take(4) {
+        let points: Vec<V> = faces
+            .iter()
+            .flat_map(|face| read.points_in(*face))
+            .collect();
+        // The first line through a point of this shell that crosses another
+        // cleanly.
+        let mut cross = |shell: usize| -> Result<Vec<super::solid::Pass>, Refusal> {
+            for p in &points {
                 for dir in super::solid::rays() {
-                    let Some(passes) = read.passes(p, dir, f64::NEG_INFINITY, dec)? else {
-                        continue;
-                    };
-                    let of = |shell: usize| -> Vec<super::solid::Pass> {
-                        let own = passes.iter().filter(|pass| shell_of[pass.face] == shell);
-                        own.copied().collect()
-                    };
+                    let of = shells[shell].iter().copied();
+                    let passes = read.passes_of(of, *p, dir, f64::NEG_INFINITY, dec)?;
                     // A shell that touches this one here says nothing of it.
-                    let touched = passes
-                        .iter()
-                        .any(|pass| shell_of[pass.face] != i && pass.t.abs() <= 1e-5);
-                    let Some(last) = of(i).last().copied() else {
-                        continue;
-                    };
-                    if touched {
-                        continue;
+                    if let Some(passes) = passes
+                        && (shell == i && !passes.is_empty()
+                            || shell != i && passes.iter().all(|pass| pass.t.abs() > 1e-5))
+                    {
+                        return Ok(passes);
                     }
-                    let round = (0..shells.len())
-                        .filter(|j| *j != i && super::solid::depth(&of(*j), 0.0) != 0)
-                        .collect();
-                    found = Some((last.lean < 0.0, round));
-                    break 'faces;
                 }
             }
-        }
-        (voids[i], within[i]) = found.ok_or_else(|| {
-            refuse(
+            Err(refuse(
                 "tolerant.void",
                 "no line crosses a shell of the body cleanly, so its inside is not known",
-            )
-        })?;
+            ))
+        };
+        voids[i] = cross(i)?.last().is_some_and(|last| last.lean < 0.0);
+        for j in 0..shells.len() {
+            if j != i
+                && body(j) == body(i)
+                && boxes[j].meets(&boxes[i])
+                && super::solid::depth(&cross(j)?, 0.0) != 0
+            {
+                within[i].push(j);
+            }
+        }
     }
     let mut out: Vec<(usize, Vec<usize>)> = (0..shells.len())
         .filter(|i| !voids[*i])

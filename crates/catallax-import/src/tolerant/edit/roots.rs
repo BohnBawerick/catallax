@@ -188,7 +188,11 @@ pub(crate) fn crossings(
                     (a, m)
                 };
                 let rising = low.slope.is_some_and(|d| d > 0.0);
+                let speed = a.speed.max(m.speed).max(b.speed);
                 for _ in 0..60 {
+                    if (high.t - low.t) * speed <= 1e-3 * tol {
+                        break;
+                    }
                     let next = read(0.5 * (low.t + high.t));
                     if next.slope.is_some_and(|d| d > 0.0) == rising {
                         low = next;
@@ -275,7 +279,7 @@ fn cross_at(
             t = 0.5 * (a + b);
         }
         let ft = value(t);
-        if ft.abs() < 1e-14 || (b - a) <= 1e-15 * (1.0 + a.abs() + b.abs()) {
+        if ft.abs() < 1e-5 * tol || (b - a) <= 1e-15 * (1.0 + a.abs() + b.abs()) {
             break;
         }
         if (ft > 0.0) == (fa > 0.0) {

@@ -723,6 +723,8 @@ pub(crate) fn blend(
     let mut fresh: BTreeSet<usize> = BTreeSet::new();
     // Where material went or came: round each run and its strips.
     let mut places: Vec<Bounds> = Vec::new();
+    // The two faces beside each strip.
+    let mut supports: Vec<[usize; 2]> = Vec::new();
     for run in runs {
         dec.charge_work(200 * run.len() as u64)?;
         let first = out.faces.len();
@@ -730,7 +732,7 @@ pub(crate) fn blend(
         for (edge, _) in &run {
             place.join(&Chords::of(&out.edges[*edge], 1e-3).bounds);
         }
-        replace(&mut out, &run, kind, step, &mut fresh, dec)?;
+        supports.extend(replace(&mut out, &run, kind, step, &mut fresh, dec)?);
         for face in &out.faces[first..] {
             for u in face.loops.iter().flatten() {
                 place.join(&Chords::of(&out.edges[u.edge], 1e-3).bounds);
@@ -797,7 +799,7 @@ pub(crate) fn blend(
             .collect();
         let mut lump = part(faces.clone());
         if is_changed(&faces) {
-            check(&lump, &faces, &strips, &changed, &kind, dec)?;
+            check(&lump, &faces, strips.start, &supports, &changed, &kind, dec)?;
             for void in near {
                 let mut hollow = part(grown(void).clone());
                 hollow.turn_over();
@@ -817,39 +819,33 @@ pub(crate) fn blend(
     Ok(whole)
 }
 
-/// Checks a lump with new strips: `faces` are the numbers its faces had while
-/// `strips` and `changed` were told.
+/// Checks a lump with new strips. `faces` are the numbers its faces had when
+/// `changed` and the `supports` beside each strip were told. The strips are
+/// those from `first` on.
 fn check(
     lump: &Solid,
     faces: &[usize],
-    strips: &std::ops::Range<usize>,
+    first: usize,
+    supports: &[[usize; 2]],
     changed: &BTreeSet<usize>,
     kind: &Blend,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let read = Read::new(lump, dec)?;
-    let edges_of = |face: usize| -> BTreeSet<usize> {
-        lump.faces[face]
-            .loops
-            .iter()
-            .flatten()
-            .map(|u| u.edge)
-            .collect()
-    };
     for (i, old) in faces.iter().enumerate() {
         if changed.contains(old) && !read.is_one_part(i) {
             return Err(kind.large("the strip runs off a face beside the edge"));
         }
-        if !strips.contains(old) {
+        let Some(beside) = old.checked_sub(first).map(|strip| supports[strip]) else {
             continue;
-        }
-        let own = edges_of(i);
-        for other in 0..faces.len() {
-            // A strip and the faces it ends on share their edges and no more.
+        };
+        for (other, number) in faces.iter().enumerate() {
+            // A strip touches the two faces beside it all along the edges
+            // between them. Any other it may only end on.
             if other == i
-                || strips.contains(&faces[other]) && other < i
+                || *number >= first && other < i
+                || beside.contains(number)
                 || !read.boxes[i].meets(&read.boxes[other])
-                || !own.is_disjoint(&edges_of(other))
             {
                 continue;
             }
@@ -1009,7 +1005,7 @@ fn replace(
     step: &StepId,
     fresh: &mut BTreeSet<usize>,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<Vec<[usize; 2]>, Refusal> {
     let before = solid.clone();
     // An end may miss its neighbours by what the part itself does.
     let slack = 1e-5 + 2.0 * before.tolerance().min(0.01);
@@ -1452,6 +1448,7 @@ fn replace(
             points: Vec::new(),
             origins,
             tol: 0.0,
+            body: before.faces[part.faces[0]].body,
         });
     }
     // Each end's cap, between the two edges beside it.
@@ -1502,7 +1499,7 @@ fn replace(
             return Err(kind.end("the face at the end of the strip does not close"));
         }
     }
-    Ok(())
+    Ok(parts.iter().map(|part| part.faces).collect())
 }
 
 /// Whether a contact curve keeps inside its face, and leaves every other edge
@@ -1519,10 +1516,17 @@ fn clear(
     // No edge of the face meets the curve between its ends, as read below, so
     // it keeps to one side of them all.
     let at = rail.curve.samples(rail.range);
+    let mut inside = false;
     for t in &at[1..at.len() - 1] {
-        if read.place(face, rail.curve.point(*t), 1e-7) != Place::In {
-            return Err(off());
+        match read.place(face, rail.curve.point(*t), 1e-7) {
+            Place::In => inside = true,
+            // Near its ends the curve is on the edges that it ends on.
+            Place::On(_) => {}
+            Place::Out => return Err(off()),
         }
+    }
+    if !inside {
+        return Err(off());
     }
     let chords = Chords::of(rail, 1e-3);
     for u in read.solid.faces[face].loops.iter().flatten() {

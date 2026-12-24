@@ -458,7 +458,9 @@ impl Curve {
             if gap < best.0 {
                 best = (gap, t);
             }
-            if moved * speed.sqrt() < 1e-13 {
+            // Where the numbers are large, their last digit is a longer step.
+            let last = 4.0 * f64::EPSILON * p.iter().map(|x| x.abs()).fold(0.0, f64::max);
+            if moved * speed.sqrt() < last.max(1e-13) {
                 break;
             }
         }
@@ -1093,12 +1095,18 @@ impl Patch {
             };
             let mut next = uv;
             let mut share = 1.0;
+            let mut nearer = false;
             for _ in 0..8 {
                 next = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
-                if dist(self.at(next).0, p) <= gap {
+                nearer = dist(self.at(next).0, p) < gap;
+                if nearer {
                     break;
                 }
                 share *= 0.5;
+            }
+            // Nothing nearer is left but rounding.
+            if !nearer {
+                break;
             }
             let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
             uv = next;

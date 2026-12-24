@@ -37,7 +37,7 @@ pub(super) const JOIN: f64 = 1e-6;
 /// Two things no farther apart than this over a stretch touch there. A
 /// curve that two faces share is kept where it is farther than this from
 /// their boundaries, so every stretch is either one contact or has its curve.
-const CONTACT: f64 = 2.0 * JOIN;
+pub(super) const CONTACT: f64 = 2.0 * JOIN;
 
 /// How far a fitted curve may be off its two faces.
 pub(super) const FIT: f64 = 2e-6;
@@ -533,8 +533,34 @@ fn along_surface(
     tol: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
+    // What a crossing search takes as one stretch is less than twice its
+    // tolerance off, and may be.
     let hits = roots::crossings(curve, range, surface, tol, dec)?;
-    Ok(range[0] >= range[1] || hits.iter().any(|hit| hit.covers(range)))
+    if range[0] >= range[1] {
+        return Ok(true);
+    }
+    if !hits.iter().any(|hit| hit.covers(range)) {
+        return Ok(false);
+    }
+    // The surfaces are told apart at the same distance, so the greatest one
+    // has to be just right. It is where the distance turns, or at an end.
+    dec.charge_work(4)?;
+    let off = |t: f64| surface.foot(curve.point(t), None).signed.abs();
+    let at = curve.samples(range);
+    let far: Vec<f64> = at.iter().map(|t| off(*t)).collect();
+    let most = (0..at.len())
+        .max_by(|a, b| far[*a].total_cmp(&far[*b]))
+        .expect("the ends of a range");
+    let (mut low, mut high) = (at[most.saturating_sub(1)], at[(most + 1).min(at.len() - 1)]);
+    for _ in 0..40 {
+        let (a, b) = (low + (high - low) / 3.0, high - (high - low) / 3.0);
+        if off(a) > off(b) {
+            high = b;
+        } else {
+            low = a;
+        }
+    }
+    Ok(off(0.5 * (low + high)).max(far[most]) <= tol)
 }
 
 /// The least distance of two chords and where on each it is.
@@ -805,9 +831,13 @@ fn regions(
         let parted = |share: f64| {
             let ways: Vec<(V, f64)> = all.iter().map(|d| (way(*d, share), stray(d))).collect();
             ways.iter().enumerate().all(|(i, (a, x))| {
-                ways[i + 1..]
-                    .iter()
-                    .all(|(b, y)| turn(n, *a, *b).abs() > 1e-3 || dist(*a, *b) > x + y)
+                ways[i + 1..].iter().all(|(b, y)| {
+                    let angle = turn(n, *a, *b).abs();
+                    // How far apart they are, and not how far along each was
+                    // read.
+                    let gap = angle.sin().abs() * norm(*a).min(norm(*b));
+                    angle > 1e-3 || gap > x + y
+                })
             })
         };
         // No two cross between the corner and where the shortest ends, so the
@@ -1122,7 +1152,7 @@ fn pair(
         };
         for other in others {
             let q = &work.pieces[*other];
-            if let Some(same) = runs_with(p, q) {
+            if let Some(same) = runs_with(p, q, 0.0) {
                 stands[*piece] = (*other, same);
                 shared.extend([*piece, *other]);
                 break;
@@ -1169,9 +1199,12 @@ fn pair(
                     .iter()
                     .map(|v| work.stand(*v))
                     .collect();
-                for u in work.reads[side].solid.faces[face].loops.iter().flatten() {
+                let f = &work.reads[side].solid.faces[face];
+                for u in f.loops.iter().flatten() {
                     all.extend(work.paves[side][u.edge].iter().map(|(_, v)| work.stand(*v)));
                 }
+                let shift = if side == 0 { 0 } else { work.starts[0] };
+                all.extend(f.points.iter().map(|p| work.stand(p + shift)));
                 all
             })
             .collect()
@@ -1212,16 +1245,25 @@ fn pair(
             let corners: Vec<V> = corners.into_iter().filter(on_both).collect();
             for p in corners {
                 // The surfaces keep within a touch of each other round such a
-                // point, and a corner already found there is the same one.
-                let held = on[0][a].union(&on[1][b]).copied().find(|v| {
-                    let q = work.vertices[*v].p;
-                    (0..=4).all(|k| {
-                        let p = along(p, sub(q, p), f64::from(k) / 4.0);
-                        surfaces
-                            .iter()
-                            .all(|s| s.foot(p, None).signed.abs() <= CONTACT)
+                // point, and a corner already found there is the same one. A
+                // straight line that both contain is no touch: they go through
+                // each other along it.
+                let far = |v: &usize| dist(work.vertices[*v].p, p);
+                let held = on[0][a]
+                    .union(&on[1][b])
+                    .copied()
+                    .filter(|v| {
+                        let q = work.vertices[*v].p;
+                        far(v) <= JOIN
+                            || (0..=4).all(|k| {
+                                let p = along(p, sub(q, p), f64::from(k) / 4.0);
+                                let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
+                                let [m, n] = feet.map(|foot| foot.normal);
+                                feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
+                                    && norm(super::geom::cross(m, n)) <= 0.1
+                            })
                     })
-                });
+                    .min_by(|v, w| far(v).total_cmp(&far(w)));
                 let v = match held {
                     Some(v) => {
                         let v = work.stand(v);
@@ -1400,6 +1442,9 @@ fn pair(
     }
     let [a, b] = &work.reads;
     check::agrees([a, b], kind, &[&Read::new(&out, dec)?], &points, dec)?;
+    for face in &mut out.faces {
+        face.body = 0;
+    }
     Ok(Outcome::Joined(out))
 }
 
@@ -1433,11 +1478,11 @@ fn add_curve(
     // How far the curve may be from a corner on it. Off the surfaces by the
     // error of its fit, it is off to the side by that over the sine of their
     // angle.
-    let reach_of = |v: &Vertex| {
-        let [m, n] = [0, 1].map(|side| surfaces[side].foot(v.p, None).normal);
-        let sine = norm(super::geom::cross(m, n)).max(1e-3);
-        10.0 * JOIN + 2.0 * v.tol + 2.0 * FIT / sine
+    let aside = |p: V| {
+        let [m, n] = [0, 1].map(|side| surfaces[side].foot(p, None).normal);
+        2.0 * FIT / norm(super::geom::cross(m, n)).max(1e-3)
     };
+    let reach_of = |v: &Vertex| 10.0 * JOIN + 2.0 * v.tol + aside(v.p);
     let mut at: Vec<(f64, usize)> = Vec::new();
     for &v in both {
         let p = work.vertices[v].p;
@@ -1570,8 +1615,9 @@ fn add_curve(
             _ => Arc::clone(&curve),
         };
         let joint = range[1];
-        let mut add = |work: &mut Work<'_>, range, ends| {
-            add_section(work, parts, inner, faces, &curve, range, ends);
+        let mut add = |work: &mut Work<'_>, range: [f64; 2], ends| {
+            let off = aside(curve.point(0.5 * (range[0] + range[1])));
+            add_section(work, parts, inner, faces, &curve, range, ends, off);
         };
         if !closed || period.is_some() || to <= joint + 1e-9 {
             add(work, [from, to], ends);
@@ -1750,12 +1796,12 @@ fn simple_loops(row: &[Dart], pieces: &[Piece]) -> Vec<Vec<Dart>> {
 }
 
 /// Whether a piece runs along another from end to end, and if so whether both
-/// go the same way.
-fn runs_with(p: &Piece, q: &Piece) -> Option<bool> {
+/// go the same way. `off` is how far to the side a fitted curve may be.
+fn runs_with(p: &Piece, q: &Piece, off: f64) -> Option<bool> {
     if p.ends != q.ends && p.ends != [q.ends[1], q.ends[0]] {
         return None;
     }
-    let reach = JOIN * 4.0 + p.tol + q.tol;
+    let reach = JOIN * 4.0 + p.tol + q.tol + off;
     // Every smooth piece of either is read against the other.
     let along = |p: &Piece, q: &Piece| {
         p.curve.samples(p.range).into_iter().all(|s| {
@@ -1780,9 +1826,10 @@ fn runs_with(p: &Piece, q: &Piece) -> Option<bool> {
     })
 }
 
-/// Adds one piece of a shared curve to both faces. Where an edge already runs there, such as the seam of a drill in a wall it
+/// Adds one piece of a shared curve to both faces, `off` to the side at most. Where an edge already runs there, such as the seam of a drill in a wall it
 /// halves, the edge's own piece is the shared one: two pieces in one place
 /// have no order round their ends.
+#[allow(clippy::too_many_arguments)]
 fn add_section(
     work: &mut Work<'_>,
     parts: &[Vec<Vec<usize>>; 2],
@@ -1791,6 +1838,7 @@ fn add_section(
     curve: &Arc<Curve>,
     range: [f64; 2],
     ends: [usize; 2],
+    off: f64,
 ) {
     if range[1] - range[0] <= 0.0 {
         return;
@@ -1808,7 +1856,7 @@ fn add_section(
         .iter()
         .chain(&inner[1][b])
         .copied()
-        .find(|i| runs_with(&piece, &work.pieces[*i]).is_some());
+        .find(|i| runs_with(&piece, &work.pieces[*i], off).is_some());
     let own = there.unwrap_or(work.pieces.len());
     if there.is_none() {
         work.pieces.push(piece);

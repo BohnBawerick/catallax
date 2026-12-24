@@ -231,6 +231,7 @@ pub(crate) fn source_body(
             points,
             origins: origin(&face.name),
             tol: 0.0,
+            body: 0,
         });
     }
     settle(&mut solid)?;
@@ -691,6 +692,7 @@ pub(crate) fn definition(
             points: Vec::new(),
             origins: origin(&face.key),
             tol: 0.0,
+            body: 0,
         });
     }
     let mut solid = Solid {
@@ -814,6 +816,7 @@ pub(crate) fn model(
             points,
             origins: origin(id),
             tol: 0.0,
+            body: 0,
         });
     }
     settle(&mut solid)?;

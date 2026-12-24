@@ -58,8 +58,9 @@ impl Section {
 const SAME: f64 = 1e-7;
 
 /// Surfaces that go no deeper into each other than this touch, and share no
-/// curve there: the distance at which two edges or corners are one.
-const TOUCH: f64 = super::boolean::JOIN;
+/// curve there. Edges that keep within the same distance have one contact, so
+/// every pair has a curve or a contact and never both.
+const TOUCH: f64 = super::boolean::CONTACT;
 
 /// The half plane section of a surface of revolution.
 enum Profile {
@@ -656,6 +657,32 @@ impl Walk<'_> {
         (!on.border && !b.border).then_some(b.signed)
     }
 
+    /// Whether a step along a curve goes over a point of the same curve that is
+    /// travelled the same way: the point is between the step's ends, not across
+    /// a narrow loop from them. The arc of the step only says where to look, as
+    /// the curve may bend more than its ends tell.
+    fn goes_over(&mut self, from: &Step, to: &Step, way: f64, p: &Step) -> bool {
+        let chord = sub(to.p, from.p);
+        let long = norm(chord);
+        let s = dot(sub(p.p, from.p), chord) / (long * long);
+        if !(s > 0.0 && s <= 1.0 + 1e-9)
+            || dot(p.t, from.t) <= 0.0
+            || dist(p.p, from.p) > 1.1 * long
+        {
+            return false;
+        }
+        let node = |t: f64, step: &Step| Node {
+            t,
+            p: step.p,
+            d: [mul(step.t, way); 2],
+        };
+        let arc = Curve::Spline(Spline::hermite(&[node(0.0, from), node(long, to)]));
+        let t = arc.refine(p.p, s * long, Some([0.0, long]));
+        // The point is in the plane square to the arc there.
+        self.settle(arc.point(t), arc.tangent(t))
+            .is_some_and(|on| dist(on.p, p.p) <= TOUCH / p.sine.abs().max(1e-3))
+    }
+
     /// The nearest point of both surfaces in the plane through `p` square to
     /// `t`, or square to the shared direction.
     fn settle(&mut self, start: V, t: Option<V>) -> Option<Step> {
@@ -702,26 +729,6 @@ impl Walk<'_> {
             sine: norm(shared),
         })
     }
-}
-
-/// Whether a step along a curve goes over a point of the same curve that is
-/// travelled the same way: the point is on the arc between the step's ends, not
-/// across a narrow loop from it.
-fn goes_over(from: &Step, to: &Step, way: f64, p: &Step) -> bool {
-    let chord = sub(to.p, from.p);
-    let long = norm(chord);
-    let s = dot(sub(p.p, from.p), chord) / (long * long);
-    if !(s > 0.0 && s <= 1.0 + 1e-9) || dot(p.t, from.t) <= 0.0 {
-        return false;
-    }
-    let node = |t: f64, step: &Step| Node {
-        t,
-        p: step.p,
-        d: [mul(step.t, way); 2],
-    };
-    let arc = Curve::Spline(Spline::hermite(&[node(0.0, from), node(long, to)]));
-    let t = arc.refine(p.p, s * long, Some([0.0, long]));
-    dist(arc.point(t), p.p) <= 1e-3 * long
 }
 
 /// Walks from a point until the curve closes, comes to a corner or leaves the
@@ -801,14 +808,14 @@ fn trace(
                 break;
             }
             let Some((step, turn)) = next else { break };
-            if way > 0.0 && path.len() > 2 && goes_over(&at, &step, way, &start) {
+            if way > 0.0 && path.len() > 2 && walk.goes_over(&at, &step, way, &start) {
                 whole.extend(path);
                 whole.push(start);
                 return Ok((whole, true));
             }
             // The way back may come to where the way on left the box.
             let far = whole[whole.len() - 1];
-            if way < 0.0 && path.len() > 2 && goes_over(&at, &step, way, &far) {
+            if way < 0.0 && path.len() > 2 && walk.goes_over(&at, &step, way, &far) {
                 path.push(far);
                 path.reverse();
                 path.extend(whole);
@@ -1210,11 +1217,9 @@ pub(crate) fn sections(
             dec.charge_work(64)?;
             arms.extend(walk.arms(*corner));
         }
+        // A point at which one of the surfaces ends, and no curve.
         if steps.len() < 2 {
-            return Err(refuse(
-                "tolerant.section",
-                "two faces meet along a curve that could not be followed",
-            ));
+            continue;
         }
         let Some(found) = fit(&mut walk, steps, closed, bound) else {
             return Err(refuse(

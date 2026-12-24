@@ -60,6 +60,7 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
         points: Vec::new(),
         origins,
         tol: 0.0,
+        body: 0,
     };
     let first = bands.first()?;
     let low = ring(&mut out, first.depth[0], first.radius[0]);
@@ -93,6 +94,7 @@ pub(crate) fn solid(o: [f64; 3], z: [f64; 3], bands: &[DrillBand]) -> Option<Sol
             points: Vec::new(),
             origins: band.wall.clone(),
             tol: 0.0,
+            body: 0,
         };
         if s < 1e-9 {
             out.vertices.push(Vertex {

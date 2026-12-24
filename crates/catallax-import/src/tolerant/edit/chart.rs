@@ -55,6 +55,40 @@ struct Path {
     /// above, by more than the chords may be off. A stretch says nothing of
     /// another, so a path that is unclear at one place still tells the rest.
     clear: Vec<f64>,
+    /// The same without the distance between the two crossings: whether those
+    /// at one place are all there, though their order is not told.
+    sure: Vec<f64>,
+}
+
+impl Path {
+    /// The side of the boundary that the path starts on, with how clearly it
+    /// is told, and `Some(None)` off the face.
+    ///
+    /// Crossings at one place have no order: two edges along which a face
+    /// touches itself, or two boundaries that touch at a point. Whether the
+    /// face is there before the place then follows from what is past it.
+    fn start(&self, sides: &BTreeSet<Side>) -> Option<(f64, Option<Side>)> {
+        let first = self.crossings.first()?;
+        let more = (1..self.crossings.len()).take_while(|k| self.clear[*k] < 1.0);
+        let n = 1 + more.count();
+        let clear = self.sure[..n].iter().copied().fold(f64::INFINITY, f64::min);
+        if n == 1 {
+            return Some((clear, Some(first.from).filter(|side| sides.contains(side))));
+        }
+        let past = self.crossings.get(n)?;
+        let on = |side: &Side| i32::from(sides.contains(side));
+        let place = &self.crossings[..n];
+        let change: i32 = place.iter().map(|c| on(&c.to) - on(&c.from)).sum();
+        let own = place
+            .iter()
+            .map(|c| c.from)
+            .find(|side| sides.contains(side));
+        match on(&past.from) - change {
+            0 => Some((clear.min(self.clear[n]), None)),
+            1 => Some((clear.min(self.clear[n]), Some(own?))),
+            _ => None,
+        }
+    }
 }
 
 /// The `k`th pair of `m` things and `n` others: every thing comes early, with
@@ -119,6 +153,9 @@ impl Chart {
             for t in &t {
                 at.push(out.uv(curve.point(*t), at.last().copied()));
             }
+            if out.at_pole(at[0]) {
+                at[0][0] = at[1][0];
+            }
             let (_, du, dv) = surface.at(at[at.len() / 2]);
             out.scale[0] = out.scale[0].max(norm(du));
             out.scale[1] = out.scale[1].max(norm(dv));
@@ -143,8 +180,25 @@ impl Chart {
 
     /// The parameters of a point, on the turn nearest another's.
     fn uv(&self, p: V, near: Option<Uv>) -> Uv {
-        let uv = self.surface.foot(p, None).uv;
-        near.map_or(uv, |near| self.onto(uv, near))
+        // On a spline the point before leads to the next.
+        let seed = near.filter(|_| matches!(*self.surface, Surface::Patch(_)));
+        let uv = self.surface.foot_on(p, seed, 0.0).uv;
+        near.map_or(uv, |near| {
+            let uv = self.onto(uv, near);
+            // An apex or a pole has every angle, and a curve that ends there
+            // comes in along its own.
+            if self.at_pole(uv) {
+                [near[0], uv[1]]
+            } else {
+                uv
+            }
+        })
+    }
+
+    /// Whether the first parameter goes round a point here.
+    fn at_pole(&self, uv: Uv) -> bool {
+        let round = !matches!(*self.surface, Surface::Plane(_) | Surface::Patch(_));
+        round && norm(self.surface.at(uv).1) <= 1e-9
     }
 
     fn onto(&self, uv: Uv, near: Uv) -> Uv {
@@ -188,6 +242,7 @@ impl Chart {
             return Path {
                 crossings: Vec::new(),
                 clear: vec![0.0],
+                sure: vec![0.0],
             };
         }
         // The turns of a row that the path can meet.
@@ -248,18 +303,28 @@ impl Chart {
                     // Where the piece itself turns back, and the two crossings
                     // that no chord has if it goes over the path there.
                     let up = if points[k - 1][1] < *h { 1.0 } else { -1.0 };
+                    const SHARE: f64 = 0.618_034;
                     let (mut low, mut high) = (t[k - 1], t[k + 1]);
-                    for _ in 0..40 {
-                        let c = high - 0.618_034 * (high - low);
-                        let d = low + 0.618_034 * (high - low);
-                        if up * on(c, k)[1] > up * on(d, k)[1] {
-                            high = d;
+                    let (mut c, mut d) = (high - SHARE * (high - low), low + SHARE * (high - low));
+                    let (mut at_c, mut at_d) = (on(c, k), on(d, k));
+                    // The height turns as a square, so a share of 1e-6 is past
+                    // the last digit of it.
+                    for _ in 0..28 {
+                        if up * at_c[1] > up * at_d[1] {
+                            (high, d, at_d) = (d, c, at_c);
+                            c = high - SHARE * (high - low);
+                            at_c = on(c, k);
                         } else {
-                            low = c;
+                            (low, c, at_c) = (c, d, at_d);
+                            d = low + SHARE * (high - low);
+                            at_d = on(d, k);
                         }
                     }
-                    let top = 0.5 * (low + high);
-                    let there = on(top, k);
+                    let (top, there) = if up * at_c[1] > up * at_d[1] {
+                        (c, at_c)
+                    } else {
+                        (d, at_d)
+                    };
                     doubts.push([there[0], LAST, there[1].abs() / LAST]);
                     if (there[1] > 0.0) != (*h > 0.0) && (points[k - 1][1] > 0.0) == (*h > 0.0) {
                         spans.push(([t[k - 1], top], [points[k - 1], there], k));
@@ -273,6 +338,7 @@ impl Chart {
                 }
                 for ([mut low, mut high], [mut p, mut q], near) in spans {
                     let mut reach = reach;
+                    let down = q[1] < p[1];
                     let long = (q[0] - p[0]).hypot(q[1] - p[1]);
                     let steep = if long > 0.0 {
                         (q[1] - p[1]).abs() / long
@@ -280,22 +346,35 @@ impl Chart {
                         1.0
                     };
                     if exact {
-                        for _ in 0..48 {
-                            let middle = 0.5 * (low + high);
+                        // False position, with a halving where it stalls.
+                        for step in 0..48 {
+                            let share = if step % 3 == 2 {
+                                0.5
+                            } else {
+                                p[1] / (p[1] - q[1])
+                            };
+                            let middle = low + share * (high - low);
                             let m = on(middle, near);
                             if (m[1] > 0.0) == (p[1] > 0.0) {
                                 (low, p) = (middle, m);
                             } else {
                                 (high, q) = (middle, m);
                             }
-                            if (q[0] - p[0]).hypot(q[1] - p[1]) < 1e-3 * LAST.max(*off) {
+                            let long = (q[0] - p[0]).hypot(q[1] - p[1]);
+                            if long < 0.1 * LAST || m[1].abs() < 1e-3 * LAST {
+                                if m[1].abs() < 1e-3 * LAST {
+                                    (p, q) = (m, m);
+                                }
                                 break;
                             }
                         }
                         reach = LAST;
                     }
-                    let (g, h) = (p[1], q[1]);
-                    let at = p[0] + g / (g - h) * (q[0] - p[0]);
+                    let at = if exact {
+                        0.5 * (p[0] + q[0])
+                    } else {
+                        p[0] + p[1] / (p[1] - q[1]) * (q[0] - p[0])
+                    };
                     // Flat crossings are placed as badly as they are flat.
                     let reach = reach / steep.max(1e-9);
                     // Whether a crossing at an end of the path is on it.
@@ -307,7 +386,7 @@ impl Chart {
                     }
                     // The path goes to the left of a chord that goes down
                     // across it.
-                    let forward = (h < g) == self.same;
+                    let forward = down == self.same;
                     let crossing = Crossing {
                         at,
                         from: (piece, !forward),
@@ -318,7 +397,7 @@ impl Chart {
             }
         }
         found.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
-        let clear = (0..=found.len())
+        let (clear, sure) = (0..=found.len())
             .map(|i| {
                 let before = i.checked_sub(1).map(|k| &found[k]);
                 let after = found.get(i);
@@ -328,16 +407,18 @@ impl Chart {
                 };
                 let low = before.map_or(0.0, |x| x.0.at);
                 let high = after.map_or(whole, |x| x.0.at);
-                doubts
+                let sure = doubts
                     .iter()
                     .filter(|[at, reach, _]| *at >= low - reach && *at <= high + reach)
                     .map(|doubt| doubt[2])
-                    .fold(gap, f64::min)
+                    .fold(f64::INFINITY, f64::min);
+                (sure.min(gap), sure)
             })
-            .collect();
+            .unzip();
         Path {
             crossings: found.into_iter().map(|f| f.0).collect(),
             clear,
+            sure,
         }
     }
 
@@ -379,16 +460,15 @@ impl Chart {
         if (0..2).any(|i| own[i] < limits[i][0] - 1e-9 || own[i] > limits[i][1] + 1e-9) {
             return Some(None);
         }
-        let first = self.clearest(
+        self.clearest(
             exact,
             (0..64).map(|k| {
                 let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
                 // Past the boundary, so that it is crossed.
                 [own, std::array::from_fn(|i| b[i] + 0.05 * (b[i] - own[i]))]
             }),
-            |path| Some((path.clear[0], path.crossings.first()?.from)),
-        )?;
-        Some(self.sides.contains(&first).then_some(first))
+            |path| path.start(&self.sides),
+        )
     }
 
     /// Paths from one row of boundary to another, each way round a surface
@@ -511,11 +591,12 @@ impl Chart {
             Surface::Plane(_) | Surface::Cylinder { .. } | Surface::Torus { .. } => [FAR; 2],
             Surface::Cone { r, slope, .. } => {
                 let apex = -r / slope;
-                let up = self
-                    .rows
-                    .values()
-                    .next()
-                    .is_some_and(|row| row.at[0][1] > apex);
+                // The boundary may start at the apex itself.
+                let far = self.rows.values().flat_map(|row| &row.at);
+                let far = far.map(|uv| uv[1] - apex);
+                let up = far
+                    .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                    .is_some_and(|far| far > 0.0);
                 [
                     FAR,
                     if up {
@@ -544,7 +625,9 @@ impl Chart {
         let n = mine.len();
         let mut found: Vec<(f64, Uv)> = Vec::new();
         let mut take = |a: Uv, b: Uv, open: bool| {
-            let Path { crossings, clear } = self.crossings(a, b, exact);
+            let Path {
+                crossings, clear, ..
+            } = self.crossings(a, b, exact);
             let way = less(b, a);
             let whole = (way[0] * self.scale[0]).hypot(way[1] * self.scale[1]);
             let mut consider = |from: f64, to: f64| {

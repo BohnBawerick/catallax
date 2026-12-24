@@ -1449,7 +1449,7 @@ An imported part whose file gives it no exact model still takes the steps after 
 | faces that touch at a point, along a line or round a circle | No cut. Surfaces that go no deeper than 0.000001 mm into each other only touch. |
 | faces whose shared curves cross each other, such as two bores of one size | A corner where they cross. |
 
-Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line.
+A union joins the tool to the bodies of the part that it meets itself. The part's other bodies stay as they are, also where they run into those. Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line.
 
 A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees.
 

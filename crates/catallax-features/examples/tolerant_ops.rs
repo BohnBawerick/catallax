@@ -46,6 +46,17 @@ fn main() {
         }
     }
     println!("{}", json!({"id": id, "base_mesh": base, "omitted": omitted, "views": views, "upgrade": upgrade, "open_s": t.elapsed().as_secs_f64()}));
+    if std::env::var("ROUND").is_ok() {
+        let solid = catallax_import::tolerant::edit::EditSolid::of_opened(&opened, &step, None, &mut Decider::default()).unwrap();
+        let again = solid.publish(&mut Decider::default()).unwrap();
+        std::fs::write("/tmp/round.step", &again.bytes).unwrap();
+        let areas = |o: &catallax_import::tolerant::opened::OpenedStep| { let import = o.tolerant_admission().unwrap(); let mut out = Vec::new(); for b in 0..import.bodies().len() {
+            let m = catallax_mesh::preview::preview_tolerant_body(import, b, &catallax_mesh::preview::PreviewOptions { chord_tolerance: catallax_numbers::Rational::parse("0.002").unwrap(), ..Default::default() }, &mut Decider::default()).unwrap();
+            for f in &m.faces { let a: f64 = m.triangles[f.triangles.clone()].iter().map(|t| { let [a, b, c] = t.vertices.map(|i| m.positions[i]); let u = [b[0]-a[0], b[1]-a[1], b[2]-a[2]]; let v = [c[0]-a[0], c[1]-a[1], c[2]-a[2]]; let x = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]; 0.5 * (x[0]*x[0]+x[1]*x[1]+x[2]*x[2]).sqrt() }).sum(); out.push((f.face.clone(), a, f.triangles.len())); } } out };
+        let (a, b) = (areas(&opened), areas(&again.opened));
+        for (x, y) in a.iter().zip(&b) { println!("{} {:.4} {} | {} {:.4} {}{}", x.0, x.1, x.2, y.0, y.1, y.2, if (x.1 - y.1).abs() > 1e-2 * x.1 { "  <<<" } else { "" }); }
+        return;
+    }
     if std::env::var("DEBUG").is_ok() {
         catallax_import::tolerant::edit::EditSolid::of_opened(&opened, &step, None, &mut Decider::default()).unwrap().debug();
     }

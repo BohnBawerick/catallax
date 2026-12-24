@@ -40,7 +40,9 @@ fn places(body: &NumericalBody) -> Vec<Place> {
             let count = if matches!(e.curve, Curve::Line(_)) { 1 } else { 24 };
             let pts: Vec<[f64; 2]> = (0..=count).map(|i| {
                 let t = &e.parameters[0] + &(&(&e.parameters[1] - &e.parameters[0]) * &Rational::from_ratio(i, count).unwrap());
-                let p = e.curve.evaluate(&catallax_numbers::Ball::from_rational(&t, 64), &dec).unwrap().unwrap().map(|b| b.mid().to_f64_nearest());
+                let p = if i == 0 { d.vertices[e.vertices[0]].position.each_ref().map(|v| v.to_f64_nearest()) }
+                    else if i == count { d.vertices[e.vertices[1]].position.each_ref().map(|v| v.to_f64_nearest()) }
+                    else { e.curve.evaluate(&catallax_numbers::Ball::from_rational(&t, 128), &dec).unwrap().unwrap().map(|b| b.mid().to_f64_nearest()) };
                 let r = sub(p, origin);
                 [dot(r, x), dot(r, y)]
             }).collect();

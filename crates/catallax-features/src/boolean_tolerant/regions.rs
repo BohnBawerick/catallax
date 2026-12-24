@@ -684,7 +684,12 @@ pub(super) fn regions(
                         },
                     )
                     .min_by(|a, b| a.2.total_cmp(&b.2))
-                    .ok_or_else(|| broken(operand, face, "a hole of it lies in no part of it"))?;
+                    .ok_or_else(|| {
+                        if std::env::var_os("BORE_DEBUG").is_some() {
+                            eprintln!("DEBUG hole in no part: probe {probe:?} reference {reference} hole {polygon:?} cycle {cycle:?}");
+                        }
+                        broken(operand, face, "a hole of it lies in no part of it")
+                    })?;
                 holder.3.push(cycle);
             }
             for (outer, _, _, inner, _) in outers {

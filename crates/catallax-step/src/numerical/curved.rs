@@ -218,6 +218,7 @@ pub(super) fn build(
                 surface,
                 Surface::Cylinder(_)
                     | Surface::EllipticCylinder(_)
+                    | Surface::Cone(_)
                     | Surface::Sphere(_)
                     | Surface::Torus(_)
             ) {
@@ -311,6 +312,7 @@ pub(super) fn build(
             let start = match face.surface {
                 Surface::Cylinder(_)
                 | Surface::EllipticCylinder(_)
+                | Surface::Cone(_)
                 | Surface::Sphere(_)
                 | Surface::Torus(_) => super::analytic::seam_loop_start(
                     boundary,

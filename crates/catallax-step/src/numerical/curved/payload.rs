@@ -416,6 +416,7 @@ pub(super) fn build(
             }
             Surface::Cylinder(_)
             | Surface::EllipticCylinder(_)
+            | Surface::Cone(_)
             | Surface::Sphere(_)
             | Surface::Torus(_) => {
                 let (entity, surface) =
@@ -562,7 +563,7 @@ pub(super) fn build(
             _ => {
                 return Err(bad(
                     "unsupported",
-                    "numerical curved STEP needs planes, cylinders, spheres, ring tori, retained rational patches, Bezier extrusions or revolved splines",
+                    "numerical curved STEP needs planes, cylinders, cones, spheres, ring tori, retained rational patches, Bezier extrusions or revolved splines",
                 ));
             }
         }

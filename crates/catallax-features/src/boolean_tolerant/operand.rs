@@ -1973,6 +1973,10 @@ impl Operand {
                         distance(sheet.point(uv), path.point(t)) <= bound
                     })
             });
+            if std::env::var_os("BORE_DEBUG").is_some() && !fits {
+                let worst = ts.windows(2).map(|pair| { let t = 0.5 * (pair[0] + pair[1]); let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t); distance(sheet.point(uv), path.point(t)) }).fold(0.0, f64::max);
+                eprintln!("DEBUG uv {} density {density} bound {bound:e} worst {worst:e} range {range:?} ends {near:?} off {:?}", self.faces[face].key, (0..2).map(|i| distance(sheet.point(near[i]), path.point(range[i]))).collect::<Vec<_>>());
+            }
             if fits {
                 let [first, last] = ends.map(|uv| [uv[0].clone(), uv[1].clone(), Rational::zero()]);
                 return crate::numerical_embedding::uv_curve(

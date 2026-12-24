@@ -611,6 +611,10 @@ pub(super) fn regions(
                     holes.push((cycle, polygon, circle));
                 }
             }
+            if std::env::var_os("BORE_DEBUG").is_some() {
+                for (cycle, polygon, size, _, circle) in &outers { eprintln!("DEBUG outer {} {:?} size {size} n {} circle {circle:?} box {:?}", operand_face.key, cycle.len(), polygon.len(), polygon.iter().fold([[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]], |b, p| [[b[0][0].min(p[0]), b[0][1].min(p[1])], [b[1][0].max(p[0]), b[1][1].max(p[1])]])); }
+                for (cycle, polygon, circle) in &holes { eprintln!("DEBUG hole {} {:?} n {} circle {circle:?}", operand_face.key, cycle.len(), polygon.len()); }
+            }
             let all_sides: Vec<_> = outers
                 .iter()
                 .map(|(_, polygon, _, _, _)| polygon)

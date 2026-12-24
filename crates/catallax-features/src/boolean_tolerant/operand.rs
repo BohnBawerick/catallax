@@ -1963,7 +1963,17 @@ impl Operand {
         let ends = order.map(|i| &ends[i]);
         let range = [low.to_f64_nearest(), high.to_f64_nearest()];
         let near = ends.map(|uv| uv.each_ref().map(Rational::to_f64_nearest));
+        // No copy is nearer the path than the face itself is.
+        let mut off = 0.0f64;
+        for i in 0..=32 {
+            let p = path.point(range[0] + (range[1] - range[0]) * f64::from(i) / 32.0);
+            if let Some(uv) = sheet.parameters(p) {
+                off = off.max(distance(sheet.point(uv), p));
+            }
+        }
+        dec.charge_work(4)?;
         let bound = bound
+            + 2.0 * off
             + 2.0
                 * (0..2)
                     .map(|i| distance(sheet.point(near[i]), path.point(range[i])))

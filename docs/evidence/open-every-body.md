@@ -31,9 +31,42 @@ No file that imported exactly is lost, and no body dropped a tier. Work is down 
 - **Surfaces read:** plane, cylinder, cone, sphere, torus, both parts of a degenerate torus, linear extrusion, revolution, B-spline in the same five forms, rectangular trimmed, curve bounded, rectangular composite, offset and replica.
 - **Not read, and named in the refusal:** clothoid, circular involute, 2D offset, and the two surfaces swept along a guide curve. A u/v curve standing alone as an edge is refused too. The solids of AP203, AP214 and AP242 may not use them for an edge or a face, and OpenCASCADE's `StepToGeom` has no reader for them.
 
+## One statement of each form
+
+The first version of the binary64 reader had rules of its own for the forms that hold, trim or turn others, beside those of the exact charts and of the recogniser. A review found files where they disagreed: an arc over the start of its circle read as the other arc, a closed rim read as a point, two forms refused that had opened, and a surface that holds itself ended the process. None of the files above has such an arc, so their counts could not show it.
+
+- **Root cause.** Each reader stated the rules again, and each left some out. The exact charts ignored a trim's sense too, so an edge on a curve trimmed backwards, an offset of one, and a face on a surface trimmed backwards were wrong in both.
+- **Class.** Every curve and surface that holds another, every trim, and every closed curve that an edge or a trim passes the start of.
+- **Method.** [`rules.rs`](../../crates/catallax-import/src/geometry_source/rules.rs) says each rule of ISO 10303-42 once: how deep forms may nest, which way a trimmed curve runs and a trimmed surface faces, which way of writing a trim's end counts, how a run passes the start of a closed curve, what an edge's vertices say, which values have a point, how a replica is moved, scaled and mirrored, and which part of a ring a surface is. The binary64 reader, the exact charts, their carriers, the recogniser and the passes over them ask there.
+- **What it replaces.** Two copies of the edge range, two of the trim, seven loops with their own nesting limits, and the refusals of a zero semi-angle, a negative focal distance and a `VECTOR` of no length.
+- **Replicas.** Both readers divided by the scale of a replica's operator, where the standard multiplies, and dropped a mirror. No file of the sets has one.
+- **Offsets of offsets.** A surface and its offsets share their normals, so a stack of them is read as one offset by their sum. Read one inside the other, each cost three times the one under it.
+- **Closed curves that do not repeat.** An edge or trim over the start of a closed spline, polyline or composite keeps its side. The display and the written file follow it.
+
+[`step_ways.rs`](../../crates/catallax-import/tests/common/step_ways.rs) writes 168 solids: each form in both senses, over the start and clear of it, trimmed by parameters, by points and by both, a whole turn away and a digit short, with zero and negative values where the standard has them, and one in another. The edges of each are compared with the true ones, and its drawn volume with the true volume. OpenCASCADE 8.0.1.1 read the same files. It gives the true volume for 99 and no solid for 53: composites, replicas, closed polylines, negative focal distances and vectors of no length, which it does not read. The other 16 are forms it reads by a rule of its own:
+
+| Written | OpenCASCADE |
+| --- | --- |
+| `RECTANGULAR_TRIMMED_SURFACE` with senses that differ, 5 files | keeps the normal of the basis. The standard turns it with the parameters |
+| Closed rational spline used over its start, 9 files | volume short by 0.2%, and by 17% for one rim |
+| A part of a self-crossing ring without edges, 2 files | the whole ring |
+
+Curves trimmed backwards, and the surfaces swept from them, agree in both senses.
+
+## Broken files
+
+[`step_damage.rs`](../../crates/catallax-import/tests/step_damage.rs) breaks real files and the generated ones at random and opens what is left: another number, reference, flag or name in the place of one, a value past what binary64 holds, or a stretch of the text gone. The test runs 16,000 files. Two runs of 220,000 more, 20,000 in each at the full allowance, ended with no panic, no spent stack and no file over two minutes. On the way it found four faults, each cured for its class:
+
+- The recogniser followed a curve inside a curve without a limit.
+- The Part 21 parser followed lists inside lists without a limit. Sixty-four is the limit now.
+- An exact arc whose ends run against its line or conic ended the process. It is refused, as one on a spline was.
+- Holding a number between limits ended the process where a limit had run over. It has an answer now, in every reader.
+
+A point is paid for before it is worked out, so an allowance also holds for a form whose one point costs more than all of it.
+
 ## The gap that is stated
 
-Seventeen fixed stations did not see an edge that left its face between two of them. Both the opening and `import_step` stated 0.0000001 mm for an edge 0.2 mm off. The number of places now follows from the forms: a curve piece of degree p on a surface of degree k is settled by kp + 1 places, and each further piece by its own freedoms (de Boor, *A Practical Guide to Splines*, chapter XIII). A swept or spline surface has no small degree and counts as a quadric, with each patch the edge crosses a piece of its own. The widest gap found is then climbed to its top. The same part now states 0.2 mm in both.
+Seventeen fixed stations did not see an edge that left its face between two of them. Both the opening and `import_step` stated 0.0000001 mm for an edge 0.2 mm off. The number of places now follows from the forms: a curve piece of degree p on a surface of degree k is settled by kp + 1 places, and each further piece by its own freedoms (de Boor, *A Practical Guide to Splines*, chapter XIII). A swept or spline surface has no small degree and counts as a quadric, with each patch the edge crosses a piece of its own. The widest gap found is then climbed to its top. A search that starts from the point beside it is taken as nearest only where it ends on the edge. Taken wherever it ended nearly as close as the one before, each could be a little farther than the last, and a gap of 0.06 mm was stated as 0.24. The same part now states 0.2 mm in both.
 
 This is a measurement and not a proof, and the evidence says so: "the widest gaps measured, at N points of the body's edges. Nothing is proved between the points." `numerical::edge_proof` bounds a whole edge, but it reads a numerical definition with a u/v curve for each use, which a body has only after the later proofs.
 
@@ -44,12 +77,18 @@ A gap has no upper limit here, as before. A part whose edge is half a millimetre
 | Cause | Class | Cure |
 | --- | --- | --- |
 | A placement's missing or parallel reference direction was refused, or read in two ways | every placement | one rule for all readers, as `StepToGeom::MakeAxis2Placement3d` falls back |
-| The two parts of a self-crossing ring were told apart by refusing one | degenerate tori | one carrier, and the edges say which part |
+| The two parts of a self-crossing ring were told apart by refusing one | degenerate tori | one carrier, which keeps the part the file asks for |
 | A unit factor written without its type was refused | files in inches from some older writers, 44 in the library | the unit beside it says what it is |
 | Text outside UTF-8 was refused | names in Latin-1, 20 files in the library | such a file is read as Latin-1 |
 | Splines over degree 15 had no form | every degree OpenCASCADE writes | up to 25, its limit |
 | The nearest-point search started from samples, and missed the right turn of a thread | carriers that pass a point more than once | spans searched by the boxes of their control points, nearest first |
 | Near a pole the angle is known only to rounding over the distance from the axis, so a straight meridian came out askew and OpenCASCADE rejected the face | faces that reach the axis they turn about | the best-known angle is carried along the edge where the stations agree within that |
+
+## Every edge beside OpenCASCADE
+
+After the rules became one statement, both sets ran again on the version before it and on this one. Whole and exact counts, tiers and stated tolerances are the same for every body, and work is up by 0.01%. All 1,244 files were written back, and OpenCASCADE finds every solid in them valid, as many as in the source, with volumes that agree within 1e-5 on all but four turbine files (tur-004, tur-005, tur-006 and tur-009). Those four differed before too.
+
+Five points of each of the 307,572 edges were compared with OpenCASCADE's edges. All but 269 are the same within 0.001 mm. Those 269 lie on its edges, which it had cut in pieces or started elsewhere. For the files that hold them, 16,459 circles and ellipses were worked out again from the text by the standard's formula, and all agree. **No file in either set used a wrong arc**, before or after: only 13 of their curves are trimmed.
 
 ## Work and memory
 

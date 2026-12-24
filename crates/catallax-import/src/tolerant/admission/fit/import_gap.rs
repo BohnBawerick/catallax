@@ -44,7 +44,7 @@ use catallax_topology::numerical::{self as n, gap};
 use super::super::super::native::Binary64Carrier;
 use super::super::ReparametrisedTrace;
 use super::*;
-use crate::geometry_source::{KnotData, Surface as SourceSurface};
+use crate::geometry_source::{KnotData, Surface as SourceSurface, rules::Holds};
 
 /// What the gap rule read of one edge use.
 pub(super) struct UseReading {
@@ -106,41 +106,25 @@ fn resource_limit(refusal: &catallax_numbers::Refusal) -> bool {
 /// The polynomial degree of a source curve's pieces, for the checker's point
 /// count (section 4.2 step 4). Zero for a curve that has none: the checker
 /// then takes its least count, and its coefficient tail adds points.
-fn curve_degree(parsed: &ParsedStep, mut entity: u64, dec: &mut Decider) -> Result<usize, Error> {
-    for _ in 0..32 {
-        match parsed.geometry(entity, dec)? {
-            Geometry::Curve(SourceCurve::BSpline(spline)) => return Ok(spline.degree),
-            Geometry::Curve(SourceCurve::Line(..) | SourceCurve::Polyline(_)) => return Ok(1),
-            Geometry::Curve(
-                SourceCurve::SurfaceCurve(parent, ..)
-                | SourceCurve::Replica(parent, _)
-                | SourceCurve::Trimmed(parent, ..),
-            ) => entity = parent,
-            _ => return Ok(0),
-        }
-    }
-    Ok(0)
+fn curve_degree(parsed: &ParsedStep, entity: u64, dec: &mut Decider) -> Result<usize, Error> {
+    let keeps_degree = |holds| holds != Holds::Offset;
+    Ok(match parsed.curve_inside(entity, keeps_degree, dec)?.0 {
+        SourceCurve::BSpline(spline) => spline.degree,
+        SourceCurve::Line(..) | SourceCurve::Polyline(_) => 1,
+        _ => 0,
+    })
 }
 
 /// The sum of a source surface's two polynomial degrees: one for a plane,
 /// as the checker counts a kernel plane, and zero for a surface that has
 /// none.
-fn surface_degree(parsed: &ParsedStep, mut entity: u64, dec: &mut Decider) -> Result<usize, Error> {
-    for _ in 0..32 {
-        match parsed.geometry(entity, dec)? {
-            Geometry::Surface(SourceSurface::BSpline(spline)) => {
-                return Ok(spline.degree[0] + spline.degree[1]);
-            }
-            Geometry::Surface(SourceSurface::Plane(_)) => return Ok(1),
-            Geometry::Surface(
-                SourceSurface::RectangularTrim(parent, ..)
-                | SourceSurface::Replica(parent, _)
-                | SourceSurface::CurveBounded(parent, ..),
-            ) => entity = parent,
-            _ => return Ok(0),
-        }
-    }
-    Ok(0)
+fn surface_degree(parsed: &ParsedStep, entity: u64, dec: &mut Decider) -> Result<usize, Error> {
+    let keeps_degree = |holds| holds != Holds::Offset;
+    Ok(match parsed.surface_inside(entity, keeps_degree, dec)?.0 {
+        SourceSurface::BSpline(spline) => spline.degree[0] + spline.degree[1],
+        SourceSurface::Plane(_) => 1,
+        _ => 0,
+    })
 }
 
 impl Context<'_> {
@@ -511,7 +495,10 @@ pub(super) fn sampled_use(
             ));
         };
         for share in [0.0, 0.5, 1.0] {
-            let parameter = (range[0] + share * (range[1] - range[0])).clamp(inner_low, inner_high);
+            let parameter = crate::geometry_source::rules::held(
+                range[0] + share * (range[1] - range[0]),
+                [inner_low, inner_high],
+            );
             let (native, uncertainty) = match pcurve.sample(
                 NativeLocation {
                     chart: 0,

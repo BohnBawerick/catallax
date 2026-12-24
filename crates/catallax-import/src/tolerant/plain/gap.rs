@@ -61,10 +61,29 @@ impl Knots {
 }
 
 impl PlainCurve {
+    /// The knots strictly inside a range, over the start too where the range
+    /// goes past an end of a curve that closes.
     fn joints(&self, low: f64, high: f64) -> Vec<(f64, usize)> {
+        let Some([start, end]) = self.limits().filter(|_| self.run.is_none()) else {
+            return self.joints_within(low, high);
+        };
+        let width = end - start;
+        if high - end <= rules::ONE_POINT * width {
+            return self.joints_within(low, high);
+        }
+        let mut joints = self.joints_within(low, end);
+        // Nothing holds across the start.
+        joints.push((end, usize::MAX));
+        let over = self.joints_within(start, high - width);
+        joints.extend(over.into_iter().map(|(t, repeated)| (t + width, repeated)));
+        joints
+    }
+    fn joints_within(&self, low: f64, high: f64) -> Vec<(f64, usize)> {
         match &self.form {
             CurveForm::Spline(knots, _) => knots.inside(low, high),
-            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.joints(low, high),
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => {
+                curve.joints_within(low, high)
+            }
             CurveForm::Pieces(parts) => {
                 let mut joints = Vec::new();
                 for (curve, on) in parts {
@@ -174,7 +193,7 @@ pub(in super::super) fn widest(
     }
     let look = |t: f64, beside: Place, meter: &mut Meter| {
         let (target, lost) = curve.point(t, meter);
-        let found = surface.project(target, Some(beside.uv), beside.gap, meter);
+        let found = surface.project(target, Some(beside.uv), meter);
         Place {
             t,
             uv: found.uv,

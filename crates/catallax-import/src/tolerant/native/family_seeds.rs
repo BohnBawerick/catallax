@@ -1,9 +1,9 @@
 //! Initial guesses for sampled native projection; no distance or chart authority.
 
 use crate::geometry_source::{
-    AngleUnit, Curve, EntityId, Frame, Geometry, MappingError, ParsedStep, Surface,
+    AngleUnit, Curve, EntityId, Frame, Geometry, MappingError, ParsedStep, Surface, rules,
 };
-use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_shapes::{Point3, Vector3};
 
 #[derive(Clone, Debug)]
@@ -57,8 +57,9 @@ impl FamilySeeds {
                     id = parent;
                     offset = true;
                 }
-                Geometry::Surface(Surface::Torus(placement, major, minor)) => {
-                    if major.sign() != Sign::Positive || minor.sign() != Sign::Positive {
+                Geometry::Surface(Surface::Torus(placement, major, minor, _)) => {
+                    let [major, minor] = rules::ring_radii(&major, &minor);
+                    if major.is_zero() || minor.is_zero() {
                         return Ok(None);
                     }
                     break Kind::Torus {
@@ -72,14 +73,7 @@ impl FamilySeeds {
                     else {
                         return Err(invalid("extrusion has no VECTOR"));
                     };
-                    if magnitude.is_zero() {
-                        return Err(invalid("zero extrusion VECTOR"));
-                    }
-                    let sign = if magnitude.sign() == Sign::Negative {
-                        -1
-                    } else {
-                        1
-                    };
+                    let sign = rules::sweep_sense(&magnitude);
                     let sweep_mm = source
                         .unit_direction(direction, dec)?
                         .scaled(&Real::from(length_mm * &Rational::from_i64(sign)));

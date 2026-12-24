@@ -855,10 +855,6 @@ fn build_once(
                 }),
                 Carrier::Inferred(surface) => surface.periodic().map(|turns| turns.then_some(1.0)),
             };
-            let turns = match carrier {
-                Carrier::Native(surface, _) => surface.periods().map(|period| period.is_some()),
-                Carrier::Inferred(_) => [true; 2],
-            };
             let mut boundaries = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 if boundary.edges.is_empty() {
@@ -870,7 +866,6 @@ fn build_once(
                 let mut nodes: Vec<Node> = Vec::new();
                 // One look over the whole face for each boundary.
                 let mut scanned = false;
-                let mut left: Option<Uv> = None;
                 for offset in 0..boundary.edges.len() {
                     let usage_index = if boundary.orientation {
                         offset
@@ -893,16 +888,6 @@ fn build_once(
                         .to_f64_nearest();
                     let reach = options.chord_tolerance.to_f64_nearest() + recorded;
                     let mut before: Option<(f64, Uv)> = None;
-                    // Where the record enters and leaves this edge.
-                    let along = usage.forward == boundary.orientation;
-                    let recorded_at = |at: f64| {
-                        let fraction = if usage.forward == along { at } else { 1.0 - at };
-                        trim_seed(trim, fraction).parameters
-                    };
-                    let enters = recorded_at(0.0);
-                    let mut join: Option<Uv> = left
-                        .replace(recorded_at(1.0))
-                        .map(|left: Uv| std::array::from_fn(|axis| enters[axis] - left[axis]));
                     for offset in 0..row.len() {
                         let (fraction, index) = row[if usage.forward == boundary.orientation {
                             offset
@@ -979,22 +964,16 @@ fn build_once(
                         kept.places.insert(place, uv);
                         // The record has so few samples along a thread that they
                         // can skip a turn. A trim runs on without a jump from
-                        // one node to the next, and from one edge to the next
-                        // but for what the record jumps there, at a pole.
+                        // one node to the next, but at a pole, whose own turn
+                        // the drawing finds.
                         if let Some(previous) = nodes.last() {
                             for (axis, period) in periods.iter().enumerate() {
                                 if let Some(period) = *period {
-                                    // The record does not follow a spline
-                                    // round its seam, so its jumps there
-                                    // mean nothing.
-                                    let jump =
-                                        join.filter(|_| turns[axis]).map_or(0.0, |join| join[axis]);
-                                    let expected = previous.uv[axis] + jump;
+                                    let expected = previous.uv[axis];
                                     uv[axis] += ((expected - uv[axis]) / period).round() * period;
                                 }
                             }
                         }
-                        join = None;
                         if nodes.last().is_some_and(|node| {
                             node.mesh == index
                                 && (node.uv[0] - uv[0]).hypot(node.uv[1] - uv[1]) <= 1e-8
@@ -1041,7 +1020,7 @@ fn build_once(
                         ));
                     }
                 }
-                boundaries.push((nodes, tolerance));
+                boundaries.push(nodes);
             }
             // Every face is built again with the splits asked for so far.
             if requests.as_ref().is_some_and(|asked| !asked.is_empty()) {

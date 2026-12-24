@@ -686,7 +686,10 @@ pub(super) fn seed_rectangles<C: SurfaceSamples>(
             bow[along] = bow[along].max(side);
             error = error.max(side);
         }
-        if !C::EVEN && trims.inside(mid) {
+        // One cell for a whole face still gets its middle: a corner drawn off a
+        // flat face by the body's tolerance then tilts only the part beside it.
+        let whole = error <= target && depth == 0;
+        if (!C::EVEN || whole) && trims.inside(mid) {
             seed(cdt, mid, actual, mesh, options)?;
         }
         let bent = error > target;

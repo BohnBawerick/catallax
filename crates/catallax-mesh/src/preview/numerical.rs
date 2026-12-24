@@ -6,7 +6,7 @@ use catallax_topology::numerical::NumericalBody;
 
 use super::{
     imported::{Node, SurfaceSamples, push},
-    region::{Region, bends, draw, face_alike, failure},
+    region::{Region, bends, control, draw, face_alike, failure},
 };
 use crate::float::{
     DisplayDescription, DisplayEdgeUse, DisplayFace, DisplayOptions, describe_numerical_body,
@@ -44,13 +44,13 @@ impl SurfaceSamples for Carrier<'_> {
 }
 
 /// Draws the body at the chord target, or at the finest of a few coarser
-/// targets that can be drawn within the caller's limits.
+/// targets the caller's limits reach.
 pub(super) fn preview(
     body: &NumericalBody,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
-    let mut first = None;
+    let mut limit = None;
     for scale in [1, 4, 16, 64] {
         dec.check_deadline()?;
         let coarser = PreviewOptions {
@@ -59,13 +59,18 @@ pub(super) fn preview(
         };
         match refund_on_refusal(|| within(body, &coarser, dec)) {
             Ok(mesh) => return Ok(mesh),
-            Err(reason) => {
-                first.get_or_insert(reason);
+            Err(reason) if limited(&reason) => {
+                limit.get_or_insert(reason);
             }
+            Err(reason) => return Err(reason),
         }
     }
     dec.check_deadline()?;
-    Err(first.unwrap_or_else(|| failure("body has no drawable target")))
+    Err(limit.unwrap_or_else(|| failure("body has no drawable target")))
+}
+
+fn limited(reason: &Refusal) -> bool {
+    control(reason) || reason.code == "mesh.display-description"
 }
 
 fn within(
@@ -157,7 +162,7 @@ fn pass(
                             bends(&carrier, [pair[0].uv, pair[1].uv], face.periods, chord, dec)?;
                     }
                 }
-                boundaries.push((nodes, chord));
+                boundaries.push(nodes);
             }
         }
         faces.push((face, carrier, boundaries));

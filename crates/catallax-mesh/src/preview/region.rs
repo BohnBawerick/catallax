@@ -7,7 +7,8 @@ use catallax_numbers::{Decider, Refusal};
 use spade::Triangulation;
 
 use super::imported::{
-    Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, off_chord, push, seed_rectangles,
+    Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, inside, off_chord, push,
+    seed_rectangles,
 };
 use crate::{PreviewMesh, PreviewOptions};
 
@@ -29,9 +30,8 @@ pub(super) struct Region<'a> {
     pub name: &'a str,
     pub same_sense: bool,
     /// Each boundary in its own direction, which keeps the face on its left,
-    /// from a node back to the same mesh point, and how far that point may lie
-    /// from the carrier.
-    pub boundaries: Vec<(Vec<Node>, f64)>,
+    /// from a node back to the same mesh point.
+    pub boundaries: Vec<Vec<Node>>,
     /// The point a VERTEX_LOOP closes the face at, and its tolerance.
     pub vertex: Option<(usize, f64)>,
     /// The chart limits that bound a face with no boundary.
@@ -193,18 +193,6 @@ fn through_poles(
         return Ok(false);
     };
     let turn = |turn: f64| turn - if other { period.copysign(turn) } else { 0.0 };
-    let farthest = |from: f64| {
-        stops
-            .iter()
-            .map(|node| node.uv[across])
-            .fold(from, |far, at| {
-                if (at - from).abs() > (far - from).abs() {
-                    at
-                } else {
-                    far
-                }
-            })
-    };
     let first = (0..count)
         .find(|&i| !turned_at(i))
         .ok_or_else(|| failure("a boundary lies in one point of its face"))?;
@@ -214,21 +202,13 @@ fn through_poles(
         let node = stops[i + 1];
         uv[across] = node.uv[across];
         if let Some(&along) = turns.get(&((i + 1) % count)) {
-            // Split as a parallel halfway to the boundary's other end is, so
-            // that no one triangle spans the whole turn.
-            let mut ends = [uv; 2];
-            ends[1][axis] += turn(along);
-            let halfway = ends.map(|mut end| {
-                end[across] = (end[across] + farthest(end[across])) * 0.5;
-                end
-            });
-            let places = seam_places(carrier, halfway, options, dec)?;
-            let line = places.iter().map(|place| place[axis]);
-            for station in std::iter::once(ends[0][axis]).chain(line) {
+            let end = farthest(&stops, across, uv[across]);
+            let turn = [0.0, turn(along)];
+            for station in pole_stations(uv, end, (axis, turn), carrier, options, dec)? {
                 uv[axis] = station;
                 ring.push(Node { uv, ..node });
             }
-            uv[axis] = ends[1][axis];
+            continue;
         } else if !turned_at(i) {
             uv[axis] += run(i);
         }
@@ -255,13 +235,13 @@ pub(super) fn draw(
     let borders: Vec<Vec<usize>> = region
         .boundaries
         .iter()
-        .map(|(nodes, _)| nodes.iter().map(|node| node.mesh).collect())
+        .map(|nodes| nodes.iter().map(|node| node.mesh).collect())
         .collect();
     let mut loops: Vec<Vec<Node>> = Vec::new();
     let mut winding: Vec<Vec<Node>> = Vec::new();
     let sense = region.same_sense != region.misread;
     let mut by_flag = false;
-    for (mut nodes, reach) in region.boundaries {
+    for mut nodes in region.boundaries {
         let charts = (periods, region.limits);
         by_flag |= through_poles(
             &mut nodes,
@@ -280,52 +260,51 @@ pub(super) fn draw(
             })
         });
         if winds {
-            match open_at_pole(&nodes, periods, carrier, reach.max(chord), dec)? {
-                Some(ring) => loops.push(ring),
-                None => winding.push(nodes),
-            }
+            winding.push(nodes);
         } else {
             nodes.pop();
             loops.push(nodes);
         }
     }
-    let mut natural = region.natural;
-    if natural.is_none() && winding.is_empty() && !loops.is_empty() {
-        natural = around_holes(&loops, sense, periods, region.limits)?;
-        by_flag |= natural.is_some();
-    }
-    if let Some(bounds) = natural {
+    if let Some(bounds) = region.natural {
         loops.push(domain_loop(carrier, bounds, mesh, options, dec)?);
-    }
-    if winding.len() == 1 {
-        let rim = winding.remove(0);
+    } else if winding.is_empty() && !loops.is_empty() {
+        let charts = (periods, region.limits);
+        winding = around_holes(
+            &mut loops,
+            sense,
+            charts,
+            (carrier, region.target),
+            mesh,
+            options,
+            dec,
+        )?;
+        by_flag |= !winding.is_empty();
+    } else if let [rim] = winding.as_slice() {
         let closed = cut_to_pole(
             mesh,
-            rim.clone(),
-            &loops,
-            region.limits,
-            periods,
+            rim,
+            (periods, region.limits),
             carrier,
             (sense, region.vertex),
             options,
             dec,
         );
-        loops.push(match (closed, region.vertex) {
-            (Ok(ring), _) => ring,
+        let line = match (closed, region.vertex) {
             (Err(reason), Some(vertex)) if !control(&reason) => close_at_vertex(
                 mesh,
                 rim,
-                &loops,
-                periods,
-                region.limits,
+                (periods, region.limits),
                 carrier,
                 vertex,
                 options,
                 dec,
             )?,
-            (Err(reason), _) => return Err(reason),
-        });
-    } else if !winding.is_empty() {
+            (closed, _) => closed?,
+        };
+        winding.push(line);
+    }
+    if !winding.is_empty() {
         let ring = cut_band(winding, &loops, carrier, mesh, options, dec)?;
         loops.push(ring);
     }
@@ -508,13 +487,11 @@ pub(super) fn follows(ends: [P; 2], middle: P, quarters: [P; 2], target: f64) ->
             .all(|quarter| off_chord(quarter, ends) <= target)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The pole that closes a lone winding rim, as the line the chart draws for it.
 fn cut_to_pole(
     body: &mut PreviewMesh<String, String>,
-    rim: Vec<Node>,
-    holes: &[Vec<Node>],
-    limits: Limits,
-    periods: [Option<f64>; 2],
+    rim: &[Node],
+    (periods, limits): ([Option<f64>; 2], Limits),
     carrier: &impl SurfaceSamples,
     closure: (bool, Option<(usize, f64)>),
     options: &PreviewOptions,
@@ -581,7 +558,15 @@ fn cut_to_pole(
         None if on_oriented_side => push(body, pole, options)?,
         None => return Err(failure()),
     };
-    close_rim(rim, holes, axis, pole_v, mesh, carrier, body, options, dec)
+    let node = Node { uv, mesh };
+    pole_line(
+        node,
+        farthest(rim, normal, pole_v),
+        (axis, period),
+        carrier,
+        options,
+        dec,
+    )
 }
 
 /// The same seam points one turn along `axis`.
@@ -593,128 +578,63 @@ fn turned(nodes: &[Node], axis: usize, turn: f64) -> impl DoubleEndedIterator<It
     })
 }
 
-/// Closes a winding rim at a pole parameter of the other axis.
+/// The line a chart draws for a pole, once round, as a rim whose every node is
+/// the pole's one point.
 ///
-/// The region runs up the seam from the rim's last station to the pole,
-/// back under the rim along the pole line with one node per rim station, all
-/// at the pole's one mesh vertex, and down the seam to the rim's first
-/// station. Both seam sides are one row of carrier points, and the pole line
-/// is split column by column. A side or pole line left as one chord makes
-/// the triangulation fan whole rows of stations to its two ends, and on a
-/// curved surface such a fan stands up as a fin.
-#[allow(clippy::too_many_arguments)]
-fn close_rim(
-    mut rim: Vec<Node>,
-    holes: &[Vec<Node>],
-    axis: usize,
-    pole: f64,
-    mesh: usize,
+/// It is split as the parallel halfway to the face's other end is: left as one
+/// chord, it would have whole rows of stations joined to its two ends, and on
+/// a curved surface such a fan stands up as a fin.
+fn pole_line(
+    pole: Node,
+    end: f64,
+    (axis, period): (usize, f64),
     carrier: &impl SurfaceSamples,
-    body: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
-    let turn = rim[rim.len() - 1].uv[axis] - rim[0].uv[axis];
-    // The seam runs up from the first station that meets no trim on the way.
-    let to_pole = |from: Uv| {
-        let mut top = from;
-        top[1 - axis] = pole;
-        [from, top]
-    };
-    dec.charge_traversal(rim.len() as u64)?;
-    let clear = (0..rim.len() - 1).find(|&station| {
-        let cut = to_pole(rim[station].uv);
-        !std::iter::once(rim.as_slice())
-            .chain(holes.iter().map(Vec::as_slice))
-            .any(|trim| meets(trim, axis, turn.abs(), cut))
-    });
-    turn_to(&mut rim, clear.unwrap_or(0), axis, turn);
-    let [first, last] = [rim[0].uv, rim[rim.len() - 1].uv];
-    let side = seam_line(carrier, to_pole(first), body, options, dec)?;
-    // A rim may turn back on itself; the pole line runs straight home.
-    let under: Vec<Node> = stations(&rim, axis, [last[axis], first[axis]])
+    let turn = [0.0, period];
+    let along = pole_stations(pole.uv, end, (axis, turn), carrier, options, dec)?;
+    Ok(along
         .into_iter()
         .map(|station| {
-            let mut uv = first;
-            uv[axis] = station;
-            uv[1 - axis] = pole;
-            Node { uv, mesh }
+            let mut node = pole;
+            node.uv[axis] = station;
+            node
         })
-        .collect();
-    rim.extend(turned(&side, axis, turn));
-    rim.extend(under);
-    rim.extend(side.into_iter().rev());
-    Ok(rim)
+        .collect())
 }
 
-/// A winding boundary that runs out to a pole along its own seam edge and
-/// back, opened there.
-///
-/// Its trim traces both runs at one turn, so the run home does not end where
-/// the boundary began. The run home belongs one turn on, and the pole line
-/// joins the two.
-fn open_at_pole(
-    nodes: &[Node],
-    periods: [Option<f64>; 2],
+/// Where to split a pole's line between two turns of its own longitude, with
+/// the ends. See [`pole_line`].
+fn pole_stations(
+    pole: Uv,
+    end: f64,
+    (axis, turn): (usize, [f64; 2]),
     carrier: &impl SurfaceSamples,
-    reach: f64,
+    options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<Option<Vec<Node>>, Refusal> {
-    let [first, last] = [nodes[0].uv, nodes[nodes.len() - 1].uv];
-    let Some(axis) = (0..2)
-        .find(|&i| periods[i].is_some_and(|period| (last[i] - first[i]).abs() > period * 0.5))
-    else {
-        return Ok(None);
-    };
-    let Some(tip) = (1..nodes.len() - 1).find(|&i| {
-        let [out, home] = [nodes[i - 1], nodes[i + 1]];
-        out.mesh == home.mesh && (0..2).all(|i| (out.uv[i] - home.uv[i]).abs() <= 1e-8)
-    }) else {
-        return Ok(None);
-    };
-    let turn = last[axis] - first[axis];
-    let top = nodes[tip];
-    let pole = carrier.position(top.uv, dec)?;
-    for quarter in [0.25, 0.5, 0.75] {
-        let mut uv = top.uv;
-        uv[axis] -= quarter * turn;
-        if distance(carrier.position(uv, dec)?, pole) > reach {
-            return Ok(None);
-        }
-    }
-    let home = top.uv[axis] - turn;
-    let mut ring = nodes[..=tip].to_vec();
-    ring.extend(
-        stations(nodes, axis, [top.uv[axis], home])
-            .into_iter()
-            .skip(1)
-            .map(|station| {
-                let mut node = top;
-                node.uv[axis] = station;
-                node
-            }),
-    );
-    ring.extend(turned(&nodes[tip + 1..], axis, -turn));
-    ring.pop();
-    Ok(Some(ring))
+) -> Result<Vec<f64>, Refusal> {
+    let halfway = turn.map(|turn| {
+        let mut uv = pole;
+        uv[axis] += turn;
+        uv[1 - axis] = (pole[1 - axis] + end) * 0.5;
+        uv
+    });
+    let places = seam_places(carrier, halfway, options, dec)?;
+    let between = places.into_iter().map(|place| place[axis]);
+    Ok(std::iter::once(halfway[0][axis])
+        .chain(between)
+        .chain([halfway[1][axis]])
+        .collect())
 }
 
-/// The places along `axis` of a boundary's nodes between two ends, with the
-/// ends, in order from the first end to the second.
-fn stations(nodes: &[Node], axis: usize, [from, to]: [f64; 2]) -> Vec<f64> {
-    let [low, high] = [from.min(to), from.max(to)];
-    let mut stations: Vec<f64> = nodes
+/// The boundary's place farthest from another along one axis.
+fn farthest(nodes: &[Node], axis: usize, from: f64) -> f64 {
+    nodes
         .iter()
         .map(|node| node.uv[axis])
-        .filter(|station| low < *station && *station < high)
-        .chain([low, high])
-        .collect();
-    stations.sort_unstable_by(f64::total_cmp);
-    stations.dedup_by(|a, b| a.to_bits() == b.to_bits());
-    if to < from {
-        stations.reverse();
-    }
-    stations
+        .max_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
+        .unwrap_or(from)
 }
 
 /// Whether a refusal is the caller's limit or cancellation rather than this
@@ -746,13 +666,10 @@ pub(super) fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refus
 /// rim's widest diameter. The carrier at that parameter, on four meridians a
 /// quarter turn apart, must reach the declared point within its vertex
 /// tolerance or the chord target. That point then closes the face.
-#[allow(clippy::too_many_arguments)]
 fn close_at_vertex(
-    body: &mut PreviewMesh<String, String>,
-    rim: Vec<Node>,
-    holes: &[Vec<Node>],
-    periods: [Option<f64>; 2],
-    limits: Limits,
+    body: &PreviewMesh<String, String>,
+    rim: &[Node],
+    (periods, limits): ([Option<f64>; 2], Limits),
     carrier: &impl SurfaceSamples,
     (vertex, tolerance): (usize, f64),
     options: &PreviewOptions,
@@ -826,7 +743,17 @@ fn close_at_vertex(
         }
     }
     let (pole, _) = best.ok_or_else(unreached)?;
-    close_rim(rim, holes, axis, pole, vertex, carrier, body, options, dec)
+    let mut uv = first;
+    uv[normal] = pole;
+    let node = Node { uv, mesh: vertex };
+    pole_line(
+        node,
+        farthest(rim, normal, pole),
+        (axis, period),
+        carrier,
+        options,
+        dec,
+    )
 }
 
 /// Whether a cut meets a trim, on any turn, but at the cut's own ends.
@@ -858,9 +785,9 @@ fn meets(trim: &[Node], axis: usize, period: f64, [from, to]: [Uv; 2]) -> bool {
     })
 }
 
-/// Brings every boundary onto the turn of the widest one. Each trim starts on
-/// a turn of its own, and a hole left a turn away from its face is drawn as a
-/// second piece of it.
+/// Brings every hole onto the turn where it lies inside the widest boundary.
+/// Each trim starts on a turn of its own, and a hole left a turn away from its
+/// face is drawn as a second piece of it.
 fn gather(loops: &mut [Vec<Node>], periods: [Option<f64>; 2]) {
     let span = |ring: &[Node], axis: usize| {
         ring.iter().fold([f64::MAX, f64::MIN], |[low, high], node| {
@@ -876,22 +803,34 @@ fn gather(loops: &mut [Vec<Node>], periods: [Option<f64>; 2]) {
     else {
         return;
     };
-    for axis in 0..2 {
-        let Some(period) = periods[axis] else {
-            continue;
+    let middle = |ring: &[Node]| [0, 1].map(|axis| span(ring, axis).iter().sum::<f64>() * 0.5);
+    let home = middle(&loops[outer]);
+    let (before, rest) = loops.split_at_mut(outer);
+    let [outer, after @ ..] = rest else {
+        return;
+    };
+    for ring in before.iter_mut().chain(after) {
+        // The turns nearest the middle first. A slanted cut can leave the hole
+        // on the one beside it.
+        let at = middle(ring);
+        let near: Uv = std::array::from_fn(|axis| {
+            periods[axis].map_or(0.0, |period| ((home[axis] - at[axis]) / period).round())
+        });
+        let shifted = |[u, v]: [f64; 2]| -> Uv {
+            let turns = [near[0] + u, near[1] + v];
+            std::array::from_fn(|axis| periods[axis].map_or(0.0, |period| turns[axis] * period))
         };
-        let middle = |ring: &[Node]| {
-            let [low, high] = span(ring, axis);
-            (low + high) * 0.5
-        };
-        let home = middle(&loops[outer]);
-        for ring in loops.iter_mut() {
-            let turns = ((home - middle(ring)) / period).round();
-            if turns != 0.0 {
-                for node in ring {
-                    node.uv[axis] += turns * period;
-                }
-            }
+        let beside = [0.0, -1.0, 1.0];
+        let shift = beside
+            .into_iter()
+            .flat_map(|v| beside.map(|u| shifted([u, v])))
+            .find(|shift| {
+                let uv = std::array::from_fn(|axis| ring[0].uv[axis] + shift[axis]);
+                inside(uv, std::slice::from_ref(outer))
+            })
+            .unwrap_or_else(|| shifted([0.0; 2]));
+        for node in ring {
+            node.uv = std::array::from_fn(|axis| node.uv[axis] + shift[axis]);
         }
     }
 }
@@ -909,22 +848,24 @@ fn turn_to(rim: &mut Vec<Node>, station: usize, axis: usize, turn: f64) {
     rim.push(last);
 }
 
-// Cut two noncontractible rims along one common source-parameter seam. The
-// additional cut nodes are display samples, not new pickable B-rep edges.
+/// Cuts the band between two winding rims open, from a station of the one to a
+/// station of the other: a point made on a rim here would be missing from the
+/// face across the edge. A pole is a rim too, all in one point. The points
+/// made along the cut are display samples, not new pickable B-rep edges.
 fn cut_band(
-    mut rims: Vec<Vec<Node>>,
+    rims: Vec<Vec<Node>>,
     holes: &[Vec<Node>],
     carrier: &impl SurfaceSamples,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Vec<Node>, Refusal> {
-    if rims.len() != 2 {
-        return Err(failure(format!(
+    let mut rims = <[Vec<Node>; 2]>::try_from(rims).map_err(|rims| {
+        failure(format!(
             "periodic trim has {} winding rims; two must be paired",
             rims.len()
-        )));
-    }
+        ))
+    })?;
     let delta = |rim: &[Node]| {
         [
             rim.last().unwrap().uv[0] - rim[0].uv[0],
@@ -948,53 +889,233 @@ fn cut_band(
             rim.reverse();
         }
     }
-    // Cut from the first rim's own station to the second's nearest. A point
-    // made on a rim here would be missing from the face across the edge. The
-    // first station whose cut meets neither rim on the way is taken: a rim
-    // with a notch in it crosses the cuts beside the notch.
-    let nearest = |cut: f64| {
-        let away = |node: &Node| {
-            let delta = (node.uv[axis] - cut) / period;
-            (delta - delta.round()).abs()
-        };
-        let rim = &rims[1];
-        (0..rim.len() - 1)
-            .min_by(|&a, &b| away(&rim[a]).total_cmp(&away(&rim[b])))
-            .unwrap_or(0)
+    let height = |rim: &[Node]| {
+        rim.windows(2)
+            .map(|pair| {
+                let across = pair[0].uv[1 - axis] + pair[1].uv[1 - axis];
+                (pair[1].uv[axis] - pair[0].uv[axis]) * across
+            })
+            .sum::<f64>()
     };
-    let mut cut = (0, nearest(rims[0][0].uv[axis]));
-    for station in 0..rims[0].len() - 1 {
-        let from = rims[0][station].uv;
-        let other = nearest(from[axis]);
-        let mut to = rims[1][other].uv;
-        to[axis] += ((from[axis] - to[axis]) / period).round() * period;
-        dec.charge_traversal((rims[0].len() + rims[1].len()) as u64)?;
-        if !rims
-            .iter()
-            .chain(holes)
-            .any(|trim| meets(trim, axis, period, [from, to]))
-        {
-            cut = (station, other);
-            break;
-        }
+    if height(&rims[0]) > height(&rims[1]) {
+        rims.swap(0, 1);
     }
-    let home = rims[0][cut.0].uv[axis];
-    for (rim, split) in rims.iter_mut().zip([cut.0, cut.1]) {
-        let shift = ((home - rim[split].uv[axis]) / period).round() * period;
-        turn_to(rim, split, axis, period);
-        for node in rim.iter_mut() {
-            node.uv[axis] += shift;
-        }
+    let cut = way_across(&rims, holes, (axis, period), dec)?;
+    let [mut low, mut high] = rims;
+    turn_to(&mut low, cut.stations[0], axis, period);
+    turn_to(&mut high, cut.stations[1], axis, period);
+    for node in &mut high {
+        node.uv[axis] += cut.turns * period;
     }
-    let mut first = rims.remove(0);
-    let second = rims.remove(0);
     // The seam between the rims is one row of carrier points on both sides
-    // of the region, as at a pole (see `close_rim`).
-    let side = seam_line(carrier, [second[0].uv, first[0].uv], mesh, options, dec)?;
-    first.extend(turned(&side, axis, period).rev());
-    first.extend(second.into_iter().rev());
-    first.extend(side);
-    Ok(first)
+    // of the region.
+    let mut side = Vec::new();
+    let places: Vec<Uv> = std::iter::once(low[0].uv)
+        .chain(cut.places)
+        .chain([high[0].uv])
+        .rev()
+        .collect();
+    for (i, pair) in places.windows(2).enumerate() {
+        side.extend(seam_line(carrier, [pair[0], pair[1]], mesh, options, dec)?);
+        if i + 2 < places.len() {
+            side.push(Node {
+                uv: pair[1],
+                mesh: push(mesh, carrier.position(pair[1], dec)?, options)?,
+            });
+        }
+    }
+    low.extend(turned(&side, axis, period).rev());
+    low.extend(high.into_iter().rev());
+    low.extend(side);
+    Ok(low)
+}
+
+/// Where a band is cut open.
+struct Cut {
+    /// The stations of its low rim and its high one that the cut joins.
+    stations: [usize; 2],
+    /// How many turns on the high rim's station lies.
+    turns: f64,
+    /// Where the cut bends in between.
+    places: Vec<Uv>,
+}
+
+/// A rim's or a hole's node, in the chart unrolled over three turns.
+#[derive(Clone, Copy)]
+struct Stop {
+    at: Uv,
+    /// The station and the turn of a node of the high rim.
+    high: Option<(usize, f64)>,
+}
+impl spade::HasPosition for Stop {
+    type Scalar = f64;
+    fn position(&self) -> spade::Point2<f64> {
+        spade::mitigate_underflow(spade::Point2::new(self.at[0], self.at[1]))
+    }
+}
+
+/// Finds a way between a band's rims that meets no boundary on any turn.
+///
+/// Where the straight line from the low rim's first station is not clear, the
+/// band and its holes are triangulated, unrolled over the turns on either
+/// side, and a walk from triangle to triangle that crosses no boundary chord
+/// leads from rim to rim. A band in one piece always has one, however its
+/// holes lie. The walk is then pulled straight where that stays clear.
+fn way_across(
+    [low, high]: &[Vec<Node>; 2],
+    holes: &[Vec<Node>],
+    (axis, period): (usize, f64),
+    dec: &mut Decider,
+) -> Result<Cut, Refusal> {
+    let trims = || {
+        [low, high]
+            .into_iter()
+            .map(Vec::as_slice)
+            .chain(holes.iter().map(Vec::as_slice))
+    };
+    let count = trims().map(<[Node]>::len).sum::<usize>() as u64;
+    let clear = |ends: [Uv; 2]| !trims().any(|trim| meets(trim, axis, period, ends));
+    let from = low[0].uv;
+    let away = |node: &Node| {
+        let delta = (node.uv[axis] - from[axis]) / period;
+        (delta - delta.round()).abs()
+    };
+    dec.charge_traversal(count)?;
+    let nearest = (0..high.len() - 1)
+        .min_by(|&a, &b| away(&high[a]).total_cmp(&away(&high[b])))
+        .unwrap_or(0);
+    let turns = ((from[axis] - high[nearest].uv[axis]) / period).round();
+    let on = |station: usize, turns: f64| {
+        let mut uv = high[station].uv;
+        uv[axis] += turns * period;
+        uv
+    };
+    let straight = Cut {
+        stations: [0, nearest],
+        turns,
+        places: Vec::new(),
+    };
+    if clear([from, on(nearest, turns)]) {
+        return Ok(straight);
+    }
+    // One turn along by the band's height across, as a square.
+    let heights = || trims().flatten().map(|node| node.uv[1 - axis]);
+    let bottom = heights().fold(f64::INFINITY, f64::min);
+    let top = heights().fold(f64::NEG_INFINITY, f64::max);
+    let unroll = |uv: Uv| [uv[axis] / period, (uv[1 - axis] - bottom) / (top - bottom)];
+    let roll = |at: Uv| {
+        let mut uv = [0.0; 2];
+        uv[axis] = at[0] * period;
+        uv[1 - axis] = bottom + at[1] * (top - bottom);
+        uv
+    };
+    dec.charge_traversal(count * 3)?;
+    let mut cdt = spade::ConstrainedDelaunayTriangulation::<Stop>::new();
+    let mut chords = Vec::new();
+    let mut starts = Vec::new();
+    for (index, trim) in trims().enumerate() {
+        // A rim's last node is its first, one turn on.
+        let rim = index < 2;
+        // Each trim starts on a turn of its own. The high rim runs from beside
+        // the low one's start, and a hole lies along it.
+        let along = if rim { 0.0 } else { period * 0.5 };
+        let home = ((from[axis] + along - trim[0].uv[axis]) / period).round();
+        let nodes = &trim[..trim.len() - usize::from(rim)];
+        let mut before = None;
+        for turn in [-1.0, 0.0, 1.0] {
+            let mut handles = Vec::with_capacity(nodes.len());
+            for (station, node) in nodes.iter().enumerate() {
+                let mut uv = node.uv;
+                uv[axis] += (home + turn) * period;
+                let stop = Stop {
+                    at: unroll(uv),
+                    high: (index == 1).then_some((station, home + turn)),
+                };
+                let handle = cdt
+                    .insert(stop)
+                    .map_err(|error| failure(format!("unrolled trim: {error}")))?;
+                handles.push(handle);
+            }
+            chords.extend(handles.windows(2).map(|pair| [pair[0], pair[1]]));
+            let ends = [handles[0], handles[handles.len() - 1]];
+            if rim {
+                chords.extend(before.map(|last| [last, ends[0]]));
+                before = Some(ends[1]);
+            } else {
+                chords.push([ends[1], ends[0]]);
+            }
+            if index == 0 && turn == 0.0 {
+                starts = handles;
+            }
+        }
+    }
+    for [a, b] in chords {
+        if a == b {
+            continue;
+        }
+        if !cdt.can_add_constraint(a, b) {
+            // Chords that cross are for the drawing to find, which asks for a
+            // finer boundary.
+            return Ok(straight);
+        }
+        cdt.add_constraint(a, b);
+    }
+    // How the walk came to each triangle: from which one, and through which
+    // place on the side between them; or from which station.
+    let mut came = vec![None; cdt.num_all_faces()];
+    let mut queue = std::collections::VecDeque::new();
+    for (station, pair) in starts.windows(2).enumerate() {
+        let chord = cdt.get_edge_from_neighbors(pair[0], pair[1]);
+        if let Some(face) = chord.and_then(|chord| chord.face().as_inner())
+            && came[face.index()].is_none()
+        {
+            came[face.index()] = Some((None, station, [0.0; 2]));
+            queue.push_back(face.fix());
+        }
+    }
+    dec.charge_traversal(cdt.num_all_faces() as u64)?;
+    while let Some(at) = queue.pop_front() {
+        let face = cdt.face(at);
+        let (_, station, _) = came[at.index()].unwrap_or((None, 0, [0.0; 2]));
+        if let Some((end, turns)) = face.vertices().iter().find_map(|stop| stop.data().high) {
+            let mut places = vec![on(end, turns)];
+            let mut step = came[at.index()];
+            while let Some((Some(before), _, place)) = step {
+                places.push(roll(place));
+                step = came[before];
+            }
+            places.push(low[station].uv);
+            places.reverse();
+            let mut pulled = vec![places[0]];
+            let mut i = 0;
+            while i + 1 < places.len() {
+                dec.charge_traversal(count)?;
+                i = (i + 2..places.len())
+                    .rev()
+                    .find(|&j| clear([places[i], places[j]]))
+                    .unwrap_or(i + 1);
+                pulled.push(places[i]);
+            }
+            pulled.pop();
+            return Ok(Cut {
+                stations: [station, end],
+                turns,
+                places: pulled.split_off(1),
+            });
+        }
+        for side in face.adjacent_edges() {
+            if !side.is_constraint_edge()
+                && let Some(next) = side.rev().face().as_inner()
+                && came[next.index()].is_none()
+            {
+                let [a, b] = [side.from().data().at, side.to().data().at];
+                let place = std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
+                came[next.index()] = Some((Some(at.index()), station, place));
+                queue.push_back(next.fix());
+            }
+        }
+    }
+    Err(failure("the face's boundaries part it in two"))
 }
 
 /// Checks that a drawn face covers the inside of its boundary once.
@@ -1127,17 +1248,19 @@ pub(super) fn misread(
     Ok(closed && if void { volume > 0.0 } else { volume < 0.0 })
 }
 
-/// The chart limits of a face whose every boundary is a hole, on a surface that
-/// closes on itself: a ball with pockets in it. The outline is cut open where
-/// no hole lies. `None` where some boundary goes round the face or the surface
-/// has an open end. Holes that leave no place for the cut refuse the face: its
-/// boundaries alone would draw the holes instead of it.
+/// The two rims that close a face whose every boundary is a hole, on a surface
+/// that closes on itself: the poles of a ball with pockets in it, or one line
+/// round a ring, seen from both sides. None where some boundary goes round the
+/// face or the surface has an open end.
 fn around_holes(
-    loops: &[Vec<Node>],
-    same_sense: bool,
-    periods: [Option<f64>; 2],
-    limits: Limits,
-) -> Result<Option<[[f64; 2]; 2]>, Refusal> {
+    loops: &mut [Vec<Node>],
+    sense: bool,
+    (periods, limits): ([Option<f64>; 2], Limits),
+    (carrier, target): (&impl SurfaceSamples, f64),
+    mesh: &mut PreviewMesh<String, String>,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Vec<Vec<Node>>, Refusal> {
     let hole = |ring: &Vec<Node>| {
         let doubled: f64 = (0..ring.len())
             .map(|i| {
@@ -1146,26 +1269,82 @@ fn around_holes(
                 (a[0] - from[0]) * (b[1] - from[1]) - (b[0] - from[0]) * (a[1] - from[1])
             })
             .sum();
-        (doubled < 0.0) == same_sense
+        (doubled < 0.0) == sense
     };
     if !loops.iter().all(hole) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let mut bounds = [[0.0; 2]; 2];
-    for axis in 0..2 {
-        bounds[axis] = match (periods[axis], limits[axis]) {
-            (Some(period), _) => {
-                let start = free_place(loops, axis, period).ok_or_else(|| {
-                    failure("the face's holes leave no straight cut between them")
-                })?;
-                [start, start + period]
+    let mut uv = loops[0][0].uv;
+    let mut rims = Vec::new();
+    let (axis, period) = match periods {
+        [Some(period), None] => (0, period),
+        [None, Some(period)] => (1, period),
+        [None, None] => return Ok(rims),
+        [Some(first), Some(second)] => {
+            // A line along either axis opens the ring into a band.
+            let Some((axis, start)) = [(0, second), (1, first)]
+                .into_iter()
+                .find_map(|(axis, over)| Some((axis, free_place(loops, 1 - axis, over)?)))
+            else {
+                return Err(failure("the face's holes leave no line round its ring"));
+            };
+            let [period, over] = if axis == 0 {
+                [first, second]
+            } else {
+                [second, first]
+            };
+            for ring in loops {
+                let low = ring
+                    .iter()
+                    .map(|node| node.uv[1 - axis])
+                    .fold(f64::MAX, f64::min);
+                let turns = ((low - start) / over).floor();
+                for node in ring {
+                    node.uv[1 - axis] -= turns * over;
+                }
             }
-            // A limit beside a turning axis is a pole.
-            (None, Some(range)) if periods[1 - axis].is_some() => range,
-            _ => return Ok(None),
-        };
+            uv[1 - axis] = start;
+            let mut end = uv;
+            end[axis] += period;
+            let first = Node {
+                uv,
+                mesh: push(mesh, carrier.position(uv, dec)?, options)?,
+            };
+            let mut line = vec![first];
+            line.extend(seam_line(carrier, [uv, end], mesh, options, dec)?);
+            line.push(Node { uv: end, ..first });
+            rims.push(turned(&line, 1 - axis, over).collect());
+            rims.push(line);
+            return Ok(rims);
+        }
+    };
+    // Where the axis across ends in anything but two poles, the face has an
+    // edge there, and its boundaries are no holes.
+    let Some(ends) = limits[1 - axis] else {
+        return Ok(rims);
+    };
+    for end in ends {
+        uv[1 - axis] = end;
+        if !collapses(carrier, uv, (axis, period), target, dec)? {
+            return Ok(rims);
+        }
     }
-    Ok(Some(bounds))
+    for (end, other) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+        uv[1 - axis] = end;
+        let pole = Node {
+            uv,
+            mesh: push(mesh, carrier.position(uv, dec)?, options)?,
+        };
+        rims.push(pole_line(
+            pole,
+            other,
+            (axis, period),
+            carrier,
+            options,
+            dec,
+        )?);
+    }
+    Ok(rims)
 }
 
 /// The middle of the widest stretch of a turning axis that no boundary covers.
@@ -1360,4 +1539,125 @@ fn seam_line(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    /// A ring's tube, or a straight one where the ring has no radius.
+    struct Tube {
+        ring: f64,
+        radius: f64,
+    }
+    impl SurfaceSamples for Tube {
+        fn position(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+            let [ring, radius] = [self.ring, self.radius];
+            Ok(if ring > 0.0 {
+                let out = ring + radius * v.cos();
+                [out * u.cos(), out * u.sin(), radius * v.sin()]
+            } else {
+                [radius * u.cos(), radius * u.sin(), v]
+            })
+        }
+        fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
+            unreachable!("no angle is asked for")
+        }
+    }
+
+    /// Two staggered rows of round holes that leave no straight line from one
+    /// end of a tube to the other, nor round a ring's tube between them.
+    #[test]
+    fn a_tube_opens_between_holes_that_block_every_straight_cut() {
+        for ring in [0.0, 12.0] {
+            let carrier = Tube { ring, radius: 4.0 };
+            let options = PreviewOptions::default();
+            let dec = &mut Decider::default();
+            let mut mesh = PreviewMesh::default();
+            let mut boundaries = Vec::new();
+            let mut rim = |at: &dyn Fn(f64) -> Uv, closed: bool, dec: &mut Decider| {
+                let mut nodes: Vec<Node> = (0..256)
+                    .map(|i| {
+                        let uv = at(TAU * f64::from(i) / 256.0);
+                        let point = carrier.position(uv, dec).unwrap();
+                        let mesh = push(&mut mesh, point, &options).unwrap();
+                        Node { uv, mesh }
+                    })
+                    .collect();
+                let first = nodes[0];
+                let uv = if closed { first.uv } else { at(TAU) };
+                nodes.push(Node { uv, ..first });
+                nodes
+            };
+            let mut removed = 0.0;
+            for row in 0..2 {
+                for i in 0..5 {
+                    let centre = [
+                        TAU * (f64::from(i) + 0.5 * f64::from(row)) / 5.0,
+                        if row == 0 { 1.0 } else { 2.4 },
+                    ];
+                    // Clockwise, with the face on its left. Each a turn away
+                    // from the last.
+                    let reach = 0.4;
+                    let hole = |t: f64| {
+                        [
+                            centre[0] + reach * t.cos() + TAU * f64::from(i - 2),
+                            centre[1] - reach * t.sin(),
+                        ]
+                    };
+                    boundaries.push(rim(&hole, true, dec));
+                    for j in 0..100 {
+                        let r = reach * (f64::from(j) + 0.5) / 100.0;
+                        for k in 0..100 {
+                            let v = centre[1] + r * (TAU * f64::from(k) / 100.0).sin();
+                            let out = if ring > 0.0 {
+                                4.0 * (ring + 4.0 * v.cos())
+                            } else {
+                                4.0
+                            };
+                            removed += out * r * (reach / 100.0) * (TAU / 100.0);
+                        }
+                    }
+                }
+            }
+            let whole = if ring > 0.0 {
+                TAU * TAU * ring * 4.0
+            } else {
+                boundaries.push(rim(&|t| [t, 0.0], false, dec));
+                boundaries.push(rim(&|t| [7.0 * TAU - t, 4.0], false, dec));
+                TAU * 4.0 * 4.0
+            };
+            let region = Region {
+                name: "tube",
+                same_sense: true,
+                boundaries,
+                vertex: None,
+                natural: None,
+                periods: [Some(TAU), (ring > 0.0).then_some(TAU)],
+                limits: [None; 2],
+                off_carrier_nodes: true,
+                skip_collapsed: false,
+                target: 0.01,
+                misread: false,
+            };
+            let drawn = draw(region, &carrier, |_, _| Ok(false), &mut mesh, &options, dec);
+            assert!(!drawn.unwrap().unwrap().against);
+            let area: f64 = mesh
+                .triangles
+                .iter()
+                .map(|triangle| {
+                    let [a, b, c] = triangle.vertices.map(|i| mesh.positions[i]);
+                    let [u, v]: [P; 2] = [b, c].map(|p| std::array::from_fn(|i| p[i] - a[i]));
+                    let part = |i: usize, j: usize| u[i] * v[j] - u[j] * v[i];
+                    part(0, 1).hypot(part(1, 2)).hypot(part(2, 0)) * 0.5
+                })
+                .sum();
+            let expected = whole - removed;
+            assert!(
+                (area - expected).abs() < expected * 0.005,
+                "ring {ring}: {area} of {expected}"
+            );
+        }
+    }
 }

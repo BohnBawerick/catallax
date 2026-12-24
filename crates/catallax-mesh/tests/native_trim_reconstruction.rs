@@ -978,7 +978,7 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
     .unwrap();
     let view = preview(&import, &PreviewOptions::default());
     let name = format!("#{ball}");
-    let farthest = assert_covered_once(&view, &|face, p| {
+    let farthest = assert_covered(&view, 0.0025, &|face, p| {
         if face == name {
             (p[0].hypot(p[1]).hypot(p[2]) - radius).abs()
         } else {
@@ -995,49 +995,75 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
     );
 }
 
-/// A ball cut flat in eight places, so close together that no meridian runs
-/// clear of all eight. Every one of its round face's boundaries is a hole, and
-/// with no cut to open the ball along, the holes alone used to be drawn as the
-/// face. It is left out with its reason instead.
-#[test]
-fn a_ball_with_no_clear_meridian_does_not_draw_its_holes() {
-    let radius = 10.0;
-    let reach = 20.0_f64.to_radians();
-    let mut step = Step::default();
-    let ball = step.sphere(radius);
-    let mut rims = Vec::new();
-    let mut faces = Vec::new();
-    for i in 0..8 {
-        let around = (45.0 * f64::from(i)).to_radians();
-        let up = if i % 2 == 0 { 0.5 } else { -0.5 };
-        let level = 0.75_f64.sqrt();
-        let out = [level * around.cos(), level * around.sin(), up];
-        // Straight up the ball from the middle of the cut.
-        let along = [-up * around.cos(), -up * around.sin(), level];
-        let centre = out.map(|v| v * radius * reach.cos());
-        let rim = radius * reach.sin();
-        let vertex = step.vertex(std::array::from_fn(|k| centre[k] + along[k] * rim));
-        let circle = step.arc(centre, out, along, rim);
-        let edge = step.edge(vertex, vertex, circle);
-        rims.push(step.bound(&[(edge, false)], i == 0));
-        let plane = step.plane(centre, out);
-        let bound = step.bound(&[(edge, true)], true);
-        faces.push(step.face(&[bound], plane, true));
-    }
-    let round = step.face(&rims, ball, true);
-    faces.push(round);
-    let source = step.solid(&faces, false);
-    let import = tolerant::admission::import_step(
+/// Flat cuts of 20 degrees round given places on a ball or a ring's tube.
+fn flat_cut(step: &mut Step, centre: P, out: P, along: P, rim: f64) -> (usize, usize) {
+    let vertex = step.vertex(std::array::from_fn(|k| centre[k] + along[k] * rim));
+    let circle = step.arc(centre, out, along, rim);
+    let edge = step.edge(vertex, vertex, circle);
+    let plane = step.plane(centre, out);
+    let bound = step.bound(&[(edge, true)], true);
+    (step.face(&[bound], plane, true), edge)
+}
+
+fn import_unlimited(source: &str) -> tolerant::admission::TolerantImport {
+    tolerant::admission::import_step(
         source.as_bytes(),
         &sha256_hex(source.as_bytes()),
         Default::default(),
         &mut Decider::default(),
     )
-    .unwrap();
-    let view = preview(&import, &PreviewOptions::default());
-    let drawn: Vec<_> = view.faces.iter().map(|face| face.face.as_str()).collect();
-    assert_eq!(drawn.len(), 8, "{drawn:?}");
-    assert!(!drawn.contains(&format!("#{round}").as_str()));
+    .unwrap()
+}
+
+/// Balls cut flat in so many places, so close together, that no meridian runs
+/// clear of them all. Every boundary of the round face is a hole, and the ball
+/// has to be opened along a line that winds between them. It used to be drawn
+/// as the holes alone.
+#[test]
+fn a_ball_with_no_clear_meridian_opens_between_its_holes() {
+    let radius = 10.0;
+    for (around, rows, degrees) in [(4, vec![30.0_f64, -30.0], 20.0_f64), (5, vec![0.0], 35.0)] {
+        let reach = degrees.to_radians();
+        let mut step = Step::default();
+        let ball = step.sphere(radius);
+        let mut rims = Vec::new();
+        let mut faces = Vec::new();
+        for (row, latitude) in rows.iter().enumerate() {
+            let (up, level) = latitude.to_radians().sin_cos();
+            for i in 0..around {
+                let turn = (f64::from(i) + 0.5 * row as f64) / f64::from(around);
+                let (sin, cos) = (turn * std::f64::consts::TAU).sin_cos();
+                let out = [level * cos, level * sin, up];
+                let along = [-up * cos, -up * sin, level];
+                let centre = out.map(|v| v * radius * reach.cos());
+                let (face, edge) = flat_cut(&mut step, centre, out, along, radius * reach.sin());
+                faces.push(face);
+                rims.push(step.bound(&[(edge, false)], rims.is_empty()));
+            }
+        }
+        let holes = rims.len();
+        let round = step.face(&rims, ball, true);
+        faces.push(round);
+        let import = import_unlimited(&step.solid(&faces, false));
+        let view = preview(&import, &PreviewOptions::default());
+        assert_eq!(view.faces.len(), holes + 1);
+        let name = format!("#{round}");
+        assert_covered(&view, 0.0025, &|_, _| 0.0);
+        let cap = 2.0 / 3.0 - reach.cos() + reach.cos().powi(3) / 3.0;
+        let expected = std::f64::consts::PI * radius.powi(3) * (4.0 / 3.0 - holes as f64 * cap);
+        let volume = volume(&view);
+        assert!(
+            (volume - expected).abs() < expected * 0.002,
+            "{holes} cuts: volume {volume} of {expected}"
+        );
+        let cap = std::f64::consts::TAU * radius * radius * (1.0 - reach.cos());
+        let expected = 4.0 * std::f64::consts::PI * radius * radius - holes as f64 * cap;
+        let drawn = area(&view, &name);
+        assert!(
+            (drawn - expected).abs() < expected * 0.005,
+            "{drawn} of {expected}"
+        );
+    }
 }
 
 /// How far a point is from the sphere of a radius at the origin.

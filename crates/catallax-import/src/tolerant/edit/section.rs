@@ -416,7 +416,12 @@ fn trace(
             let mut next = None;
             while h > 1e-7 {
                 let ahead = along(at.p, at.t, way * h);
-                if let Some(step) = walk.settle(ahead, Some(at.t)) {
+                if let Some(mut step) = walk.settle(ahead, Some(at.t)) {
+                    // Past a point where the surfaces touch, their shared
+                    // direction points back.
+                    if dot(step.t, at.t) < 0.0 {
+                        step.t = mul(step.t, -1.0);
+                    }
                     let turn = dot(step.t, at.t);
                     if turn > 0.995 {
                         next = Some((step, turn));

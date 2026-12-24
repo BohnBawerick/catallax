@@ -397,7 +397,7 @@ fn a_tool_may_touch_the_part_in_any_way() {
             "a ball round the bore",
             ball(["0", "0", "3"], "4"),
             "subtract",
-            -24.0 * PI,
+            -28.0 * 7f64.sqrt() * PI / 3.0,
             1,
         ),
         (

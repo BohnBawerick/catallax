@@ -470,7 +470,17 @@ fn trace(
     }
     Err(refuse(
         "tolerant.trace",
-        "an edge does not follow its face closely enough",
+        format!(
+            "an edge does not follow its face closely enough near {:?}",
+            {
+                // Where the path is still broken.
+                let worst = nodes
+                    .windows(2)
+                    .min_by(|x, y| (x[1].t - x[0].t).total_cmp(&(y[1].t - y[0].t)));
+                let at = worst.map_or(a, |w| 0.5 * (w[0].t + w[1].t));
+                e.curve.point(at).map(|x| (x * 1e4).round() / 1e4)
+            }
+        ),
     ))
 }
 

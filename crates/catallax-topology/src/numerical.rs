@@ -72,29 +72,6 @@ fn certified_edge_keys(evidence: &NumericalEvidence) -> impl Iterator<Item = &st
 /// Shared default work limit for a numerical build or continuation.
 pub const DEFAULT_WORK: u64 = 20_000_000;
 const SUBDIVISIONS: i64 = 8;
-/// The chords a curved edge is read with in its face's chart, tried in order.
-/// Eight chords of a long arc leave it by several percent of its radius, so
-/// a neighbour close to the arc can look as if it crosses. Only such a
-/// refusal is read again on finer chords.
-const CHORDS: [i64; 2] = [SUBDIVISIONS, 8 * SUBDIVISIONS];
-
-/// Runs a check of a face's loops on ever finer chords until one passes. The
-/// refusal is the first one.
-fn on_finer_chords(
-    dec: &mut Decider,
-    mut check: impl FnMut(i64, &mut Decider) -> Result<(), Refusal>,
-) -> Result<(), Refusal> {
-    let mut first = None;
-    for chords in CHORDS {
-        match check(chords, dec) {
-            Err(refusal) if refusal.code == "numerical.invalid-trim" => {
-                first.get_or_insert(refusal);
-            }
-            result => return result,
-        }
-    }
-    Err(first.expect("a refusal on the first chords"))
-}
 const BITS: u32 = 128;
 
 /// A retained vertex definition in millimetres.
@@ -1842,12 +1819,6 @@ fn build_inner_kind_on(
             ));
         }
     }
-    if std::env::var_os("BORE_DEBUG").is_some() {
-        eprintln!(
-            "DEBUG adm structure {}",
-            catallax_numbers::current_operation_work().used
-        );
-    }
     let certified = continuation.is_some_and(|(_, proof)| proof.is_some());
     let mut certificates = match continuation {
         Some((previous, certify)) => {
@@ -2100,24 +2071,16 @@ fn build_inner_kind_on(
             }
             let measured =
                 if !certified && (bound.is_none() || certificates.check.contains(&trim.edge)) {
-                    Some(
-                        edge_gap::stored_sample(
-                            face,
-                            trim,
-                            edge,
-                            curve,
-                            tag,
-                            &options.tolerance_mm,
-                            accounts.draw(at)?,
-                            dec,
-                        )
-                        .map_err(|mut refusal| {
-                            if refusal.code == gap::WORK_CAP {
-                                refusal.detail = format!("{scope}: {}", refusal.detail);
-                            }
-                            refusal
-                        })?,
-                    )
+                    Some(edge_gap::stored_sample(
+                        face,
+                        trim,
+                        edge,
+                        curve,
+                        tag,
+                        &options.tolerance_mm,
+                        accounts.draw(at)?,
+                        dec,
+                    )?)
                 } else {
                     None
                 };
@@ -2188,12 +2151,6 @@ fn build_inner_kind_on(
             scope: definition.edges[index].key.clone(),
         })
     }));
-    if std::env::var_os("BORE_DEBUG").is_some() {
-        eprintln!(
-            "DEBUG adm uses {}",
-            catallax_numbers::current_operation_work().used
-        );
-    }
     let evidence = NumericalEvidence::new(evidence_tolerance, checks, repairs)?;
     let frame = match certified_frame {
         Some(frame) => frame,
@@ -2206,9 +2163,6 @@ fn build_inner_kind_on(
         &options,
         recorded,
         &frame,
-        continuation
-            .filter(|(_, proof)| proof.is_none())
-            .map(|(previous, _)| previous),
         dec,
     )?;
     // The body's model: every vertex and edge with the tolerance admission
@@ -2455,10 +2409,6 @@ impl ModelGeometry {
 /// local term the class cap (`options.tolerance_mm`) is compared with: the
 /// cap that applies is the smaller of the two.
 ///
-/// With `previous`, the body this one continues, rule T5 is not run again on
-/// two entities the edit left as they are. Nothing in that comparison has
-/// changed, so its warning stands too.
-///
 /// With `recorded`, every vertex and edge holds the tolerance its file
 /// recorded, and rule T5 is not run again: it compares distances, and
 /// reopening measures none.
@@ -2469,7 +2419,6 @@ fn tolerance_report(
     options: &NumericalOptions,
     recorded: Option<&Rational>,
     frame: &tolerance::BodyFrame,
-    previous: Option<&NumericalBody>,
     dec: &mut Decider,
 ) -> Result<ToleranceReport, Refusal> {
     let floor_mm = frame.floor_mm();
@@ -2489,29 +2438,10 @@ fn tolerance_report(
         });
     }
     if recorded.is_none() {
-        let settled = match previous {
-            Some(previous) => tolerance::settled(previous, definition, &entities, dec)?,
-            None => tolerance::Settled::default(),
-        };
-        if let Some(previous) = previous {
-            warnings.extend(previous.tolerances.warnings.iter().filter_map(
-                |warning| match warning {
-                    ToleranceWarning::Pair(pair) if settled.names(pair) => Some(warning.clone()),
-                    _ => None,
-                },
-            ));
-        }
         warnings.extend(
-            tolerance::pair_rule_check(
-                definition,
-                native,
-                &entities,
-                &frame.centre,
-                &settled,
-                dec,
-            )?
-            .into_iter()
-            .map(ToleranceWarning::Pair),
+            tolerance::pair_rule_check(definition, native, &entities, &frame.centre, dec)?
+                .into_iter()
+                .map(ToleranceWarning::Pair),
         );
     }
     Ok(ToleranceReport {
@@ -2592,20 +2522,17 @@ fn intersects(a: &[Rational; 2], b: &[Rational; 2], c: &[Rational; 2], d: &[Rati
     }
     signs.iter().all(|s| *s != Sign::Zero) && signs[0] != signs[1] && signs[2] != signs[3]
 }
-/// Whether the parameter line `axis = value` of a face is one point: the apex
-/// of a cone, or a clamped end row of a spline carrier whose controls all
-/// coincide exactly, as at the pole of a full turn about an axis. A loop may
-/// close along it.
+/// Whether the parameter line `axis = value` of a face is one point: a
+/// clamped end row of a spline carrier whose controls all coincide exactly,
+/// as at the pole of a full turn about an axis. A loop may close along it.
 fn pole_line(
     surface: &Surface,
     axis: usize,
     value: &Rational,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let support = match surface {
-        Surface::Cone(_) => return Ok(axis == 1 && value.is_zero()),
-        Surface::BSpline(support) => support,
-        _ => return Ok(false),
+    let Surface::BSpline(support) = surface else {
+        return Ok(false);
     };
     let carrier = support.carrier();
     let domain = carrier.domain();
@@ -2742,31 +2669,8 @@ fn check_loop(
     // Each trim was charged above; only the pairs are charged here. Segment
     // by segment, the adjacent check comes before the pairs that start at the
     // same segment, so pairs from the reversed segment on decide nothing.
-    if let Some(at) = first_crossing(&segments, reversed.unwrap_or(n), dec)? {
-        if std::env::var_os("BORE_DEBUG").is_some() {
-            let f = |p: &[Rational; 2]| p.each_ref().map(Rational::to_f64_nearest);
-            for (k, s) in segments.iter().enumerate() {
-                if k.abs_diff(at) > 1 && intersects(segments[at][0], segments[at][1], s[0], s[1]) {
-                    eprintln!(
-                        "DEBUG cross {} n {n}: {at} edge {} {:?} {:?} with {k} edge {} {:?} {:?}",
-                        face.key,
-                        boundary[at.min(boundary.len() - 1)].edge,
-                        f(segments[at][0]),
-                        f(segments[at][1]),
-                        boundary[k.min(boundary.len() - 1)].edge,
-                        f(s[0]),
-                        f(s[1])
-                    );
-                }
-            }
-        }
-        return Err(bad(
-            "trim",
-            format!(
-                "face {}: parameter loop crosses or touches itself",
-                face.key
-            ),
-        ));
+    if first_crossing(&segments, reversed.unwrap_or(n), dec)?.is_some() {
+        return Err(bad("trim", "parameter loop crosses or touches itself"));
     }
     if reversed.is_some() {
         return Err(bad("trim", "adjacent parameter edges overlap or reverse"));

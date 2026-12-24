@@ -158,6 +158,9 @@ fn follow(
                 EvaluationOutcome::Exact(_) => {
                     unreachable!("the exact evaluation refused this recipe")
                 }
+                EvaluationOutcome::Tolerant(_) => {
+                    unreachable!("this command passes no opened part")
+                }
             }
         })
     };

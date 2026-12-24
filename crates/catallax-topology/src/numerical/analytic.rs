@@ -165,18 +165,13 @@ pub(super) fn check_loops(
         return super::check_loops(face, None, dec);
     }
     if matches!(face.surface, Surface::Cone(_)) {
-        for trim in face.loops.iter().flatten() {
-            for uv in &trim.uv {
-                dec.charge_work(1)?;
-                // A use may end at the apex, where the loop closes along the
-                // chart's one-point side. None runs along that side.
-                let flat = trim.uv.iter().all(|end| end[1].is_zero());
-                if uv[1].sign() == Sign::Negative || flat {
-                    return Err(bad(
-                        "trim",
-                        "a finite cone chart must remain strictly above its apex",
-                    ));
-                }
+        for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
+            dec.charge_work(1)?;
+            if uv[1].sign() != Sign::Positive {
+                return Err(bad(
+                    "trim",
+                    "a finite cone chart must remain strictly above its apex",
+                ));
             }
         }
     }
@@ -184,7 +179,36 @@ pub(super) fn check_loops(
         return super::check_loops(face, None, dec);
     }
     if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
-        check_band(face, edges, dec)?;
+        // Ordinary contractible charts remain below one turn. A full band
+        // must instead provide one shared seam with two translated UV uses.
+        if periodic_cell(face, edges, dec)?.is_none() {
+            let mut seen = BTreeSet::new();
+            for trim in face.loops.iter().flatten() {
+                dec.charge_work(1)?;
+                if !seen.insert(trim.edge) {
+                    return Err(bad(
+                        "trim",
+                        "a paired seam must establish one complete angular period",
+                    ));
+                }
+            }
+            let mut range: Option<[Rational; 2]> = None;
+            for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
+                dec.charge_work(1)?;
+                range = Some(match range {
+                    None => [uv[0].clone(), uv[0].clone()],
+                    Some([lo, hi]) => [lo.min(uv[0].clone()), hi.max(uv[0].clone())],
+                });
+            }
+            if let Some([lo, hi]) = range
+                && hi - lo >= Ball::pi(BITS).lo() * Rational::from_i64(2)
+            {
+                return Err(bad(
+                    "trim",
+                    "a complete periodic band requires a paired seam",
+                ));
+            }
+        }
         return super::check_loops(face, None, dec);
     }
     if !projected(face, edges)
@@ -219,68 +243,22 @@ pub(super) fn check_loops(
         BTreeMap::new()
     };
     let mut winding = nesting::FiniteLoops::for_face(face, edges);
-    super::on_finer_chords(dec, |chords, dec| {
-        // The exact check below starts from the first chords' readings.
-        let record = winding.as_mut().filter(|_| chords == SUBDIVISIONS);
-        let sampled = sample_planar_loops(face, edges, chords, record, dec)?;
-        super::check_loops(
-            &sampled,
-            Some(ClearedCircles {
-                face,
-                edges,
-                enclosed: &enclosed,
-                chords: chords as usize,
-            }),
-            dec,
-        )
-    })?;
+    let sampled = sample_planar_loops(face, edges, winding.as_mut(), dec)?;
+    super::check_loops(
+        &sampled,
+        Some(ClearedCircles {
+            face,
+            edges,
+            enclosed,
+        }),
+        dec,
+    )?;
     winding.map_or(Ok(()), |loops| loops.check(dec))
-}
-
-/// Whether a cylinder's or a cone's chart stays below one turn or closes along
-/// one paired seam.
-pub(super) fn check_band(
-    face: &NumericalFace,
-    edges: &[NumericalEdge],
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    // Ordinary contractible charts remain below one turn. A full band
-    // must instead provide one shared seam with two translated UV uses.
-    if periodic_cell(face, edges, dec)?.is_none() {
-        let mut seen = BTreeSet::new();
-        for trim in face.loops.iter().flatten() {
-            dec.charge_work(1)?;
-            if !seen.insert(trim.edge) {
-                return Err(bad(
-                    "trim",
-                    "a paired seam must establish one complete angular period",
-                ));
-            }
-        }
-        let mut range: Option<[Rational; 2]> = None;
-        for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
-            dec.charge_work(1)?;
-            range = Some(match range {
-                None => [uv[0].clone(), uv[0].clone()],
-                Some([lo, hi]) => [lo.min(uv[0].clone()), hi.max(uv[0].clone())],
-            });
-        }
-        if let Some([lo, hi]) = range
-            && hi - lo >= Ball::pi(BITS).lo() * Rational::from_i64(2)
-        {
-            return Err(bad(
-                "trim",
-                "a complete periodic band requires a paired seam",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn sample_planar_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
-    chords: i64,
     mut winding: Option<&mut nesting::FiniteLoops<'_>>,
     dec: &mut Decider,
 ) -> Result<NumericalFace, Refusal> {
@@ -298,12 +276,12 @@ fn sample_planar_loops(
                 [&edge.parameters[1], &edge.parameters[0]]
             };
             let mut previous = trim.uv[0].clone();
-            for i in 1..=chords {
+            for i in 1..=SUBDIVISIONS {
                 dec.charge_work(1)?;
-                let uv = if i == chords {
+                let uv = if i == SUBDIVISIONS {
                     trim.uv[1].clone()
                 } else {
-                    let s = Rational::from_ratio(i, chords).unwrap();
+                    let s = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
                     let t = a + &(&s * &(b - a));
                     if i == 1
                         && let Some(loops) = winding.as_deref_mut()
@@ -803,21 +781,17 @@ impl HoldingArc {
 pub(super) struct ClearedCircles<'a> {
     face: &'a NumericalFace,
     edges: &'a [NumericalEdge],
-    enclosed: &'a EnclosedRims,
-    /// The chords the sampled boundary has for each trim.
-    chords: usize,
+    enclosed: EnclosedRims,
 }
 
 impl<'a> ClearedCircles<'a> {
     /// Names the complete rims only. A native polygon keeps its sampled
     /// witnesses, and the analytic pass before it has decided the arcs.
     pub(super) fn for_native_polygon(face: &'a NumericalFace, edges: &'a [NumericalEdge]) -> Self {
-        static NONE: EnclosedRims = BTreeMap::new();
         Self {
             face,
             edges,
-            enclosed: &NONE,
-            chords: SUBDIVISIONS as usize,
+            enclosed: BTreeMap::new(),
         }
     }
 
@@ -828,7 +802,7 @@ impl<'a> ClearedCircles<'a> {
     /// Whether the complete rim `circle` lies inside `boundary`, decided
     /// against that boundary's lines and arcs. `witness` is the rim's point
     /// that the polygon check tests, and `sampled` is the boundary's polygon
-    /// from that check, with `chords` chords for each trim. The answer
+    /// from that check, with `SUBDIVISIONS` chords for each trim. The answer
     /// is `None` when no arc's carrier holds the rim, and the polygon witness
     /// then stands.
     ///
@@ -869,8 +843,8 @@ impl<'a> ClearedCircles<'a> {
                 .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)));
             if line {
                 // The sampler gives each trim its chords, in order.
-                let first = index * self.chords;
-                for chord in &sampled[first..first + self.chords] {
+                let first = index * SUBDIVISIONS as usize;
+                for chord in &sampled[first..first + SUBDIVISIONS as usize] {
                     count_uncharged_work(1);
                     inside ^= super::crosses_ray(&chord.uv, witness);
                 }
@@ -953,125 +927,6 @@ fn opposite(sign: Sign) -> Sign {
     }
 }
 
-/// Whether an arc keeps clear of a complete rim along its own length. No
-/// point of a piece is farther from the piece's middle than half its length,
-/// and a piece this does not decide is halved, up to 2^14 pieces.
-fn arc_clears(
-    face: &NumericalFace,
-    arc: &catallax_shapes::Circle,
-    parameters: &[Rational; 2],
-    circle: &ProjectedCircle,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let curve = Curve::Circle(arc.clone());
-    let Some(radius) = dec.enclose_budgeted_at(&arc.radius_sq, BITS)?.sqrt() else {
-        return Ok(false);
-    };
-    let mut pending = vec![(parameters[0].clone(), parameters[1].clone(), 0u32)];
-    while let Some((from, to, depth)) = pending.pop() {
-        dec.charge_work(1)?;
-        let middle = (&from + &to).mul_pow2(-1);
-        let span = &to - &from;
-        let reach = (&radius.hi() * &span.abs()).mul_pow2(-1);
-        let Some(point) = curve.evaluate(&Ball::from_rational(&middle, BITS), dec)? else {
-            return Ok(false);
-        };
-        let Some(at) = face.surface.parameters_of(&point, dec)? else {
-            return Ok(false);
-        };
-        let Some(away) =
-            ((&at[0] - &circle.center[0]).square() + (&at[1] - &circle.center[1]).square()).sqrt()
-        else {
-            return Ok(false);
-        };
-        let clear = match &circle.interior_radius {
-            Some(radius) => &away.hi() + &reach < *radius,
-            None => &away.lo() - &reach > circle.enclosing_radius,
-        };
-        if clear {
-            continue;
-        }
-        if depth == 14 {
-            return Ok(false);
-        }
-        pending.push((middle.clone(), to, depth + 1));
-        pending.push((from, middle, depth + 1));
-    }
-    Ok(true)
-}
-
-/// Whether a spline edge keeps clear of a complete rim along its whole
-/// length: inside the cleared disk of an outer rim, or outside that of a hole.
-///
-/// Each piece lies in the hull of its Bezier controls, so the farthest
-/// control bounds how far a piece goes from its first one. A piece that this
-/// does not decide is halved, up to 2^12 pieces of one span.
-fn spline_clears(
-    face: &NumericalFace,
-    curve: &catallax_shapes::BSplineCurve,
-    parameters: &[Rational; 2],
-    circle: &ProjectedCircle,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let [from, to] = if parameters[0] < parameters[1] {
-        [&parameters[0], &parameters[1]]
-    } else {
-        [&parameters[1], &parameters[0]]
-    };
-    let apart =
-        |a: &[Ball; 2], b: &[Ball; 2]| ((&a[0] - &b[0]).square() + (&a[1] - &b[1]).square()).sqrt();
-    for (span, domain) in curve.spans() {
-        let (lo, hi) = (domain[0].max(from), domain[1].min(to));
-        if lo >= hi {
-            continue;
-        }
-        let mut pending = vec![(lo.clone(), hi.clone(), 0u32)];
-        while let Some((lo, hi, depth)) = pending.pop() {
-            let mut flat = Vec::with_capacity(curve.degree() + 1);
-            for control in curve.span_bezier_controls_on(span, [&lo, &hi], dec)? {
-                dec.charge_work(1)?;
-                let weight = dec.enclose_at(&control[3], BITS)?;
-                let mut point = Vec::with_capacity(3);
-                for value in &control[..3] {
-                    let Some(value) = dec.enclose_at(value, BITS)?.checked_div(&weight) else {
-                        return Ok(false);
-                    };
-                    point.push(value);
-                }
-                let [x, y, z] = <[Ball; 3]>::try_from(point).expect("three coordinates");
-                let Some(uv) = face.surface.parameters_of(&[x, y, z], dec)? else {
-                    return Ok(false);
-                };
-                flat.push(uv);
-            }
-            let Some(away) = apart(&flat[0], &circle.center) else {
-                return Ok(false);
-            };
-            let mut reach = Rational::zero();
-            for point in &flat[1..] {
-                let Some(length) = apart(point, &flat[0]) else {
-                    return Ok(false);
-                };
-                reach = reach.max(length.hi());
-            }
-            let clear = match &circle.interior_radius {
-                Some(radius) => &away.hi() + &reach < *radius,
-                None => &away.lo() - &reach > circle.enclosing_radius,
-            };
-            if clear {
-                continue;
-            }
-            if depth == 12 {
-                return Ok(false);
-            }
-            let middle = (&lo + &hi).mul_pow2(-1);
-            pending.push((middle.clone(), hi, depth + 1));
-            pending.push((lo, middle, depth + 1));
-        }
-    }
-    Ok(true)
-}
-
 fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
@@ -1143,9 +998,6 @@ fn circle_clearance(
                 continue;
             }
             let mut arcs = BTreeMap::new();
-            // Whether an arc's carrier runs into the rim. The nesting then
-            // rests on the sampled boundary.
-            let mut overlapped = false;
             for (index, trim) in boundary.iter().enumerate() {
                 let edge = edges
                     .get(trim.edge)
@@ -1176,12 +1028,6 @@ fn circle_clearance(
                             || distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
                     };
                     if !clear {
-                        // The arc's whole carrier reaches the rim. The arc
-                        // itself may not.
-                        if arc_clears(face, arc, &edge.parameters, circle, dec)? {
-                            overlapped = true;
-                            continue;
-                        }
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
                     }
                     if let (true, Some(radius), Some([dot, cosine])) =
@@ -1211,16 +1057,10 @@ fn circle_clearance(
                     }
                     continue;
                 }
-                if let Curve::BSpline(curve) = &edge.curve {
-                    if !spline_clears(face, curve, &edge.parameters, circle, dec)? {
-                        return Err(bad("trim", "a spline edge lacks continuous rim clearance"));
-                    }
-                    continue;
-                }
                 if !matches!(edge.curve, Curve::Line(_)) {
                     return Err(bad(
                         "trim",
-                        "complete circular boundaries need finite-line, circular-arc, spline or complete-circle neighbours",
+                        "complete circular boundaries need finite-line, circular-arc or complete-circle neighbours",
                     ));
                 }
                 if let Some(radius) = &circle.interior_radius {
@@ -1242,7 +1082,7 @@ fn circle_clearance(
                     ));
                 }
             }
-            if !arcs.is_empty() && !overlapped {
+            if !arcs.is_empty() {
                 let center = circle.center.each_ref().map(Ball::mid);
                 enclosed.insert((i, j), EnclosedRim { center, arcs });
             }

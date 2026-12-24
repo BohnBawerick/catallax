@@ -1,6 +1,6 @@
 use crate::{
     IgesAppearance, IgesError, IgesOptions, IgesReport, exact as ex,
-    format::{Graph, Value, lengths, text},
+    format::{Graph, Heading, Value, lengths, text},
 };
 use catallax_numbers::{Decider, Outcome, Rational, Real, sin_cos_degrees};
 use catallax_shapes::{Circle, Curve, Point3, SplineSupport, Surface, SurfaceId, Vector3};
@@ -30,7 +30,6 @@ struct Exporter<'a> {
     seams: usize,
     faces: usize,
     styles: &'a BTreeMap<FaceId, FaceStyle>,
-    colours: BTreeMap<[Rational; 3], usize>,
 }
 
 pub(crate) fn prepare(
@@ -95,7 +94,6 @@ pub(crate) fn prepare(
         seams: 0,
         faces: 0,
         styles: &appearance.faces,
-        colours: BTreeMap::new(),
     };
     let mut solids = 0;
     let mut surface_shells = 0;
@@ -110,7 +108,7 @@ pub(crate) fn prepare(
                     for shell in &model.lump(*lump).shells {
                         let id = e.shell(*shell)?;
                         e.graph.entities[(id - 1) / 2].root = true;
-                        e.name(id, appearance.bodies.get(body))?;
+                        e.graph.name(id, appearance.bodies.get(body))?;
                         surface_shells += 1;
                     }
                 }
@@ -128,7 +126,7 @@ pub(crate) fn prepare(
             }
             let id = e.graph.add(186, 0, values);
             e.graph.entities[(id - 1) / 2].root = true;
-            e.name(id, appearance.bodies.get(body))?;
+            e.graph.name(id, appearance.bodies.get(body))?;
             solids += 1;
         }
     }
@@ -153,7 +151,14 @@ pub(crate) fn prepare(
             requested: Box::new(options.tolerance.clone()),
         });
     }
-    let file = e.graph.file(&scale, options.units)?;
+    let file = e.graph.file(
+        &Heading {
+            start: "Catallax exact-surface B-rep",
+            resolution: "1.0E-9".into(),
+        },
+        &scale,
+        options.units,
+    )?;
     let report = IgesReport {
         max_deviation: deviation,
         trim_deviation,
@@ -1027,101 +1032,13 @@ impl Exporter<'_> {
                 }
             }
             let entity = self.face(f)?;
-            self.style(f, entity)?;
+            if let Some(style) = self.styles.get(&f) {
+                self.graph.style(entity, style)?;
+            }
             values.push(entity.into());
             values.push(usize::from(self.model.face(f).sense == Sense::Same).into());
         }
         let form = if uses.values().all(|n| *n == 2) { 1 } else { 2 };
         Ok(self.graph.add(514, form, values))
     }
-    /// Attaches a NAME property (type 406 form 15) to `entity` through the
-    /// property pointers after its parameters, with no associativities.
-    fn name(&mut self, entity: usize, name: Option<&String>) -> Result<(), IgesError> {
-        let Some(name) = name else {
-            return Ok(());
-        };
-        // A delimiter could split the name across parameter records.
-        if !name.is_ascii() || name.contains([',', ';']) {
-            return Err(IgesError::UnrepresentableDefinition(
-                "an IGES name is ASCII without commas or semicolons and the body name is not",
-            ));
-        }
-        let property = self.graph.add(
-            406,
-            15,
-            vec![text(1), text(format!("{}H{name}", name.len()))],
-        );
-        self.graph.entities[(entity - 1) / 2]
-            .values
-            .extend([text(0), text(1), text(property)]);
-        Ok(())
-    }
-    /// Writes a face's level and colour into its directory entry.
-    fn style(&mut self, face: FaceId, entity: usize) -> Result<(), IgesError> {
-        let Some(style) = self.styles.get(&face) else {
-            return Ok(());
-        };
-        let index = (entity - 1) / 2;
-        if let Some(layer) = &style.layer {
-            let level = layer.parse::<usize>().ok().filter(|l| *l > 0).ok_or(
-                IgesError::UnrepresentableDefinition(
-                    "an IGES level is a positive number and the layer name is not one",
-                ),
-            )?;
-            self.graph.entities[index].level = level;
-        }
-        if let Some(colour) = &style.colour {
-            let value = match standard_colour(colour) {
-                Some(number) => number,
-                None => -i64::try_from(self.colour(colour)?).expect("directory pointer fits"),
-            };
-            self.graph.entities[index].colour = value;
-        }
-        Ok(())
-    }
-    /// One colour definition (type 314) per distinct colour, in percent.
-    fn colour(&mut self, colour: &[Rational; 3]) -> Result<usize, IgesError> {
-        if let Some(id) = self.colours.get(colour) {
-            return Ok(*id);
-        }
-        let hundred = Rational::from_i64(100);
-        let mut values = Vec::with_capacity(3);
-        for part in colour {
-            if *part < Rational::zero() || *part > Rational::one() {
-                return Err(IgesError::UnrepresentableDefinition(
-                    "a colour component outside 0 to 1",
-                ));
-            }
-            values.push(text(ex::decimal(&(part * &hundred))?));
-        }
-        let id = self.graph.add(314, 0, values);
-        self.colours.insert(colour.clone(), id);
-        Ok(id)
-    }
-}
-
-/// The IGES standard colour number of a colour, 1 (black) to 8 (white).
-fn standard_colour(colour: &[Rational; 3]) -> Option<i64> {
-    let bits = colour
-        .iter()
-        .map(|c| {
-            if c.is_zero() {
-                Some(0)
-            } else if *c == Rational::one() {
-                Some(1)
-            } else {
-                None
-            }
-        })
-        .collect::<Option<Vec<u8>>>()?;
-    Some(match bits.as_slice() {
-        [0, 0, 0] => 1,
-        [1, 0, 0] => 2,
-        [0, 1, 0] => 3,
-        [0, 0, 1] => 4,
-        [1, 1, 0] => 5,
-        [1, 0, 1] => 6,
-        [0, 1, 1] => 7,
-        _ => 8,
-    })
 }

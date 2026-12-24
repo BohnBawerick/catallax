@@ -12,7 +12,7 @@ use super::geometry::{
     number, sub, unit,
 };
 use super::operand::{ChartJoins, Operand, OperandEdge, Place};
-use super::{CHART_JOIN, Sections, Settings, Side, Vertices, refuse};
+use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
 use crate::fillet::numerical::native::{
     Samples, exact_vector, perpendicular, quintic, real_vector,
 };
@@ -88,13 +88,10 @@ struct End {
     used: bool,
     /// The rim crossing the end is at, by its place among the crossings.
     hit: Option<usize>,
-    /// Whether the end is at the apex of one of the two surfaces, which has no
-    /// normal there.
-    apex: bool,
 }
 
 /// A box round the piece of a path between two parameters.
-pub(super) fn path_box(path: &Path, [a, b]: [f64; 2], slack: f64) -> [V; 2] {
+fn path_box(path: &Path, [a, b]: [f64; 2], slack: f64) -> [V; 2] {
     const PIECES: usize = 32;
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -130,7 +127,7 @@ fn projection(path: &Path, range: [f64; 2], origin: V, axis: V) -> [f64; 2] {
             let reach = circle.radius * libm::hypot(dot(circle.x, axis), dot(circle.y, axis));
             [height - reach, height + reach]
         }
-        Path::Ellipse { .. } | Path::Spline { .. } => {
+        Path::Spline { .. } => {
             let [low, high] = path_box(path, range, 0.0);
             let endpoint = |i, upper| {
                 if (axis[i] >= 0.0) == upper {
@@ -186,7 +183,7 @@ fn radial(path: &Path, range: [f64; 2], origin: V, axis: V) -> Option<[f64; 2]> 
                 circle.radius + offset,
             ])
         }
-        Path::Ellipse { .. } | Path::Spline { .. } => None,
+        Path::Spline { .. } => None,
     }
 }
 
@@ -357,18 +354,6 @@ fn chord_paths_apart(
     Ok(true)
 }
 
-/// How far a point of a face's surface can be from where the face's own
-/// boundary says the face is.
-fn face_slack(operand: &Operand, face: usize, floor: f64) -> f64 {
-    let widest = operand.faces[face]
-        .loops
-        .iter()
-        .flatten()
-        .map(|(edge, _)| operand.edges[*edge].tolerance)
-        .fold(0.0, f64::max);
-    floor + 2.0 * widest
-}
-
 /// The faces of the tool that lie in a face of the target.
 ///
 /// Two planar faces in one plane are a contact when the tool's face has one
@@ -384,7 +369,7 @@ pub(super) fn contacts(
     let [target, tool] = operands;
     let mut found = Vec::new();
     let [target_runs, tool_runs] =
-        operands.map(|operand| physical_runs(operand, settings.joins(), dec));
+        operands.map(|operand| physical_runs(operand, ChartJoins::CylinderRulings, dec));
     let by_face = |operand: &Operand, runs: &[PhysicalRun]| {
         let mut by_face = vec![Vec::new(); operand.faces.len()];
         for (index, run) in runs.iter().enumerate() {
@@ -414,21 +399,7 @@ pub(super) fn contacts(
                 continue;
             };
             dec.charge_work(1)?;
-            if settings.measured {
-                // Two planes the tolerances cannot tell apart over the
-                // tool's face are one plane.
-                let Some((edge, _)) = tool_face.loops.iter().flatten().next() else {
-                    continue;
-                };
-                let slack = face_slack(target, face, settings.floor);
-                let span = distance(tool_face.bounds[0], tool_face.bounds[1]);
-                let at = tool.edges[*edge].path.point(tool.edges[*edge].range[0]);
-                if norm(cross(*normal, *tool_normal)) * span > slack
-                    || dot(sub(at, *origin), *normal).abs() > slack
-                {
-                    continue;
-                }
-            } else if norm(cross(*normal, *tool_normal)) > 1e-9
+            if norm(cross(*normal, *tool_normal)) > 1e-9
                 || dot(sub(*tool_origin, *origin), *normal).abs() > settings.floor
                 || !matches!(
                     dec.sign(&target_plane.normal.cross(&tool_plane.normal).norm_squared()),
@@ -677,9 +648,6 @@ pub(super) struct PhysicalCrossing {
     at: f64,
     face: usize,
     point: V,
-    /// At the apex of a cone, the directions of the two curves that end
-    /// there.
-    pub branches: Option<[V; 2]>,
 }
 
 fn crossing_point(own: &Operand, edge: usize, other: &Implicit, point: V, reach: f64) -> V {
@@ -756,7 +724,7 @@ pub(super) fn crossings(
     let mut found = Vec::new();
     for side in [Side::Target, Side::Tool] {
         let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-        for run in physical_runs(own, settings.joins(), dec) {
+        for run in physical_runs(own, ChartJoins::CylinderRulings, dec) {
             let mut places = Vec::new();
             dec.charge_work(1)?;
             let edge = &own.edges[run.parts[0].0];
@@ -787,40 +755,10 @@ pub(super) fn crossings(
                 if separated(&edge.path, run.range, other, face, implicit, margin) {
                     continue;
                 }
-                let mut met = Vec::new();
                 for hit in meetings(&edge.path, search, implicit, margin, FLATTEST, dec)? {
                     match hit {
                         Meeting::Through { at } => {
-                            // A closed edge is searched a little past both
-                            // ends, so a crossing at its seam is found on
-                            // one side of it or on both. It is one crossing.
-                            let mut at = at;
-                            if run.closed {
-                                let turn = high - low;
-                                let point = edge.path.point(at);
-                                if met.iter().any(|&(other, found): &(f64, V)| {
-                                    (at - other).abs() > 0.5 * turn
-                                        && distance(point, found) <= margin
-                                }) {
-                                    continue;
-                                }
-                                met.push((at, point));
-                                at = low + (at - low).rem_euclid(turn);
-                            }
-                            // An edge of the tool that starts on a face the
-                            // tool stands on can go through that face within
-                            // the face's own slack.
-                            if settings.measured
-                                && side == Side::Tool
-                                && run.parts.iter().any(|&(idx, offset)| {
-                                    let piece = &own.edges[idx];
-                                    piece.ends.into_iter().zip(piece.range).any(|(vertex, t)| {
-                                        standing.contains(&(vertex, face))
-                                            && (t + offset - at).abs() * edge.path.speed()
-                                                <= 4.0 * face_slack(other, face, settings.floor)
-                                    })
-                                })
-                            {
+                            if run.closed && (at < low || at >= high) {
                                 continue;
                             }
                             let point = edge.path.point(at);
@@ -858,7 +796,6 @@ pub(super) fn crossings(
                                             point,
                                             settings.reach,
                                         ),
-                                        branches: None,
                                     });
                                 }
                                 Place::Boundary => {
@@ -961,89 +898,9 @@ pub(super) fn crossings(
             at,
             face,
             point,
-            branches: None,
         });
     }
-    if settings.measured {
-        for side in [Side::Target, Side::Tool] {
-            apex_crossings(operands, side, settings, &mut found, dec)?;
-        }
-    }
     Ok(found)
-}
-
-/// The apexes of one body's cones that lie in a face of the other.
-///
-/// A cone's apex is a vertex of its face, and a vertex in a face is an
-/// interference of its own, as in OpenCASCADE's `BOPAlgo_PaveFiller`
-/// (vertex/face). A surface through the apex cuts the cone along two curves
-/// that both end there, and leaves it in the two directions the plane that
-/// touches the surface there shares with the cone. A surface that shares none
-/// only touches the apex and cuts nothing.
-fn apex_crossings(
-    operands: [&Operand; 2],
-    side: Side,
-    settings: &Settings,
-    found: &mut Vec<PhysicalCrossing>,
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-    for face in own.physical_faces() {
-        let Some(cone @ Implicit::Cone { apex, .. }) = &own.faces[face].implicit else {
-            continue;
-        };
-        let ruling = own
-            .charts(face)
-            .iter()
-            .flat_map(|&chart| own.faces[chart].loops.iter().flatten())
-            .find_map(|&(edge, _)| {
-                let ends = own.edges[edge].ends.into_iter().zip(own.edges[edge].range);
-                ends.into_iter()
-                    .find(|(end, _)| own.faces[face].at_apex(own.vertices[*end]))
-                    .map(|(_, at)| (edge, at))
-            });
-        let Some((edge, at)) = ruling else {
-            continue;
-        };
-        for index in other.physical_faces() {
-            dec.charge_work(1)?;
-            let Some(surface) = &other.faces[index].implicit else {
-                continue;
-            };
-            let slack = face_slack(other, index, settings.floor);
-            if surface.signed(*apex).abs() > slack {
-                continue;
-            }
-            let Some(branches) = surface
-                .gradient(*apex)
-                .and_then(|normal| cone.branches(normal))
-            else {
-                continue;
-            };
-            match other.physical_place(index, *apex, slack, &settings.tolerance, dec)? {
-                Place::Outside => {}
-                Place::Boundary => {
-                    return Err(refuse(
-                        "boolean.tolerant-contact",
-                        format!(
-                            "the point of {} is within tolerance of the boundary of face {}",
-                            own.faces[face].key, other.faces[index].key
-                        ),
-                    ));
-                }
-                Place::Inside => found.push(PhysicalCrossing {
-                    side,
-                    edge,
-                    origin: own.edges[edge].origin.clone(),
-                    at,
-                    face: index,
-                    point: *apex,
-                    branches: Some(branches),
-                }),
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The classified rim crossings on the chart pieces: each on the piece of
@@ -1147,37 +1004,6 @@ pub(super) fn assembly_crossings(
         });
     }
     Ok(found)
-}
-
-/// Where the tool's seams must not be: what [`Sections`] holds, from the rim
-/// crossings and the traced curves.
-pub(super) fn sections(
-    tool: &Operand,
-    crossings: &[PhysicalCrossing],
-    traces: &[PhysicalTrace],
-) -> Sections {
-    Sections {
-        ends: crossings
-            .iter()
-            .filter(|hit| hit.branches.is_none())
-            .map(|hit| hit.point)
-            .collect(),
-        branches: crossings
-            .iter()
-            .filter(|hit| hit.side == Side::Tool)
-            .filter_map(|hit| hit.branches)
-            .collect(),
-        curves: traces
-            .iter()
-            .filter(|trace| {
-                !matches!(
-                    tool.surface_of(trace.faces[1]),
-                    Some(Implicit::Plane { .. })
-                )
-            })
-            .map(|trace| trace.points.clone())
-            .collect(),
-    }
 }
 
 /// The point several surfaces share next to `start`, by Gauss-Newton steps
@@ -1361,29 +1187,6 @@ fn walk(
     let mut travelled = 0.0;
     for _ in 0..200_000 {
         dec.charge_work(1)?;
-        // An apex the next step would come to or pass. The curve that leaves
-        // it straight against the walk is the one the walk is on.
-        let apex = ends
-            .iter()
-            .enumerate()
-            .filter(|(index, end)| end.apex && !end.used && *index != start)
-            .filter_map(|(index, end)| {
-                let from = sub(end.point, p);
-                let ahead = dot(from, heading);
-                let against = dot(heading, end.inward);
-                (against < 0.0
-                    && (0.0..=step).contains(&ahead)
-                    && norm(cross(from, heading)) <= 0.1 * ahead + settings.reach)
-                    .then_some((against, index))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, index)) = apex {
-            points.push(ends[index].point);
-            return Ok(Walk {
-                points,
-                arrived: index,
-            });
-        }
         let Some(next) = onto(first, second, add(p, mul(heading, step))) else {
             step *= 0.5;
             if step < 1e-9 {
@@ -1549,32 +1352,35 @@ fn line(vertices: &Vertices, from: usize, to: usize) -> Segment {
 /// The pieces a walk is cut into, as the index of each cut in the walk,
 /// first and last included.
 ///
-/// A piece turns by about half a radian at most in all, so it is evenly
-/// curved and a few spans fit it: a piece with a tight turn at one end of a
-/// long gentle stretch would need hundreds. It also runs one way along the
-/// line between its own two ends, so the distance along the line reads it.
-/// The pieces share the walk's turning evenly. Cut wherever half a radian was
-/// full, a walk could end in a piece of any length, down to nothing.
+/// A piece runs one way along the line between its own two ends: no step
+/// of it is more than sixty degrees off that line, so the distance along
+/// the line reads it. And a piece turns by little more than half a radian
+/// in all, so it is evenly curved and a few spans fit it: a piece with a
+/// tight turn at one end of a long gentle stretch would need hundreds.
 fn one_way(points: &[V]) -> Vec<usize> {
-    let mut turned = vec![0.0; points.len()];
-    for at in 1..points.len() - 1 {
-        let steps =
-            unit(sub(points[at], points[at - 1])).zip(unit(sub(points[at + 1], points[at])));
-        turned[at] = turned[at - 1]
-            + steps.map_or(0.0, |(before, after)| {
-                libm::acos(dot(before, after).clamp(-1.0, 1.0))
-            });
-    }
-    let last = points.len() - 1;
-    let total = turned[last - 1];
-    let pieces = (total / 0.5).ceil().max(1.0);
     let mut cuts = vec![0];
-    for at in 1..last {
-        if turned[at] >= total * cuts.len() as f64 / pieces && (cuts.len() as f64) < pieces {
+    let mut from = 0;
+    let mut turned = 0.0;
+    for at in 1..points.len() - 1 {
+        let (Some(before), Some(after), Some(direction)) = (
+            unit(sub(points[at], points[at - 1])),
+            unit(sub(points[at + 1], points[at])),
+            unit(sub(points[at + 1], points[from])),
+        ) else {
+            continue;
+        };
+        turned += libm::acos(dot(before, after).clamp(-1.0, 1.0));
+        let runs = (from..=at).all(|i| {
+            let step = sub(points[i + 1], points[i]);
+            dot(step, direction) > 0.5 * norm(step)
+        });
+        if turned > 0.5 || !runs {
             cuts.push(at);
+            from = at;
+            turned = 0.0;
         }
     }
-    cuts.push(last);
+    cuts.push(points.len() - 1);
     cuts
 }
 
@@ -1859,11 +1665,7 @@ fn shaped(
     } else if let Some((centre, normal, radius)) = circular(points)
         // A section on a fitted carrier is no exact circle, however close
         // its points come to one.
-        .filter(|_| {
-            ![first, second]
-                .into_iter()
-                .any(|surface| matches!(surface, Implicit::Local(_) | Implicit::Patch(_)))
-        })
+        .filter(|_| !matches!(first, Implicit::Local(_)) && !matches!(second, Implicit::Local(_)))
     {
         let axis = exact_vector(normal)?;
         let reference = perpendicular(&axis, sub(points[0], centre))?;
@@ -1930,64 +1732,6 @@ fn shaped(
     Ok((chain, segments))
 }
 
-/// A trace with points put in where it turns quickly round a face's axis, so
-/// that no step goes far round it: a curve that passes close to the point of a
-/// cone goes half way round in no distance at all.
-fn steady(
-    first: &Implicit,
-    second: &Implicit,
-    points: Vec<V>,
-    sheets: &[super::operand::Sheet<'_>],
-    dec: &mut Decider,
-) -> Result<Vec<V>, Refusal> {
-    // At an apex the angle has no value, and nothing goes round.
-    let apexes: Vec<V> = [first, second]
-        .into_iter()
-        .filter_map(|surface| match surface {
-            Implicit::Cone { apex, .. } => Some(*apex),
-            _ => None,
-        })
-        .collect();
-    let far = |a: V, b: V| {
-        if apexes
-            .iter()
-            .any(|apex| distance(*apex, a) <= CHART_JOIN || distance(*apex, b) <= CHART_JOIN)
-        {
-            return false;
-        }
-        sheets.iter().any(|sheet| {
-            let (Some(a), Some(b)) = (sheet.parameters(a), sheet.parameters(b)) else {
-                return false;
-            };
-            let turn = std::f64::consts::TAU;
-            let step = a[0] - b[0];
-            (step - (step / turn).round() * turn).abs() > 0.6
-        })
-    };
-    let mut made = Vec::with_capacity(points.len());
-    for pair in points.windows(2) {
-        dec.charge_work(1)?;
-        made.push(pair[0]);
-        let mut pending = vec![(pair[0], pair[1], 0u32)];
-        while let Some((a, b, depth)) = pending.pop() {
-            if depth < 24
-                && far(a, b)
-                && let Some(middle) = onto(first, second, lerp(a, b, 0.5))
-                && distance(middle, a) > 1e-9
-                && distance(middle, b) > 1e-9
-            {
-                pending.push((middle, b, depth + 1));
-                pending.push((a, middle, depth + 1));
-                continue;
-            }
-            made.push(b);
-        }
-        made.pop();
-    }
-    made.extend(points.last());
-    Ok(made)
-}
-
 fn off_trace(points: &[V], p: V) -> f64 {
     points.windows(2).fold(f64::INFINITY, |least, pair| {
         let along = sub(pair[1], pair[0]);
@@ -2040,14 +1784,11 @@ fn marched(
 /// cut into charts.
 pub(super) struct PhysicalTrace {
     /// The target's face and the tool's face.
-    pub faces: [usize; 2],
+    faces: [usize; 2],
     points: Vec<V>,
     /// The rim crossings at its two ends, by their places among the
     /// crossings. `None` for a closed curve, which crosses no rim.
     ends: Option<[usize; 2]>,
-    /// How far off each surface the curve was traced, along its normal: an
-    /// apex at an end of it is that far from the surface.
-    pub shift: [f64; 2],
 }
 
 /// Whether two faces can share a closed curve that crosses no edge of
@@ -2109,21 +1850,6 @@ pub(super) fn physical_traces(
         let second = other
             .surface_of(hit.face)
             .expect("a classified crossing has a surface");
-        if let Some(branches) = hit.branches {
-            let mut faces = [own.group_of[edge.uses[0].0]; 2];
-            faces[hit.side.other() as usize] = hit.face;
-            pairs
-                .entry(faces)
-                .or_default()
-                .extend(branches.map(|inward| End {
-                    point: hit.point,
-                    inward,
-                    used: false,
-                    hit: Some(index),
-                    apex: true,
-                }));
-            continue;
-        }
         let mut seen = BTreeSet::new();
         for &(chart, ..) in &edge.uses {
             dec.charge_work(1)?;
@@ -2151,25 +1877,13 @@ pub(super) fn physical_traces(
                 inward,
                 used: false,
                 hit: Some(index),
-                apex: false,
             });
         }
     }
     let mut traces = Vec::new();
     for (faces, mut ends) in pairs {
-        // A walk can arrive at an apex but not start from one.
-        ends.sort_by_key(|end| end.apex);
-        // An apex is in the other face within its tolerance. The curves are
-        // those of the surface through the apex, which is that far from it.
-        let surfaces = [0, 1].map(|i| operands[i].surface_of(faces[i]).unwrap());
-        let shift = surfaces.map(|surface| {
-            ends.last()
-                .filter(|end| end.apex)
-                .map_or(0.0, |end| surface.signed(end.point))
-        });
         dec.charge_work(ends.len() as u64)?;
-        let moved = [0, 1].map(|i| surfaces[i].offset(shift[i]));
-        let [first, second] = &moved;
+        let [first, second] = [0, 1].map(|i| operands[i].surface_of(faces[i]).unwrap());
         if ends.len() % 2 != 0 {
             return Err(refuse(
                 "boolean.tolerant-section",
@@ -2218,7 +1932,6 @@ pub(super) fn physical_traces(
                 faces,
                 points,
                 ends: Some([a, b]),
-                shift,
             });
             continue;
         }
@@ -2234,7 +1947,6 @@ pub(super) fn physical_traces(
                 faces,
                 points: walked.points,
                 ends: Some(hits),
-                shift,
             });
         }
     }
@@ -2253,81 +1965,6 @@ pub(super) fn physical_traces(
         }
     }
     Ok(traces)
-}
-
-/// The whole of the curve two surfaces share through a point, as far as it
-/// stays in a box: its points, and whether it comes back to the first one.
-/// `None` where it cannot be followed, as at a point where the two touch.
-fn component(
-    first: &Implicit,
-    second: &Implicit,
-    start: V,
-    [low, high]: [V; 2],
-    dec: &mut Decider,
-) -> Result<Option<(Vec<V>, bool)>, Refusal> {
-    let widest = match (first.radius(), second.radius()) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => distance(low, high),
-    } / 4.0;
-    let outside = |p: V| (0..3).any(|k| p[k] < low[k] - widest || p[k] > high[k] + widest);
-    let Some(leaving) = along(first, second, start) else {
-        return Ok(None);
-    };
-    let mut halves: [Vec<V>; 2] = Default::default();
-    for (half, way) in halves.iter_mut().zip([1.0, -1.0]) {
-        let mut p = start;
-        let mut heading = mul(leaving, way);
-        let mut step = widest / 4.0;
-        half.push(p);
-        loop {
-            dec.charge_work(1)?;
-            if half.len() > 20_000 {
-                return Ok(None);
-            }
-            let next = onto(first, second, add(p, mul(heading, step)));
-            let turned = next.and_then(|next| {
-                let direction = along(first, second, next)?;
-                let direction = if dot(direction, heading) < 0.0 {
-                    mul(direction, -1.0)
-                } else {
-                    direction
-                };
-                Some((next, direction, dot(direction, heading)))
-            });
-            let Some((next, direction, turn)) = turned.filter(|(.., turn)| *turn >= 0.995) else {
-                step *= 0.5;
-                if step < 1e-9 {
-                    return Ok(None);
-                }
-                continue;
-            };
-            let chord = sub(next, p);
-            let length = norm(chord);
-            let ahead = dot(sub(start, p), chord) / (length * length);
-            if half.len() > 3
-                && (0.0..=1.0).contains(&ahead)
-                && distance(start, lerp(p, next, ahead)) <= 0.25 * length
-                && dot(direction, mul(leaving, way)) > 0.9
-            {
-                half.push(start);
-                return Ok(Some((std::mem::take(half), true)));
-            }
-            half.push(next);
-            if outside(next) {
-                break;
-            }
-            p = next;
-            heading = direction;
-            if turn > 0.9995 {
-                step = (step * 1.5).min(widest);
-            }
-        }
-    }
-    let [ahead, behind] = halves;
-    let mut points: Vec<V> = behind.into_iter().rev().collect();
-    points.extend(ahead.into_iter().skip(1));
-    Ok(Some((points, false)))
 }
 
 /// Points round the one curve a plane and a cylinder share. An empty vector
@@ -2377,168 +2014,6 @@ fn ring(first: &Implicit, second: &Implicit) -> Option<Vec<V>> {
     )
 }
 
-/// The one closed curve a pair of simple surfaces shares, as points round it,
-/// or `Some(None)` where the pair shares no closed curve. These are a plane
-/// with a cone or a sphere, and two surfaces that turn about one axis. `None`
-/// for any other pair, which is searched.
-///
-/// The search would have to go down to the gap between two surfaces that
-/// nearly touch: the tip of a drill just past the face it leaves through, or
-/// a countersink on a bore.
-#[allow(clippy::option_option)]
-fn known_ring(
-    first: &Implicit,
-    second: &Implicit,
-    floor: f64,
-    size: f64,
-) -> Option<Option<Vec<V>>> {
-    const POINTS: usize = 16;
-    let round = |axis: V, at: &dyn Fn(V) -> V| -> Option<Vec<V>> {
-        let least = (0..3)
-            .min_by(|a, b| axis[*a].abs().total_cmp(&axis[*b].abs()))
-            .expect("three axes");
-        let mut seed = [0.0; 3];
-        seed[least] = 1.0;
-        let u = unit(cross(axis, seed))?;
-        let v = cross(axis, u);
-        Some(
-            (0..POINTS)
-                .map(|k| {
-                    let (sin, cos) = libm::sincos(std::f64::consts::TAU * k as f64 / POINTS as f64);
-                    at(add(mul(u, cos), mul(v, sin)))
-                })
-                .collect(),
-        )
-    };
-    match (first, second) {
-        // Two cylinders on nearly one axis, one inside the other all along.
-        (
-            Implicit::Cylinder {
-                origin,
-                axis,
-                radius,
-            },
-            Implicit::Cylinder {
-                origin: other,
-                axis: direction,
-                radius: wide,
-            },
-        ) => {
-            let from = sub(*other, *origin);
-            let off = norm(sub(from, mul(*axis, dot(from, *axis))));
-            let tilt = norm(cross(*axis, *direction));
-            ((radius - wide).abs() > off + tilt * (size + norm(from)) + floor).then_some(None)
-        }
-        (
-            Implicit::Plane { origin, normal },
-            Implicit::Cone {
-                apex,
-                axis,
-                sin,
-                cos,
-                ..
-            },
-        )
-        | (
-            Implicit::Cone {
-                apex,
-                axis,
-                sin,
-                cos,
-                ..
-            },
-            Implicit::Plane { origin, normal },
-        ) => {
-            // Every ruling goes through the plane, on the nappe's side of the
-            // apex, or the section is open.
-            let level = dot(sub(*origin, *apex), *normal);
-            let steep = dot(*axis, *normal);
-            let flat = (1.0 - steep * steep).max(0.0).sqrt();
-            if steep.abs() * cos <= flat * sin || level * steep <= 0.0 {
-                return Some(None);
-            }
-            Some(round(*axis, &|out| {
-                let ruling = add(mul(*axis, *cos), mul(out, *sin));
-                add(*apex, mul(ruling, level / dot(ruling, *normal)))
-            }))
-        }
-        (Implicit::Plane { origin, normal }, Implicit::Sphere { centre, radius })
-        | (Implicit::Sphere { centre, radius }, Implicit::Plane { origin, normal }) => {
-            let level = dot(sub(*centre, *origin), *normal);
-            if (level.abs() - radius).abs() <= floor {
-                return None;
-            }
-            if level.abs() > *radius {
-                return Some(None);
-            }
-            let middle = sub(*centre, mul(*normal, level));
-            let across = (radius * radius - level * level).sqrt();
-            Some(round(*normal, &|out| add(middle, mul(out, across))))
-        }
-        (Implicit::Cylinder { .. } | Implicit::Cone { .. }, Implicit::Cone { .. })
-        | (Implicit::Cone { .. }, Implicit::Cylinder { .. }) => {
-            // Each surface's radius along the shared axis is a line: what it
-            // is at the cone's apex and what it gains per millimetre.
-            let (cone, other) = if matches!(second, Implicit::Cone { .. }) {
-                (second, first)
-            } else {
-                (first, second)
-            };
-            let Implicit::Cone {
-                apex,
-                axis,
-                sin,
-                cos,
-                ..
-            } = cone
-            else {
-                unreachable!("one of the two is a cone");
-            };
-            let (origin, direction, start, gain) = match other {
-                Implicit::Cylinder {
-                    origin,
-                    axis,
-                    radius,
-                } => (*origin, *axis, *radius, 0.0),
-                Implicit::Cone {
-                    apex,
-                    axis: own,
-                    sin,
-                    cos,
-                    ..
-                } => (*apex, *own, 0.0, sin / cos),
-                _ => unreachable!("a cylinder or a cone"),
-            };
-            let from = sub(origin, *apex);
-            let along = dot(from, *axis);
-            if norm(cross(*axis, direction)) > 1e-9 || norm(sub(from, mul(*axis, along))) > floor {
-                return None;
-            }
-            let turned = dot(*axis, direction).signum();
-            let slope = sin / cos;
-            let other_gain = gain * turned;
-            let other_start = start - other_gain * along;
-            if (slope - other_gain).abs() < 1e-9 {
-                return if other_start.abs() > floor {
-                    Some(None)
-                } else {
-                    None
-                };
-            }
-            let height = other_start / (slope - other_gain);
-            let radius = slope * height;
-            // Both nappes have to reach the height they meet at.
-            if height <= 0.0 || (gain > 0.0 && (height - along) * turned <= 0.0) {
-                return Some(None);
-            }
-            Some(round(*axis, &|out| {
-                add(add(*apex, mul(*axis, height)), mul(out, radius))
-            }))
-        }
-        _ => None,
-    }
-}
-
 /// The closed curve two surfaces share through a point, walked all the way
 /// round, with its first point again as its last.
 fn round_trace(
@@ -2560,7 +2035,6 @@ fn round_trace(
         inward,
         used,
         hit: None,
-        apex: false,
     };
     let ends = [end(heading, true), end(mul(heading, -1.0), false)];
     let walked = walk(first, second, &ends, 0, true, settings, dec)?;
@@ -2672,15 +2146,7 @@ pub(super) fn unseen(
             {
                 continue;
             }
-            let known = if settings.measured {
-                known_ring(first, second, settings.floor, settings.size)
-            } else {
-                None
-            };
-            if matches!(known, Some(None)) {
-                continue;
-            }
-            if let Some(ring) = known.flatten().or_else(|| ring(first, second)) {
+            if let Some(ring) = ring(first, second) {
                 // One curve is all a plane and a cylinder share. A trace of
                 // this pair is a part of it that ends at edges, so the
                 // curve is not closed. With no trace, no edge of either
@@ -2688,16 +2154,6 @@ pub(super) fn unseen(
                 // in both faces all the way round or nowhere, and its
                 // points say which.
                 if traces.iter().any(|trace| trace.faces == [face, tool_index]) {
-                    continue;
-                }
-                // The one closed curve of a plane that is all but along the
-                // cylinder is longer than both bodies.
-                if settings.measured
-                    && let (Implicit::Plane { normal, .. }, Implicit::Cylinder { axis, radius, .. })
-                    | (Implicit::Cylinder { axis, radius, .. }, Implicit::Plane { normal, .. }) =
-                        (first, second)
-                    && dot(*normal, *axis).abs() * settings.size < *radius
-                {
                     continue;
                 }
                 if ring.is_empty() {
@@ -2792,32 +2248,6 @@ pub(super) fn unseen(
                         }
                     }
                 }
-                if std::env::var_os("BORE_DEBUG").is_some() {
-                    eprintln!(
-                        "DEBUG ring {} {} {state:?} target {:?} tool {:?} at {:?}",
-                        target_face.key,
-                        tool_face.key,
-                        ring.iter()
-                            .map(|p| target.physical_place(
-                                face,
-                                *p,
-                                settings.floor,
-                                &settings.tolerance,
-                                dec
-                            ))
-                            .collect::<Vec<_>>(),
-                        ring.iter()
-                            .map(|p| tool.physical_place(
-                                tool_index,
-                                *p,
-                                settings.floor,
-                                &settings.tolerance,
-                                dec
-                            ))
-                            .collect::<Vec<_>>(),
-                        ring[0]
-                    );
-                }
                 match state {
                     Place::Outside => {}
                     Place::Boundary => {
@@ -2843,7 +2273,6 @@ pub(super) fn unseen(
                             faces: [face, tool_index],
                             points,
                             ends: None,
-                            shift: [0.0; 2],
                         });
                     }
                 }
@@ -2900,24 +2329,10 @@ pub(super) fn unseen(
             let low: V = std::array::from_fn(|axis| a[0][axis].max(b[0][axis]));
             let high: V = std::array::from_fn(|axis| a[1][axis].min(b[1][axis]));
             let mut pending = vec![(lerp(low, high, 0.5), mul(sub(high, low), 0.5))];
-            // Curves of the two surfaces that are not in both faces.
-            let mut elsewhere: Vec<Vec<V>> = Vec::new();
             for visited in 0.. {
                 let Some((centre, half)) = pending.pop() else {
-                    if std::env::var_os("BORE_DEBUG").is_some() && visited > 20_000 {
-                        eprintln!(
-                            "DEBUG unseen {} {:?} / {} cells {visited} fine {fine}",
-                            target_face.key, first, tool_face.key
-                        );
-                    }
                     break;
                 };
-                if visited == 200_000 && std::env::var_os("BORE_DEBUG").is_some() {
-                    eprintln!(
-                        "DEBUG unseen long {} {:?} / {} {:?} fine {fine} finest {finest} at {centre:?} half {half:?}",
-                        target_face.key, first, tool_face.key, second
-                    );
-                }
                 if visited == 1_000_000 {
                     return Err(refuse(
                         "boolean.tolerant-section",
@@ -2936,78 +2351,6 @@ pub(super) fn unseen(
                 }
                 let near = onto(first, second, centre)
                     .filter(|point| distance(*point, centre) <= 3.0 * reach);
-                // On measured bodies a curve is followed once, all the way,
-                // and its points say whether it is in both faces.
-                if settings.measured
-                    && reach <= fine
-                    && let Some(point) = near
-                {
-                    let known = traces
-                        .iter()
-                        .filter(|trace| trace.faces == [face, tool_index])
-                        .any(|trace| {
-                            off_trace(&trace.points, point) <= 2.0 * reach + settings.reach
-                        })
-                        || elsewhere
-                            .iter()
-                            .any(|points| off_trace(points, point) <= 2.0 * reach + margin);
-                    if known {
-                        continue;
-                    }
-                    if let Some((points, closed)) =
-                        component(first, second, point, [low, high], dec)?
-                    {
-                        let mut state = Place::Inside;
-                        let stride = (points.len() / 32).max(1);
-                        'along: for point in points.iter().step_by(stride) {
-                            for (operand, index) in [(target, face), (tool, tool_index)] {
-                                match operand.physical_place(
-                                    index,
-                                    *point,
-                                    margin,
-                                    &settings.tolerance,
-                                    dec,
-                                )? {
-                                    Place::Outside => {
-                                        state = Place::Outside;
-                                        break 'along;
-                                    }
-                                    Place::Boundary => state = Place::Boundary,
-                                    Place::Inside => {}
-                                }
-                            }
-                        }
-                        match state {
-                            Place::Inside if closed => {
-                                let points = round_trace(
-                                    first,
-                                    second,
-                                    point,
-                                    [&target_face.key, &tool_face.key],
-                                    settings,
-                                    dec,
-                                )?;
-                                traces.push(PhysicalTrace {
-                                    faces: [face, tool_index],
-                                    points,
-                                    ends: None,
-                                    shift: [0.0; 2],
-                                });
-                            }
-                            Place::Boundary if closed => {
-                                return Err(refuse(
-                                    "boolean.tolerant-contact",
-                                    format!(
-                                        "faces {} and {} share a curve that runs within tolerance of a boundary without crossing it",
-                                        target_face.key, tool_face.key
-                                    ),
-                                ));
-                            }
-                            _ => elsewhere.push(points),
-                        }
-                        continue;
-                    }
-                }
                 if let Some(point) = near {
                     // A small cell on a curve already found holds nothing
                     // else.
@@ -3067,7 +2410,6 @@ pub(super) fn unseen(
                                     faces: [face, tool_index],
                                     points,
                                     ends: None,
-                                    shift: [0.0; 2],
                                 });
                                 continue;
                             }
@@ -3221,8 +2563,24 @@ fn passes(
     second: &Implicit,
     points: &[V],
     closed: bool,
-    side: &dyn Fn(V) -> Option<f64>,
+    ruling: &OperandEdge,
+    surface: &Implicit,
 ) -> Option<Vec<(f64, V)>> {
+    let [a, b] = ruling.range.map(|t| ruling.path.point(t));
+    let length = distance(a, b);
+    let along = unit(sub(b, a))?;
+    let normal = surface.gradient(a)?;
+    let across = unit(cross(along, normal))?;
+    // How far a point is to one side of the ruling, for a point between
+    // the ruling's ends on the ruling's side of the surface.
+    let side = |p: V| -> Option<f64> {
+        let from = sub(p, a);
+        let run = dot(from, along);
+        (run >= -CHART_JOIN
+            && run <= length + CHART_JOIN
+            && surface.gradient(p).is_some_and(|n| dot(n, normal) > 0.5))
+        .then(|| dot(from, across))
+    };
     let sign = |p: V| {
         side(p).map(|h| {
             if h > CHART_JOIN {
@@ -3292,54 +2650,6 @@ fn passes(
     Some(found)
 }
 
-/// How far a point is to one side of a straight ruling, for a point between
-/// the ruling's ends on the ruling's side of the surface.
-fn beside_ruling<'a>(
-    ruling: &OperandEdge,
-    surface: &'a Implicit,
-) -> Option<impl Fn(V) -> Option<f64> + 'a> {
-    let [a, b] = ruling.range.map(|t| ruling.path.point(t));
-    let length = distance(a, b);
-    let along = unit(sub(b, a))?;
-    let normal = surface.gradient(a)?;
-    let across = unit(cross(along, normal))?;
-    Some(move |p: V| {
-        let from = sub(p, a);
-        let run = dot(from, along);
-        (run >= -CHART_JOIN
-            && run <= length + CHART_JOIN
-            && surface.gradient(p).is_some_and(|n| dot(n, normal) > 0.5))
-        .then(|| dot(from, across))
-    })
-}
-
-/// How far a point is to one side of a seam or a ruling of any chart, read
-/// in the chart: the parameter the line runs across, less the line's own,
-/// in millimetres. `None` more than a quarter turn away.
-fn beside_seam(operand: &Operand, edge: usize) -> Option<impl Fn(V) -> Option<f64> + '_> {
-    let &(face, row, slot) = operand.edges[edge].uses.first()?;
-    let owner = &operand.faces[face];
-    let sheet = owner.sheet()?;
-    let [a, b] = owner.trim_ends(row, slot)?;
-    let axis = usize::from((a[1] - b[1]).abs() < (a[0] - b[0]).abs());
-    let turn = owner.turn(axis);
-    Some(move |p: V| {
-        let uv = sheet.parameters(p)?;
-        let share = (uv[1 - axis] - a[1 - axis]) / (b[1 - axis] - a[1 - axis]);
-        let mut away = uv[axis] - (a[axis] + share.clamp(0.0, 1.0) * (b[axis] - a[axis]));
-        if let Some(turn) = turn {
-            away -= (away / turn).round() * turn;
-            if away.abs() > 0.25 * turn {
-                return None;
-            }
-        }
-        let step = 1e-4 * if away > 0.0 { -1.0 } else { 1.0 };
-        let mut beside = uv;
-        beside[axis] += step;
-        Some(away * distance(sheet.point(uv), sheet.point(beside)) / step.abs())
-    })
-}
-
 /// The traced curves as edges on the charts: each curve cut where it
 /// passes a chart ruling of either of its two faces, and each piece put in
 /// the charts that hold it. Returns the pieces, and the points the rulings
@@ -3365,8 +2675,8 @@ pub(super) fn chords(
         let surfaces = [0, 1].map(|i| {
             operands[i]
                 .surface_of(trace.faces[i])
+                .cloned()
                 .expect("a traced face has a surface")
-                .offset(trace.shift[i])
         });
         let [first, second] = &surfaces;
         let lost = |why: &str| {
@@ -3392,22 +2702,6 @@ pub(super) fn chords(
         } else {
             filled(first, second, trace.points).ok_or_else(|| lost("has no shape"))?
         };
-        let points = if settings.measured {
-            let sheets: Vec<_> = [0, 1]
-                .into_iter()
-                .map(|i| &operands[i].faces[trace.faces[i]])
-                .filter(|face| {
-                    matches!(
-                        face.implicit,
-                        Some(Implicit::Cone { .. } | Implicit::Cylinder { .. })
-                    )
-                })
-                .filter_map(super::operand::OperandFace::sheet)
-                .collect();
-            steady(first, second, points, &sheets, dec)?
-        } else {
-            points
-        };
 
         // Where the curve passes a ruling of either face, and the ruling
         // it lies along where it is one.
@@ -3418,35 +2712,26 @@ pub(super) fn chords(
             for ruling in operand.rulings(trace.faces[side as usize]) {
                 dec.charge_work(points.len() as u64)?;
                 let edge = &operand.edges[ruling];
-                // A measured seam is off its surface by its tolerance.
-                let join = if settings.measured {
-                    settings.floor + 4.0 * edge.tolerance
-                } else {
-                    CHART_JOIN
-                };
                 if !closed
                     && points
                         .iter()
-                        .all(|p| edge.path.nearest(*p, edge.range).0 <= join)
+                        .all(|p| edge.path.nearest(*p, edge.range).0 <= CHART_JOIN)
                 {
                     shared[side as usize] = Some(ruling);
                     continue;
                 }
-                let passed = if settings.measured {
-                    beside_seam(operand, ruling)
-                        .and_then(|beside| passes(first, second, &points, closed, &beside))
-                } else {
-                    beside_ruling(edge, &surfaces[side as usize])
-                        .and_then(|beside| passes(first, second, &points, closed, &beside))
-                }
+                let passed = passes(
+                    first,
+                    second,
+                    &points,
+                    closed,
+                    edge,
+                    &surfaces[side as usize],
+                )
                 .ok_or_else(|| lost("has no reading across a chart ruling"))?;
                 for (place, point) in passed {
                     let (gap, at) = edge.path.nearest(point, edge.range);
-                    if gap > join {
-                        if settings.measured {
-                            // Past the end of this ruling.
-                            continue;
-                        }
+                    if gap > CHART_JOIN {
                         return Err(lost("leaves a chart ruling where it passes it"));
                     }
                     let vertex = match stops

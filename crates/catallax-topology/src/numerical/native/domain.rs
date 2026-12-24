@@ -169,8 +169,7 @@ fn check_hulls(
         }
     }
     if let Some(turn) = period {
-        // A ruling may end at the apex; no part of a curve goes below it.
-        if matches!(face.surface, Surface::Cone(_)) && bounds[1][0].sign() == Sign::Negative {
+        if matches!(face.surface, Surface::Cone(_)) && bounds[1][0].sign() != Sign::Positive {
             return Err(Refusal::new(
                 "numerical.native-cone-domain-unverified",
                 "the complete native-curve hull must stay strictly above the cone apex",

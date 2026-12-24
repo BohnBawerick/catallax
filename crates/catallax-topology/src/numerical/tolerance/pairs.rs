@@ -1138,102 +1138,6 @@ fn adjacent(a: &Entity, b: &Entity) -> bool {
         .any(|v| b.vertices.binary_search(v).is_ok())
 }
 
-/// The entities an edit left as they are: the same geometry, the same
-/// boundary and no larger tolerance than in the body it continues.
-#[derive(Default)]
-pub(in crate::numerical) struct Settled(BTreeSet<(EntityKind, String)>);
-
-impl Settled {
-    fn holds(&self, entity: &Entity) -> bool {
-        !self.0.is_empty() && self.0.contains(&(entity.kind, entity.key.clone()))
-    }
-
-    /// Whether a pair is of two such entities.
-    pub(in crate::numerical) fn names(&self, pair: &FeaturePair) -> bool {
-        self.0.contains(&pair.a) && self.0.contains(&pair.b)
-    }
-}
-
-/// The entities of `definition` that are as they were in `previous`.
-pub(in crate::numerical) fn settled(
-    previous: &NumericalBody,
-    definition: &NumericalDefinition,
-    tolerances: &[EntityTolerance],
-    dec: &mut Decider,
-) -> Result<Settled, Refusal> {
-    let old = previous.definition();
-    dec.charge_work(
-        (old.vertices.len() + old.edges.len() + old.faces.len() + definition.faces.len()) as u64,
-    )?;
-    let before = super::by_key(previous.tolerances(), dec)?;
-    let after: std::collections::BTreeMap<_, _> = tolerances
-        .iter()
-        .map(|entity| ((entity.kind, entity.key.as_str()), &entity.tolerance_mm))
-        .collect();
-    let no_looser =
-        |kind: EntityKind, key: &str| match (before.get(&(kind, key)), after.get(&(kind, key))) {
-            (Some(old), Some(new)) => *new <= *old,
-            (None, None) => true,
-            _ => false,
-        };
-    let vertices: std::collections::BTreeMap<_, _> = old
-        .vertices
-        .iter()
-        .map(|vertex| (vertex.key.as_str(), vertex))
-        .collect();
-    let edges: std::collections::BTreeMap<_, _> = old
-        .edges
-        .iter()
-        .map(|edge| (edge.key.as_str(), edge))
-        .collect();
-    let faces: std::collections::BTreeMap<_, _> = old
-        .faces
-        .iter()
-        .map(|face| (face.key.as_str(), face))
-        .collect();
-    let mut found = BTreeSet::new();
-    for vertex in &definition.vertices {
-        if vertices
-            .get(vertex.key.as_str())
-            .is_some_and(|old| old.position == vertex.position)
-            && no_looser(EntityKind::Vertex, &vertex.key)
-        {
-            found.insert((EntityKind::Vertex, vertex.key.clone()));
-        }
-    }
-    for edge in &definition.edges {
-        let same = edges.get(edge.key.as_str()).is_some_and(|before| {
-            before.parameters == edge.parameters
-                && before.curve.same_definition(&edge.curve)
-                && (0..2).all(|end| {
-                    old.vertices[before.vertices[end]].key
-                        == definition.vertices[edge.vertices[end]].key
-                })
-        });
-        if same && no_looser(EntityKind::Edge, &edge.key) {
-            found.insert((EntityKind::Edge, edge.key.clone()));
-        }
-    }
-    for face in &definition.faces {
-        let same = faces.get(face.key.as_str()).is_some_and(|before| {
-            before.surface.same_definition(&face.surface)
-                && before.loops.len() == face.loops.len()
-                && before.loops.iter().zip(&face.loops).all(|(a, b)| {
-                    a.len() == b.len()
-                        && a.iter().zip(b).all(|(a, b)| {
-                            a.uv == b.uv
-                                && a.sense == b.sense
-                                && old.edges[a.edge].key == definition.edges[b.edge].key
-                        })
-                })
-        });
-        if same {
-            found.insert((EntityKind::Face, face.key.clone()));
-        }
-    }
-    Ok(Settled(found))
-}
-
 /// Every pair of entities that share no topology and are closer than their
 /// pair's reach, with the distance found.
 #[allow(clippy::too_many_arguments)]
@@ -1245,7 +1149,6 @@ fn close_pairs(
     reach_of: impl Fn(f64) -> f64,
     pair_reach: impl Fn(f64, f64) -> f64,
     mut elementary: Option<&mut Elementary<'_>>,
-    settled: &Settled,
     dec: &mut Decider,
 ) -> Result<(Vec<Entity>, Vec<ClosePair>), Refusal> {
     let Prepared {
@@ -1277,9 +1180,6 @@ fn close_pairs(
         let (a, b) = (&entities[i], &entities[j]);
         dec.charge_work(1)?;
         if matches!((&a.shape, &b.shape), (Shape::Face(_), Shape::Face(_))) || adjacent(a, b) {
-            continue;
-        }
-        if settled.holds(a) && settled.holds(b) {
             continue;
         }
         // A pair of points and straight edges is not measured here: its
@@ -1566,7 +1466,6 @@ pub(in crate::numerical) fn pair_rule_check(
     native: &Index<'_>,
     tolerances: &[EntityTolerance],
     centre: &[Rational; 3],
-    settled: &Settled,
     dec: &mut Decider,
 ) -> Result<Vec<FeaturePair>, Refusal> {
     let mut segments = Vec::with_capacity(definition.edges.len());
@@ -1586,7 +1485,6 @@ pub(in crate::numerical) fn pair_rule_check(
         |t| PAIR_INFLATION * t,
         |a, b| PAIR_INFLATION * (a + b),
         Some(&mut elementary),
-        settled,
         dec,
     )?;
     // Both lists are in the order of the candidates. They are decided in
@@ -1709,7 +1607,6 @@ pub fn features_within(
         |_| reach / 2.0,
         |_, _| reach,
         None,
-        &Settled::default(),
         dec,
     )?;
     Ok(rows
@@ -1739,7 +1636,6 @@ pub fn fitted_target_for_definition(
         |_| reach / 2.0,
         |_, _| reach,
         None,
-        &Settled::default(),
         dec,
     )?;
     let smallest = pairs.into_iter().map(|(_, _, d, _)| d).reduce(f64::min);
@@ -1866,14 +1762,7 @@ mod tests {
         let mut dec = Decider::default();
         let sampled = BTreeSet::new();
         let native = Index::new(&definition, &[], &sampled, &mut dec)?;
-        pair_rule_check(
-            &definition,
-            &native,
-            &tolerances,
-            &origin(),
-            &Settled::default(),
-            &mut dec,
-        )
+        pair_rule_check(&definition, &native, &tolerances, &origin(), &mut dec)
     }
 
     /// Two straight edges side by side. Their distance is exact, so the

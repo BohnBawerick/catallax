@@ -109,12 +109,7 @@ pub(super) struct Region {
 }
 
 /// Points along a dart from its start, its end left out.
-pub(super) fn dart_points(
-    operands: [&Operand; 2],
-    cuts: &Cuts,
-    chords: &[Chord],
-    dart: Dart,
-) -> Vec<V> {
+fn dart_points(operands: [&Operand; 2], cuts: &Cuts, chords: &[Chord], dart: Dart) -> Vec<V> {
     match dart.rail {
         Rail::Piece { side, edge, piece } => {
             let [mut from, mut to] = cuts.range(operands, side, edge, piece);
@@ -156,25 +151,11 @@ fn outline(
     let operand = operands[side as usize];
     let (periodic, middle) = operand.turn(face);
     let mut polygon: Vec<[f64; 2]> = Vec::new();
-    // At the apex of a cone the first parameter is whatever it is on the
-    // line that arrives there, and then on the line that leaves.
-    let mut leaving = false;
-    let mut starts_at_apex = false;
     for dart in cycle {
         for p in dart_points(operands, cuts, chords, *dart) {
-            if operand.faces[face].at_apex(p) {
-                match polygon.last() {
-                    Some(last) => polygon.push([last[0], 0.0]),
-                    None => starts_at_apex = true,
-                }
-                leaving = true;
-                continue;
-            }
             let mut q = operand.chart_point(face, p, &settings.tolerance, dec)?;
-            // A periodic parameter follows on from the point before it. Past
-            // an apex there is nothing to follow, and the point is already in
-            // the turn of the face's boundary.
-            if let Some(last) = polygon.last().filter(|_| !leaving) {
+            // A periodic parameter follows on from the point before it.
+            if let Some(last) = polygon.last() {
                 for axis in 0..2 {
                     if periodic[axis] {
                         let turns = ((last[axis] - q[axis]) / std::f64::consts::TAU).round();
@@ -182,17 +163,8 @@ fn outline(
                     }
                 }
             }
-            if std::mem::take(&mut leaving) {
-                polygon.push([q[0], 0.0]);
-            }
             polygon.push(q);
         }
-    }
-    if starts_at_apex && let Some(last) = polygon.last() {
-        polygon.push([last[0], 0.0]);
-    }
-    if leaving && let Some(first) = polygon.first() {
-        polygon.push([first[0], 0.0]);
     }
     // The cycle as a whole is in the turn of the face's boundary.
     for axis in 0..2 {
@@ -611,67 +583,6 @@ pub(super) fn regions(
                     holes.push((cycle, polygon, circle));
                 }
             }
-            if std::env::var_os("BORE_DEBUG").is_some() {
-                for (cycle, polygon, size, _, circle) in &outers {
-                    eprintln!(
-                        "DEBUG rails {}",
-                        cycle
-                            .iter()
-                            .map(|d| match d.rail {
-                                Rail::Piece { side, edge, piece } => format!(
-                                    "{}#{piece}{}",
-                                    operands[side as usize].edges[edge].key,
-                                    if d.forward { "+" } else { "-" }
-                                ),
-                                Rail::Chord { chord, segment } => format!(
-                                    "c{chord}/{segment}{}",
-                                    if d.forward { "+" } else { "-" }
-                                ),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    );
-                    eprintln!(
-                        "DEBUG outer {} {:?} size {size} n {} circle {circle:?} box {:?}",
-                        operand_face.key,
-                        cycle.len(),
-                        polygon.len(),
-                        polygon.iter().fold(
-                            [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-                            |b, p| [
-                                [b[0][0].min(p[0]), b[0][1].min(p[1])],
-                                [b[1][0].max(p[0]), b[1][1].max(p[1])]
-                            ]
-                        )
-                    );
-                }
-                for (cycle, polygon, circle) in &holes {
-                    eprintln!(
-                        "DEBUG rails {}",
-                        cycle
-                            .iter()
-                            .map(|d| match d.rail {
-                                Rail::Piece { side, edge, piece } => format!(
-                                    "{}#{piece}{}",
-                                    operands[side as usize].edges[edge].key,
-                                    if d.forward { "+" } else { "-" }
-                                ),
-                                Rail::Chord { chord, segment } => format!(
-                                    "c{chord}/{segment}{}",
-                                    if d.forward { "+" } else { "-" }
-                                ),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    );
-                    eprintln!(
-                        "DEBUG hole {} {:?} n {} circle {circle:?}",
-                        operand_face.key,
-                        cycle.len(),
-                        polygon.len()
-                    );
-                }
-            }
             let all_sides: Vec<_> = outers
                 .iter()
                 .map(|(_, polygon, _, _, _)| polygon)
@@ -750,12 +661,7 @@ pub(super) fn regions(
                         },
                     )
                     .min_by(|a, b| a.2.total_cmp(&b.2))
-                    .ok_or_else(|| {
-                        if std::env::var_os("BORE_DEBUG").is_some() {
-                            eprintln!("DEBUG hole in no part: probe {probe:?} reference {reference} hole {polygon:?} cycle {cycle:?}");
-                        }
-                        broken(operand, face, "a hole of it lies in no part of it")
-                    })?;
+                    .ok_or_else(|| broken(operand, face, "a hole of it lies in no part of it"))?;
                 holder.3.push(cycle);
             }
             for (outer, _, _, inner, _) in outers {
@@ -796,12 +702,6 @@ pub(super) fn regions(
                         ));
                     }
                     let here = side_of < 0.0;
-                    if std::env::var_os("BORE_DEBUG").is_some() {
-                        eprintln!(
-                            "DEBUG side {} chord {chord}/{segment} other {} middle {middle:?} travel {travel:?} side_of {side_of:e} here {here}",
-                            operand_face.key, other.faces[other_face].key
-                        );
-                    }
                     if inside.is_some_and(|known| known != here) {
                         return Err(broken(
                             operand,

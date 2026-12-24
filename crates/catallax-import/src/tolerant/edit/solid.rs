@@ -1,0 +1,878 @@
+//! A closed solid in binary64, and where a point is on its faces and in it.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use catallax_numbers::{Decider, Refusal};
+use catallax_recipe::Origin;
+
+use super::geom::{Bounds, Curve, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Vertex {
+    pub p: V,
+    pub tol: f64,
+}
+
+/// A finite edge. Its range ascends, and `ends` are the vertices at the range's
+/// two ends; a closed edge has one vertex twice.
+#[derive(Clone, Debug)]
+pub(crate) struct Edge {
+    pub curve: Arc<Curve>,
+    pub range: [f64; 2],
+    pub ends: [usize; 2],
+    pub tol: f64,
+}
+impl Edge {
+    pub fn middle(&self) -> f64 {
+        0.5 * (self.range[0] + self.range[1])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Use {
+    pub edge: usize,
+    pub forward: bool,
+}
+
+/// A face. Travelling along a loop with the face's normal up, the material of
+/// the face is on the left.
+#[derive(Clone, Debug)]
+pub(crate) struct Face {
+    pub surface: Arc<Surface>,
+    /// Whether the face's outward normal is the surface's own.
+    pub same: bool,
+    pub loops: Vec<Vec<Use>>,
+    /// Loops of one point: the apex of a cone.
+    pub points: Vec<usize>,
+    pub origins: Vec<Origin>,
+    pub tol: f64,
+}
+
+/// A solid of one or more separate shells.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Solid {
+    pub vertices: Vec<Vertex>,
+    pub edges: Vec<Edge>,
+    pub faces: Vec<Face>,
+}
+
+/// Where a point is on a face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    In,
+    Out,
+    /// On the boundary, next to this edge.
+    On(usize),
+}
+
+pub(crate) fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
+    Refusal::new(code, detail)
+}
+
+/// The nearest points of an edge.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Near {
+    pub t: f64,
+    pub gap: f64,
+    /// Whether the nearest point is an end of the edge's range.
+    pub end: Option<usize>,
+}
+
+/// An edge's chords.
+#[derive(Clone, Debug)]
+pub(crate) struct Chords {
+    pub t: Vec<f64>,
+    pub p: Vec<V>,
+    pub bounds: Bounds,
+    pub sag: f64,
+}
+
+impl Chords {
+    pub fn of(edge: &Edge, sag: f64) -> Self {
+        let t = edge.curve.stations(edge.range, sag);
+        let p: Vec<V> = t.iter().map(|t| edge.curve.point(*t)).collect();
+        let mut bounds = Bounds::EMPTY;
+        for q in &p {
+            bounds.take(*q);
+        }
+        Self {
+            t,
+            p,
+            bounds: bounds.grown(2.0 * sag),
+            sag,
+        }
+    }
+    /// The nearest point of the edge itself.
+    pub fn near_point(&self, edge: &Edge, q: V) -> V {
+        let (_, t) = self.nearest(q);
+        edge.curve.point(edge.curve.refine(q, t, Some(edge.range)))
+    }
+    /// The nearest chord point: its distance and parameter.
+    pub fn nearest(&self, q: V) -> (f64, f64) {
+        let mut best = (f64::INFINITY, self.t[0]);
+        for i in 0..self.p.len() - 1 {
+            let (a, b) = (self.p[i], self.p[i + 1]);
+            let d = sub(b, a);
+            let l = dot(d, d);
+            let s = if l > 0.0 {
+                (dot(sub(q, a), d) / l).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let gap = dist(q, along(a, d, s));
+            if gap < best.0 {
+                best = (gap, self.t[i] + (self.t[i + 1] - self.t[i]) * s);
+            }
+        }
+        best
+    }
+}
+
+/// A solid with the tables its decisions read.
+pub(crate) struct Read<'a> {
+    pub solid: &'a Solid,
+    pub chords: Vec<Chords>,
+    /// Each face's box.
+    pub boxes: Vec<Bounds>,
+    /// The faces that use each edge, once for each use.
+    pub users: Vec<Vec<(usize, bool)>>,
+    pub bounds: Bounds,
+}
+
+impl<'a> Read<'a> {
+    pub fn new(solid: &'a Solid, dec: &mut Decider) -> Result<Self, Refusal> {
+        let mut bounds = Bounds::EMPTY;
+        for v in &solid.vertices {
+            bounds.take(v.p);
+        }
+        for e in &solid.edges {
+            for s in [0.25, 0.5, 0.75] {
+                bounds.take(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])));
+            }
+        }
+        let sag = (bounds.size() * 1e-4).clamp(1e-4, 0.02);
+        dec.charge_work(8 * solid.edges.len() as u64 + 4 * solid.faces.len() as u64)?;
+        let chords: Vec<Chords> = solid.edges.iter().map(|e| Chords::of(e, sag)).collect();
+        let mut users = vec![Vec::new(); solid.edges.len()];
+        for (i, face) in solid.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push((i, u.forward));
+            }
+        }
+        let boxes: Vec<Bounds> = solid
+            .faces
+            .iter()
+            .map(|face| face_box(solid, &chords, face))
+            .collect();
+        for b in &boxes {
+            bounds.join(b);
+        }
+        Ok(Self {
+            solid,
+            chords,
+            boxes,
+            users,
+            bounds,
+        })
+    }
+
+    /// Whether a face uses an edge twice: a cut of its own chart, and no
+    /// boundary.
+    pub fn is_seam(&self, face: usize, edge: usize) -> bool {
+        self.users[edge].iter().filter(|(f, _)| *f == face).count() > 1
+    }
+
+    pub fn nearest_on(&self, edge: usize, q: V) -> Near {
+        let e = &self.solid.edges[edge];
+        let (_, start) = self.chords[edge].nearest(q);
+        let t = e.curve.refine(q, start, Some(e.range));
+        let gap = dist(e.curve.point(t), q);
+        let reach = 1e-9 * (e.range[1] - e.range[0]);
+        Near {
+            t,
+            gap,
+            end: if t - e.range[0] <= reach {
+                Some(0)
+            } else if e.range[1] - t <= reach {
+                Some(1)
+            } else {
+                None
+            },
+        }
+    }
+
+    /// The outward normal of a face at a point of it.
+    pub fn normal(&self, face: usize, q: V) -> V {
+        let f = &self.solid.faces[face];
+        let n = f.surface.foot(q, None).normal;
+        if f.same { n } else { mul(n, -1.0) }
+    }
+
+    /// Where a point of a face's surface is against the face's boundary: the
+    /// side of the nearest boundary point it is on.
+    pub fn place(&self, face: usize, q: V, tol: f64) -> Place {
+        let f = &self.solid.faces[face];
+        let mut uses: Vec<(f64, Use)> = Vec::new();
+        for u in f.loops.iter().flatten() {
+            if !self.is_seam(face, u.edge) {
+                uses.push((self.chords[u.edge].nearest(q).0, *u));
+            }
+        }
+        let Some(least) = uses.iter().map(|(gap, _)| *gap).min_by(f64::total_cmp) else {
+            return Place::In;
+        };
+        let slack = 4.0 * self.chords.first().map_or(0.0, |c| c.sag) + tol;
+        let mut found: Vec<(Near, Use)> = uses
+            .into_iter()
+            .filter(|(gap, _)| *gap <= least + slack)
+            .map(|(_, u)| (self.nearest_on(u.edge, q), u))
+            .collect();
+        found.sort_by(|a, b| a.0.gap.total_cmp(&b.0.gap));
+        let (near, first) = found[0];
+        if near.gap <= tol {
+            return Place::On(first.edge);
+        }
+        let foot = self.solid.edges[first.edge].curve.point(near.t);
+        // The left of every edge that comes as near. Two edges that meet at
+        // the nearest vertex count together, which gives the side at a corner.
+        let mut left = [0.0; 3];
+        for (other, u) in &found {
+            let same = other.gap - near.gap <= 1e-9 + 1e-7 * near.gap;
+            if !same || (near.end.is_none() && other.end.is_some()) {
+                continue;
+            }
+            let e = &self.solid.edges[u.edge];
+            let Some(mut t) = e.curve.tangent(other.t) else {
+                continue;
+            };
+            if !u.forward {
+                t = mul(t, -1.0);
+            }
+            let at = e.curve.point(other.t);
+            if dist(at, foot) > 1e-6 {
+                continue;
+            }
+            let side = f.surface.foot(at, None).normal;
+            let side = if f.same { side } else { mul(side, -1.0) };
+            if let Some(l) = unit(cross(side, t)) {
+                left = add(left, l);
+            }
+            if near.end.is_none() {
+                break;
+            }
+        }
+        if dot(sub(q, foot), left) > 0.0 {
+            Place::In
+        } else {
+            Place::Out
+        }
+    }
+
+    /// A point inside a face, away from its boundary, with the outward
+    /// normal there.
+    pub fn inside(&self, face: usize) -> Option<(V, V)> {
+        let f = &self.solid.faces[face];
+        let mut best: Option<(f64, V, V)> = None;
+        let real: Vec<Use> = f
+            .loops
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|u| !self.is_seam(face, u.edge))
+            .collect();
+        if real.is_empty() {
+            // A closed face, cut only along seams or not at all.
+            let q = match f.loops.iter().flatten().next() {
+                Some(u) => {
+                    let e = &self.solid.edges[u.edge];
+                    e.curve.point(e.middle())
+                }
+                None => match &*f.surface {
+                    Surface::Patch(p) => {
+                        let d = p.domain();
+                        f.surface
+                            .point([0.4 * d[0][0] + 0.6 * d[0][1], 0.4 * d[1][0] + 0.6 * d[1][1]])
+                    }
+                    _ => f.surface.point([0.3, 0.2]),
+                },
+            };
+            return Some((q, self.normal(face, q)));
+        }
+        let size = self.boxes[face].size();
+        let take = real.len().min(12);
+        for k in 0..take {
+            let u = real[k * real.len() / take];
+            let e = &self.solid.edges[u.edge];
+            for share in [0.5, 0.31] {
+                let t = e.range[0] + share * (e.range[1] - e.range[0]);
+                let Some(tangent) = e.curve.tangent(t) else {
+                    continue;
+                };
+                let at = e.curve.point(t);
+                let n = self.normal(face, at);
+                let tangent = if u.forward {
+                    tangent
+                } else {
+                    mul(tangent, -1.0)
+                };
+                let Some(left) = unit(cross(n, tangent)) else {
+                    continue;
+                };
+                let mut reach = 0.35 * size;
+                for _ in 0..22 {
+                    let foot = f.surface.foot(along(at, left, reach), None);
+                    let q = f.surface.point(foot.uv);
+                    if !foot.border
+                        && dist(q, at) > 0.3 * reach
+                        && self.place(face, q, 0.0) == Place::In
+                    {
+                        let gap = real
+                            .iter()
+                            .map(|u| self.chords[u.edge].nearest(q).0)
+                            .fold(f64::INFINITY, f64::min);
+                        if best.as_ref().is_none_or(|b| gap > b.0) {
+                            best = Some((gap, q, self.normal(face, q)));
+                        }
+                        break;
+                    }
+                    reach *= 0.55;
+                }
+            }
+            if best.as_ref().is_some_and(|b| b.0 > 0.05 * size) {
+                break;
+            }
+        }
+        best.map(|(_, q, n)| (q, n))
+    }
+
+    /// Whether a point is inside the solid, from the faces a ray crosses.
+    pub fn contains(&self, q: V, dec: &mut Decider) -> Result<bool, Refusal> {
+        const RAYS: [V; 7] = [
+            [0.537_7, 0.291_3, 0.791_1],
+            [-0.301_9, 0.863_1, 0.404_9],
+            [0.713_9, -0.604_2, 0.353_6],
+            [-0.433_8, -0.250_1, -0.865_6],
+            [0.127_1, 0.441_9, -0.888_0],
+            [-0.811_3, 0.377_7, 0.446_1],
+            [0.061_7, -0.947_3, -0.314_1],
+        ];
+        let reach = 2.0 * self.bounds.size() + dist(q, self.bounds.low) + 1.0;
+        'rays: for ray in RAYS {
+            let dir = unit(ray).expect("a ray direction");
+            let path = Curve::Line { o: q, d: dir };
+            let mut count = 0usize;
+            for (i, face) in self.solid.faces.iter().enumerate() {
+                let Some([low, high]) = self.boxes[i].grown(1e-6).clip(q, dir) else {
+                    continue;
+                };
+                if high < 0.0 {
+                    continue;
+                }
+                dec.charge_work(4)?;
+                let range = [low.max(0.0) - 1e-6, high.min(reach) + 1e-6];
+                for hit in super::roots::crossings(&path, range, &face.surface, 1e-7) {
+                    if hit.t < 0.0 {
+                        continue;
+                    }
+                    let at = path.point(hit.t);
+                    match self.place(i, at, 1e-6) {
+                        Place::Out => {}
+                        Place::On(_) => continue 'rays,
+                        Place::In if hit.through && hit.t > 1e-7 => count += 1,
+                        Place::In => continue 'rays,
+                    }
+                }
+            }
+            return Ok(count % 2 == 1);
+        }
+        Err(refuse(
+            "tolerant.side",
+            "no line from a point of one body crosses the other body cleanly",
+        ))
+    }
+}
+
+/// A box round a face: its boundary, and for a curved surface the parts that
+/// bulge past the boundary.
+fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
+    let mut bounds = Bounds::EMPTY;
+    for u in face.loops.iter().flatten() {
+        bounds.join(&chords[u.edge].bounds);
+    }
+    for p in &face.points {
+        bounds.take(solid.vertices[*p].p);
+    }
+    let whole = |o: V, r: f64| Bounds {
+        low: o.map(|x| x - r),
+        high: o.map(|x| x + r),
+    };
+    let extra = match &*face.surface {
+        Surface::Plane(_) => return bounds,
+        // A cylinder or cone face reaches no farther along its axis than its
+        // boundary, and round it no farther than its radius.
+        Surface::Cylinder { f, r } => ring_box(solid, chords, face, f.o, f.z, |_| *r),
+        Surface::Cone { f, r, slope } => {
+            ring_box(solid, chords, face, f.o, f.z, |h| (r + h * slope).abs())
+        }
+        Surface::Sphere { f, r } => whole(f.o, *r),
+        Surface::Torus { f, major, minor } => {
+            let mut b = Bounds::EMPTY;
+            for i in 0..3 {
+                let flat = (1.0 - f.z[i] * f.z[i]).max(0.0).sqrt() * major + minor;
+                b.low[i] = f.o[i] - flat;
+                b.high[i] = f.o[i] + flat;
+            }
+            b
+        }
+        Surface::Patch(p) => {
+            let mut b = Bounds::EMPTY;
+            for q in p.controls.iter().flatten() {
+                b.take(*q);
+            }
+            b
+        }
+        Surface::Revolution { curve, f, range } => {
+            let mut b = Bounds::EMPTY;
+            for i in 0..=64 {
+                let p =
+                    f.local(curve.point(range[0] + (range[1] - range[0]) * f64::from(i) / 64.0));
+                let r = p[0].hypot(p[1]);
+                let c = along(f.o, f.z, p[2]);
+                b.join(&whole(c, r * 1.01));
+            }
+            b
+        }
+    };
+    if face.loops.iter().all(Vec::is_empty) {
+        extra
+    } else {
+        // The surface's own box, no larger than the boundary's reach allows.
+        let grown = bounds.grown(bounds.size());
+        let mut out = extra.overlap(&grown);
+        out.join(&bounds);
+        out
+    }
+}
+
+fn ring_box(
+    solid: &Solid,
+    chords: &[Chords],
+    face: &Face,
+    o: V,
+    z: V,
+    radius: impl Fn(f64) -> f64,
+) -> Bounds {
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut take = |p: V| {
+        let h = dot(sub(p, o), z);
+        range = [range[0].min(h), range[1].max(h)];
+    };
+    for u in face.loops.iter().flatten() {
+        for p in &chords[u.edge].p {
+            take(*p);
+        }
+    }
+    for p in &face.points {
+        take(solid.vertices[*p].p);
+    }
+    let mut out = Bounds::EMPTY;
+    for h in range {
+        if h.is_finite() {
+            let (c, r) = (along(o, z, h), radius(h));
+            let flat = z.map(|z| (1.0 - z * z).max(0.0).sqrt() * r);
+            out.take(sub(c, flat));
+            out.take(add(c, flat));
+        }
+    }
+    out
+}
+
+impl Solid {
+    /// The vertex a use starts from and the one it ends at.
+    pub fn run(&self, u: Use) -> [usize; 2] {
+        let [a, b] = self.edges[u.edge].ends;
+        if u.forward { [a, b] } else { [b, a] }
+    }
+
+    /// The largest stored tolerance.
+    pub fn tolerance(&self) -> f64 {
+        self.vertices
+            .iter()
+            .map(|v| v.tol)
+            .chain(self.edges.iter().map(|e| e.tol))
+            .chain(self.faces.iter().map(|f| f.tol))
+            .fold(0.0, f64::max)
+    }
+
+    /// Drops the vertices and edges no face uses.
+    pub fn compact(&mut self) {
+        let mut edge_map = vec![usize::MAX; self.edges.len()];
+        let mut vertex_map = vec![usize::MAX; self.vertices.len()];
+        let mut edges = Vec::new();
+        let mut vertices = Vec::new();
+        for face in &mut self.faces {
+            for u in face.loops.iter_mut().flatten() {
+                if edge_map[u.edge] == usize::MAX {
+                    edge_map[u.edge] = edges.len();
+                    let mut e = self.edges[u.edge].clone();
+                    for end in &mut e.ends {
+                        if vertex_map[*end] == usize::MAX {
+                            vertex_map[*end] = vertices.len();
+                            vertices.push(self.vertices[*end]);
+                        }
+                        *end = vertex_map[*end];
+                    }
+                    edges.push(e);
+                }
+                u.edge = edge_map[u.edge];
+            }
+            for p in &mut face.points {
+                if vertex_map[*p] == usize::MAX {
+                    vertex_map[*p] = vertices.len();
+                    vertices.push(self.vertices[*p]);
+                }
+                *p = vertex_map[*p];
+            }
+        }
+        self.edges = edges;
+        self.vertices = vertices;
+    }
+
+    /// Joins the pieces of a cut edge again where nothing else meets them.
+    /// The later piece loses its uses and is dropped by [`Self::compact`].
+    pub fn join_edges(&mut self) {
+        let mut at: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.vertices.len()];
+        let mut users = vec![Vec::new(); self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push(i);
+                for v in self.edges[u.edge].ends {
+                    at[v].insert(u.edge);
+                }
+            }
+        }
+        for v in 0..self.vertices.len() {
+            let pair: Vec<usize> = at[v].iter().copied().collect();
+            let [a, b] = pair[..] else { continue };
+            let (one, two) = (&self.edges[a], &self.edges[b]);
+            if one.curve != two.curve || {
+                let (mut x, mut y) = (users[a].clone(), users[b].clone());
+                x.sort_unstable();
+                y.sort_unstable();
+                x != y
+            } {
+                continue;
+            }
+            // The piece that ends at the vertex, then the one that starts.
+            let (first, second) = if one.ends[1] == v && two.ends[0] == v {
+                (a, b)
+            } else if two.ends[1] == v && one.ends[0] == v {
+                (b, a)
+            } else {
+                continue;
+            };
+            let (p, q) = (self.edges[first].clone(), self.edges[second].clone());
+            let mut shift = p.range[1] - q.range[0];
+            if let Some(period) = p.curve.period() {
+                shift = (shift / period).round() * period;
+            } else {
+                shift = 0.0;
+            }
+            if (p.range[1] - q.range[0] - shift).abs() > 1e-6 * (1.0 + p.range[1].abs())
+                || p.ends[0] == q.ends[1]
+            {
+                continue;
+            }
+            self.edges[first].range = [p.range[0], q.range[1] + shift];
+            self.edges[first].ends = [p.ends[0], q.ends[1]];
+            self.edges[first].tol = p.tol.max(q.tol);
+            for face in &mut self.faces {
+                for row in &mut face.loops {
+                    if row.len() > 1 {
+                        row.retain(|u| u.edge != second);
+                    }
+                }
+            }
+            at[v].clear();
+            for w in q.ends {
+                if at[w].remove(&second) {
+                    at[w].insert(first);
+                }
+            }
+        }
+    }
+
+    /// The faces of each connected shell.
+    pub fn shells(&self) -> Vec<Vec<usize>> {
+        let mut group: Vec<usize> = (0..self.faces.len()).collect();
+        fn root(group: &mut [usize], mut i: usize) -> usize {
+            while group[i] != i {
+                group[i] = group[group[i]];
+                i = group[i];
+            }
+            i
+        }
+        let mut first = vec![usize::MAX; self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                if first[u.edge] == usize::MAX {
+                    first[u.edge] = i;
+                } else {
+                    let (a, b) = (root(&mut group, first[u.edge]), root(&mut group, i));
+                    group[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        let mut shells: Vec<Vec<usize>> = Vec::new();
+        let mut at = vec![usize::MAX; self.faces.len()];
+        for i in 0..self.faces.len() {
+            let r = root(&mut group, i);
+            if at[r] == usize::MAX {
+                at[r] = shells.len();
+                shells.push(Vec::new());
+            }
+            shells[at[r]].push(i);
+        }
+        shells
+    }
+
+    /// Gives each pair of faces round one wedge of material its own copy of an
+    /// edge that more than two faces use.
+    ///
+    /// A body that touches itself along an edge has no manifold boundary
+    /// there. Its material on either side of the edge has, so the boundary of
+    /// each wedge is closed by itself (Hoffmann, "Geometric and Solid
+    /// Modeling", 1989, chapter 2).
+    pub fn part_edges(&mut self) {
+        let mut users: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for (j, row) in face.loops.iter().enumerate() {
+                for (k, u) in row.iter().enumerate() {
+                    users[u.edge].push((i, j, k));
+                }
+            }
+        }
+        for edge in 0..users.len() {
+            let uses = users[edge].clone();
+            if uses.len() < 4 || !uses.len().is_multiple_of(2) {
+                continue;
+            }
+            let e = self.edges[edge].clone();
+            let t = e.range[0] + 0.437 * (e.range[1] - e.range[0]);
+            let (at, Some(axis)) = (e.curve.point(t), e.curve.tangent(t)) else {
+                continue;
+            };
+            let reach = 0.02 * dist(at, self.vertices[e.ends[0]].p).max(1e-3);
+            // The way into each face from the edge, and whether its material
+            // is met turning on or back about the edge.
+            let ways: Vec<(V, bool)> = uses
+                .iter()
+                .map(|&(i, j, k)| {
+                    let face = &self.faces[i];
+                    let n = face.surface.foot(at, None).normal;
+                    let n = if face.same { n } else { mul(n, -1.0) };
+                    let forward = face.loops[j][k].forward;
+                    let side = mul(cross(n, axis), if forward { 1.0 } else { -1.0 });
+                    let on = face.surface.foot(along(at, side, reach), None).uv;
+                    // The surface bends, so faces that leave the edge the
+                    // same way are told apart a little way out.
+                    let way = sub(face.surface.point(on), at);
+                    (way, dot(cross(axis, side), n) < 0.0)
+                })
+                .collect();
+            let first = ways[0].0;
+            let angle: Vec<f64> = ways
+                .iter()
+                .map(|(way, _)| turn(axis, first, *way).rem_euclid(std::f64::consts::TAU))
+                .collect();
+            let mut left: Vec<usize> = (0..uses.len()).filter(|k| ways[*k].1).collect();
+            // One wedge keeps the edge.
+            left.remove(0);
+            for a in left {
+                let Some(b) = (0..uses.len()).filter(|k| !ways[*k].1).min_by(|x, y| {
+                    let gap = |k: usize| (angle[k] - angle[a]).rem_euclid(std::f64::consts::TAU);
+                    gap(*x).total_cmp(&gap(*y))
+                }) else {
+                    continue;
+                };
+                self.edges.push(e.clone());
+                for k in [a, b] {
+                    let (i, j, k) = uses[k];
+                    self.faces[i].loops[j][k].edge = self.edges.len() - 1;
+                }
+            }
+        }
+    }
+
+    /// Every edge is used twice, once each way, and every loop closes.
+    pub fn check_closed(&self) -> Result<(), String> {
+        let mut uses = vec![[0usize; 2]; self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for row in &face.loops {
+                for (k, u) in row.iter().enumerate() {
+                    uses[u.edge][usize::from(u.forward)] += 1;
+                    let next = row[(k + 1) % row.len()];
+                    if self.run(*u)[1] != self.run(next)[0] {
+                        return Err(format!("a boundary of face {i} does not close"));
+                    }
+                }
+            }
+        }
+        match uses.iter().position(|u| *u != [1, 1] && *u != [0, 0]) {
+            Some(edge) => {
+                let e = &self.edges[edge];
+                Err(format!(
+                    "the edge at {:?} has {} faces on it",
+                    e.curve.point(e.middle()).map(|x| (x * 1e4).round() / 1e4),
+                    uses[edge][0] + uses[edge][1]
+                ))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Measures the edges and vertices that `fresh` names against their faces
+    /// and stores the largest gap of each with a tenth more. Returns the
+    /// largest value stored for them.
+    pub fn measure(
+        &mut self,
+        fresh: &dyn Fn(usize) -> bool,
+        dec: &mut Decider,
+    ) -> Result<f64, Refusal> {
+        let mut users = vec![Vec::new(); self.edges.len()];
+        for (i, face) in self.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push(i);
+            }
+        }
+        let mut largest = 0.0f64;
+        for (i, faces) in users.iter().enumerate() {
+            if faces.is_empty() || !fresh(i) {
+                continue;
+            }
+            dec.charge_work(20)?;
+            let e = &self.edges[i];
+            let mut gap = 0.0f64;
+            for &face in faces {
+                let surface = &self.faces[face].surface;
+                let mut seed = None;
+                for k in 0..=16 {
+                    let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
+                    let foot = surface.foot(e.curve.point(t), seed);
+                    if matches!(**surface, Surface::Patch(_)) {
+                        seed = Some(foot.uv);
+                    }
+                    gap = gap.max(foot.signed.abs());
+                }
+            }
+            let ends: [f64; 2] = std::array::from_fn(|k| {
+                dist(e.curve.point(e.range[k]), self.vertices[e.ends[k]].p)
+            });
+            let tol = (1.1 * gap + 1e-12).max(1e-9);
+            let ends_at = e.ends;
+            self.edges[i].tol = tol.max(if gap <= self.edges[i].tol {
+                self.edges[i].tol
+            } else {
+                0.0
+            });
+            largest = largest.max(self.edges[i].tol);
+            for k in 0..2 {
+                let v = &mut self.vertices[ends_at[k]];
+                v.tol = v.tol.max(1.1 * ends[k]).max(self.edges[i].tol);
+                largest = largest.max(v.tol);
+            }
+        }
+        Ok(largest)
+    }
+
+    /// Adds another solid's shells beside this one's.
+    pub fn append(&mut self, other: &Self) {
+        let (v, e) = (self.vertices.len(), self.edges.len());
+        self.vertices.extend(other.vertices.iter().copied());
+        self.edges.extend(other.edges.iter().map(|edge| Edge {
+            ends: edge.ends.map(|end| end + v),
+            ..edge.clone()
+        }));
+        self.faces.extend(other.faces.iter().map(|face| {
+            Face {
+                loops: face
+                    .loops
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|u| Use {
+                                edge: u.edge + e,
+                                forward: u.forward,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+                points: face.points.iter().map(|p| p + v).collect(),
+                ..face.clone()
+            }
+        }));
+    }
+
+    /// The placed image of a solid.
+    pub fn placed(&self, map: &super::geom::Map) -> Self {
+        let mirrors = map.mirrors();
+        Self {
+            vertices: self
+                .vertices
+                .iter()
+                .map(|v| Vertex {
+                    p: map.point(v.p),
+                    tol: v.tol,
+                })
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .map(|e| Edge {
+                    curve: Arc::new(map.curve(&e.curve)),
+                    ..e.clone()
+                })
+                .collect(),
+            faces: self
+                .faces
+                .iter()
+                .map(|f| {
+                    let (surface, image) = map.surface(&f.surface);
+                    Face {
+                        surface: Arc::new(surface),
+                        same: f.same == image,
+                        loops: f
+                            .loops
+                            .iter()
+                            .map(|row| {
+                                if mirrors {
+                                    row.iter()
+                                        .rev()
+                                        .map(|u| Use {
+                                            edge: u.edge,
+                                            forward: !u.forward,
+                                        })
+                                        .collect()
+                                } else {
+                                    row.clone()
+                                }
+                            })
+                            .collect(),
+                        ..f.clone()
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The angle of a direction about a normal, from another direction.
+pub(crate) fn turn(normal: V, from: V, to: V) -> f64 {
+    libm::atan2(dot(cross(from, to), normal), dot(from, to))
+}
+
+pub(crate) fn tangential(d: V, n: V) -> V {
+    let t = along(d, n, -dot(d, n));
+    if norm(t) > 0.0 { t } else { d }
+}

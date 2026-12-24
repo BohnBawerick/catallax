@@ -16,6 +16,8 @@ pub use crate::numerical::ImportError as Error;
 
 /// Default sampled native B-reps, with measured per-entity tolerances and repairs.
 pub mod admission;
+/// Features on an opened body, within its stored tolerances.
+pub mod edit;
 /// Measured, transactional repair of source topology.
 pub mod healing;
 /// Native source carriers and sampled UV fits, without certified-model authority.
@@ -524,6 +526,10 @@ impl TolerantFile {
     pub fn source_sha256(&self) -> &str {
         &self.source_sha256
     }
+    /// Millimetres per written length unit.
+    pub fn mm_per_unit(&self) -> &Rational {
+        &self.mm_per_unit
+    }
     /// Source solids followed by source surface models, as in StepFile.
     pub fn bodies(&self) -> &[TolerantBody] {
         &self.bodies
@@ -623,6 +629,7 @@ impl TolerantFile {
                 file.solids.push(crate::Solid {
                     name: body.name.clone(),
                     faces: shells.remove(0).faces,
+                    voids: Vec::new(),
                 });
             } else {
                 file.surface_models.push(crate::SurfaceModel {

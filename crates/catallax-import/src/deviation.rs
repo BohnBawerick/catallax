@@ -265,10 +265,12 @@ mod tests {
         let source = Solid {
             name: "solid".into(),
             faces: vec![before],
+            voids: Vec::new(),
         };
         let result = Solid {
             name: "solid".into(),
             faces: vec![after],
+            voids: Vec::new(),
         };
         let (bounds, records) =
             certify_incidence(&source, &result, PlanarRepairMethod::RefitPlanes).unwrap();
@@ -296,10 +298,12 @@ mod tests {
         let source = Solid {
             name: "solid".into(),
             faces: vec![before],
+            voids: Vec::new(),
         };
         let result = Solid {
             name: "solid".into(),
             faces: vec![after],
+            voids: Vec::new(),
         };
         let (bounds, records) =
             certify_incidence(&source, &result, PlanarRepairMethod::RefitPlanes).unwrap();
@@ -327,6 +331,7 @@ mod tests {
         let solid = |f| Solid {
             name: "#solid".into(),
             faces: vec![f],
+            voids: Vec::new(),
         };
         assert!(
             certify(&solid(a.clone()), &solid(reordered), &Rational::one())

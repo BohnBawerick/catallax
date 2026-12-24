@@ -241,7 +241,6 @@ fn parameters(
     edge: &NumericalEdge,
     curve: &BSplineCurve,
     sense: Sense,
-    chords: i64,
     dec: &mut Decider,
 ) -> Result<Vec<Rational>, Refusal> {
     let mut interval = edge.parameters.clone();
@@ -260,9 +259,9 @@ fn parameters(
     let breaks: Vec<_> = breaks.into_iter().collect();
     let mut points = Vec::new();
     for span in breaks.windows(2) {
-        for i in 0..chords {
+        for i in 0..SUBDIVISIONS {
             dec.charge_work(1)?;
-            let share = Rational::from_ratio(i, chords).unwrap();
+            let share = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
             points.push(&span[0] + &(&share * &(&span[1] - &span[0])));
         }
     }
@@ -382,28 +381,8 @@ pub(super) fn check_loops(
                 .is_some_and(|edge| analytic::is_conic(&edge.curve))
         }));
     if analytic_family {
-        // The lines between a wall's corners are not its boundary where an
-        // edge has its own curve there. The walk below reads that curve.
-        match face.surface {
-            Surface::Cylinder(_) => analytic::check_band(face, edges, dec)?,
-            Surface::EllipticCylinder(_) => {}
-            _ => analytic::check_loops(face, edges, tolerance, ends, dec)?,
-        }
+        analytic::check_loops(face, edges, tolerance, ends, dec)?;
     }
-    on_finer_chords(dec, |chords, dec| {
-        check_native_chords(face_index, face, edges, index, analytic_family, chords, dec)
-    })
-}
-
-fn check_native_chords(
-    face_index: usize,
-    face: &NumericalFace,
-    edges: &[NumericalEdge],
-    index: &Index<'_>,
-    analytic_family: bool,
-    chords: i64,
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
     let mut sampled = face.clone();
     sampled.loops.clear();
     for (row, boundary) in face.loops.iter().enumerate() {
@@ -413,7 +392,7 @@ fn check_native_chords(
                 .get(trim.edge)
                 .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
             if let Some(curve) = index.get(face_index, row, use_index) {
-                let ts = parameters(edge, curve, trim.sense, chords, dec)?;
+                let ts = parameters(edge, curve, trim.sense, dec)?;
                 let mut previous = trim.uv[0].clone();
                 for t in &ts[1..] {
                     let at = if t == ts.last().unwrap() {
@@ -439,12 +418,12 @@ fn check_native_chords(
                     [&edge.parameters[1], &edge.parameters[0]]
                 };
                 let mut previous = trim.uv[0].clone();
-                for i in 1..=chords {
+                for i in 1..=SUBDIVISIONS {
                     dec.charge_work(1)?;
-                    let at = if i == chords {
+                    let at = if i == SUBDIVISIONS {
                         trim.uv[1].clone()
                     } else {
-                        let share = Rational::from_ratio(i, chords).unwrap();
+                        let share = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
                         let t = a + &(&share * &(b - a));
                         let p = crate::numerical::curve_at(&edge.curve, &t, dec)?
                             .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?;

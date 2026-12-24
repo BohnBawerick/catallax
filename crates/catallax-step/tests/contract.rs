@@ -203,11 +203,9 @@ fn an_assembly_leaf_with_a_void_shell_is_refused_before_writing() {
 
     let (model, body) = void_block();
     let (file, _, _) = export(&model, &[body], &options(17));
-    assert!(matches!(
-        catallax_import::read_step(&file),
-        Err(catallax_import::ImportRefusal::Unsupported { type_name, .. })
-            if type_name == "BREP_WITH_VOIDS"
-    ));
+    // The part alone reads back, with its hollow after the six outer faces.
+    let read = catallax_import::read_step(&file).unwrap();
+    assert_eq!(read.solids[0].voids, [6]);
     let assembly = Assembly {
         root: 0,
         products: vec![

@@ -84,11 +84,6 @@ pub(super) fn uv(
     dec: &mut Decider,
 ) -> Result<[Rational; 2], Refusal> {
     let [x, y, z] = local(&cone.apex, &cone.axis, &cone.ref_dir, p)?;
-    // At the apex every angle is the same point, so the use keeps its own.
-    // The written apex is a decimal rounding away from the exact one.
-    if previous[1].is_zero() {
-        return Ok(previous.clone());
-    }
     Ok([angle(&x, &y, &previous[0], dec)?, z.mid()])
 }
 

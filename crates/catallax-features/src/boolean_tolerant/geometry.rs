@@ -89,32 +89,6 @@ pub(super) enum Implicit {
         major: f64,
         minor: f64,
     },
-    /// A cone's nappe, by the sine and cosine of its half angle. `least` is
-    /// the smallest radius the face has round the axis.
-    Cone {
-        apex: V,
-        axis: V,
-        sin: f64,
-        cos: f64,
-        least: f64,
-    },
-    Sphere {
-        centre: V,
-        radius: f64,
-    },
-    /// An elliptical wall: two unit directions across the axis, along the
-    /// longer and the shorter half width.
-    Elliptic {
-        origin: V,
-        axis: V,
-        across: [V; 2],
-        half: [f64; 2],
-    },
-    /// A finite spline carrier as a signed distance: the distance to its
-    /// nearest point, with the sign of the side its natural normal is on.
-    /// Next to the carrier it is the distance along that normal, so the
-    /// surface goes on smoothly for a little way past its own border.
-    Patch(std::sync::Arc<Local>),
     /// A spline carrier read near a point: the distance along its natural
     /// normal from the nearest point of the finite carrier. Only for local
     /// steps beside a section a certified record has already found.
@@ -210,48 +184,6 @@ impl Local {
         self.radius
     }
 
-    /// A reading of a whole carrier for a cut in the face it holds, with the
-    /// least radius of curvature taken from the turn of its normal between
-    /// neighbouring seeds.
-    pub(super) fn whole(
-        support: &catallax_shapes::SplineSupport,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let mut local = Self::of(support, 1.0, dec)?;
-        dec.charge_work(local.seeds.len() as u64)?;
-        let mut low = [f64::INFINITY; 3];
-        let mut high = [f64::NEG_INFINITY; 3];
-        let mut normals = Vec::with_capacity(local.seeds.len());
-        for (uv, point) in &local.seeds {
-            for axis in 0..3 {
-                low[axis] = low[axis].min(point[axis]);
-                high[axis] = high[axis].max(point[axis]);
-            }
-            let [_, du, dv] = local.surface.jet(*uv);
-            normals.push(unit(cross(du, dv)));
-        }
-        let size = distance(low, high);
-        let mut least = size;
-        for (pair, turn) in local.seeds.windows(2).zip(normals.windows(2)) {
-            if let [Some(a), Some(b)] = turn {
-                let bend = distance(*a, *b);
-                if bend > 1e-9 && bend < 1.0 {
-                    least = least.min(distance(pair[0].1, pair[1].1) / bend);
-                }
-            }
-        }
-        local.radius = least.max(size / 200.0);
-        Ok(local)
-    }
-
-    pub(super) fn domain(&self) -> [[f64; 2]; 2] {
-        self.domain
-    }
-
-    pub(super) fn point(&self, uv: [f64; 2]) -> V {
-        self.surface.point(uv)
-    }
-
     /// The nearest place of the finite carrier to `p`, its point and its
     /// unit natural normal.
     pub(super) fn foot(&self, p: V) -> Option<([f64; 2], V, V)> {
@@ -284,39 +216,6 @@ impl Local {
         let [q, du, dv] = self.surface.jet(uv);
         Some((uv, q, unit(cross(du, dv))?))
     }
-}
-
-/// The point of an ellipse about the origin nearest `q`, by halving on the
-/// one unknown of its normal line (Eberly, "Distance from a point to an
-/// ellipse", 2013).
-fn ellipse_foot([a, b]: [f64; 2], q: [f64; 2]) -> [f64; 2] {
-    let p = q.map(f64::abs);
-    let at = |t: f64| [a * a * p[0] / (t + a * a), b * b * p[1] / (t + b * b)];
-    let level = |t: f64| {
-        let [x, y] = at(t);
-        (x / a).powi(2) + (y / b).powi(2) - 1.0
-    };
-    let foot = if p[1] <= 0.0 && p[0] < (a * a - b * b) / a {
-        // Inside, on the long axis: the foot is off that axis.
-        let x = a * a * p[0] / (a * a - b * b);
-        [x, b * (1.0 - (x / a).powi(2)).max(0.0).sqrt()]
-    } else {
-        let mut low = -b * b + b * p[1];
-        let mut high = -b * b + libm::hypot(a * p[0], b * p[1]);
-        for _ in 0..200 {
-            let middle = 0.5 * (low + high);
-            if middle <= low || middle >= high {
-                break;
-            }
-            if level(middle) > 0.0 {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        at(0.5 * (low + high))
-    };
-    [foot[0].copysign(q[0]), foot[1].copysign(q[1])]
 }
 
 impl Implicit {
@@ -355,50 +254,6 @@ impl Implicit {
         })
     }
 
-    /// [`Self::read`], with cones, spheres and spline carriers too.
-    pub(super) fn read_any(surface: &Surface, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
-        Ok(match surface {
-            Surface::Cone(cone) => match unit(vector64(&cone.axis, dec)?) {
-                Some(axis) => {
-                    let slope = number(&cone.slope, dec)?;
-                    let cos = 1.0 / libm::hypot(1.0, slope);
-                    Some(Self::Cone {
-                        apex: point64(&cone.apex, dec)?,
-                        axis,
-                        sin: slope * cos,
-                        cos,
-                        least: f64::INFINITY,
-                    })
-                }
-                None => None,
-            },
-            Surface::Sphere(sphere) => Some(Self::Sphere {
-                centre: point64(&sphere.center, dec)?,
-                radius: number(&sphere.radius, dec)?,
-            }),
-            Surface::EllipticCylinder(wall) => {
-                let axis = unit(vector64(&wall.axis, dec)?);
-                let major = unit(vector64(&wall.major_dir, dec)?);
-                match axis.zip(major) {
-                    Some((axis, major)) => Some(Self::Elliptic {
-                        origin: point64(&wall.origin, dec)?,
-                        axis,
-                        across: [major, cross(axis, major)],
-                        half: [
-                            number(&wall.major_sq, dec)?.sqrt(),
-                            number(&wall.minor_sq, dec)?.sqrt(),
-                        ],
-                    }),
-                    None => None,
-                }
-            }
-            Surface::BSpline(support) => Some(Self::Patch(std::sync::Arc::new(Local::whole(
-                support, dec,
-            )?))),
-            _ => Self::read(surface, dec)?,
-        })
-    }
-
     /// Height along the axis and the vector across it, from `origin`.
     fn about(origin: V, axis: V, p: V) -> (f64, V) {
         let from = sub(p, origin);
@@ -423,41 +278,6 @@ impl Implicit {
                 let (height, across) = Self::about(*centre, *axis, p);
                 libm::hypot(norm(across) - major, height) - minor
             }
-            Self::Cone {
-                apex,
-                axis,
-                sin,
-                cos,
-                ..
-            } => {
-                let (height, across) = Self::about(*apex, *axis, p);
-                norm(across) * cos - height * sin
-            }
-            Self::Sphere { centre, radius } => distance(p, *centre) - radius,
-            Self::Elliptic {
-                origin,
-                across,
-                half,
-                ..
-            } => {
-                let from = sub(p, *origin);
-                let q = [dot(from, across[0]), dot(from, across[1])];
-                let foot = ellipse_foot(*half, q);
-                let away = libm::hypot(q[0] - foot[0], q[1] - foot[1]);
-                let level = (q[0] / half[0]).powi(2) + (q[1] / half[1]).powi(2) - 1.0;
-                away.copysign(level)
-            }
-            Self::Patch(local) => local.foot(p).map_or(f64::NAN, |(_, q, normal)| {
-                let along = dot(sub(p, q), normal);
-                let away = distance(p, q);
-                // A hundredth of a millimetre past the border the distance
-                // is still read along the normal.
-                if away <= 0.01 {
-                    along
-                } else {
-                    away.copysign(along)
-                }
-            }),
             Self::Local(local) => local
                 .foot(p)
                 .map_or(f64::NAN, |(_, q, normal)| dot(sub(p, q), normal)),
@@ -480,64 +300,8 @@ impl Implicit {
                 let outward = unit(across)?;
                 unit(add(mul(outward, norm(across) - major), mul(*axis, height)))
             }
-            Self::Cone {
-                apex,
-                axis,
-                sin,
-                cos,
-                ..
-            } => {
-                let outward = unit(Self::about(*apex, *axis, p).1)?;
-                Some(sub(mul(outward, *cos), mul(*axis, *sin)))
-            }
-            Self::Sphere { centre, .. } => unit(sub(p, *centre)),
-            Self::Elliptic {
-                origin,
-                across,
-                half,
-                ..
-            } => {
-                let from = sub(p, *origin);
-                let foot = ellipse_foot(*half, [dot(from, across[0]), dot(from, across[1])]);
-                unit(add(
-                    mul(across[0], foot[0] / (half[0] * half[0])),
-                    mul(across[1], foot[1] / (half[1] * half[1])),
-                ))
-            }
-            Self::Local(local) | Self::Patch(local) => local.foot(p).map(|(_, _, normal)| normal),
+            Self::Local(local) => local.foot(p).map(|(_, _, normal)| normal),
         }
-    }
-
-    /// The two directions a cone's surface shares, at its apex, with the
-    /// plane square to `normal`: the unit vectors in the plane at the cone's
-    /// half angle to its axis. `None` where the plane only touches the apex.
-    pub(super) fn branches(&self, normal: V) -> Option<[V; 2]> {
-        let Self::Cone { axis, cos, .. } = self else {
-            return None;
-        };
-        let along = sub(*axis, mul(normal, dot(*axis, normal)));
-        let share = cos / norm(along);
-        let aside = (1.0 - share * share).max(0.0).sqrt();
-        let along = unit(along)?;
-        (aside > FLATTEST).then(|| {
-            [aside, -aside].map(|out| add(mul(along, share), mul(cross(normal, along), out)))
-        })
-    }
-
-    /// The surface `by` out along its normals, where that is a surface of the
-    /// same kind. Any other is returned as it is.
-    pub(super) fn offset(&self, by: f64) -> Self {
-        let mut made = self.clone();
-        match &mut made {
-            Self::Plane { origin, normal } => *origin = add(*origin, mul(*normal, by)),
-            Self::Cylinder { radius, .. } | Self::Sphere { radius, .. } => *radius += by,
-            Self::Torus { minor, .. } => *minor += by,
-            Self::Cone {
-                apex, axis, sin, ..
-            } => *apex = sub(*apex, mul(*axis, by / *sin)),
-            Self::Elliptic { .. } | Self::Local(_) | Self::Patch(_) => {}
-        }
-        made
     }
 
     /// The smallest radius of curvature of the surface, for the step of a
@@ -547,36 +311,21 @@ impl Implicit {
             Self::Plane { .. } => None,
             Self::Cylinder { radius, .. } => Some(*radius),
             Self::Torus { minor, .. } => Some(*minor),
-            Self::Cone { least, .. } => Some(*least),
-            Self::Sphere { radius, .. } => Some(*radius),
-            Self::Elliptic { half, .. } => Some(half[1] * half[1] / half[0]),
-            Self::Local(local) | Self::Patch(local) => Some(local.radius),
+            Self::Local(local) => Some(local.radius),
         }
     }
 }
 
 /// A curve over its own parameter.
 pub(super) enum Path {
-    Line {
-        origin: V,
-        direction: V,
-    },
+    Line { origin: V, direction: V },
     Circle(Circle64),
-    /// The centre and the two semi-axes, the longer one first.
-    Ellipse {
-        centre: V,
-        x: V,
-        y: V,
-    },
-    Spline {
-        curve: Curve64,
-        speed: f64,
-    },
+    Spline { curve: Curve64, speed: f64 },
 }
 
 impl Path {
-    /// The reading of a line, a circle, an ellipse or a spline. `None` for
-    /// any other curve.
+    /// The reading of a line, a circle or a spline. `None` for any other
+    /// curve.
     pub(super) fn read(curve: &Curve, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
         Ok(match curve {
             Curve::Line(line) => Some(Self::Line {
@@ -584,18 +333,6 @@ impl Path {
                 direction: vector64(&line.dir, dec)?,
             }),
             Curve::Circle(circle) => Some(Self::Circle(Circle64::new(circle, dec)?)),
-            Curve::Ellipse(ellipse) => {
-                let major = unit(vector64(&ellipse.major_dir, dec)?);
-                let normal = unit(vector64(&ellipse.normal, dec)?);
-                match (major, normal) {
-                    (Some(major), Some(normal)) => Some(Self::Ellipse {
-                        centre: point64(&ellipse.center, dec)?,
-                        x: mul(major, number(&ellipse.major_sq, dec)?.sqrt()),
-                        y: mul(cross(normal, major), number(&ellipse.minor_sq, dec)?.sqrt()),
-                    }),
-                    _ => None,
-                }
-            }
             Curve::BSpline(spline) => {
                 // The derivative of a spline lies in the hull of its
                 // control differences over their knot spans (de Boor, "A
@@ -644,10 +381,6 @@ impl Path {
         match self {
             Self::Line { origin, direction } => add(*origin, mul(*direction, t)),
             Self::Circle(circle) => circle.point(t),
-            Self::Ellipse { centre, x, y } => {
-                let (sin, cos) = libm::sincos(t);
-                add(*centre, add(mul(*x, cos), mul(*y, sin)))
-            }
             Self::Spline { curve, .. } => curve.point(t),
         }
     }
@@ -660,10 +393,6 @@ impl Path {
             Self::Circle(circle) => {
                 let (sin, cos) = libm::sincos(t);
                 std::array::from_fn(|i| circle.radius * (circle.y[i] * cos - circle.x[i] * sin))
-            }
-            Self::Ellipse { x, y, .. } => {
-                let (sin, cos) = libm::sincos(t);
-                sub(mul(*y, cos), mul(*x, sin))
             }
             Self::Spline { curve, .. } => {
                 let h = (hi - lo).abs() * 1e-5;
@@ -678,7 +407,6 @@ impl Path {
         match self {
             Self::Line { direction, .. } => norm(*direction),
             Self::Circle(circle) => circle.radius,
-            Self::Ellipse { x, .. } => norm(*x),
             Self::Spline { speed, .. } => *speed,
         }
     }
@@ -710,15 +438,14 @@ impl Path {
                 }
                 best
             }
-            Self::Ellipse { .. } | Self::Spline { .. } => {
+            Self::Spline { curve, speed } => {
                 // Samples, then a golden-section search round the best one.
                 // A point much farther off than the samples are apart is
                 // given its distance to the nearest sample, less what the
                 // curve can stray between two samples: a lower bound, which
                 // is what a clearance is compared by.
                 const SAMPLES: usize = 64;
-                let speed = self.speed();
-                let at = |t: f64| distance(p, self.point(t));
+                let at = |t: f64| distance(p, curve.point(t));
                 let mut best = (f64::INFINITY, lo);
                 for i in 0..=SAMPLES {
                     let t = lo + (hi - lo) * i as f64 / SAMPLES as f64;
@@ -857,10 +584,10 @@ pub(super) fn meetings(
         )
     };
 
-    let evaluations = std::cell::Cell::new(0u64);
+    let mut evaluations = 0u64;
     let mut charge = || -> Result<(), Refusal> {
-        evaluations.set(evaluations.get() + 1);
-        if evaluations.get().is_multiple_of(8) {
+        evaluations += 1;
+        if evaluations.is_multiple_of(8) {
             dec.charge_work(1)?;
         }
         Ok(())
@@ -900,12 +627,6 @@ pub(super) fn meetings(
             || reach < 0.25 * margin
             || middle <= from
             || middle >= to
-            // A search this long is a curve that lies in the surface. Read
-            // it at a few places instead of halving it down to the margin.
-            || (evaluations.get() > 20_000
-                && (0..=8).all(|i| {
-                    signed_at(from + (to - from) * f64::from(i) / 8.0).abs() <= margin
-                }))
         {
             None
         } else {

@@ -344,7 +344,10 @@ pub(crate) fn prepare(
         };
         for edge in face.loops.iter().flat_map(|b| &b.edges) {
             checkpoint(&mut dec)?;
-            if matches!(edge.curve, Curve::Circle(..) | Curve::Ellipse(..)) {
+            if matches!(
+                edge.curve,
+                Curve::Circle(..) | Curve::Ellipse(..) | Curve::Hyperbola(..)
+            ) {
                 return Err(
                     "exact planar incidence repair requires line or spline boundaries".into(),
                 );

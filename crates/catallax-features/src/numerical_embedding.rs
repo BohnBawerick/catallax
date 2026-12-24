@@ -740,7 +740,7 @@ fn piecewise<const D: usize>(
     Ok(concatenate(pieces))
 }
 
-pub(crate) fn piecewise_quartic<const D: usize>(
+fn piecewise_quartic<const D: usize>(
     parameters: &[f64],
     values: &[[f64; D]],
     breaks: &[usize],

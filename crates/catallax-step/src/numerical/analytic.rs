@@ -294,18 +294,9 @@ pub(super) fn rounded_native_surface(
         Surface::EllipticCylinder(cylinder) => ellipses::surface(w, key, cylinder),
         Surface::Sphere(sphere) => spheres::rounded(w, key, sphere),
         Surface::Torus(torus) => toroids::rounded(w, key, torus),
-        Surface::Cone(cone) => {
-            // A cone's semi-angle turns its surface as a direction does.
-            let (id, surface, parameters) = cones::rounded(w, key, cone)?;
-            w.direction_error = w
-                .direction_error
-                .clone()
-                .max(parameters.angle_rounding_error);
-            Ok((id, surface))
-        }
         _ => Err(bad(
             "unsupported",
-            "native curved STEP needs a cylinder, cone, sphere or ring torus",
+            "native curved STEP needs a cylinder, sphere or ring torus",
         )),
     }
 }

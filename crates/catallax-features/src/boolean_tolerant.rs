@@ -131,15 +131,12 @@ pub(crate) mod finite;
 mod geometry;
 mod operand;
 mod regions;
-mod result;
 mod section;
-pub mod stock;
 
 use crate::numerical_embedding::{CarriedUse, Handover, definition_from_handover};
 use geometry::{FLATTEST, Meeting, Path, V, distance, meetings, unit};
-use operand::{ChartJoins, Operand, Place};
+use operand::{Operand, Place};
 use regions::{Cuts, Rail, Region};
-use stock::Stock;
 
 const CHART_JOIN: f64 = 1e-9;
 
@@ -173,21 +170,9 @@ struct Settings {
     tolerance: Rational,
     /// Rule T2's fit target in millimetres.
     target: f64,
-    /// Whether the edges' tolerances are the stored measurements of the
-    /// body, not proofs made for this Boolean.
-    measured: bool,
 }
 
 impl Settings {
-    /// Which edges between two charts are no edges of the body.
-    fn joins(&self) -> ChartJoins {
-        if self.measured {
-            ChartJoins::Seams
-        } else {
-            ChartJoins::CylinderRulings
-        }
-    }
-
     /// What a fitted curve two faces share may stray from the curve it
     /// samples.
     ///
@@ -370,11 +355,6 @@ pub(crate) struct CertifiedSections {
 /// entities, and `origins` gives the origins of a face of the source by its
 /// key. `certified` holds the finite sections of fitted faces the tool may
 /// reach.
-///
-/// A body Catallax fitted itself has its edges proved, as rules 3 and 4 say.
-/// An imported body was measured once when it was opened, and a cone or a
-/// sphere has no edge proof here: such a pair is cut on the stored
-/// tolerances ([`measured`]).
 pub(crate) fn boolean(
     source: &NumericalBody,
     tool: &[ToolShell],
@@ -384,184 +364,9 @@ pub(crate) fn boolean(
     certified: Option<&CertifiedSections>,
     dec: &mut Decider,
 ) -> Result<Built, Refusal> {
-    let unproved = |definition: &NumericalDefinition| {
-        definition
-            .faces
-            .iter()
-            .any(|face| matches!(face.surface, Surface::Cone(_) | Surface::Sphere(_)))
-    };
-    let stock = Stock::from(source);
-    if source.options().vertex_tolerance_mm.is_some()
-        || unproved(source.definition())
-        || tool.iter().any(|shell| unproved(&shell.definition))
-    {
-        return measured(&stock, tool, kind, key, origins, dec);
+    for face in &source.definition().faces {
+        check_carrier(&face.surface)?;
     }
-    match combine(
-        &stock,
-        Some(source),
-        tool,
-        kind,
-        key,
-        origins,
-        certified,
-        None,
-        None,
-        dec,
-    )? {
-        Combined::Built(built) => Ok(built),
-        _ => unreachable!("the tool is not a round one"),
-    }
-}
-
-/// Where a round tool and a body meet, before the tool's seams are used.
-pub(crate) struct Sections {
-    /// Points where an edge of one goes through a face of the other.
-    pub ends: Vec<V>,
-    /// The curves on the tool's round faces.
-    pub curves: Vec<Vec<V>>,
-    /// The directions two curves leave the point of a cone of the tool in.
-    /// They have to be in different charts of the cone.
-    pub branches: Vec<[V; 2]>,
-}
-
-/// A round tool, whose seams can be anywhere round its axis.
-pub(crate) struct Round<'a> {
-    /// The tool with its seams turned by an angle.
-    pub tool: &'a dyn Fn(f64) -> Result<ToolShell, Refusal>,
-    /// How far the seams have to turn to be clear of what the bodies share.
-    pub seam: &'a dyn Fn(&Sections) -> Option<f64>,
-}
-
-/// What [`combine`] comes to.
-enum Combined {
-    Built(Built),
-    /// The tool's seams have to be turned by this angle first.
-    Turned(f64),
-}
-
-/// The Boolean with a round tool.
-///
-/// A seam is a line of the chart and no edge of the body, so where the two
-/// bodies meet does not depend on it. The curves they share are found first,
-/// and the seams are then put clear of every end of those curves and of every
-/// point where one of them runs along a seam.
-pub(crate) fn measured_round(
-    stock: &Stock<'_>,
-    round: &Round<'_>,
-    kind: BooleanKind,
-    key: &str,
-    origins: &dyn Fn(&str) -> Vec<Origin>,
-    dec: &mut Decider,
-) -> Result<Built, Refusal> {
-    let mut turn = None;
-    loop {
-        let tool = (round.tool)(turn.unwrap_or(0.0))?;
-        match near_tool(
-            stock,
-            &[tool],
-            Some((round, turn.is_some())),
-            kind,
-            key,
-            origins,
-            dec,
-        )? {
-            Combined::Built(built) => return Ok(built),
-            Combined::Turned(by) => turn = Some(by),
-        }
-    }
-}
-
-/// The Boolean of a body whose edges have stored, measured tolerances.
-///
-/// Every decision is taken against those tolerances. Only the faces that
-/// reach the tool are read. The result is written straight into a
-/// definition, and admission measures its edges once.
-pub(crate) fn measured(
-    stock: &Stock<'_>,
-    tool: &[ToolShell],
-    kind: BooleanKind,
-    key: &str,
-    origins: &dyn Fn(&str) -> Vec<Origin>,
-    dec: &mut Decider,
-) -> Result<Built, Refusal> {
-    match near_tool(stock, tool, None, kind, key, origins, dec)? {
-        Combined::Built(built) => Ok(built),
-        _ => unreachable!("the tool is not a round one"),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn near_tool(
-    stock: &Stock<'_>,
-    tool: &[ToolShell],
-    round: Option<(&Round<'_>, bool)>,
-    kind: BooleanKind,
-    key: &str,
-    origins: &dyn Fn(&str) -> Vec<Origin>,
-    dec: &mut Decider,
-) -> Result<Combined, Refusal> {
-    let mut near = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    for shell in tool {
-        for edge in &shell.definition.edges {
-            dec.charge_work(1)?;
-            let Some(path) = Path::read(&edge.curve, dec)? else {
-                continue;
-            };
-            let range = edge.parameters.each_ref().map(Rational::to_f64_nearest);
-            // Wider than any box the search puts round the same edge: that
-            // of a closed run is over its whole turn.
-            let slack = 0.1 + 0.1 * path.speed() * (range[1] - range[0]).abs();
-            let [low, high] = section::path_box(&path, range, slack);
-            for axis in 0..3 {
-                near[0][axis] = near[0][axis].min(low[axis]);
-                near[1][axis] = near[1][axis].max(high[axis]);
-            }
-        }
-        // A tool's round face can stand out past its edges.
-        if shell.definition.faces.iter().any(|face| {
-            matches!(
-                face.surface,
-                Surface::Sphere(_) | Surface::Torus(_) | Surface::BSpline(_)
-            )
-        }) {
-            near = [[f64::NEG_INFINITY; 3], [f64::INFINITY; 3]];
-        }
-    }
-    match combine(
-        stock,
-        None,
-        tool,
-        kind,
-        key,
-        origins,
-        None,
-        Some(&near),
-        round,
-        dec,
-    ) {
-        // The side of a part the tool does not cross is read with a ray
-        // through the whole body.
-        Err(refusal) if refusal.code == "boolean.tolerant-side" => combine(
-            stock, None, tool, kind, key, origins, None, None, round, dec,
-        ),
-        result => result,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn combine(
-    stock: &Stock<'_>,
-    proved: Option<&NumericalBody>,
-    tool: &[ToolShell],
-    kind: BooleanKind,
-    key: &str,
-    origins: &dyn Fn(&str) -> Vec<Origin>,
-    certified: Option<&CertifiedSections>,
-    near: Option<&[V; 2]>,
-    round: Option<(&Round<'_>, bool)>,
-    dec: &mut Decider,
-) -> Result<Combined, Refusal> {
     // The tool's shells as one table.
     let mut tool_definition = NumericalDefinition {
         name: String::new(),
@@ -598,76 +403,38 @@ fn combine(
             tool_origins.insert(face.as_str(), found);
         }
     }
-    let floor = stock.floor_mm.to_f64_nearest();
-    let fit = tolerance::own_fitted(&stock.floor_mm, None).target_mm;
-    let bounds = match proved {
-        Some(source) => {
-            let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
-            // New edges on certified sections are long fitted curves on
-            // fitted faces; their proofs start each cell near the depth its
-            // neighbour needed.
-            Some(if certified.is_some() {
-                bounds.sectioned()
-            } else {
-                bounds
-            })
-        }
-        None => None,
-    };
-    let (mut target, tool) = if let Some((source, bounds)) = proved.zip(bounds.as_ref()) {
-        let tool_bounds = Ball::with_series_reciprocals(|| {
-            catallax_topology::numerical::boolean_operand_bounds(
-                &tool_definition,
-                &tool_natives,
-                &source.tolerances().cap_mm,
-                dec,
-            )
-        })?;
-        (
-            Operand::read(
-                stock.definition,
-                stock.native_trims,
-                &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
-                ChartJoins::CylinderRulings,
-                dec,
-            )?,
-            Operand::read(
-                &tool_definition,
-                &tool_natives,
-                &|key| tool_bounds[key].to_f64_nearest().next_up(),
-                ChartJoins::CylinderRulings,
-                dec,
-            )?,
-        )
+    let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
+    // New edges on certified sections are long fitted curves on fitted
+    // faces; their proofs start each cell near the depth its neighbour needed.
+    let bounds = if certified.is_some() {
+        bounds.sectioned()
     } else {
-        // An embedded tool's fitted edges are within the fit target, and its
-        // lines and circles are exact.
-        let fitted: BTreeSet<&str> = tool_definition
-            .edges
-            .iter()
-            .filter(|edge| matches!(edge.curve, catallax_shapes::Curve::BSpline(_)))
-            .map(|edge| edge.key.as_str())
-            .collect();
-        let target = fit.to_f64_nearest();
-        (
-            Operand::read_near(
-                stock.definition,
-                stock.native_trims,
-                &|key| stock.edge_tolerance(key),
-                ChartJoins::Seams,
-                near,
-                dec,
-            )?,
-            Operand::read_near(
-                &tool_definition,
-                &tool_natives,
-                &|key| if fitted.contains(key) { target } else { 0.0 },
-                ChartJoins::Seams,
-                None,
-                dec,
-            )?,
-        )
+        bounds
     };
+    let tool_bounds = Ball::with_series_reciprocals(|| {
+        catallax_topology::numerical::boolean_operand_bounds(
+            &tool_definition,
+            &tool_natives,
+            &source.tolerances().cap_mm,
+            dec,
+        )
+    })?;
+    let floor = source.tolerances().floor_mm.to_f64_nearest();
+    let mut target = Operand::read(
+        source.definition(),
+        source.native_trims(),
+        &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
+        operand::ChartJoins::CylinderRulings,
+        dec,
+    )?;
+    let tool = Operand::read(
+        &tool_definition,
+        &tool_natives,
+        &|key| tool_bounds[key].to_f64_nearest().next_up(),
+        operand::ChartJoins::CylinderRulings,
+        dec,
+    )?;
+    let fit = tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm;
     let operands = [&target, &tool];
 
     let widest = operands
@@ -704,14 +471,7 @@ fn combine(
     }
     let settings = Settings {
         floor,
-        // The flattest crossing of a measured edge is not worth looking for
-        // across a whole part.
-        reach: if proved.is_some() {
-            4.0 * (widest + floor) / FLATTEST
-        } else {
-            (4.0 * (widest + floor) / FLATTEST).min(40.0 * (widest + 1e-5))
-        },
-        measured: proved.is_none(),
+        reach: 4.0 * (widest + floor) / FLATTEST,
         size,
         target: fit.to_f64_nearest(),
         tolerance: fit,
@@ -719,7 +479,7 @@ fn combine(
 
     let mut found = section::Certified::default();
     if let Some(certified) = certified {
-        target.localise(stock.definition, &certified.faces, certified.radius, dec)?;
+        target.localise(source.definition(), &certified.faces, certified.radius, dec)?;
         let face_of = |key: &str| {
             target
                 .faces
@@ -765,39 +525,12 @@ fn combine(
         }
     }
     let operands = [&target, &tool];
-    let trace = |what: &str| {
-        if std::env::var_os("BORE_DEBUG").is_some() {
-            eprintln!(
-                "DEBUG stage {what} {}",
-                catallax_numbers::current_operation_work().used
-            )
-        }
-    };
-    trace("read");
     let contacts = section::contacts(operands, &settings, dec)?;
     let physical = section::crossings(operands, &contacts, &found, &settings, dec)?;
-    trace("crossings");
     let mut traces = section::physical_traces(operands, &physical, &found, &settings, dec)?;
-    trace("traces");
     section::unseen(operands, &contacts, &found, &mut traces, &settings, dec)?;
-    trace("unseen");
-    if let Some((round, false)) = round
-        && let Some(turn) = (round.seam)(&section::sections(&tool, &physical, &traces))
-    {
-        return Ok(Combined::Turned(turn));
-    }
-    let touched = |operand: &Operand, side: Side| -> Option<BTreeSet<usize>> {
-        settings.measured.then(|| {
-            traces
-                .iter()
-                .flat_map(|trace| operand.charts(trace.faces[side as usize]).iter().copied())
-                .collect()
-        })
-    };
-    let cut_faces = [touched(&target, Side::Target), touched(&tool, Side::Tool)];
-    let [target_faces, tool_faces] = cut_faces;
-    let target = target.unseamed(target_faces, floor, dec)?;
-    let tool = tool.unseamed(tool_faces, floor, dec)?;
+    let target = target.unseamed(floor, dec)?;
+    let tool = tool.unseamed(floor, dec)?;
     let operands = [&target, &tool];
 
     let mut vertices = Vertices {
@@ -960,33 +693,6 @@ fn combine(
                 .insert(at, inside)
                 .is_some_and(|known| known != inside)
             {
-                if std::env::var_os("BORE_DEBUG").is_some() {
-                    for (i, region) in found.iter().enumerate() {
-                        if root(&mut group, i) == at {
-                            eprintln!(
-                                "DEBUG group {:?} {} inside {:?} loops {:?}",
-                                region.side,
-                                operands[region.side as usize].faces[region.face].key,
-                                region.inside,
-                                region
-                                    .loops
-                                    .iter()
-                                    .map(|l| l
-                                        .iter()
-                                        .map(|d| match d.rail {
-                                            Rail::Piece { side, edge, piece } => format!(
-                                                "{}#{piece}",
-                                                operands[side as usize].edges[edge].key
-                                            ),
-                                            Rail::Chord { chord, segment } =>
-                                                format!("c{chord}/{segment}"),
-                                        })
-                                        .collect::<Vec<_>>())
-                                    .collect::<Vec<_>>()
-                            );
-                        }
-                    }
-                }
                 return Err(refuse(
                     "boolean.tolerant-section",
                     "two parts joined by an uncut edge are on different sides of the other body",
@@ -1070,11 +776,8 @@ fn combine(
         refusal
     };
     let admit = |definition, native_trims, dec: &mut Decider| {
-        Ball::with_series_reciprocals(|| match proved.zip(bounds.as_ref()) {
-            Some((source, bounds)) => {
-                source.rebuild_with_certified_edges(definition, native_trims, bounds, dec)
-            }
-            None => (stock.admit)(definition, native_trims, dec),
+        Ball::with_series_reciprocals(|| {
+            source.rebuild_with_certified_edges(definition, native_trims, &bounds, dec)
         })
         .map_err(|refusal| {
             if refusal.code == "numerical.edge-proof" {
@@ -1093,15 +796,19 @@ fn combine(
             .all(keep)
     {
         // The tool takes nothing away and adds nothing.
-        return Ok(Combined::Built(Built {
-            body: admit(stock.definition.clone(), stock.native_trims.to_vec(), dec)?,
-            origins: stock
-                .definition
+        return Ok(Built {
+            body: admit(
+                source.definition().clone(),
+                source.native_trims().to_vec(),
+                dec,
+            )?,
+            origins: source
+                .definition()
                 .faces
                 .iter()
                 .map(|face| (face.key.clone(), origins(&face.key)))
                 .collect(),
-        }));
+        });
     }
     if !kept.iter().any(|region| region.side == Side::Target) && kind == BooleanKind::Subtract {
         return Err(refuse(
@@ -1147,32 +854,6 @@ fn combine(
                 shells.len()
             ),
         ));
-    }
-
-    if settings.measured {
-        let (definition, native_trims, origins) = result::assemble(
-            stock,
-            (&tool_definition, &tool_natives, &tool_origins),
-            operands,
-            &cuts,
-            &chords,
-            &vertices,
-            &kept
-                .iter()
-                .map(|region| (*region, flipped(region)))
-                .collect::<Vec<_>>(),
-            key,
-            origins,
-            &settings,
-            dec,
-        )?;
-        trace("assembled");
-        let body = admit(definition, native_trims, dec);
-        trace("admitted");
-        return Ok(Combined::Built(Built {
-            body: body?,
-            origins,
-        }));
     }
 
     // The result as a model beside the source: old points, curves and
@@ -1283,7 +964,7 @@ fn combine(
     // periodic seam have different UVs, even when the 3D curve is identical.
     let mut originals = BTreeMap::new();
     for (side, definition, natives) in [
-        (Side::Target, stock.definition, stock.native_trims),
+        (Side::Target, source.definition(), source.native_trims()),
         (Side::Tool, &tool_definition, tool_natives.as_slice()),
     ] {
         let native: BTreeMap<_, _> = natives
@@ -1481,7 +1162,7 @@ fn combine(
         definition_from_handover(
             &model,
             body,
-            stock.definition.name.clone(),
+            source.definition().name.clone(),
             &settings.tolerance,
             &handover,
             dec,
@@ -1518,10 +1199,20 @@ fn combine(
             )
         })
         .collect();
-    Ok(Combined::Built(Built {
+    Ok(Built {
         body: admitted,
         origins,
-    }))
+    })
+}
+
+fn check_carrier(surface: &Surface) -> Result<(), Refusal> {
+    if matches!(surface, Surface::Cone(_) | Surface::Sphere(_)) {
+        return Err(refuse(
+            "boolean.tolerant-carrier",
+            "cone and sphere support comes with the next slice",
+        ));
+    }
+    Ok(())
 }
 
 /// The shells of an exact tool as definitions, each embedded on its own.
@@ -1532,6 +1223,9 @@ pub(crate) fn tool_shells(
     dec: &mut Decider,
 ) -> Result<Vec<ToolShell>, Refusal> {
     let mut shells = Vec::new();
+    for face in model.faces_of_body(tool) {
+        check_carrier(model.geom().surface(model.face(face).surface))?;
+    }
     use catallax_shapes::Curve;
     for edge in model.edges_of_body(tool) {
         dec.charge_work(1)?;

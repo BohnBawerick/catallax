@@ -2,7 +2,8 @@
 //! A retained surface representation supplies no exact-model or solid authority.
 
 use catallax_numbers::{
-    Decider, current_operation_work, operation_budget_active, with_operation_budget,
+    Decider, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
+    with_operation_budget,
 };
 use catallax_recipe::StepId;
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -186,6 +187,33 @@ pub struct OpenedStep {
     checked_upgrade_work_used: u64,
 }
 impl OpenedStep {
+    /// A file that only the native admission has read. No body of it has an
+    /// exact or a numerical model.
+    pub(super) fn of_native(native: admission::TolerantImport) -> Self {
+        let (parsed, source) = native.shared();
+        let mut bodies: Vec<_> = source
+            .bodies
+            .iter()
+            .map(|_| BodyOutcome::retained())
+            .collect();
+        for (index, body) in native.bodies().iter().enumerate() {
+            let outcome = &mut bodies[body.source_index()];
+            outcome.storage = Storage::Tolerant(index);
+            outcome.tier = Tier::TolerantSolid;
+        }
+        Self {
+            source,
+            source_graph: Some(parsed),
+            bodies,
+            admission: None,
+            native_admission: Some(Arc::new(native)),
+            first_refusal: None,
+            read_work_used: 0,
+            file_admission_work_used: 0,
+            native_admission_work_used: 0,
+            checked_upgrade_work_used: 0,
+        }
+    }
     /// Immutable original body definitions, before any repair.
     pub fn source(&self) -> &TolerantFile {
         &self.source
@@ -365,6 +393,10 @@ fn strict_retry(
     strict_retry_in(&mut Model::new(), outcome, definition, step, dec, &[])
 }
 
+/// Work one body may spend on being rebuilt before its opening goes on to the
+/// checked and native admissions.
+const REBUILD_WORK: u64 = 200_000_000;
+
 /// [`strict_retry`] with rounded vertices and edges rebuilt on their exact
 /// carriers (`build::derived`), for a body whose strict build refused. Only
 /// a single solid with something to rebuild is built again, so a body with
@@ -385,10 +417,47 @@ fn rebuilt_retry(
         return Ok(false);
     }
     let _rebuild = crate::build::derived::scope();
-    if crate::build::derived::for_faces(&solid.faces, dec.deadline()).is_none() {
+    let mut definition = std::borrow::Cow::Borrowed(definition);
+    if solid
+        .faces
+        .iter()
+        .any(|face| matches!(face.surface, crate::Surface::Retained(_)) || retained_edges(face))
+    {
+        let Some(read) = read_for_build(solid, dec) else {
+            return Ok(false);
+        };
+        definition.to_mut().solids[0] = read;
+    } else if crate::build::derived::for_faces(&solid.faces, dec.deadline()).is_none() {
         return Ok(false);
     }
-    Ok(strict_retry(outcome, definition, step, dec)?.is_none())
+    Ok(strict_retry(outcome, &definition, step, dec)?.is_none())
+}
+
+fn retained_edges(face: &crate::Face) -> bool {
+    face.loops
+        .iter()
+        .flat_map(|bound| &bound.edges)
+        .any(|edge| matches!(edge.curve, crate::Curve::Retained(_)))
+}
+
+/// A solid with each carrier the checked admissions keep as its source read the
+/// way an exact build takes it, such as a hyperbola or a ring that touches
+/// itself. `None` when one has no such reading.
+fn read_for_build(solid: &crate::Solid, dec: &Decider) -> Option<crate::Solid> {
+    let mut read = solid.clone();
+    for face in &mut read.faces {
+        for edge in face.loops.iter_mut().flat_map(|bound| &mut bound.edges) {
+            if let crate::Curve::Retained(source) = &edge.curve {
+                edge.curve = source.built_curve(dec).ok()?;
+            }
+        }
+        if let crate::Surface::Retained(source) = &face.surface {
+            let (surface, opposite) = source.built_surface(&face.loops, dec).ok()?;
+            face.surface = surface;
+            face.same_sense = face.same_sense != opposite;
+        }
+    }
+    Some(read)
 }
 
 fn strict_retry_in(
@@ -1106,7 +1175,26 @@ fn checked_admit_under(
         // semi-axes no decimal holds: built once more on the faces' exact
         // carriers, as `apply_source` builds it, where there is something to
         // rebuild.
-        match rebuilt_retry(outcome, &definition, step, dec) {
+        // A solid this cannot build costs the body nothing: the attempt gives
+        // its work back, and one that would take too long stops at its cap.
+        let rebuilt = capped_attempt(|| {
+            cap_attempt(REBUILD_WORK);
+            if rebuilt_retry(outcome, &definition, step, dec)? {
+                Ok(())
+            } else {
+                Err(catallax_numbers::Refusal::new(
+                    "import.not-rebuilt",
+                    "the solid is not rebuilt from where its faces meet",
+                ))
+            }
+        });
+        match rebuilt.map(|()| true).or_else(|error| {
+            dec.check_deadline()?;
+            if current_operation_work().exhausted {
+                return Err(error);
+            }
+            Ok::<_, catallax_numbers::Refusal>(false)
+        }) {
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => {
@@ -1210,6 +1298,7 @@ fn checked_admit_under(
                     definition.solids.push(crate::Solid {
                         name: surface.name,
                         faces: shells.remove(0).faces,
+                        voids: Vec::new(),
                     });
                 }
                 definition

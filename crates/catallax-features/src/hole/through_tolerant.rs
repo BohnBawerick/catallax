@@ -30,7 +30,7 @@
 //! (`BOPAlgo_PaveFiller`, `IntTools_Context`), and then intersects the
 //! faces. Here the tool is a cylinder square to the faces it crosses, so
 //! every new edge is a circle or a line that is written down, not found.
-//! Any other case goes through the tolerant Boolean ([`super::bore`]).
+//! Any other case refuses by name.
 //!
 //! The crossings come in pairs along the axis, into the material and out of
 //! it. Each crossing gets four vertices and four quarter circles as a new
@@ -40,7 +40,6 @@
 //! surfaces, and runs `Model::check`.
 
 use catallax_numbers::{Ball, Decider, Interval, Rational, Real, Refusal, Sign};
-use catallax_recipe::HolePart;
 use catallax_shapes::{Circle, Curve, Cylinder, Line, Point3, Surface, Vector3};
 use catallax_topology::{
     Sense,
@@ -71,11 +70,6 @@ pub struct Drilled {
     /// Keys of the new wall faces with the axial interval each one spans,
     /// in millimetres from the placement point.
     pub walls: Vec<(String, [Rational; 2])>,
-    /// Keys of the new pieces of faces the hole cuts apart, each with the
-    /// key of the face it is a piece of. The first piece keeps that key.
-    pub pieces: Vec<(String, String)>,
-    /// Keys of every new face with the parts of the hole it is.
-    pub parts: Vec<(String, Vec<HolePart>)>,
     /// How the signs with a tolerant participant were settled.
     pub stages: Stages,
     /// Boxes read of curved edges and faces.
@@ -525,11 +519,7 @@ fn winding(
     Ok(turns)
 }
 
-/// Drills `tool` into `source`. `key` names the new entities.
-///
-/// A through hole of one radius that is square to the planes it crosses and
-/// clear of everything else is written down as above. Every other hole, and
-/// every other place, goes through [`super::bore`].
+/// Drills `tool` through `source`. `key` names the new entities.
 ///
 /// A tool that crosses no face leaves the body as it is, as the exact hole
 /// does.
@@ -539,13 +529,7 @@ pub fn through(
     tool: &HoleTool,
     dec: &mut Decider,
 ) -> Result<Drilled, Refusal> {
-    if tool.cylinder_span().is_some() {
-        match Frame::of(tool, dec).and_then(|frame| drill(source, key, frame, None, dec)) {
-            Err(refusal) if refusal.code.starts_with("hole.numerical-") => {}
-            result => return result,
-        }
-    }
-    super::bore::bore(&super::bore::Stock::from(source), key, tool, dec)
+    drill(source, key, Frame::of(tool, dec)?, None, dec)
 }
 
 /// The exact tool is a finite cylinder. Only use the through construction
@@ -789,8 +773,6 @@ fn drill(
         return Ok(Drilled {
             body: source.clone(),
             walls: Vec::new(),
-            pieces: Vec::new(),
-            parts: Vec::new(),
             stages: reading.stages,
             boxes: reading.boxes,
         });
@@ -971,26 +953,9 @@ fn drill(
     }
 
     let body = source.rebuild(next, source.options().clone(), dec)?;
-    // The tool's bands meet at the placement point: the entry above it and
-    // the wall below.
-    let parts = walls
-        .iter()
-        .map(|(key, [low, high])| {
-            let mut parts = Vec::new();
-            if low.sign() == Sign::Negative {
-                parts.push(HolePart::Entry);
-            }
-            if high.sign() == Sign::Positive {
-                parts.push(HolePart::Wall);
-            }
-            (key.clone(), parts)
-        })
-        .collect();
     Ok(Drilled {
         body,
         walls,
-        pieces: Vec::new(),
-        parts,
         stages: reading.stages,
         boxes: reading.boxes,
     })

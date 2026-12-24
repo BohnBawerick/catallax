@@ -12,8 +12,9 @@ use std::time::Instant;
 use catallax_numbers::{Fact, FactKind, FactOrigin, MarkLog, Rational};
 use catallax_recipe::{Origin, Role, StepId};
 use catallax_shapes::{
-    Circle, Cone, Curve as GeomCurve, Cylinder, Ellipse, GeomKey, Line, Plane, Point3, PointDef,
-    RPoint3, RVector3, Sphere, Surface as GeomSurface, Torus, Vector3,
+    Circle, Cone, Curve as GeomCurve, CurveId, Cylinder, Ellipse, GeomKey, IntersectionCurve, Line,
+    Meet, MeetOf, Plane, Point3, PointDef, Position, RPoint3, RVector3, Sphere,
+    Surface as GeomSurface, SurfaceId, Torus, TorusSheet, Vector3,
 };
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, LumpId, Model, Sense, Shell,
@@ -28,6 +29,7 @@ use crate::{
 
 pub(crate) mod derived;
 pub(crate) mod refit;
+mod voids;
 
 #[derive(Debug)]
 pub(crate) struct BuildRefusal {
@@ -365,11 +367,20 @@ fn build_solid_exact(
     marks: &MarkLog,
     deadline: Option<Instant>,
 ) -> Result<BodyId, BuildRefusal> {
-    let faces = build_source_faces(model, &solid.name, &solid.faces, step, deadline)?;
-    let shell = model.add_shell(Shell { faces });
-    let lump = model.add_lump(Lump {
-        shells: vec![shell],
-    });
+    if !solid.voids.is_empty() {
+        voids::check(solid, deadline)?;
+    }
+    let mut faces =
+        build_source_faces(model, &solid.name, &solid.faces, step, deadline)?.into_iter();
+    let shells = solid
+        .shells()
+        .map(|shell| {
+            model.add_shell(Shell {
+                faces: faces.by_ref().take(shell.len()).collect(),
+            })
+        })
+        .collect();
+    let lump = model.add_lump(Lump { shells });
     let body = model.add_body(Body {
         kind: BodyKind::Solid,
         lumps: vec![lump],
@@ -426,6 +437,18 @@ fn build_source_faces(
     Ok(faces)
 }
 
+/// Whether a solid has an ellipse or hyperbola that nothing places on its
+/// faces yet.
+pub(crate) fn lacks_conics(solid: &Solid) -> bool {
+    derived::for_faces(&solid.faces, None).is_none()
+        && solid
+            .faces
+            .iter()
+            .flat_map(|face| &face.loops)
+            .flat_map(|bound| &bound.edges)
+            .any(|edge| matches!(edge.curve, Curve::Ellipse(..) | Curve::Hyperbola(..)))
+}
+
 /// Whether every line and circle of an analytic solid lies on its faces and
 /// ends on its vertices: what the builder asks of each edge, asked before the
 /// costly face-pair proofs. Seams are left out, as the builder leaves them out.
@@ -467,6 +490,8 @@ struct Builder<'a> {
     segments: BTreeMap<(VertexId, VertexId), Joined>,
     /// Rounded vertices and edges rebuilt on their exact carriers.
     derived: Option<std::rc::Rc<derived::Derived>>,
+    /// Faces whose carriers already stand in the model, by name.
+    placed: BTreeMap<String, SurfaceId>,
 }
 
 /// One use of an edge in a loop, before seams are removed.
@@ -487,6 +512,7 @@ impl<'a> Builder<'a> {
             edges: BTreeMap::new(),
             segments: BTreeMap::new(),
             derived: None,
+            placed: BTreeMap::new(),
         }
     }
 
@@ -533,6 +559,17 @@ impl Builder<'_> {
         });
         self.vertices.insert(p.clone(), v);
         v
+    }
+
+    /// The carrier of a face that a section names, placed once.
+    fn carrier(&mut self, face: &str, derived: &derived::Derived) -> SurfaceId {
+        if let Some(id) = self.placed.get(face) {
+            return *id;
+        }
+        let carrier = derived.surfaces[face].clone();
+        let id = self.model.geom_mut().add_surface(carrier);
+        self.placed.insert(face.to_owned(), id);
+        id
     }
 
     fn fact(&mut self, a: GeomKey, b: GeomKey) {
@@ -597,6 +634,13 @@ impl Builder<'_> {
                 minor: minor.clone().into(),
                 ref_dir: vector(&p.ref_dir),
             }),
+            Surface::TorusSheet(p, major, minor) => GeomSurface::TorusSheet(TorusSheet {
+                center: point(&p.origin),
+                axis: vector(&p.axis),
+                major: major.clone().into(),
+                minor: minor.clone().into(),
+                ref_dir: vector(&p.ref_dir),
+            }),
             Surface::BSpline(source) => crate::spline_build::surface(face, source, &mut self.dec)?,
         })
     }
@@ -621,7 +665,12 @@ impl Builder<'_> {
             )));
         }
         let closed_form = matches!(e.curve, Curve::Circle(..))
-            || (self.scratch && matches!(e.curve, Curve::Ellipse(..)));
+            || (self.scratch && matches!(e.curve, Curve::Ellipse(..)))
+            || (matches!(e.curve, Curve::Ellipse(..))
+                && self
+                    .derived
+                    .as_ref()
+                    .is_some_and(|derived| derived.replaces(&e.edge)));
         if ring && !closed_form {
             return Err(unsupported(
                 &e.edge,
@@ -636,6 +685,26 @@ impl Builder<'_> {
             }
         } else if let Some((id, ends)) = self.edges.get(&e.edge) {
             return Ok((*id, *ends, false));
+        }
+        let section = self
+            .derived
+            .clone()
+            .and_then(|derived| Some((derived.sections.get(&e.edge)?.clone(), derived)));
+        if let Some((section, derived)) = section {
+            let [a, b] = section
+                .faces
+                .each_ref()
+                .map(|face| self.carrier(face, &derived));
+            let geom = self.model.geom_mut();
+            let witness = geom.add_point(PointDef::Meet(Meet {
+                of: MeetOf::Surfaces(vec![a, b]),
+                position: Position::Closed(section.witness),
+            }));
+            let curve = geom.add_curve(GeomCurve::Intersection(IntersectionCurve {
+                surfaces: [a, b],
+                witness,
+            }));
+            return Ok(self.placed_edge(e, curve, sense, [start, end], line));
         }
         let curve = match &e.curve {
             Curve::Retained(source) => return Err(source.admission_refusal()),
@@ -683,6 +752,9 @@ impl Builder<'_> {
                 Some(rebuilt) => rebuilt.clone(),
                 None => return Err(unsupported(&e.edge, "ELLIPSE")),
             },
+            // A cone and a flat meet in a hyperbola that no decimal holds, so a
+            // written one is only ever built from its two faces.
+            Curve::Hyperbola(..) => return Err(unsupported(&e.edge, "HYPERBOLA")),
             Curve::BSpline(_) => crate::spline_build::curve(e, &mut self.dec)?,
         };
         // A line or ellipse rebuilt on its faces' carriers replaces the
@@ -698,7 +770,19 @@ impl Builder<'_> {
             return Ok((*id, *ends, ends[0] != Some(start)));
         }
         let curve = self.model.geom_mut().add_curve(curve);
-        let ends = if ring {
+        Ok(self.placed_edge(e, curve, sense, [start, end], line))
+    }
+
+    /// Adds an edge on a curve that stands in the model.
+    fn placed_edge(
+        &mut self,
+        e: &OrientedEdge,
+        curve: CurveId,
+        sense: Sense,
+        [start, end]: [VertexId; 2],
+        line: bool,
+    ) -> (EdgeId, [Option<VertexId>; 2], bool) {
+        let ends = if start == end {
             [None, None]
         } else {
             [Some(start), Some(end)]
@@ -711,11 +795,12 @@ impl Builder<'_> {
             tolerance: None,
         });
         if line {
-            self.segments.insert(key, (id, ends));
+            self.segments
+                .insert((start.min(end), start.max(end)), (id, ends));
         } else {
             self.edges.insert(e.edge.clone(), (id, ends));
         }
-        Ok((id, ends, false))
+        (id, ends, false)
     }
 
     fn face(
@@ -724,15 +809,17 @@ impl Builder<'_> {
         origins: Vec<Origin>,
     ) -> Result<catallax_topology::FaceId, BuildRefusal> {
         let at_face = |error| BuildRefusal::at_face(error, face);
-        let refitted = self
+        let rebuilt = self
             .derived
-            .as_ref()
-            .and_then(|derived| derived.surfaces.get(&face.name).cloned());
-        let geom = match refitted {
-            Some(surface) => surface,
-            None => self.surface(face).map_err(at_face)?,
+            .clone()
+            .filter(|derived| derived.surfaces.contains_key(&face.name));
+        let surface = match rebuilt {
+            Some(derived) => self.carrier(&face.name, &derived),
+            None => {
+                let geom = self.surface(face).map_err(at_face)?;
+                self.model.geom_mut().add_surface(geom)
+            }
         };
-        let surface = self.model.geom_mut().add_surface(geom);
         // Spheres and tori are closed. A face on one whose bounds reduce to
         // seams, or to one vertex loop, is the complete surface: no loops.
         let closed = matches!(face.surface, Surface::Sphere(..) | Surface::Torus(..));
@@ -786,7 +873,7 @@ impl Builder<'_> {
                     let rebuilt_curve = self
                         .derived
                         .as_ref()
-                        .is_some_and(|derived| derived.curves.contains_key(&e.edge));
+                        .is_some_and(|derived| derived.replaces(&e.edge));
                     let spline_surface = matches!(face.surface, Surface::BSpline(_));
                     let spline_edge = matches!(e.curve, Curve::BSpline(_));
                     if !self.scratch || spline_surface || spline_edge {
@@ -869,6 +956,9 @@ impl Builder<'_> {
                 &face.name,
                 "ADVANCED_FACE (no bounds)",
             )));
+        }
+        if !self.scratch && matches!(face.surface, Surface::TorusSheet(..)) {
+            check_off_axis(face).map_err(at_face)?;
         }
         let id = self.model.add_named_face(
             Face {
@@ -1112,6 +1202,71 @@ fn on_closed_surface(surface: &Surface, p: &Vec3) -> bool {
     }
 }
 
+/// A self-touching ring's outer part has no smooth surface on the ring's axis,
+/// so its face must stay clear of it. The only edges it takes are circles about
+/// that axis, and between circles it is clear of the axis only as the band from
+/// one to another. With any other number of rims, or with two turned to keep
+/// what lies outside them, the face reaches the axis, where the volume would
+/// come out wrong.
+fn check_off_axis(face: &StepFace) -> Result<(), ImportRefusal> {
+    let refused = || {
+        unsupported(
+            &face.name,
+            "ADVANCED_FACE (a ring that touches itself, on a face that reaches its axis)",
+        )
+    };
+    let Surface::TorusSheet(ring, major, _) = &face.surface else {
+        return Ok(());
+    };
+    // Each rim's height along the axis, its radius past the major radius, and
+    // whether it runs counterclockwise about the axis.
+    let mut rims = Vec::new();
+    for bound in &face.loops {
+        for chain in Builder::chains(&face.name, bound.orientation, &bound.edges)? {
+            let mut rim: Option<(Rational, Rational, bool)> = None;
+            for (edge, forward) in chain {
+                let Curve::Circle(circle, radius) = &edge.curve else {
+                    return Err(refused());
+                };
+                let turns = dot(&circle.axis, &ring.axis).sign();
+                let next = (
+                    dot(&sub(&circle.origin, &ring.origin), &ring.axis),
+                    radius - major,
+                    (turns == catallax_numbers::Sign::Positive)
+                        == (forward == edge.curve_same_sense),
+                );
+                if rim.as_ref().is_some_and(|(.., ccw)| *ccw != next.2) {
+                    return Err(refused());
+                }
+                rim = Some(next);
+            }
+            rims.extend(rim);
+        }
+    }
+    let [a, b] = &rims[..] else {
+        return Err(refused());
+    };
+    // Lower and upper by the angle round the tube, which runs from below the
+    // ring's middle plane, over its outer equator, to above it.
+    let side = |rim: &(Rational, Rational, bool)| rim.0.cmp(&Rational::zero());
+    let order = side(a).cmp(&side(b)).then_with(|| match side(a) {
+        std::cmp::Ordering::Greater => b.1.cmp(&a.1),
+        std::cmp::Ordering::Less => a.1.cmp(&b.1),
+        std::cmp::Ordering::Equal => std::cmp::Ordering::Equal,
+    });
+    let (low, high) = match order {
+        std::cmp::Ordering::Less => (a, b),
+        std::cmp::Ordering::Greater => (b, a),
+        std::cmp::Ordering::Equal => return Err(refused()),
+    };
+    // A face lies to the left of its rim, seen from outside: above a
+    // counterclockwise one when it looks away from the tube's centre.
+    if low.2 != face.same_sense || high.2 == face.same_sense {
+        return Err(refused());
+    }
+    Ok(())
+}
+
 /// Exact test that the edge's curve lies on the face's surface.
 fn check_on_surface(face: &StepFace, e: &OrientedEdge) -> Result<(), ImportRefusal> {
     let ok = match (&face.surface, &e.curve) {
@@ -1158,22 +1313,34 @@ fn check_on_surface(face: &StepFace, e: &OrientedEdge) -> Result<(), ImportRefus
             let d = sub(&c.origin, &p.origin);
             is_zero(&cross(&d, &c.axis)) && &dot(&d, &d) + &(cr * cr) == r * r
         }
-        (Surface::Torus(p, major, minor), Curve::Circle(c, cr))
-            if is_zero(&cross(&c.axis, &p.axis)) =>
-        {
+        (
+            Surface::Torus(p, major, minor) | Surface::TorusSheet(p, major, minor),
+            Curve::Circle(c, cr),
+        ) if is_zero(&cross(&c.axis, &p.axis)) => {
             // A parallel: centred on the axis, at height h, radius major +- sqrt(minor^2 - h^2).
             let (h2, _) = height_and_distance(p, &c.origin);
             let offset = cr - major;
             on_axis(p, &c.origin) && &(&offset * &offset) + &h2 == minor * minor
         }
-        (Surface::Torus(p, major, minor), Curve::Circle(c, cr))
-            if dot(&c.axis, &p.axis).is_zero()
-                && dot(&c.axis, &sub(&c.origin, &p.origin)).is_zero() =>
-        {
-            // A meridian: centred on the spine circle, in a plane through the axis.
+        (Surface::Torus(p, major, minor), Curve::Circle(c, cr)) => {
+            // Besides the parallels a ring holds two kinds of circle. A meridian
+            // is centred on the spine circle, in a plane through the axis. A
+            // Villarceau circle has the major radius. Its plane goes through
+            // the ring's centre and leans by the angle whose sine is
+            // minor / major. Its own centre is the minor radius away, where
+            // that plane cuts the ring's middle plane.
             let (h2, d2) = height_and_distance(p, &c.origin);
-            h2.is_zero() && d2 == major * major && cr == minor
+            let lean = dot(&c.axis, &p.axis);
+            let norms = &dot(&c.axis, &c.axis) * &dot(&p.axis, &p.axis);
+            let level = h2.is_zero() && dot(&c.axis, &sub(&c.origin, &p.origin)).is_zero();
+            let meridian = lean.is_zero() && d2 == major * major && cr == minor;
+            let villarceau = d2 == minor * minor
+                && cr == major
+                && &(&lean * &lean) * &(major * major)
+                    == &norms * &(&(major * major) - &(minor * minor));
+            level && (meridian || villarceau)
         }
+        (Surface::TorusSheet(..), Curve::Circle(..)) => false,
         _ => {
             return Err(unsupported(
                 &e.edge,
@@ -1199,7 +1366,7 @@ fn on_written_curve(curve: &Curve, p: &Vec3) -> bool {
             let rel = sub(p, &c.origin);
             dot(&rel, &c.axis).is_zero() && dot(&rel, &rel) == r * r
         }
-        Curve::Ellipse(..) | Curve::BSpline(_) | Curve::Retained(_) => false,
+        Curve::Ellipse(..) | Curve::Hyperbola(..) | Curve::BSpline(_) | Curve::Retained(_) => false,
     }
 }
 
@@ -1545,14 +1712,31 @@ mod tests {
             ),
             Some(false)
         );
-        // Any other circle orientation is outside the supported pair set.
+        // Neither a parallel, a meridian nor a slanted circle of the ring.
         assert_eq!(
             on(
                 torus(),
                 &circle(["3", "4", "0"], ["1", "0", "1"], ["0", "1", "0"], "5/2")
             ),
-            None
+            Some(false)
         );
+        // A flat that touches a 5 by 3 ring at two points meets it in two
+        // circles of radius 5, whose centres are 3 either side of its own.
+        // The circle of that size and lean about the ring's centre is off it.
+        for (y, radius, ok) in [("3", "5", true), ("3", "4", false), ("0", "5", false)] {
+            assert_eq!(
+                on(
+                    Surface::Torus(
+                        placement(["0", "0", "0"], ["0", "0", "3"], ["1", "0", "0"]),
+                        q("5"),
+                        q("3"),
+                    ),
+                    &circle(["0", y, "0"], ["-3", "0", "4"], ["0", "1", "0"], radius)
+                ),
+                Some(ok),
+                "{y} {radius}"
+            );
+        }
     }
 
     #[test]

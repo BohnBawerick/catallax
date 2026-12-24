@@ -214,6 +214,7 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
             });
             json!({"preview": preview, "certified": mesh})
         }
+        EvaluatedApplicationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
         EvaluatedApplicationOutcome::Numerical(body) => {
             let preview = record_mesh(|| {
                 catallax_mesh::preview_numerical_body(
@@ -335,6 +336,7 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
         _ if work.exhausted => ("refused", Some("numbers.operation-budget".to_owned())),
         Ok(EvaluatedApplicationOutcome::Exact(_)) => ("exact", None),
         Ok(EvaluatedApplicationOutcome::Numerical(_)) => ("fitted", None),
+        Ok(EvaluatedApplicationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
         Err(catallax_app::Error::Build(catallax_features::BuildError::Geometry {
             refusal,
             ..
@@ -386,6 +388,9 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
                     &bytes,
                 )
             }
+            Ok(EvaluatedApplicationOutcome::Tolerant(_)) => {
+                unreachable!("no opened part is passed")
+            }
             Ok(EvaluatedApplicationOutcome::Numerical(body)) => {
                 let started = Instant::now();
                 let (step, work) = with_operation_budget(max_work, || {
@@ -431,6 +436,7 @@ fn describe_outcome(outcome: &EvaluatedApplicationOutcome) -> Value {
         EvaluatedApplicationOutcome::Exact(body) => {
             record(|| display_description(body.checkpoint.built(), &options))
         }
+        EvaluatedApplicationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
         EvaluatedApplicationOutcome::Numerical(body) => {
             record(|| numerical_display_description(body, &options))
         }

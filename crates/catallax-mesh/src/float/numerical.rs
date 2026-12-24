@@ -167,18 +167,6 @@ pub fn describe_numerical_body(
                     }
                     samples.push(DisplayTrimSample { point, uv });
                 }
-                // At a cone's apex the loop goes on along the chart's
-                // one-point side, from this ruling to the next.
-                let next = &row[(use_index + 1) % row.len()].uv[0];
-                if matches!(face.surface, Surface::Cone(_))
-                    && next[1].is_zero()
-                    && trim.uv[1][1].is_zero()
-                    && next[0] != trim.uv[1][0]
-                    && let Some(point) = samples.last().map(|sample| sample.point)
-                {
-                    let uv = into_chart(next.each_ref().map(Rational::to_f64_nearest));
-                    samples.push(DisplayTrimSample { point, uv });
-                }
                 uses.push(DisplayEdgeUse { edge, samples });
             }
             loops.push(DisplayLoop { uses, vertex: None });
@@ -244,26 +232,6 @@ fn sample(
                         f.origin,
                         add(scale(f.x, radius * c), scale(f.y, radius * s)),
                     ),
-                )?;
-            }
-            out(end, ends[1])
-        }
-        Curve::Ellipse(e) => {
-            let f = frame(&e.center, &e.normal, &e.major_dir, origin)?;
-            let major = positive(libm::sqrt(scalar(&e.major_sq)))?;
-            let minor = positive(libm::sqrt(scalar(&e.minor_sq)))?;
-            let span = end - start;
-            // Over a step in the parameter an ellipse leaves its chord by no
-            // more than the circle on its major axis does.
-            let step = libm::sqrt(8.0 * tolerance / major).min(TAU / 8.0);
-            let count =
-                (libm::ceil(span.abs() / step) as usize).max(if force_split { 4 } else { 1 });
-            for i in 1..count {
-                let t = start + span * i as f64 / count as f64;
-                let (s, c) = libm::sincos(t);
-                out(
-                    t,
-                    add(f.origin, add(scale(f.x, major * c), scale(f.y, minor * s))),
                 )?;
             }
             out(end, ends[1])

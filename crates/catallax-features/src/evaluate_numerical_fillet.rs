@@ -1,5 +1,6 @@
 //! Numerical fillet retention without an exact checkpoint or model conversion.
 
+use super::tolerant::{OpenedFiles, TolerantEvaluation};
 use super::*;
 use crate::boolean_tolerant::finite::{self, Provenance};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
@@ -53,6 +54,9 @@ pub enum EvaluationOutcome {
     Exact(EvaluationCheckpoint),
     /// Scoped numerical checks, never an exact continuation checkpoint.
     Numerical(Arc<NumericalFilletEvaluation>),
+    /// A recipe on an imported part that is not exact, built within the
+    /// part's stored tolerances. It always states a tolerance.
+    Tolerant(Arc<TolerantEvaluation>),
 }
 
 /// Immutable authored controls, numerical geometry and canonical face origins.
@@ -103,7 +107,11 @@ impl NumericalFilletEvaluation {
 
 #[derive(Default)]
 pub(super) struct Context {
-    bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
+    pub(super) bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
+    /// Bodies held as solids with stored tolerances (`tolerant`).
+    pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
+    /// Files the caller has already opened.
+    pub(super) opened: tolerant::OpenedFiles,
 }
 impl Context {
     /// Refuses a step that reads a body with tolerant entities and is about
@@ -114,14 +122,14 @@ impl Context {
     /// construction of its own that decides against the tolerances. The
     /// step dispatcher handles those constructions before this guard.
     pub(super) fn exact_inputs(&self, step: &Step) -> Result<(), Refusal> {
-        if self.bodies.is_empty() {
+        if self.bodies.is_empty() && self.edits.is_empty() {
             return Ok(());
         }
         if let Some((input, _)) = step
             .op
             .inputs()
             .into_iter()
-            .find(|(id, _)| self.bodies.contains_key(*id))
+            .find(|(id, _)| self.bodies.contains_key(*id) || self.has_edited(id))
         {
             return Err(Refusal::new(
                 "features.tolerant-input",
@@ -198,8 +206,10 @@ impl Context {
     /// Drills a hole in a body with tolerant entities (Checkpoint 2
     /// decisions, section 4.5: "a hole after a numerical fillet works").
     ///
-    /// Each placement is written into the body's definition and admitted
-    /// again ([`crate::hole::through_tolerant`]).
+    /// Each placement is a through hole of one radius, written into the
+    /// body's definition and admitted again
+    /// ([`crate::hole::through_tolerant`]). A blind hole, a head and a tool
+    /// that is not square to the faces it crosses refuse by name.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hole(
         &mut self,
@@ -214,6 +224,12 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         crate::hole::validate(diameter, depth, tip, head)?;
+        if !matches!(depth, catallax_recipe::HoleDepth::Through) || head.is_some() {
+            return Err(Refusal::new(
+                "hole.numerical-tool",
+                "only a through hole with no head has a construction on a body with tolerant entities",
+            ));
+        }
         let source = Arc::clone(&self.bodies[target]);
         let mut body = source.body.clone();
         let mut origins = source.origins.clone();
@@ -236,14 +252,18 @@ impl Context {
                 crate::hole::HoleTool::new(placement, diameter, depth, tip, head, &bound, dec)?;
             let key = format!("{step}/{}", placement.id);
             let drilled = crate::hole::through_tolerant::through(&body, &key, &tool, dec)?;
-            for (piece, whole) in drilled.pieces {
-                if let Some(old) = origins.get(&whole).cloned() {
-                    origins.insert(piece, old);
+            for (wall, [low, high]) in drilled.walls {
+                // The tool's bands meet at the placement point: the entry
+                // above it and the wall below.
+                let mut parts = Vec::new();
+                if low.sign() == catallax_numbers::Sign::Negative {
+                    parts.push(catallax_recipe::HolePart::Entry);
                 }
-            }
-            for (face, parts) in drilled.parts {
+                if high.sign() == catallax_numbers::Sign::Positive {
+                    parts.push(catallax_recipe::HolePart::Wall);
+                }
                 origins.insert(
-                    face,
+                    wall,
                     parts
                         .into_iter()
                         .map(|part| Origin {
@@ -1944,8 +1964,26 @@ pub fn evaluate_incremental_outcome(
     files: &ImportFiles<'_>,
     dec: &mut Decider,
 ) -> Result<EvaluationOutcome, BuildError> {
+    evaluate_outcome_with_opened(recipe, prefix, files, &OpenedFiles::new(), dec)
+}
+
+/// [`evaluate_incremental_outcome`] with STEP files the caller has already
+/// opened.
+///
+/// An import whose file is in `opened` is taken as it was opened: nothing is
+/// read again, however often the recipe is rebuilt. A part with an exact model
+/// goes through the exact importer as before. Any other part, and every step
+/// after it, is built within the tolerances stored on it, and the outcome is
+/// never exact.
+pub fn evaluate_outcome_with_opened(
+    recipe: &Recipe,
+    prefix: Option<EvaluationCheckpoint>,
+    files: &ImportFiles<'_>,
+    opened: &OpenedFiles,
+    dec: &mut Decider,
+) -> Result<EvaluationOutcome, BuildError> {
     let (state, start) = resume_state(recipe, prefix, dec);
-    let mut context = Context::default();
+    let mut context = Context::with_opened(opened);
     let state = evaluate_impl(
         recipe,
         files,
@@ -1956,10 +1994,20 @@ pub fn evaluate_incremental_outcome(
         Some(&mut context),
         dec,
     )?;
+    if let Some(result) =
+        context
+            .published(recipe, dec)
+            .map_err(|refusal| BuildError::Geometry {
+                step: recipe.result.clone(),
+                refusal,
+            })?
+    {
+        return Ok(EvaluationOutcome::Tolerant(Arc::new(result)));
+    }
     if let Some(result) = context.bodies.remove(&recipe.result) {
         return Ok(EvaluationOutcome::Numerical(result));
     }
-    if !context.bodies.is_empty() {
+    if !context.bodies.is_empty() || !context.edits.is_empty() {
         return Err(BuildError::Geometry {
             step: recipe.result.clone(),
             refusal: Refusal::new(

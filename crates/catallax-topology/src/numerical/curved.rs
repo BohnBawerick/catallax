@@ -30,15 +30,6 @@ pub(super) fn check_loops(
     if !projected(face, edges) {
         return super::check_loops(face, None, dec);
     }
-    on_finer_chords(dec, |chords, dec| check_chords(face, edges, chords, dec))
-}
-
-fn check_chords(
-    face: &NumericalFace,
-    edges: &[NumericalEdge],
-    chords: i64,
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
     let mut sampled = face.clone();
     sampled.loops.clear();
     for boundary in &face.loops {
@@ -53,12 +44,12 @@ fn check_chords(
                 [&edge.parameters[1], &edge.parameters[0]]
             };
             let mut previous = trim.uv[0].clone();
-            for i in 1..=chords {
+            for i in 1..=SUBDIVISIONS {
                 dec.charge_work(1)?;
-                let uv = if i == chords {
+                let uv = if i == SUBDIVISIONS {
                     trim.uv[1].clone()
                 } else {
-                    let share = Rational::from_ratio(i, chords).unwrap();
+                    let share = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
                     let t = a + &(&share * &(b - a));
                     let point = crate::numerical::curve_at(&edge.curve, &t, dec)?
                         .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?;

@@ -193,7 +193,7 @@ pub fn preview_numerical_body(
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     validate(options)?;
-    let mut draw = |divisions, tolerance, dec: &mut Decider| {
+    coarsen(options, dec, |divisions, tolerance, dec| {
         let edges = body.definition().edges.len();
         dec.charge_traversal(edges as u64)?;
         let description = crate::float::describe_numerical_body(
@@ -204,20 +204,6 @@ pub fn preview_numerical_body(
             },
         )?;
         crate::float::grid::from_description(description, options, divisions, dec)
-    };
-    coarsen(options, dec, &mut draw).or_else(|refusal| {
-        // Two edges that leave a corner at a flat angle can cross as chords.
-        // Finer chords tell them apart.
-        let chord = options.chord_tolerance.to_f64_nearest();
-        if refusal.code == "mesh.preview-grid" {
-            for scale in [16.0, 256.0] {
-                dec.check_deadline()?;
-                if let Ok(preview) = refund_on_refusal(|| draw(16, chord / scale, dec)) {
-                    return Ok(preview);
-                }
-            }
-        }
-        Err(refusal)
     })
 }
 

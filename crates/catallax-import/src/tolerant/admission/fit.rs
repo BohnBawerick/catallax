@@ -21,7 +21,7 @@ mod import_gap;
 mod poles;
 mod trace;
 
-const STATIONS: usize = 16;
+pub(super) const STATIONS: usize = 16;
 
 pub(super) struct Context<'a> {
     parsed: &'a ParsedStep,
@@ -54,6 +54,8 @@ pub(super) struct Context<'a> {
     pub(super) sewn: Vec<(String, String)>,
     /// What searching again for nearest points has used in this file.
     restarts: Restarts,
+    /// What the file's own writer knows of it, in the request that wrote it.
+    pub(super) written: Option<&'a super::Written>,
 }
 #[derive(Debug)]
 pub(super) struct Carriers {
@@ -85,6 +87,7 @@ impl<'a> Context<'a> {
             restarts: Restarts::default(),
             edge_spent: BTreeMap::new(),
             sewn: Vec::new(),
+            written: None,
         }
     }
     pub fn into_carriers(self) -> Carriers {
@@ -464,6 +467,35 @@ fn recorded_edge(
 ) -> Result<EdgeSamples, Error> {
     let edge = &body.edges[edge_index];
     let (source_curve, carrier) = edge_carrier(context, body, edge_index, vertices, dec)?;
+    if let Some((range, written)) =
+        id(&edge.name).and_then(|entity| context.written.and_then(|known| known.edges.get(&entity)))
+    {
+        let mut preferred = 0;
+        let points = written
+            .iter()
+            .enumerate()
+            .map(|(station, point_mm)| {
+                let t = sample_station(*range, station, STATIONS);
+                if let PhysicalCurve::Native(curve) = &carrier {
+                    preferred = chart_at(curve, t, preferred);
+                }
+                let location = NativeLocation {
+                    chart: preferred,
+                    parameters: [t, 0.0],
+                };
+                let sample = NativeSample {
+                    point_mm: *point_mm,
+                    uncertainty_mm: 8.0 * f64::EPSILON * norm(*point_mm),
+                };
+                (location, sample)
+            })
+            .collect();
+        return Ok(EdgeSamples {
+            points,
+            source_curve,
+            carrier,
+        });
+    }
     let (parameters, mut preferred) = match (&carrier, &edge.source_range) {
         (PhysicalCurve::Native(curve), Some(range)) => {
             let parameters = range.each_ref().map(Rational::to_f64_nearest);
@@ -1941,6 +1973,9 @@ pub(super) fn check_recorded_body(
             let mut face_tolerance = held(0);
             let mut sample_count = 0;
             let mut repeated = BTreeMap::<usize, usize>::new();
+            let first_trim = evidence.native_trims.len();
+            // The u/v of every sample as the file wrote it.
+            let mut written_uv: Vec<Vec<[f64; 2]>> = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous: Option<NativeLocation> = None;
                 for (use_index, usage) in boundary.edges.iter().enumerate() {
@@ -1954,11 +1989,15 @@ pub(super) fn check_recorded_body(
                         .get(*occurrence % associated.len().max(1))
                         .copied();
                     *occurrence += 1;
+                    let known =
+                        source_pcurve.and_then(|entity| context.written?.pcurves.get(&entity));
                     let pcurve = source_pcurve
+                        .filter(|_| known.is_none())
                         .map(|entity| context.pcurve(entity, dec))
                         .transpose()?
                         .flatten();
                     let mut samples = Vec::with_capacity(STATIONS + 1);
+                    let mut as_written = Vec::with_capacity(STATIONS + 1);
                     for station in 0..=STATIONS {
                         dec.charge_work(1)?;
                         let index = if usage.forward {
@@ -1967,13 +2006,19 @@ pub(super) fn check_recorded_body(
                             STATIONS - station
                         };
                         let (curve_location, target) = edge.points[index];
-                        let location = match (&plane, &surface, &pcurve) {
+                        let read = match (&known, &pcurve) {
+                            _ if plane.is_some() => None,
+                            (Some(known), _) => Some((known[index], 0.0)),
+                            (None, Some(pcurve)) => {
+                                Some(pcurve.sample_nearest(curve_location.parameters[0], dec)?)
+                            }
+                            (None, None) => None,
+                        };
+                        let location = match (&plane, &surface, read) {
                             // A plane's u and v are its own coordinates of
                             // the edge's point.
                             (Some(plane), _, _) => plane.project(target).location,
-                            (None, Some(surface), Some(pcurve)) => {
-                                let (written, moved) =
-                                    pcurve.sample_nearest(curve_location.parameters[0], dec)?;
+                            (None, Some(surface), Some((written, moved))) => {
                                 if moved > 0.0 {
                                     // The end was placed on the 3D curve from
                                     // its vertex, and a vertex is held to its
@@ -1995,6 +2040,7 @@ pub(super) fn check_recorded_body(
                                         ));
                                     }
                                 }
+                                as_written.push(written);
                                 let aligned = surface.align_parameters(
                                     written,
                                     previous.map(|location| location.parameters),
@@ -2004,7 +2050,7 @@ pub(super) fn check_recorded_body(
                                     Err(error) if super::super::native::control(&error) => {
                                         return Err(error);
                                     }
-                                    Err(_) => surface.location(written)?,
+                                    Err(_) => surface.location_at_border(written)?,
                                 }
                             }
                             _ => {
@@ -2027,6 +2073,7 @@ pub(super) fn check_recorded_body(
                         });
                     }
                     sample_count += samples.len();
+                    written_uv.push(as_written);
                     evidence.native_trims.push(NativeTrim {
                         body: body.name.clone(),
                         face: face.name.clone(),
@@ -2034,13 +2081,21 @@ pub(super) fn check_recorded_body(
                         use_index,
                         edge: body.edges[usage.edge].name.clone(),
                         forward: usage.forward,
-                        source_pcurve: source_pcurve.filter(|_| pcurve.is_some()),
+                        source_pcurve: source_pcurve
+                            .filter(|_| known.is_some() || pcurve.is_some()),
                         samples,
                         reconstructed: false,
                         projected: None,
                         reparametrised: None,
                     });
                 }
+            }
+            if let Some(surface) = surface.as_ref().filter(|_| plane.is_none()) {
+                keep_written_sheet(
+                    surface,
+                    &mut evidence.native_trims[first_trim..],
+                    &written_uv,
+                )?;
             }
             if face.loops.iter().all(|boundary| boundary.edges.is_empty()) {
                 // An edgeless face closes on itself. Its natural limits are
@@ -2110,4 +2165,63 @@ pub(super) fn check_recorded_body(
     body.maximum_attained_mm = tolerance_mm.clone();
     body.options.maximum_mm = body.options.maximum_mm.clone().max(tolerance_mm);
     Ok(counts)
+}
+
+/// Takes a face's u/v curves on the sheet its file wrote them on, where
+/// lining each one up with the one before it has moved them apart.
+///
+/// A loop through a pole jumps in the angle there, and two loops of one face
+/// keep their places only on the sheet they were written on. The written
+/// sheet counts where it is one: every use follows its own curve without a
+/// jump, each goes on from the last or from a pole, and all fit in one turn.
+fn keep_written_sheet(
+    surface: &NativeSurface,
+    trims: &mut [NativeTrim],
+    written: &[Vec<[f64; 2]>],
+) -> Result<(), Error> {
+    let periods = surface.periods();
+    if periods.iter().all(Option::is_none) || trims.is_empty() {
+        return Ok(());
+    }
+    let mut apart = false;
+    for axis in 0..2 {
+        let Some(period) = periods[axis] else {
+            continue;
+        };
+        let turns = |uv: &[f64; 2], sample: &UvSample| {
+            ((uv[axis] - sample.surface.parameters[axis]) / period).round()
+        };
+        let mut first = None;
+        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+        let mut last: Option<(usize, f64)> = None;
+        for (trim, uvs) in trims.iter().zip(written) {
+            if uvs.len() != trim.samples.len() {
+                return Ok(());
+            }
+            for (k, (uv, sample)) in uvs.iter().zip(&trim.samples).enumerate() {
+                let value = uv[axis];
+                range = [range[0].min(value), range[1].max(value)];
+                if k > 0
+                    && let Some((_, before)) = last
+                    && (value - before).abs() > 0.5 * period
+                {
+                    return Ok(());
+                }
+                last = Some((trim.boundary, value));
+                let turn = turns(uv, sample);
+                apart |= (*first.get_or_insert(turn) - turn).abs() > 0.5;
+            }
+        }
+        if range[1] - range[0] > period * (1.0 + 1e-6) {
+            return Ok(());
+        }
+    }
+    if apart {
+        for (trim, uvs) in trims.iter_mut().zip(written) {
+            for (sample, uv) in trim.samples.iter_mut().zip(uvs) {
+                sample.surface = surface.location_at_border(*uv)?;
+            }
+        }
+    }
+    Ok(())
 }

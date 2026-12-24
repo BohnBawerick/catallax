@@ -19,7 +19,8 @@
 //! - A floor or a shoulder in the plane of a face goes a little past it when
 //!   the tool leaves the body there, and stops a little short otherwise.
 //! - A wall that lies in the wall of a bore the body has is made that little
-//!   narrower, so the old wall stays.
+//!   narrower, so the old wall stays, or wider where it goes on past the old
+//!   wall's end.
 //! - A drill point on a face, as where a blind hole is centred on an edge, is
 //!   cut off just before the point.
 
@@ -36,6 +37,10 @@ use catallax_topology::{
 use super::HoleTool;
 pub use crate::boolean_tolerant::stock::{Admit, Stock};
 use crate::boolean_tolerant::{ToolShell, measured};
+
+/// What two surfaces are kept apart by beyond their own tolerances, in
+/// millimetres.
+const CLEAR: f64 = 1e-5;
 
 /// Precision of the tool's irrational sizes and of half a turn, in bits: what
 /// admission encloses at.
@@ -387,7 +392,11 @@ impl Around {
 
     /// Cuts the tool to the body's length and moves it clear of what it
     /// would only touch.
-    fn clear(&self, bands: &mut Vec<Band>) -> Result<(), Refusal> {
+    ///
+    /// Returns the bands whose wall lies in an old one. Such a wall is taken
+    /// just inside the old one, or just outside it with `widen`.
+    fn clear(&self, bands: &mut [Band], widen: bool) -> Result<Vec<usize>, Refusal> {
+        let mut shared = Vec::new();
         // The rim of a countersink: the cone goes on above the face.
         for i in 1..bands.len() {
             let (before, after) = bands.split_at_mut(i);
@@ -400,7 +409,14 @@ impl Around {
             {
                 // On a round face the rim goes in and out of the face, so it is
                 // taken far enough above it to cross at a clear angle.
-                let step = exact(self.step.max(2e-3 * cone.radius[0].to_f64_nearest()))?;
+                let at = cone.depth[0].to_f64_nearest();
+                let slack = self
+                    .planes
+                    .iter()
+                    .filter(|(plane, _, slack)| (plane - at).abs() <= *slack)
+                    .map(|(_, _, slack)| slack + CLEAR)
+                    .fold(CLEAR, f64::max);
+                let step = exact(slack.max(2e-3 * cone.radius[0].to_f64_nearest()))?;
                 let slope =
                     &(&cone.radius[0] - &cone.radius[1]) / &(&cone.depth[1] - &cone.depth[0]);
                 let depth = &cone.depth[0] - &step;
@@ -426,7 +442,7 @@ impl Around {
             else {
                 continue;
             };
-            let by = exact(slack + self.step)?;
+            let by = exact(slack + CLEAR)?;
             let moved = if *leaves {
                 &bands[i].depth[1] + &by
             } else {
@@ -445,15 +461,19 @@ impl Around {
                 continue;
             }
             let radius = bands[i].radius[0].to_f64_nearest();
-            let Some((_, slack)) = self
+            let Some(slack) = self
                 .bores
                 .iter()
-                .find(|(bore, slack)| (bore - radius).abs() <= *slack)
+                .filter(|(bore, slack)| (bore - radius).abs() <= *slack)
+                .map(|(_, slack)| *slack)
+                .reduce(f64::max)
             else {
                 continue;
             };
+            shared.push(i);
+            let by = exact(slack + CLEAR)?;
             let old = bands[i].radius[0].clone();
-            let new = &old - &exact(slack + self.step)?;
+            let new = if widen { &old + &by } else { &old - &by };
             if new <= Rational::zero() {
                 continue;
             }
@@ -492,7 +512,7 @@ impl Around {
             let end = exact(self.span[1] + margin)?.max(&bands[last].depth[0] + &exact(margin)?);
             bands[last].depth[1] = end;
         }
-        Ok(())
+        Ok(shared)
     }
 }
 
@@ -758,7 +778,14 @@ pub fn bore(
     // corner of the body, or along one of its edges, is turned away from it.
     let mut first = None;
     for turn in [0.0, 0.734, 1.911] {
-        match bore_turned(stock, key, tool, turn, dec) {
+        // A wall in an old bore's wall leaves the old one as it is. Where
+        // some of the new wall is left in the result it went on past the old
+        // one, and both are cut a little wider, with no ledge between them.
+        let cut = match bore_turned(stock, key, tool, turn, false, dec) {
+            Ok((_, true)) => bore_turned(stock, key, tool, turn, true, dec),
+            cut => cut,
+        };
+        match cut.map(|(drilled, _)| drilled) {
             Err(refusal)
                 if matches!(
                     refusal.code,
@@ -769,6 +796,9 @@ pub fn bore(
                         | "numerical.invalid-trim"
                 ) =>
             {
+                if std::env::var_os("BORE_DEBUG").is_some() {
+                    eprintln!("DEBUG turn {turn}: {refusal:?}");
+                }
                 first.get_or_insert(refusal);
             }
             result => return result,
@@ -782,12 +812,13 @@ fn bore_turned(
     key: &str,
     tool: &HoleTool,
     turn: f64,
+    widen: bool,
     dec: &mut Decider,
-) -> Result<super::through_tolerant::Drilled, Refusal> {
+) -> Result<(super::through_tolerant::Drilled, bool), Refusal> {
     let frame = Frame::of(tool, turn, dec)?;
     let mut bands = bands(tool, dec)?;
     let around = Around::read(stock, &frame, &bands, dec)?;
-    around.clear(&mut bands)?;
+    let shared = around.clear(&mut bands, widen)?;
     let shell = shell(&frame, &bands);
     let built = measured(
         stock,
@@ -801,6 +832,7 @@ fn bore_turned(
     let (origin, axis) = (near(&frame.origin), near(&frame.axis));
     let mut walls = Vec::new();
     let mut parts = Vec::new();
+    let mut left_over = false;
     for face in &definition.faces {
         let Some(name) = face
             .key
@@ -810,11 +842,11 @@ fn bore_turned(
             continue;
         };
         let mut words = name.split('/');
-        let (Some(kind), Some(Ok(band))) = (words.next(), words.next().map(str::parse::<usize>))
+        let (Some(kind), Some(Ok(index))) = (words.next(), words.next().map(str::parse::<usize>))
         else {
             continue;
         };
-        let Some(band) = bands.get(band) else {
+        let Some(band) = bands.get(index) else {
             continue;
         };
         if kind == "floor" {
@@ -824,6 +856,7 @@ fn bore_turned(
         if kind != "wall" {
             continue;
         }
+        left_over |= shared.contains(&index);
         // The part of the axis the wall is beside, from points of its edges.
         let mut span = [f64::INFINITY, f64::NEG_INFINITY];
         for trim in face.loops.iter().flatten() {
@@ -882,12 +915,13 @@ fn bore_turned(
             Some((face.key.clone(), (*whole).to_owned()))
         })
         .collect();
-    Ok(super::through_tolerant::Drilled {
+    let drilled = super::through_tolerant::Drilled {
         body: built.body,
         walls,
         pieces,
         parts,
         stages: Default::default(),
         boxes: 0,
-    })
+    };
+    Ok((drilled, left_over))
 }

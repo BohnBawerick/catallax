@@ -558,9 +558,13 @@ fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
                         face.surface.foot(p, None).uv[i]
                     })
                     .collect();
-                crosses |= path
-                    .windows(2)
-                    .any(|w| (w[1] - w[0]).abs() > 0.5 * turn && w.iter().all(|x| *x > from && *x < to));
+                // A foot near a border may stop on it.
+                let inner: Vec<f64> = path
+                    .iter()
+                    .copied()
+                    .filter(|x| *x > from && *x < to)
+                    .collect();
+                crosses |= inner.windows(2).any(|w| (w[1] - w[0]).abs() > 0.5 * turn);
                 all.extend(path);
             }
             if !crosses {

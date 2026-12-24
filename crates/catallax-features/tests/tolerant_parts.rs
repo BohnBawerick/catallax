@@ -618,6 +618,9 @@ fn a_hole_goes_where_a_person_puts_it() {
     let mut wrong = Vec::new();
     for (bytes, which) in [(NUMERICAL, "numerical"), (SAMPLED, "sampled")] {
         let part = part(bytes);
+        let id = StepId::new("part").unwrap();
+        let block = EditSolid::of_opened(&part.opened, &id, None, &mut Decider::default());
+        let whole = volume_along(&block.unwrap());
         for (name, at, direction, depth, tip, head, removed) in [
             (
                 "through",
@@ -703,15 +706,9 @@ fn a_hole_goes_where_a_person_puts_it() {
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
             assert!(result.tolerance_mm().to_f64_nearest() > 0.0029, "{name}");
-            let solid = EditSolid::of_opened(
-                result.opened(),
-                &StepId::new("part").unwrap(),
-                None,
-                &mut Decider::default(),
-            )
-            .unwrap();
-            println!("{name}: {} by the display mesh", BLOCK - volume(&result));
-            let found = BLOCK - volume_along(&solid);
+            let solid =
+                EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
+            let found = whole - volume_along(&solid);
             if (found - removed).abs() > 0.15 {
                 wrong.push(format!("{name}: {found}, not {removed}"));
             }
@@ -723,7 +720,7 @@ fn a_hole_goes_where_a_person_puts_it() {
 /// The volume of a solid over the block, from its spans along upright lines.
 fn volume_along(solid: &EditSolid) -> f64 {
     const STEP: f64 = 0.08;
-    let at = |k: i32| (f64::from(k) + 0.5) * STEP;
+    let at = |k: i32| (f64::from(k) + 0.437) * STEP;
     let lines: Vec<_> = (-130..130)
         .flat_map(|i| (-105..105).map(move |j| [[at(i), at(j), -20.0], [0.0, 0.0, 1.0]]))
         .collect();

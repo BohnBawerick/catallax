@@ -8,9 +8,12 @@ from the kernel.
 import hashlib
 import json
 from collections import Counter
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / 'checks'))
+import grade  # noqa: E402
 REGISTER = HERE / 'contract' / 'register.json'
 
 MANIFEST_FORMAT = 'catallax-capability-manifest/1'
@@ -380,8 +383,25 @@ def oracles(card):
     return {actor.get('oracle') for actor in actors} - {None}
 
 
-def compare(before, after):
-    """Pair two scorecards job by job. Both must have been graded by the same oracle."""
+def graded_row(row):
+    """A paired job in the terms every answer check uses (docs/BUILDING.md)."""
+    part = f"capability/{row['job']}"
+    if row['after'] in BLOCKING and row['before'] not in BLOCKING:
+        return grade.row(part, 'wrong', f"new {row['after']}")
+    if row['before'] == 'pass' and row['after'] != 'pass':
+        stage = row.get('first_failing_stage')
+        return grade.row(part, 'worse', f"lost pass: now {row['after']}" + (f' at {stage}' if stage else ''))
+    names = {'unchanged': 'same', 'gained': 'better', 'changed': 'changed'}
+    cause = '' if row['kind'] == 'unchanged' else f"{row['before']} -> {row['after']}"
+    return grade.row(part, names[row['kind']], cause)
+
+
+def compare(before, after, accepted=()):
+    """Pair two scorecards job by job. Both must have been graded by the same oracle.
+
+    `accepted` are the trade-off entries this change adds: a lost pass they
+    name does not block promotion.
+    """
     if before.get('format') != SCORECARD_FORMAT or after.get('format') != SCORECARD_FORMAT:
         raise ContractError('compare: both inputs must be scorecards')
     if oracles(before) != oracles(after):
@@ -414,6 +434,7 @@ def compare(before, after):
     new_blocking = [row['job'] for row in rows if row['after'] in BLOCKING and row['before'] not in BLOCKING]
     newly_unjudged = [row['job'] for row in rows if row['before'] == 'pass' and row['after'] in UNJUDGED]
     lost = [row['job'] for row in rows if row['kind'] == 'lost']
+    errors = grade.judge([graded_row(row) for row in rows], accepted)
     return {
         'format': DIFF_FORMAT,
         'before': {'label': before.get('label'), 'manifest': before['manifest']},
@@ -426,9 +447,10 @@ def compare(before, after):
         'newly_unjudged': newly_unjudged,
         'work_rises_over_10_percent': [row['job'] for row in rows if row.get('work') and row['work'][0] > 0
                                        and 10 * row['work'][1] > 11 * row['work'][0]],
-        # Promotion is blocked by a new wrong answer or crash, a lost pass,
-        # or a previously green job that is now unjudged.
-        'blocks_promotion': bool(new_blocking or lost or newly_unjudged),
+        # Promotion is blocked by a new wrong answer or crash, or by a lost or
+        # newly unjudged pass that no trade-off entry explains.
+        'blocks_promotion': bool(errors),
+        'errors': errors,
         'rows': [row for row in rows if row['kind'] != 'unchanged'],
     }
 
@@ -504,7 +526,7 @@ def render_diff(diff):
     c = diff['counts']
     out += [f"Gained {c['gained']}, lost {c['lost']}, changed {c['changed']}, unchanged {c['unchanged']}, incomparable {len(diff['incomparable'])}.", '']
     if diff['blocks_promotion']:
-        out += ['**Blocks promotion:** a new wrong answer or crash, a lost pass or a newly unjudged job.', '']
+        out += ['**Blocks promotion:**', ''] + [f'- {error}' for error in diff['errors']] + ['']
     if diff['rows']:
         out += ['| Job | Line | Before | After | First failing stage |', '| --- | --- | --- | --- | --- |']
         out += [f"| {r['job']} | {r['line']} | {r['before']} | {r['after']} | {r.get('first_failing_stage') or ''} |" for r in diff['rows']]

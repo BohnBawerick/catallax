@@ -72,9 +72,12 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           tier="$RUNNER_TEMP/capability"
           main="$RUNNER_TEMP/main"
+          # Trade-off entries already on the base explained earlier changes.
+          git fetch --no-tags --depth=1 origin "$BASE"
           # The newest main run that carries a fast-tier scorecard; older runs predate the tier.
           found=
           for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow capability.yml --branch main --event push \
@@ -90,7 +93,7 @@ jobs:
           fi
           status=0
           python3 -B tools/capability/capability.py diff "$main/card/scorecard.json" "$tier/card/scorecard.json" \
-            --out "$tier/diff" || status=$?
+            --out "$tier/diff" --base "$BASE" || status=$?
           if [ "$status" = 2 ]; then
             echo "Main was graded by another oracle version; regrading its saved answers with this one."
             python3 -B tools/capability/run.py "$main/manifest.json" --out "$main/run" --regrade --workers 4
@@ -98,7 +101,7 @@ jobs:
               --out "$main/card" --label main || true
             status=0
             python3 -B tools/capability/capability.py diff "$main/card/scorecard.json" "$tier/card/scorecard.json" \
-              --out "$tier/diff" || status=$?
+              --out "$tier/diff" --base "$BASE" || status=$?
           fi
           cat "$tier/diff/diff.md" >> "$GITHUB_STEP_SUMMARY" || true
           exit "$status"

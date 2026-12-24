@@ -9,11 +9,12 @@ the tests with the `display-capture` feature: mesh and field display record
 an explicit, versioned encoding of each result and its work. The probe
 collector rewrites four function bodies and hashes `Debug` text; keep it for
 revisions that predate the interface. Compare captures from one collector
-only, and pin exceptions against that collector's rows. `migrate` checks that
-both collectors on one revision record the same calls, results and work.
+only. `migrate` checks that both collectors on one revision record the same
+calls, results and work.
 
-The CI gate is `compare --gate`: it compares interface digests with main
-and requires the candidate's 1- and 4-worker captures to match exactly.
+The CI gate is `compare --gate`: it grades interface digests against main
+(docs/BUILDING.md, "Replacing older methods") and requires the candidate's 1-
+and 4-worker captures to match exactly.
 """
 import argparse
 import collections
@@ -26,6 +27,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
+import grade
 
 PROBES = {
     "catallax-mesh/src/lib.rs": ("mesh_body_impl",),
@@ -361,33 +365,6 @@ def load(path):
     return result
 
 
-def result_hash(row):
-    # Pin both the result digest and its accounting and carrier metadata.
-    return hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-
-
-def load_exceptions(path):
-    exceptions = {}
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        row = json.loads(line)
-        fields = {"key", "reason", "main_sha256", "candidate_sha256"}
-        if (
-            not isinstance(row, dict) or row.keys() != fields
-            or not isinstance(row["key"], list) or len(row["key"]) != 6
-            or any(not isinstance(value, str) for value in row["key"][:-1])
-            or type(row["key"][-1]) is not int or row["key"][-1] < 1
-            or not isinstance(row["reason"], str) or not row["reason"].strip()
-            or any(not isinstance(row[key], str) or not re.fullmatch(r"[a-f0-9]{64}", row[key])
-                   for key in ("main_sha256", "candidate_sha256"))
-        ):
-            raise ValueError(f"{path}:{number}: invalid exception")
-        key = tuple(row["key"])
-        if key in exceptions:
-            raise ValueError(f"{path}:{number}: duplicate exception: {key}")
-        exceptions[key] = row
-    return exceptions
-
-
 def collector(rows, path):
     formats = {row.get("format") for row in rows.values()}
     if len(formats) != 1:
@@ -395,30 +372,22 @@ def collector(rows, path):
     return formats.pop()
 
 
-def compare(baseline, candidate, exception_path=None):
+def compare(baseline, candidate):
+    """Strict equality, for one revision's captures at different worker counts."""
     paths = (baseline, candidate)
     baseline, candidate = map(load, paths)
     if collector(baseline, paths[0]) != collector(candidate, paths[1]):
         raise ValueError("captures come from different collectors; use migrate to match them")
-    exceptions = load_exceptions(exception_path) if exception_path else {}
-    exact = recorded = unexpected = 0
+    exact = unexpected = 0
     for key in sorted(baseline.keys() | candidate.keys()):
         old, new = baseline.get(key), candidate.get(key)
         if old == new:
             exact += 1
             continue
-        exception = exceptions.get(key)
-        if (exception is not None and exception["main_sha256"] == result_hash(old)
-                and exception["candidate_sha256"] == result_hash(new)):
-            del exceptions[key]
-            recorded += 1
-        else:
-            unexpected += 1
-            print(json.dumps({"key": key, "main": old, "candidate": new}, sort_keys=True))
-    for key in sorted(exceptions):
-        print(f"Stale or unused exception: {key}")
-    print(f"{exact} exact matches, {recorded} recorded changes, {unexpected} unexpected changes")
-    return bool(unexpected or exceptions)
+        unexpected += 1
+        print(json.dumps({"key": key, "main": old, "candidate": new}, sort_keys=True))
+    print(f"{exact} exact matches, {unexpected} differences")
+    return bool(unexpected)
 
 
 def gate_rows(path, versions):
@@ -434,7 +403,24 @@ def gate_rows(path, versions):
     return rows
 
 
-def compare_gate(baseline, candidate, exception_path, baseline_exception_path):
+def grade_call(key, before, after):
+    """(grade, cause) of one display call against main's."""
+    function = key[3]
+    if after is None:
+        return "worse", f"missing display call: {function}"
+    if before["sha256"] == after["sha256"]:
+        if before.get("refused", after["refused"]) == after["refused"]:
+            return "same", ""
+        return "wrong", f"one result both refused and drawn: {function}"
+    if after["refused"] and not before.get("refused", False):
+        # Format 1 cannot prove that a different refusal already existed.
+        return "worse", f"display now refused: {function}"
+    if before.get("refused") and not after["refused"]:
+        return "better", f"now drawn: {function}"
+    return "changed", f"different display result: {function}"
+
+
+def compare_gate(baseline, candidate, trade_offs, base_trade_offs):
     one, four = (candidate / f"{count}.jsonl" for count in GATE_THREADS)
     main = gate_rows(baseline / one.name, (1, INTERFACE_FORMAT))
     head = gate_rows(one, (INTERFACE_FORMAT,))
@@ -446,39 +432,19 @@ def compare_gate(baseline, candidate, exception_path, baseline_exception_path):
             print(json.dumps({"problem": "worker difference", "key": key,
                               "1 worker": head.get(key), "4 workers": parallel.get(key)}))
 
-    exceptions = load_exceptions(exception_path) if exception_path else {}
-    old_exceptions = load_exceptions(baseline_exception_path) if baseline_exception_path else {}
-    exceptions = {key: pin for key, pin in exceptions.items() if pin != old_exceptions.get(key)}
-    exact = recorded = unexpected = 0
+    rows = []
     for key, before in sorted(main.items()):
-        after = head.get(key)
-        pin = exceptions.get(key)
-        if after is None:
-            problem = "missing display call"
-        elif before["sha256"] == after["sha256"]:
-            if before.get("refused", after["refused"]) == after["refused"]:
-                exact += 1
-                continue
-            problem = "inconsistent refusal status"
-        elif after["refused"] and not before.get("refused", False):
-            # Format 1 cannot prove that a different refusal already existed.
-            problem = "new refusal"
-        elif pin and (pin["main_sha256"], pin["candidate_sha256"]) == (
-            before["sha256"], after["sha256"]
-        ):
-            del exceptions[key]
-            recorded += 1
-            continue
-        else:
-            problem = "unlisted digest change"
-        unexpected += 1
-        print(json.dumps({"problem": problem, "key": key, "main": before, "candidate": after}))
-
-    for key in sorted(exceptions):
-        print(f"Stale or unused exception: {key}")
-    print(f"{exact} unchanged digests, {recorded} listed changes, {unexpected} unexpected changes, "
-          f"{len(head.keys() - main.keys())} new calls, {worker_differences} worker differences")
-    return bool(unexpected or exceptions or worker_differences)
+        name, cause = grade_call(key, before, head.get(key))
+        rows.append(grade.row("display/" + "::".join(key[:4]), name, cause))
+        if name != "same":
+            print(json.dumps({"grade": name, "key": key, "main": before, "candidate": head.get(key)}))
+    accepted = grade.new_entries(*(path.read_text() if path and path.exists() else None
+                                   for path in (trade_offs, base_trade_offs)))
+    errors = grade.report(rows, accepted, "Display answers")
+    for error in errors:
+        print(error)
+    print(f"{len(head.keys() - main.keys())} new calls, {worker_differences} worker differences")
+    return bool(errors or worker_differences)
 
 
 def migrate(probe_path, interface_path):
@@ -535,10 +501,10 @@ def main():
     diff = commands.add_parser("compare")
     diff.add_argument("baseline", type=Path)
     diff.add_argument("candidate", type=Path)
-    diff.add_argument("--exceptions", type=Path)
     diff.add_argument("--gate", action="store_true", help="require CI interface and worker checks")
-    diff.add_argument("--baseline-exceptions", type=Path,
-                      help="with --gate, ignore exception records already on main")
+    diff.add_argument("--trade-offs", type=Path, help="with --gate, the change's trade-off file")
+    diff.add_argument("--base-trade-offs", type=Path,
+                      help="with --gate, main's file: its entries cannot cover a new loss")
     commands.add_parser("affected", help="read NUL-delimited changed paths on stdin")
     match = commands.add_parser("migrate")
     match.add_argument("probe", type=Path)
@@ -577,12 +543,12 @@ def main():
         ]))
 
     if args.gate:
-        return int(compare_gate(args.baseline, args.candidate, args.exceptions, args.baseline_exceptions))
-    if args.baseline_exceptions:
-        parser.error("--baseline-exceptions requires --gate")
+        return int(compare_gate(args.baseline, args.candidate, args.trade_offs, args.base_trade_offs))
+    if args.trade_offs or args.base_trade_offs:
+        parser.error("trade-off files require --gate")
 
     first, *rest = (f"{count}.jsonl" for count in THREAD_COUNTS)
-    failed = compare(args.baseline / first, args.candidate / first, args.exceptions)
+    failed = compare(args.baseline / first, args.candidate / first)
     for side in (args.baseline, args.candidate):
         for name in rest:
             print(f"{side} {first} vs {name}")

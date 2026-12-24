@@ -11,6 +11,8 @@ on:
       - 'tools/release/rebuild-answers.json'
       - 'tools/release/release.py'
       - 'tools/release/record_topology.py'
+      - 'tools/checks/grade.py'
+      - 'tools/checks/trade-offs.json'
       - '.claude/skills/verify-catallax/scripts/**'
       - '.github/workflows/name-stability.yml'
   push:
@@ -24,6 +26,8 @@ on:
       - 'tools/release/rebuild-answers.json'
       - 'tools/release/release.py'
       - 'tools/release/record_topology.py'
+      - 'tools/checks/grade.py'
+      - 'tools/checks/trade-offs.json'
       - '.claude/skills/verify-catallax/scripts/**'
       - '.github/workflows/name-stability.yml'
   workflow_dispatch:
@@ -99,20 +103,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # The base commit's record is what changed answers are graded against.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: name-stability-binary
           path: ${{ runner.temp }}/binary
-      - name: Replay the committed rebuild corpus against its record
+      - name: OpenCASCADE scratch environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - name: Replay the committed rebuild corpus and grade what moved
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           chmod +x "$RUNNER_TEMP/binary/catallax-verify"
+          # A new branch or a manual run has no base commit: grade against main.
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=origin/main; fi
           python3 -B tools/release/rebuild_corpus.py --check
           python3 -B .claude/skills/verify-catallax/scripts/control-catallax.py run \
             tools/release/rebuild-corpus.jsonl \
             --binary "$RUNNER_TEMP/binary/catallax-verify" \
             --workers 4 --fresh --out "$RUNNER_TEMP/rebuild" --json
-          python3 -B tools/release/release.py check-rebuild-record "$RUNNER_TEMP/rebuild/run.json"
+          python3 -B tools/release/release.py check-rebuild-record "$RUNNER_TEMP/rebuild/run.json" \
+            --base "$BASE" --occt-python "$RUNNER_TEMP/occt/bin/python"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

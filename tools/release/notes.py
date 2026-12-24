@@ -12,21 +12,10 @@ parser.add_argument("--alpha", choices=("true", "false"), required=True)
 args = parser.parse_args()
 label = " alpha" if args.alpha == "true" else ""
 ROOT = Path(__file__).resolve().parents[2]
-CHANGES = {
-    "affine-step-pcurve": "STEP exports now write exact degree-one UV lines in place of fitted degree-seven curves, with the same outcome and the same or a tighter deviation bound",
-    "invalid-to-valid-step": "invalid earlier STEP exports are now valid",
-    "stable-last-digit": "STEP decimals changed only inside their stated accuracy",
-    "same-code-refusal-stage": "refusals keep their code and stop at a different stage",
-    "reviewed-refusal-change": "refusals changed their code after individual review",
-}
-corrections = json.loads((ROOT / "tools/release/replay-corrections.json").read_text())["corrections"]
-upgrades = json.loads((ROOT / "tools/release/replay-upgrades.json").read_text())["upgrades"]
-counts = {name: sum(row["class"] == name for row in corrections) for name in CHANGES}
-lines = [f"- {count} of 477: {CHANGES[name]}.\n" for name, count in counts.items() if count]
-if upgrades:
-    lines.insert(0, f"- {len(upgrades)} of 477: earlier refusals now answer.\n")
-changed = ("".join(lines) + "\nNo other earlier answer changed and no earlier answer became a refusal.\n\n"
-           if lines else "None of the 477 earlier answers changed against the previous release.\n\n")
+entries = json.loads((ROOT / "tools/checks/trade-offs.json").read_text())["entries"]
+changed = ("".join(f"- {entry['gained']} ({entry['gained_parts']} parts). Lost: {entry['lost']} "
+                   f"({len(entry['lost_parts'])} parts). {entry['why']}\n" for entry in entries) + "\n"
+           if entries else "No earlier answer got worse against the previous release.\n\n")
 minor = args.tag.removeprefix("v").split(".")[1]
 milestone = f"https://github.com/BohnBawerick/catallax/blob/{args.tag}/docs/archive/milestones/M{minor}.md"
 args.out.write_text(
@@ -37,9 +26,10 @@ args.out.write_text(
     + "## Known limitations\n\n"
     + f"The [release qualification note]({milestone}) lists what this release does and does not cover, including known limitations.\n\n"
     + "## Changed earlier answers\n\n"
+    + "Answers can change between releases when a better method replaces an older one.\n\n"
     + changed
     + "## Evidence and verification\n\n"
-    + "Attached `replay-summary.json` audits 477 earlier cases against the selected baseline. Only committed, reviewed refusal upgrades, exact-fingerprint invalid-to-valid STEP corrections, affine pcurve STEP corrections, same-code refusal-stage moves and captain-reviewed refusal changes are allowed; their separate counts and approval-file hashes are recorded, and an approved difference is not byte equality. Candidate manifests and strict output bytes must still agree at one, two and four workers without exceptions. `target-parts.json` records this commit's target scoreboard, including refusals and checks not yet run. Neither is a claim that all CAD targets are supported.\n\n"
+    + "Attached `replay-summary.json` grades 477 earlier cases against the previous release: what got better, what only changed and what got worse, with the reason each loss was accepted. A wrong shape or number fails the release. Candidate answers and output bytes must still agree at one, two and four workers. `target-parts.json` records this commit's target scoreboard, including refusals and checks not yet run. Neither is a claim that all CAD targets are supported.\n\n"
     + "Check downloads with `sha256sum --check SHA256SUMS` or an equivalent SHA-256 tool. The CycloneDX SBOM is `catallax-cli.cdx.xml`. Verify build provenance with `gh attestation verify FILE --repo BohnBawerick/catallax`.\n\n"
     + "## Merged pull requests\n\n"
     + args.generated.read_text()

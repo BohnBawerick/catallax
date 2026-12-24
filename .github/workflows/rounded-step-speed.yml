@@ -13,6 +13,9 @@ on:
       - 'crates/catallax-cli/examples/edit_answer.rs'
       - 'crates/catallax-cli/examples/edit_display.rs'
       - 'tools/checks/edit_speed.py'
+      - 'tools/checks/grade.py'
+      - 'tools/checks/raw_step.py'
+      - 'tools/checks/trade-offs.json'
       - 'tools/checks/test_edit_speed.py'
       - 'tools/checks/check_edit_date.py'
       - '.github/workflows/rounded-step-speed.yml'
@@ -55,6 +58,9 @@ jobs:
             .github/actions/rust-toolchain/
             crates/catallax-cli/examples/rounded_step.rs
             tools/checks/edit_speed.py
+            tools/checks/checks.py
+            tools/checks/grade.py
+            tools/checks/raw_step.py
           sparse-checkout-cone-mode: false
       - uses: ./workflow/.github/actions/rust-toolchain
         with:
@@ -72,7 +78,11 @@ jobs:
           cp workflow/crates/catallax-cli/examples/rounded_step.rs candidate/crates/catallax-cli/examples/rounded_step.rs
           cargo build --manifest-path baseline/Cargo.toml --locked --release -p catallax-cli --example rounded_step -j 2
           cargo build --manifest-path candidate/Cargo.toml --locked --release -p catallax-cli --example rounded_step -j 2
-      - name: Alternate on one core and compare every answer
+      - name: OpenCASCADE, to check any STEP file that changed
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - name: Alternate on one core and grade every answer
         env:
           PROOF: ${{ runner.temp }}/rounded-step-speed
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -82,14 +92,15 @@ jobs:
           import json, os, pathlib, statistics, subprocess
           from workflow.tools.checks.edit_speed import (DefinitionBounds,
                                                         compare_rounded_step,
+                                                        grade_rounded_step,
+                                                        judge_revisions,
                                                         read_native_work)
           out = pathlib.Path(os.environ['PROOF'])
           out.mkdir()
           core = min(os.sched_getaffinity(0))
           os.sched_setaffinity(0, {core})
           samples = []
-          reference = None
-          reference_work = None
+          references = {}
           bounds = DefinitionBounds()
           for pair in range(4):
               order = ['baseline', 'candidate'] if pair % 2 == 0 else ['candidate', 'baseline']
@@ -99,24 +110,27 @@ jobs:
                   run = subprocess.run([f'{revision}/target/release/examples/rounded_step', str(dest)],
                                        text=True, capture_output=True, check=True)
                   (dest / 'stderr.txt').write_text(run.stderr)
-                  work = read_native_work(dest / 'work.txt', reference_work)
-                  if reference is None:
-                      reference, reference_work = dest, work
+                  # Every sample of one revision repeats its first one exactly.
+                  reference = references.setdefault(revision, dest)
+                  work = read_native_work(dest / 'work.txt', read_native_work(reference / 'work.txt'))
                   head_definition = compare_rounded_step(reference, dest)
                   bounds.compare('rounded-step', revision, head_definition, dest)
                   row = dict(pair=pair, warmup=pair == 0, revision=revision,
-                             base_work=reference_work, head_work=work if revision == 'candidate' else None,
+                             base_work=read_native_work(references.get('baseline', dest) / 'work.txt'), head_work=work if revision == 'candidate' else None,
                              accepted_work=work,
                              load_before=load, load_after=os.getloadavg(), **json.loads(run.stdout))
                   samples.append(row)
                   print(json.dumps(row), flush=True)
           report = dict(base=os.environ['BASE_SHA'], head=os.environ['HEAD_SHA'], core=core,
-                        samples=samples, comparison='identical STEP bytes, marks and other report fields; the exact deviation bounds and accepted work never increase',
+                        samples=samples, comparison='each revision repeats itself exactly; differences between revisions are graded and every loss explained',
                         median_writer_ms={revision: statistics.median(
                             row['writer_ms'] for row in samples if row['revision'] == revision and not row['warmup'])
                             for revision in ['baseline', 'candidate']})
           (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
           print(json.dumps(report, indent=2))
+          judge_revisions(grade_rounded_step(references['baseline'], references['candidate'],
+                                             os.environ['RUNNER_TEMP'] + '/occt/bin/python'),
+                          pathlib.Path('baseline'), pathlib.Path('candidate'), 'Rounded STEP against main')
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -156,6 +170,9 @@ jobs:
             crates/catallax-cli/examples/edit_answer.rs
             crates/catallax-cli/examples/edit_display.rs
             tools/checks/edit_speed.py
+            tools/checks/checks.py
+            tools/checks/grade.py
+            tools/checks/raw_step.py
             tools/checks/test_edit_speed.py
             tools/checks/test_edit_app.py
             tools/checks/check_edit_date.py
@@ -171,7 +188,7 @@ jobs:
         run: |
           # A self-hosted runner keeps its workspace between jobs.
           python3 -B workflow/ci/edit-app.py unpack --replace --out app
-      - name: Check exact-answer and non-increasing-work boundaries
+      - name: Check the grading of edit answers and work
         run: python3 -m unittest discover -s workflow/tools/checks -p 'test_edit_*.py'
       - uses: ./workflow/.github/actions/rust-toolchain
         with:
@@ -241,9 +258,13 @@ jobs:
             cargo build --manifest-path "$revision/Cargo.toml" --locked --release -p catallax-cli --example edit_answer --example edit_display --bin catallax-verify -j 2
           done
           python3 workflow/tools/checks/edit_speed.py build --app app --baseline baseline --candidate candidate --binaries "$RUNNER_TEMP/edit-binaries" --out "$RUNNER_TEMP/edit-speed"
-      - name: Pair the five released edits and compare every answer
+      - name: OpenCASCADE, to check any STEP file that changed
         run: |
-          python3 workflow/tools/checks/edit_speed.py run --app app --baseline baseline --candidate candidate --binaries "$RUNNER_TEMP/edit-binaries" --out "$RUNNER_TEMP/edit-speed"
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - name: Pair the five released edits and grade every answer
+        run: |
+          python3 workflow/tools/checks/edit_speed.py run --app app --baseline baseline --candidate candidate --binaries "$RUNNER_TEMP/edit-binaries" --out "$RUNNER_TEMP/edit-speed" --audit-python "$RUNNER_TEMP/occt/bin/python"
       - name: Check released title dates across UTC midnight
         run: python3 workflow/tools/checks/check_edit_date.py --app app --out "$RUNNER_TEMP/edit-speed/date-check"
       - name: Measure captured native Boolean phases independently

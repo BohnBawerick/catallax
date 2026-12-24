@@ -180,7 +180,7 @@ jobs:
           ALPHA: ${{ needs.plan.outputs.alpha }}
         run: |
           flags=()
-          baseline=$(python3 -c 'import json; print(json.load(open("tools/release/replay-corrections.json"))["baseline_sha"])')
+          baseline=$(python3 -c 'import json; print(json.load(open("tools/checks/trade-offs.json"))["release_baseline"])')
           if previous_tag=$(git describe --tags --exact-match --match 'v[0-9]*' "$baseline" 2>/dev/null); then
             flags+=(-f "previous_tag_name=$previous_tag")
           fi

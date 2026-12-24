@@ -2,7 +2,7 @@
 """Replay a green pre-split display-captures artifact through both layouts.
 
 For example, download https://github.com/BohnBawerick/catallax/actions/runs/45898498941
-and pass exceptions.jsonl from the recorded head and base checkouts.
+and pass the trade-off files from the recorded head and base checkouts.
 """
 import argparse
 import json
@@ -51,21 +51,21 @@ def replay(recorded, split, flags, expected, diagnostic):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path)
-    parser.add_argument("--exceptions", type=Path)
-    parser.add_argument("--baseline-exceptions", type=Path)
+    parser.add_argument("--trade-offs", type=Path)
+    parser.add_argument("--base-trade-offs", type=Path)
     args = parser.parse_args()
     flags = []
-    if args.exceptions:
-        flags.extend(("--exceptions", args.exceptions))
-    if args.baseline_exceptions:
-        flags.extend(("--baseline-exceptions", args.baseline_exceptions))
+    if args.trade_offs:
+        flags.extend(("--trade-offs", args.trade_offs))
+    if args.base_trade_offs:
+        flags.extend(("--base-trade-offs", args.base_trade_offs))
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         recorded, split = root / "unsplit", root / "split"
         shutil.copytree(args.artifact, recorded)
         split.mkdir()
-        replay(recorded, split, flags, 0, "0 unexpected changes")
+        replay(recorded, split, flags, 0, "0 worker differences")
 
         main = load(recorded / "display-main" / "1.jsonl")
         head = load(recorded / "display-head" / "1.jsonl")
@@ -77,7 +77,7 @@ def main():
         (recorded / "display-head" / "4.jsonl").write_text(rows)
         replay(recorded, split, flags, 1, "1 worker differences")
         (recorded / "display-head" / "1.jsonl").write_text(rows)
-        replay(recorded, split, flags, 1, "1 unexpected changes, 0 new calls, 0 worker differences")
+        replay(recorded, split, flags, 0, "0 new calls, 0 worker differences")
 
 
 if __name__ == "__main__":

@@ -84,8 +84,8 @@ pub(super) fn bends<C: SurfaceSamples>(
 }
 
 /// A face's outline in the chart, opened along its poles and seams, with its
-/// holes on the turn where they lie inside it. The outline comes last where the
-/// face was opened.
+/// holes on the turn where they lie inside it; the sense its triangles have in
+/// the chart; and whether the surface has another part for the face.
 fn outline<C: SurfaceSamples>(
     region: &Region<'_>,
     surface: &Turning<'_, C>,

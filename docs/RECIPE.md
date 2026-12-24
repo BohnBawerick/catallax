@@ -1958,13 +1958,19 @@ For an approximate STEP body, `catallax_mesh::preview_tolerant_body` and
 `preview_numerical_body` draw each face within the chord target and check that
 its triangles cover it once: every chord of its boundary carries one triangle,
 on the face's side, every other side joins two, no triangle higher than the
-chord target is folded over its neighbours, and their area agrees with the
-carrier's. A corner the body's own tolerance allows off a face is not counted
-as a fold or a gap. Where the caller's limits do not reach the chord target, the whole body is drawn at 4, 16 or 64 times it,
+chord target faces against the surface under it, and their area agrees with the
+carrier's. Each triangle is compared with the surface, not with the triangles
+beside it, so two neighbours that turn back on each other where the surface
+itself folds are not looked for. A corner the body's own tolerance allows off a
+face is not counted as a fold or a gap. On a surface that closes on itself a
+boundary leaves a part on either side: the face is the part its boundary keeps
+on its left, and the closed shells of the body are checked for a sense flag that
+gives the other one. Where the caller's limits do not reach the chord target, the whole body is drawn at 4, 16 or 64 times it,
 under the same checks. A native body can return its drawable faces when another
 face fails; a fitted body refuses. Draw the shared edge polylines even when no
-face triangles are available. Omitted geometry and a coarser target are logged;
-neither partial faces nor wire-only previews certify or export the body.
+face triangles are available. `PreviewMesh::omitted` names every face and edge
+of the body that is not drawn, with the reason, and is empty for a whole
+picture. A coarser target is logged; neither partial faces nor wire-only previews certify or export the body.
 
 The no-display build and each later display request spend the current caller
 allowance without resetting or enlarging it. Without an active caller allowance,

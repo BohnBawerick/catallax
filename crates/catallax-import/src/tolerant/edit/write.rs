@@ -312,6 +312,7 @@ fn trace(
     u: Use,
     last: Option<Uv>,
     left: V,
+    dec: &mut Decider,
 ) -> Result<Trace, Refusal> {
     let e = &solid.edges[u.edge];
     let [a, b] = e.range;
@@ -476,6 +477,7 @@ fn trace(
             }
         }
         more.push(nodes[nodes.len() - 1]);
+        dec.charge_work(4 * (more.len() - nodes.len()) as u64)?;
         if !grown {
             let mut fit = fit;
             if let Some(p) = patch {
@@ -772,7 +774,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 };
                 // After a pole the angle may start anywhere.
                 let pole = pole_at(&written, p);
-                let path = trace(&written, solid, *u, last.filter(|_| !pole), left)?;
+                let path = trace(&written, solid, *u, last.filter(|_| !pole), left, dec)?;
                 let end = if u.forward { e.range[1] } else { e.range[0] };
                 last = Some(path.at(end));
                 own.push((u.edge, path));

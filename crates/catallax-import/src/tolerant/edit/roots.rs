@@ -124,10 +124,9 @@ pub(crate) fn crossings(
         let step = b.t - a.t;
         // The length of either half, with room for a speed that changes.
         let half = 0.55 * step * a.speed.max(m.speed).max(b.speed);
-        let clear = |x: &Reading, y: &Reading| {
-            (x.signed > 0.0) == (y.signed > 0.0)
-                && 0.5 * (x.signed.abs() + y.signed.abs() - half) > tol
-        };
+        // The sign says nothing here: past the border of a surface, and in its
+        // tangent plane there, it is no more than rounding.
+        let clear = |x: &Reading, y: &Reading| 0.5 * (x.signed.abs() + y.signed.abs() - half) > tol;
         if clear(&a, &m) && clear(&m, &b) {
             continue;
         }

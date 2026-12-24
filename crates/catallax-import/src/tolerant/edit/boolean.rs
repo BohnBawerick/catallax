@@ -1350,8 +1350,10 @@ fn pair(
             let inside = points_in(&work.reads[region.side], region);
             let whole = region.chart.is_none();
             let face = whole.then_some([region.side, region.face]);
-            let point = inside.into_iter().find(|p| near.holds(*p));
-            points.extend(point.map(|p| (p, face)));
+            let tried: Vec<V> = inside.into_iter().take(check::TRIES).collect();
+            if !tried.is_empty() {
+                points.push((tried, face));
+            }
         }
     }
     if !meet {

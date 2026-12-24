@@ -733,7 +733,14 @@ pub(crate) fn blend(
             "the faces round the edge do not close again: {why}"
         ))
     })?;
-    out.measure(&|e| fresh.contains(&e), dec)?;
+    let widest = out.measure(&|e| fresh.contains(&e), dec)?;
+    // Strips of one run may miss each other by a joint, and a loose part stays
+    // as loose as it was. A wider gap is a mistake here.
+    if widest > 4.0 * source.tolerance() + 1.1 * JOINT {
+        return Err(kind.end(format!(
+            "an edge of the result leaves its face by {widest:.1e} mm"
+        )));
+    }
     let changed: BTreeSet<usize> = (0..out.faces.len())
         .filter(|i| {
             let mut uses = out.faces[*i].loops.iter().flatten();
@@ -1312,7 +1319,13 @@ fn replace(
             for i in 0..2 {
                 let p = solid.vertices[made[i]].p;
                 let rail = &parts[n].strip.rails[i];
-                let at = rail.project(p, t);
+                // A closed spline has the same point at both ends of its
+                // parameters, and none past them.
+                let at = if closed_edge && rail.period().is_none() {
+                    t
+                } else {
+                    rail.project(p, t)
+                };
                 let gap = dist(rail.point(at), p);
                 if gap > if joint { JOINT } else { slack } {
                     return Err(kind.end(format!(

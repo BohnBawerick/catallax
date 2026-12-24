@@ -332,6 +332,15 @@ impl Chart {
                     }
                 }
                 for (k, pair) in points.windows(2).enumerate() {
+                    // A chord that keeps to the path says nothing of it over
+                    // all its length.
+                    let far = pair[0][1].abs().max(pair[1][1].abs());
+                    let least = if exact { LAST } else { reach };
+                    if far <= least {
+                        let middle = 0.5 * (pair[0][0] + pair[1][0]);
+                        let half = 0.5 * (pair[1][0] - pair[0][0]).abs();
+                        doubts.push([middle, half, far / least]);
+                    }
                     if (pair[0][1] > 0.0) != (pair[1][1] > 0.0) {
                         spans.push(([t[k], t[k + 1]], [pair[0], pair[1]], k));
                     }
@@ -619,6 +628,27 @@ impl Chart {
         }
     }
 
+    /// How far a point is from the chords of the boundary, in millimetres.
+    fn room(&self, uv: Uv) -> f64 {
+        let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
+        let q = flat(uv);
+        let mut least = f64::INFINITY;
+        for pair in self.rows.values().flat_map(|row| row.at.windows(2)) {
+            let middle = std::array::from_fn(|i| 0.5 * (pair[0][i] + pair[1][i]));
+            let shift = less(self.onto(middle, uv), middle);
+            let [a, b] = [pair[0], pair[1]].map(|p| flat([p[0] + shift[0], p[1] + shift[1]]));
+            let (way, off) = (less(b, a), less(q, a));
+            let long = way[0] * way[0] + way[1] * way[1];
+            let s = if long > 0.0 {
+                ((off[0] * way[0] + off[1] * way[1]) / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            least = least.min((off[0] - s * way[0]).hypot(off[1] - s * way[1]));
+        }
+        least
+    }
+
     /// Points inside the part of the face on the left of some sides, those
     /// with the most room first.
     pub fn interiors(&self, mine: &[Side]) -> Vec<V> {
@@ -684,6 +714,26 @@ impl Chart {
             }
         }
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // A path that runs beside a piece has a long way on it and no room, so
+        // the distance to the boundary decides. It is no more than the way is
+        // long, so only those that may be the best are measured.
+        const FIRST: usize = 8;
+        let mut best: Vec<(f64, Uv)> = Vec::new();
+        let mut ready: Vec<(f64, Uv)> = Vec::new();
+        let mut rest = found.into_iter().peekable();
+        while best.len() < FIRST {
+            let top = (0..ready.len()).max_by(|i, j| ready[*i].0.total_cmp(&ready[*j].0));
+            let room = top.map_or(0.0, |i| ready[i].0);
+            if let Some((_, uv)) = rest.next_if(|next| top.is_none() || next.0 > room) {
+                ready.push((self.room(uv), uv));
+            } else if let Some(i) = top {
+                best.push(ready.swap_remove(i));
+            } else {
+                break;
+            }
+        }
+        ready.extend(rest);
+        ready.sort_by(|a, b| b.0.total_cmp(&a.0));
         // A path may go on round a closed patch, whose parameters do not.
         let held = |uv: Uv| -> Uv {
             std::array::from_fn(|i| match (&*self.surface, self.periods[i]) {
@@ -693,8 +743,8 @@ impl Chart {
                 _ => uv[i],
             })
         };
-        found
-            .into_iter()
+        best.into_iter()
+            .chain(ready)
             .map(|(_, uv)| self.surface.point(held(uv)))
             .collect()
     }

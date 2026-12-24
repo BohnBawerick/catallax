@@ -889,10 +889,16 @@ fn trace(
 
 /// The cubic through walked points, with points added until its middles lie
 /// on both surfaces.
-fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> Option<Section> {
+fn fit(
+    walk: &mut Walk<'_>,
+    mut steps: Vec<Step>,
+    closed: bool,
+    bound: f64,
+    dec: &mut Decider,
+) -> Result<Option<Section>, Refusal> {
     steps.dedup_by(|b, a| dist(a.p, b.p) < 1e-9);
     if steps.len() < 2 {
-        return None;
+        return Ok(None);
     }
     // Each round halves what is not close enough, down to any corner the
     // surfaces have.
@@ -933,7 +939,9 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
                 .into_iter()
                 .fold(0.0, f64::max);
             if off > bound {
-                let mut step = walk.settle(q, curve.tangent(middle))?;
+                let Some(mut step) = walk.settle(q, curve.tangent(middle)) else {
+                    return Ok(None);
+                };
                 if dot(step.t, steps[i].t) < 0.0 {
                     step.t = mul(step.t, -1.0);
                 }
@@ -942,16 +950,17 @@ fn fit(walk: &mut Walk<'_>, mut steps: Vec<Step>, closed: bool, bound: f64) -> O
             }
         }
         more.push(steps[steps.len() - 1]);
+        dec.charge_work(4 * (more.len() - steps.len()) as u64)?;
         if !grown {
-            return Some(Section {
+            return Ok(Some(Section {
                 range: [0.0, t],
                 curve,
                 closed,
-            });
+            }));
         }
         steps = more;
     }
-    None
+    Ok(None)
 }
 
 /// Points of a surface over the part of it in a box, as rows, with their
@@ -1329,7 +1338,7 @@ pub(crate) fn sections(
         if steps.len() < 2 {
             continue;
         }
-        let Some(found) = fit(&mut walk, steps, closed, bound) else {
+        let Some(found) = fit(&mut walk, steps, closed, bound, dec)? else {
             return Err(refuse(
                 "tolerant.section",
                 "two faces meet along a curve that could not be followed closely enough",
@@ -1389,7 +1398,7 @@ pub(crate) fn between(
                 last.t = mul(last.t, -1.0);
             }
             steps.push(last);
-            return Ok(fit(&mut walk, steps, false, 1e-6));
+            return fit(&mut walk, steps, false, 1e-6, dec);
         }
         let mut next = None;
         while h > 1e-7 * (1.0 + whole) {

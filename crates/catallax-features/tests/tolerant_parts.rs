@@ -8,10 +8,10 @@ use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
-use catallax_import::tolerant::edit::{BooleanKind, EditSolid};
+use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
-use catallax_recipe::{Recipe, StepId};
+use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -754,6 +754,47 @@ fn a_drill_tip_may_lie_on_a_wall() {
         judged(name, target, tool, &mut wrong);
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A strip may go all the way round a slanted end, where it starts and ends at
+/// one point and its shape has no closed form.
+#[test]
+fn a_strip_may_go_all_the_way_round() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("cut").unwrap();
+    let post = tool_solid(&rod(["0", "0", "0"], "4", "20"));
+    // A block over the end, leaning by 0.3 radians.
+    let (sin, cos) = (0.3f64.sin(), 0.3f64.cos());
+    let lean = [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]];
+    let over = tool_solid(&cube(["-10", "-10", "0"], ["20", "20", "20"]));
+    let over = over.placed(lean, [0.0, 0.0, 10.0], &|origin| Origin {
+        step: step.clone(),
+        role: origin.role.clone(),
+    });
+    let cut = post.boolean(&over, BooleanKind::Subtract, dec).unwrap();
+    let names: Vec<Value> = cut
+        .origins()
+        .map(|all| serde_json::to_value(&all[0]).unwrap())
+        .collect();
+    let before = volume_of(&cut, 60);
+    let mut made = 0;
+    for blend in [Blend::Round(0.5), Blend::Bevel([0.5, 0.5])] {
+        for wall in names.iter().filter(|name| name["step"] != "cut") {
+            let slant = names.iter().find(|name| name["step"] == "cut").unwrap();
+            let edges: EdgeSelection =
+                serde_json::from_value(json!([{"between": [slant, wall]}])).unwrap();
+            let Ok(done) = cut.blend(&edges, blend, false, &step, dec) else {
+                continue;
+            };
+            made += 1;
+            assert!(done.tolerance_mm() < 1e-4, "{}", done.tolerance_mm());
+            let lost = before - volume_of(&done, 60);
+            // The edge is 26 mm round, and a strip takes at most an eighth of a
+            // square millimetre off it.
+            assert!((0.5..4.0).contains(&lost), "{lost}");
+        }
+    }
+    assert_eq!(made, 2);
 }
 
 /// The rim of a countersink may run almost along the wall it is cut into: the

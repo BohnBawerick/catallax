@@ -799,15 +799,26 @@ pub fn bore(
 ) -> Result<super::through_tolerant::Drilled, Refusal> {
     // Where the tool's own rulings are is free. A ruling that runs through a
     // corner of the body, or along one of its edges, is turned away from it.
+    //
+    // Where every turn only touches the body, as a wall that just grazes an
+    // edge does, the hole is made wider or narrower by a length no tolerance
+    // here can tell from zero.
     let mut first = None;
-    for turn in [0.0, 0.734, 1.911] {
+    for (turn, wider) in [
+        (0.0, 0.0),
+        (0.734, 0.0),
+        (1.911, 0.0),
+        (0.0, 2.0 * CLEAR),
+        (0.0, -2.0 * CLEAR),
+    ] {
+        let place = Place { turn, wider };
         // A wall in an old bore's wall leaves the old one as it is. Where
         // some of the new wall is left in the result it went on past the old
         // one, and both are cut a little wider, with no ledge between them.
-        let cut = match bore_turned(stock, key, tool, turn, false, dec) {
-            Ok((_, true)) => bore_turned(stock, key, tool, turn, true, dec),
+        let cut = match bore_turned(stock, key, tool, place, false, dec) {
+            Ok((_, true)) => bore_turned(stock, key, tool, place, true, dec),
             Err(refusal) if near_miss(&refusal) => {
-                match bore_turned(stock, key, tool, turn, true, dec) {
+                match bore_turned(stock, key, tool, place, true, dec) {
                     Err(wider) if near_miss(&wider) || wider.code == NOT_SHARED => Err(refusal),
                     cut => cut,
                 }
@@ -827,16 +838,30 @@ pub fn bore(
     Err(first.expect("a refusal of the first turn"))
 }
 
+/// Where a try puts the tool's own rulings, and what it adds to every radius,
+/// in millimetres.
+#[derive(Clone, Copy)]
+struct Place {
+    turn: f64,
+    wider: f64,
+}
+
 fn bore_turned(
     stock: &Stock<'_>,
     key: &str,
     tool: &HoleTool,
-    turn: f64,
+    place: Place,
     widen: bool,
     dec: &mut Decider,
 ) -> Result<(super::through_tolerant::Drilled, bool), Refusal> {
-    let frame = Frame::of(tool, turn, dec)?;
+    let frame = Frame::of(tool, place.turn, dec)?;
     let mut bands = bands(tool, dec)?;
+    let wider = exact(place.wider)?;
+    for radius in bands.iter_mut().flat_map(|band| &mut band.radius) {
+        if !radius.is_zero() {
+            *radius = &*radius + &wider;
+        }
+    }
     let around = Around::read(stock, &frame, &bands, dec)?;
     let shared = around.clear(&mut bands, widen)?;
     if widen && shared.is_empty() {

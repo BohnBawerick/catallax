@@ -2100,16 +2100,24 @@ fn build_inner_kind_on(
             }
             let measured =
                 if !certified && (bound.is_none() || certificates.check.contains(&trim.edge)) {
-                    Some(edge_gap::stored_sample(
-                        face,
-                        trim,
-                        edge,
-                        curve,
-                        tag,
-                        &options.tolerance_mm,
-                        accounts.draw(at)?,
-                        dec,
-                    )?)
+                    Some(
+                        edge_gap::stored_sample(
+                            face,
+                            trim,
+                            edge,
+                            curve,
+                            tag,
+                            &options.tolerance_mm,
+                            accounts.draw(at)?,
+                            dec,
+                        )
+                        .map_err(|mut refusal| {
+                            if refusal.code == gap::WORK_CAP {
+                                refusal.detail = format!("{scope}: {}", refusal.detail);
+                            }
+                            refusal
+                        })?,
+                    )
                 } else {
                     None
                 };
@@ -2739,7 +2747,16 @@ fn check_loop(
             let f = |p: &[Rational; 2]| p.each_ref().map(Rational::to_f64_nearest);
             for (k, s) in segments.iter().enumerate() {
                 if k.abs_diff(at) > 1 && intersects(segments[at][0], segments[at][1], s[0], s[1]) {
-                    eprintln!("DEBUG cross {} n {n}: {at} edge {} {:?} {:?} with {k} edge {} {:?} {:?}", face.key, boundary[at.min(boundary.len()-1)].edge, f(segments[at][0]), f(segments[at][1]), boundary[k.min(boundary.len()-1)].edge, f(s[0]), f(s[1]));
+                    eprintln!(
+                        "DEBUG cross {} n {n}: {at} edge {} {:?} {:?} with {k} edge {} {:?} {:?}",
+                        face.key,
+                        boundary[at.min(boundary.len() - 1)].edge,
+                        f(segments[at][0]),
+                        f(segments[at][1]),
+                        boundary[k.min(boundary.len() - 1)].edge,
+                        f(s[0]),
+                        f(s[1])
+                    );
                 }
             }
         }

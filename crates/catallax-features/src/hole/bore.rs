@@ -48,7 +48,7 @@ use catallax_topology::{
 
 use super::HoleTool;
 pub use crate::boolean_tolerant::stock::{Admit, Stock};
-use crate::boolean_tolerant::{Sections, ToolShell, measured_round};
+use crate::boolean_tolerant::{Round, Sections, ToolShell, measured_round};
 
 /// What two surfaces are kept apart by beyond their own tolerances, in
 /// millimetres.
@@ -821,44 +821,51 @@ pub fn bore(
     // A wall in an old bore's wall has nothing to cut there and leaves the old
     // one as it is. Some of the new wall is left where it goes on past the old
     // one. Both are then one wall, just outside the old one.
-    let (drilled, goes_on) = cut(stock, key, tool, false, dec)?;
-    if goes_on {
-        return Ok(cut(stock, key, tool, true, dec)?.0);
+    match cut(stock, key, tool, false, dec)? {
+        Some(drilled) => Ok(drilled),
+        None => Ok(cut(stock, key, tool, true, dec)?.expect("no wall is idle")),
     }
-    Ok(drilled)
 }
 
 /// Cuts the tool with the walls it shares with an old bore just inside that
-/// bore, or just outside it with `widen`. Says whether any of such a wall is
-/// left in the result.
+/// bore, or just outside it with `widen`. `None` where a wall inside the bore
+/// would still be in the result.
 fn cut(
     stock: &Stock<'_>,
     key: &str,
     tool: &HoleTool,
     widen: bool,
     dec: &mut Decider,
-) -> Result<(super::through_tolerant::Drilled, bool), Refusal> {
+) -> Result<Option<super::through_tolerant::Drilled>, Refusal> {
     let frame = Frame::of(tool, 0.0, dec)?;
     let mut bands = bands(tool, dec)?;
     let around = Around::read(stock, &frame, dec)?;
     let shared = around.clear(&mut bands, widen)?;
-    let built = measured_round(
-        stock,
-        &|turn| {
+    let band_of =
+        |key: &str| -> Option<usize> { key.strip_prefix("wall/")?.split('/').next()?.parse().ok() };
+    let round = Round {
+        tool: &|turn| {
             let mut dec = Decider::default();
             Ok(shell(&Frame::of(tool, turn, &mut dec)?, &bands))
         },
-        &|sections| seam(&frame, sections),
+        seam: &|sections| seam(&frame, sections),
+        idle: &|key| !widen && band_of(key).is_some_and(|band| shared.contains(&band)),
+    };
+    let Some(built) = measured_round(
+        stock,
+        &round,
         BooleanKind::Subtract,
         key,
         &|_| Vec::new(),
         dec,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     let definition = built.body.definition();
     let (origin, axis) = (near(&frame.origin), near(&frame.axis));
     let mut walls = Vec::new();
     let mut parts = Vec::new();
-    let mut left_over = false;
     for face in &definition.faces {
         let Some(name) = face
             .key
@@ -882,7 +889,6 @@ fn cut(
         if kind != "wall" {
             continue;
         }
-        left_over |= shared.contains(&index);
         // The part of the axis the wall is beside, from points of its edges.
         let mut span = [f64::INFINITY, f64::NEG_INFINITY];
         for trim in face.loops.iter().flatten() {
@@ -941,13 +947,12 @@ fn cut(
             Some((face.key.clone(), (*whole).to_owned()))
         })
         .collect();
-    let drilled = super::through_tolerant::Drilled {
+    Ok(Some(super::through_tolerant::Drilled {
         body: built.body,
         walls,
         pieces,
         parts,
         stages: Default::default(),
         boxes: 0,
-    };
-    Ok((drilled, left_over))
+    }))
 }

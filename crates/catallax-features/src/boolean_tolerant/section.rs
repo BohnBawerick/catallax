@@ -787,11 +787,25 @@ pub(super) fn crossings(
                 if separated(&edge.path, run.range, other, face, implicit, margin) {
                     continue;
                 }
+                let mut met = Vec::new();
                 for hit in meetings(&edge.path, search, implicit, margin, FLATTEST, dec)? {
                     match hit {
                         Meeting::Through { at } => {
-                            if run.closed && (at < low || at >= high) {
-                                continue;
+                            // A closed edge is searched a little past both
+                            // ends, so a crossing at its seam is found on
+                            // one side of it or on both. It is one crossing.
+                            let mut at = at;
+                            if run.closed {
+                                let turn = high - low;
+                                let point = edge.path.point(at);
+                                if met.iter().any(|&(other, found): &(f64, V)| {
+                                    (at - other).abs() > 0.5 * turn
+                                        && distance(point, found) <= margin
+                                }) {
+                                    continue;
+                                }
+                                met.push((at, point));
+                                at = low + (at - low).rem_euclid(turn);
                             }
                             // An edge of the tool that starts on a face the
                             // tool stands on can go through that face within
@@ -1535,35 +1549,32 @@ fn line(vertices: &Vertices, from: usize, to: usize) -> Segment {
 /// The pieces a walk is cut into, as the index of each cut in the walk,
 /// first and last included.
 ///
-/// A piece runs one way along the line between its own two ends: no step
-/// of it is more than sixty degrees off that line, so the distance along
-/// the line reads it. And a piece turns by little more than half a radian
-/// in all, so it is evenly curved and a few spans fit it: a piece with a
-/// tight turn at one end of a long gentle stretch would need hundreds.
+/// A piece turns by about half a radian at most in all, so it is evenly
+/// curved and a few spans fit it: a piece with a tight turn at one end of a
+/// long gentle stretch would need hundreds. It also runs one way along the
+/// line between its own two ends, so the distance along the line reads it.
+/// The pieces share the walk's turning evenly. Cut wherever half a radian was
+/// full, a walk could end in a piece of any length, down to nothing.
 fn one_way(points: &[V]) -> Vec<usize> {
-    let mut cuts = vec![0];
-    let mut from = 0;
-    let mut turned = 0.0;
+    let mut turned = vec![0.0; points.len()];
     for at in 1..points.len() - 1 {
-        let (Some(before), Some(after), Some(direction)) = (
-            unit(sub(points[at], points[at - 1])),
-            unit(sub(points[at + 1], points[at])),
-            unit(sub(points[at + 1], points[from])),
-        ) else {
-            continue;
-        };
-        turned += libm::acos(dot(before, after).clamp(-1.0, 1.0));
-        let runs = (from..=at).all(|i| {
-            let step = sub(points[i + 1], points[i]);
-            dot(step, direction) > 0.5 * norm(step)
-        });
-        if turned > 0.5 || !runs {
+        let steps =
+            unit(sub(points[at], points[at - 1])).zip(unit(sub(points[at + 1], points[at])));
+        turned[at] = turned[at - 1]
+            + steps.map_or(0.0, |(before, after)| {
+                libm::acos(dot(before, after).clamp(-1.0, 1.0))
+            });
+    }
+    let last = points.len() - 1;
+    let total = turned[last - 1];
+    let pieces = (total / 0.5).ceil().max(1.0);
+    let mut cuts = vec![0];
+    for at in 1..last {
+        if turned[at] >= total * cuts.len() as f64 / pieces && (cuts.len() as f64) < pieces {
             cuts.push(at);
-            from = at;
-            turned = 0.0;
         }
     }
-    cuts.push(points.len() - 1);
+    cuts.push(last);
     cuts
 }
 
@@ -2034,6 +2045,9 @@ pub(super) struct PhysicalTrace {
     /// The rim crossings at its two ends, by their places among the
     /// crossings. `None` for a closed curve, which crosses no rim.
     ends: Option<[usize; 2]>,
+    /// How far off each surface the curve was traced, along its normal: an
+    /// apex at an end of it is that far from the surface.
+    pub shift: [f64; 2],
 }
 
 /// Whether two faces can share a closed curve that crosses no edge of
@@ -2145,8 +2159,17 @@ pub(super) fn physical_traces(
     for (faces, mut ends) in pairs {
         // A walk can arrive at an apex but not start from one.
         ends.sort_by_key(|end| end.apex);
+        // An apex is in the other face within its tolerance. The curves are
+        // those of the surface through the apex, which is that far from it.
+        let surfaces = [0, 1].map(|i| operands[i].surface_of(faces[i]).unwrap());
+        let shift = surfaces.map(|surface| {
+            ends.last()
+                .filter(|end| end.apex)
+                .map_or(0.0, |end| surface.signed(end.point))
+        });
         dec.charge_work(ends.len() as u64)?;
-        let [first, second] = [0, 1].map(|i| operands[i].surface_of(faces[i]).unwrap());
+        let moved = [0, 1].map(|i| surfaces[i].offset(shift[i]));
+        let [first, second] = &moved;
         if ends.len() % 2 != 0 {
             return Err(refuse(
                 "boolean.tolerant-section",
@@ -2195,6 +2218,7 @@ pub(super) fn physical_traces(
                 faces,
                 points,
                 ends: Some([a, b]),
+                shift,
             });
             continue;
         }
@@ -2210,6 +2234,7 @@ pub(super) fn physical_traces(
                 faces,
                 points: walked.points,
                 ends: Some(hits),
+                shift,
             });
         }
     }
@@ -2818,6 +2843,7 @@ pub(super) fn unseen(
                             faces: [face, tool_index],
                             points,
                             ends: None,
+                            shift: [0.0; 2],
                         });
                     }
                 }
@@ -2965,6 +2991,7 @@ pub(super) fn unseen(
                                     faces: [face, tool_index],
                                     points,
                                     ends: None,
+                                    shift: [0.0; 2],
                                 });
                             }
                             Place::Boundary if closed => {
@@ -3040,6 +3067,7 @@ pub(super) fn unseen(
                                     faces: [face, tool_index],
                                     points,
                                     ends: None,
+                                    shift: [0.0; 2],
                                 });
                                 continue;
                             }
@@ -3337,8 +3365,8 @@ pub(super) fn chords(
         let surfaces = [0, 1].map(|i| {
             operands[i]
                 .surface_of(trace.faces[i])
-                .cloned()
                 .expect("a traced face has a surface")
+                .offset(trace.shift[i])
         });
         let [first, second] = &surfaces;
         let lost = |why: &str| {

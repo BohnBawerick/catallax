@@ -524,6 +524,22 @@ impl Implicit {
         })
     }
 
+    /// The surface `by` out along its normals, where that is a surface of the
+    /// same kind. Any other is returned as it is.
+    pub(super) fn offset(&self, by: f64) -> Self {
+        let mut made = self.clone();
+        match &mut made {
+            Self::Plane { origin, normal } => *origin = add(*origin, mul(*normal, by)),
+            Self::Cylinder { radius, .. } | Self::Sphere { radius, .. } => *radius += by,
+            Self::Torus { minor, .. } => *minor += by,
+            Self::Cone {
+                apex, axis, sin, ..
+            } => *apex = sub(*apex, mul(*axis, by / *sin)),
+            Self::Elliptic { .. } | Self::Local(_) | Self::Patch(_) => {}
+        }
+        made
+    }
+
     /// The smallest radius of curvature of the surface, for the step of a
     /// walk along it. A plane has none.
     pub(super) fn radius(&self) -> Option<f64> {

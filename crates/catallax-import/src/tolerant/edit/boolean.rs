@@ -1148,9 +1148,20 @@ fn pair(
                     if s.closed && period.is_none() && t >= s.range[1] - 1e-9 {
                         t = s.range[0];
                     }
-                    if dist(curve.point(t), p) <= 10.0 * JOIN + 2.0 * work.vertices[v].tol {
+                    let reach = 10.0 * JOIN + 2.0 * work.vertices[v].tol;
+                    if dist(curve.point(t), p) <= reach {
                         at.push((t, v));
                     }
+                    // A curve through a cone's apex runs from it and back to
+                    // it, and meets it at both ends.
+                    let span = s.range[1] - s.range[0];
+                    at.extend(
+                        s.range
+                            .into_iter()
+                            .filter(|end| !s.closed && (end - t).abs() > 0.01 * span)
+                            .filter(|end| dist(curve.point(*end), p) <= reach)
+                            .map(|end| (end, v)),
+                    );
                 }
                 at.sort_by(|a, b| a.0.total_cmp(&b.0));
                 at.dedup_by_key(|x| x.1);
@@ -1284,6 +1295,14 @@ fn pair(
         Kind::Subtract | Kind::Intersect => matches!(class, Class::In | Class::Along),
     });
     if !meet {
+        // Surfaces that share a curve go through each other there, so a piece
+        // of one inside both faces means that a part of the cut is missing.
+        if work.pieces.len() > work.of_edges {
+            return Err(refuse(
+                "tolerant.section",
+                "the curves two faces share do not cut either of them",
+            ));
+        }
         return Ok(if kind == Kind::Intersect {
             Outcome::Empty
         } else {

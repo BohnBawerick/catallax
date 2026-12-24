@@ -165,13 +165,18 @@ pub(super) fn check_loops(
         return super::check_loops(face, None, dec);
     }
     if matches!(face.surface, Surface::Cone(_)) {
-        for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
-            dec.charge_work(1)?;
-            if uv[1].sign() != Sign::Positive {
-                return Err(bad(
-                    "trim",
-                    "a finite cone chart must remain strictly above its apex",
-                ));
+        for trim in face.loops.iter().flatten() {
+            for uv in &trim.uv {
+                dec.charge_work(1)?;
+                // Only a ruling may end at the apex, where the loop closes
+                // along the chart's one-point side.
+                let ruling = trim.uv[0][0] == trim.uv[1][0];
+                if uv[1].sign() == Sign::Negative || (uv[1].is_zero() && !ruling) {
+                    return Err(bad(
+                        "trim",
+                        "a finite cone chart must remain strictly above its apex",
+                    ));
+                }
             }
         }
     }

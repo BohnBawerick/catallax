@@ -104,9 +104,81 @@ pub(super) enum Reading {
         major: f64,
         minor: f64,
     },
+    Cone {
+        apex: V,
+        axis: V,
+        across: [V; 2],
+        /// The radius gained per millimetre along the axis.
+        slope: f64,
+    },
+    Sphere {
+        centre: V,
+        axis: V,
+        across: [V; 2],
+        radius: f64,
+    },
+}
+
+/// A binary64 reading of a face's chart, both ways.
+#[derive(Clone, Copy)]
+pub(super) enum Sheet<'a> {
+    Analytic(&'a Reading),
+    Patch(&'a super::geometry::Local),
+}
+
+impl Sheet<'_> {
+    pub(super) fn parameters(self, p: V) -> Option<[f64; 2]> {
+        match self {
+            Self::Analytic(reading) => Some(reading.parameters(p)),
+            Self::Patch(local) => local.foot(p).map(|(uv, ..)| uv),
+        }
+    }
+
+    pub(super) fn point(self, uv: [f64; 2]) -> V {
+        match self {
+            Self::Analytic(reading) => reading.point(uv),
+            Self::Patch(local) => local.point(uv),
+        }
+    }
 }
 
 impl Reading {
+    /// The reading of a cone or a sphere, from its own frame: the first
+    /// parameter turns from the reference direction, and the second is the
+    /// distance from the apex along the axis, or the latitude.
+    fn round(surface: &Surface, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
+        let frame = |axis: &catallax_shapes::Vector3,
+                     reference: &catallax_shapes::Vector3|
+         -> Result<Option<(V, [V; 2])>, Refusal> {
+            let axis = unit(vector64(axis, dec)?);
+            let first = unit(vector64(reference, dec)?);
+            Ok(axis
+                .zip(first)
+                .map(|(axis, first)| (axis, [first, cross(axis, first)])))
+        };
+        Ok(match surface {
+            Surface::Cone(cone) => match frame(&cone.axis, &cone.ref_dir)? {
+                Some((axis, across)) => Some(Self::Cone {
+                    apex: super::geometry::point64(&cone.apex, dec)?,
+                    axis,
+                    across,
+                    slope: super::geometry::number(&cone.slope, dec)?,
+                }),
+                None => None,
+            },
+            Surface::Sphere(sphere) => match frame(&sphere.axis, &sphere.ref_dir)? {
+                Some((axis, across)) => Some(Self::Sphere {
+                    centre: super::geometry::point64(&sphere.center, dec)?,
+                    axis,
+                    across,
+                    radius: super::geometry::number(&sphere.radius, dec)?,
+                }),
+                None => None,
+            },
+            _ => None,
+        })
+    }
+
     fn of(
         surface: &Surface,
         implicit: &Implicit,
@@ -258,6 +330,30 @@ impl Reading {
                     mul(*axis, minor * tube_sin),
                 )
             }
+            Self::Cone {
+                apex,
+                axis,
+                across,
+                slope,
+            } => add(
+                add(*apex, mul(*axis, v)),
+                mul(add(mul(across[0], cos), mul(across[1], sin)), v * slope),
+            ),
+            Self::Sphere {
+                centre,
+                axis,
+                across,
+                radius,
+            } => {
+                let (up, out) = libm::sincos(v);
+                add(
+                    add(
+                        *centre,
+                        mul(add(mul(across[0], cos), mul(across[1], sin)), radius * out),
+                    ),
+                    mul(*axis, radius * up),
+                )
+            }
         }
     }
 
@@ -288,6 +384,28 @@ impl Reading {
                 [
                     libm::atan2(y, x),
                     libm::atan2(dot(from, *axis), libm::hypot(x, y) - major),
+                ]
+            }
+            Self::Cone {
+                apex, axis, across, ..
+            } => {
+                let from = sub(p, *apex);
+                [
+                    libm::atan2(dot(from, across[1]), dot(from, across[0])),
+                    dot(from, *axis),
+                ]
+            }
+            Self::Sphere {
+                centre,
+                axis,
+                across,
+                ..
+            } => {
+                let from = sub(p, *centre);
+                let (x, y) = (dot(from, across[0]), dot(from, across[1]));
+                [
+                    libm::atan2(y, x),
+                    libm::atan2(dot(from, *axis), libm::hypot(x, y)),
                 ]
             }
         }
@@ -329,6 +447,53 @@ pub(super) struct OperandFace {
     pub chart: Chart,
     /// A box that holds the face.
     pub bounds: [V; 2],
+    /// Whether the other body does not come near the face. Nothing of such a
+    /// face is read but its box and its edges.
+    pub far: bool,
+}
+
+impl OperandFace {
+    /// The binary64 reading of the face's chart, where it has one.
+    pub(super) fn sheet(&self) -> Option<Sheet<'_>> {
+        if let Some(Implicit::Patch(local)) = &self.implicit {
+            return Some(Sheet::Patch(local));
+        }
+        match &self.chart {
+            Chart::Parameters {
+                reading: Some(reading),
+                ..
+            } => Some(Sheet::Analytic(reading)),
+            _ => None,
+        }
+    }
+
+    /// The u/v ends of one use of the face's boundary.
+    pub(super) fn trim_ends(&self, row: usize, slot: usize) -> Option<[[f64; 2]; 2]> {
+        match &self.chart {
+            Chart::Parameters { trims, .. } => Some(trims.get(row)?.get(slot)?.ends()),
+            Chart::Flat { .. } => None,
+        }
+    }
+
+    /// What one of the face's parameters gains in a whole turn, where it
+    /// comes back.
+    pub(super) fn turn(&self, axis: usize) -> Option<f64> {
+        if let Some(Implicit::Patch(local)) = &self.implicit {
+            let [low, high] = local.domain()[axis];
+            return Some(high - low);
+        }
+        match &self.chart {
+            Chart::Parameters { periodic, .. } if periodic[axis] => Some(std::f64::consts::TAU),
+            _ => None,
+        }
+    }
+
+    /// Whether a point is the apex of the cone the face is on, where the
+    /// first parameter has no value.
+    pub(super) fn at_apex(&self, p: V) -> bool {
+        matches!(&self.implicit, Some(Implicit::Cone { apex, .. })
+            if super::geometry::distance(*apex, p) <= CHART_JOIN)
+    }
 }
 
 /// Where a point of a face's surface is in the face.
@@ -344,6 +509,10 @@ pub(super) enum Place {
 pub(super) enum ChartJoins {
     CylinderRulings,
     Periodic,
+    /// The seams of every surface, and the rulings between two charts of one
+    /// cylinder or cone. The mode of a cut in a body whose edges were
+    /// measured, which reads cones, spheres and spline faces too.
+    Seams,
 }
 
 /// One body as the construction reads it.
@@ -378,6 +547,103 @@ impl Operand {
         joins: ChartJoins,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        Self::read_near(definition, native_trims, tolerance, joins, None, dec)
+    }
+
+    /// The faces of a definition that stay clear of a box, by their own
+    /// boxes, and those boxes. A plane, a cylinder and a cone lie in the box
+    /// of their edges, because each point is on a straight line between two
+    /// boundary points.
+    fn far_faces(
+        definition: &NumericalDefinition,
+        edges: &[OperandEdge],
+        near: Option<&[V; 2]>,
+        dec: &mut Decider,
+    ) -> Result<(Vec<bool>, Vec<[V; 2]>), Refusal> {
+        let edge_boxes: Vec<[V; 2]> = edges
+            .iter()
+            .map(|edge| super::section::path_box(&edge.path, edge.range, edge.tolerance))
+            .collect();
+        dec.charge_work(edges.len() as u64)?;
+        let mut boxes = Vec::with_capacity(definition.faces.len());
+        for face in &definition.faces {
+            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let mut hold = |low: V, high: V| {
+                for axis in 0..3 {
+                    bounds[0][axis] = bounds[0][axis].min(low[axis]);
+                    bounds[1][axis] = bounds[1][axis].max(high[axis]);
+                }
+            };
+            for trim in face.loops.iter().flatten() {
+                let [low, high] = edge_boxes[trim.edge];
+                hold(low, high);
+            }
+            let mut ball = |centre: V, radius: f64| {
+                hold(centre.map(|c| c - radius), centre.map(|c| c + radius));
+            };
+            match &face.surface {
+                Surface::Sphere(sphere) => ball(
+                    super::geometry::point64(&sphere.center, dec)?,
+                    super::geometry::number(&sphere.radius, dec)?,
+                ),
+                Surface::Torus(torus) => ball(
+                    super::geometry::point64(&torus.center, dec)?,
+                    super::geometry::number(&torus.major, dec)?
+                        + super::geometry::number(&torus.minor, dec)?,
+                ),
+                Surface::BSpline(support) => {
+                    dec.charge_work(support.carrier().controls().len() as u64)?;
+                    for control in support.carrier().controls() {
+                        ball(super::geometry::point64(control, dec)?, 0.0);
+                    }
+                }
+                _ => {}
+            }
+            boxes.push(bounds);
+        }
+        let mut far: Vec<bool> = boxes
+            .iter()
+            .map(|bounds| near.is_some_and(|near| super::section::boxes_apart(bounds, near)))
+            .collect();
+        // The charts of one face are all read or none is.
+        let mut users = vec![Vec::new(); edges.len()];
+        for (index, face) in definition.faces.iter().enumerate() {
+            for trim in face.loops.iter().flatten() {
+                users[trim.edge].push(index);
+            }
+        }
+        loop {
+            let mut changed = false;
+            for pair in &users {
+                if let [a, b] = pair[..]
+                    && far[a] != far[b]
+                    && definition.faces[a]
+                        .surface
+                        .same_definition(&definition.faces[b].surface)
+                {
+                    far[a] = false;
+                    far[b] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok((far, boxes))
+    }
+
+    /// [`Self::read`], where only the faces that reach into the box `near`
+    /// are read in full.
+    pub(super) fn read_near(
+        definition: &NumericalDefinition,
+        native_trims: &[NumericalNativeTrim],
+        tolerance: &dyn Fn(&str) -> f64,
+        joins: ChartJoins,
+        near: Option<&[V; 2]>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let seams = matches!(joins, ChartJoins::Seams);
         dec.charge_work(
             (definition.vertices.len() + definition.edges.len() + definition.faces.len()) as u64,
         )?;
@@ -388,12 +654,14 @@ impl Operand {
             .collect();
         let mut edges = Vec::with_capacity(definition.edges.len());
         for edge in &definition.edges {
-            let path = Path::read(&edge.curve, dec)?.ok_or_else(|| {
-                refuse(
-                    "boolean.tolerant-curve",
-                    format!("edge {} is not a line, a circle or a spline", edge.key),
-                )
-            })?;
+            let path = Path::read(&edge.curve, dec)?
+                .filter(|path| seams || !matches!(path, Path::Ellipse { .. }))
+                .ok_or_else(|| {
+                    refuse(
+                        "boolean.tolerant-curve",
+                        format!("edge {} is not a line, a circle or a spline", edge.key),
+                    )
+                })?;
             edges.push(OperandEdge {
                 origin: edge.key.clone(),
                 key: edge.key.clone(),
@@ -414,9 +682,44 @@ impl Operand {
                 native,
             );
         }
+        let rough = if seams {
+            Some(Self::far_faces(definition, &edges, near, dec)?)
+        } else {
+            None
+        };
         let mut faces = Vec::with_capacity(definition.faces.len());
         for (index, face) in definition.faces.iter().enumerate() {
-            let implicit = Implicit::read(&face.surface, dec)?;
+            let far = rough.as_ref().is_some_and(|(far, _)| far[index]);
+            let mut implicit = if far {
+                None
+            } else if seams {
+                Implicit::read_any(&face.surface, dec)?
+            } else {
+                Implicit::read(&face.surface, dec)?
+            };
+            // The smallest radius of a cone's face is on its boundary. A
+            // face that goes to the apex is stepped on from a sixteenth of
+            // its largest one.
+            if let Some(Implicit::Cone {
+                apex, axis, least, ..
+            }) = &mut implicit
+            {
+                let mut radii = [f64::INFINITY, 0.0f64];
+                for trim in face.loops.iter().flatten() {
+                    let edge = &edges[trim.edge];
+                    for i in 0..=8 {
+                        let t =
+                            edge.range[0] + (edge.range[1] - edge.range[0]) * f64::from(i) / 8.0;
+                        let from = sub(edge.path.point(t), *apex);
+                        let radius = super::geometry::norm(sub(
+                            from,
+                            super::geometry::mul(*axis, dot(from, *axis)),
+                        ));
+                        radii = [radii[0].min(radius), radii[1].max(radius)];
+                    }
+                }
+                *least = radii[0].max(radii[1] / 16.0);
+            }
             let mut loops = Vec::with_capacity(face.loops.len());
             for (boundary, row) in face.loops.iter().enumerate() {
                 let mut uses = Vec::with_capacity(row.len());
@@ -429,12 +732,42 @@ impl Operand {
             // The side the material is on: the kernel's own normal at a
             // vertex of the face against the gradient read here.
             let mut outward = if face.sense == Sense::Same { 1.0 } else { -1.0 };
-            if let Some(implicit) = &implicit {
+            if far {
+                let sides = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+                faces.push(OperandFace {
+                    bounds: rough.as_ref().expect("a far face has a box").1[index],
+                    origin: face.key.clone(),
+                    key: face.key.clone(),
+                    surface: face.surface.clone(),
+                    implicit: None,
+                    local: None,
+                    outward,
+                    sense: face.sense,
+                    loops,
+                    chart: Chart::Flat {
+                        origin: [0.0; 3],
+                        across: sides,
+                    },
+                    far: true,
+                });
+                continue;
+            }
+            // A carrier's reading has the natural normal the sense is
+            // stated against.
+            if let Some(implicit) = implicit
+                .as_ref()
+                .filter(|implicit| !matches!(implicit, Implicit::Patch(_)))
+            {
                 let first = face
                     .loops
-                    .first()
-                    .and_then(|row| row.first())
-                    .map(|trim| definition.edges[trim.edge].vertices[0])
+                    .iter()
+                    .flatten()
+                    .flat_map(|trim| definition.edges[trim.edge].vertices)
+                    // A cone has no normal at its apex.
+                    .find(|vertex| {
+                        !matches!(implicit, Implicit::Cone { apex, .. }
+                            if super::geometry::distance(*apex, vertices[*vertex]) <= CHART_JOIN)
+                    })
                     .ok_or_else(|| {
                         refuse(
                             "boolean.tolerant-face",
@@ -519,8 +852,11 @@ impl Operand {
                     }
                     Chart::Parameters {
                         reading: match &implicit {
+                            Some(Implicit::Cone { .. } | Implicit::Sphere { .. }) => {
+                                Reading::round(&face.surface, dec)?
+                            }
+                            Some(Implicit::Patch(_)) | None => None,
                             Some(implicit) => Reading::of(&face.surface, implicit, dec)?,
-                            None => None,
                         },
                         periodic: kinds.map(|kind| kind == ParamKind::Periodic),
                         span,
@@ -551,7 +887,11 @@ impl Operand {
                     hold(edge.path.point(t), bulge);
                 }
             }
-            if let Chart::Parameters { span, .. } = &chart {
+            if let Some((_, boxes)) = &rough {
+                let [low, high] = boxes[index];
+                hold(low, 0.0);
+                hold(high, 0.0);
+            } else if let Chart::Parameters { span, .. } = &chart {
                 let side = if implicit.is_some() { 8 } else { 16 };
                 dec.charge_work(((side + 1) * (side + 1)) as u64)?;
                 let mut grid = Vec::with_capacity((side + 1) * (side + 1));
@@ -610,6 +950,7 @@ impl Operand {
                 sense: face.sense,
                 loops,
                 chart,
+                far: false,
             });
         }
         let mut operand = Self {
@@ -718,10 +1059,22 @@ impl Operand {
     ///
     /// The tolerant hole does the same with its four quarter cylinders
     /// (`hole::through_tolerant`).
-    pub(super) fn unseamed(mut self, floor: f64, dec: &mut Decider) -> Result<Self, Refusal> {
+    ///
+    /// With `touched`, only those faces are cut, whatever surface they go
+    /// round ([`Self::split_face`]); every other face keeps its seam.
+    pub(super) fn unseamed(
+        mut self,
+        mut touched: Option<BTreeSet<usize>>,
+        floor: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let mut face = 0;
         while face < self.faces.len() {
             dec.charge_work(1)?;
+            if touched.as_ref().is_some_and(|faces| !faces.contains(&face)) {
+                face += 1;
+                continue;
+            }
             let mut seen = BTreeMap::new();
             let mut seam = None;
             for (boundary, uses) in self.faces[face].loops.iter().enumerate() {
@@ -731,7 +1084,19 @@ impl Operand {
                     }
                 }
             }
-            if let Some(((0, first), (0, second))) = seam
+            if let Some(faces) = &mut touched {
+                match seam {
+                    Some(((0, first), (0, second))) => {
+                        self.split_face(face, [first, second], floor, dec)?;
+                        // A whole torus has a second seam: both halves are
+                        // looked at again.
+                        faces.insert(self.faces.len() - 1);
+                        continue;
+                    }
+                    Some(_) => return Err(self.no_seam(face)),
+                    None => {}
+                }
+            } else if let Some(((0, first), (0, second))) = seam
                 && self.faces[face].loops.len() == 1
             {
                 self.halve_face(face, [first, second], floor, dec)?;
@@ -740,7 +1105,14 @@ impl Operand {
             }
             face += 1;
         }
-        self.index_uses(ChartJoins::CylinderRulings, dec);
+        self.index_uses(
+            if touched.is_some() {
+                ChartJoins::Seams
+            } else {
+                ChartJoins::CylinderRulings
+            },
+            dec,
+        );
         Ok(self)
     }
 
@@ -759,9 +1131,18 @@ impl Operand {
             let [(a, ..), (b, ..)] = edge.uses.as_slice() else {
                 continue;
             };
+            let same_face = a == b;
+            let known = edge.chart_only;
             let (a, b) = (&self.faces[*a], &self.faces[*b]);
             edge.chart_only = a.sense == b.sense
                 && match joins {
+                    ChartJoins::Seams => {
+                        same_face
+                            || known
+                            || (matches!(edge.path, Path::Line { .. })
+                                && matches!(a.surface, Surface::Cylinder(_) | Surface::Cone(_))
+                                && a.surface.same_definition(&b.surface))
+                    }
                     ChartJoins::CylinderRulings => {
                         matches!(edge.path, Path::Line { .. })
                             && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
@@ -897,10 +1278,222 @@ impl Operand {
                 break;
             }
         }
-        let Some([(first_edge, first_at), (second_edge, second_at)]) = cut else {
+        let Some(cut) = cut else {
             return Err(self.no_seam(face));
         };
-        let seam_edge = uses[first].0;
+        self.cut_apart(face, uses[first].0, cut, None, &[], dec)
+    }
+
+    /// Cuts a face that goes all the way round in two, along a line of its
+    /// own chart between the two uses of its seam. The line is a ruling of a
+    /// cylinder or a cone, and an arc of a torus or a sphere. A hole of the
+    /// face goes to the half it is in, and no hole is cut.
+    fn split_face(
+        &mut self,
+        face: usize,
+        [first, second]: [usize; 2],
+        floor: f64,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        use super::geometry::{add, distance, mul};
+        let uses = self.faces[face].loops[0].clone();
+        let count = uses.len();
+        let chains = [
+            (first + 1..second).collect::<Vec<_>>(),
+            (second + 1..first + count)
+                .map(|i| i % count)
+                .collect::<Vec<_>>(),
+        ];
+        let Chart::Parameters { trims, .. } = &self.faces[face].chart else {
+            return Err(self.no_seam(face));
+        };
+        // The two uses of the seam are a turn apart in one parameter.
+        let (one, two) = (trims[0][first].ends()[0], trims[0][second].ends()[1]);
+        let axis = usize::from((one[1] - two[1]).abs() > (one[0] - two[0]).abs());
+        let low = one[axis].min(two[axis]);
+        let turn = (one[axis] - two[axis]).abs();
+        const PIECES: usize = 32;
+        let along = |trim: &Trim, share: f64| -> [f64; 2] {
+            match trim {
+                Trim::Straight(a, b) => [0, 1].map(|k| a[k] + share * (b[k] - a[k])),
+                Trim::Curved { curve, from, to } => {
+                    let at = curve.point(from + share * (to - from));
+                    [at[0], at[1]]
+                }
+            }
+        };
+        let mut chosen = None;
+        'shares: for share in [0.5, 0.42, 0.58, 0.33, 0.67, 0.25, 0.75] {
+            let at = low + share * turn;
+            let mut inner = Vec::with_capacity(trims.len() - 1);
+            for row in &trims[1..] {
+                dec.charge_work(row.len() as u64)?;
+                let values = row.iter().flat_map(|trim| {
+                    (0..=PIECES).map(|i| along(trim, i as f64 / PIECES as f64)[axis])
+                });
+                let (least, most) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v), b.max(v))
+                });
+                if least < at + 1e-6 * turn && most > at - 1e-6 * turn {
+                    continue 'shares;
+                }
+                inner.push(least > at);
+            }
+            let mut found = [None, None];
+            for (chain, places) in chains.iter().enumerate() {
+                for &place in places {
+                    let trim = &trims[0][place];
+                    let (edge, sense) = uses[place];
+                    let (from, to) = self.travel(edge, sense);
+                    dec.charge_work(1)?;
+                    for i in 0..PIECES {
+                        let (mut a, mut b) =
+                            (i as f64 / PIECES as f64, (i + 1) as f64 / PIECES as f64);
+                        let side = |share: f64| along(trim, share)[axis] > at;
+                        let before = side(a);
+                        if before == side(b) {
+                            continue;
+                        }
+                        for _ in 0..60 {
+                            let middle = 0.5 * (a + b);
+                            if side(middle) == before {
+                                a = middle;
+                            } else {
+                                b = middle;
+                            }
+                        }
+                        let share = 0.5 * (a + b);
+                        let own = &self.edges[edge];
+                        let t = from + share * (to - from);
+                        let point = own.path.point(t);
+                        let margin = floor + 2.0 * own.tolerance;
+                        let clear = own
+                            .range
+                            .iter()
+                            .all(|end| distance(point, own.path.point(*end)) > 8.0 * margin);
+                        if !clear
+                            || found[chain]
+                                .replace((edge, t, along(trim, share)[1 - axis]))
+                                .is_some()
+                        {
+                            continue 'shares;
+                        }
+                    }
+                }
+            }
+            if let [Some(a), Some(b)] = found {
+                chosen = Some((at, [a, b], inner));
+                break;
+            }
+        }
+        let Some((at, [a, b], inner)) = chosen else {
+            return Err(self.no_seam(face));
+        };
+        // The half between the seam's two uses starts where the first use
+        // ends, so it is the low half when that use is on the low side.
+        let between_is_low = one[axis] < two[axis];
+        let inner: Vec<bool> = inner
+            .into_iter()
+            .map(|high| high == between_is_low)
+            .collect();
+        let sheet = self.faces[face].sheet();
+        let circle = |centre: V, normal: V, reference: V, radius: f64| -> Result<Curve, Refusal> {
+            let [x, y, z] = centre.map(Rational::from_f64_exact);
+            let (Some(x), Some(y), Some(z), Some(radius)) =
+                (x, y, z, Rational::from_f64_exact(radius))
+            else {
+                return Err(refuse(
+                    "boolean.tolerant-range",
+                    "a coordinate is not finite",
+                ));
+            };
+            let normal = crate::fillet::numerical::native::exact_vector(normal)?;
+            Ok(Curve::Circle(catallax_shapes::Circle {
+                center: Point3::new(x.into(), y.into(), z.into()),
+                radius_sq: catallax_numbers::Real::from_rational(&radius * &radius),
+                ref_dir: crate::fillet::numerical::native::perpendicular(&normal, reference)?,
+                normal: crate::fillet::numerical::native::real_vector(normal),
+            }))
+        };
+        let curve = match (sheet, axis) {
+            (Some(Sheet::Analytic(Reading::Cylinder { .. } | Reading::Cone { .. })), 0) => None,
+            (
+                Some(Sheet::Analytic(Reading::Torus {
+                    centre,
+                    axis: pole,
+                    across,
+                    major,
+                    minor,
+                })),
+                0,
+            ) => {
+                let (sin, cos) = libm::sincos(at);
+                let out = add(mul(across[0], cos), mul(across[1], sin));
+                Some(circle(
+                    add(*centre, mul(out, *major)),
+                    cross(out, *pole),
+                    out,
+                    *minor,
+                )?)
+            }
+            (
+                Some(Sheet::Analytic(Reading::Torus {
+                    centre,
+                    axis: pole,
+                    across,
+                    major,
+                    minor,
+                })),
+                1,
+            ) => {
+                let (sin, cos) = libm::sincos(at);
+                Some(circle(
+                    add(*centre, mul(*pole, minor * sin)),
+                    cross(across[0], across[1]),
+                    across[0],
+                    major + minor * cos,
+                )?)
+            }
+            (
+                Some(Sheet::Analytic(Reading::Sphere {
+                    centre,
+                    axis: pole,
+                    across,
+                    radius,
+                })),
+                0,
+            ) => {
+                let (sin, cos) = libm::sincos(at);
+                let out = add(mul(across[0], cos), mul(across[1], sin));
+                Some(circle(*centre, cross(out, *pole), out, *radius)?)
+            }
+            _ => return Err(self.no_seam(face)),
+        };
+        let ruling = curve.map(|curve| (curve, [a.2, b.2]));
+        self.cut_apart(
+            face,
+            uses[first].0,
+            [(a.0, a.1), (b.0, b.1)],
+            ruling,
+            &inner,
+            dec,
+        )
+    }
+
+    /// Cuts a face in two between a point of each of the two chains of its
+    /// outer boundary, along `ruling` over its two parameters, or along the
+    /// straight line between the two points. `between` says of each hole
+    /// whether it is in the half that holds the rest of the chain between the
+    /// seam's two uses.
+    fn cut_apart(
+        &mut self,
+        face: usize,
+        seam_edge: usize,
+        [(first_edge, first_at), (second_edge, second_at)]: [(usize, f64); 2],
+        ruling: Option<(Curve, [f64; 2])>,
+        between_holes: &[bool],
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
         let between = self.halve_edge(first_edge, first_at, dec)?;
         let outside = self.halve_edge(second_edge, second_at, dec)?;
         // The loop again, from the seam's first use: the seam, the chain
@@ -931,13 +1524,33 @@ impl Operand {
         // The new ruling, from the cut of the chain between the seam's uses
         // to the cut of the chain outside them.
         let positions = [&self.positions[between], &self.positions[outside]];
-        let [x, y, z] = positions[0].clone();
-        let direction: [Rational; 3] = std::array::from_fn(|i| &positions[1][i] - &positions[0][i]);
-        let [dx, dy, dz] = direction;
-        let curve = Curve::Line(catallax_shapes::Line {
-            origin: Point3::new(x.into(), y.into(), z.into()),
-            dir: catallax_shapes::Vector3::new(dx.into(), dy.into(), dz.into()),
-        });
+        let (curve, path, parameters, range) = match ruling {
+            Some((curve, range)) => {
+                let path = Path::read(&curve, dec)?.ok_or_else(|| self.no_seam(face))?;
+                let [Some(from), Some(to)] = range.map(Rational::from_f64_exact) else {
+                    return Err(self.no_seam(face));
+                };
+                (curve, path, [from, to], range)
+            }
+            None => {
+                let [x, y, z] = positions[0].clone();
+                let direction: [Rational; 3] =
+                    std::array::from_fn(|i| &positions[1][i] - &positions[0][i]);
+                let [dx, dy, dz] = direction;
+                (
+                    Curve::Line(catallax_shapes::Line {
+                        origin: Point3::new(x.into(), y.into(), z.into()),
+                        dir: catallax_shapes::Vector3::new(dx.into(), dy.into(), dz.into()),
+                    }),
+                    Path::Line {
+                        origin: self.vertices[between],
+                        direction: sub(self.vertices[outside], self.vertices[between]),
+                    },
+                    [Rational::zero(), Rational::one()],
+                    [0.0, 1.0],
+                )
+            }
+        };
         let ruling = self.edges.len();
         let tolerance = self.edges[first_edge]
             .tolerance
@@ -945,13 +1558,10 @@ impl Operand {
         self.edges.push(OperandEdge {
             key: format!("{}:seam", self.faces[face].key),
             origin: format!("{}:seam", self.faces[face].key),
-            path: Path::Line {
-                origin: self.vertices[between],
-                direction: sub(self.vertices[outside], self.vertices[between]),
-            },
+            path,
             curve,
-            parameters: [Rational::zero(), Rational::one()],
-            range: [0.0, 1.0],
+            parameters,
+            range,
             ends: [between, outside],
             tolerance,
             chart_only: true,
@@ -978,7 +1588,7 @@ impl Operand {
         let old = &self.faces[face];
         let mut made = Vec::with_capacity(2);
         for (half, places) in halves.iter().enumerate() {
-            let loops = vec![
+            let mut loops = vec![
                 places
                     .iter()
                     .map(|place| match place {
@@ -987,6 +1597,12 @@ impl Operand {
                     })
                     .collect::<Vec<_>>(),
             ];
+            // The second half holds the rest of the chain between.
+            let holes: Vec<usize> = (0..old.loops.len() - 1)
+                .filter(|hole| between_holes.get(*hole) == Some(&(half == 1)))
+                .map(|hole| hole + 1)
+                .collect();
+            loops.extend(holes.iter().map(|hole| old.loops[*hole].clone()));
             let chart = match &old.chart {
                 Chart::Flat { .. } => return Err(self.no_seam(face)),
                 Chart::Parameters {
@@ -1033,7 +1649,9 @@ impl Operand {
                         reading: reading.clone(),
                         periodic: *periodic,
                         span,
-                        trims: vec![row],
+                        trims: std::iter::once(row)
+                            .chain(holes.iter().map(|hole| trims[*hole].clone()))
+                            .collect(),
                     }
                 }
             };
@@ -1052,6 +1670,7 @@ impl Operand {
                 loops,
                 chart,
                 bounds: old.bounds,
+                far: false,
             });
         }
         let second_half = made.pop().expect("two halves");
@@ -1165,8 +1784,10 @@ impl Operand {
                 span,
                 ..
             } => {
-                let local = match &face.local {
-                    Some(Implicit::Local(local)) => local.foot(p).map(|(uv, ..)| uv),
+                let local = match (&face.local, &face.implicit) {
+                    (Some(Implicit::Local(local)), _) | (_, Some(Implicit::Patch(local))) => {
+                        local.foot(p).map(|(uv, ..)| uv)
+                    }
                     _ => None,
                 };
                 let mut uv = match (reading, local) {
@@ -1254,8 +1875,117 @@ impl Operand {
     pub(super) fn read_fast(&self, face: usize) -> bool {
         match &self.faces[face].chart {
             Chart::Flat { .. } => true,
-            Chart::Parameters { reading, .. } => reading.is_some(),
+            Chart::Parameters { .. } => self.faces[face].sheet().is_some(),
         }
+    }
+
+    /// The u/v curve of a path on a curved face between two given u/v
+    /// points, all in the edge's own direction. `None` where the straight
+    /// line between them is the path's own copy to `bound`.
+    ///
+    /// The ends are the values the loop's corners have. A corner taken over
+    /// from an old edge is off this path by that edge's own gap, and the
+    /// bound here gives way by twice that; admission measures what is left.
+    pub(super) fn uv_between(
+        &self,
+        face: usize,
+        path: &Path,
+        parameters: &[Rational; 2],
+        ends: &[[Rational; 2]; 2],
+        bound: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<catallax_shapes::BSplineCurve>, Refusal> {
+        use super::geometry::distance;
+        let failed = || {
+            refuse(
+                "boolean.tolerant-fit",
+                format!("a new edge has no copy on face {}", self.faces[face].key),
+            )
+        };
+        let sheet = self.faces[face].sheet().ok_or_else(failed)?;
+        let rising = parameters[0] < parameters[1];
+        let order = if rising { [0, 1] } else { [1, 0] };
+        let [low, high] = order.map(|i| &parameters[i]);
+        let ends = order.map(|i| &ends[i]);
+        let range = [low.to_f64_nearest(), high.to_f64_nearest()];
+        let near = ends.map(|uv| uv.each_ref().map(Rational::to_f64_nearest));
+        let bound = bound
+            + 2.0
+                * (0..2)
+                    .map(|i| distance(sheet.point(near[i]), path.point(range[i])))
+                    .fold(0.0, f64::max);
+        let at = |share: f64| range[0] + share * (range[1] - range[0]);
+        dec.charge_work(2)?;
+        let straight = (1..16).all(|i| {
+            let share = f64::from(i) / 16.0;
+            let uv = [0, 1].map(|k| near[0][k] + share * (near[1][k] - near[0][k]));
+            distance(sheet.point(uv), path.point(at(share))) <= bound
+        });
+        if straight {
+            return Ok(None);
+        }
+        let periodic = match &self.faces[face].chart {
+            Chart::Parameters { periodic, .. } => *periodic,
+            Chart::Flat { .. } => [false; 2],
+        };
+        let domain = match sheet {
+            Sheet::Patch(local) => Some(local.domain()),
+            Sheet::Analytic(_) => None,
+        };
+        for density in [8usize, 16, 32, 64, 128, 256] {
+            dec.charge_work(density as u64)?;
+            let ts: Vec<f64> = (0..=density)
+                .map(|i| match i {
+                    0 => range[0],
+                    i if i == density => range[1],
+                    i => at(i as f64 / density as f64),
+                })
+                .collect();
+            let mut uvs = Vec::with_capacity(ts.len());
+            uvs.push(near[0]);
+            for t in &ts[1..density] {
+                let mut uv = sheet.parameters(path.point(*t)).ok_or_else(failed)?;
+                let last = uvs[uvs.len() - 1];
+                for axis in 0..2 {
+                    if periodic[axis] {
+                        uv[axis] += ((last[axis] - uv[axis]) / std::f64::consts::TAU).round()
+                            * std::f64::consts::TAU;
+                    }
+                }
+                uvs.push(uv);
+            }
+            uvs.push(near[1]);
+            let (knots, mut controls) =
+                crate::numerical_embedding::nurbs::interpolate_quintic(&ts, &uvs, dec)?;
+            if let Some(domain) = domain {
+                for control in &mut controls {
+                    for axis in 0..2 {
+                        control[axis] = control[axis].clamp(domain[axis][0], domain[axis][1]);
+                    }
+                }
+            }
+            let fits = ts.windows(2).all(|pair| {
+                [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
+                    .iter()
+                    .all(|share| {
+                        let t = pair[0] + share * (pair[1] - pair[0]);
+                        let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t);
+                        distance(sheet.point(uv), path.point(t)) <= bound
+                    })
+            });
+            if fits {
+                let [first, last] = ends.map(|uv| [uv[0].clone(), uv[1].clone(), Rational::zero()]);
+                return crate::numerical_embedding::uv_curve(
+                    &knots,
+                    &controls,
+                    [low, high],
+                    [first, last],
+                    dec,
+                )
+                .map(Some);
+            }
+        }
+        Err(failed())
     }
 
     /// The u/v curve of a path on a face that has a binary64 reading of its

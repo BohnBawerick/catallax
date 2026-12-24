@@ -91,7 +91,7 @@ struct End {
 }
 
 /// A box round the piece of a path between two parameters.
-fn path_box(path: &Path, [a, b]: [f64; 2], slack: f64) -> [V; 2] {
+pub(super) fn path_box(path: &Path, [a, b]: [f64; 2], slack: f64) -> [V; 2] {
     const PIECES: usize = 32;
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -127,7 +127,7 @@ fn projection(path: &Path, range: [f64; 2], origin: V, axis: V) -> [f64; 2] {
             let reach = circle.radius * libm::hypot(dot(circle.x, axis), dot(circle.y, axis));
             [height - reach, height + reach]
         }
-        Path::Spline { .. } => {
+        Path::Ellipse { .. } | Path::Spline { .. } => {
             let [low, high] = path_box(path, range, 0.0);
             let endpoint = |i, upper| {
                 if (axis[i] >= 0.0) == upper {
@@ -183,7 +183,7 @@ fn radial(path: &Path, range: [f64; 2], origin: V, axis: V) -> Option<[f64; 2]> 
                 circle.radius + offset,
             ])
         }
-        Path::Spline { .. } => None,
+        Path::Ellipse { .. } | Path::Spline { .. } => None,
     }
 }
 
@@ -354,6 +354,18 @@ fn chord_paths_apart(
     Ok(true)
 }
 
+/// How far a point of a face's surface can be from where the face's own
+/// boundary says the face is.
+fn face_slack(operand: &Operand, face: usize, floor: f64) -> f64 {
+    let widest = operand.faces[face]
+        .loops
+        .iter()
+        .flatten()
+        .map(|(edge, _)| operand.edges[*edge].tolerance)
+        .fold(0.0, f64::max);
+    floor + 2.0 * widest
+}
+
 /// The faces of the tool that lie in a face of the target.
 ///
 /// Two planar faces in one plane are a contact when the tool's face has one
@@ -369,7 +381,7 @@ pub(super) fn contacts(
     let [target, tool] = operands;
     let mut found = Vec::new();
     let [target_runs, tool_runs] =
-        operands.map(|operand| physical_runs(operand, ChartJoins::CylinderRulings, dec));
+        operands.map(|operand| physical_runs(operand, settings.joins(), dec));
     let by_face = |operand: &Operand, runs: &[PhysicalRun]| {
         let mut by_face = vec![Vec::new(); operand.faces.len()];
         for (index, run) in runs.iter().enumerate() {
@@ -399,7 +411,21 @@ pub(super) fn contacts(
                 continue;
             };
             dec.charge_work(1)?;
-            if norm(cross(*normal, *tool_normal)) > 1e-9
+            if settings.measured {
+                // Two planes the tolerances cannot tell apart over the
+                // tool's face are one plane.
+                let Some((edge, _)) = tool_face.loops.iter().flatten().next() else {
+                    continue;
+                };
+                let slack = face_slack(target, face, settings.floor);
+                let span = distance(tool_face.bounds[0], tool_face.bounds[1]);
+                let at = tool.edges[*edge].path.point(tool.edges[*edge].range[0]);
+                if norm(cross(*normal, *tool_normal)) * span > slack
+                    || dot(sub(at, *origin), *normal).abs() > slack
+                {
+                    continue;
+                }
+            } else if norm(cross(*normal, *tool_normal)) > 1e-9
                 || dot(sub(*tool_origin, *origin), *normal).abs() > settings.floor
                 || !matches!(
                     dec.sign(&target_plane.normal.cross(&tool_plane.normal).norm_squared()),
@@ -724,7 +750,7 @@ pub(super) fn crossings(
     let mut found = Vec::new();
     for side in [Side::Target, Side::Tool] {
         let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-        for run in physical_runs(own, ChartJoins::CylinderRulings, dec) {
+        for run in physical_runs(own, settings.joins(), dec) {
             let mut places = Vec::new();
             dec.charge_work(1)?;
             let edge = &own.edges[run.parts[0].0];
@@ -759,6 +785,22 @@ pub(super) fn crossings(
                     match hit {
                         Meeting::Through { at } => {
                             if run.closed && (at < low || at >= high) {
+                                continue;
+                            }
+                            // An edge of the tool that starts on a face the
+                            // tool stands on can go through that face within
+                            // the face's own slack.
+                            if settings.measured
+                                && side == Side::Tool
+                                && run.parts.iter().any(|&(idx, offset)| {
+                                    let piece = &own.edges[idx];
+                                    piece.ends.into_iter().zip(piece.range).any(|(vertex, t)| {
+                                        standing.contains(&(vertex, face))
+                                            && (t + offset - at).abs() * edge.path.speed()
+                                                <= 4.0 * face_slack(other, face, settings.floor)
+                                    })
+                                })
+                            {
                                 continue;
                             }
                             let point = edge.path.point(at);
@@ -1665,7 +1707,11 @@ fn shaped(
     } else if let Some((centre, normal, radius)) = circular(points)
         // A section on a fitted carrier is no exact circle, however close
         // its points come to one.
-        .filter(|_| !matches!(first, Implicit::Local(_)) && !matches!(second, Implicit::Local(_)))
+        .filter(|_| {
+            ![first, second]
+                .into_iter()
+                .any(|surface| matches!(surface, Implicit::Local(_) | Implicit::Patch(_)))
+        })
     {
         let axis = exact_vector(normal)?;
         let reference = perpendicular(&axis, sub(points[0], centre))?;
@@ -2563,24 +2609,8 @@ fn passes(
     second: &Implicit,
     points: &[V],
     closed: bool,
-    ruling: &OperandEdge,
-    surface: &Implicit,
+    side: &dyn Fn(V) -> Option<f64>,
 ) -> Option<Vec<(f64, V)>> {
-    let [a, b] = ruling.range.map(|t| ruling.path.point(t));
-    let length = distance(a, b);
-    let along = unit(sub(b, a))?;
-    let normal = surface.gradient(a)?;
-    let across = unit(cross(along, normal))?;
-    // How far a point is to one side of the ruling, for a point between
-    // the ruling's ends on the ruling's side of the surface.
-    let side = |p: V| -> Option<f64> {
-        let from = sub(p, a);
-        let run = dot(from, along);
-        (run >= -CHART_JOIN
-            && run <= length + CHART_JOIN
-            && surface.gradient(p).is_some_and(|n| dot(n, normal) > 0.5))
-        .then(|| dot(from, across))
-    };
     let sign = |p: V| {
         side(p).map(|h| {
             if h > CHART_JOIN {
@@ -2650,6 +2680,54 @@ fn passes(
     Some(found)
 }
 
+/// How far a point is to one side of a straight ruling, for a point between
+/// the ruling's ends on the ruling's side of the surface.
+fn beside_ruling<'a>(
+    ruling: &OperandEdge,
+    surface: &'a Implicit,
+) -> Option<impl Fn(V) -> Option<f64> + 'a> {
+    let [a, b] = ruling.range.map(|t| ruling.path.point(t));
+    let length = distance(a, b);
+    let along = unit(sub(b, a))?;
+    let normal = surface.gradient(a)?;
+    let across = unit(cross(along, normal))?;
+    Some(move |p: V| {
+        let from = sub(p, a);
+        let run = dot(from, along);
+        (run >= -CHART_JOIN
+            && run <= length + CHART_JOIN
+            && surface.gradient(p).is_some_and(|n| dot(n, normal) > 0.5))
+        .then(|| dot(from, across))
+    })
+}
+
+/// How far a point is to one side of a seam or a ruling of any chart, read
+/// in the chart: the parameter the line runs across, less the line's own,
+/// in millimetres. `None` more than a quarter turn away.
+fn beside_seam(operand: &Operand, edge: usize) -> Option<impl Fn(V) -> Option<f64> + '_> {
+    let &(face, row, slot) = operand.edges[edge].uses.first()?;
+    let owner = &operand.faces[face];
+    let sheet = owner.sheet()?;
+    let [a, b] = owner.trim_ends(row, slot)?;
+    let axis = usize::from((a[1] - b[1]).abs() < (a[0] - b[0]).abs());
+    let turn = owner.turn(axis);
+    Some(move |p: V| {
+        let uv = sheet.parameters(p)?;
+        let share = (uv[1 - axis] - a[1 - axis]) / (b[1 - axis] - a[1 - axis]);
+        let mut away = uv[axis] - (a[axis] + share.clamp(0.0, 1.0) * (b[axis] - a[axis]));
+        if let Some(turn) = turn {
+            away -= (away / turn).round() * turn;
+            if away.abs() > 0.25 * turn {
+                return None;
+            }
+        }
+        let step = 1e-4 * if away > 0.0 { -1.0 } else { 1.0 };
+        let mut beside = uv;
+        beside[axis] += step;
+        Some(away * distance(sheet.point(uv), sheet.point(beside)) / step.abs())
+    })
+}
+
 /// The traced curves as edges on the charts: each curve cut where it
 /// passes a chart ruling of either of its two faces, and each piece put in
 /// the charts that hold it. Returns the pieces, and the points the rulings
@@ -2712,26 +2790,35 @@ pub(super) fn chords(
             for ruling in operand.rulings(trace.faces[side as usize]) {
                 dec.charge_work(points.len() as u64)?;
                 let edge = &operand.edges[ruling];
+                // A measured seam is off its surface by its tolerance.
+                let join = if settings.measured {
+                    settings.floor + 4.0 * edge.tolerance
+                } else {
+                    CHART_JOIN
+                };
                 if !closed
                     && points
                         .iter()
-                        .all(|p| edge.path.nearest(*p, edge.range).0 <= CHART_JOIN)
+                        .all(|p| edge.path.nearest(*p, edge.range).0 <= join)
                 {
                     shared[side as usize] = Some(ruling);
                     continue;
                 }
-                let passed = passes(
-                    first,
-                    second,
-                    &points,
-                    closed,
-                    edge,
-                    &surfaces[side as usize],
-                )
+                let passed = if settings.measured {
+                    beside_seam(operand, ruling)
+                        .and_then(|beside| passes(first, second, &points, closed, &beside))
+                } else {
+                    beside_ruling(edge, &surfaces[side as usize])
+                        .and_then(|beside| passes(first, second, &points, closed, &beside))
+                }
                 .ok_or_else(|| lost("has no reading across a chart ruling"))?;
                 for (place, point) in passed {
                     let (gap, at) = edge.path.nearest(point, edge.range);
-                    if gap > CHART_JOIN {
+                    if gap > join {
+                        if settings.measured {
+                            // Past the end of this ruling.
+                            continue;
+                        }
                         return Err(lost("leaves a chart ruling where it passes it"));
                     }
                     let vertex = match stops

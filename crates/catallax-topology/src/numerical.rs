@@ -2522,17 +2522,20 @@ fn intersects(a: &[Rational; 2], b: &[Rational; 2], c: &[Rational; 2], d: &[Rati
     }
     signs.iter().all(|s| *s != Sign::Zero) && signs[0] != signs[1] && signs[2] != signs[3]
 }
-/// Whether the parameter line `axis = value` of a face is one point: a
-/// clamped end row of a spline carrier whose controls all coincide exactly,
-/// as at the pole of a full turn about an axis. A loop may close along it.
+/// Whether the parameter line `axis = value` of a face is one point: the apex
+/// of a cone, or a clamped end row of a spline carrier whose controls all
+/// coincide exactly, as at the pole of a full turn about an axis. A loop may
+/// close along it.
 fn pole_line(
     surface: &Surface,
     axis: usize,
     value: &Rational,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let Surface::BSpline(support) = surface else {
-        return Ok(false);
+    let support = match surface {
+        Surface::Cone(_) => return Ok(axis == 1 && value.is_zero()),
+        Surface::BSpline(support) => support,
+        _ => return Ok(false),
     };
     let carrier = support.carrier();
     let domain = carrier.domain();

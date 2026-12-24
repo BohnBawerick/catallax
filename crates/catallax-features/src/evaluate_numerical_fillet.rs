@@ -198,10 +198,8 @@ impl Context {
     /// Drills a hole in a body with tolerant entities (Checkpoint 2
     /// decisions, section 4.5: "a hole after a numerical fillet works").
     ///
-    /// Each placement is a through hole of one radius, written into the
-    /// body's definition and admitted again
-    /// ([`crate::hole::through_tolerant`]). A blind hole, a head and a tool
-    /// that is not square to the faces it crosses refuse by name.
+    /// Each placement is written into the body's definition and admitted
+    /// again ([`crate::hole::through_tolerant`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hole(
         &mut self,
@@ -216,12 +214,6 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         crate::hole::validate(diameter, depth, tip, head)?;
-        if !matches!(depth, catallax_recipe::HoleDepth::Through) || head.is_some() {
-            return Err(Refusal::new(
-                "hole.numerical-tool",
-                "only a through hole with no head has a construction on a body with tolerant entities",
-            ));
-        }
         let source = Arc::clone(&self.bodies[target]);
         let mut body = source.body.clone();
         let mut origins = source.origins.clone();
@@ -244,18 +236,14 @@ impl Context {
                 crate::hole::HoleTool::new(placement, diameter, depth, tip, head, &bound, dec)?;
             let key = format!("{step}/{}", placement.id);
             let drilled = crate::hole::through_tolerant::through(&body, &key, &tool, dec)?;
-            for (wall, [low, high]) in drilled.walls {
-                // The tool's bands meet at the placement point: the entry
-                // above it and the wall below.
-                let mut parts = Vec::new();
-                if low.sign() == catallax_numbers::Sign::Negative {
-                    parts.push(catallax_recipe::HolePart::Entry);
+            for (piece, whole) in drilled.pieces {
+                if let Some(old) = origins.get(&whole).cloned() {
+                    origins.insert(piece, old);
                 }
-                if high.sign() == catallax_numbers::Sign::Positive {
-                    parts.push(catallax_recipe::HolePart::Wall);
-                }
+            }
+            for (face, parts) in drilled.parts {
                 origins.insert(
-                    wall,
+                    face,
                     parts
                         .into_iter()
                         .map(|part| Origin {

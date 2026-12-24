@@ -109,7 +109,12 @@ pub(super) struct Region {
 }
 
 /// Points along a dart from its start, its end left out.
-fn dart_points(operands: [&Operand; 2], cuts: &Cuts, chords: &[Chord], dart: Dart) -> Vec<V> {
+pub(super) fn dart_points(
+    operands: [&Operand; 2],
+    cuts: &Cuts,
+    chords: &[Chord],
+    dart: Dart,
+) -> Vec<V> {
     match dart.rail {
         Rail::Piece { side, edge, piece } => {
             let [mut from, mut to] = cuts.range(operands, side, edge, piece);
@@ -151,8 +156,20 @@ fn outline(
     let operand = operands[side as usize];
     let (periodic, middle) = operand.turn(face);
     let mut polygon: Vec<[f64; 2]> = Vec::new();
+    // At the apex of a cone the first parameter is whatever it is on the
+    // line that arrives there, and then on the line that leaves.
+    let mut leaving = false;
+    let mut starts_at_apex = false;
     for dart in cycle {
         for p in dart_points(operands, cuts, chords, *dart) {
+            if operand.faces[face].at_apex(p) {
+                match polygon.last() {
+                    Some(last) => polygon.push([last[0], 0.0]),
+                    None => starts_at_apex = true,
+                }
+                leaving = true;
+                continue;
+            }
             let mut q = operand.chart_point(face, p, &settings.tolerance, dec)?;
             // A periodic parameter follows on from the point before it.
             if let Some(last) = polygon.last() {
@@ -163,8 +180,14 @@ fn outline(
                     }
                 }
             }
+            if std::mem::take(&mut leaving) {
+                polygon.push([q[0], 0.0]);
+            }
             polygon.push(q);
         }
+    }
+    if starts_at_apex && let Some(last) = polygon.last() {
+        polygon.push([last[0], 0.0]);
     }
     // The cycle as a whole is in the turn of the face's boundary.
     for axis in 0..2 {

@@ -1895,27 +1895,65 @@ impl Operand {
                 for (edge, sense) in operand_face.loops.iter().flatten() {
                     let (from, to) = self.travel(*edge, *sense);
                     let path = &self.edges[*edge].path;
+                    // Two edges that meet are read at one point there. Each
+                    // one's own end is a rounding away from the other's, and
+                    // a ray between the two would count wrong.
+                    let ends = self.edges[*edge].ends.map(|end| flat(self.vertices[end]));
+                    let [first, last] = if *sense == Sense::Same {
+                        ends
+                    } else {
+                        [ends[1], ends[0]]
+                    };
                     match path {
-                        Path::Line { .. } => {
-                            winding.chord(flat(path.point(from)), flat(path.point(to)))
-                        }
-                        _ => winding.piece(&|t| flat(path.point(t)), from, to, dec)?,
+                        Path::Line { .. } => winding.chord(first, last),
+                        _ => winding.piece(
+                            &|t| {
+                                if t.total_cmp(&from).is_eq() {
+                                    first
+                                } else if t.total_cmp(&to).is_eq() {
+                                    last
+                                } else {
+                                    flat(path.point(t))
+                                }
+                            },
+                            from,
+                            to,
+                            dec,
+                        )?,
                     }
                 }
             }
             Chart::Parameters { trims, .. } => {
-                for trim in trims.iter().flatten() {
-                    match trim {
-                        Trim::Straight(a, b) => winding.chord(*a, *b),
-                        Trim::Curved { curve, from, to } => winding.piece(
-                            &|t| {
-                                let at = curve.point(t);
-                                [at[0], at[1]]
-                            },
-                            *from,
-                            *to,
-                            dec,
-                        )?,
+                for row in trims {
+                    let ends: Vec<_> = row.iter().map(Trim::ends).collect();
+                    for (place, trim) in row.iter().enumerate() {
+                        // One point for both trims at a corner, as above. At
+                        // the apex of a cone the two are different points.
+                        let before = ends[(place + row.len() - 1) % row.len()][1];
+                        let [own, last] = ends[place];
+                        let first = if (0..2).all(|k| (before[k] - own[k]).abs() < 1e-6) {
+                            before
+                        } else {
+                            own
+                        };
+                        match trim {
+                            Trim::Straight(..) => winding.chord(first, last),
+                            Trim::Curved { curve, from, to } => winding.piece(
+                                &|t| {
+                                    if t.total_cmp(from).is_eq() {
+                                        first
+                                    } else if t.total_cmp(to).is_eq() {
+                                        last
+                                    } else {
+                                        let at = curve.point(t);
+                                        [at[0], at[1]]
+                                    }
+                                },
+                                *from,
+                                *to,
+                                dec,
+                            )?,
+                        }
                     }
                 }
             }
@@ -2076,8 +2114,21 @@ impl Operand {
                 finer.push(pair[1]);
             }
             if std::env::var_os("BORE_DEBUG").is_some() && finer.len() != cuts.len() {
-                let bad: Vec<_> = cuts.windows(2).filter(|p| !holds(p)).map(|p| { let t = 0.5*(p[0]+p[1]); let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t); (p[0], p[1], uv, distance(sheet.point(uv), path.point(t))) }).take(3).collect();
-                eprintln!("DEBUG fit {} cuts {} bound {bound:e} ends {near:?} bad {bad:?}", self.faces[face].key, cuts.len());
+                let bad: Vec<_> = cuts
+                    .windows(2)
+                    .filter(|p| !holds(p))
+                    .map(|p| {
+                        let t = 0.5 * (p[0] + p[1]);
+                        let uv = crate::numerical_embedding::nurbs::evaluate(&knots, &controls, t);
+                        (p[0], p[1], uv, distance(sheet.point(uv), path.point(t)))
+                    })
+                    .take(3)
+                    .collect();
+                eprintln!(
+                    "DEBUG fit {} cuts {} bound {bound:e} ends {near:?} bad {bad:?}",
+                    self.faces[face].key,
+                    cuts.len()
+                );
             }
             if finer.len() == cuts.len() {
                 let [first, last] = ends.map(|uv| [uv[0].clone(), uv[1].clone(), Rational::zero()]);

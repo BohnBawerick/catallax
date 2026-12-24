@@ -2494,14 +2494,9 @@ pub(super) fn unseen(
                 // The one closed curve of a plane that is all but along the
                 // cylinder is longer than both bodies.
                 if settings.measured
-                    && let (
-                        Implicit::Plane { normal, .. },
-                        Implicit::Cylinder { axis, radius, .. },
-                    )
-                    | (
-                        Implicit::Cylinder { axis, radius, .. },
-                        Implicit::Plane { normal, .. },
-                    ) = (first, second)
+                    && let (Implicit::Plane { normal, .. }, Implicit::Cylinder { axis, radius, .. })
+                    | (Implicit::Cylinder { axis, radius, .. }, Implicit::Plane { normal, .. }) =
+                        (first, second)
                     && dot(*normal, *axis).abs() * settings.size < *radius
                 {
                     continue;
@@ -2598,7 +2593,32 @@ pub(super) fn unseen(
                         }
                     }
                 }
-                if std::env::var_os("BORE_DEBUG").is_some() { eprintln!("DEBUG ring {} {} {state:?} target {:?} tool {:?} at {:?}", target_face.key, tool_face.key, ring.iter().map(|p| target.physical_place(face, *p, settings.floor, &settings.tolerance, dec)).collect::<Vec<_>>(), ring.iter().map(|p| tool.physical_place(tool_index, *p, settings.floor, &settings.tolerance, dec)).collect::<Vec<_>>(), ring[0]); }
+                if std::env::var_os("BORE_DEBUG").is_some() {
+                    eprintln!(
+                        "DEBUG ring {} {} {state:?} target {:?} tool {:?} at {:?}",
+                        target_face.key,
+                        tool_face.key,
+                        ring.iter()
+                            .map(|p| target.physical_place(
+                                face,
+                                *p,
+                                settings.floor,
+                                &settings.tolerance,
+                                dec
+                            ))
+                            .collect::<Vec<_>>(),
+                        ring.iter()
+                            .map(|p| tool.physical_place(
+                                tool_index,
+                                *p,
+                                settings.floor,
+                                &settings.tolerance,
+                                dec
+                            ))
+                            .collect::<Vec<_>>(),
+                        ring[0]
+                    );
+                }
                 match state {
                     Place::Outside => {}
                     Place::Boundary => {

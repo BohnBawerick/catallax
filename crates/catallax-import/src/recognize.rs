@@ -799,11 +799,8 @@ impl<'a> Reader<'a> {
         let reference = optional_ref(a, 3)?
             .map(|rf| self.direction(rf))
             .transpose()?;
-        let ref_dir = placement_reference(&axis, reference).ok_or_else(|| {
-            malformed(format!(
-                "placement #{id} axis and reference direction are parallel"
-            ))
-        })?;
+        let ref_dir = placement_reference(&axis, reference)
+            .ok_or_else(|| malformed(format!("placement #{id} has a zero axis direction")))?;
         Ok(Placement {
             origin,
             axis,
@@ -972,19 +969,47 @@ fn boolean(a: &[Param], i: usize) -> Result<bool, ImportRefusal> {
     }
 }
 
+/// The sine of an angle to the axis at which a reference direction says
+/// nothing: OpenCASCADE's `Precision::Angular`.
+pub(crate) const PARALLEL: f64 = 1e-12;
+
+fn product(a: &Vec3, b: &Vec3) -> Rational {
+    (0..3).fold(Rational::zero(), |sum, i| sum + &a[i] * &b[i])
+}
+
+/// Whether a reference direction is not along the axis.
+pub(crate) fn leaves(axis: &Vec3, reference: &Vec3) -> bool {
+    // The squared sine of the angle, times both squared lengths.
+    let dot = product(axis, reference);
+    let lengths = &product(axis, axis) * &product(reference, reference);
+    let limit = Rational::from_f64_exact(PARALLEL * PARALLEL).expect("finite");
+    &lengths - &(&dot * &dot) > &lengths * &limit
+}
+
+/// The x direction of a placement, square to its axis and not normalised. The
+/// written reference counts where it is not along the axis; then x does, and
+/// then y, as `StepToGeom::MakeAxis2Placement3d` falls back. `None` where the
+/// axis is zero.
 pub(crate) fn placement_reference(axis: &Vec3, reference: Option<Vec3>) -> Option<Vec3> {
-    let ref_dir = reference.unwrap_or_else(|| {
-        if axis[1].is_zero() && axis[2].is_zero() {
-            [Rational::zero(), Rational::one(), Rational::zero()]
-        } else {
-            [Rational::one(), Rational::zero(), Rational::zero()]
-        }
-    });
-    let dot = (0..3).fold(Rational::zero(), |sum, i| sum + &axis[i] * &ref_dir[i]);
-    let norm_sq = (0..3).fold(Rational::zero(), |sum, i| sum + &axis[i] * &axis[i]);
+    let norm_sq = product(axis, axis);
     if norm_sq.is_zero() {
         return None;
     }
+    let unit = |i: usize| -> Vec3 {
+        std::array::from_fn(|axis| {
+            if axis == i {
+                Rational::one()
+            } else {
+                Rational::zero()
+            }
+        })
+    };
+    let ref_dir = reference
+        .into_iter()
+        .chain([unit(0)])
+        .find(|reference| leaves(axis, reference))
+        .unwrap_or_else(|| unit(1));
+    let dot = product(axis, &ref_dir);
     let along = &dot / &norm_sq;
     let reference: Vec3 = std::array::from_fn(|i| &ref_dir[i] - &(&along * &axis[i]));
     (!reference.iter().all(Rational::is_zero)).then_some(reference)
@@ -1005,6 +1030,15 @@ pub(crate) fn length_measure(value: &Param) -> Option<(&str, Rational)> {
         _ => false,
     };
     valid.then_some((kind.as_str(), value))
+}
+
+/// The number of a length given with its unit. Some writers leave its type out,
+/// and the unit beside it says it is a length.
+fn length_factor(value: &Param) -> Option<Rational> {
+    match length_measure(value) {
+        Some((_, value)) => Some(value),
+        None => number(value).ok(),
+    }
 }
 
 /// An exact decimal. `1.` and `.5`-free STEP reals are normalised first.
@@ -1165,8 +1199,8 @@ pub(crate) fn unit_millimetres(g: &Graph, id: u64, depth: u32) -> Result<Rationa
     let [select, Param::Ref(base)] = measure else {
         return Err(unknown_unit(&name));
     };
-    let (_, value) = length_measure(select)
-        .filter(|(_, value)| *value > Rational::zero())
+    let value = length_factor(select)
+        .filter(|value| *value > Rational::zero())
         .ok_or_else(|| unknown_unit(&name))?;
     Ok(&value * &unit_millimetres(g, *base, depth + 1)?)
 }
@@ -1185,7 +1219,7 @@ pub(crate) fn stated_tolerance_mm(bytes: &[u8]) -> Option<Rational> {
             } else {
                 e.part("MEASURE_WITH_UNIT")?
             };
-            let (_, value) = length_measure(measure.first()?)?;
+            let value = length_factor(measure.first()?)?;
             let Param::Ref(unit) = measure.get(1)? else {
                 return None;
             };

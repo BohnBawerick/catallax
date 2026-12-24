@@ -5,7 +5,7 @@ use crate::{
     SurfaceShell, Vertex,
 };
 use catallax_numbers::Rational;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct BodyDefinition {
     pub name: String,
@@ -33,6 +33,11 @@ struct Adapter<'a> {
     body: Option<EntityId>,
     /// Faces to read past, when reading a body without some of its faces.
     leave_out: Option<LeaveOut>,
+    /// The vertices and edges already read, for a native reading: each vertex
+    /// is written once and used by every edge that ends there, and each edge
+    /// by two faces.
+    vertices: BTreeMap<EntityId, Vertex>,
+    edges: BTreeMap<EntityId, OrientedEdge>,
 }
 
 /// The faces a body is read without: those whose own reading refused as
@@ -121,6 +126,8 @@ impl ParsedStep {
             native,
             body: None,
             leave_out: None,
+            vertices: BTreeMap::new(),
+            edges: BTreeMap::new(),
         }
         .model(entity, solid)
     }
@@ -143,6 +150,8 @@ impl ParsedStep {
             native: false,
             body: None,
             leave_out: Some(LeaveOut { unread: Vec::new() }),
+            vertices: BTreeMap::new(),
+            edges: BTreeMap::new(),
         };
         let definition = adapter
             .model(entity, solid)
@@ -250,13 +259,23 @@ impl Adapter<'_> {
             .map_err(mapping_error)
     }
     fn vertex(&mut self, id: EntityId) -> Result<Vertex, ImportRefusal> {
+        if let Some(vertex) = self.vertices.get(&id) {
+            self.dec
+                .charge_work(1)
+                .map_err(|_| ImportRefusal::ResourceLimit)?;
+            return Ok(vertex.clone());
+        }
         let Topology::Vertex(point) = self.source.topology(id, self.dec)? else {
             return Err(invalid(id, "expected a vertex point"));
         };
-        Ok(Vertex {
+        let vertex = Vertex {
             name: format!("#{id}"),
             point: self.point(point)?,
-        })
+        };
+        if self.native {
+            self.vertices.insert(id, vertex.clone());
+        }
+        Ok(vertex)
     }
     fn shell(&mut self, id: EntityId) -> Result<SurfaceShell, BodyReadRefusal> {
         self.enter(id)?;
@@ -399,6 +418,12 @@ impl Adapter<'_> {
         Ok(boundary)
     }
     fn edge(&mut self, id: EntityId) -> Result<OrientedEdge, ImportRefusal> {
+        if let Some(edge) = self.edges.get(&id) {
+            self.dec
+                .charge_work(1)
+                .map_err(|_| ImportRefusal::ResourceLimit)?;
+            return Ok(edge.clone());
+        }
         self.enter(id)?;
         let result = match self.source.topology(id, self.dec)? {
             Topology::OrientedEdge(parent, orientation) => {
@@ -417,14 +442,18 @@ impl Adapter<'_> {
                     Some(id) => self.curve(id)?,
                     None => C::Retained(self.retained(id)),
                 };
-                Ok(OrientedEdge {
+                let edge = OrientedEdge {
                     edge: format!("#{id}"),
                     start,
                     end,
                     curve,
                     curve_same_sense: same_sense.unwrap_or(true),
                     forward: true,
-                })
+                };
+                if self.native {
+                    self.edges.insert(id, edge.clone());
+                }
+                Ok(edge)
             }
             _ => Err(invalid(id, "expected an edge")),
         };

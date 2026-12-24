@@ -156,6 +156,8 @@ fn angle(
             {
                 decode::number(&values[0], measure)?
             }
+            // Some writers leave the type out. The unit beside it says it.
+            Some(bare @ Param::Number(_)) => decode::number(bare, measure)?,
             _ => return Err(malformed(measure, "expected PLANE_ANGLE_MEASURE")),
         };
         if value <= Rational::zero() {

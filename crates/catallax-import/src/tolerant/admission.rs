@@ -2,7 +2,7 @@
 //! Certified construction remains a separate, higher-authority result.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use serde::Serialize;
@@ -264,6 +264,23 @@ pub struct TolerantEvidence {
 }
 
 impl TolerantEvidence {
+    /// Drops what the evidence says of these bodies.
+    fn leave_out(&mut self, bodies: &BTreeSet<&str>) {
+        if bodies.is_empty() {
+            return;
+        }
+        let kept = |body: &String| !bodies.contains(body.as_str());
+        self.tolerances.retain(|row| kept(&row.body));
+        self.sampled_checks.retain(|row| kept(&row.body));
+        self.repairs.retain(|row| !bodies.contains(row.body()));
+        self.topology_checks.retain(|row| kept(&row.body));
+        self.topology_measurements.retain(|row| kept(&row.body));
+        self.warnings
+            .retain(|row| row.body.as_ref().is_none_or(kept));
+        self.native_trims.retain(|row| kept(&row.body));
+        self.native_domains.retain(|row| kept(&row.body));
+        self.import_gaps.retain(|row| kept(&row.body));
+    }
     fn checkpoint(&self) -> [usize; 9] {
         [
             self.tolerances.len(),
@@ -419,6 +436,15 @@ impl NativeBodyFailure {
     }
 }
 
+/// The carriers of bodies the plain pass opened. That pass reads the source in
+/// binary64 and compiles none, so they are compiled when a display or an
+/// export first reads the body ([`TolerantImport::compile_carriers`]).
+#[derive(Debug, Default)]
+struct LateCarriers {
+    curves: BTreeMap<u64, OnceLock<super::native::NativeCurve>>,
+    surfaces: BTreeMap<u64, OnceLock<super::native::NativeSurface>>,
+}
+
 /// A tolerant source document, including its original occurrence graph.
 #[derive(Debug)]
 pub struct TolerantImport {
@@ -427,6 +453,7 @@ pub struct TolerantImport {
     bodies: Vec<TolerantSolid>,
     evidence: TolerantEvidence,
     carriers: fit::Carriers,
+    late: LateCarriers,
     body_errors: Vec<Option<NativeBodyFailure>>,
 }
 impl TolerantImport {
@@ -699,11 +726,89 @@ impl TolerantImport {
     }
     /// Already compiled physical source surface, in its original native UV.
     pub fn native_surface(&self, entity: u64) -> Option<&super::native::NativeSurface> {
-        self.carriers.surfaces.get(&entity).map(Arc::as_ref)
+        self.carriers
+            .surfaces
+            .get(&entity)
+            .map(Arc::as_ref)
+            .or_else(|| self.late.surfaces.get(&entity)?.get())
     }
     /// Already compiled source curve, without a finite-edge proof requirement.
     pub fn native_curve(&self, entity: u64) -> Option<&super::native::NativeCurve> {
-        self.carriers.curves.get(&entity).map(Arc::as_ref)
+        self.carriers
+            .curves
+            .get(&entity)
+            .map(Arc::as_ref)
+            .or_else(|| self.late.curves.get(&entity)?.get())
+    }
+    /// Drops the bodies `kept` does not mark, and all it holds of them: an
+    /// opening that proved a body exact has no use for its tolerant one.
+    pub(super) fn keep(&mut self, kept: &[bool]) {
+        self.bodies.retain(|body| kept[body.source_index]);
+        for (error, kept) in self.body_errors.iter_mut().zip(kept) {
+            error.take_if(|_| !kept);
+        }
+        let source = Arc::clone(&self.source);
+        let dropped = std::iter::zip(&source.bodies, kept)
+            .filter(|(_, kept)| !**kept)
+            .map(|(body, _)| body.name())
+            .collect();
+        self.evidence.leave_out(&dropped);
+    }
+    /// Compiles the carriers of one body that its opening did not, on the
+    /// caller's allowance. [`Self::native_surface`] and
+    /// [`Self::native_curve`] answer for every carrier of the body after it.
+    pub fn compile_carriers(&self, index: usize, dec: &mut Decider) -> Result<(), Error> {
+        use crate::geometry_source::Topology;
+        let (scale, angles) = (&self.source.mm_per_unit, &self.carriers.angles);
+        if self.late.curves.is_empty() && self.late.surfaces.is_empty() {
+            return Ok(());
+        }
+        let Some(solid) = self.bodies.get(index) else {
+            return Ok(());
+        };
+        let names = solid.body.edges.iter().map(|edge| &edge.name).chain(
+            solid
+                .body
+                .shells
+                .iter()
+                .flat_map(|shell| &shell.faces)
+                .map(|face| &face.name),
+        );
+        for entity in names.filter_map(|name| name.strip_prefix('#')?.parse().ok()) {
+            let carrier = match self.parsed.topology(entity, dec)? {
+                Topology::Edge { curve, .. } => curve,
+                Topology::Face { surface, .. } => surface,
+                _ => None,
+            };
+            let Some(carrier) = carrier else {
+                continue;
+            };
+            if let Some(slot) = self.late.curves.get(&carrier)
+                && self.native_curve(carrier).is_none()
+            {
+                let curve = super::native::NativeCurve::from_source(
+                    &self.parsed,
+                    carrier,
+                    scale,
+                    angles.clone(),
+                    dec,
+                )?;
+                slot.get_or_init(|| curve);
+            }
+            if let Some(slot) = self.late.surfaces.get(&carrier)
+                && self.native_surface(carrier).is_none()
+            {
+                let surface = super::native::NativeSurface::from_source(
+                    &self.parsed,
+                    carrier,
+                    scale,
+                    angles.clone(),
+                    dec,
+                )?;
+                slot.get_or_init(|| surface);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -811,8 +916,11 @@ pub(crate) fn prepare(
 }
 
 pub(crate) enum AdmissionPolicy<'a> {
+    /// Every sample enclosed, traces followed to the starting tolerance and
+    /// boundaries repaired, for [`import_step`].
     Repair,
-    MainFirst(&'a [bool]),
+    /// What an opening takes, for the bodies marked.
+    Opening(&'a [bool]),
 }
 
 /// One pass over the bodies still to be admitted.
@@ -822,16 +930,12 @@ enum Round {
     /// is read as written and nothing is measured. A body this pass cannot
     /// take is measured by the passes after it.
     Recorded,
-    /// Every entity is measured (rule T3), with boundary repair or without.
-    Measured { repair_boundaries: bool },
-}
-
-/// Whether an edge's hard work cap refused this body (Checkpoint 2
-/// decisions, section 4.2 step 8: "A hard per-edge work cap refuses by
-/// name").
-pub(super) fn edge_work_cap(error: &Error) -> bool {
-    matches!(error, Error::Numerical(refusal)
-        if refusal.code == catallax_topology::numerical::gap::WORK_CAP)
+    /// Every entity is measured (rule T3), with boundary repair.
+    Measured,
+    /// The topology and stations of a measured pass, read from the source's
+    /// own forms in binary64 ([`fit::plain`]). What it finds is in the body's
+    /// tolerances.
+    Plain,
 }
 
 /// How many times the allowance a round starts with it may give back
@@ -859,12 +963,7 @@ enum Tried<T> {
 /// once `exhausted` says the request's allowance is spent.
 ///
 /// A body one round admits is not tried again, and a body one round refuses
-/// is tried by the next, with one exception. An edge has one work allowance
-/// for all the rounds of its body (`fit::Context::edge_spent`), so a body
-/// that an edge refused by its work cap has nothing left for that edge in
-/// the next round, and the repair round may read the edge through another
-/// carrier. The cap is hard, so that refusal ends the body: it is not tried
-/// again and its refusal stands. Other bodies are not affected.
+/// is tried by the next.
 ///
 /// A round shares the request's allowance between its bodies, so that one
 /// body cannot spend what a later body needs (ROADMAP 6.1). It tries them
@@ -913,7 +1012,7 @@ fn over_rounds<T>(
 ) -> (Vec<T>, Vec<Option<NativeBodyFailure>>) {
     let mut admitted = Vec::with_capacity(bodies);
     let mut refusals: Vec<Option<NativeBodyFailure>> = (0..bodies).map(|_| None).collect();
-    // Admitted, or refused for good.
+    // Admitted.
     let mut ended = vec![false; bodies];
     for (number, round) in rounds.iter().enumerate() {
         let later_rounds_remain = number + 1 < rounds.len();
@@ -964,7 +1063,6 @@ fn over_rounds<T>(
                         admitted.push(body);
                     }
                     Tried::Refused(failure) => {
-                        ended[index] = edge_work_cap(&failure.error);
                         refusals[index] = Some(failure);
                     }
                     Tried::Stopped {
@@ -1005,22 +1103,34 @@ pub(crate) fn admit(
     recorded_mm: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
-    let edge_work = catallax_topology::numerical::gap::EDGE_WORK;
+    let (round, needed) = match policy {
+        AdmissionPolicy::Repair => (Round::Measured, None),
+        AdmissionPolicy::Opening(needed) => (Round::Plain, Some(needed)),
+    };
+    let rounds = [Round::Recorded, round];
     // Every enclosing sample of a circular carrier divides the terms of its
     // sine and cosine series by the same integers. Their reciprocals are the
     // same balls each time, so they are kept for the admission.
     catallax_numbers::Ball::with_series_reciprocals(|| {
-        admit_under(edge_work, parsed, source, angles, policy, recorded_mm, dec)
+        admit_rounds(
+            parsed,
+            source,
+            angles,
+            &rounds[usize::from(recorded_mm.is_none())..],
+            needed,
+            recorded_mm,
+            dec,
+        )
     })
 }
 
-/// [`admit`] of the bodies `incomplete` marks, for an opening that admitted
-/// others first and did not keep the file's angle unit and recorded tolerance:
+/// [`admit`] of the bodies `needed` marks, for an opening that dropped their
+/// tolerant solids and did not keep the file's angle unit and recorded tolerance:
 /// both are read again from the parsed source.
 pub(crate) fn admit_again(
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
-    incomplete: &[bool],
+    needed: &[bool],
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
     let (_, _, contexts) = parsed.native_inventory(dec)?;
@@ -1030,57 +1140,19 @@ pub(crate) fn admit_again(
         parsed,
         source,
         angles,
-        AdmissionPolicy::MainFirst(incomplete),
+        AdmissionPolicy::Opening(needed),
         recorded.as_ref().map(|record| &record.tolerance_mm),
         dec,
     )
 }
 
-/// [`admit`] with `edge_work` units for each edge's gap readings in place of
-/// the checker's cap. Only the test of the cap gives less.
-fn admit_under(
-    edge_work: u64,
-    parsed: Arc<ParsedStep>,
-    source: Arc<TolerantFile>,
-    angles: AngleUnit,
-    policy: AdmissionPolicy<'_>,
-    recorded_mm: Option<&Rational>,
-    dec: &mut Decider,
-) -> Result<TolerantImport, Error> {
-    let (measured, incomplete): (&[bool], Option<&[bool]>) = match policy {
-        AdmissionPolicy::Repair => (&[true], None),
-        AdmissionPolicy::MainFirst(incomplete) => (&[false, true], Some(incomplete)),
-    };
-    let rounds: Vec<Round> = recorded_mm
-        .map(|_| Round::Recorded)
-        .into_iter()
-        .chain(
-            measured
-                .iter()
-                .map(|&repair_boundaries| Round::Measured { repair_boundaries }),
-        )
-        .collect();
-    admit_rounds(
-        edge_work,
-        parsed,
-        source,
-        angles,
-        &rounds,
-        incomplete,
-        recorded_mm,
-        dec,
-    )
-}
-
-/// [`admit_under`] with its rounds stated, and which bodies they try.
-#[allow(clippy::too_many_arguments)]
+/// [`admit`] with its rounds stated, and which bodies they try.
 fn admit_rounds(
-    edge_work: u64,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
     angles: AngleUnit,
     rounds: &[Round],
-    incomplete: Option<&[bool]>,
+    needed: Option<&[bool]>,
     recorded_mm: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
@@ -1091,7 +1163,7 @@ fn admit_rounds(
         Default::default(),
         source.options.maximum_mm.to_f64_nearest(),
     );
-    fits.edge_work = edge_work;
+    let mut reader = super::plain::PlainReader::new(&parsed, &source.mm_per_unit, &angles);
     let mut evidence = TolerantEvidence {
         method: "catallax-tolerant-native-v1",
         source_sha256: source.source_sha256.clone(),
@@ -1106,33 +1178,18 @@ fn admit_rounds(
         native_domains: Vec::new(),
         import_gaps: Vec::new(),
     };
-    // What the edges of each source body have counted against their
-    // allowances so far, by `EDGE_CURVE` name. A body's rounds share it.
-    let mut spent: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); source.bodies.len()];
     // One source body in one round: its topology repair, then its check.
-    // Under a share, a try the share stops leaves the evidence and its
-    // edges' ledger as it found them.
+    // Under a share, a try the share stops leaves the evidence as it found it.
     let attempt = |round: Round, source_index: usize, share: Option<u64>| -> Tried<TolerantSolid> {
         let original = &source.bodies[source_index];
-        let ledger = share.map(|_| spent[source_index].clone());
-        fits.edge_spent = std::mem::take(&mut spent[source_index]);
-        // A recorded pass reads the written source parameters, as the first
-        // measured pass of the main-first policy does.
-        fits.repair_boundaries = matches!(
-            round,
-            Round::Measured {
-                repair_boundaries: true
-            }
-        );
         let recorded = match round {
             Round::Recorded => recorded_mm,
-            Round::Measured { .. } => None,
+            Round::Measured | Round::Plain => None,
         };
         let checkpoint = evidence.checkpoint();
         let before = catallax_numbers::current_operation_work().used;
         fits.stage = NativeStage::BodyBuild;
         if catallax_numbers::current_operation_work().exhausted {
-            spent[source_index] = std::mem::take(&mut fits.edge_spent);
             return Tried::Refused(NativeBodyFailure {
                 stage: NativeStage::RequestLimit,
                 error: ImportRefusal::ResourceLimit.into(),
@@ -1157,16 +1214,6 @@ fn admit_rounds(
                     "the file's topology needed a repair, so its recorded tolerance does not describe the repaired body",
                 ));
             }
-            fits.sewn = repaired
-                .changes
-                .iter()
-                .filter_map(|change| match change {
-                    healing::HealingChange::EdgesSewn {
-                        retained, replaced, ..
-                    } => Some((replaced.clone(), retained.clone())),
-                    _ => None,
-                })
-                .collect();
             evidence.repairs.extend(repaired.changes);
             evidence.topology_checks.extend(repaired.checks);
             evidence.topology_measurements.extend(repaired.measurements);
@@ -1188,11 +1235,14 @@ fn admit_rounds(
                 });
             }
             let mut body = repaired.candidate;
-            let counts = match recorded {
-                Some(recorded) => {
+            let counts = match (round, recorded) {
+                (Round::Plain, _) => {
+                    fit::plain::check_body(&mut fits, &mut reader, &mut body, &mut evidence, dec)?
+                }
+                (_, Some(recorded)) => {
                     fit::check_recorded_body(&mut fits, &mut body, &mut evidence, recorded, dec)?
                 }
-                None => fit::check_body(&mut fits, &mut body, &mut evidence, dec)?,
+                _ => fit::check_body(&mut fits, &mut reader, &mut body, &mut evidence, dec)?,
             };
             dec.check_deadline()?;
             if catallax_numbers::current_operation_work().exhausted {
@@ -1209,10 +1259,8 @@ fn admit_rounds(
             Some(units) => catallax_numbers::shared_attempt(units, candidate),
             None => (candidate(), None),
         };
-        spent[source_index] = std::mem::take(&mut fits.edge_spent);
         if let Some(given_back) = given_back {
             evidence.rollback(checkpoint);
-            spent[source_index] = ledger.unwrap_or_default();
             return Tried::Stopped {
                 failure: NativeBodyFailure {
                     stage: fits.stage,
@@ -1225,8 +1273,8 @@ fn admit_rounds(
         let candidate = candidate.map_err(|error| {
             evidence.rollback(checkpoint);
             if recorded.is_some() && !super::native::control(&error) {
-                // The measured passes follow. This says why the file's
-                // record was not used.
+                // Another pass follows. This says why the file's record was
+                // not used.
                 evidence.warnings.push(NativeWarning {
                     body: Some(original.name.clone()),
                     scope: "body".into(),
@@ -1253,7 +1301,7 @@ fn admit_rounds(
     let (mut bodies, body_errors) = over_rounds(
         source.bodies.len(),
         rounds,
-        incomplete,
+        needed,
         attempt,
         catallax_numbers::operation_work_left,
         || catallax_numbers::current_operation_work().exhausted,
@@ -1266,7 +1314,16 @@ fn admit_rounds(
         detail: "Native edge/surface fits are sampled. Global embedding, unsampled self-intersection and a complete source-to-result deviation bound are not claimed.".into(),
     });
     let carriers = fits.into_carriers();
+    let [curves, surfaces] = reader.release();
+    let late = LateCarriers {
+        curves: curves.into_iter().map(|id| (id, OnceLock::new())).collect(),
+        surfaces: surfaces
+            .into_iter()
+            .map(|id| (id, OnceLock::new()))
+            .collect(),
+    };
     Ok(TolerantImport {
+        late,
         parsed,
         source,
         bodies,
@@ -1283,14 +1340,6 @@ mod topped_tube;
 mod round_tests {
     use super::*;
     use crate::incidence_features::common;
-    use catallax_topology::numerical::gap::{EDGE_WORK, WORK_CAP};
-
-    const AS_WRITTEN: Round = Round::Measured {
-        repair_boundaries: false,
-    };
-    const REPAIRED: Round = Round::Measured {
-        repair_boundaries: true,
-    };
 
     fn refused(code: &'static str) -> NativeBodyFailure {
         NativeBodyFailure {
@@ -1301,46 +1350,6 @@ mod round_tests {
     }
 
     #[test]
-    fn a_body_an_edge_cap_refused_is_not_measured_again_and_the_others_go_on() {
-        // Three bodies, as written and then with their boundaries repaired.
-        // An edge of the first spends its work allowance while the request
-        // has allowance to spare. The second fails on its geometry as written
-        // and passes once repaired. The third passes as written.
-        let mut tried = Vec::new();
-        let (admitted, refusals) = over_rounds(
-            3,
-            &[AS_WRITTEN, REPAIRED],
-            None,
-            |round, body, share| {
-                assert_eq!(share, None);
-                let repaired = round == REPAIRED;
-                tried.push((repaired, body));
-                match (body, repaired) {
-                    (0, _) => Tried::Refused(refused(WORK_CAP)),
-                    (1, false) => Tried::Refused(refused("import.tolerant-fit")),
-                    _ => Tried::Admitted(body),
-                }
-            },
-            || None,
-            || false,
-        );
-        // The repair round does not give the capped body's edges a second
-        // allowance. A geometry failure is still repaired.
-        assert_eq!(tried, [(false, 0), (false, 1), (false, 2), (true, 1)]);
-        assert_eq!(admitted, [2, 1]);
-        let codes: Vec<_> = refusals
-            .iter()
-            .map(
-                |refusal| match refusal.as_ref().map(|failure| &failure.error) {
-                    Some(Error::Numerical(refusal)) => Some(refusal.code),
-                    _ => None,
-                },
-            )
-            .collect();
-        assert_eq!(codes, [Some(WORK_CAP), None, None]);
-    }
-
-    #[test]
     fn a_spent_request_and_a_body_that_is_not_needed_are_as_before() {
         // A body that is not needed is never tried, and no round starts once
         // the request's allowance is spent: a failure of the first round then
@@ -1348,10 +1357,10 @@ mod round_tests {
         let mut tried = Vec::new();
         let (admitted, refusals) = over_rounds(
             2,
-            &[AS_WRITTEN, REPAIRED],
+            &[Round::Recorded, Round::Measured],
             Some(&[false, true]),
             |round, body, _| {
-                tried.push((round == REPAIRED, body));
+                tried.push((round == Round::Measured, body));
                 Tried::<usize>::Refused(refused("import.tolerant-fit"))
             },
             || Some(0),
@@ -1374,7 +1383,7 @@ mod round_tests {
             let mut tried = Vec::new();
             over_rounds(
                 bodies,
-                &[AS_WRITTEN],
+                &[Round::Recorded],
                 None,
                 |_, body, share| {
                     tried.push((body, share));
@@ -1417,7 +1426,7 @@ mod round_tests {
         let mut tried = Vec::new();
         let (admitted, refusals) = over_rounds(
             3,
-            &[AS_WRITTEN],
+            &[Round::Recorded],
             None,
             |_, body, share| {
                 tried.push((body, share));
@@ -1452,21 +1461,20 @@ mod round_tests {
     }
 
     #[test]
-    fn a_body_that_runs_out_does_not_cost_another_body_its_repaired_round() {
-        // The first body never finishes. The second fails on its geometry as
-        // written and is admitted once repaired. Without the give-back, the
-        // first body's retry in the first round runs with no share, exhausts
-        // the request, and the repaired round never runs, so the second body
-        // stays refused.
+    fn a_body_that_runs_out_does_not_cost_another_body_its_second_round() {
+        // The first body never finishes. The first round refuses the second,
+        // and the next one admits it. Without the give-back, the first body's
+        // retry in the first round runs with no share, exhausts the request,
+        // and the next round never runs, so the second body stays refused.
         let spent = std::cell::Cell::new(false);
         let mut tried = Vec::new();
         let (admitted, refusals) = over_rounds(
             2,
-            &[AS_WRITTEN, REPAIRED],
+            &[Round::Recorded, Round::Measured],
             None,
             |round, body, share| {
-                let repaired = round == REPAIRED;
-                tried.push((repaired, body, share));
+                let second = round == Round::Measured;
+                tried.push((second, body, share));
                 match (body, share) {
                     (0, Some(units)) => Tried::Stopped {
                         failure: refused("a share stop"),
@@ -1476,7 +1484,7 @@ mod round_tests {
                         spent.set(true);
                         Tried::Refused(refused("the allowance ran out"))
                     }
-                    _ if repaired => Tried::Admitted(body),
+                    _ if second => Tried::Admitted(body),
                     _ => Tried::Refused(refused("import.tolerant-fit")),
                 }
             },
@@ -1543,8 +1551,8 @@ mod round_tests {
 
     /// ROADMAP 6.1, fair sharing of the native admission allowance: a body
     /// that works on until the request's allowance runs out must not starve
-    /// the bodies after it. One file of two bodies, read through the rounds
-    /// a reopen runs: first the spline-topped tube, then a box. Each is
+    /// the bodies after it. One file of two bodies, read through the measured
+    /// round: first the spline-topped tube, then a box. Each is
     /// measured alone first, as the only body the rounds need, which gives
     /// the work of reading the file and of each body.
     ///
@@ -1577,11 +1585,12 @@ mod round_tests {
                 let mut dec = Decider::default();
                 let (parsed, source, angles) =
                     prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
-                admit(
+                admit_rounds(
                     parsed,
                     source,
                     angles,
-                    AdmissionPolicy::MainFirst(&needed),
+                    &[Round::Measured],
+                    Some(&needed),
                     None,
                     &mut dec,
                 )
@@ -1605,200 +1614,6 @@ mod round_tests {
         println!(
             "reading {read}, tube {tube_work}, box {cube_work}; under {allowance} the box is admitted with {} used",
             work.used
-        );
-    }
-
-    /// Section 4.2 step 8: "A hard per-edge work cap refuses by name." A file
-    /// of two bodies, read as an import through the measured rounds a reopen
-    /// runs. Both are the square tube with a spline top, whose u/v curves the
-    /// gap rule reads. The first has one u/v curve at another speed, so that
-    /// edge counts more than any edge of the second.
-    ///
-    /// Under the checker's cap both bodies are measured and admitted, which
-    /// gives each edge's count. With one unit less than the costliest edge
-    /// counts, the first body is refused by the cap's name, in the stage that
-    /// measures its faces, after its edges were read under an allowance they
-    /// could spend. The second body is measured and admitted as before, and
-    /// carries no refusal.
-    /// Section 4.2 step 8 across the rounds of one body: "A hard per-edge
-    /// work cap refuses by name." One file of one body: the tube whose first
-    /// u/v curve is at another speed, so its edge is the costly one, and
-    /// whose last u/v curve covers half its edge's interval, which the gap
-    /// rule does not read. As written the body is refused for that last
-    /// curve, after the costly edge was read. That is not a cap refusal, so
-    /// another round follows on the same source body.
-    ///
-    /// The control runs the as-written round twice, so the second round
-    /// reads the costly edge exactly as the first did. (This tube's edges
-    /// are lines, which the repair round reads under the parameters of the
-    /// lines it recognises, so that round reads none of the file's u/v
-    /// curves and cannot show the edge read twice.)
-    ///
-    /// With an allowance of what one round counts on the edge, the first
-    /// round ends on the unread curve, and the second is refused by the
-    /// cap's name: the edge has nothing left. With twice that, both rounds
-    /// end on the unread curve. A fresh ledger for the second round would
-    /// end it on the unread curve under either allowance.
-    #[test]
-    fn an_edge_has_one_allowance_for_the_rounds_of_its_body() {
-        let plain = String::from_utf8(topped_tube::unstamped(
-            &topped_tube::written(&topped_tube::spline_topped_tube()).0,
-        ))
-        .unwrap();
-        let bytes = topped_tube::with_one_uv_curve_over_half_its_interval(
-            &topped_tube::with_one_uv_curve_at_another_speed(&plain),
-        )
-        .into_bytes();
-        let sha = crate::sha256_hex(&bytes);
-        // The refusal the rounds end on, by its code.
-        let ends_on = |rounds: &[Round], edge_work: u64| -> &'static str {
-            let (import, request) =
-                catallax_numbers::with_operation_budget(100_000_000_000, || {
-                    let mut dec = Decider::default();
-                    let (parsed, source, angles) =
-                        prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
-                    admit_rounds(
-                        edge_work, parsed, source, angles, rounds, None, None, &mut dec,
-                    )
-                    .unwrap()
-                });
-            assert!(!request.exhausted, "{request:?}");
-            assert!(import.bodies.is_empty());
-            let failure = import.body_errors[0].as_ref().expect("a refused body");
-            // Either refusal comes after the body's faces were being read.
-            assert!(failure.work_used > 0, "{failure:?}");
-            match &failure.error {
-                Error::Numerical(refusal) => refusal.code,
-                other => panic!("{other:?}"),
-            }
-        };
-        const UNREAD: &str = "import.tolerant-inconsistent-trace";
-        // One round under the checker's cap ends on the unread curve.
-        assert_eq!(ends_on(&[AS_WRITTEN], EDGE_WORK), UNREAD);
-        // What that round counts on its costliest edge before it ends: the
-        // least allowance under which it is not the cap that ends it.
-        let (mut capped, mut read) = (0, EDGE_WORK);
-        while read - capped > 1 {
-            let middle = capped + (read - capped) / 2;
-            if ends_on(&[AS_WRITTEN], middle) == WORK_CAP {
-                capped = middle;
-            } else {
-                read = middle;
-            }
-        }
-        assert!(read > 1, "the costly edge counts {read}");
-        assert_eq!(ends_on(&[AS_WRITTEN], read), UNREAD);
-
-        // Two rounds on the same source body. The first is not capped and
-        // ends on the unread curve. The second reads the costly edge under
-        // what the first left.
-        let twice = [AS_WRITTEN, AS_WRITTEN];
-        assert_eq!(ends_on(&twice, read), WORK_CAP);
-        assert_eq!(ends_on(&twice, 2 * read - 1), WORK_CAP);
-        assert_eq!(ends_on(&twice, 2 * read), UNREAD);
-        println!(
-            "one tube, two rounds: the costly edge counts {read} units a round; with {} for an edge the second round is refused by the cap, with {} it is not",
-            2 * read - 1,
-            2 * read
-        );
-    }
-
-    #[test]
-    fn a_capped_edge_refuses_its_own_body_after_it_was_measured_and_no_other() {
-        let plain = String::from_utf8(topped_tube::unstamped(
-            &topped_tube::written(&topped_tube::spline_topped_tube()).0,
-        ))
-        .unwrap();
-        let stretched = topped_tube::with_one_uv_curve_at_another_speed(&plain);
-        let bytes = one_file(&stretched, &plain);
-        let sha = crate::sha256_hex(&bytes);
-        let admit_at = |edge_work: u64| {
-            catallax_numbers::with_operation_budget(100_000_000_000, || {
-                let mut dec = Decider::default();
-                let (parsed, source, angles) =
-                    prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
-                let needed = vec![true; source.bodies.len()];
-                admit_under(
-                    edge_work,
-                    parsed,
-                    source,
-                    angles,
-                    AdmissionPolicy::MainFirst(&needed),
-                    None,
-                    &mut dec,
-                )
-                .unwrap()
-            })
-        };
-
-        let (whole, _) = admit_at(EDGE_WORK);
-        let names: Vec<&str> = whole
-            .source
-            .bodies
-            .iter()
-            .map(|body| body.name.as_str())
-            .collect();
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert_eq!(whole.bodies.len(), 2, "{:?}", whole.body_errors);
-        let mut counted: BTreeMap<(&str, &str), u64> = BTreeMap::new();
-        for row in &whole.evidence.import_gaps {
-            *counted
-                .entry((row.body.as_str(), row.edge.as_str()))
-                .or_default() += row.work;
-        }
-        let costliest = |body: &str| {
-            counted
-                .iter()
-                .filter(|((of, _), _)| *of == body)
-                .map(|(_, work)| *work)
-                .max()
-                .expect("an edge the gap rule read")
-        };
-        let (first, second) = (costliest(names[0]), costliest(names[1]));
-        assert!(second > 0 && first > second, "{first} and {second}");
-
-        let (capped, request) = admit_at(first - 1);
-        assert!(!request.exhausted, "{request:?}");
-        let failure = capped.body_errors[0]
-            .as_ref()
-            .expect("the body with the capped edge");
-        assert!(
-            matches!(&failure.error, Error::Numerical(refusal) if refusal.code == WORK_CAP),
-            "{failure:?}"
-        );
-        // The stage that reads each face's edge uses through the gap rule,
-        // past the body's decoding and its topology, with work spent on the
-        // body. Every edge had an allowance it could spend, `first - 1`, and
-        // only a reading under an edge's allowance gives the cap's name.
-        assert_eq!(failure.stage, NativeStage::SurfaceFit);
-        assert!(failure.work_used > 0, "{failure:?}");
-        assert!(capped.body_errors[1].is_none(), "{:?}", capped.body_errors);
-        let admitted: Vec<usize> = capped
-            .bodies
-            .iter()
-            .map(TolerantSolid::source_index)
-            .collect();
-        assert_eq!(admitted, [1]);
-        // The admitted body's edges were read as under the checker's cap.
-        let read: Vec<_> = capped
-            .evidence
-            .import_gaps
-            .iter()
-            .map(|row| (row.body.as_str(), row.edge.as_str(), row.work))
-            .collect();
-        let before: Vec<_> = whole
-            .evidence
-            .import_gaps
-            .iter()
-            .filter(|row| row.body == names[1])
-            .map(|row| (row.body.as_str(), row.edge.as_str(), row.work))
-            .collect();
-        assert!(!read.is_empty());
-        assert_eq!(read, before);
-        println!(
-            "two tubes: the costliest edge counts {first} units in the first body and {second} in the second; under {} the first body is refused after {} units of its own",
-            first - 1,
-            failure.work_used
         );
     }
 }

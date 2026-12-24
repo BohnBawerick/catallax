@@ -32,6 +32,11 @@ pub enum Kind {
 /// Two entities closer than this are one, on top of their own tolerances.
 pub(super) const JOIN: f64 = 1e-6;
 
+/// Two things no farther apart than this over a stretch touch there. A
+/// curve that two faces share is kept where it is farther than this from
+/// their boundaries, so every stretch is either one contact or has its curve.
+const CONTACT: f64 = 2.0 * JOIN;
+
 /// How far a fitted curve may be off its two faces.
 pub(super) const FIT: f64 = 2e-6;
 
@@ -314,7 +319,7 @@ impl<'a> Work<'a> {
                     let beside = |p: V| {
                         let c = &edges[1].curve;
                         let middle = 0.5 * (edges[1].range[0] + edges[1].range[1]);
-                        dist(c.point(c.project(p, middle)), p) <= reach
+                        dist(c.point(c.project(p, middle)), p) <= reach.max(CONTACT)
                     };
                     let new = !met
                         .iter()
@@ -391,7 +396,7 @@ impl<'a> Work<'a> {
                 .find(|(t, v)| {
                     dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
                         || one_contact(&curve, [hit.t, *t], turn, |p| {
-                            surface.foot(p, None).signed.abs() <= reach
+                            surface.foot(p, None).signed.abs() <= reach.max(CONTACT)
                         })
                 })
                 .map(|(_, v)| v);
@@ -842,6 +847,19 @@ fn grouped(
         }
     }
     Ok((0..cycles.len()).map(|i| root(&mut group, i)).collect())
+}
+
+/// Points inside a region, those with the most room first.
+fn points_in(read: &Read<'_>, region: &Region) -> Vec<V> {
+    let Some(chart) = &region.chart else {
+        return read
+            .inside(region.face)
+            .map(|(p, _)| p)
+            .into_iter()
+            .collect();
+    };
+    let sides: Vec<Side> = region.loops.iter().flatten().map(|d| d.side()).collect();
+    chart.interiors(&sides)
 }
 
 /// A point inside a region with the face's normal there.
@@ -1393,7 +1411,7 @@ fn add_section(
         return;
     }
     let middle = piece.middle();
-    let reach = JOIN * 2.0;
+    let reach = CONTACT;
     if work.reads[0].place(a, middle, reach) == Place::In
         && work.reads[1].place(b, middle, reach) == Place::In
     {
@@ -1418,6 +1436,15 @@ fn add_section(
             }
         }
     }
+}
+
+/// Whether a point is on a solid's boundary, within the distance of a contact.
+fn on_boundary(read: &Read<'_>, p: V) -> bool {
+    (0..read.solid.faces.len()).any(|face| {
+        read.boxes[face].grown(CONTACT).holds(p)
+            && read.solid.faces[face].surface.foot(p, None).signed.abs() <= CONTACT
+            && read.place(face, p, CONTACT) != Place::Out
+    })
 }
 
 /// The side of the other solid each region is on. Regions that share an edge
@@ -1505,10 +1532,15 @@ fn classify(
                     }
                     let region = &all[j];
                     let read = &work.reads[region.side];
-                    let Some((p, _)) = inside_region(read, region) else {
+                    let other = &work.reads[1 - region.side];
+                    // Two walls that touch share a line, and a point of it
+                    // says nothing of the rest.
+                    let Some(p) = points_in(read, region)
+                        .into_iter()
+                        .find(|p| !on_boundary(other, *p))
+                    else {
                         continue;
                     };
-                    let other = &work.reads[1 - region.side];
                     if !other.bounds.grown(1e-6).holds(p) {
                         found = Some(Class::Out);
                         break;

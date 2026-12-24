@@ -1768,12 +1768,16 @@ fn crossed(
 /// A point at which two faces of one solid go through each other, if they do.
 /// Between two meetings with the edges of either face, a curve their surfaces
 /// share is inside a face or outside it, so one point of each part tells.
+/// Only `within` a box is asked.
 pub(super) fn through(
     read: &Read<'_>,
     faces: [usize; 2],
+    within: &Bounds,
     dec: &mut Decider,
 ) -> Result<Option<V>, Refusal> {
-    let common = read.boxes[faces[0]].overlap(&read.boxes[faces[1]]);
+    let common = read.boxes[faces[0]]
+        .overlap(&read.boxes[faces[1]])
+        .overlap(within);
     if (0..3).any(|i| common.low[i] > common.high[i]) {
         return Ok(None);
     }

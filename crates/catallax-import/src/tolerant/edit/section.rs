@@ -500,6 +500,13 @@ impl Walk<'_> {
     /// been left for another branch: near a place where the surfaces nearly
     /// touch, two branches pass each other closely.
     fn follows(&mut self, from: Step, to: Step, way: f64) -> bool {
+        self.runs_on(from, to, way, 0)
+    }
+
+    /// [`Self::follows`] at a depth of halving. Where the curve is not where the
+    /// ends of the step say, both halves of it have to follow: two loops that
+    /// nearly meet have a gap between them that one point does not show.
+    fn runs_on(&mut self, from: Step, to: Step, way: f64, depth: u32) -> bool {
         let long = dist(from.p, to.p);
         let bend = if dot(to.t, from.t) < 0.0 {
             add(from.t, to.t)
@@ -507,9 +514,18 @@ impl Walk<'_> {
             sub(from.t, to.t)
         };
         let middle = along(mid(from.p, to.p), bend, way * long / 8.0);
-        self.settle(middle, Some(from.t)).is_some_and(|step| {
-            dist(step.p, middle) <= 0.05 * long && dot(step.t, from.t).abs() > 0.99
-        })
+        let Some(step) = self.settle(middle, Some(from.t)) else {
+            return false;
+        };
+        let off = dist(step.p, middle);
+        if off > 0.05 * long || dot(step.t, from.t).abs() <= 0.99 {
+            return false;
+        }
+        let step = step.facing(from.t);
+        off <= 1e-3 * long + TOUCH
+            || depth < 8
+                && self.runs_on(from, step, way, depth + 1)
+                && self.runs_on(step, to, way, depth + 1)
     }
 
     /// The point near another where both surfaces have one normal, if they
@@ -601,7 +617,8 @@ impl Walk<'_> {
         let p = self.one_normal(start, long)?;
         // The curve has hardly turned on the way to it.
         let way = unit(sub(p, from.p))?;
-        (dot(way, unit(sub(to.p, from.p))?) > 0.98).then_some(p)
+        let straight = dot(way, from.t).abs() > 0.98;
+        (straight && dot(way, unit(sub(to.p, from.p))?) > 0.98).then_some(p)
     }
 
     /// The steps that the shared curves take away from a point at which both
@@ -1000,6 +1017,7 @@ fn dips(
     other: &Surface,
     rows: &[Vec<(Uv, V)>],
     signs: &[Vec<Option<f64>>],
+    place: &Bounds,
     touch: &mut Vec<V>,
     dec: &mut Decider,
 ) -> Result<Vec<V>, Refusal> {
@@ -1052,6 +1070,10 @@ fn dips(
                         p = std::array::from_fn(|k| p[k].clamp(d[k][0], d[k][1]));
                     }
                     let q = over.point(p);
+                    // The distance of two equal cones falls all the way out.
+                    if !place.holds(q) {
+                        continue;
+                    }
                     let foot = other.foot(q, None);
                     if foot.border {
                         continue;
@@ -1188,7 +1210,7 @@ pub(crate) fn sections(
             }
         }
     }
-    starts.extend(dips(over, other, &rows, &signs, &mut touch, dec)?);
+    starts.extend(dips(over, other, &rows, &signs, &near, &mut touch, dec)?);
     let largest = (size / 12.0).max(1e-4);
     let mut out: Vec<Section> = Vec::new();
     let mut corners: Vec<V> = Vec::new();

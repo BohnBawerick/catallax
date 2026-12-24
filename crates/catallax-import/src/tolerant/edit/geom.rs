@@ -1064,11 +1064,15 @@ impl Patch {
         };
         let mut uv: Uv = std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
         let mut best = (f64::INFINITY, uv);
+        // Near the foot of a point off the surface the distance turns so
+        // slowly that its last digit hides a step of 1e-8. So a step that is
+        // no farther but for that digit counts, and the last one is the best.
+        let last = 4.0 * f64::EPSILON * p.iter().map(|x| x.abs()).fold(0.0, f64::max);
         for _ in 0..40 {
             let (q, du, dv) = self.at(uv);
             let off = sub(p, q);
             let gap = norm(off);
-            if gap < best.0 {
+            if gap <= best.0 + last {
                 best = (gap, uv);
             }
             // Gauss-Newton with the borders held.
@@ -1098,24 +1102,23 @@ impl Patch {
             let mut nearer = false;
             for _ in 0..8 {
                 next = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
-                nearer = dist(self.at(next).0, p) < gap;
+                nearer = dist(self.at(next).0, p) <= gap + last;
                 if nearer {
                     break;
                 }
                 share *= 0.5;
             }
-            // Nothing nearer is left but rounding.
             if !nearer {
                 break;
             }
             let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
             uv = next;
-            if moved < 1e-13 {
+            if moved < last.max(1e-13) {
                 break;
             }
         }
         let gap = dist(self.at(uv).0, p);
-        if gap < best.0 {
+        if gap <= best.0 + last {
             best = (gap, uv);
         }
         best

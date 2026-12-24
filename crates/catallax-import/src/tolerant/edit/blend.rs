@@ -837,7 +837,21 @@ fn check(
             {
                 continue;
             }
-            if let Some(p) = super::boolean::through(&read, [i, other], dec)? {
+            // Two strips of one run touch all round the edge between them, and
+            // no curve leaves that edge to be followed. The check along lines
+            // stands alone there.
+            let edges = |face: usize| lump.faces[face].loops.iter().flatten();
+            let goes_on = edges(i).any(|u| {
+                edges(other).any(|v| u.edge == v.edge)
+                    && (*number >= first || smooth(lump, [i, other], u.edge))
+            });
+            if goes_on {
+                continue;
+            }
+            let Some(near) = in_reach(&read, i, other, 2.0 * kind.reach(), dec)? else {
+                continue;
+            };
+            if let Some(p) = super::boolean::through(&read, [i, other], &near, dec)? {
                 return Err(kind.large(format!(
                     "the strip passes through another part of the body near ({:.4}, {:.4}, {:.4})",
                     p[0], p[1], p[2]
@@ -853,6 +867,50 @@ fn check(
             refusal
         }
     })
+}
+
+/// The part of a strip that another face may meet, in a box, if any may.
+///
+/// A strip is a ribbon: each of its points is no farther than its width from
+/// one of its long edges. A distance from a surface changes no faster than the
+/// way between two points, so where the surface is farther from the edge than
+/// the width, it is clear of the strip.
+fn in_reach(
+    read: &Read<'_>,
+    strip: usize,
+    other: usize,
+    wide: f64,
+    dec: &mut Decider,
+) -> Result<Option<Bounds>, Refusal> {
+    let surface = &read.solid.faces[other].surface;
+    let mut near = Bounds::EMPTY;
+    let mut any = false;
+    for u in read.solid.faces[strip].loops.iter().flatten() {
+        let e = &read.solid.edges[u.edge];
+        let mut stack = vec![e.range];
+        while let Some([a, b]) = stack.pop() {
+            dec.charge_work(1)?;
+            let m = 0.5 * (a + b);
+            let p = e.curve.point(m);
+            // From here to either end is no farther than the whole stretch.
+            let long = e.curve.length([a, b]);
+            let reach = wide + e.tol + long;
+            if !read.boxes[other].grown(reach).holds(p)
+                || surface.foot(p, None).signed.abs() > reach
+            {
+                continue;
+            }
+            if long > 0.5 * wide {
+                stack.extend([[a, m], [m, b]]);
+                continue;
+            }
+            let mut place = Bounds::EMPTY;
+            place.take(p);
+            near.join(&place.grown(reach));
+            any = true;
+        }
+    }
+    Ok(any.then_some(near))
 }
 
 /// Adds the sharp edges that go on from a chosen one without a corner. A turn

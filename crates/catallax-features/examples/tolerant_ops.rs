@@ -34,7 +34,18 @@ fn main() {
         })
         .collect();
     let upgrade: Vec<String> = opened.bodies().iter().filter_map(|b| b.upgrade_refusal()).map(|e| format!("{e:?}").chars().take(160).collect()).collect();
-    println!("{}", json!({"id": id, "views": views, "upgrade": upgrade, "open_s": t.elapsed().as_secs_f64()}));
+    let mut base = 0.0;
+    let mut omitted = 0;
+    if let Some(import) = opened.tolerant_admission() {
+        for body in 0..import.bodies().len() {
+            let mut dec = Decider::default();
+            if let Ok(m) = catallax_mesh::preview::preview_tolerant_body(import, body, &catallax_mesh::preview::PreviewOptions { chord_tolerance: catallax_numbers::Rational::parse("0.002").unwrap(), ..Default::default() }, &mut dec) {
+                base += m.triangles.iter().map(|t| { let [a, b, c] = t.vertices.map(|i| m.positions[i as usize]); (a[0]*(b[1]*c[2]-b[2]*c[1]) + a[1]*(b[2]*c[0]-b[0]*c[2]) + a[2]*(b[0]*c[1]-b[1]*c[0])) / 6.0 }).sum::<f64>();
+                omitted += import.bodies()[body].counts().faces - m.faces.len();
+            } else { omitted += 1000; }
+        }
+    }
+    println!("{}", json!({"id": id, "base_mesh": base, "omitted": omitted, "views": views, "upgrade": upgrade, "open_s": t.elapsed().as_secs_f64()}));
     if std::env::var("DEBUG").is_ok() {
         catallax_import::tolerant::edit::EditSolid::of_opened(&opened, &step, None, &mut Decider::default()).unwrap().debug();
     }

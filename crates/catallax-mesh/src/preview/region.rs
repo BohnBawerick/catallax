@@ -141,8 +141,7 @@ fn outline<C: SurfaceSamples>(
                             Rim::Boundary(i) => mean_height(&boundaries[i], &frame),
                         };
                         let near = |&(vertex, tolerance): &(usize, f64)| {
-                            let reach = tolerance.max(region.tolerance);
-                            distance(mesh.positions[vertex], point) <= reach.max(1e-9)
+                            surface.names((mesh.positions[vertex], tolerance), point)
                         };
                         let index = match region.vertex.filter(near) {
                             Some((vertex, _)) => vertex,

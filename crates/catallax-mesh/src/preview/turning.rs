@@ -525,6 +525,15 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
         Some(Part::Band { frame, low, high })
     }
 
+    /// Whether a vertex the file names, with its tolerance, is the pole at a point.
+    pub(super) fn names(&self, (vertex, tolerance): (P, f64), pole: P) -> bool {
+        let widest = self
+            .poles
+            .iter()
+            .fold(0.0, |most, poles| poles.widest.max(most));
+        distance(pole, vertex) <= tolerance.max(self.tolerance).max(widest * ROUNDING)
+    }
+
     /// The nearest pole above or below a boundary, on any turn of a ring. Where
     /// the face names a vertex that lies at a pole, only that one counts.
     fn pole_beyond(
@@ -536,14 +545,8 @@ impl<'a, C: SurfaceSamples> Turning<'a, C> {
     ) -> Option<(f64, P)> {
         let axis = frame.axis()?;
         let poles = &self.poles[axis].at;
-        let declared = vertex.and_then(|(vertex, tolerance)| {
-            let reach = tolerance
-                .max(self.tolerance)
-                .max(self.poles[axis].widest * ROUNDING);
-            poles
-                .iter()
-                .position(|(_, pole)| distance(*pole, vertex) <= reach)
-        });
+        let declared =
+            vertex.and_then(|vertex| poles.iter().position(|(_, pole)| self.names(vertex, *pole)));
         let found = poles.iter().enumerate().filter_map(|(i, &(at, point))| {
             if declared.is_some_and(|declared| declared != i) {
                 return None;

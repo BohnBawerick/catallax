@@ -95,6 +95,54 @@ impl Restarts {
     }
 }
 
+/// A chart compiled for display, and compiled again about the middle of its
+/// domain where the source's own powers cancel past
+/// [`DISPLAY_ROUNDING_MM`].
+#[derive(Clone, Debug)]
+struct DisplayChart {
+    source: Binary64Chart,
+    centred: Option<Binary64Chart>,
+}
+impl DisplayChart {
+    fn new(chart: &ParameterChart, dec: &mut Decider) -> Result<Self, Error> {
+        let source = chart.binary64(dec).map_err(mapped)?;
+        let limits = Limits::of(chart);
+        // The powers are largest, and cancel most, at the domain's corners.
+        let ends = limits
+            .bounds
+            .map(|[low, high]| [low, high].map(|end| end.unwrap_or(0.0)));
+        let cancels = [[0, 0], [0, 1], [1, 0], [1, 1]].into_iter().any(|[u, v]| {
+            let (_, bound) = source.glance(&[ends[0][u], ends[1][v]], &[0.0; 2]);
+            bound.is_nan() || bound > DISPLAY_ROUNDING_MM
+        });
+        let centred = if cancels {
+            chart.binary64_centred(dec).map_err(mapped)?
+        } else {
+            None
+        };
+        Ok(Self { source, centred })
+    }
+
+    /// The point, and how far rounding may have moved it, from the first
+    /// reading that places it within [`DISPLAY_ROUNDING_MM`].
+    fn evaluate(
+        &self,
+        parameters: &[f64],
+        radii: &[f64],
+        dec: &mut Decider,
+    ) -> Result<([f64; 3], f64), Error> {
+        dec.charge_work(self.source.work())?;
+        let read = self.source.evaluate(parameters, radii);
+        match &self.centred {
+            Some(centred) if read.1.is_nan() || read.1 > DISPLAY_ROUNDING_MM => {
+                dec.charge_work(centred.work())?;
+                Ok(centred.evaluate(parameters, radii))
+            }
+            _ => Ok(read),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Carrier {
     source: EntityId,
@@ -103,8 +151,9 @@ struct Carrier {
     limits: Vec<Limits>,
     dimension: usize,
     period: f64,
-    /// The charts compiled for binary64, in a carrier made for display.
-    display: Option<Vec<Binary64Chart>>,
+    /// Each chart's display form, made for the first sample taken on it: a
+    /// spline has a chart for every patch, and a face may lie on few of them.
+    display: Option<Vec<OnceLock<Box<DisplayChart>>>>,
     filters: Filters,
 }
 
@@ -291,11 +340,8 @@ impl Carrier {
     /// This carrier with its samples evaluated in binary64 where that
     /// resolves them. Only [`DisplaySurface`] and [`DisplayCurve`] hold one.
     fn for_display(&self, dec: &mut Decider) -> Result<Self, Error> {
-        let display = self
-            .charts
-            .iter()
-            .map(|chart| chart.binary64(dec).map_err(mapped))
-            .collect::<Result<_, _>>()?;
+        dec.charge_work(1)?;
+        let display = self.charts.iter().map(|_| OnceLock::new()).collect();
         Ok(Self {
             display: Some(display),
             source: self.source,
@@ -433,6 +479,18 @@ impl Carrier {
             .charts
             .get(location.chart)
             .ok_or_else(|| broken("native chart index is out of range"))?;
+        // A plain point inside the chart needs no exact box round it.
+        let bounded = &self.limits[location.chart].bounds;
+        let inside = (0..self.dimension).all(|axis| {
+            let [low, high] = bounded[axis];
+            let parameter = location.parameters[axis];
+            low.is_none_or(|low| low < parameter) && high.is_none_or(|high| parameter < high)
+        });
+        if inside
+            && let Some(shown) = self.shown(location.chart, &location.parameters, &[0.0; 2], dec)?
+        {
+            return Ok(shown);
+        }
         let mut bounds = std::array::from_fn::<_, 2, _>(|_| [Rational::zero(), Rational::zero()]);
         for (axis, bound) in bounds.iter_mut().enumerate().take(self.dimension) {
             let mut parameter = Rational::from_f64_exact(location.parameters[axis])
@@ -452,13 +510,45 @@ impl Carrier {
         self.sample_region(location.chart, &bounds[..self.dimension], dec)
     }
 
+    /// A display carrier's binary64 sample, or `None` where the enclosing
+    /// evaluation has to answer, at its price: binary64 has lost the carrier to
+    /// cancellation, or `radii` leave the point too loosely known, or the point
+    /// is singular.
+    fn shown(
+        &self,
+        chart: usize,
+        parameters: &[f64; 2],
+        radii: &[f64; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<NativeSample>, Error> {
+        let Some(display) = &self.display else {
+            return Ok(None);
+        };
+        let form = &display[chart];
+        let form = match form.get() {
+            Some(form) => form,
+            None => {
+                let made = Box::new(DisplayChart::new(&self.charts[chart], dec)?);
+                form.get_or_init(|| made)
+            }
+        };
+        let (point_mm, bound) = form.evaluate(parameters, radii, dec)?;
+        let size = point_mm
+            .iter()
+            .fold(0.0f64, |size, value| size.max(value.abs()));
+        Ok((bound <= DISPLAY_ROUNDING_MM).then_some(NativeSample {
+            point_mm,
+            uncertainty_mm: bound + 8.0 * f64::EPSILON * size,
+        }))
+    }
+
     fn sample_region(
         &self,
         chart: usize,
         bounds: &[[Rational; 2]],
         dec: &mut Decider,
     ) -> Result<NativeSample, Error> {
-        if let Some(display) = &self.display {
+        if self.display.is_some() {
             // The middle of the box, which the callers have already kept
             // inside the chart's domain. A box wider than a point is a
             // periodic parameter's reduction, known only to that width: its
@@ -479,20 +569,8 @@ impl Carrier {
                         0.0
                     };
             }
-            dec.charge_work(display[chart].work())?;
-            let (point_mm, bound) = display[chart].evaluate(&parameters, &radii);
-            // Past this bound binary64 has lost the carrier to cancellation,
-            // or the reduction leaves the point too loosely known, or the
-            // point is singular: the enclosing evaluation below answers, at
-            // its price.
-            if bound <= DISPLAY_ROUNDING_MM {
-                let size = point_mm
-                    .iter()
-                    .fold(0.0f64, |size, value| size.max(value.abs()));
-                return Ok(NativeSample {
-                    point_mm,
-                    uncertainty_mm: bound + 8.0 * f64::EPSILON * size,
-                });
+            if let Some(shown) = self.shown(chart, &parameters, &radii, dec)? {
+                return Ok(shown);
             }
         }
         let chart = &self.charts[chart];
@@ -1548,6 +1626,10 @@ impl DisplaySurface {
         dec: &mut Decider,
     ) -> Result<Option<[f64; 3]>, Error> {
         self.0.sampled_normal(location, dec)
+    }
+    /// The same place, on the turn of each period nearest to `reference`.
+    pub fn align_parameters(&self, parameters: [f64; 2], reference: [f64; 2]) -> [f64; 2] {
+        self.0.align_parameters(parameters, Some(reference))
     }
     /// Fit source UV to a point and report the sampled residual.
     pub fn project(

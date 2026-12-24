@@ -36,8 +36,8 @@ on:
         value: ${{ jobs.select.outputs.scoreboard }}
       packages:
         value: ${{ jobs.select.outputs.packages }}
-      base_corrections:
-        value: ${{ jobs.select.outputs.base_corrections }}
+      changed_answers:
+        value: ${{ jobs.select.outputs.changed_answers }}
       base_commit:
         value: ${{ jobs.select.outputs.base_commit }}
 
@@ -67,7 +67,7 @@ jobs:
       replay_matrix: ${{ steps.select.outputs.replay_matrix }}
       scoreboard: ${{ steps.select.outputs.scoreboard }}
       packages: ${{ steps.select.outputs.packages }}
-      base_corrections: ${{ steps.select.outputs.base_corrections }}
+      changed_answers: ${{ steps.select.outputs.changed_answers }}
       base_commit: ${{ steps.select.outputs.base_commit }}
     steps:
       - uses: actions/checkout@v4

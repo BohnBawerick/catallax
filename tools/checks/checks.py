@@ -18,37 +18,18 @@ import tarfile
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import grade
+
 ROOT = Path(__file__).resolve().parents[2]
 RULES = 'tools/checks/rules.json'
 INVENTORY = 'tools/checks/earlier-answers.json'
 DRIVER = '.claude/skills/verify-catallax/scripts/control-catallax.py'
 RAW_POLICY = 'tools/checks/known-raw-invalid.json'
-CORRECTIONS = 'tools/checks/replay-corrections.json'
-UPGRADES = 'tools/checks/replay-upgrades.json'
 # Both OpenCASCADE STEP jobs run whenever the verifier is built. The slow one
 # holds the long required checks so the main one keeps its old run time.
 STEP_JOBS = ('step-regressions', 'step-regressions-slow')
 BINARY_JOBS = frozenset({'build', *STEP_JOBS, 'replay', 'scoreboard'})
-UPGRADE_FORMAT = 'catallax-merge-upgrades/1'
-UPGRADE_CLASS = 'budget-refusal-to-answer'
-# A former budget refusal that now answers with an empty body. It writes no file
-# for CI to audit, so its row names an emptiness check that the replay job
-# recomputes exactly from the question, without any kernel Boolean.
-EMPTY_CLASS = 'budget-refusal-to-empty'
-EMPTINESS_METHOD = 'contained-in-subtracted-block'
-BUDGET_REFUSAL = 'numbers.operation-budget'
-STEP_CLASS = 'invalid-to-valid-step'
-AFFINE_PCURVE_CLASS = 'affine-step-pcurve'
-STEP_CORRECTION_FIELDS = {
-    'step.added_edges', 'step.added_vertices',
-    'step.max_deviation', 'step.approximated_curves'}
-# A written decimal that changed only in its last stated digit because the
-# enclosure now settles the text. Only the answer's own stated STEP fields may
-# move, and only inside the stated bound; the replay job checks the actual bytes.
-# A certified property interval (volume, area, centroid) is exact, so no length
-# bound can license moving it: `properties.*` stays byte-identical.
-LAST_DIGIT_CLASS = 'stable-last-digit'
-LAST_DIGIT_FIELDS = frozenset(STEP_CORRECTION_FIELDS)
 # Captain's 29 October 2026 option-A ruling. Data cannot grant itself authority.
 RAW_STEP_RULING_DIGESTS = {
     '7755b0bd5ef52fd26b40197d73a8e9d767683b78644b24d496795dc0b4217e9e'}
@@ -284,138 +265,57 @@ def union_selection(base, candidate):
             'reasons': sorted(set(base['reasons'] + candidate['reasons']))}
 
 
-def metadata_errors(base, candidate, corrections=None, base_policy=None, upgrades=None):
-    if base == candidate:
-        return []
-    failure = ['accepted-answer metadata changed without base approval']
-    rows = upgrade_rows(upgrades)
-    if rows is None or len(base) != len(candidate):
-        return failure
-    # An upgrade applies only while its before-answer is still accepted.
-    # A later correction uses the currently accepted answer as its base.
-    remaining = []
-    for before, after in zip(base, candidate):
-        index = before['index']
-        if before != after and pending_upgrade(before, rows):
-            if upgrade_metadata_errors(before, after, rows[index]):
-                return failure
-        else:
-            remaining.append((before, after))
-    return correction_metadata_errors(
-        [before for before, _ in remaining], [after for _, after in remaining],
-        corrections, base_policy)
+def metadata_errors(base, candidate):
+    """Recorded answers may move; the questions, their order and owners may not.
 
-
-def upgrade_rows(upgrades):
-    if upgrades is None:
-        return {}
-    if upgrades.get('format') != UPGRADE_FORMAT or not isinstance(upgrades.get('upgrades'), list):
-        return None
-    rows = upgrades['upgrades']
-    if len({row.get('index') for row in rows}) != len(rows):
-        return None
-    return {row['index']: row for row in rows}
-
-
-def pending_upgrade(before, upgrades):
-    row = upgrades.get(before['index'])
-    return row is not None and row.get('before_sha256') == before['accepted_answer_sha256']
-
-
-def upgrade_metadata_errors(before, after, row):
-    """A former budget refusal may become an answer, and nothing else may change.
-
-    The row carries no verification of its own: the new answer must write a
-    STEP file, which the replay job audits directly (upgrade_audit_errors).
+    A moved answer is not trusted here: the replay job rebuilds the base's answer
+    with the base verifier, requires the candidate to reproduce the new record,
+    and grades one against the other.
     """
-    failure = [f"index {before['index']}: upgrade does not match the base and candidate rows"]
-    if (row.get('class') not in (UPGRADE_CLASS, EMPTY_CLASS)
-            or row.get('request_sha256') != before['request_sha256']
-            or row.get('before_sha256') != before['accepted_answer_sha256']
-            or row.get('before_manifest_sha256') != before['accepted_manifest_sha256']
-            or any(value is not None for value in before['accepted_files'].values())
-            or not isinstance(row.get('after_files'), dict)
-            or set(row['after_files']) != set(before['accepted_files'])):
+    failure = ['recorded-answer inventory changed outside its answer fields']
+    if len(base) != len(candidate):
         return failure
-    if row['class'] == UPGRADE_CLASS and not valid_digest(row['after_files'].get('answer.step')):
-        return failure
-    if row['class'] == EMPTY_CLASS and (
-            any(value is not None for value in row['after_files'].values())
-            or emptiness_claim(row) is None):
-        return failure
-    expected = json.loads(json.dumps(before))
-    expected['accepted_answer_sha256'] = row.get('after_sha256')
-    expected['accepted_manifest_sha256'] = row.get('after_manifest_sha256')
-    expected['accepted_files'] = dict(row['after_files'])
-    if (expected != after or not valid_digest(row.get('after_sha256'))
-            or not valid_digest(row.get('after_manifest_sha256'))
-            or any(value is not None and not valid_digest(value)
-                   for value in row['after_files'].values())):
-        return failure
+    answers = ('accepted_answer_sha256', 'accepted_manifest_sha256', 'accepted_files')
+    for before, after in zip(base, candidate):
+        if ({k: v for k, v in before.items() if k not in answers}
+                != {k: v for k, v in after.items() if k not in answers}):
+            return failure
+        if before == after:
+            continue
+        files = after.get('accepted_files')
+        if (not isinstance(files, dict) or set(files) != set(before['accepted_files'])
+                or not all(valid_digest(after.get(key)) for key in answers[:2])
+                or any(value is not None and not valid_digest(value) for value in files.values())):
+            return failure
     return []
 
 
-def upgrade_manifest_errors(manifest, base_manifest, row=None, problem=None, files=()):
-    """The base verifier must refuse for budget and the candidate must answer.
+def empty_proved(problem):
+    """Whether the question alone proves its result empty, recomputed exactly.
 
-    An empty-class row also needs an exactly empty answer that writes no file,
-    and its emptiness check must hold when recomputed from `problem`.
+    No file exists to measure an empty answer by. The result step must subtract
+    a block operand from a step whose every piece lies in that block. A piece
+    lies in it when it is a primitive sharing the block's exact rotation and
+    contained in it, a union of such pieces, an intersection with one such
+    piece, or a difference whose first argument is one. Closed containment
+    suffices: what is left has no interior.
     """
-    refusal = base_manifest.get('refusal') or {}
-    if refusal.get('code') != BUDGET_REFUSAL:
-        return ['upgrade base answer is not a work-budget refusal']
-    if manifest.get('status') != 'answered' or manifest.get('refusal'):
-        return ['upgrade candidate does not answer']
-    if row is None or row.get('class') != EMPTY_CLASS:
-        return []
-    volume = (manifest.get('properties') or {}).get('volume') or {}
-    try:
-        zero = Fraction(volume['lo']) == 0 and Fraction(volume['hi']) == 0
-    except (KeyError, TypeError, ValueError, ZeroDivisionError):
-        zero = False
-    if not zero or manifest.get('step') is not None or files:
-        return ['empty upgrade candidate is not an exactly empty answer without files']
-    return emptiness_errors(row, problem)
-
-
-def emptiness_claim(row):
-    """The row's declared emptiness check, or None when it is missing or malformed."""
-    claim = row.get('emptiness')
-    if (not isinstance(claim, dict) or set(claim) != {'method', 'block'}
-            or claim['method'] != EMPTINESS_METHOD or not isinstance(claim['block'], str)):
-        return None
-    return claim
-
-
-def emptiness_errors(row, problem):
-    """Recompute the row's emptiness check exactly from the question.
-
-    The result step must subtract the named block operand from a step whose
-    every piece lies in that block. A piece lies in it when it is a primitive
-    sharing the block's exact rotation and contained in it, a union of such
-    pieces, an intersection with one such piece, or a difference whose first
-    argument is one. Closed containment suffices: what is left has no interior.
-    """
-    claim = emptiness_claim(row)
-    failure = ['empty upgrade emptiness check does not hold for the question']
-    if claim is None or not isinstance(problem, dict):
-        return failure
     try:
         operands, steps = problem['operands'], {step['id']: step for step in problem['steps']}
         result = steps[problem['result']]
-        block = operands[claim['block']]
-        if (result['op'] != 'subtract' or result['args'][1] != claim['block']
-                or block['shape'] != 'block'):
-            return failure
+        name = result['args'][1]
+        block = operands[name]
+        if result['op'] != 'subtract' or block['shape'] != 'block':
+            return False
         frame = pose(block)
         size = [Fraction(value) for value in block['size']]
 
-        def inside(name, depth=0):
+        def inside(piece, depth=0):
             if depth > len(steps):
                 return False
-            if name in operands:
-                return contained(operands[name], frame, size)
-            step = steps[name]
+            if piece in operands:
+                return contained(operands[piece], frame, size)
+            step = steps[piece]
             first, second = step['args']
             if step['op'] == 'unite':
                 return inside(first, depth + 1) and inside(second, depth + 1)
@@ -424,9 +324,9 @@ def emptiness_errors(row, problem):
             if step['op'] == 'subtract':
                 return inside(first, depth + 1)
             return False
-        return [] if inside(result['args'][0]) else failure
+        return inside(result['args'][0])
     except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError):
-        return failure
+        return False
 
 
 def pose(operand):
@@ -467,225 +367,17 @@ def contained(operand, frame, size):
     return all(0 <= a and b <= c for a, b, c in zip(low, high, size))
 
 
-def upgrade_audit_errors(report, upgrades, audit):
-    """Independently audit each newly upgraded answer in this replay.
-
-    `report` is the replay's run.json; its `upgrade_indices` are the listed
-    upgrades whose base verifier refused for budget. Each must have its own
-    replayed STEP file, byte-identical to the listed after STEP, and `audit`
-    (the direct OpenCASCADE property audit) must accept it with that case's
-    manifest. Absent, stale, mismatched or failed evidence is an error.
-    """
-    errors = []
-    cases = dict(indexed_replay_cases(report))
-    for index in report.get('upgrade_indices', []):
-        row, case = upgrades.get(index), cases.get(index)
-        if row is None or case is None:
-            errors.append(f'index {index}: upgrade audit has no listed row or replayed case')
-            continue
-        if row.get('class') == EMPTY_CLASS:
-            # No file to audit; the replay job recomputed its emptiness check.
-            continue
-        path = Path(case['path']) / 'answer.step'
-        if optional_sha(path) != row['after_files'].get('answer.step') or not path.exists():
-            errors.append(f'index {index}: upgraded STEP is absent or not the listed answer')
-            continue
-        try:
-            passed = audit(path, case['response']['manifest'])
-        except Exception:
-            passed = False
-        if not passed:
-            errors.append(f'index {index}: upgraded STEP failed the direct property audit')
-    return errors
-
-
-def correction_metadata_errors(base, candidate, corrections, base_policy):
-    if base == candidate:
-        return []
-    failure = ['accepted-answer metadata changed without base approval']
-    if not corrections or corrections.get('format') != 'catallax-replay-corrections/1':
-        return failure
-    if not base_policy or raw_step_errors([], base_policy):
-        return failure
-    rows = corrections.get('corrections', [])
-    if len({row['index'] for row in rows}) != len(rows) or len(base) != len(candidate):
-        return failure
-    approved = {row['index']: row['step_sha256']
-                for ruling in base_policy['rulings'] for row in ruling['approved']}
-    by_index = {row['index']: row for row in rows}
-    for before, after in zip(base, candidate):
-        if before == after:
-            continue
-        index = before['index']
-        correction = by_index.get(index)
-        if not correction:
-            return failure
-        common = (
-            correction.get('request_sha256') == before['request_sha256']
-            and correction.get('before_sha256') == before['accepted_answer_sha256']
-            and correction.get('before_manifest_sha256') == before['accepted_manifest_sha256']
-            and correction.get('before_step_sha256') == before['accepted_files']['answer.step']
-            and valid_digest(correction.get('unchanged_manifest_sha256'))
-            and valid_digest(correction.get('after_sha256'))
-            and valid_digest(correction.get('after_manifest_sha256'))
-            and valid_digest(correction.get('after_step_sha256')))
-        fields = correction.get('manifest_fields')
-        if correction.get('class') == LAST_DIGIT_CLASS:
-            if (not common or not isinstance(fields, list) or len(fields) != len(set(fields))
-                    or any(not isinstance(field, str) or field not in LAST_DIGIT_FIELDS
-                           for field in fields)):
-                return failure
-        elif correction.get('class') == STEP_CLASS:
-            if (not common or index not in base_policy['known_raw_invalid']
-                    or correction.get('before_step_sha256') != approved.get(index)
-                    or not set(fields or []) <= STEP_CORRECTION_FIELDS):
-                return failure
-        elif correction.get('class') == AFFINE_PCURVE_CLASS:
-            if (not common or index in base_policy['known_raw_invalid']
-                    or fields not in ([], ['step.max_deviation'])
-                    or not valid_digest(correction.get('before_step_sha256'))
-                    or correction['before_step_sha256'] == correction['after_step_sha256']):
-                return failure
-        else:
-            return failure
-        expected = json.loads(json.dumps(before))
-        expected['accepted_answer_sha256'] = correction.get('after_sha256')
-        expected['accepted_manifest_sha256'] = correction.get('after_manifest_sha256')
-        expected['accepted_files']['answer.step'] = correction.get('after_step_sha256')
-        if expected != after:
-            return failure
-    return []
-
-
 def valid_digest(value):
     return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
 
 
-def field_parent(value, path):
-    node = value
-    for part in path.split('.')[:-1]:
-        if not isinstance(node, dict) or part not in node:
-            raise KeyError(path)
-        node = node[part]
-    return node, path.rsplit('.', 1)[1]
-
-
-def protected_manifest_digest(manifest, driver, fields=None):
-    comparable = json.loads(json.dumps(driver.comparable(manifest)))
-    for field in (STEP_CORRECTION_FIELDS if fields is None else fields):
-        parent, leaf = field_parent(comparable, field)
-        if isinstance(parent, dict):
-            parent.pop(leaf, None)
-    return driver.digest(comparable)
-
-
-def correction_manifest_errors(manifest, correction, driver, base_manifest):
-    if driver.digest(driver.comparable(base_manifest)) != correction['before_manifest_sha256']:
-        return ['base manifest does not match the accepted before manifest']
-    fields = correction.get('manifest_fields', [])
-    if correction.get('class') == STEP_CLASS:
-        fields = STEP_CORRECTION_FIELDS
-    try:
-        protected = protected_manifest_digest(base_manifest, driver, fields)
-    except KeyError:
-        return ['correction names a manifest field that does not exist']
-    if protected != correction['unchanged_manifest_sha256']:
-        return ['correction commitment does not match the authenticated base manifest']
-    try:
-        if protected_manifest_digest(manifest, driver, fields) != protected:
-            return ['correction changes a manifest field outside its listed fields']
-    except KeyError:
-        return ['correction names a manifest field that does not exist']
-    return []
-
-
-DECIMAL_TOKEN = re.compile(rb'(?<!#)[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[Ee][+-]?\d+)?')
-
-
-def decimal_value(text):
-    try:
-        return Fraction(text)
-    except (ValueError, ZeroDivisionError):
-        return None
-
-
-def stated_tolerance(manifest):
-    value = (manifest.get('step') or {}).get('max_deviation')
-    bound = decimal_value(value) if isinstance(value, str) else None
-    # A deviation bound is a distance: a negative or unparseable value states
-    # no accuracy at all, so it cannot license any change.
-    return bound if bound is not None and bound >= 0 else None
-
-
-def within_tolerance(before, after, tolerance, field=''):
-    """Two decimal texts agree when their values differ inside the stated bound."""
-    first, second = decimal_value(before), decimal_value(after)
-    if first is None or second is None:
-        return False
-    if field == 'step.max_deviation':
-        # A corrected enclosure may tighten the file's own bound, never widen
-        # it, and a tightened bound is still never negative.
-        return second >= 0 and second <= first
-    return abs(second - first) <= tolerance
-
-
-def last_digit_leaf_errors(before, after, tolerance, path=''):
-    if before == after:
-        return []
-    if type(before) is not type(after) or not isinstance(before, (dict, list)):
-        if (isinstance(before, str) and isinstance(after, str)
-                and path in LAST_DIGIT_FIELDS
-                and within_tolerance(before, after, tolerance, path)):
-            return []
-        return [f'{path}: changed outside its stated accuracy']
-    errors = []
-    if isinstance(before, dict):
-        for key in sorted(set(before) | set(after)):
-            child = f'{path}.{key}' if path else key
-            if key not in before or key not in after:
-                errors.append(f'{child}: field appeared or disappeared')
-            else:
-                errors += last_digit_leaf_errors(before[key], after[key], tolerance, child)
-    else:
-        if len(before) != len(after):
-            errors.append(f'{path}: list length changed')
-        else:
-            for index, (a, b) in enumerate(zip(before, after)):
-                errors += last_digit_leaf_errors(a, b, tolerance, f'{path}[{index}]')
-    return errors
-
-
-def last_digit_errors(before_dir, after_dir, driver):
-    """The saved answer may move only inside its own stated accuracy."""
-    errors = []
-    before_manifest = read(Path(before_dir) / 'manifest.json')
-    after_manifest = read(Path(after_dir) / 'manifest.json')
-    tolerance = stated_tolerance(after_manifest)
-    if tolerance is None:
-        return ['corrected answer states no valid nonnegative accuracy bound']
-    errors += last_digit_leaf_errors(driver.comparable(before_manifest),
-                                     driver.comparable(after_manifest), tolerance)
-    before_step, after_step = Path(before_dir) / 'answer.step', Path(after_dir) / 'answer.step'
-    if before_step.exists() != after_step.exists():
-        return errors + ['STEP file appeared or disappeared']
-    if before_step.exists():
-        before_bytes, after_bytes = before_step.read_bytes(), after_step.read_bytes()
-        if before_bytes != after_bytes:
-            before_tokens = DECIMAL_TOKEN.findall(before_bytes)
-            after_tokens = DECIMAL_TOKEN.findall(after_bytes)
-            if (DECIMAL_TOKEN.sub(b'#', before_bytes) != DECIMAL_TOKEN.sub(b'#', after_bytes)
-                    or len(before_tokens) != len(after_tokens)):
-                errors.append('STEP text changed outside its decimal tokens')
-            else:
-                for token, (a, b) in enumerate(zip(before_tokens, after_tokens)):
-                    if a != b and not within_tolerance(
-                            a.decode(), b.decode(), tolerance):
-                        errors.append(f'STEP token {token}: changed outside the stated accuracy')
-                        break
-    if not errors and driver.comparable(before_manifest) == driver.comparable(after_manifest) and (
-            not before_step.exists() or before_step.read_bytes() == after_step.read_bytes()):
-        errors.append('saved answer changed no byte')
-    return errors
+def graded(driver, release, python, cases):
+    """Grade (part, before, after, request) cases, each side a manifest and its folder."""
+    return grade.grade_answers([
+        (part, *((release.rebuild_manifest(driver, manifest, request),
+                  {name: Path(directory) / name for name in release.OUTPUTS})
+                 for manifest, directory in sides), empty_proved(request.get('problem')))
+        for part, *sides, request in cases], python)
 
 
 def raw_step_errors(observations, policy):
@@ -770,8 +462,8 @@ def decide(plan, reported, records, binary_sha256=None, actual_jobs=()):
             expected.update(workers=4, fresh=True, cache_hits=0,
                             family=selected['family'], indices=selected['indices'],
                             selected_cases=len(selected['indices']),
-                            verified_corrections=[row['index'] for row in plan['correction_base_answers']
-                                                  if row['index'] in selected['indices']])
+                            graded_indices=[row['index'] for row in plan['changed_base_answers']
+                                            if row['index'] in selected['indices']])
         for field, value in expected.items():
             if type(record.get(field)) is not type(value) or record.get(field) != value:
                 errors.append(f'{name}: stale {field}: evidence={record.get(field)!r}, candidate={value!r}')
@@ -792,8 +484,7 @@ def prepare(args):
     candidate_rules, candidate_metadata = read(ROOT / RULES), read(ROOT / INVENTORY)
     base_policy = (json.loads(git('show', f'{args.base}:{RAW_POLICY}'))
                    if git_has(args.base, RAW_POLICY) else read(ROOT / RAW_POLICY))
-    errors = metadata_errors(base_metadata, candidate_metadata, read(ROOT / CORRECTIONS), base_policy,
-                             read(ROOT / UPGRADES))
+    errors = metadata_errors(base_metadata, candidate_metadata)
     errors += raw_step_errors([], read(ROOT / RAW_POLICY))
     errors += raw_step_errors([], base_policy)
     if errors:
@@ -831,8 +522,9 @@ def prepare(args):
     if args.release_dry_run:
         selection['jobs']['release-dry-run'] = 1
     plan = {'format': 'catallax-check-plan/1', 'base': args.base, 'head': args.head,
-            'correction_base_answers': [before for before, after in zip(base_metadata, candidate_metadata)
-                                        if before != after],
+            'changed_base_answers': [before for before, after in zip(base_metadata, candidate_metadata)
+                                     if before != after],
+            'accepted_trade_offs': grade.explained(ROOT / grade.TRADE_OFFS, args.base),
             'declared': sorted(set(base_rules['jobs']) | set(candidate_rules['jobs']) |
                                {'select', 'release-evidence', 'release-dry-run', 'timings'}),
             'identity': {'commit': git('rev-parse', 'HEAD').decode().strip(),
@@ -840,8 +532,7 @@ def prepare(args):
                          'run_id': str(args.run_id), 'run_attempt': str(args.run_attempt),
                          'corpus_sha256': base_rules['corpus_sha256'],
                          'raw_policy_sha256': sha(ROOT / RAW_POLICY),
-                         'corrections_sha256': sha(ROOT / CORRECTIONS),
-                         'upgrades_sha256': sha(ROOT / UPGRADES),
+                         'trade_offs_sha256': sha(ROOT / grade.TRADE_OFFS),
                          'metadata_sha256': sha(ROOT / INVENTORY), 'driver_sha256': sha(ROOT / DRIVER)},
             'selection': selection}
     plan['decisions'] = {
@@ -860,7 +551,7 @@ def prepare(args):
             for name in candidate_rules['jobs']:
                 out.write(f'{name}={str(name in selection["jobs"]).lower()}\n')
             out.write('packages=' + ' '.join('-p ' + name for name in selection['packages']) + '\n')
-            out.write('base_corrections=' + str(bool(plan['correction_base_answers'])).lower() + '\n')
+            out.write('changed_answers=' + str(bool(plan['changed_base_answers'])).lower() + '\n')
             out.write('base_commit=' + args.base + '\n')
             matrix = [{key: row[key] for key in ('family', 'partition')}
                       for row in selection['replay_partitions']]
@@ -892,8 +583,7 @@ def gate(args):
                'run_id': os.environ.get('GITHUB_RUN_ID', 'local'),
                'run_attempt': os.environ.get('GITHUB_RUN_ATTEMPT', '1'),
                'raw_policy_sha256': sha(ROOT / RAW_POLICY),
-               'corrections_sha256': sha(ROOT / CORRECTIONS),
-               'upgrades_sha256': sha(ROOT / UPGRADES),
+               'trade_offs_sha256': sha(ROOT / grade.TRADE_OFFS),
                'metadata_sha256': sha(ROOT / INVENTORY), 'driver_sha256': sha(ROOT / DRIVER)}
     for field, value in current.items():
         if plan['identity'].get(field) != value:
@@ -912,24 +602,38 @@ def gate(args):
     print('Every selected check and partition passed with exact-candidate evidence')
 
 
+def build_verifier(source, target):
+    subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'catallax-cli', '--bin', 'catallax-verify',
+                    '--target-dir', str(target)], cwd=source, check=True)
+    return Path(target) / 'release' / 'catallax-verify'
+
+
+def target_directory():
+    return Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
+
+
+def base_verifier(commit, work):
+    """The verifier built from the base commit's own source."""
+    # The build names its commit from Git, so the source must be a repository.
+    source = Path(work) / 'base-source'
+    subprocess.run(['git', 'clone', '--quiet', '--no-checkout', str(ROOT), str(source)], check=True)
+    subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach', commit], check=True)
+    return build_verifier(source, target_directory() / 'record-base')
+
+
 def build_base(args):
     plan = read(args.plan)
-    if not plan['correction_base_answers']:
-        raise ValueError('no new corrections or upgrades require a base verifier')
+    if not plan['changed_base_answers']:
+        raise ValueError('no recorded answer moved, so no base verifier is needed')
     source = Path(args.source).resolve()
     head = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD']).decode().strip()
     if head != plan['base']:
         raise ValueError('base verifier checkout does not match the selected base')
     if subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain']).strip():
         raise ValueError('base verifier checkout is not clean')
-    target = ROOT / 'target' / 'check-base'
-    subprocess.run([
-        'cargo', 'build', '--release', '--locked', '-p', 'catallax-cli',
-        '--bin', 'catallax-verify', '--manifest-path', str(source / 'Cargo.toml'),
-        '--target-dir', str(target)], cwd=source, check=True)
     destination = Path(args.out)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(target / 'release' / 'catallax-verify', destination)
+    shutil.copy2(build_verifier(source, ROOT / 'target' / 'check-base'), destination)
     print(json.dumps({'base_commit': plan['base'], 'binary_sha256': sha(destination)}))
 
 
@@ -944,24 +648,28 @@ def run_fresh(driver, binary, requests, out, workers):
     return read(Path(out) / 'run.json')
 
 
-def correction_bases(args, plan, driver, release, inputs, indices):
-    accepted = [row for row in plan['correction_base_answers'] if row['index'] in indices]
+def replay_requests(driver, binary, requests, out, workers):
+    path = Path(out).with_suffix('.jsonl')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(''.join(driver.canonical({'max_work': 100_000_000, **request, 'format': driver.CONTRACT}) + '\n'
+                            for request in requests))
+    return run_fresh(driver, binary, path, out, workers)
+
+
+def base_answers(args, plan, driver, release, inputs, indices):
+    """The base's own answers for every case whose record moved."""
+    accepted = [row for row in plan['changed_base_answers'] if row['index'] in indices]
     if not accepted:
-        return {}, {}
+        return {}
     if not args.base_binary:
-        raise ValueError('new corrections or upgrades require the base verifier')
-    source = Path(args.out) / 'base-requests.jsonl'
-    source.parent.mkdir(parents=True, exist_ok=True)
-    with source.open('w') as stream:
-        for row in accepted:
-            stream.write(driver.canonical({'max_work': 100_000_000, **inputs[row['index']],
-                                           'format': driver.CONTRACT}) + '\n')
-    report = run_fresh(driver, args.base_binary, source, Path(args.out) / 'base', 1)
+        raise ValueError('moved recorded answers require the base verifier')
+    report = replay_requests(driver, args.base_binary, [inputs[row['index']] for row in accepted],
+                             Path(args.out) / 'base', 1)
     if (len(report['cases']) != len(accepted)
             or report['execution']['worker_exits'] != {'0': 0}
             or report['config']['binary_sha256'] != sha(args.base_binary)):
-        raise ValueError('incomplete base correction replay')
-    manifests, directories = {}, {}
+        raise ValueError('incomplete base replay')
+    answers = {}
     for row, case in zip(accepted, report['cases']):
         directory = Path(case['path'])
         request = read(directory / 'request.json')
@@ -972,19 +680,14 @@ def correction_bases(args, plan, driver, release, inputs, indices):
                 or release.answer_digest(driver, directory) != row['accepted_answer_sha256']
                 or optional_sha(directory / 'answer.step') != row['accepted_files']['answer.step']
                 or case['cache_hit'] or case['response']['work']['used'] > 100_000_000):
-            raise ValueError(f"index {row['index']}: base replay does not match the accepted answer")
-        manifests[row['index']] = manifest
-        directories[row['index']] = directory
-    return manifests, directories
+            raise ValueError(f"index {row['index']}: base replay does not match the recorded answer")
+        answers[row['index']] = (manifest, directory)
+    return answers
 
 
 def replay(args):
     started = time.monotonic()
     rules, metadata = read(ROOT / RULES), read(ROOT / INVENTORY)
-    corrections = {row['index']: row for row in read(ROOT / CORRECTIONS)['corrections']}
-    upgrades = upgrade_rows(read(ROOT / UPGRADES))
-    if upgrades is None:
-        raise ValueError('malformed replay upgrade list')
     plan = read(args.plan)
     errors = selection_errors(plan['selection'], metadata)
     if errors:
@@ -992,10 +695,9 @@ def replay(args):
     selected = replay_partition(plan, args.partition)
     indices = selected['indices']
     if (plan['identity']['metadata_sha256'] != sha(ROOT / INVENTORY)
-            or plan['identity']['corrections_sha256'] != sha(ROOT / CORRECTIONS)
-            or plan['identity'].get('upgrades_sha256') != sha(ROOT / UPGRADES)
+            or plan['identity'].get('trade_offs_sha256') != sha(ROOT / grade.TRADE_OFFS)
             or plan['identity']['commit'] != git('rev-parse', 'HEAD').decode().strip()):
-        raise ValueError('stale correction replay plan')
+        raise ValueError('stale replay plan')
     if sha(args.inputs) != rules['corpus_sha256']:
         raise ValueError('corpus_sha256 mismatch')
     if len(os.sched_getaffinity(0)) < 4:
@@ -1005,19 +707,10 @@ def replay(args):
     inputs = read(args.inputs)
     if len(inputs) != len(metadata):
         raise ValueError('replay inputs must match the complete public inventory')
-    base_manifests, base_directories = correction_bases(args, plan, driver, release, inputs, indices)
-    upgrade_indices = sorted(row['index'] for row in plan['correction_base_answers']
-                             if row['index'] in base_manifests and pending_upgrade(row, upgrades))
+    base = base_answers(args, plan, driver, release, inputs, indices)
     # Do not invoke the CLI: its ordinary JSON summary contains private ids.
     # The pinned file is an array; the public driver accepts request JSONL.
-    normalized = Path(args.out) / 'replay-requests.jsonl'
-    normalized.parent.mkdir(parents=True, exist_ok=True)
-    with normalized.open('w') as stream:
-        for index in indices:
-            row = inputs[index]
-            stream.write(driver.canonical({'max_work': 100_000_000, **row,
-                                           'format': driver.CONTRACT}) + '\n')
-    report = run_fresh(driver, args.binary, normalized, args.out, 4)
+    report = replay_requests(driver, args.binary, [inputs[index] for index in indices], args.out, 4)
     execution = report['execution']
     if execution['workers'] != 4 or execution['fresh'] is not True:
         raise ValueError('replay requires four fresh workers')
@@ -1025,16 +718,13 @@ def replay(args):
         raise ValueError('replay has missing or failed workers')
     if report['config']['binary_sha256'] != sha(args.binary):
         raise ValueError('binary_sha256 changed during replay')
-    failures, outcomes, work = [], Counter(), 0
+    failures, outcomes, work, rows, moved = [], Counter(), 0, [], []
     work_cases = []
-    verified_corrections = []
     cases = report['cases']
     if len(cases) != len(indices):
         raise ValueError('replay needs every selected case')
-    # Preserve original corpus positions for raw STEP and correction checks.
+    # Preserve original corpus positions for the raw STEP audit.
     report['replay_indices'] = indices
-    # The direct STEP audit independently checks exactly these new answers.
-    report['upgrade_indices'] = upgrade_indices
     write(Path(args.out) / 'run.json', report)
     for index, case in zip(indices, cases):
         accepted = metadata[index]
@@ -1049,35 +739,11 @@ def replay(args):
             cause = 'request identity'
         answer_sha256 = release.answer_digest(driver, directory)
         if cause is None and answer_sha256 != accepted['accepted_answer_sha256']:
-            manifest_sha256 = driver.digest(driver.comparable(manifest))
-            if manifest_sha256 != accepted['accepted_manifest_sha256']:
-                cause = 'manifest'
-            else:
-                changed = [name for name in release.OUTPUTS
-                           if (sha(directory / name) if (directory / name).exists() else None)
-                           != accepted['accepted_files'][name]]
-                cause = 'STEP bytes' if changed == ['answer.step'] else 'output bytes'
-        if index in upgrade_indices:
-            written = [name for name in release.OUTPUTS if (directory / name).exists()]
-            if upgrade_manifest_errors(manifest, base_manifests[index], upgrades[index],
-                                       inputs[index].get('problem'), written):
-                cause = 'unapproved upgrade'
-        elif index in base_manifests and correction_manifest_errors(
-                manifest, corrections[index], driver, base_manifests[index]):
-            cause = 'unapproved correction manifest field'
-        if (cause is None and index in base_manifests
-                and corrections.get(index, {}).get('class') == LAST_DIGIT_CLASS):
-            if index not in base_directories or last_digit_errors(
-                    base_directories[index], directory, driver):
-                cause = 'answer changed beyond its last stated digit'
-        if (cause is None and index in base_manifests
-                and corrections.get(index, {}).get('class') == AFFINE_PCURVE_CLASS):
-            from step_pcurve import affine_pcurves_only
-            bound = stated_tolerance(manifest)
-            if (bound is None or bound > Fraction(1, 10_000_000)
-                    or not affine_pcurves_only(base_directories[index] / 'answer.step',
-                                               directory / 'answer.step')):
-                cause = 'STEP changed outside its affine pcurves'
+            cause = 'recorded answer is out of date: run tools/checks/record.py'
+        if index in base:
+            moved.append((f'replay/{index}', base[index], (manifest, directory), inputs[index]))
+        elif answer_sha256 == accepted['accepted_answer_sha256']:
+            rows.append(grade.row(f'replay/{index}', 'same', ''))
         if response['work']['used'] > 100_000_000:
             cause = 'above 100M work'
         if case['cache_hit'] or manifest.get('status') == 'internal-error':
@@ -1085,24 +751,26 @@ def replay(args):
         if cause:
             failures.append({'index': index, 'request_sha256': fingerprint, 'cause': cause,
                              'answer_sha256': answer_sha256})
-        elif index in base_manifests:
-            verified_corrections.append(index)
         refusal = manifest.get('refusal')
         outcomes[refusal['code'] if refusal else manifest['status']] += 1
         work += response['work']['used']
         work_cases.append({'index': index, 'used': response['work']['used']})
+    rows += graded(driver, release, args.occt_python, moved)
+    errors = grade.report(rows, plan['accepted_trade_offs'], f"Replay: {selected['family']}")
     summary = {'workers': execution['workers'], 'fresh': execution['fresh'],
                'commit': plan['identity']['commit'],
                'family': selected['family'], 'indices': indices,
                'cache_hits': sum(c['cache_hit'] for c in cases),
                'selected_cases': len(cases), 'elapsed_ms': (time.monotonic() - started) * 1000,
                'outcomes': dict(outcomes), 'work_total': work, 'work_cases': work_cases,
-               'verified_corrections': verified_corrections,
+               'graded_indices': sorted(base),
+               'grades': [row for row in rows if row['grade'] != 'same'],
                'equal_cases': len(cases) - len(failures), 'failures': failures}
     write(args.summary, summary)
     print(json.dumps(summary, sort_keys=True))
-    if failures:
-        raise ValueError('replay: changed earlier answers')
+    if failures or errors:
+        raise ValueError('\n'.join(
+            errors + [f"index {row['index']}: {row['cause']}" for row in failures]))
 
 
 def main():
@@ -1143,6 +811,7 @@ def main():
     p.add_argument('--plan', required=True)
     p.add_argument('--partition', type=int, required=True)
     p.add_argument('--base-binary')
+    p.add_argument('--occt-python', help='a Python with cadquery-ocp, to measure the STEP files of moved answers')
     p.add_argument('--inputs', required=True)
     p.add_argument('--binary', required=True)
     p.add_argument('--out', required=True)

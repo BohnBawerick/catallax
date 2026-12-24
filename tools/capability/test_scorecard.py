@@ -209,6 +209,10 @@ class Compare(unittest.TestCase):
         self.assertEqual(diff['new_blocking'], ['a'])
         self.assertTrue(diff['blocks_promotion'])
         self.assertIn('Gained 1, lost 1', scorecard.render_diff(diff))
+        # An entry can accept a lost pass. It can never accept a wrong answer.
+        accepted = [['worse', row['cause'], row['part']] for row in
+                    (scorecard.graded_row(job) for job in diff['rows']) if row['grade'] != 'better']
+        self.assertTrue(scorecard.compare(before, after, accepted)['blocks_promotion'])
 
     def test_diff_needs_one_oracle(self):
         reg = register()
@@ -230,6 +234,9 @@ class Compare(unittest.TestCase):
         diff = scorecard.compare(before, after)
         self.assertEqual(diff['newly_unjudged'], ['a'])
         self.assertTrue(diff['blocks_promotion'])
+        lost = scorecard.graded_row(diff['rows'][0])
+        accepted = [['worse', lost['cause'], lost['part']]]
+        self.assertFalse(scorecard.compare(before, after, accepted)['blocks_promotion'])
 
 
 class Register(unittest.TestCase):

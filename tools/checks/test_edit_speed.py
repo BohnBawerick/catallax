@@ -3,7 +3,6 @@ import contextlib
 import io
 import json
 import os
-from fractions import Fraction
 from pathlib import Path
 import re
 import subprocess
@@ -13,24 +12,6 @@ import unittest
 from unittest import mock
 
 import edit_speed
-
-ABSENT = object()
-
-
-def write_report(path, numerator, denominator, faces=13, marks='[]', definition=ABSENT):
-    stated = ' '
-    if definition is not ABSENT:
-        if definition is None:
-            stated = ' definition_deviation: None, '
-        else:
-            n, d = definition
-            stated = (f' definition_deviation: Some(Rational {{ n: Integer({n}), '
-                      f'd: Integer({d}), }}), ')
-    (path / 'answer.txt').write_text(
-        f'Answer {{ value: StepReport {{ max_deviation: Rational {{ '
-        f'n: Integer({numerator}), d: Integer({denominator}), }},{stated}'
-        f'faces: {faces} }}, marks: {marks} }}')
-
 
 def call(work):
     return {
@@ -141,298 +122,111 @@ class NativeWorkGateTests(unittest.TestCase):
                         edit_speed.read_native_work(path, reference_work)
 
 
-class RoundedCertificateTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name) / 'baseline'
-        self.head = Path(temporary.name) / 'candidate'
-        for path in (self.base, self.head):
-            path.mkdir()
-            (path / 'answer.step').write_bytes(b'exact STEP bytes')
-
-    def report(self, path, numerator, denominator, **fields):
-        write_report(path, numerator, denominator, **fields)
-
-    def test_identical_and_stronger_exact_certificates_pass(self):
-        for numerator, denominator in ((1, 10), (2, 20), (1, 11), (0, 1)):
-            with self.subTest(numerator=numerator, denominator=denominator):
-                self.report(self.base, 1, 10)
-                self.report(self.head, numerator, denominator)
-                edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_unapproved_step_transition_is_still_rejected(self):
-        self.report(self.base, 1, 10)
-        self.report(self.head, 1, 11)
-        (self.head / 'answer.step').write_bytes(b'a different STEP answer')
-        with self.assertRaisesRegex(AssertionError, 'STEP bytes changed'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_a_single_rational_unit_of_regression_cannot_round_away(self):
-        denominator = 10 ** 200
-        numerator = 6 * 10 ** 190
-        self.report(self.base, numerator, denominator)
-        self.report(self.head, numerator + 1, denominator)
-        with self.assertRaisesRegex(AssertionError, 'deviation bound increased'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_tighter_bounds_cannot_hide_changed_marks_or_report_fields(self):
-        self.report(self.base, 1, 10)
-        for changes in ({'faces': 12}, {'marks': '[changed-certificate]'}):
-            with self.subTest(changes=changes):
-                self.report(self.head, 1, 11, **changes)
-                with self.assertRaisesRegex(AssertionError, 'report fields or marks changed'):
-                    edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_a_revision_that_predates_the_definition_field_stays_comparable(self):
-        self.report(self.base, 1, 10)
-        self.report(self.head, 1, 10, definition=(1, 11))
-        edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_a_legacy_baseline_cannot_hide_a_raised_candidate_repetition(self):
-        self.report(self.base, 1, 10)
-        self.report(self.head, 1, 10, definition=(1, 10))
-        bounds = edit_speed.DefinitionBounds()
-        base_definition = edit_speed.rounded_certificate(
-            self.base / 'answer.txt')[2]
-        self.assertIs(base_definition, False)
-        bounds.compare('rounded-step', 'baseline', base_definition, 'pair 0 baseline')
-        bounds.compare('rounded-step', 'candidate',
-                       edit_speed.compare_rounded_step(self.base, self.head),
-                       'pair 0 candidate')
-        bounds.compare('rounded-step', 'candidate',
-                       edit_speed.compare_rounded_step(self.base, self.head),
-                       'pair 1 candidate')
-        bounds.compare('rounded-step', 'baseline', base_definition, 'pair 1 baseline')
-        self.report(self.head, 1, 10, definition=(1, 5))
-        with self.assertRaisesRegex(AssertionError, 'definition deviation increased'):
-            bounds.compare('rounded-step', 'candidate',
-                           edit_speed.compare_rounded_step(self.base, self.head),
-                           'pair 2 candidate')
-
-    def test_an_absence_first_candidate_report_cannot_hide_a_later_bound(self):
-        self.report(self.base, 1, 10)
-        base_definition = edit_speed.rounded_certificate(
-            self.base / 'answer.txt')[2]
-        self.assertIs(base_definition, False)
-        for absent in (ABSENT, None):
-            with self.subTest(absent=absent):
-                bounds = edit_speed.DefinitionBounds()
-                bounds.compare('rounded-step', 'baseline', base_definition, 'pair 0 baseline')
-                self.report(self.head, 1, 10, definition=absent)
-                bounds.compare('rounded-step', 'candidate',
-                               edit_speed.compare_rounded_step(self.base, self.head),
-                               'pair 0 candidate')
-                self.report(self.head, 1, 10, definition=(1, 10))
-                bounds.compare('rounded-step', 'candidate',
-                               edit_speed.compare_rounded_step(self.base, self.head),
-                               'pair 1 candidate')
-                self.report(self.head, 1, 10, definition=(1, 5))
-                with self.assertRaisesRegex(AssertionError, 'definition deviation increased'):
-                    bounds.compare('rounded-step', 'candidate',
-                                   edit_speed.compare_rounded_step(self.base, self.head),
-                                   'pair 2 candidate')
-                self.report(self.head, 1, 10, definition=None)
-                with self.assertRaisesRegex(AssertionError, 'definition deviation bound removed'):
-                    bounds.compare('rounded-step', 'candidate',
-                                   edit_speed.compare_rounded_step(self.base, self.head),
-                                   'pair 2 candidate')
-
-    def test_definition_bounds_never_increase(self):
-        for definition in ((1, 11), (1, 10), (0, 1)):
-            with self.subTest(definition=definition):
-                self.report(self.base, 1, 10, definition=(1, 10))
-                self.report(self.head, 1, 11, definition=definition)
-                edit_speed.compare_rounded_step(self.base, self.head)
-        self.report(self.base, 1, 10, definition=(1, 11))
-        self.report(self.head, 1, 11, definition=(1, 10))
-        with self.assertRaisesRegex(AssertionError, 'definition deviation increased'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_a_lost_definition_field_or_bound_fails(self):
-        self.report(self.base, 1, 10, definition=(1, 10))
-        self.report(self.head, 1, 10)
-        with self.assertRaisesRegex(AssertionError, 'definition deviation field removed'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-        self.report(self.head, 1, 10, definition=None)
-        with self.assertRaisesRegex(AssertionError, 'definition deviation bound removed'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_identical_text_cannot_hide_a_raised_definition_bound(self):
-        self.report(self.base, 1, 10, definition=(1, 10))
-        self.report(self.head, 1, 10, definition=(2, 10))
-        with self.assertRaisesRegex(AssertionError, 'definition deviation increased'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_pretty_printed_definition_bounds_leave_the_exact_text_alone(self):
-        def pretty(path, definition):
-            if definition is ABSENT:
-                stated = ''
-            elif definition is None:
-                stated = '        definition_deviation: None,\n'
-            else:
-                n, d = definition
-                stated = ('        definition_deviation: Some(\n'
-                          '            Rational {\n'
-                          '                n: Integer(\n'
-                          f'                    {n},\n'
-                          '                ),\n'
-                          '                d: Integer(\n'
-                          f'                    {d},\n'
-                          '                ),\n'
-                          '            },\n'
-                          '        ),\n')
-            (path / 'answer.txt').write_text(
-                'Answer {\n    value: StepReport {\n        max_deviation: Rational {\n'
-                '            n: Integer(\n                1,\n            ),\n'
-                '            d: Integer(\n                10,\n            ),\n'
-                '        },\n' + stated +
-                '        faces: 13,\n    },\n    marks: MarkLog {\n'
-                '        marks: [],\n    },\n}\n')
-        pretty(self.base, ABSENT)
-        pretty(self.head, (2, 11))
-        edit_speed.compare_rounded_step(self.base, self.head)
-        pretty(self.base, (1, 11))
-        pretty(self.head, (2, 11))
-        with self.assertRaisesRegex(AssertionError, 'definition deviation increased'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_invalid_and_duplicate_definition_bounds_fail_closed(self):
-        for side in ('base', 'head'):
-            for numerator, denominator in ((-1, 10), (1, 0)):
-                with self.subTest(side=side, numerator=numerator, denominator=denominator):
-                    self.report(self.base, 1, 10, definition=(1, 10))
-                    self.report(self.head, 1, 10, definition=(1, 10))
-                    self.report(getattr(self, side), 1, 10,
-                                definition=(numerator, denominator))
-                    with self.assertRaises(ValueError):
-                        edit_speed.compare_rounded_step(self.base, self.head)
-            with self.subTest(side=side, duplicate=True):
-                self.report(self.base, 1, 10, definition=(1, 10))
-                self.report(self.head, 1, 10, definition=(1, 10))
-                path = getattr(self, side) / 'answer.txt'
-                text = path.read_text()
-                start, end = text.index('definition_deviation:'), text.index('faces:')
-                path.write_text(text[:end] + text[start:end] + text[end:])
-                with self.assertRaises(ValueError):
-                    edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_tighter_bounds_cannot_hide_changed_step_bytes(self):
-        self.report(self.base, 1, 10)
-        self.report(self.head, 1, 11)
-        (self.head / 'answer.step').write_bytes(b'changed STEP bytes')
-        with self.assertRaisesRegex(AssertionError, 'STEP bytes changed'):
-            edit_speed.compare_rounded_step(self.base, self.head)
-
-    def test_missing_duplicate_and_invalid_bounds_fail_closed_on_both_sides(self):
-        for side in ('base', 'head'):
-            for numerator, denominator in ((-1, 10), (1, 0), (1, -10)):
-                with self.subTest(side=side, numerator=numerator, denominator=denominator):
-                    self.report(self.base, 1, 10)
-                    self.report(self.head, 1, 10)
-                    self.report(getattr(self, side), numerator, denominator)
-                    with self.assertRaises(ValueError):
-                        edit_speed.compare_rounded_step(self.base, self.head)
-            for malformed in ('no certificate', 'duplicate'):
-                with self.subTest(side=side, malformed=malformed):
-                    self.report(self.base, 1, 10)
-                    self.report(self.head, 1, 10)
-                    path = getattr(self, side) / 'answer.txt'
-                    report = path.read_text()
-                    path.write_text(report + report if malformed == 'duplicate' else malformed)
-                    with self.assertRaises(ValueError):
-                        edit_speed.compare_rounded_step(self.base, self.head)
-
-
-class NativeCertificateTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name) / 'baseline'
-        self.head = Path(temporary.name) / 'candidate'
-        for path in (self.base, self.head):
-            path.mkdir()
+class RepeatedAnswerTests(unittest.TestCase):
+    def test_a_revision_repeats_every_byte_for_no_more_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, again = (Path(directory) / name for name in ("first", "again"))
+            for path in (first, again):
+                path.mkdir()
+                for name in edit_speed.FILES:
+                    (path / name).write_bytes(b"exact " + name.encode())
+                (path / "work.txt").write_text("10\n")
+            self.assertEqual(edit_speed.repeats(first, again, edit_speed.FILES), 10)
+            (again / "work.txt").write_text("11\n")
+            with self.assertRaisesRegex(AssertionError, "accepted work rose"):
+                edit_speed.repeats(first, again, edit_speed.FILES)
             for name in edit_speed.FILES:
-                (path / name).write_bytes(b'exact ' + name.encode())
-            write_report(path, 1, 10)
-
-    def certificate(self, path):
-        return edit_speed.native_certificate(path)
-
-    def test_the_reference_carries_the_definition_bound_beside_the_exact_answer(self):
-        write_report(self.head, 1, 10, definition=(1, 11))
-        base_answer, base_definition = self.certificate(self.base)
-        head_answer, head_definition = self.certificate(self.head)
-        self.assertEqual(base_answer, head_answer)
-        self.assertIs(base_definition, False)
-        self.assertEqual(head_definition, Fraction(1, 11))
-
-    def test_a_stated_definition_bound_must_not_rise_or_vanish(self):
-        write_report(self.base, 1, 10, definition=(1, 10))
-        _, reference = self.certificate(self.base)
-        for definition, message in (((2, 10), 'definition deviation increased'),
-                                    (ABSENT, 'definition deviation field removed'),
-                                    (None, 'definition deviation bound removed')):
-            with self.subTest(definition=definition):
-                write_report(self.head, 1, 10, definition=definition)
-                _, candidate = self.certificate(self.head)
-                with self.assertRaisesRegex(AssertionError, message):
-                    edit_speed.compare_definition_bound(reference, candidate, self.head)
-
-    def test_every_other_changed_answer_byte_still_changes_the_hash(self):
-        write_report(self.head, 1, 10, definition=(1, 11))
-        base_answer, _ = self.certificate(self.base)
-        head_answer, _ = self.certificate(self.head)
-        self.assertEqual(base_answer, head_answer)
-        for name in ('answer.step', 'mesh.txt', 'display.obj', 'names.txt',
-                     'operations.txt'):
-            with self.subTest(name=name):
-                (self.head / name).write_bytes(b'changed ' + name.encode())
-                changed, _ = self.certificate(self.head)
-                self.assertNotEqual(base_answer, changed)
-                (self.head / name).write_bytes(b'exact ' + name.encode())
-        write_report(self.head, 1, 10, faces=12, definition=(1, 11))
-        changed, _ = self.certificate(self.head)
-        self.assertNotEqual(base_answer, changed)
+                with self.subTest(name=name):
+                    (again / name).write_bytes(b"changed")
+                    with self.assertRaisesRegex(AssertionError, "exact answer changed"):
+                        edit_speed.repeats(first, again, edit_speed.FILES)
+                    (again / name).write_bytes(b"exact " + name.encode())
 
 
-class RepeatedDefinitionBoundTests(unittest.TestCase):
-    def test_a_legacy_baseline_cannot_bypass_candidate_repetitions(self):
-        bounds = edit_speed.DefinitionBounds()
-        bounds.compare(('bracket', 27), 'baseline', False, 'pair 0 baseline')
-        bounds.compare(('bracket', 27), 'candidate', Fraction(1, 10), 'pair 0 candidate')
-        bounds.compare(('bracket', 27), 'candidate', Fraction(1, 10), 'pair 1 candidate')
-        bounds.compare(('bracket', 27), 'baseline', False, 'pair 1 baseline')
-        bounds.compare(('bracket', 27), 'candidate', Fraction(1, 10), 'pair 2 candidate')
-        for definition, message in (
-                (Fraction(1, 5), 'definition deviation increased'),
-                (None, 'definition deviation bound removed'),
-                (False, 'definition deviation field removed')):
-            with self.subTest(definition=definition):
-                with self.assertRaisesRegex(AssertionError, message):
-                    bounds.compare(('bracket', 27), 'candidate', definition,
-                                   'pair 3 candidate')
-        bounds.compare(('drawing', 24), 'candidate', None, 'another answer')
+class GradedEditTests(unittest.TestCase):
+    """Two kernels under one released application."""
 
-    def test_an_absence_first_sample_cannot_exempt_later_bounds(self):
-        # Pair order alternates, so a revision's first repeated sample may state
-        # no bound: either the field is absent (a legacy revision) or it says
-        # None. Either way the first bound that revision states must latch, or
-        # a later raise or removal is compared against no bound and passes.
-        for absent in (False, None):
-            with self.subTest(absent=absent):
-                bounds = edit_speed.DefinitionBounds()
-                key = ('bracket', 27)
-                bounds.compare(key, 'candidate', absent, 'pair 0 candidate')
-                bounds.compare(key, 'candidate', Fraction(1, 10), 'pair 1 candidate')
-                bounds.compare(key, 'candidate', Fraction(1, 10), 'pair 2 candidate')
-                for definition, message in (
-                        (Fraction(1, 5), 'definition deviation increased'),
-                        (None, 'definition deviation bound removed'),
-                        (False, 'definition deviation field removed')):
-                    with self.subTest(absent=absent, definition=definition):
-                        with self.assertRaisesRegex(AssertionError, message):
-                            bounds.compare(key, 'candidate', definition, 'pair 3 candidate')
+    CLAIMS = {"status": "answered", "step": {"max_deviation": "1/1000000000", "faces": 6},
+              "marks": [], "names": {"faces": [{"origins": ["top"]}, {"origins": ["side"]}]},
+              "operations": [{"id": "cut", "operation": "boolean", "status": "answered", "marks": []}]}
+    COMMAND = {"is_error": False, "output": "", "rebuild": {}, "references": [
+        {"feature": "Sketch3", "slot": "sketch plane", "resolved": True, "repair": None}],
+        "summary": {"body": {"faces": 6, "bounding_box": {"min": [0, 0, 0], "max": [1, 2, 3]}}}}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def expect(self, rows, name, *causes):
+        found = {(row["grade"], row["cause"]) for row in rows if row["grade"] != "same"}
+        self.assertEqual(found, {(name, cause) for cause in causes})
+        self.assertEqual(bool(edit_speed.grade.judge(rows, [])), name in ("worse", "disputed", "wrong"))
+
+    def native(self, work=10, **claims):
+        sides = []
+        for name, stated, used in (("base", {}, 10), ("head", claims, work)):
+            folder = self.root / name
+            folder.mkdir(exist_ok=True)
+            (folder / "claims.json").write_text(json.dumps({**self.CLAIMS, **stated}))
+            (folder / "work.txt").write_text(f"{used}\n")
+            sides.append(folder)
+        return edit_speed.grade_native("edit/x/1", *sides, None)
+
+    def test_a_recipe_answer_is_graded_by_what_it_states(self):
+        self.expect(self.native(), "same")
+        self.expect(self.native(work=11), "worse", "more accepted work")
+        self.expect(self.native(marks=[{"code": "fit", "bound": "1"}]), "worse", "new mark fit")
+        self.expect(self.native(step={"max_deviation": "1/1000000", "faces": 6}), "worse",
+                    "larger step.max_deviation")
+        self.expect(self.native(names={"faces": [{"origins": ["top"]}]}), "worse",
+                    "no longer states names.faces[]")
+
+    def application(self, *, calls=None, command=None, drop=None):
+        sides = []
+        for name, stated, logged in (("base", self.COMMAND, self.calls((10, 1000))),
+                                     ("head", command or self.COMMAND, calls or self.calls((10, 1000)))):
+            step = self.root / name / "bracket/commands/0001"
+            step.mkdir(parents=True, exist_ok=True)
+            for file, value in (("command.json", stated), ("kernel.json", {"calls": logged})):
+                (step / file).write_text(json.dumps(value))
+            (step / "viewport.png").write_bytes(b"picture")
+            sides.append(self.root / name / "bracket")
+        if drop:
+            (sides[1] / "commands/0001" / drop).unlink()
+        comparator = mock.Mock()
+        comparator.problems.return_value = ["0001/viewport.png"] if command is None else ["0001/command.json"]
+        comparator.text.side_effect = lambda path, *_: path.read_text().replace(
+            '"rebuild": {}', '"rebuild": {"background_meshes_rebuilt": 1}').encode()
+        return edit_speed.grade_application(comparator, *sides, (), None)
+
+    @staticmethod
+    def calls(work, status=("answered", "answered")):
+        return [{**call(used), "question": question, "status": word}
+                for question, used, word in zip("ab", work, status)]
+
+    def test_each_call_is_graded_by_itself_not_by_the_sum(self):
+        # One call gets much cheaper and another 900 times dearer.
+        rows = self.application(calls=self.calls((1, 900_000)))
+        self.assertIn(("worse", "more accepted work in boolean"), [(row["grade"], row["cause"]) for row in rows])
+        # One call starts to answer and another stops.
+        before = self.calls((10, 1000), ("answered", "refused"))
+        after = self.calls((10, 1000), ("refused", "answered"))
+        rows = edit_speed.grade.grade_answers([("x", ({"calls": before}, {}), ({"calls": after}, {}), False)], None)
+        self.assertEqual({row["grade"] for row in rows}, {"better", "worse"})
+        self.assertTrue(edit_speed.grade.judge(rows, []))
+
+    def test_the_application_s_own_losses_need_an_entry(self):
+        self.expect(self.application(), "changed", "another picture in viewport.png")
+        self.expect(self.application(drop="viewport.png"), "worse", "no longer writes viewport.png")
+        self.expect(self.application(command={**self.COMMAND, "is_error": True}), "worse", "is_error now true")
+        lost = {**self.COMMAND, "references": [{**self.COMMAND["references"][0], "resolved": False}]}
+        self.expect(self.application(command=lost), "worse", "no longer references[].resolved")
+        moved = {**self.COMMAND, "summary": {"body": {"faces": 6, "bounding_box": {
+            "min": [9, 0, 0], "max": [10, 2, 3]}}}}
+        self.expect(self.application(command=moved), "disputed",
+                    "summary.body.bounding_box.min[] contradicts the old answer",
+                    "summary.body.bounding_box.max[] contradicts the old answer")
 
 
 class LiveViewportTests(unittest.TestCase):
@@ -448,14 +242,14 @@ class LiveViewportTests(unittest.TestCase):
             self.capture(path, 26, (0, 120))
             self.capture(path, 27, (-10, 130))
 
-    def capture(self, root, step, extent, *, image=b"pinned renderer", chord=0.01, points=()):
+    def capture(self, root, step, extent, *, image=b"pinned renderer", chord=0.01, points=(), preview=None):
         path = root / "commands" / f"{step:04}"
         path.mkdir(parents=True, exist_ok=True)
         positions = [[x, 0, 0] for x in extent] + list(points)
         mesh = {"positions": positions, "indices": list(range(len(positions)))}
         (path / "viewport.png").write_bytes(image)
         (path / "viewport.mesh.json").write_text(json.dumps({
-            "params": {"chord_height": chord}, "meshes": [mesh], "provisional": None}))
+            "params": {"chord_height": chord}, "meshes": [mesh], "provisional": preview}))
 
     def compare(self):
         return edit_speed.compare_display(self.base, self.head, self.probes, (27,))
@@ -486,17 +280,25 @@ class LiveViewportTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.compare()
         with mock.patch("edit_speed.subprocess.run", return_value=mock.Mock(stdout="")):
-            verified = self.compare()
-        comparator = mock.Mock()
-        comparator.problems.return_value = ["0027/viewport.png"]
-        with contextlib.redirect_stdout(io.StringIO()):
-            edit_speed.compare_application(comparator, self.base, self.head, (), verified_display=verified)
-        for changed in ("0027/answer.step", "0027/command.json", "0027/display.json", "0002/viewport.png"):
-            comparator.problems.return_value = ["0027/viewport.png", changed]
-            comparator.text.side_effect = (json.dumps({"rebuild": {"background_meshes_rebuilt": 3},
-                                                        "output": out}) for out in ("old", "new"))
-            with self.subTest(changed=changed), self.assertRaisesRegex(AssertionError, re.escape(changed)):
-                edit_speed.compare_application(comparator, self.base, self.head, (), verified_display=verified)
+            changed, rows = self.compare()
+        self.assertEqual(changed, {"0027"})
+        self.assertEqual([(row["part"], row["grade"]) for row in rows], [("edit/bracket/0027", "changed")])
+
+    def test_a_better_preview_or_a_moved_control_scene_is_graded_not_refused(self):
+        self.capture(self.base, 26, (0, 120), preview={"positions": [1]})
+        self.capture(self.head, 26, (0, 120), preview={"positions": [2]})
+        self.capture(self.head, 2, (0, 120), image=b"finer", points=([0, 1, 0],))
+        with mock.patch("edit_speed.subprocess.run", return_value=mock.Mock(stdout="")) as probe:
+            changed, rows = self.compare()
+        self.assertEqual({row["cause"] for row in rows},
+                         {"another preview mesh", "another live mesh, proved against its recipe"})
+        self.assertEqual(changed, {"0002"})
+        # The moved scene is proved like an edited one.
+        self.assertTrue(any(str(argument).endswith("0002") for argument in probe.call_args.args[0]))
+        self.capture(self.head, 26, (0, 120))
+        with mock.patch("edit_speed.subprocess.run", return_value=mock.Mock(stdout="")):
+            _, rows = self.compare()
+        self.assertTrue(edit_speed.grade.judge(rows, []))
 
     def test_drawing_checks_the_local_plate_top_not_the_world_extent(self):
         base, head = (p.with_name("drawing") for p in (self.base, self.head))
@@ -522,13 +324,7 @@ class LiveViewportTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "wrong live edit observation"):
                 edit_speed.compare_display(base, head, probes, (24,))
             capture(head, 24, 12, reverse=True)
-            verified = edit_speed.compare_display(base, head, probes, (24,))
-        comparator = mock.Mock()
-        comparator.problems.return_value = ["0024/viewport.png"]
-        with contextlib.redirect_stdout(io.StringIO()):
-            edit_speed.compare_application(comparator, base, head, (), verified_display=verified)
-            with self.assertRaisesRegex(AssertionError, "0024/viewport.png"):
-                edit_speed.compare_application(comparator, base, head, ())
+            self.assertEqual(edit_speed.compare_display(base, head, probes, (24,))[0], {"0024"})
 
 
 class ApplicationComparisonTests(unittest.TestCase):
@@ -542,10 +338,6 @@ class ApplicationComparisonTests(unittest.TestCase):
             comparator.problems.return_value = ["protocol.json"]
             with self.assertRaisesRegex(AssertionError, "protocol.json"):
                 edit_speed.compare_application(comparator, before, after, ())
-
-            comparator.problems.return_value = ["0001/viewport.png"]
-            with self.assertRaisesRegex(AssertionError, "display proof belongs to a different scenario"):
-                edit_speed.compare_application(comparator, before, after, (), verified_display={"0001"})
 
 
 class PerfLookupTests(unittest.TestCase):

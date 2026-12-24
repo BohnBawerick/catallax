@@ -7,7 +7,7 @@ Replay a corpus, resume interrupted work and compare main against a candidate wi
 - `replay.workers`: fresh 1, 2 and 4 worker runs agree.
 - `replay.cache`: repeated build/question keys reuse validated artifacts.
 - `replay.resume`: complete cases survive interruption.
-- `replay.diff`: manifests and strict STEP bytes expose regressions.
+- `replay.diff`: manifests and strict STEP bytes expose what differs.
 - [Explicit baseline reuse](../../scripts/baseline-reuse.md): opt-in strict six-run qualification; only a revalidated earlier fresh qualified baseline triplet may be reused, while candidate 1/2/4 stays fresh.
 
 ## How to get to it (user POV)
@@ -22,7 +22,7 @@ Preconditions: built main/candidate binaries, runtime corpus path `INPUT`, exter
 - Compare: `control-catallax.py compare "$PROOF/one/run.json" "$PROOF/two/run.json" --json`. Require `equal: true`; repeat for four workers.
 - Cache: repeat the first command. Require cache hits and unchanged artifact hashes. Use a different binary to confirm the cache key changes.
 - Resume: interrupt a longer run after complete cases appear, then repeat its command. Require complete cases reused and interrupted cases recomputed.
-- Candidate: run the same ordered corpus with the candidate binary, then compare the two `run.json` files. A changed STEP byte must fail even if the manifest is unchanged.
+- Candidate: run the same ordered corpus with the candidate binary, then compare the two `run.json` files. `compare` reports every differing byte, which is what determinism checks need. Between revisions a difference is graded, not rejected: see [replacing older methods](../../../../../docs/BUILDING.md#replacing-older-methods).
 
 ## Gotchas
 

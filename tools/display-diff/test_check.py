@@ -19,7 +19,6 @@ class DifferentialComparison(unittest.TestCase):
         root = Path(directory.name)
         self.main = root / "main.jsonl"
         self.candidate = root / "candidate.jsonl"
-        self.pins = root / "pins.jsonl"
         self.key = ["catallax-features", "saddle_fillets", "case", "mesh_body_impl", "options", 1]
         self.old = {"key": self.key, "sha256": "a" * 64, "carriers": "saddle", "work": None}
         self.new = {**self.old, "sha256": "b" * 64, "work": [44, 0, 0, 0]}
@@ -30,32 +29,14 @@ class DifferentialComparison(unittest.TestCase):
     def write(path, row):
         path.write_text(json.dumps(row) + "\n")
 
-    def compare_quietly(self, pins=None):
+    def compare_quietly(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            return compare(self.main, self.candidate, pins)
+            return compare(self.main, self.candidate)
 
-    def test_requires_exact_pins_for_result_and_accounting_changes(self):
-        def digest(row):
-            return hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-
-        self.write(self.pins, {
-            "key": self.key,
-            "reason": "new saddle display",
-            "main_sha256": digest(self.old),
-            "candidate_sha256": digest(self.new),
-        })
+    def test_worker_captures_must_match_exactly(self):
         self.assertTrue(self.compare_quietly())
-        self.assertFalse(self.compare_quietly(self.pins))
-        for row in ({**self.new, "work": [45, 0, 0, 0]}, self.old):
-            self.write(self.candidate, row)
-            self.assertTrue(self.compare_quietly(self.pins))
-
-    def test_rejects_legacy_exception_records(self):
-        self.write(self.pins, {
-            "key": self.key, "reason": "new saddle display", "main": self.old, "candidate": self.new,
-        })
-        with self.assertRaisesRegex(ValueError, "invalid exception"):
-            self.compare_quietly(self.pins)
+        self.write(self.candidate, self.old)
+        self.assertFalse(self.compare_quietly())
 
     def test_unmeasured_work_differs_from_measured_zero(self):
         self.write(self.candidate, {**self.old, "work": [0, 0, 0, 0]})
@@ -97,7 +78,8 @@ class DisplayGate(unittest.TestCase):
         self.main, self.head = root / "main", root / "head"
         self.main.mkdir()
         self.head.mkdir()
-        self.pins = root / "exceptions.jsonl"
+        self.trade_offs = root / "trade-offs.json"
+        self.base_trade_offs = root / "base-trade-offs.json"
         self.key = ["catallax-mesh", "native_boundaries", "triangle", "mesh_body_impl", "options", 1]
         self.old = self.mesh(1.0)
         self.write(self.main / "1.jsonl", self.old)
@@ -117,9 +99,11 @@ class DisplayGate(unittest.TestCase):
         for workers in (1, 4):
             self.write(self.head / f"{workers}.jsonl", row)
 
-    def pin(self, row):
-        self.write(self.pins, {"key": self.key, "reason": "move one vertex",
-                               "main_sha256": self.old["sha256"], "candidate_sha256": row["sha256"]})
+    def accept(self, path, cause):
+        path.write_text(json.dumps({"format": "catallax-trade-offs/1", "entries": [{
+            "cause": cause, "gained": "one sphere ring now draws", "gained_parts": 1,
+            "lost": "this triangle is refused", "why": "the planted case",
+            "lost_parts": ["display/catallax-mesh::native_boundaries::triangle::mesh_body_impl"]}]}))
 
     @staticmethod
     def cli(*args, stdin=None):
@@ -129,53 +113,38 @@ class DisplayGate(unittest.TestCase):
     def gate(self, *flags):
         return self.cli("compare", self.main, self.head, "--gate", *flags)
 
-    def test_one_moved_vertex_needs_a_pin_for_that_digest_pair(self):
+    def test_a_moved_vertex_passes_and_is_listed(self):
         # The seed main capture predates outcome metadata; its digest is still comparable.
         legacy = {key: value for key, value in self.old.items() if key != "refused"}
         self.write(self.main / "1.jsonl", {**legacy, "format": 1})
-        moved = self.mesh(1.01)
-        self.candidate(moved)
+        self.candidate(self.mesh(1.01))
+        accepted = self.gate()
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        self.assertIn("| changed | different display result: mesh_body_impl | 1 |", accepted.stdout)
+
+    def test_a_new_refusal_needs_an_entry_this_change_adds(self):
+        self.candidate({**self.old, "sha256": "e" * 64, "refused": True})
         rejected = self.gate()
         self.assertEqual(rejected.returncode, 1, rejected.stderr)
-        self.assertIn("unlisted digest change", rejected.stdout)
-        self.pin(moved)
-        accepted = self.gate("--exceptions", self.pins)
+        self.assertIn("unexplained worse: display now refused: mesh_body_impl", rejected.stdout)
+        self.accept(self.trade_offs, "display now refused: mesh_body_impl")
+        accepted = self.gate("--trade-offs", self.trade_offs)
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
-        self.assertIn("1 listed changes", accepted.stdout)
-        self.candidate(self.mesh(1.02))
-        rejected = self.gate("--exceptions", self.pins)
+        # The same entry already on main explained an earlier loss, not this one.
+        self.accept(self.base_trade_offs, "display now refused: mesh_body_impl")
+        rejected = self.gate("--trade-offs", self.trade_offs, "--base-trade-offs", self.base_trade_offs)
         self.assertEqual(rejected.returncode, 1, rejected.stderr)
 
-    def test_pin_cannot_waive_a_new_refusal(self):
-        refusal = {**self.old, "sha256": "e" * 64, "refused": True}
-        self.candidate(refusal)
-        self.pin(refusal)
-        rejected = self.gate("--exceptions", self.pins)
-        self.assertEqual(rejected.returncode, 1, rejected.stderr)
-        self.assertIn("new refusal", rejected.stdout)
-
-    def test_pin_cannot_waive_a_worker_difference(self):
-        moved = self.mesh(1.01)
-        self.write(self.head / "1.jsonl", moved)
-        self.pin(moved)
-        rejected = self.gate("--exceptions", self.pins)
+    def test_a_worker_difference_always_fails(self):
+        self.write(self.head / "1.jsonl", self.mesh(1.01))
+        rejected = self.gate()
         self.assertEqual(rejected.returncode, 1, rejected.stderr)
         self.assertIn("worker difference", rejected.stdout)
 
-    def test_worker_matched_work_change_needs_no_pin(self):
+    def test_worker_matched_work_change_is_no_change(self):
         self.candidate({**self.old, "work": [30, 0, 2, 0]})
         accepted = self.gate()
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
-
-    def test_old_pins_neither_fail_unchanged_meshes_nor_authorize_new_changes(self):
-        self.pin(self.mesh(1.01))
-        flags = ("--exceptions", self.pins, "--baseline-exceptions", self.pins)
-        accepted = self.gate(*flags)
-        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
-        self.candidate(self.mesh(1.01))
-        rejected = self.gate(*flags)
-        self.assertEqual(rejected.returncode, 1, rejected.stderr)
-        self.assertIn("unlisted digest change", rejected.stdout)
 
     def test_selector_skips_non_display_paths_but_detects_display_code_and_suites(self):
         docs = "ROADMAP.md\0crates/catallax-step/src/writer.rs\0"

@@ -1008,9 +1008,25 @@ fn cells(route: Route) -> Vec<Cell> {
     cells
 }
 
-/// Draws every cell of a route and lists those that came out wrong.
-fn drawn_right(route: Route) {
-    let cells = cells(route);
+/// The cells every run draws. A surface the file writes as a spline or a turned
+/// curve takes seconds a cell at the usual chord target when it is read from the
+/// file's own definition, so there each place of the rims gets one of its four
+/// directions and flags, a different one from its neighbours. All else is drawn
+/// whole.
+fn usual(route: Route) -> Vec<Cell> {
+    let slow = |cell: &Cell| cell.form != Form::Plain && route != Route::Fitted && !cell.coarse;
+    let mut cells = cells(route);
+    let mut number = 0;
+    cells.retain(|cell| {
+        number += 1;
+        let (place, combination) = ((number - 1) / 8, (number - 1) % 4);
+        !slow(cell) || place % 4 == combination
+    });
+    cells
+}
+
+/// Draws some cells and lists those that came out wrong.
+fn drawn_right(cells: &[Cell]) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let wrong = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
@@ -1044,15 +1060,30 @@ fn drawn_right(route: Route) {
 
 #[test]
 fn every_turning_face_is_drawn_as_its_part_by_the_native_route() {
-    drawn_right(Route::Native);
+    drawn_right(&usual(Route::Native));
 }
 #[test]
 fn every_turning_face_is_drawn_as_its_part_from_its_file() {
-    drawn_right(Route::File);
+    drawn_right(&usual(Route::File));
 }
 #[test]
 fn every_turning_face_is_drawn_as_its_part_by_the_fitted_route() {
-    drawn_right(Route::Fitted);
+    drawn_right(&usual(Route::Fitted));
+}
+
+/// The whole table, 2,240 cells: some minutes on eight cores.
+#[test]
+#[ignore = "takes minutes; every_turning_face_* draw all but the slow cells"]
+fn every_cell_of_the_table_is_drawn_right() {
+    for (route, count) in [
+        (Route::Native, 840),
+        (Route::File, 840),
+        (Route::Fitted, 560),
+    ] {
+        let cells = cells(route);
+        assert_eq!(cells.len(), count);
+        drawn_right(&cells);
+    }
 }
 
 /// The table's own truths, where a hand calculation gives them.

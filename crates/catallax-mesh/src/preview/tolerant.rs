@@ -716,10 +716,57 @@ fn request_splits(
     Ok(())
 }
 
+/// Where along `axis` to cut a band whose first rim starts at `start`, so that
+/// the seam runs clear of the band's own holes. The first rim's start serves
+/// when no hole spans it. Otherwise the seam goes through the middle of the
+/// widest stretch no hole spans, and each hole moves by whole turns to lie
+/// between the seam and its copy one turn on. Holes that leave no stretch free
+/// keep the start.
+fn clear_of_holes(start: f64, axis: usize, period: f64, holes: &mut [Vec<Node>]) -> f64 {
+    let spans: Vec<[f64; 2]> = holes
+        .iter()
+        .map(|hole| {
+            hole.iter()
+                .map(|node| node.uv[axis])
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], u| {
+                    [low.min(u), high.max(u)]
+                })
+        })
+        .collect();
+    let past = |from: f64, u: f64| (u - from).rem_euclid(period);
+    let spanned = |u: f64| spans.iter().any(|[low, high]| past(*low, u) <= high - low);
+    if !spanned(start) {
+        return start;
+    }
+    // A free stretch starts where a hole ends and runs to the next hole.
+    let widest = spans
+        .iter()
+        .map(|[_, end]| {
+            let width = spans
+                .iter()
+                .map(|[low, _]| past(*end, *low))
+                .fold(period, f64::min);
+            (width, end + width * 0.5)
+        })
+        .filter(|(width, middle)| *width > 0.0 && !spanned(*middle))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, cut)) = widest else {
+        return start;
+    };
+    for (hole, [low, _]) in holes.iter_mut().zip(&spans) {
+        let shift = -((low - cut) / period).floor() * period;
+        for node in hole {
+            node.uv[axis] += shift;
+        }
+    }
+    cut
+}
+
 // Cut two noncontractible rims along one common source-parameter seam. The
 // additional cut nodes are display samples, not new pickable B-rep edges.
 fn cut_band(
     mut rims: Vec<Vec<Node>>,
+    holes: &mut [Vec<Node>],
     carrier: &Carrier,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
@@ -744,7 +791,11 @@ fn cut_band(
     if !period.is_finite() || period == 0.0 {
         return Err(failure("periodic rim has no finite winding"));
     }
-    let cut = rims[0][0].uv[axis];
+    let start = rims[0][0].uv[axis];
+    let cut = clear_of_holes(start, axis, period, holes);
+    // A coarse pass cuts each rim at its nearest station, unless the seam had
+    // to move into a stretch that may be narrower than a station.
+    let at_stations = grid.is_some() && cut.to_bits() == start.to_bits();
     for rim in &mut rims {
         let winding = delta(rim);
         if (winding[axis].abs() - period).abs() > period * 1e-6
@@ -755,7 +806,7 @@ fn cut_band(
         if winding[axis] < 0.0 {
             rim.reverse();
         }
-        if grid.is_some() {
+        if at_stations {
             rim.pop();
             let distance = |node: &Node| {
                 let delta = (node.uv[axis] - cut) / period;
@@ -1415,7 +1466,16 @@ fn build_once(
                     (Err(reason), _) => return Err(reason),
                 });
             } else if !winding.is_empty() {
-                loops.push(cut_band(winding, &carrier, mesh, &face_options, dec, grid)?);
+                let ring = cut_band(
+                    winding,
+                    &mut loops,
+                    &carrier,
+                    mesh,
+                    &face_options,
+                    dec,
+                    grid,
+                )?;
+                loops.push(ring);
             }
             let first = loops
                 .first()

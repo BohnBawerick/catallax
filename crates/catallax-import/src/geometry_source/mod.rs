@@ -365,6 +365,28 @@ impl RetainedGeometry {
         crate::recognize::source_curve(&self.source.graph, self.entity, &self.length_mm, dec)
     }
 
+    /// The curve an exact build takes, where this reader has one.
+    pub(crate) fn built_curve(&self, dec: &Decider) -> Result<crate::Curve, ImportRefusal> {
+        crate::recognize::built_curve(&self.source.graph, self.entity, &self.length_mm, dec)
+    }
+
+    /// The surface an exact build takes, and whether its normal is opposite to
+    /// the written one's.
+    pub(crate) fn built_surface(
+        &self,
+        loops: &[crate::FaceLoop],
+        dec: &Decider,
+    ) -> Result<(crate::Surface, bool), ImportRefusal> {
+        crate::recognize::built_surface(
+            &self.source.graph,
+            self.entity,
+            loops,
+            &self.length_mm,
+            self.body,
+            dec,
+        )
+    }
+
     pub(crate) fn recognized_surface(
         &self,
         loops: &[crate::FaceLoop],

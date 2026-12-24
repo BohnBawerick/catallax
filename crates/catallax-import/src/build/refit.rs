@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Rational, Real, Sign};
 use catallax_shapes::{Circle, Curve as GeomCurve, Cylinder, Line, Plane, Surface as Carrier};
 
-use super::derived::{Derived, gap};
+use super::derived::{Derived, gap, meeting};
 use super::{chains, check_on_surface, on_written_curve, point, vector};
 use crate::exact::{cross, dot, is_zero, sub};
 use crate::gap::sqrt_enclosure;
@@ -237,9 +237,91 @@ struct Work<'f> {
     edges: Vec<Vec<&'f OrientedEdge>>,
     users: Users<'f>,
     fits: Vec<Fit>,
+    /// Written vertices no carrier is held to: they are placed where their
+    /// edges and faces meet instead.
+    loose: BTreeSet<&'f Vec3>,
 }
 
-impl Work<'_> {
+impl<'f> Work<'f> {
+    /// The vertices among a face's edges that its carrier is held to.
+    fn firm(&self, edges: &[&'f OrientedEdge]) -> Vec<&'f Vec3> {
+        let mut points = vertices(edges);
+        points.retain(|p| !self.loose.contains(p));
+        points
+    }
+
+    /// Fits a flat whose firm vertices are not in one plane. Three faces place a
+    /// corner wherever they go, so such corners come loose. A corner of more
+    /// faces is only there by its written place, so the flat goes through
+    /// those. When it cannot, it stays as written and all its corners come
+    /// loose.
+    fn fit_anchored(&mut self, face: usize, written: &Placement, mut points: Vec<&'f Vec3>) {
+        let faces_at = |p: &Vec3| {
+            self.edges
+                .iter()
+                .filter(|edges| {
+                    edges
+                        .iter()
+                        .any(|edge| edge.start.point == *p || edge.end.point == *p)
+                })
+                .count()
+        };
+        points.sort_by_cached_key(|p| std::cmp::Reverse(faces_at(p)));
+        // The fewest corners, most tied ones first, that turn the flat.
+        let fit = (3..=points.len())
+            .find(|&count| {
+                let [first, second, rest @ ..] = &points[..count] else {
+                    return false;
+                };
+                let side = sub(second, first);
+                rest.iter().any(|p| !is_zero(&cross(&side, &sub(p, first))))
+            })
+            .and_then(|count| fit_plane(written, &points[..count]));
+        let off: Vec<&'f Vec3> = match &fit {
+            Some(Fit::Plane { origin, normal }) => points
+                .iter()
+                .copied()
+                .filter(|p| !dot(&sub(p, origin), normal).is_zero())
+                .collect(),
+            _ => Vec::new(),
+        };
+        match fit {
+            Some(fit) if !off.is_empty() && off.iter().all(|p| faces_at(p) == 3) => {
+                self.fits[face] = fit;
+                self.loose.extend(off);
+            }
+            _ => self.loose.extend(points),
+        }
+    }
+
+    /// Fits every flat and cylinder through its firm vertices. A flat or
+    /// cylinder that no carrier fits stays as written and its vertices come
+    /// loose, which may let its neighbours stay too, so the fit starts again.
+    fn fit(&mut self, dec: &mut Decider) -> Option<()> {
+        loop {
+            let before = self.loose.len();
+            for i in 0..self.faces.len() {
+                let Surface::Plane(p) = &self.faces[i].surface else {
+                    continue;
+                };
+                let points = self.firm(&self.edges[i]);
+                dec.charge_work(1 + points.len() as u64).ok()?;
+                self.fits[i] = Fit::Written;
+                if points.is_empty() {
+                    continue;
+                }
+                match fit_plane(p, &points) {
+                    Some(fit) => self.fits[i] = fit,
+                    None => self.fit_anchored(i, p, points),
+                }
+            }
+            self.fit_cylinders(dec)?;
+            if self.loose.len() == before {
+                return Some(());
+            }
+        }
+    }
+
     /// The normal of a flat after the refit.
     fn normal(&self, face: usize) -> Option<&Vec3> {
         match (&self.fits[face], &self.faces[face].surface) {
@@ -292,10 +374,12 @@ impl Work<'_> {
             dec.charge_work(group.len() as u64).ok()?;
             let together = self.fit_group(&group, p, r);
             for k in group {
-                self.fits[k] = match &together {
-                    Some(fit) => fit.clone(),
-                    None => self.fit_group(&[k], p, r)?,
-                };
+                let fit = together.clone().or_else(|| self.fit_group(&[k], p, r));
+                self.fits[k] = fit.unwrap_or_else(|| {
+                    let points = self.firm(&self.edges[k]);
+                    self.loose.extend(points);
+                    Fit::Written
+                });
                 fitted[k] = true;
             }
         }
@@ -310,7 +394,12 @@ impl Work<'_> {
         let mut parallel = Vec::new();
         for edge in &edges {
             match &edge.curve {
-                Curve::Line(..) => parallel.push(sub(&edge.end.point, &edge.start.point)),
+                Curve::Line(..) => {
+                    if self.held_to(edge) {
+                        parallel.push(sub(&edge.end.point, &edge.start.point));
+                    }
+                }
+                Curve::Ellipse(..) | Curve::Hyperbola(..) => {}
                 _ => parallel.extend(
                     self.users[edge.edge.as_str()]
                         .1
@@ -319,7 +408,16 @@ impl Work<'_> {
                 ),
             }
         }
-        fit_cylinder(p, r, &vertices(&edges), &parallel)
+        let points = self.firm(&edges);
+        if points.is_empty() {
+            return Some(Fit::Written);
+        }
+        fit_cylinder(p, r, &points, &parallel)
+    }
+
+    /// Whether both ends of an edge are firm.
+    fn held_to(&self, edge: &OrientedEdge) -> bool {
+        !self.loose.contains(&edge.start.point) && !self.loose.contains(&edge.end.point)
     }
 
     /// The line through an edge's vertices, proved on every face that uses it.
@@ -507,12 +605,14 @@ fn feature2(faces: &[Face]) -> Option<Rational> {
 
 /// Refits a solid's flats and cylinders through its written vertices, moving
 /// no face by more than the file's `stated` tolerance, of which a cleanup has
-/// already used `moved_before`. `None` when nothing misses, when a miss is of
-/// another kind, or when anything is left unproved.
+/// already used `moved_before`. With `placed`, an edge or vertex that no
+/// refitted face holds goes where its faces and edges meet. `None` when nothing
+/// misses, when a miss is of another kind, or when anything is left unproved.
 pub(crate) fn refit(
     solid: &Solid,
     stated: &Rational,
     moved_before: &Rational,
+    placed: bool,
     dec: &mut Decider,
 ) -> Option<Refit> {
     let faces = solid.faces.as_slice();
@@ -521,6 +621,7 @@ pub(crate) fn refit(
         edges: Vec::new(),
         users: BTreeMap::new(),
         fits: vec![Fit::Written; faces.len()],
+        loose: BTreeSet::new(),
     };
     for (i, face) in faces.iter().enumerate() {
         if matches!(face.surface, Surface::BSpline(_) | Surface::Retained(_)) {
@@ -529,8 +630,11 @@ pub(crate) fn refit(
         let edges = boundary(face).ok()?;
         dec.charge_work(1 + edges.len() as u64).ok()?;
         for &edge in &edges {
-            if !matches!(edge.curve, Curve::Line(..) | Curve::Circle(..)) {
-                return None;
+            // Only a flat or cylinder can be moved to a conic's written ends.
+            if matches!(edge.curve, Curve::Ellipse(..) | Curve::Hyperbola(..))
+                && !matches!(face.surface, Surface::Plane(_) | Surface::Cylinder(..))
+            {
+                work.loose.extend([&edge.start.point, &edge.end.point]);
             }
             let users = &mut work.users.entry(&edge.edge).or_insert((edge, Vec::new())).1;
             if !users.contains(&i) {
@@ -539,34 +643,40 @@ pub(crate) fn refit(
         }
         work.edges.push(edges);
     }
-    for (i, face) in faces.iter().enumerate() {
-        if let Surface::Plane(p) = &face.surface {
-            let points = vertices(&work.edges[i]);
-            if !points.is_empty() {
-                work.fits[i] = fit_plane(p, &points)?;
-            }
-        }
-    }
-    work.fit_cylinders(dec)?;
+    work.fit(dec)?;
 
     let mut curves = BTreeMap::new();
+    // Each edge proved on both its faces, as written or as rebuilt here. The
+    // rest are placed where their faces meet.
+    let mut held: BTreeMap<&str, Option<GeomCurve>> = BTreeMap::new();
     let mut moved: BTreeMap<usize, Rational> = BTreeMap::new();
     for (&name, (edge, users)) in &work.users {
         dec.charge_work(1).ok()?;
-        let kept = users.iter().all(|&i| {
-            matches!(work.fits[i], Fit::Written) && check_on_surface(&faces[i], edge).is_ok()
-        }) && on_written_curve(&edge.curve, &edge.start.point)
+        let straight = matches!(edge.curve, Curve::Line(..) | Curve::Circle(..));
+        let placed = straight
+            && users.iter().all(|&i| {
+                matches!(work.fits[i], Fit::Written) && check_on_surface(&faces[i], edge).is_ok()
+            });
+        let ends = on_written_curve(&edge.curve, &edge.start.point)
             && on_written_curve(&edge.curve, &edge.end.point);
-        if kept {
+        if placed && (ends || !work.held_to(edge)) {
+            held.insert(name, None);
+            continue;
+        }
+        if !work.held_to(edge) {
             continue;
         }
         let (curve, movement) = match &edge.curve {
-            Curve::Line(origin, direction) => (
-                work.line(edge, direction, users)?,
-                line_movement(edge, origin, direction),
-            ),
+            Curve::Line(origin, direction) => {
+                let Some(curve) = work.line(edge, direction, users) else {
+                    continue;
+                };
+                (curve, line_movement(edge, origin, direction))
+            }
             Curve::Circle(p, r) => {
-                let built = work.circle(edge, p, r, users)?;
+                let Some(built) = work.circle(edge, p, r, users) else {
+                    continue;
+                };
                 let movement = circle_movement(p, r, &built);
                 let curve = GeomCurve::Circle(Circle {
                     center: point(&built.origin),
@@ -576,8 +686,9 @@ pub(crate) fn refit(
                 });
                 (curve, movement)
             }
-            _ => return None,
+            _ => continue,
         };
+        held.insert(name, Some(curve.clone()));
         curves.insert(name.to_owned(), curve);
         for &i in users {
             let most = moved.entry(i).or_insert_with(Rational::zero);
@@ -609,6 +720,35 @@ pub(crate) fn refit(
         surfaces.insert(face.name.clone(), carrier);
         moved.entry(i).or_insert_with(Rational::zero);
     }
+    let mut points = BTreeMap::new();
+    let mut sections = BTreeMap::new();
+    if held.len() < work.users.len() || !work.loose.is_empty() {
+        if !placed {
+            return None;
+        }
+        let mut carriers = meeting::carriers(faces)?;
+        for (carrier, face) in carriers.iter_mut().zip(faces) {
+            if let Some(refitted) = surfaces.get(&face.name) {
+                *carrier = refitted.clone();
+            }
+        }
+        let given = meeting::Given {
+            faces,
+            carriers,
+            held,
+        };
+        let rebuilt = meeting::rebuild(given, dec).ok()??;
+        for (name, distance) in &rebuilt.moved {
+            for &i in &work.users[name.as_str()].1 {
+                let most = moved.entry(i).or_insert_with(Rational::zero);
+                *most = most.clone().max(distance.clone());
+            }
+        }
+        surfaces.extend(rebuilt.derived.surfaces);
+        curves.extend(rebuilt.derived.curves);
+        points = rebuilt.derived.points;
+        sections = rebuilt.derived.sections;
+    }
     if moved.is_empty() {
         return None;
     }
@@ -638,9 +778,11 @@ pub(crate) fn refit(
     let names: BTreeSet<String> = moved.keys().map(|&i| faces[i].name.clone()).collect();
     Some(Refit {
         derived: Derived {
-            points: BTreeMap::new(),
+            points,
             surfaces,
             curves,
+            sections,
+            whole: true,
             faces: names,
         },
         tolerances,

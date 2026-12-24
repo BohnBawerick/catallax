@@ -76,6 +76,9 @@ pub enum Surface {
     Sphere(Placement, Rational),
     /// `TOROIDAL_SURFACE` with major and minor radius.
     Torus(Placement, Rational, Rational),
+    /// The outer part of a ring that touches or crosses itself: a
+    /// `DEGENERATE_TOROIDAL_SURFACE` whose major radius is at most its minor.
+    TorusSheet(Placement, Rational, Rational),
     /// Exact finite B-spline source data, without a solid certificate.
     BSpline(StepSplineSurface),
 }
@@ -101,6 +104,9 @@ pub enum Curve {
     Circle(Placement, Rational),
     /// `ELLIPSE` with semi-axes along the reference direction and perpendicular to it.
     Ellipse(Placement, Rational, Rational),
+    /// `HYPERBOLA`: the branch that opens along the reference direction, with
+    /// its semi-axes along that direction and perpendicular to it.
+    Hyperbola(Placement, Rational, Rational),
     /// Exact finite B-spline source data.
     BSpline(StepSplineCurve),
 }
@@ -158,7 +164,32 @@ pub struct Face {
     pub loops: Vec<FaceLoop>,
 }
 
+impl Curve {
+    /// The same line or conic run the other way.
+    fn reversed(self) -> Self {
+        let turned = |mut p: Placement| {
+            p.axis = p.axis.map(|c| -c);
+            p
+        };
+        match self {
+            Self::Line(origin, direction) => Self::Line(origin, direction.map(|c| -c)),
+            Self::Circle(p, r) => Self::Circle(turned(p), r),
+            Self::Ellipse(p, a, b) => Self::Ellipse(turned(p), a, b),
+            Self::Hyperbola(p, a, b) => Self::Hyperbola(turned(p), a, b),
+            kept @ (Self::BSpline(_) | Self::Retained(_)) => kept,
+        }
+    }
+}
+
 impl Face {
+    /// Turns the face to look the other way.
+    pub(crate) fn reverse(&mut self) {
+        self.same_sense = !self.same_sense;
+        for bound in &mut self.loops {
+            bound.orientation = !bound.orientation;
+        }
+    }
+
     /// The index of the face's outer bound. STEP's `FACE_OUTER_BOUND` is
     /// optional, and Catallax's own exporter writes every bound as `FACE_BOUND`.
     /// A face that declares no outer bound and has only one takes that one, as
@@ -225,13 +256,31 @@ impl Face {
     }
 }
 
-/// One `MANIFOLD_SOLID_BREP` with its closed shell.
+/// One `MANIFOLD_SOLID_BREP` with its closed shell, or a `BREP_WITH_VOIDS`
+/// with its outer shell and the shells of its hollows.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Solid {
     /// Entity name of the solid.
     pub name: String,
-    /// Faces of the shell in file order.
+    /// Faces of the outer shell in file order, then of each hollow's shell.
+    /// Every face looks out of the material.
     pub faces: Vec<Face>,
+    /// Where in `faces` each hollow's shell starts. Empty for a solid with one
+    /// shell.
+    pub voids: Vec<usize>,
+}
+
+impl Solid {
+    /// The faces of each shell, the outer one first.
+    pub fn shells(&self) -> impl Iterator<Item = &[Face]> {
+        let starts = std::iter::once(0).chain(self.voids.iter().copied());
+        let ends = self
+            .voids
+            .iter()
+            .copied()
+            .chain(std::iter::once(self.faces.len()));
+        starts.zip(ends).map(|(start, end)| &self.faces[start..end])
+    }
 }
 
 /// A shell in a surface model. Closure is a source declaration, not material.
@@ -296,11 +345,53 @@ pub fn read_step(bytes: &[u8]) -> Result<StepFile, ImportRefusal> {
 /// Spline data do not acquire incidence or solid proofs through recognition.
 pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, ImportRefusal> {
     let graph = parse(bytes)?;
-    read_graph(&graph, dec)
+    Reader::new(&graph, dec)?.file()
 }
 
+/// Reads only what the checked and numerical admissions take.
 pub(crate) fn read_graph(graph: &Graph, dec: &Decider) -> Result<StepFile, ImportRefusal> {
-    Reader::new(graph, dec)?.file()
+    let reader = Reader {
+        built: false,
+        ..Reader::new(graph, dec)?
+    };
+    reader.file()
+}
+
+/// One curve as an exact build takes it.
+pub(crate) fn built_curve(
+    graph: &Graph,
+    id: u64,
+    scale: &Rational,
+    dec: &Decider,
+) -> Result<Curve, ImportRefusal> {
+    Reader {
+        g: graph,
+        scale: scale.clone(),
+        dec,
+        body: None,
+        built: true,
+    }
+    .curve(id)
+}
+
+/// One face's surface as an exact build takes it, and whether its normal is
+/// opposite to the written surface's.
+pub(crate) fn built_surface(
+    graph: &Graph,
+    id: u64,
+    loops: &[FaceLoop],
+    scale: &Rational,
+    body: Option<u64>,
+    dec: &Decider,
+) -> Result<(Surface, bool), ImportRefusal> {
+    Reader {
+        g: graph,
+        scale: scale.clone(),
+        dec,
+        body,
+        built: true,
+    }
+    .face_surface(id, loops)
 }
 
 pub(crate) fn source_length_scale(graph: &Graph, dec: &Decider) -> Result<Rational, ImportRefusal> {
@@ -317,6 +408,7 @@ pub(crate) fn source_curve(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .curve(id)
 }
@@ -331,6 +423,7 @@ pub(crate) fn source_placement(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .placement(id)
 }
@@ -346,6 +439,7 @@ pub(crate) fn source_revolution(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .revolution_source(id)
 }
@@ -361,6 +455,7 @@ pub(crate) fn source_axial_ellipse(
         scale: scale.clone(),
         dec,
         body: None,
+        built: false,
     }
     .axial_ellipse(id)
 }
@@ -380,6 +475,7 @@ pub(crate) fn source_surface(
         scale: scale.clone(),
         dec,
         body,
+        built: false,
     };
     if reader
         .entity(id)?
@@ -411,6 +507,9 @@ struct Reader<'a> {
     dec: &'a Decider,
     /// The model being read. Its representation context sets the plane-angle unit.
     body: Option<u64>,
+    /// Whether geometry that only an exact build can place is read too. The
+    /// checked and numerical admissions keep it as its source carrier.
+    built: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -420,6 +519,7 @@ impl<'a> Reader<'a> {
             scale: length_scale(g, dec)?,
             dec,
             body: None,
+            built: true,
         })
     }
 
@@ -430,6 +530,7 @@ impl<'a> Reader<'a> {
             scale: self.scale.clone(),
             dec: self.dec,
             body: Some(body),
+            built: self.built,
         }
     }
 
@@ -455,6 +556,9 @@ impl<'a> Reader<'a> {
         for (&id, e) in self.g {
             match e.type_name() {
                 "MANIFOLD_SOLID_BREP" => solids.push(self.for_body(id).solid(id)?),
+                "BREP_WITH_VOIDS" if self.built => {
+                    solids.push(self.for_body(id).hollow_solid(id)?);
+                }
                 "SHELL_BASED_SURFACE_MODEL" => {
                     surface_models.push(self.for_body(id).surface_model(id)?);
                 }
@@ -478,7 +582,8 @@ impl<'a> Reader<'a> {
                             | "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
                             | "ITEM_DEFINED_TRANSFORMATION"
                     ) || name == "FACE_BASED_SURFACE_MODEL"
-                        || unsupported_solid_model(name)
+                        || (unsupported_solid_model(name)
+                            && !(self.built && name == "BREP_WITH_VOIDS"))
                 }) {
                     return Err(unsupported(id, entity));
                 }
@@ -523,15 +628,44 @@ impl<'a> Reader<'a> {
 
     fn solid(&self, id: u64) -> Result<Solid, ImportRefusal> {
         let args = self.args(id, "MANIFOLD_SOLID_BREP")?;
-        let shell = reference(args, 1)?;
-        let faces = self.args(shell, "CLOSED_SHELL")?;
-        let mut out = Vec::new();
-        for face in ref_list(faces, 1)? {
-            out.push(self.face(face)?);
+        Ok(Solid {
+            name: format!("#{id}"),
+            faces: self.closed_shell(reference(args, 1)?)?,
+            voids: Vec::new(),
+        })
+    }
+
+    fn closed_shell(&self, id: u64) -> Result<Vec<Face>, ImportRefusal> {
+        ref_list(self.args(id, "CLOSED_SHELL")?, 1)?
+            .into_iter()
+            .map(|face| self.face(face))
+            .collect()
+    }
+
+    /// A solid with hollows. The file turns each hollow's shell with an
+    /// `ORIENTED_CLOSED_SHELL`, so its faces look out of the material too.
+    fn hollow_solid(&self, id: u64) -> Result<Solid, ImportRefusal> {
+        let args = self.args(id, "BREP_WITH_VOIDS")?;
+        let mut faces = self.closed_shell(reference(args, 1)?)?;
+        let mut voids = Vec::new();
+        for shell in ref_list(args, 2)? {
+            voids.push(faces.len());
+            let e = self.entity(shell)?;
+            if e.type_name() == "CLOSED_SHELL" {
+                faces.extend(self.closed_shell(shell)?);
+                continue;
+            }
+            let oriented = self.args(shell, "ORIENTED_CLOSED_SHELL")?;
+            let mut inner = self.closed_shell(reference(oriented, 2)?)?;
+            if !boolean(oriented, 3)? {
+                inner.iter_mut().for_each(Face::reverse);
+            }
+            faces.extend(inner);
         }
         Ok(Solid {
             name: format!("#{id}"),
-            faces: out,
+            faces,
+            voids,
         })
     }
 
@@ -574,17 +708,25 @@ impl<'a> Reader<'a> {
                 vertex: None,
             });
         }
-        let surface_id = reference(a, 2)?;
-        let surface = if self.entity(surface_id)?.type_name() == "SURFACE_OF_LINEAR_EXTRUSION" {
-            self.linear_extrusion(surface_id, &loops)?
-        } else {
-            self.surface(surface_id)?
-        };
+        let (surface, opposite) = self.face_surface(reference(a, 2)?, &loops)?;
         Ok(Face {
             name: format!("#{id}"),
             surface,
-            same_sense: boolean(a, 3)?,
+            same_sense: boolean(a, 3)? != opposite,
             loops,
+        })
+    }
+
+    /// A face's surface, and whether its normal is opposite to the written
+    /// surface's.
+    fn face_surface(&self, id: u64, loops: &[FaceLoop]) -> Result<(Surface, bool), ImportRefusal> {
+        Ok(match self.entity(id)?.type_name() {
+            "SURFACE_OF_LINEAR_EXTRUSION" => (self.linear_extrusion(id, loops)?, false),
+            "SURFACE_OF_REVOLUTION" if self.built => match self.revolved_arc(id)? {
+                Some(surface) => surface,
+                None => (self.surface(id)?, false),
+            },
+            _ => (self.surface(id)?, false),
         })
     }
 
@@ -685,10 +827,24 @@ impl<'a> Reader<'a> {
             "SPHERICAL_SURFACE" => Surface::Sphere(pl()?, self.positive(a, 2)?),
             "TOROIDAL_SURFACE" => {
                 let (major, minor) = (self.positive(a, 2)?, self.positive(a, 3)?);
+                // Equal radii leave one sheet. A larger tube leaves two, and
+                // only the degenerate surface says which. Radii written equal
+                // can come back apart by a rounding, whose inner sheet is one too.
+                let rounding = Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero");
+                if self.built && minor >= major && &minor - &major <= rounding {
+                    return Ok(Surface::TorusSheet(pl()?, major, minor));
+                }
                 if minor >= major {
                     return Err(unsupported(id, e));
                 }
                 Surface::Torus(pl()?, major, minor)
+            }
+            "DEGENERATE_TOROIDAL_SURFACE" if self.built => {
+                let (major, minor) = (self.positive(a, 2)?, self.positive(a, 3)?);
+                if minor < major || !boolean(a, 4)? {
+                    return Err(unsupported(id, e));
+                }
+                Surface::TorusSheet(pl()?, major, minor)
             }
             "CONICAL_SURFACE" => {
                 let degrees = degree_context(self.g, self.body)?;
@@ -724,7 +880,17 @@ impl<'a> Reader<'a> {
             "TRIMMED_CURVE" => {
                 let basis = reference(a, 1)?;
                 let Some(spline) = self.spline_curve(basis, self.entity(basis)?)? else {
-                    return Err(unsupported(id, e));
+                    // An edge's own vertices bound a line or conic, so only the
+                    // way the trim runs is left to read.
+                    if !self.built {
+                        return Err(unsupported(id, e));
+                    }
+                    let whole = self.curve(basis)?;
+                    return Ok(if boolean(a, 4)? {
+                        whole
+                    } else {
+                        whole.reversed()
+                    });
                 };
                 let bound = |i: usize| -> Result<Option<Rational>, ImportRefusal> {
                     let Some(Param::List(items)) = a.get(i) else {
@@ -753,6 +919,11 @@ impl<'a> Reader<'a> {
             }
             "CIRCLE" => Curve::Circle(self.placement(reference(a, 1)?)?, self.positive(a, 2)?),
             "ELLIPSE" => Curve::Ellipse(
+                self.placement(reference(a, 1)?)?,
+                self.positive(a, 2)?,
+                self.positive(a, 3)?,
+            ),
+            "HYPERBOLA" if self.built => Curve::Hyperbola(
                 self.placement(reference(a, 1)?)?,
                 self.positive(a, 2)?,
                 self.positive(a, 3)?,

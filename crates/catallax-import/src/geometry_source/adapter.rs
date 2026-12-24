@@ -265,9 +265,7 @@ impl Adapter<'_> {
                 let mut shell = self.shell(parent)?;
                 shell.name = format!("#{id}");
                 if !orientation {
-                    for face in &mut shell.faces {
-                        reverse_face(face);
-                    }
+                    shell.faces.iter_mut().for_each(Face::reverse);
                 }
                 Ok(shell)
             }
@@ -316,7 +314,7 @@ impl Adapter<'_> {
                 let mut face = self.face(parent)?;
                 face.name = format!("#{id}");
                 if !orientation {
-                    reverse_face(&mut face);
+                    face.reverse();
                 }
                 Ok(face)
             }
@@ -516,12 +514,6 @@ fn mapping_error(error: MappingError) -> ImportRefusal {
         MappingError::Geometry(error) => ImportRefusal::NotSolid {
             detail: format!("{}: {}", error.code, error.detail),
         },
-    }
-}
-fn reverse_face(face: &mut Face) {
-    face.same_sense = !face.same_sense;
-    for boundary in &mut face.loops {
-        boundary.orientation = !boundary.orientation;
     }
 }
 fn polygon_plane(id: EntityId, loops: &[FaceLoop]) -> Result<S, ImportRefusal> {

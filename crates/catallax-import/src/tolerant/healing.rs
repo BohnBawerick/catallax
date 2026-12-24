@@ -768,7 +768,7 @@ fn charge_curve(value: &Curve, dec: &mut Decider) -> Result<(), Error> {
             charge_placement(p, dec)?;
             charge_value(r, dec)?;
         }
-        Curve::Ellipse(p, a, b) => {
+        Curve::Ellipse(p, a, b) | Curve::Hyperbola(p, a, b) => {
             charge_placement(p, dec)?;
             charge_value(a, dec)?;
             charge_value(b, dec)?;
@@ -798,7 +798,7 @@ fn charge_surface(value: &Surface, dec: &mut Decider) -> Result<(), Error> {
             charge_placement(p, dec)?;
             charge_value(r, dec)?;
         }
-        Surface::Torus(p, a, b) => {
+        Surface::Torus(p, a, b) | Surface::TorusSheet(p, a, b) => {
             charge_placement(p, dec)?;
             charge_value(a, dec)?;
             charge_value(b, dec)?;

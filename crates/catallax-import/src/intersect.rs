@@ -448,7 +448,13 @@ fn check_pairs(
     let bounds: Vec<_> = faces
         .iter()
         .map(|face| {
-            let bounds = crate::curved::face_bounds(face);
+            // The numerical admission proves pairs one at a time, as many as a
+            // fixed allowance reaches. A tighter box would change which.
+            let bounds = if faces.len() > 2 {
+                crate::curved::edge_bounds(face)
+            } else {
+                crate::curved::face_bounds(face)
+            };
             if rebuilt(face) {
                 bounds.map(crate::build::derived::widen)
             } else {

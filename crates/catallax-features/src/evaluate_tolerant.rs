@@ -139,7 +139,6 @@ impl numerical_fillet::Context {
     /// reads no such part, or has no construction here.
     pub(super) fn tolerant_step(
         &mut self,
-        recipe: &Recipe,
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,
         model: &Model,
@@ -156,50 +155,15 @@ impl numerical_fillet::Context {
                 return Ok(false);
             };
             return self
-                .import(step, &opened, source_solid.as_deref(), pose, recipe, dec)
+                .import(step, &opened, source_solid.as_deref(), pose, dec)
                 .map_err(|refusal| from_edit(refusal, step));
         }
-        let reads =
-            |ids: &dyn Fn(&StepId) -> bool| step.op.inputs().into_iter().any(|(id, _)| ids(id));
-        if !reads(&|id| self.edits.contains_key(id) || self.imported.contains(id)) {
+        let inputs = step.op.inputs();
+        if !inputs.iter().any(|(id, _)| self.edits.contains_key(*id)) {
             return Ok(false);
         }
-        let refusal = match self.edited_step(step, bodies, model, dec) {
-            Ok(built) => return Ok(built),
-            Err(refusal) => from_edit(refusal, step),
-        };
-        // The numerical bore has checks of its own, and may take a hole this
-        // path refuses.
-        if let Operation::Hole {
-            target,
-            at,
-            diameter,
-            depth,
-            tip,
-            head,
-        } = &step.op
-            && self.has(target)
-            && refusal.code != "numbers.deadline"
-        {
-            let bored = catallax_numbers::refund_on_refusal(|| {
-                self.hole(
-                    target,
-                    at,
-                    diameter.value(),
-                    depth,
-                    tip,
-                    head.as_ref(),
-                    &step.id,
-                    recipe,
-                    dec,
-                )
-            });
-            if bored.is_ok() {
-                self.imported.insert(step.id.clone());
-                return Ok(true);
-            }
-        }
-        Err(refusal)
+        self.edited_step(step, bodies, model, dec)
+            .map_err(|refusal| from_edit(refusal, step))
     }
 
     /// Takes an opened part. A part with an exact model is left to the exact
@@ -210,7 +174,6 @@ impl numerical_fillet::Context {
         opened: &Arc<OpenedStep>,
         only: Option<&str>,
         pose: &catallax_recipe::Pose,
-        recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let chosen: Vec<usize> = opened
@@ -236,37 +199,6 @@ impl numerical_fillet::Context {
         let map = crate::profile::placement(pose, dec)?;
         let still = map.same_motion(&catallax_shapes::Pose::identity(), dec)?;
         let whole = still && chosen.len() == opened.bodies().len();
-        if whole
-            && let [index] = chosen[..]
-            && let Some(BodyView::Numerical(body)) = opened.body(index)
-        {
-            // The numerical bore reads the admitted body itself.
-            let origins = body
-                .definition()
-                .faces
-                .iter()
-                .map(|face| {
-                    (
-                        face.key.clone(),
-                        vec![Origin {
-                            step: step.id.clone(),
-                            role: Role::Imported {
-                                key: face.key.clone(),
-                            },
-                        }],
-                    )
-                })
-                .collect();
-            self.bodies.insert(
-                step.id.clone(),
-                Arc::new(NumericalFilletEvaluation::imported(
-                    recipe,
-                    body.clone(),
-                    origins,
-                )),
-            );
-            self.imported.insert(step.id.clone());
-        }
         let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?;
         if !still {
             let (rows, shift) = rows(&Isometry::from(&map), dec)?;

@@ -70,21 +70,6 @@ pub struct NumericalFilletEvaluation {
     offset: Option<Arc<crate::OffsetBounds>>,
 }
 impl NumericalFilletEvaluation {
-    /// An imported part's own numerical body.
-    pub(super) fn imported(
-        recipe: &Recipe,
-        body: NumericalBody,
-        origins: BTreeMap<String, Vec<Origin>>,
-    ) -> Self {
-        Self {
-            recipe: Arc::new(recipe.clone()),
-            body,
-            origins,
-            deformation: None,
-            provenance: None,
-            offset: None,
-        }
-    }
     /// Numerical geometry, native trims, declared tolerance and edit history.
     pub fn body(&self) -> &NumericalBody {
         &self.body
@@ -125,8 +110,6 @@ pub(super) struct Context {
     pub(super) bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
     /// Bodies held as solids with stored tolerances (`tolerant`).
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
-    /// Steps in `bodies` that come from an imported part.
-    pub(super) imported: BTreeSet<StepId>,
     /// Files the caller has already opened.
     pub(super) opened: tolerant::OpenedFiles,
 }

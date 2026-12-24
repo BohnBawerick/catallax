@@ -388,7 +388,9 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
                     &bytes,
                 )
             }
-            Ok(EvaluatedApplicationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
+            Ok(EvaluatedApplicationOutcome::Tolerant(_)) => {
+                unreachable!("no opened part is passed")
+            }
             Ok(EvaluatedApplicationOutcome::Numerical(body)) => {
                 let started = Instant::now();
                 let (step, work) = with_operation_budget(max_work, || {

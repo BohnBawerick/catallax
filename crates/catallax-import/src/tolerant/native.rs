@@ -530,7 +530,7 @@ impl Carrier {
         let size = point_mm
             .iter()
             .fold(0.0f64, |size, value| size.max(value.abs()));
-        Ok((bound <= DISPLAY_ROUNDING_MM).then(|| NativeSample {
+        Ok((bound <= DISPLAY_ROUNDING_MM).then_some(NativeSample {
             point_mm,
             uncertainty_mm: bound + 8.0 * f64::EPSILON * size,
         }))

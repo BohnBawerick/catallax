@@ -654,8 +654,11 @@ fn upgrade_native(
                 dec,
             )
             .inspect_err(|_| {
-                if numerical::spline_parts(&definition) {
-                    let index = body.source_index();
+                let index = body.source_index();
+                // A healed candidate was there before the last pass opened
+                // the body, and it stays the one the spline family tries.
+                let healed = body.last_pass && spline.checked.contains_key(&index);
+                if numerical::spline_parts(&definition) && !healed {
                     spline.checked.remove(&index);
                     spline.original.remove(&index);
                     candidates.push((

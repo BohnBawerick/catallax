@@ -2,5 +2,5 @@
 
 Pieces: 8, SolidDraft
 Change: `open_step` under a work allowance keeps back what a last, cheap pass over the file takes, and opens with it each body the dearer attempts did not finish. Such a body is a `TolerantSolid` with the warning `binary64-pass` in its evidence, and its samples and tolerances are read in binary64. `TolerantImport::compile_carriers` is new: the last pass compiles no native carriers, so a reader that calls `native_curve` or `native_surface` on such a body calls it first. The tolerant display and the STEP writer do. `catallax_numbers::with_work_kept_back` is new. `ParsedStep::read` charges a unit for four bytes instead of one for each. A placement that leaves its reference direction out and runs along x now reads whatever the length of its axis vector.
-Why: 173 of 422 public files did not open whole at 20 million. See [the evidence](../evidence/open-every-body.md).
+Why: 176 of 422 public files did not open whole at 20 million. See [the evidence](../evidence/open-every-body.md).
 Migration: an opening that ran out used to leave `exhausted` set on the request, and now the request has work left to say so with. A caller that reads `exhausted` as "some body is missing" should read the bodies' tiers. A `match` on a body's tier needs no change.

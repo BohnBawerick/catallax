@@ -310,6 +310,8 @@ pub struct TolerantSolid {
     counts: TolerantCounts,
     source_index: usize,
     recorded_mm: Option<Rational>,
+    /// Whether the last pass opened it, after the measured ones did not.
+    pub(super) last_pass: bool,
 }
 impl TolerantSolid {
     /// The tolerance the file recorded at export, where this body was taken
@@ -1315,6 +1317,7 @@ fn admit_rounds(
                 counts,
                 source_index,
                 recorded_mm: recorded.cloned(),
+                last_pass: round == Round::Plain,
             })
         };
         let (candidate, given_back) = match share {

@@ -1,7 +1,6 @@
 //! Numerical fillet retention without an exact checkpoint or model conversion.
 
 use super::tolerant::{OpenedFiles, TolerantEvaluation};
-use catallax_import::tolerant::opened::OpenedStep;
 use super::*;
 use crate::boolean_tolerant::finite::{self, Provenance};
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
@@ -128,9 +127,6 @@ pub(super) struct Context {
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
     /// Steps in `bodies` that come from an imported part.
     pub(super) imported: BTreeSet<StepId>,
-    /// The opened file behind each imported body in `bodies`, and the one
-    /// solid of it the recipe names.
-    pub(super) parts: BTreeMap<StepId, (Arc<OpenedStep>, Option<String>)>,
     /// Files the caller has already opened.
     pub(super) opened: tolerant::OpenedFiles,
 }

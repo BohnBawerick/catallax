@@ -419,7 +419,7 @@ fn build(
     } = modes;
     if let Some(context) = numerical.as_deref_mut() {
         // An imported part that is not exact, and what is built on one.
-        if context.tolerant_step(recipe, step, profiles, bodies, model, dec)? {
+        if context.tolerant_step(recipe, step, bodies, model, dec)? {
             return Ok(Value::Numerical);
         }
         // A hole in a body with tolerant entities has a construction

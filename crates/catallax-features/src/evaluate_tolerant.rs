@@ -1,12 +1,9 @@
 //! Continues a recipe from an imported part that is not exact.
 //!
 //! The steps here read and make a [`EditSolid`]: a closed solid in binary64
-//! with the tolerance stored on its entities. A part's own numerical body is
-//! tried first where a construction for one exists, and this path takes what
-//! that refuses.
+//! with the tolerance stored on its entities.
 
 use super::*;
-use crate::boolean_tolerant::blend::Edit;
 use catallax_import::tolerant::{
     edit::{self, DrillBand, EditSolid},
     opened::{BodyView, OpenedStep},
@@ -121,10 +118,6 @@ impl numerical_fillet::Context {
         if let Some(found) = self.edits.get(id) {
             return Ok(Arc::clone(&found.solid));
         }
-        if let Some((opened, only)) = self.parts.get(id) {
-            // The part's own file holds surfaces its numerical body refits.
-            return EditSolid::of_opened(opened, id, only.as_deref(), dec).map(Arc::new);
-        }
         if let Some(source) = self.bodies.get(id) {
             let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();
             return EditSolid::of_numerical(source.body(), &origins, dec).map(Arc::new);
@@ -142,15 +135,14 @@ impl numerical_fillet::Context {
         );
     }
 
-    /// Builds a step on a part that is not exact. `None` hands the step on:
-    /// it reads no such part.
+    /// Builds a step on a part that is not exact. False hands the step on: it
+    /// reads no such part, or has no construction here.
     pub(super) fn tolerant_step(
         &mut self,
         recipe: &Recipe,
         step: &Step,
-        profiles: &OrdMap<StepId, Profile>,
         bodies: &OrdMap<StepId, BodyValue>,
-        model: &mut Model,
+        model: &Model,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if let Operation::ImportStep {
@@ -167,34 +159,48 @@ impl numerical_fillet::Context {
                 .import(step, &opened, source_solid.as_deref(), pose, recipe, dec)
                 .map_err(|refusal| from_edit(refusal, step));
         }
-        let mut reads = step.op.inputs().into_iter().map(|(id, _)| id);
-        if !reads.clone().any(|id| self.edits.contains_key(id)) {
-            if !reads.any(|id| self.imported.contains(id)) {
-                return Ok(false);
-            }
-            // The numerical constructions first. A refusal of theirs returns
-            // what it charged, and this path takes the step.
-            let built = catallax_numbers::refund_on_refusal(|| -> Result<bool, Refusal> {
-                let built = self.numerical_step(recipe, step, bodies, model, dec)?;
-                // A later step must be able to go on from it here.
-                if built {
-                    self.solid_of(&step.id, bodies, model, dec)?;
-                }
-                Ok(built)
+        let reads = |ids: &dyn Fn(&StepId) -> bool| {
+            step.op.inputs().into_iter().any(|(id, _)| ids(id))
+        };
+        if !reads(&|id| self.edits.contains_key(id) || self.imported.contains(id)) {
+            return Ok(false);
+        }
+        let refusal = match self.edited_step(step, bodies, model, dec) {
+            Ok(built) => return Ok(built),
+            Err(refusal) => from_edit(refusal, step),
+        };
+        // The numerical bore has checks of its own, and may take a hole this
+        // path refuses.
+        if let Operation::Hole {
+            target,
+            at,
+            diameter,
+            depth,
+            tip,
+            head,
+        } = &step.op
+            && self.has(target)
+            && refusal.code != "numbers.deadline"
+        {
+            let bored = catallax_numbers::refund_on_refusal(|| {
+                self.hole(
+                    target,
+                    at,
+                    diameter.value(),
+                    depth,
+                    tip,
+                    head.as_ref(),
+                    &step.id,
+                    recipe,
+                    dec,
+                )
             });
-            match built {
-                Ok(true) => {
-                    self.imported.insert(step.id.clone());
-                    return Ok(true);
-                }
-                Err(refusal) if refusal.code == "numbers.deadline" => return Err(refusal),
-                Ok(false) | Err(_) => {
-                    self.bodies.remove(&step.id);
-                }
+            if bored.is_ok() {
+                self.imported.insert(step.id.clone());
+                return Ok(true);
             }
         }
-        self.edited_step(recipe, step, profiles, bodies, model, dec)
-            .map_err(|refusal| from_edit(refusal, step))
+        Err(refusal)
     }
 
     /// Takes an opened part. A part with an exact model is left to the exact
@@ -235,7 +241,7 @@ impl numerical_fillet::Context {
             && let [index] = chosen[..]
             && let Some(BodyView::Numerical(body)) = opened.body(index)
         {
-            // The numerical constructions read the admitted body itself.
+            // The numerical bore reads the admitted body itself.
             let origins = body
                 .definition()
                 .faces
@@ -261,9 +267,6 @@ impl numerical_fillet::Context {
                 )),
             );
             self.imported.insert(step.id.clone());
-            self.parts
-                .insert(step.id.clone(), (Arc::clone(opened), only.map(str::to_owned)));
-            return Ok(true);
         }
         let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?;
         if !still {
@@ -280,95 +283,13 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// The constructions for a numerical body, on an import's own.
-    fn numerical_step(
+    fn edited_step(
         &mut self,
-        recipe: &Recipe,
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,
         model: &Model,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        match &step.op {
-            Operation::Hole {
-                target,
-                at,
-                diameter,
-                depth,
-                tip,
-                head,
-            } if self.has(target) => {
-                self.hole(
-                    target,
-                    at,
-                    diameter.value(),
-                    depth,
-                    tip,
-                    head.as_ref(),
-                    &step.id,
-                    recipe,
-                    dec,
-                )?;
-                Ok(true)
-            }
-            Operation::Boolean { kind, target, tool }
-                if matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
-                    && self.has(target)
-                    && bodies.contains_key(tool) =>
-            {
-                self.boolean(model, target, bodies[tool].body, *kind, &step.id, recipe, dec)?;
-                Ok(true)
-            }
-            Operation::Fillet {
-                body,
-                edges,
-                radius,
-                overflow,
-                corner,
-                ..
-            } if self.has(body) && numerical_fillet::rolls(overflow.as_ref(), *corner) => {
-                let curvature = *corner == Some(catallax_recipe::FilletCorner::Curvature);
-                self.blend(
-                    body,
-                    edges,
-                    &Edit::Fillet(radius.value()),
-                    curvature,
-                    &step.id,
-                    recipe,
-                    dec,
-                )?;
-                Ok(true)
-            }
-            Operation::Chamfer {
-                body,
-                edges,
-                distance,
-                other_distance,
-            } if self.has(body) => {
-                let edit = Edit::Chamfer {
-                    distances: [
-                        distance.value(),
-                        other_distance.as_ref().unwrap_or(distance).value(),
-                    ],
-                    ordered: other_distance.is_some(),
-                };
-                self.blend(body, edges, &edit, false, &step.id, recipe, dec)?;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    fn edited_step(
-        &mut self,
-        recipe: &Recipe,
-        step: &Step,
-        profiles: &OrdMap<StepId, Profile>,
-        bodies: &OrdMap<StepId, BodyValue>,
-        model: &mut Model,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let _ = (recipe, profiles);
         let built = match &step.op {
             Operation::Boolean { kind, target, tool } => {
                 let a = self.solid_of(target, bodies, model, dec)?;

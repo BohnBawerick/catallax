@@ -36,7 +36,7 @@ fn main() {
     let upgrade: Vec<String> = opened.bodies().iter().filter_map(|b| b.upgrade_refusal()).map(|e| format!("{e:?}").chars().take(160).collect()).collect();
     let mut base = 0.0;
     let mut omitted = 0;
-    if let Some(import) = opened.tolerant_admission() {
+    if let Some(import) = opened.tolerant_admission().filter(|_| std::env::var("BASE").is_ok()) {
         for body in 0..import.bodies().len() {
             let mut dec = Decider::default();
             if let Ok(m) = catallax_mesh::preview::preview_tolerant_body(import, body, &catallax_mesh::preview::PreviewOptions { chord_tolerance: catallax_numbers::Rational::parse("0.002").unwrap(), ..Default::default() }, &mut dec) {

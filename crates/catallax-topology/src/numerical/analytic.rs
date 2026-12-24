@@ -184,36 +184,7 @@ pub(super) fn check_loops(
         return super::check_loops(face, None, dec);
     }
     if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
-        // Ordinary contractible charts remain below one turn. A full band
-        // must instead provide one shared seam with two translated UV uses.
-        if periodic_cell(face, edges, dec)?.is_none() {
-            let mut seen = BTreeSet::new();
-            for trim in face.loops.iter().flatten() {
-                dec.charge_work(1)?;
-                if !seen.insert(trim.edge) {
-                    return Err(bad(
-                        "trim",
-                        "a paired seam must establish one complete angular period",
-                    ));
-                }
-            }
-            let mut range: Option<[Rational; 2]> = None;
-            for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
-                dec.charge_work(1)?;
-                range = Some(match range {
-                    None => [uv[0].clone(), uv[0].clone()],
-                    Some([lo, hi]) => [lo.min(uv[0].clone()), hi.max(uv[0].clone())],
-                });
-            }
-            if let Some([lo, hi]) = range
-                && hi - lo >= Ball::pi(BITS).lo() * Rational::from_i64(2)
-            {
-                return Err(bad(
-                    "trim",
-                    "a complete periodic band requires a paired seam",
-                ));
-            }
-        }
+        check_band(face, edges, dec)?;
         return super::check_loops(face, None, dec);
     }
     if !projected(face, edges)
@@ -264,6 +235,46 @@ pub(super) fn check_loops(
         )
     })?;
     winding.map_or(Ok(()), |loops| loops.check(dec))
+}
+
+/// Whether a cylinder's or a cone's chart stays below one turn or closes along
+/// one paired seam.
+pub(super) fn check_band(
+    face: &NumericalFace,
+    edges: &[NumericalEdge],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    // Ordinary contractible charts remain below one turn. A full band
+    // must instead provide one shared seam with two translated UV uses.
+    if periodic_cell(face, edges, dec)?.is_none() {
+        let mut seen = BTreeSet::new();
+        for trim in face.loops.iter().flatten() {
+            dec.charge_work(1)?;
+            if !seen.insert(trim.edge) {
+                return Err(bad(
+                    "trim",
+                    "a paired seam must establish one complete angular period",
+                ));
+            }
+        }
+        let mut range: Option<[Rational; 2]> = None;
+        for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
+            dec.charge_work(1)?;
+            range = Some(match range {
+                None => [uv[0].clone(), uv[0].clone()],
+                Some([lo, hi]) => [lo.min(uv[0].clone()), hi.max(uv[0].clone())],
+            });
+        }
+        if let Some([lo, hi]) = range
+            && hi - lo >= Ball::pi(BITS).lo() * Rational::from_i64(2)
+        {
+            return Err(bad(
+                "trim",
+                "a complete periodic band requires a paired seam",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn sample_planar_loops(

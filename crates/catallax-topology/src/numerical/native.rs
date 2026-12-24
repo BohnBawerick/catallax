@@ -382,7 +382,13 @@ pub(super) fn check_loops(
                 .is_some_and(|edge| analytic::is_conic(&edge.curve))
         }));
     if analytic_family {
-        analytic::check_loops(face, edges, tolerance, ends, dec)?;
+        // The lines between a wall's corners are not its boundary where an
+        // edge has its own curve there. The walk below reads that curve.
+        match face.surface {
+            Surface::Cylinder(_) => analytic::check_band(face, edges, dec)?,
+            Surface::EllipticCylinder(_) => {}
+            _ => analytic::check_loops(face, edges, tolerance, ends, dec)?,
+        }
     }
     on_finer_chords(dec, |chords, dec| {
         check_native_chords(face_index, face, edges, index, analytic_family, chords, dec)

@@ -1,21 +1,27 @@
-"""Replay policy applies to saved manifests, inputs and exact output bytes."""
+"""Release replays grade saved manifests, inputs and output bytes."""
+import contextlib
 import copy
 import importlib.util
+import io
 import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import release
 from record_topology import face_key
 
 
-class ReplayTransitionTests(unittest.TestCase):
+class GradedReleaseReplayTests(unittest.TestCase):
+    """The release replay grades each case that differs from the previous release."""
+
     @classmethod
     def setUpClass(cls):
         spec = importlib.util.spec_from_file_location(
@@ -28,443 +34,38 @@ class ReplayTransitionTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def case(self, name, status="answered", step=b"exact STEP bytes", value=1, step_fields=None):
+    def case(self, name, value=1, status="answered", max_work=100):
         directory = self.root / name
         directory.mkdir()
-        manifest = {"status": status, "result": value if status == "answered" else None,
-                    "refusal": {"code": "numbers.operation-budget"} if status == "refused" else None,
-                    "kernel": {"commit": name}, "stats": {"wall_ms": len(name)}}
-        if step_fields is not None:
-            manifest["step"] = {"file": "answer.step", "added_edges": 0, "added_vertices": 0,
-                                "max_deviation": "0", **step_fields}
-        release.write_json(directory / "manifest.json", manifest)
-        release.write_json(directory / "request.json", {"problem": {"value": 1}, "max_work": 100,
-                                                       "out": str(directory)})
+        release.write_json(directory / "manifest.json", {
+            "status": status, "result": {"faces": value} if status == "answered" else None,
+            "refusal": {"code": "numbers.operation-budget"} if status == "refused" else None,
+            "kernel": {"commit": name}, "stats": {"wall_ms": len(name)}})
+        release.write_json(directory / "request.json", {"problem": {"value": 1}, "max_work": max_work,
+                                                        "out": str(directory)})
         if status == "answered":
-            (directory / "answer.step").write_bytes(step)
+            (directory / "answer.step").write_bytes(b"STEP %d" % value)
         return {"path": str(directory), "id": "synthetic-case", "response": {"work": {"used": 1}}}
 
-    def report(self, name, cases):
-        path = self.root / (name + ".json")
-        release.write_json(path, {"cases": cases, "config": {"binary_sha256": name}})
-        return path
+    def compare(self, before, after):
+        reports = []
+        for name, cases in (("base", before), ("candidate", after)):
+            path = self.root / (name + ".json")
+            release.write_json(path, {"cases": cases, "config": {"binary_sha256": name}})
+            reports.append(path)
+        return release.compare_baseline(self.driver, *reports)
 
-    def approval(self, before, after, index=0):
-        request = release.read_json(Path(before["path"]) / "request.json")
-        request.pop("out")
+    def test_same_better_changed_and_worse_are_told_apart(self):
+        result = self.compare(
+            [self.case("a"), self.case("b", status="refused"), self.case("c"), self.case("d")],
+            [self.case("e"), self.case("f"), self.case("g", value=2), self.case("h", status="refused")])
+        self.assertEqual([(row["part"], row["grade"]) for row in result["grades"]],
+                         [("replay/1", "better"), ("replay/2", "changed"), ("replay/3", "worse")])
+        self.assertEqual((result["equal"], result["failures"]), (False, []))
 
-        def answer(case):
-            directory = Path(case["path"])
-            return self.driver.digest({
-                "manifest": self.driver.comparable(release.read_json(directory / "manifest.json")),
-                "files": {name: release.sha256(directory / name) if (directory / name).exists() else None
-                          for name in release.OUTPUTS}})
-
-        return {"index": index, "request_sha256": self.driver.digest(request),
-                "refusal_sha256": answer(before), "answer_sha256": answer(after)}
-
-    def compare(self, before, after, upgrades=(), corrections=()):
-        return release.compare_baseline(self.driver, self.report("base", before),
-                                        self.report("candidate", after), list(upgrades), list(corrections))
-
-    def test_preserves_earlier_answers_and_unchanged_refusals(self):
-        result = self.compare([self.case("a"), self.case("b", "refused")],
-                              [self.case("c"), self.case("d", "refused")])
-        self.assertEqual(result, {"cases": 2, "equal": True, "failures": [], "upgrades": 0, "corrections": 0})
-
-    def test_listed_refusal_upgrade_pins_the_new_answer(self):
-        before, after = self.case("before", "refused"), self.case("after")
-        result = self.compare([before], [after], [self.approval(before, after)])
-        self.assertEqual(result, {"cases": 1, "equal": False, "failures": [], "upgrades": 1, "corrections": 0})
-
-    def test_changed_answer_is_rejected_even_if_listed(self):
-        before, after = self.case("before"), self.case("after", value=2)
-        with self.assertRaisesRegex(ValueError, "replay differs"):
-            self.compare([before], [after], [self.approval(before, after)])
-
-    def test_answer_now_refuses_is_rejected_even_if_listed(self):
-        before, after = self.case("before"), self.case("after", "refused")
-        with self.assertRaisesRegex(ValueError, "replay differs"):
-            self.compare([before], [after], [self.approval(before, after)])
-
-    def test_unlisted_upgrade_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "unlisted upgrade"):
-            self.compare([self.case("before", "refused")], [self.case("after")])
-
-    def test_upgrade_cannot_hide_input_or_allowance_changes(self):
-        for field in ("problem", "max_work"):
-            with self.subTest(field=field):
-                before = self.case(field + "before", "refused")
-                after = self.case(field + "after")
-                approval = self.approval(before, after)
-                path = Path(after["path"]) / "request.json"
-                request = release.read_json(path)
-                request[field] = 200
-                release.write_json(path, request)
-                with self.assertRaisesRegex(ValueError, "replay differs"):
-                    self.compare([before], [after], [approval])
-
-    def test_approved_answer_must_match_manifest_and_all_output_bytes(self):
-        for field in ("manifest.json", *release.OUTPUTS):
-            with self.subTest(field=field):
-                before = self.case(field + "before", "refused")
-                after = self.case(field + "after")
-                approval = self.approval(before, after)
-                path = Path(after["path"]) / field
-                if field == "manifest.json":
-                    manifest = release.read_json(path)
-                    manifest["result"] = 2
-                    release.write_json(path, manifest)
-                else:
-                    path.write_bytes(b"changed bytes")
-                with self.assertRaisesRegex(ValueError, "approved upgrade differs"):
-                    self.compare([before], [after], [approval])
-
-    def test_earlier_answer_bytes_cannot_change(self):
-        with self.assertRaisesRegex(ValueError, "replay differs"):
-            self.compare([self.case("before")], [self.case("after", step=b"different")])
-
-    def test_unused_approval_is_rejected(self):
-        before, after = self.case("before"), self.case("after")
-        with self.assertRaisesRegex(ValueError, "unused upgrade"):
-            self.compare([before], [after], [self.approval(before, after)])
-
-    def test_pins_request_and_original_refusal(self):
-        before, after = self.case("before", "refused"), self.case("after")
-        approval = self.approval(before, after)
-        for field in ("request_sha256", "refusal_sha256"):
-            with self.subTest(field=field):
-                wrong = copy.deepcopy(approval)
-                wrong[field] = "0" * 64
-                with self.assertRaisesRegex(ValueError, "approved upgrade differs"):
-                    self.compare([before], [after], [wrong])
-
-
-    def correction(self, before, after, fields=()):
-        old, new = [Path(case["path"]) for case in (before, after)]
-        approval = self.approval(before, after)
-        return {"index": 0, "class": "invalid-to-valid-step",
-                "request_sha256": approval["request_sha256"],
-                "before_sha256": approval["refusal_sha256"], "after_sha256": approval["answer_sha256"],
-                "manifest_fields": list(fields),
-                "sources": [{"pr": "https://github.com/BohnBawerick/catallax/pull/123", "commit": "e" * 40}],
-                "evidence": {"sha256": "4" * 64, "before_step_sha256": release.sha256(old / "answer.step"),
-                             "after_step_sha256": release.sha256(new / "answer.step")}}
-
-    def corrected_pair(self):
-        # These bytes exercise approval binding, not a real geometry-validity claim.
-        return (self.case("before", step=b"invalid synthetic STEP", step_fields={}),
-                self.case("after", step=b"corrected synthetic STEP", step_fields={"added_edges": 1}))
-
-    def test_reviewed_step_correction_does_not_claim_strict_equality(self):
-        before, after = self.corrected_pair()
-        approval = self.correction(before, after, ("step.added_edges",))
-        result = self.compare([before], [after], corrections=[approval])
-        self.assertEqual(result, {"cases": 1, "equal": False, "failures": [], "upgrades": 0, "corrections": 1})
-        self.assertFalse(self.driver.compare(self.report("left", [before]),
-                                             self.report("right", [after]))["equal"])
-
-    def test_byte_only_correction_can_be_enumerated(self):
-        before = self.case("before", step=b"invalid synthetic STEP", step_fields={})
-        after = self.case("after", step=b"corrected synthetic STEP", step_fields={})
-        approval = self.correction(before, after)
-        self.assertEqual(self.compare([before], [after], corrections=[approval])["corrections"], 1)
-
-    def test_stable_digit_and_bound_only_changes_are_enumerated(self):
-        for bound_only in (False, True):
-            with self.subTest(bound_only=bound_only):
-                before = self.case(f"before-{bound_only}", step=b"S(1.0000000000)",
-                                   step_fields={"max_deviation": "1e-8"})
-                after = self.case(f"after-{bound_only}",
-                                  step=b"S(1.0000000000)" if bound_only else b"S(1.0000000001)",
-                                  step_fields={"max_deviation": "5e-9" if bound_only else "1e-8"})
-                approval = self.correction(before, after, ["step.max_deviation"] if bound_only else [])
-                approval["class"] = "stable-last-digit"
-                result = self.compare([before], [after], corrections=[approval])
-                self.assertEqual(result, {"cases": 1, "equal": False, "failures": [],
-                                          "upgrades": 0, "corrections": 1})
-
-    def test_stable_digit_rows_cannot_authorize_other_changes(self):
-        for mutation in ("topology", "measurement", "status", "bound-increase", "negative-bound",
-                         "outside-bound", "nonnumeric-text", "other-output", "allowance", "step-count"):
-            with self.subTest(mutation=mutation):
-                before = self.case(mutation + "-before", step=b"S(1.0000000000)",
-                                   step_fields={"max_deviation": "1e-8"})
-                after = self.case(mutation + "-after", step=b"S(1.0000000001)",
-                                  step_fields={"max_deviation": "1e-8"})
-                path = Path(after["path"])
-                manifest = release.read_json(path / "manifest.json")
-                fields = []
-                if mutation == "topology":
-                    manifest["result"] = 2
-                elif mutation == "measurement":
-                    manifest["properties"] = {"volume": {"lo": "1", "hi": "2"}}
-                elif mutation == "status":
-                    manifest["status"] = "refused"
-                elif mutation in ("bound-increase", "negative-bound"):
-                    manifest["step"]["max_deviation"] = "2e-8" if mutation == "bound-increase" else "-1e-8"
-                    fields = ["step.max_deviation"]
-                elif mutation == "outside-bound":
-                    (path / "answer.step").write_bytes(b"S(2.0000000000)")
-                elif mutation == "nonnumeric-text":
-                    (path / "answer.step").write_bytes(b"T(1.0000000001)")
-                elif mutation == "other-output":
-                    (path / "display.obj").write_bytes(b"changed")
-                elif mutation == "allowance":
-                    request = release.read_json(path / "request.json")
-                    release.write_json(path / "request.json", request | {"max_work": 101})
-                else:
-                    manifest["step"]["added_edges"] = 1
-                    fields = ["step.added_edges"]
-                release.write_json(path / "manifest.json", manifest)
-                approval = self.correction(before, after, fields)
-                approval["class"] = "stable-last-digit"
-                with self.assertRaises(ValueError):
-                    self.compare([before], [after], corrections=[approval])
-
-    def test_reviewed_fingerprints_cannot_hide_unrelated_manifest_or_output_changes(self):
-        for field in ("result", "properties", "marks", "display.obj", "print.stl", "answer.igs"):
-            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
-                previous_root, self.root = self.root, Path(directory)
-                try:
-                    before, after = self.corrected_pair()
-                    if field.endswith((".obj", ".stl", ".igs")):
-                        (Path(after["path"]) / field).write_bytes(b"unrelated output")
-                    else:
-                        path = Path(after["path"]) / "manifest.json"
-                        manifest = release.read_json(path)
-                        manifest[field] = 2
-                        release.write_json(path, manifest)
-                    approval = self.correction(before, after, ("step.added_edges",))
-                    with self.assertRaisesRegex(ValueError, "unapproved manifest scope|another output"):
-                        self.compare([before], [after], corrections=[approval])
-                finally:
-                    self.root = previous_root
-
-    def test_correction_pins_request_answers_scope_and_evidence_subjects(self):
-        before, after = self.corrected_pair()
-        approval = self.correction(before, after, ("step.added_edges",))
-        for field in ("request_sha256", "before_sha256", "after_sha256", "manifest_fields",
-                      "before_step_sha256", "after_step_sha256"):
-            with self.subTest(field=field):
-                changed = copy.deepcopy(approval)
-                if field in changed["evidence"]:
-                    changed["evidence"][field] = "0" * 64
-                else:
-                    changed[field] = [] if field == "manifest_fields" else "0" * 64
-                with self.assertRaisesRegex(ValueError, "correction differs|manifest scope|STEP evidence"):
-                    self.compare([before], [after], corrections=[changed])
-
-    def test_correction_cannot_authorize_changed_requests_or_statuses(self):
-        before, after = self.corrected_pair()
-        approval = self.correction(before, after, ("step.added_edges",))
-        request_path = Path(after["path"]) / "request.json"
-        request = release.read_json(request_path)
-        request["max_work"] = 2_000_000
-        release.write_json(request_path, request)
-        with self.assertRaisesRegex(ValueError, "replay differs"):
-            self.compare([before], [after], corrections=[approval])
-        old_request = release.read_json(Path(before["path"]) / "request.json")
-        release.write_json(request_path, old_request)
-        manifest_path = Path(after["path"]) / "manifest.json"
-        manifest = release.read_json(manifest_path)
-        manifest["status"] = "refused"
-        release.write_json(manifest_path, manifest)
-        with self.assertRaisesRegex(ValueError, "unsupported status transition"):
-            self.compare([before], [after], corrections=[approval])
-
-    def test_correction_requires_both_step_files_and_all_listed_rows_used(self):
-        before, after = self.corrected_pair()
-        approval = self.correction(before, after, ("step.added_edges",))
-        with self.assertRaisesRegex(ValueError, "unused correction"):
-            self.compare([before], [before], corrections=[approval])
-        (Path(after["path"]) / "answer.step").unlink()
-        approval["after_sha256"] = release.answer_digest(self.driver, after["path"])
-        with self.assertRaisesRegex(ValueError, "both STEP files"):
-            self.compare([before], [after], corrections=[approval])
-
-    def test_reviewed_correction_may_change_approximated_curve_count(self):
-        before = self.case("before", step=b"invalid synthetic STEP", step_fields={"approximated_curves": 0})
-        after = self.case("after", step=b"corrected synthetic STEP", step_fields={"approximated_curves": 2})
-        approval = self.correction(before, after, ("step.approximated_curves",))
-        self.assertEqual(self.compare([before], [after], corrections=[approval])["corrections"], 1)
-
-    @staticmethod
-    def affine_step(degree, v="0."):
-        points = "#7,#8" if degree == 1 else "#7,#9,#9,#9,#9,#9,#9,#8"
-        multiplicities = "2,2" if degree == 1 else "8,8"
-        interior = "" if degree == 1 else "#9=CARTESIAN_POINT('',(1.,0.));\n"
-        return f"""ISO-10303-21;
-DATA;
-#1=CYLINDRICAL_SURFACE('',#2,1.);
-#2=AXIS2_PLACEMENT_3D('',#3,$,$);
-#3=CARTESIAN_POINT('',(0.,0.,0.));
-#4=PCURVE('',#1,#5);
-#5=DEFINITIONAL_REPRESENTATION('',(#6),#10);
-#6=B_SPLINE_CURVE_WITH_KNOTS('',{degree},({points}),.UNSPECIFIED.,.F.,.F.,({multiplicities}),(0.,2.),.UNSPECIFIED.);
-#7=CARTESIAN_POINT('',(0.,0.));
-#8=CARTESIAN_POINT('',(2.,{v}));
-{interior}#10=REPRESENTATION_CONTEXT('','');
-ENDSEC;
-END-ISO-10303-21;
-""".encode()
-
-    def affine_pair(self, before_bound="5e-9", after_bound="5e-9", after_step=None):
-        before = self.case("affine-before", step=self.affine_step(7),
-                           step_fields={"max_deviation": before_bound})
-        after = self.case("affine-after", step=self.affine_step(1) if after_step is None else after_step,
-                          step_fields={"max_deviation": after_bound})
-        return before, after
-
-    def affine_correction(self, before, after, fields=()):
-        return self.correction(before, after, fields) | {"class": "affine-step-pcurve"}
-
-    def test_affine_pcurve_correction_is_enumerated(self):
-        for after_bound, fields in (("5e-9", []), ("1e-16", ["step.max_deviation"])):
-            with self.subTest(after_bound=after_bound), tempfile.TemporaryDirectory() as directory:
-                previous_root, self.root = self.root, Path(directory)
-                try:
-                    before, after = self.affine_pair(after_bound=after_bound)
-                    approval = self.affine_correction(before, after, fields)
-                    self.assertEqual(self.compare([before], [after], corrections=[approval]),
-                                     {"cases": 1, "equal": False, "failures": [], "upgrades": 0,
-                                      "corrections": 1})
-                finally:
-                    self.root = previous_root
-
-    def test_affine_rows_cannot_authorize_other_changes(self):
-        cases = {
-            "moved endpoint": ({"after_step": self.affine_step(1, v="0.1")}, [], "affine pcurves"),
-            "spline kept": ({"after_step": self.affine_step(7) + b"\n"}, [], "affine pcurves"),
-            "wider bound": ({"after_bound": "6e-9"}, ["step.max_deviation"], "deviation bound"),
-            "bound over 1e-7": ({"before_bound": "1e-6", "after_bound": "2e-7"},
-                                ["step.max_deviation"], "deviation bound"),
-            "negative bound": ({"after_bound": "-1e-9"}, ["step.max_deviation"], "deviation bound"),
-            "added edges": ({}, ["step.added_edges"], "manifest scope"),
-            "other output": ({}, [], "another output"),
-            "known raw-invalid": ({}, [], "raw-invalid"),
-        }
-        for name, (pair, fields, message) in cases.items():
-            with self.subTest(mutation=name), tempfile.TemporaryDirectory() as directory:
-                previous_root, self.root = self.root, Path(directory)
-                try:
-                    before, after = self.affine_pair(**pair)
-                    path = Path(after["path"])
-                    if name == "added edges":
-                        manifest = release.read_json(path / "manifest.json")
-                        manifest["step"]["added_edges"] = 1
-                        release.write_json(path / "manifest.json", manifest)
-                    elif name == "other output":
-                        (path / "display.obj").write_bytes(b"changed")
-                    policy = self.root / "known-raw-invalid.json"
-                    release.write_json(policy, {"known_raw_invalid": [0] if name == "known raw-invalid" else []})
-                    approval = self.affine_correction(before, after, fields)
-                    with patch.object(release, "RAW_POLICY", policy), \
-                            self.assertRaisesRegex(ValueError, message):
-                        self.compare([before], [after], corrections=[approval])
-                finally:
-                    self.root = previous_root
-
-    def refusal(self, name, code="numbers.operation-budget", stage="carrier", detail="ran out"):
-        case = self.case(name, status="refused")
-        path = Path(case["path"]) / "manifest.json"
-        manifest = release.read_json(path)
-        manifest["refusal"] = {"code": code, "step": "f2", "stage": stage, "detail": detail}
-        release.write_json(path, manifest)
-        return case
-
-    def refusal_move(self, before, after, fields):
-        approval = self.approval(before, after)
-        return {"index": 0, "class": "same-code-refusal-stage",
-                "request_sha256": approval["request_sha256"],
-                "before_sha256": approval["refusal_sha256"], "after_sha256": approval["answer_sha256"],
-                "manifest_fields": list(fields),
-                "sources": [{"pr": "https://github.com/BohnBawerick/catallax/pull/162", "commit": "e" * 40}]}
-
-    def test_same_code_refusal_may_move_to_a_later_stage(self):
-        before = self.refusal("before")
-        after = self.refusal("after", stage="membership", detail="ran out later")
-        approval = self.refusal_move(before, after, ("refusal.stage", "refusal.detail"))
-        result = self.compare([before], [after], corrections=[approval])
-        self.assertEqual(result, {"cases": 1, "equal": False, "failures": [], "upgrades": 0, "corrections": 1})
-        with self.assertRaisesRegex(ValueError, "unlisted refusal change"):
-            self.compare([before], [after])
-        for field in ("request_sha256", "before_sha256", "after_sha256", "manifest_fields"):
-            with self.subTest(field=field):
-                changed = copy.deepcopy(approval)
-                changed[field] = ["refusal.stage"] if field == "manifest_fields" else "0" * 64
-                with self.assertRaisesRegex(ValueError, "correction differs|manifest scope"):
-                    self.compare([before], [after], corrections=[changed])
-
-    def test_refusal_stage_class_cannot_hide_a_new_code_or_other_changes(self):
-        before = self.refusal("before")
-        after = self.refusal("after", code="boolean.self-touching-shell", stage="membership")
-        approval = self.refusal_move(before, after, ("refusal.stage",))
-        with self.assertRaisesRegex(ValueError, "refusal code changed"):
-            self.compare([before], [after], corrections=[approval])
-        for change in ("marks", "answer.igs"):
-            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
-                previous_root, self.root = self.root, Path(directory)
-                try:
-                    before = self.refusal("before")
-                    after = self.refusal("after", stage="membership")
-                    if change == "answer.igs":
-                        (Path(after["path"]) / change).write_bytes(b"unrelated output")
-                    else:
-                        path = Path(after["path"]) / "manifest.json"
-                        manifest = release.read_json(path)
-                        manifest[change] = ["new"]
-                        release.write_json(path, manifest)
-                    approval = self.refusal_move(before, after, ("refusal.stage",))
-                    with self.assertRaisesRegex(ValueError, "unapproved manifest scope|another output"):
-                        self.compare([before], [after], corrections=[approval])
-                finally:
-                    self.root = previous_root
-
-    def test_correction_classes_follow_the_status_transition(self):
-        before, after = self.corrected_pair()
-        step_row = self.correction(before, after, ("step.added_edges",))
-        wrong = {key: value for key, value in step_row.items() if key != "evidence"}
-        wrong.update(**{"class": "same-code-refusal-stage", "manifest_fields": ["refusal.stage"]})
-        with self.assertRaisesRegex(ValueError, "unsupported correction class"):
-            self.compare([before], [after], corrections=[wrong])
-        old, new = self.refusal("old"), self.refusal("new", stage="membership")
-        approval = self.refusal_move(old, new, ("refusal.stage",))
-        as_step = approval | {"class": "invalid-to-valid-step", "manifest_fields": [],
-                              "evidence": step_row["evidence"]}
-        with self.assertRaisesRegex(ValueError, "unsupported correction class"):
-            self.compare([old], [new], corrections=[as_step])
-
-
-    def test_reviewed_refusal_change_binds_a_new_code(self):
-        before = self.refusal("before")
-        after = self.refusal("after", code="boolean.self-touching-shell", stage="membership")
-        path = Path(after["path"]) / "manifest.json"
-        manifest = release.read_json(path)
-        manifest["question_id"] = "read later"
-        release.write_json(path, manifest)
-        fields = ("question_id", "refusal.code", "refusal.stage")
-        approval = self.refusal_move(before, after, fields) | {"class": "reviewed-refusal-change"}
-        self.assertEqual(self.compare([before], [after], corrections=[approval])["corrections"], 1)
-        with self.assertRaisesRegex(ValueError, "manifest scope"):
-            self.compare([before], [after], corrections=[approval | {"manifest_fields": fields[1:]}])
-        with self.assertRaisesRegex(ValueError, "refusal code changed"):
-            self.compare([before], [after], corrections=[approval | {"class": "same-code-refusal-stage"}])
-        same = self.refusal("same", stage="membership")
-        reviewed = self.refusal_move(before, same, ("refusal.stage",)) | {"class": "reviewed-refusal-change"}
-        with self.assertRaisesRegex(ValueError, "keeps its code"):
-            self.compare([before], [same], corrections=[reviewed])
-
-    def test_reviewed_refusal_change_cannot_hide_other_changes(self):
-        before = self.refusal("before")
-        after = self.refusal("after", code="boolean.self-touching-shell")
-        path = Path(after["path"]) / "manifest.json"
-        manifest = release.read_json(path)
-        manifest["marks"] = ["new"]
-        release.write_json(path, manifest)
-        approval = self.refusal_move(before, after, ("refusal.code",)) | {"class": "reviewed-refusal-change"}
-        with self.assertRaisesRegex(ValueError, "unapproved manifest scope"):
-            self.compare([before], [after], corrections=[approval])
+    def test_a_different_question_or_allowance_is_not_a_changed_answer(self):
+        with self.assertRaisesRegex(ValueError, "baseline input failure"):
+            self.compare([self.case("a")], [self.case("b", max_work=200)])
 
 
 class RebuildRecordTests(unittest.TestCase):
@@ -561,12 +162,55 @@ class RebuildRecordTests(unittest.TestCase):
     def record(self):
         return release.read_json(self.answers)
 
+    def record_run(self, path):
+        """What tools/checks/record.py writes from one fresh run."""
+        rows = release.read_rebuild_corpus()
+        report = release.rebuild_fresh_run(release.read_json(path), len(rows), release.read_json(path)
+                                           ["execution"]["workers"])
+        cases = [release.rebuild_case_row(self.driver, case, index,
+                                          release.rebuild_expected_request(self.driver, row))
+                 for index, (row, case) in enumerate(zip(rows, report["cases"]))]
+        release.write_json(self.answers, {"format": release.REBUILD_ANSWERS_FORMAT,
+                                          "corpus_sha256": release.sha256(self.corpus), "cases": cases})
+
+    def check(self, path, base=None):
+        args = SimpleNamespace(run=str(path), workers=4, allow_uncommitted=True, base=base,
+                               occt_python="python-with-occt")
+        with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+            release.check_rebuild_record(args)
+
+    def summarize(self, paths):
+        summary_path = self.root / "summary.json"
+        args = SimpleNamespace(runs=[str(path) for path in paths], out=str(summary_path),
+                               occt_python="python-with-occt")
+        with patch.object(release, "audit_steps") as audit, contextlib.redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+            release.rebuild_summary(args)
+        self.audited = [call.args[2] for call in audit.call_args_list]
+        return summary_path
+
+    def test_a_recorded_change_is_graded_against_the_base_record(self):
+        def recorded(**second):
+            path = self.report(f"r{next(self.serial)}",
+                               [self.run_case(0), self.run_case(1, **dict({"value": 1}, **second))])
+            self.record_run(path)
+            return path
+
+        recorded()
+        base = self.answers.read_text()
+        with patch.object(release.grade, "at", return_value=base), \
+                patch.object(release.grade, "explained", return_value=[]), \
+                patch.object(release, "audit_steps") as audit:
+            self.check(recorded(value=3), base="main")
+            self.assertEqual(audit.call_args.args[2], [1])
+            with self.assertRaisesRegex(ValueError, "unexplained worse: now refused"):
+                self.check(recorded(status="refused"), base="main")
+
     def test_record_then_check_reproduces_the_run(self):
         path = self.report("w4", [self.run_case(0), self.run_case(1, value=1)])
-        args = type("Args", (), {"run": str(path), "workers": 4, "out": str(self.answers)})()
-        release.rebuild_record(args)
+        self.record_run(path)
         document = self.record()
-        self.assertEqual(document["format"], "catallax-rebuild-answers/2")
+        self.assertEqual(document["format"], "catallax-rebuild-answers/3")
         self.assertEqual(document["corpus_sha256"], release.sha256(self.corpus))
         self.assertEqual([row["index"] for row in document["cases"]], [0, 1])
         self.assertEqual(document["cases"][0]["faces"], 2)
@@ -575,17 +219,14 @@ class RebuildRecordTests(unittest.TestCase):
             self.assertIsNone(row["step_faces"])
             self.assertIsNone(row["names"])
             self.assertNotEqual(row["answer_sha256"], row["manifest_sha256"])
-        check = type("Args", (), {"run": str(path), "workers": 4, "allow_uncommitted": True})()
-        release.check_rebuild_record(check)
+        self.check(path)
 
-    def test_check_rejects_a_changed_answer(self):
+    def test_an_answer_the_record_does_not_hold_fails(self):
         path = self.report("w4", [self.run_case(0), self.run_case(1, value=1)])
-        args = type("Args", (), {"run": str(path), "workers": 4, "out": str(self.answers)})()
-        release.rebuild_record(args)
+        self.record_run(path)
         changed = self.report("w4b", [self.run_case(0), self.run_case(1, step=b"changed bytes")])
         with self.assertRaisesRegex(ValueError, "answer_sha256 differs from the record"):
-            release.check_rebuild_record(
-                type("Args", (), {"run": str(changed), "workers": 4, "allow_uncommitted": True})())
+            self.check(changed)
 
     def test_rebuild_ignores_only_certificate_face_allocation(self):
         def certified_case(handles, change=None):
@@ -633,23 +274,20 @@ class RebuildRecordTests(unittest.TestCase):
             return case
 
         original = self.report("original", [certified_case([12, 20]), self.run_case(1)])
-        args = type("Args", (), {"run": str(original), "workers": 4, "out": str(self.answers)})()
-        release.rebuild_record(args)
+        self.record_run(original)
         shifted = self.report("shifted", [certified_case([9, 4]), self.run_case(1)])
-        check = type("Args", (), {"run": str(shifted), "workers": 4, "allow_uncommitted": True})()
-        release.check_rebuild_record(check)
+        self.check(shifted)
         for change in ("name", "bound", "binding", "file-region", "key"):
             with self.subTest(change=change):
-                check.run = str(self.report(change, [certified_case([9, 4], change), self.run_case(1)]))
+                path = self.report(change, [certified_case([9, 4], change), self.run_case(1)])
                 with self.assertRaisesRegex(ValueError, "case 0:"):
-                    release.check_rebuild_record(check)
+                    self.check(path)
 
     def test_check_rejects_a_changed_request_or_allowance(self):
         for field, value in (("max_work", 40), ("problem", {"other": 1})):
             with self.subTest(field=field):
                 path = self.report("w4", [self.run_case(0), self.run_case(1, value=1)])
-                args = type("Args", (), {"run": str(path), "workers": 4, "out": str(self.answers)})()
-                release.rebuild_record(args)
+                self.record_run(path)
                 case = self.run_case(1, value=1)
                 request = release.read_json(Path(case["path"]) / "request.json")
                 request[field] = value
@@ -657,29 +295,24 @@ class RebuildRecordTests(unittest.TestCase):
                 self.rehash(case)
                 changed = self.report("w4b", [self.run_case(0), case])
                 with self.assertRaisesRegex(ValueError, "request differs from the corpus row"):
-                    release.check_rebuild_record(
-                        type("Args", (), {"run": str(changed), "workers": 4, "allow_uncommitted": True})())
+                    self.check(changed)
 
     def test_check_rejects_cached_internal_error_and_extra_work(self):
         path = self.report("w4", [self.run_case(0), self.run_case(1, value=1)])
-        args = type("Args", (), {"run": str(path), "workers": 4, "out": str(self.answers)})()
-        release.rebuild_record(args)
+        self.record_run(path)
         cached = self.report("w4c", [self.run_case(0), self.run_case(1, value=1, cache=True)])
         with self.assertRaisesRegex(ValueError, "cached rebuild"):
-            release.check_rebuild_record(
-                type("Args", (), {"run": str(cached), "workers": 4, "allow_uncommitted": True})())
+            self.check(cached)
         case = self.run_case(1, value=1)
         case["response"]["work"] = {"used": 60, "limit": 50, "exhausted": True}
         exhausted = self.report("w4d", [self.run_case(0), case])
         with self.assertRaisesRegex(ValueError, "work outside the request allowance"):
-            release.check_rebuild_record(
-                type("Args", (), {"run": str(exhausted), "workers": 4, "allow_uncommitted": True})())
+            self.check(exhausted)
 
     def test_record_rejects_a_run_that_does_not_match_the_corpus(self):
         path = self.report("w4", [self.run_case(0)])
         with self.assertRaisesRegex(ValueError, "does not match the committed corpus"):
-            release.rebuild_record(type("Args", (), {"run": str(path), "workers": 4,
-                                                     "out": str(self.answers)})())
+            self.record_run(path)
 
     def candidate_runs(self, baseline_refusal=False, candidate_change=False, baseline_cases=None):
         """One baseline and three candidate runs over the same two cases."""
@@ -700,60 +333,48 @@ class RebuildRecordTests(unittest.TestCase):
 
     def summary_for(self, paths):
         """Record the candidate answers, then build the aggregate over all four runs."""
-        record = type("Args", (), {"run": str(paths[1]), "workers": 1, "out": str(self.answers)})()
-        release.rebuild_record(record)
-        summary_path = self.root / "summary.json"
-        release.rebuild_summary(type("Args", (), {"runs": [str(path) for path in paths],
-                                                  "out": str(summary_path)})())
-        return summary_path
+        self.record_run(paths[1])
+        return self.summarize(paths)
+
+    def check_summary_file(self, path, commit="a" * 40):
+        with contextlib.redirect_stdout(io.StringIO()):
+            release.check_rebuild(SimpleNamespace(summary=str(path), commit=commit,
+                                                  allow_historical_replay=False))
 
     def test_summary_validates_candidate_equality_and_binds_the_files(self):
-        paths = self.candidate_runs(baseline_refusal=True)
-        record = type("Args", (), {"run": str(paths[1]), "workers": 1, "out": str(self.answers)})()
-        release.rebuild_record(record)
-        summary_path = self.root / "summary.json"
-        args = type("Args", (), {"runs": [str(path) for path in paths], "out": str(summary_path)})()
-        release.rebuild_summary(args)
+        summary_path = self.summary_for(self.candidate_runs(baseline_refusal=True))
         summary = release.read_json(summary_path)
         self.assertEqual(summary["format"], release.REBUILD_FORMAT)
         self.assertEqual(summary["corpus_sha256"], release.sha256(self.corpus))
         self.assertEqual(summary["answers_sha256"], release.sha256(self.answers))
-        self.assertEqual(summary["changes"], [{"index": 1, "cause": "manifest"}])
+        self.assertEqual([(row["part"], row["grade"]) for row in summary["changes"]],
+                         [("rebuild/1", "better")])
+        self.assertEqual(self.audited, [[1]])
         self.assertFalse(summary["comparisons"]["baseline-w1 vs candidate-w1"]["equal"])
         for name in release.COMPARISONS[1:]:
             self.assertTrue(summary["comparisons"][name]["equal"])
-        check = type("Args", (), {"summary": str(summary_path), "commit": "a" * 40,
-                                  "allow_historical_replay": False})()
-        release.check_rebuild(check)
+        self.check_summary_file(summary_path)
 
     def test_summary_rejects_a_worker_difference(self):
         paths = self.candidate_runs(candidate_change=True)
-        record = type("Args", (), {"run": str(paths[1]), "workers": 1, "out": str(self.answers)})()
-        release.rebuild_record(record)
         with self.assertRaisesRegex(ValueError, "differs from the record"):
-            release.rebuild_summary(type("Args", (), {"runs": [str(path) for path in paths],
-                                                      "out": str(self.root / "summary.json")})())
+            self.summary_for(paths)
         self.assertFalse((self.root / "summary.json").exists())
 
     def test_check_rejects_a_wrong_commit_or_tampered_summary(self):
-        paths = self.candidate_runs()
-        record = type("Args", (), {"run": str(paths[1]), "workers": 1, "out": str(self.answers)})()
-        release.rebuild_record(record)
-        summary_path = self.root / "summary.json"
-        release.rebuild_summary(type("Args", (), {"runs": [str(path) for path in paths],
-                                                  "out": str(summary_path)})())
-        check = type("Args", (), {"summary": str(summary_path), "commit": "other",
-                                  "allow_historical_replay": False})()
+        summary_path = self.summary_for(self.candidate_runs(baseline_refusal=True))
         with self.assertRaisesRegex(ValueError, "not from the selected commit"):
-            release.check_rebuild(check)
-        tampered = release.read_json(summary_path)
-        tampered["runs"]["candidate-w1"]["binary_sha256"] = "0" * 64
-        path = self.root / "tampered.json"
-        release.write_json(path, tampered)
-        check = type("Args", (), {"summary": str(path), "commit": release.read_json(summary_path)["candidate_sha"],
-                                  "allow_historical_replay": False})()
-        with self.assertRaisesRegex(ValueError, "different candidate binaries"):
-            release.check_rebuild(check)
+            self.check_summary_file(summary_path, "c" * 40)
+        summary = release.read_json(summary_path)
+        for change, message in ((dict(grade="worse", cause="slower"), "unexplained worse"),
+                                (dict(grade="wrong", cause="bad"), "wrong: rebuild/1"),
+                                (dict(part="rebuild/9"), "invalid graded case list")):
+            with self.subTest(change=change):
+                tampered = copy.deepcopy(summary)
+                tampered["changes"][0].update(change)
+                release.write_json(summary_path, tampered)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check_summary_file(summary_path)
 
     def test_summary_validates_baseline_evidence_like_candidates(self):
         def bad_request():
@@ -819,7 +440,7 @@ class RebuildRecordTests(unittest.TestCase):
         self.assertFalse((self.root / "summary.json").exists())
         paths = self.candidate_runs(baseline_cases=budget_refusal)
         summary = release.read_json(self.summary_for(paths))
-        self.assertIn({"index": 0, "cause": "manifest"}, summary["changes"])
+        self.assertIn("rebuild/0", [row["part"] for row in summary["changes"]])
 
     def test_summary_rejects_infrastructure_or_input_baseline_failures(self):
         original = release.load_driver
@@ -841,33 +462,9 @@ class RebuildRecordTests(unittest.TestCase):
 
                 release.load_driver = lambda: CompareOverride()
                 paths = self.candidate_runs()
-                with self.assertRaisesRegex(ValueError, f"baseline rebuild {kind} failure"):
+                with self.assertRaisesRegex(ValueError, f"baseline {kind} failure"):
                     self.summary_for(paths)
                 self.assertFalse((self.root / "summary.json").exists())
-
-    def test_check_rejects_infrastructure_or_input_changes(self):
-        for cause, kind in (("internal-error", "infrastructure"),
-                            ("input-mismatch", "input")):
-            with self.subTest(cause=cause):
-                paths = self.candidate_runs(baseline_refusal=True)
-                summary_path = self.summary_for(paths)
-                summary = release.read_json(summary_path)
-                summary["changes"] = [{"index": 1, "cause": cause}]
-                summary["comparisons"][release.COMPARISONS[0]]["failures"] = [
-                    {"index": 1, "cause": cause}]
-                path = self.root / f"invalid-{cause}.json"
-                release.write_json(path, summary)
-                check = type("Args", (), {"summary": str(path),
-                                          "commit": summary["candidate_sha"],
-                                          "allow_historical_replay": False})()
-                with self.assertRaisesRegex(ValueError, f"baseline rebuild {kind} failure"):
-                    release.check_rebuild(check)
-                summary["changes"] = [{"index": 0, "cause": "manifest"}]
-                summary["comparisons"][release.COMPARISONS[0]]["failures"] = [
-                    {"index": 1, "cause": "manifest"}]
-                release.write_json(path, summary)
-                with self.assertRaisesRegex(ValueError, "baseline rebuild comparison differs"):
-                    release.check_rebuild(check)
 
 
 class RebuildCorpusSourceTests(unittest.TestCase):
@@ -916,13 +513,12 @@ class RebuildCliTests(unittest.TestCase):
                              "elapsed_ms": 1, "binary_sha256": binary}
                      for label in release.LABELS},
             "comparisons": {release.COMPARISONS[0]: {
-                                "cases": count, "equal": False,
-                                "failures": [{"index": 0, "cause": "manifest"}]},
+                                "cases": count, "equal": False, "failures": []},
                             release.COMPARISONS[1]: {"cases": count, "equal": True,
                                                      "failures": []},
                             release.COMPARISONS[2]: {"cases": count, "equal": True,
                                                      "failures": []}},
-            "changes": [{"index": 0, "cause": "manifest"}],
+            "changes": [{"part": "rebuild/0", "grade": "changed", "cause": "differs in result"}],
         }
         self.candidate = candidate
         self.binary = binary
@@ -996,7 +592,7 @@ class RebuildCliTests(unittest.TestCase):
         out = root / "summary.json"
         result = subprocess.run(
             [sys.executable, "-B", str(release.ROOT / "tools/release/release.py"),
-             "rebuild-summary", *map(str, runs), "--out", str(out)],
+             "rebuild-summary", *map(str, runs), "--out", str(out), "--occt-python", "unused"],
             text=True, capture_output=True)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("exhausted work", result.stderr)

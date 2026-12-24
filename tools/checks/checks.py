@@ -26,6 +26,11 @@ RULES = 'tools/checks/rules.json'
 INVENTORY = 'tools/checks/earlier-answers.json'
 DRIVER = '.claude/skills/verify-catallax/scripts/control-catallax.py'
 RAW_POLICY = 'tools/checks/known-raw-invalid.json'
+# Both OpenCASCADE STEP jobs run whenever the verifier is built. The slow one
+# holds the long required checks so the main one keeps its old run time.
+STEP_JOBS = ('step-regressions', 'step-regressions-slow')
+BINARY_JOBS = frozenset({'build', *STEP_JOBS, 'replay', 'scoreboard'})
+# Captain's 29 October 2026 option-A ruling. Data cannot grant itself authority.
 RAW_STEP_RULING_DIGESTS = {
     '7755b0bd5ef52fd26b40197d73a8e9d767683b78644b24d496795dc0b4217e9e'}
 

@@ -401,8 +401,7 @@ def check_rebuild_record(args):
                                               answers["cases"][index])]
     require(not errors, "; ".join(errors) + "; to update the record run tools/checks/record.py")
     if args.base:
-        relative = REBUILD_ANSWERS.relative_to(ROOT).as_posix()
-        graded = rebuild_grades(grade.at(args.base, relative), answers["cases"])
+        graded = rebuild_grades(grade.at(args.base, "tools/release/rebuild-answers.json"), answers["cases"])
         errors = grade.report(graded, grade.explained(TRADE_OFFS, args.base), "Rebuild corpus")
         require(not errors, "\n".join(errors))
         if graded:

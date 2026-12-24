@@ -777,6 +777,58 @@ pub fn import_step(
     Ok(imported)
 }
 
+/// What a writer knows of the file it has just written: the parameters and
+/// the stations of each edge, so that reading the file back in the same
+/// request does not find them again.
+#[derive(Default)]
+pub(crate) struct Written {
+    /// By `EDGE_CURVE`: the parameter range, and the points at the reader's
+    /// stations along it.
+    pub edges: BTreeMap<u64, ([f64; 2], Vec<[f64; 3]>)>,
+    /// By `PCURVE`: the u/v at the same stations of its edge.
+    pub pcurves: BTreeMap<u64, Vec<[f64; 2]>>,
+}
+
+impl Written {
+    /// The parameters of an edge the reader takes its points at.
+    pub fn stations(range: [f64; 2]) -> impl Iterator<Item = f64> {
+        (0..=fit::STATIONS).map(move |k| super::native::sample_station(range, k, fit::STATIONS))
+    }
+}
+
+/// Reads a file its own writer has just written (check once). A file that
+/// cannot be taken as it was written is refused, and never measured instead.
+pub(crate) fn import_written(
+    bytes: &[u8],
+    expected_sha256: &str,
+    written: &Written,
+    dec: &mut Decider,
+) -> Result<TolerantImport, Error> {
+    let (parsed, source, angles) =
+        prepare(bytes, expected_sha256, ToleranceOptions::default(), dec)?;
+    let recorded = parsed
+        .recorded_tolerance(&source.mm_per_unit)
+        .ok_or_else(|| {
+            invalid(
+                "import.invalid-tolerances",
+                "the written file records no tolerance",
+            )
+        })?;
+    catallax_numbers::Ball::with_series_reciprocals(|| {
+        admit_rounds(
+            catallax_topology::numerical::gap::EDGE_WORK,
+            parsed,
+            source,
+            angles,
+            &[Round::Recorded],
+            None,
+            Some(&recorded.tolerance_mm),
+            Some(written),
+            dec,
+        )
+    })
+}
+
 pub(crate) fn prepare(
     bytes: &[u8],
     expected_sha256: &str,
@@ -1078,6 +1130,7 @@ fn admit_under(
         &rounds,
         incomplete,
         recorded_mm,
+        None,
         dec,
     )
 }
@@ -1092,6 +1145,7 @@ fn admit_rounds(
     rounds: &[Round],
     incomplete: Option<&[bool]>,
     recorded_mm: Option<&Rational>,
+    written: Option<&Written>,
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
     let mut fits = fit::Context::new(
@@ -1102,6 +1156,7 @@ fn admit_rounds(
         source.options.maximum_mm.to_f64_nearest(),
     );
     fits.edge_work = edge_work;
+    fits.written = written;
     let mut evidence = TolerantEvidence {
         method: "catallax-tolerant-native-v1",
         source_sha256: source.source_sha256.clone(),
@@ -1668,7 +1723,7 @@ mod round_tests {
                     let (parsed, source, angles) =
                         prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
                     admit_rounds(
-                        edge_work, parsed, source, angles, rounds, None, None, &mut dec,
+                        edge_work, parsed, source, angles, rounds, None, None, None, &mut dec,
                     )
                     .unwrap()
                 });

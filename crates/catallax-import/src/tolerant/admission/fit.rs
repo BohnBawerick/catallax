@@ -21,7 +21,7 @@ mod import_gap;
 mod poles;
 mod trace;
 
-const STATIONS: usize = 16;
+pub(super) const STATIONS: usize = 16;
 
 pub(super) struct Context<'a> {
     parsed: &'a ParsedStep,
@@ -54,6 +54,8 @@ pub(super) struct Context<'a> {
     pub(super) sewn: Vec<(String, String)>,
     /// What searching again for nearest points has used in this file.
     restarts: Restarts,
+    /// What the file's own writer knows of it, in the request that wrote it.
+    pub(super) written: Option<&'a super::Written>,
 }
 #[derive(Debug)]
 pub(super) struct Carriers {
@@ -85,6 +87,7 @@ impl<'a> Context<'a> {
             restarts: Restarts::default(),
             edge_spent: BTreeMap::new(),
             sewn: Vec::new(),
+            written: None,
         }
     }
     pub fn into_carriers(self) -> Carriers {
@@ -464,6 +467,35 @@ fn recorded_edge(
 ) -> Result<EdgeSamples, Error> {
     let edge = &body.edges[edge_index];
     let (source_curve, carrier) = edge_carrier(context, body, edge_index, vertices, dec)?;
+    if let Some((range, written)) =
+        id(&edge.name).and_then(|entity| context.written.and_then(|known| known.edges.get(&entity)))
+    {
+        let mut preferred = 0;
+        let points = written
+            .iter()
+            .enumerate()
+            .map(|(station, point_mm)| {
+                let t = sample_station(*range, station, STATIONS);
+                if let PhysicalCurve::Native(curve) = &carrier {
+                    preferred = chart_at(curve, t, preferred);
+                }
+                let location = NativeLocation {
+                    chart: preferred,
+                    parameters: [t, 0.0],
+                };
+                let sample = NativeSample {
+                    point_mm: *point_mm,
+                    uncertainty_mm: 8.0 * f64::EPSILON * norm(*point_mm),
+                };
+                (location, sample)
+            })
+            .collect();
+        return Ok(EdgeSamples {
+            points,
+            source_curve,
+            carrier,
+        });
+    }
     let (parameters, mut preferred) = match (&carrier, &edge.source_range) {
         (PhysicalCurve::Native(curve), Some(range)) => {
             let parameters = range.each_ref().map(Rational::to_f64_nearest);
@@ -1957,7 +1989,10 @@ pub(super) fn check_recorded_body(
                         .get(*occurrence % associated.len().max(1))
                         .copied();
                     *occurrence += 1;
+                    let known =
+                        source_pcurve.and_then(|entity| context.written?.pcurves.get(&entity));
                     let pcurve = source_pcurve
+                        .filter(|_| known.is_none())
                         .map(|entity| context.pcurve(entity, dec))
                         .transpose()?
                         .flatten();
@@ -1971,13 +2006,19 @@ pub(super) fn check_recorded_body(
                             STATIONS - station
                         };
                         let (curve_location, target) = edge.points[index];
-                        let location = match (&plane, &surface, &pcurve) {
+                        let read = match (&known, &pcurve) {
+                            _ if plane.is_some() => None,
+                            (Some(known), _) => Some((known[index], 0.0)),
+                            (None, Some(pcurve)) => {
+                                Some(pcurve.sample_nearest(curve_location.parameters[0], dec)?)
+                            }
+                            (None, None) => None,
+                        };
+                        let location = match (&plane, &surface, read) {
                             // A plane's u and v are its own coordinates of
                             // the edge's point.
                             (Some(plane), _, _) => plane.project(target).location,
-                            (None, Some(surface), Some(pcurve)) => {
-                                let (written, moved) =
-                                    pcurve.sample_nearest(curve_location.parameters[0], dec)?;
+                            (None, Some(surface), Some((written, moved))) => {
                                 if moved > 0.0 {
                                     // The end was placed on the 3D curve from
                                     // its vertex, and a vertex is held to its
@@ -2040,7 +2081,8 @@ pub(super) fn check_recorded_body(
                         use_index,
                         edge: body.edges[usage.edge].name.clone(),
                         forward: usage.forward,
-                        source_pcurve: source_pcurve.filter(|_| pcurve.is_some()),
+                        source_pcurve: source_pcurve
+                            .filter(|_| known.is_some() || pcurve.is_some()),
                         samples,
                         reconstructed: false,
                         projected: None,

@@ -10,11 +10,14 @@ use super::geom::{
     unit,
 };
 use super::solid::{Read, Solid, Use, refuse};
+use crate::tolerant::admission::Written as Known;
 
 /// The bytes, and the ADVANCED_FACE written for each face.
 pub(crate) struct Written {
     pub bytes: Vec<u8>,
     pub faces: Vec<u64>,
+    /// The edges and u/v curves as they were written.
+    pub known: Known,
 }
 
 struct Text {
@@ -654,6 +657,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             out.add(&format!("VERTEX_POINT('',#{p})"))
         })
         .collect();
+    let mut known = Known::default();
     let mut curves: Vec<Vec<u64>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
@@ -701,7 +705,12 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             let shape = out.add(&format!(
                 "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
             ));
-            curves[*edge].push(out.add(&format!("PCURVE('',#{surface},#{shape})")));
+            let own = out.add(&format!("PCURVE('',#{surface},#{shape})"));
+            curves[*edge].push(own);
+            let stations = Known::stations(solid.edges[*edge].range);
+            known
+                .pcurves
+                .insert(own, stations.map(|t| path.at(t)).collect());
         }
     }
     let edges: Vec<u64> = solid
@@ -721,10 +730,13 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                     ))
                 }
             };
-            out.add(&format!(
+            let edge = out.add(&format!(
                 "EDGE_CURVE('',#{},#{},#{curve},.T.)",
                 vertices[e.ends[0]], vertices[e.ends[1]]
-            ))
+            ));
+            let points = Known::stations(e.range).map(|t| e.curve.point(t));
+            known.edges.insert(edge, (e.range, points.collect()));
+            edge
         })
         .collect();
     let mut faces = Vec::with_capacity(solid.faces.len());
@@ -806,6 +818,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     Ok(Written {
         bytes: out.text.into_bytes(),
         faces,
+        known,
     })
 }
 

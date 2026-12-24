@@ -26,7 +26,7 @@ use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
 use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
 use super::{
-    ToleranceOptions, admission,
+    admission,
     opened::{BodyView, OpenedStep},
 };
 
@@ -207,9 +207,8 @@ impl EditSolid {
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
         let written = write::step(&self.solid, dec)?;
         let sha256 = crate::sha256_hex(&written.bytes);
-        let native =
-            admission::import_step(&written.bytes, &sha256, ToleranceOptions::default(), dec)
-                .map_err(from_import)?;
+        let native = admission::import_written(&written.bytes, &sha256, &written.known, dec)
+            .map_err(from_import)?;
         if let Some((_, failure)) = native.body_failures().next() {
             return Err(from_import(failure.error.clone()));
         }

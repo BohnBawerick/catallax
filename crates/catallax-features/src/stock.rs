@@ -1,8 +1,8 @@
 //! Existing exact stock builders as immutable, named recipe inputs.
 
-use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
+use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
 use catallax_recipe::{ElementId, Operation, Origin, Recipe, Role, StepId};
-use catallax_shapes::{Cylinder, Point3, RPoint3, RVector3, Surface};
+use catallax_shapes::{RPoint3, RVector3};
 use catallax_topology::{Body, BodyId, Lump, Model, Shell};
 
 fn side(name: &str) -> Role {

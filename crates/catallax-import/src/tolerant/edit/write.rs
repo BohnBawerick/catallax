@@ -429,6 +429,50 @@ fn trace(
     ))
 }
 
+/// Moves whole loops by turns: the first to start in the first turn from
+/// zero, and each other one to lie in the first one's window.
+fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) {
+    for (axis, period) in surface.periods().into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        let mut start: Option<f64> = None;
+        for row in traces.iter_mut() {
+            let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+            for (edge, path) in row.iter() {
+                let [a, b] = solid.edges[*edge].range;
+                for k in 0..=8 {
+                    let x = path.at(a + (b - a) * f64::from(k) / 8.0)[axis];
+                    range = [range[0].min(x), range[1].max(x)];
+                }
+            }
+            let floor = start.unwrap_or(0.0);
+            let slack = 1e-6 * period;
+            // A loop that goes all the way round keeps to the window whole;
+            // any other goes where its middle falls.
+            let at = if range[1] - range[0] > period - slack || start.is_none() {
+                range[0] + slack
+            } else {
+                0.5 * (range[0] + range[1])
+            };
+            let turns = ((at - floor) / period).floor();
+            if turns != 0.0 {
+                for (_, path) in row.iter_mut() {
+                    match path {
+                        Trace::Line { o, .. } => o[axis] -= turns * period,
+                        Trace::Fit(s) => {
+                            for p in &mut s.controls {
+                                p[axis] -= turns * period;
+                            }
+                        }
+                    }
+                }
+            }
+            if start.is_none() {
+                start = Some(range[0] - turns * period);
+            }
+        }
+    }
+}
+
 fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
     path.iter()
         .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
@@ -536,8 +580,12 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         if matches!(written, Surface::Plane(_)) {
             continue;
         }
+        // The parameters of every loop's edges, then the turns that bring
+        // the face's loops into one window from zero up.
+        let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
         for row in &face.loops {
             let mut last: Option<Uv> = None;
+            let mut own = Vec::with_capacity(row.len());
             for u in row {
                 dec.charge_work(40)?;
                 let e = &solid.edges[u.edge];
@@ -553,15 +601,20 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 let path = trace(&written, solid, *u, last.filter(|_| !pole), left)?;
                 let end = if u.forward { e.range[1] } else { e.range[0] };
                 last = Some(path.at(end));
-                let curve = match &path {
-                    Trace::Line { o, d } => out.line(o, d),
-                    Trace::Fit(s) => out.spline(s),
-                };
-                let shape = out.add(&format!(
-                    "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
-                ));
-                curves[u.edge].push(out.add(&format!("PCURVE('',#{surface},#{shape})")));
+                own.push((u.edge, path));
             }
+            traces.push(own);
+        }
+        window(&written, solid, &mut traces);
+        for (edge, path) in traces.iter().flatten() {
+            let curve = match path {
+                Trace::Line { o, d } => out.line(o, d),
+                Trace::Fit(s) => out.spline(s),
+            };
+            let shape = out.add(&format!(
+                "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
+            ));
+            curves[*edge].push(out.add(&format!("PCURVE('',#{surface},#{shape})")));
         }
     }
     let edges: Vec<u64> = solid

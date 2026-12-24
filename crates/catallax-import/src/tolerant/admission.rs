@@ -971,6 +971,7 @@ fn over_rounds<T>(
                         admitted.push(body);
                     }
                     Tried::Refused(failure) => {
+                        if std::env::var("ROUNDS").is_ok() { eprintln!("REFUSED ROUND {:?} {:?}", failure.stage, failure.error); }
                         ended[index] = edge_work_cap(&failure.error);
                         refusals[index] = Some(failure);
                     }

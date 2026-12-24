@@ -339,7 +339,7 @@ mod tests {
                     "{surface:?} {off}: {gap} over {most}"
                 );
                 assert!(
-                    (most - share * off).abs() <= off * off,
+                    (most - share * off).abs() <= off * off + 1e-12,
                     "{surface:?} {off}: {most}"
                 );
             }

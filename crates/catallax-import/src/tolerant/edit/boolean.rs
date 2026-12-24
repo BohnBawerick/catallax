@@ -33,6 +33,14 @@ pub enum Kind {
 /// Two entities closer than this are one, on top of their own tolerances.
 pub(super) const JOIN: f64 = 1e-6;
 
+/// Two things no farther apart than this over a stretch touch there. A
+/// curve that two faces share is kept where it is farther than this from
+/// their boundaries, so every stretch is either one contact or has its curve.
+const CONTACT: f64 = 2.0 * JOIN;
+
+/// How far a fitted curve may be off its two faces.
+pub(super) const FIT: f64 = 2e-6;
+
 /// A piece of an edge, or of a curve two faces share.
 #[derive(Clone, Debug)]
 struct Piece {
@@ -293,6 +301,35 @@ impl<'a> Work<'a> {
                         }
                     }
                 }
+                let edges = [&self.reads[0].solid.edges[a], &self.reads[1].solid.edges[b]];
+                // The points of both so far, and the closest crossing first.
+                let mut met: Vec<f64> = self.paves[0][a]
+                    .iter()
+                    .filter(|(_, v)| {
+                        let v = self.stand(*v);
+                        self.paves[1][b].iter().any(|(_, w)| self.stand(*w) == v)
+                    })
+                    .map(|(s, _)| *s)
+                    .collect();
+                let gap =
+                    |at: &[f64; 2]| dist(edges[0].curve.point(at[0]), edges[1].curve.point(at[1]));
+                found.sort_by(|x, y| gap(x).total_cmp(&gap(y)));
+                found.retain(|[s, _]| {
+                    let turn = edges[0].curve.period();
+                    let turn = turn.filter(|_| edges[0].ends[0] == edges[0].ends[1]);
+                    let beside = |p: V| {
+                        let c = &edges[1].curve;
+                        let middle = 0.5 * (edges[1].range[0] + edges[1].range[1]);
+                        dist(c.point(c.project(p, middle)), p) <= reach.max(CONTACT)
+                    };
+                    let new = !met
+                        .iter()
+                        .any(|m| one_contact(&edges[0].curve, [*s, *m], turn, beside));
+                    if new {
+                        met.push(*s);
+                    }
+                    new
+                });
                 for [s, t] in found {
                     let p = self.reads[0].solid.edges[a].curve.point(s);
                     let q = self.reads[1].solid.edges[b].curve.point(t);
@@ -306,7 +343,13 @@ impl<'a> Work<'a> {
     }
 
     /// Edges that go through faces of the other solid, or lie in them.
+    ///
+    /// The clearest crossings come first. An edge that grazes a face is near
+    /// it over a stretch, and where another edge goes through at the same
+    /// place, such as the seam of a bore tangent to the edge, that point is
+    /// the place and the grazing ones join it.
     fn cross_faces(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
+        let mut found: Vec<(f64, [usize; 3], roots::Hit)> = Vec::new();
         for side in 0..2 {
             let other = 1 - side;
             for edge in 0..self.reads[side].solid.edges.len() {
@@ -321,7 +364,7 @@ impl<'a> Work<'a> {
                     }
                     dec.charge_work(1)?;
                     let e = &self.reads[side].solid.edges[edge];
-                    let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
+                    let surface = &self.reads[other].solid.faces[face].surface;
                     let flat = (0..=8).all(|k| {
                         let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 8.0;
                         let foot = surface.foot(e.curve.point(t), None);
@@ -331,39 +374,59 @@ impl<'a> Work<'a> {
                         self.lies[side][edge].push(face);
                         continue;
                     }
-                    let (curve, range) = (Arc::clone(&e.curve), e.range);
-                    for hit in roots::crossings(&curve, range, &surface, reach, dec)? {
-                        let p = curve.point(hit.t);
-                        let near = self.paves[side][edge]
-                            .iter()
-                            .map(|(_, v)| self.stand(*v))
-                            .find(|v| {
-                                dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
-                            });
-                        let place = self.reads[other].place(face, p, reach);
-                        if place == Place::Out || (near.is_none() && !hit.through) {
-                            continue;
-                        }
-                        let v = match near {
-                            Some(v) => v,
-                            None => {
-                                let v = self.vertex_at(p, 0.0);
-                                self.pave(side, edge, hit.t, v);
-                                v
-                            }
-                        };
-                        match place {
-                            Place::In => {
-                                self.held[other][face].insert(v);
-                            }
-                            Place::On(crossed) => {
-                                let near = self.reads[other].nearest_on(crossed, p);
-                                self.pave(other, crossed, near.t, v);
-                            }
-                            Place::Out => {}
-                        }
+                    for hit in roots::crossings(&e.curve, e.range, surface, reach, dec)? {
+                        let normal = surface.foot(e.curve.point(hit.t), None).normal;
+                        let steep = e.curve.tangent(hit.t).map_or(0.0, |t| dot(t, normal).abs());
+                        found.push((steep, [side, edge, face], hit));
                     }
                 }
+            }
+        }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, [side, edge, face], hit) in found {
+            let other = 1 - side;
+            let reach = JOIN + self.edge_tol(side, edge);
+            let e = &self.reads[side].solid.edges[edge];
+            let curve = Arc::clone(&e.curve);
+            let turn = curve.period().filter(|_| e.ends[0] == e.ends[1]);
+            let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
+            let p = curve.point(hit.t);
+            let near = self.paves[side][edge]
+                .iter()
+                .map(|(t, v)| (*t, self.stand(*v)))
+                .find(|(t, v)| {
+                    dist(self.vertices[*v].p, p) <= reach + self.vertices[*v].tol
+                        || one_contact(&curve, [hit.t, *t], turn, |p| {
+                            surface.foot(p, None).signed.abs() <= reach.max(CONTACT)
+                        })
+                })
+                .map(|(_, v)| v);
+            let place = self.reads[other].place(face, p, reach);
+            // An edge that touches a face from one side is a point of both:
+            // the faces beside the edge cross the other one along curves that
+            // end or turn there. Where it touches the face's own edge, two
+            // edges touch and nothing ends.
+            let touch = near.is_none() && !hit.through;
+            if place == Place::Out || (touch && place != Place::In) {
+                continue;
+            }
+            let v = match near {
+                Some(v) => v,
+                None => {
+                    let v = self.vertex_at(p, 0.0);
+                    self.pave(side, edge, hit.t, v);
+                    v
+                }
+            };
+            match place {
+                Place::In => {
+                    self.held[other][face].insert(v);
+                }
+                Place::On(crossed) => {
+                    let near = self.reads[other].nearest_on(crossed, p);
+                    self.pave(other, crossed, near.t, v);
+                }
+                Place::Out => {}
             }
         }
         Ok(())
@@ -398,6 +461,19 @@ impl<'a> Work<'a> {
         }
         out
     }
+}
+
+/// Whether a curve stays near something from one parameter to another. A curve
+/// that touches at an angle of nothing is within the tolerance over a stretch,
+/// and the whole stretch is one contact. `turn` is the period of a closed edge.
+fn one_contact(
+    curve: &Curve,
+    [from, to]: [f64; 2],
+    turn: Option<f64>,
+    near: impl Fn(V) -> bool,
+) -> bool {
+    let all = |to: f64| (0..=4).all(|k| near(curve.point(from + (to - from) * f64::from(k) / 4.0)));
+    all(to) || turn.is_some_and(|turn| all(to + turn) || all(to - turn))
 }
 
 /// The least distance of two chords and where on each it is.
@@ -608,16 +684,39 @@ fn regions(
             ));
         }
         let n = read.normal(face, p);
-        // Read every direction the same small way out from the vertex.
+        // Read every direction the same small way out from the vertex, and
+        // farther out where two leave together: a fitted curve may be off by
+        // FIT, so curves that touch are told apart only where they have
+        // parted by more.
         let least = out
             .iter()
             .map(|d| pieces[d.piece].length())
             .fold(f64::INFINITY, f64::min);
-        let way = |d: Dart| {
-            let share = (0.004 * least / pieces[d.piece].length()).max(1e-6);
+        let way = |d: Dart, share: f64| {
+            let share = (share * least / pieces[d.piece].length()).max(1e-6);
             let [a, b] = leaving(pieces, d, share);
             tangential(sub(b, a), n)
         };
+        // Every dart that leaves, and the way back along each that arrives.
+        let mut all: BTreeSet<Dart> = out.iter().copied().collect();
+        all.extend(
+            darts
+                .iter()
+                .filter(|d| ends(pieces, **d)[1] == *v)
+                .map(|d| Dart {
+                    piece: d.piece,
+                    forward: !d.forward,
+                }),
+        );
+        let parted = |share: f64| {
+            let ways: Vec<V> = all.iter().map(|d| way(*d, share)).collect();
+            ways.iter()
+                .enumerate()
+                .all(|(i, a)| ways[i + 1..].iter().all(|b| dist(*a, *b) > 4.0 * FIT))
+        };
+        let shares = [0.004, 0.02, 0.08, 0.25];
+        let share = shares.into_iter().find(|s| parted(*s)).unwrap_or(shares[0]);
+        let way = |d: Dart| way(d, share);
         let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
         for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
             let back = way(Dart {
@@ -687,7 +786,8 @@ fn regions(
             .loops
             .push(cycle.clone());
     }
-    for p in points {
+    // The apex of a cone where a curve ends is a corner of the parts beside it.
+    for p in points.iter().filter(|p| !leave.contains_key(p)) {
         let q = vertices[*p].p;
         let seen = chart
             .seen(q)
@@ -748,6 +848,15 @@ fn grouped(
         }
     }
     Ok((0..cycles.len()).map(|i| root(&mut group, i)).collect())
+}
+
+/// Points inside a region, those with the most room first.
+fn points_in(read: &Read<'_>, region: &Region) -> Vec<V> {
+    let Some(chart) = &region.chart else {
+        return read.points_in(region.face);
+    };
+    let sides: Vec<Side> = region.loops.iter().flatten().map(|d| d.side()).collect();
+    chart.interiors(&sides)
 }
 
 /// A point inside a region with the face's normal there.
@@ -923,25 +1032,7 @@ fn pair(
         };
         for other in others {
             let q = &work.pieces[*other];
-            let reach = JOIN * 4.0 + p.tol + q.tol;
-            let near = [0.3, 0.5, 0.7].into_iter().all(|s| {
-                let at = p.curve.point(p.range[0] + s * (p.range[1] - p.range[0]));
-                let t = q.curve.project(at, 0.5 * (q.range[0] + q.range[1]));
-                let t = t.clamp(q.range[0], q.range[1]);
-                dist(q.curve.point(t), at) <= reach
-            });
-            if near {
-                let same = if p.ends[0] == p.ends[1] {
-                    let (a, b) = (
-                        p.curve.tangent(p.range[0]).unwrap_or([0.0; 3]),
-                        q.curve
-                            .tangent(q.curve.project(p.curve.point(p.range[0]), q.range[0]))
-                            .unwrap_or([0.0; 3]),
-                    );
-                    dot(a, b) > 0.0
-                } else {
-                    p.ends == q.ends
-                };
+            if let Some(same) = runs_with(p, q) {
                 stands[*piece] = (*other, same);
                 shared.extend([*piece, *other]);
                 break;
@@ -1057,9 +1148,20 @@ fn pair(
                     if s.closed && period.is_none() && t >= s.range[1] - 1e-9 {
                         t = s.range[0];
                     }
-                    if dist(curve.point(t), p) <= 10.0 * JOIN + 2.0 * work.vertices[v].tol {
+                    let reach = 10.0 * JOIN + 2.0 * work.vertices[v].tol;
+                    if dist(curve.point(t), p) <= reach {
                         at.push((t, v));
                     }
+                    // A curve through a cone's apex runs from it and back to
+                    // it, and meets it at both ends.
+                    let span = s.range[1] - s.range[0];
+                    at.extend(
+                        s.range
+                            .into_iter()
+                            .filter(|end| !s.closed && (end - t).abs() > 0.01 * span)
+                            .filter(|end| dist(curve.point(*end), p) <= reach)
+                            .map(|end| (end, v)),
+                    );
                 }
                 at.sort_by(|a, b| a.0.total_cmp(&b.0));
                 at.dedup_by_key(|x| x.1);
@@ -1087,7 +1189,15 @@ fn pair(
                         }
                     }
                 }
+                // Both ends of a curve at one corner would leave a reader to
+                // guess which end an edge from there starts at.
+                let twice =
+                    !s.closed && at.len() > 1 && at.first().map(|x| x.1) == at.last().map(|x| x.1);
                 for (range, ends) in spans {
+                    let curve = match &*curve {
+                        Curve::Spline(whole) if twice => Arc::new(Curve::Spline(whole.part(range))),
+                        _ => Arc::clone(&curve),
+                    };
                     let mut pieces = vec![range];
                     // A closed spline has no parameters past its end.
                     if s.closed && period.is_none() && range[1] > s.range[1] + 1e-12 {
@@ -1113,12 +1223,28 @@ fn pair(
                             for (range, ends) in
                                 [(pieces[0], [ends[0], v]), (pieces[1], [v, ends[1]])]
                             {
-                                add_section(&mut work, &mut inner, [a, b], &curve, range, ends);
+                                add_section(
+                                    &mut work,
+                                    &parts,
+                                    &mut inner,
+                                    [a, b],
+                                    &curve,
+                                    range,
+                                    ends,
+                                );
                             }
                             continue;
                         }
                     }
-                    add_section(&mut work, &mut inner, [a, b], &curve, pieces[0], ends);
+                    add_section(
+                        &mut work,
+                        &parts,
+                        &mut inner,
+                        [a, b],
+                        &curve,
+                        pieces[0],
+                        ends,
+                    );
                 }
             }
         }
@@ -1177,6 +1303,14 @@ fn pair(
         Kind::Subtract | Kind::Intersect => matches!(class, Class::In | Class::Along),
     });
     if !meet {
+        // Surfaces that share a curve go through each other there, so a piece
+        // of one inside both faces means that a part of the cut is missing.
+        if work.pieces.len() > work.of_edges {
+            return Err(refuse(
+                "tolerant.section",
+                "the curves two faces share do not cut either of them",
+            ));
+        }
         return Ok(if kind == Kind::Intersect {
             Outcome::Empty
         } else {
@@ -1213,6 +1347,7 @@ fn pair(
             loops: region
                 .loops
                 .iter()
+                .flat_map(|row| simple_loops(row, &work.pieces))
                 .map(|row| {
                     row.iter()
                         .map(|d| Use {
@@ -1266,9 +1401,67 @@ fn pair(
     Ok(Outcome::Joined(out))
 }
 
+/// Cuts a boundary that comes back to a corner into boundaries that touch
+/// there, as OpenCASCADE's `BOPAlgo_WireSplitter` does. A boundary with a seam
+/// goes along it both ways and is one.
+fn simple_loops(row: &[Dart], pieces: &[Piece]) -> Vec<Vec<Dart>> {
+    let ways: BTreeSet<Dart> = row.iter().copied().collect();
+    let seam = |d: &Dart| {
+        ways.contains(&Dart {
+            piece: d.piece,
+            forward: !d.forward,
+        })
+    };
+    if row.iter().any(seam) {
+        return vec![row.to_vec()];
+    }
+    let mut out = Vec::new();
+    let mut path: Vec<Dart> = Vec::new();
+    for d in row {
+        path.push(*d);
+        let end = ends(pieces, *d)[1];
+        if let Some(start) = path.iter().position(|d| ends(pieces, *d)[0] == end) {
+            out.push(path.split_off(start));
+        }
+    }
+    out
+}
+
+/// Whether a piece runs along another from end to end, and if so whether both
+/// go the same way.
+fn runs_with(p: &Piece, q: &Piece) -> Option<bool> {
+    if p.ends != q.ends && p.ends != [q.ends[1], q.ends[0]] {
+        return None;
+    }
+    let reach = JOIN * 4.0 + p.tol + q.tol;
+    let near = [0.3, 0.5, 0.7].into_iter().all(|s| {
+        let at = p.curve.point(p.range[0] + s * (p.range[1] - p.range[0]));
+        let t = q.curve.project(at, 0.5 * (q.range[0] + q.range[1]));
+        let t = t.clamp(q.range[0], q.range[1]);
+        dist(q.curve.point(t), at) <= reach
+    });
+    near.then(|| {
+        if p.ends[0] == p.ends[1] {
+            let (a, b) = (
+                p.curve.tangent(p.range[0]).unwrap_or([0.0; 3]),
+                q.curve
+                    .tangent(q.curve.project(p.curve.point(p.range[0]), q.range[0]))
+                    .unwrap_or([0.0; 3]),
+            );
+            dot(a, b) > 0.0
+        } else {
+            p.ends == q.ends
+        }
+    })
+}
+
 /// Adds one piece of a shared curve to both faces, where it is inside both.
+/// Where an edge already runs there, such as the seam of a drill in a wall it
+/// halves, the edge's own piece is the shared one: two pieces in one place
+/// have no order round their ends.
 fn add_section(
     work: &mut Work<'_>,
+    parts: &[Vec<Vec<usize>>; 2],
     inner: &mut [Vec<BTreeSet<usize>>; 2],
     [a, b]: [usize; 2],
     curve: &Arc<Curve>,
@@ -1288,14 +1481,40 @@ fn add_section(
         return;
     }
     let middle = piece.middle();
-    let reach = JOIN * 2.0;
+    let reach = CONTACT;
     if work.reads[0].place(a, middle, reach) == Place::In
         && work.reads[1].place(b, middle, reach) == Place::In
     {
-        inner[0][a].insert(work.pieces.len());
-        inner[1][b].insert(work.pieces.len());
-        work.pieces.push(piece);
+        let there = inner[0][a]
+            .iter()
+            .chain(&inner[1][b])
+            .copied()
+            .find(|i| runs_with(&piece, &work.pieces[*i]).is_some());
+        let own = there.unwrap_or(work.pieces.len());
+        if there.is_none() {
+            work.pieces.push(piece);
+        }
+        for (side, face) in [(0, a), (1, b)] {
+            // A face's own boundary, a seam too, cuts it as it is.
+            let bounds = work.reads[side].solid.faces[face]
+                .loops
+                .iter()
+                .flatten()
+                .any(|u| parts[side][u.edge].contains(&own));
+            if !bounds {
+                inner[side][face].insert(own);
+            }
+        }
     }
+}
+
+/// Whether a point is on a solid's boundary, within the distance of a contact.
+fn on_boundary(read: &Read<'_>, p: V) -> bool {
+    (0..read.solid.faces.len()).any(|face| {
+        read.boxes[face].grown(CONTACT).holds(p)
+            && read.solid.faces[face].surface.foot(p, None).signed.abs() <= CONTACT
+            && read.place(face, p, CONTACT) != Place::Out
+    })
 }
 
 /// The side of the other solid each region is on. Regions that share an edge
@@ -1383,10 +1602,15 @@ fn classify(
                     }
                     let region = &all[j];
                     let read = &work.reads[region.side];
-                    let Some((p, _)) = inside_region(read, region) else {
+                    let other = &work.reads[1 - region.side];
+                    // Two walls that touch share a line, and a point of it
+                    // says nothing of the rest.
+                    let Some(p) = points_in(read, region)
+                        .into_iter()
+                        .find(|p| !on_boundary(other, *p))
+                    else {
                         continue;
                     };
-                    let other = &work.reads[1 - region.side];
                     if !other.bounds.grown(1e-6).holds(p) {
                         found = Some(Class::Out);
                         break;

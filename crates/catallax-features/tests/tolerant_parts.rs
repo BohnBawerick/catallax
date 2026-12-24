@@ -669,6 +669,144 @@ fn random_pairs(random: &mut Random) -> Vec<(&'static str, EditSolid, EditSolid)
     pairs
 }
 
+/// A hole goes exactly where it is put, whatever it meets on the way: a face
+/// it is not square to, an edge, the part's own bore. The volumes follow from
+/// the shapes.
+#[test]
+fn a_hole_goes_where_a_person_puts_it() {
+    use std::f64::consts::PI;
+    let counterbore = json!({"counterbore": {"diameter": "4", "depth": "1"}});
+    let countersink = json!({"countersink": {"diameter": "4", "angle": "90"}});
+    let drill = json!({"cone": "118"});
+    let flat = json!("flat");
+    let none = Value::Null;
+    let tip = PI / 3.0 / 59f64.to_radians().tan();
+    // Across the bore's wall, a hole of radius 1 stops at sqrt(9 - y^2).
+    let to_the_bore = 10.0 * PI
+        - (0..2000)
+            .map(|k| -1.0 + (f64::from(k) + 0.5) / 1000.0)
+            .map(|y: f64| 2.0 * ((1.0 - y * y) * (9.0 - y * y)).sqrt() / 1000.0)
+            .sum::<f64>();
+    let down = ["0", "0", "-1"];
+    let mut wrong = Vec::new();
+    for (bytes, which) in [(NUMERICAL, "numerical"), (SAMPLED, "sampled")] {
+        let part = part(bytes);
+        let id = StepId::new("part").unwrap();
+        let block = EditSolid::of_opened(&part.opened, &id, None, &mut Decider::default());
+        let whole = volume_along(&block.unwrap());
+        for (name, at, direction, depth, tip, head, removed) in [
+            (
+                "through",
+                ["-6", "5", "6"],
+                down,
+                json!("through"),
+                &flat,
+                &none,
+                6.0 * PI,
+            ),
+            (
+                "blind",
+                ["-6", "5", "6"],
+                down,
+                json!({"blind": "2"}),
+                &drill,
+                &none,
+                2.0 * PI + tip,
+            ),
+            (
+                "counterbored",
+                ["-6", "5", "6"],
+                down,
+                json!("through"),
+                &flat,
+                &counterbore,
+                9.0 * PI,
+            ),
+            (
+                "countersunk",
+                ["-6", "5", "6"],
+                down,
+                json!({"blind": "3"}),
+                &drill,
+                &countersink,
+                2.0 * PI + 7.0 * PI / 3.0 + tip,
+            ),
+            // The drill's floor lies in the far face.
+            (
+                "to the far face",
+                ["-6", "5", "6"],
+                down,
+                json!({"blind": "6"}),
+                &flat,
+                &none,
+                6.0 * PI,
+            ),
+            (
+                "leaning",
+                ["-6", "5", "6"],
+                ["1", "0", "-2"],
+                json!("through"),
+                &flat,
+                &none,
+                3.0 * 5f64.sqrt() * PI,
+            ),
+            (
+                "over an edge",
+                ["-3", "8", "6"],
+                down,
+                json!("through"),
+                &flat,
+                &none,
+                3.0 * PI,
+            ),
+            (
+                "into the bore",
+                ["-10", "0", "3"],
+                ["1", "0", "0"],
+                json!({"blind": "10"}),
+                &flat,
+                &none,
+                to_the_bore,
+            ),
+        ] {
+            let name = format!("{which} {name}");
+            let mut hole = json!({"id": "drilled", "op": "hole", "target": "part", "diameter": "2",
+                "depth": depth, "tip": tip,
+                "at": [{"id": "h", "point": at, "direction": direction}]});
+            if !head.is_null() {
+                hole["head"] = head.clone();
+            }
+            let result = part.tolerant(&name, &[hole]);
+            assert_eq!(result.opened().bodies().len(), 1, "{name}");
+            assert!(result.tolerance_mm().to_f64_nearest() > 0.0029, "{name}");
+            let solid =
+                EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
+            let found = whole - volume_along(&solid);
+            if (found - removed).abs() > 0.15 {
+                wrong.push(format!("{name}: {found}, not {removed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The volume of a solid over the block, from its spans along upright lines.
+fn volume_along(solid: &EditSolid) -> f64 {
+    const STEP: f64 = 0.08;
+    let at = |k: i32| (f64::from(k) + 0.437) * STEP;
+    let lines: Vec<_> = (-130..130)
+        .flat_map(|i| (-105..105).map(move |j| [[at(i), at(j), -20.0], [0.0, 0.0, 1.0]]))
+        .collect();
+    let spans = solid.spans_inside(&lines, &mut Decider::default()).unwrap();
+    let long: f64 = spans
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|[from, to]| to - from)
+        .sum();
+    long * STEP * STEP
+}
+
 /// Features follow each other, and later ones find earlier faces by name.
 #[test]
 fn features_go_on_from_each_other() {

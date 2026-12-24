@@ -166,8 +166,21 @@ impl numerical_fillet::Context {
                 .import(step, &opened, source_solid.as_deref(), pose, dec)
                 .map_err(|refusal| from_edit(refusal, step));
         }
-        let inputs = step.op.inputs();
-        if !inputs.iter().any(|(id, _)| self.edits.contains_key(*id)) {
+        let reads_edited = step
+            .op
+            .inputs()
+            .iter()
+            .any(|(id, _)| self.edits.contains_key(*id));
+        // The tools of a hole, and any tool against a fitted corner, are cut
+        // by the one Boolean that knows contact and every surface kind.
+        let cut_here = match &step.op {
+            Operation::Hole { target, .. } => self.has(target),
+            Operation::Boolean { kind, target, .. } => {
+                *kind != BooleanKind::Intersect && self.has_fitted_corner(target)
+            }
+            _ => false,
+        };
+        if !reads_edited && !cut_here {
             return Ok(false);
         }
         self.edited_step(step, bodies, model, dec)
@@ -269,7 +282,18 @@ impl numerical_fillet::Context {
                     let drill = EditSolid::drill(point, axis, &bands).ok_or_else(|| {
                         Refusal::new("hole.zero-direction", "drilling direction must not be zero")
                     })?;
-                    solid = Arc::new(solid.boolean(&drill, edit::BooleanKind::Subtract, dec)?);
+                    let mut cut = solid.boolean(&drill, edit::BooleanKind::Subtract, dec)?;
+                    // One wall runs above the placement point and below it.
+                    // It keeps the names of the parts it has.
+                    let names = [HolePart::Entry, HolePart::Wall].map(|part| Origin {
+                        step: step.id.clone(),
+                        role: Role::Hole {
+                            at: placement.id.clone(),
+                            part,
+                        },
+                    });
+                    cut.name_sides(point, axis, &names);
+                    solid = Arc::new(cut);
                 }
                 Arc::unwrap_or_clone(solid)
             }

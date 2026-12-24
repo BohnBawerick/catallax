@@ -281,6 +281,52 @@ impl<const D: usize> Spline<D> {
             weights: None,
         }
     }
+    /// The part between two parameters of one span, as Bezier controls in
+    /// homogeneous coordinates: the blossom of the span at the two ends.
+    pub fn piece(&self, [a, b]: [f64; 2]) -> Vec<[f64; 4]>
+    where
+        [f64; D]: Into<[f64; 3]>,
+    {
+        let n = self.degree;
+        let s = span(n, &self.knots, self.controls.len(), 0.5 * (a + b));
+        (0..=n)
+            .map(|i| {
+                let mut row: Vec<[f64; 4]> = (s - n..=s)
+                    .map(|at| {
+                        let w = self.weights.as_ref().map_or(1.0, |w| w[at]);
+                        let [x, y, z]: [f64; 3] = self.controls[at].into();
+                        [x * w, y * w, z * w, w]
+                    })
+                    .collect();
+                for step in 1..=n {
+                    let t = if step <= n - i { a } else { b };
+                    row = (0..row.len() - 1)
+                        .map(|j| {
+                            let at = s - n + step + j;
+                            let (low, high) = (self.knots[at], self.knots[at + n + 1 - step]);
+                            let share = (t - low) / (high - low);
+                            std::array::from_fn(|k| {
+                                (1.0 - share) * row[j][k] + share * row[j + 1][k]
+                            })
+                        })
+                        .collect();
+                }
+                row[0]
+            })
+            .collect()
+    }
+    /// The part of a smooth cubic between two parameters, as a curve by itself.
+    pub fn part(&self, range: [f64; 2]) -> Self {
+        let nodes: Vec<Node<D>> = self
+            .breaks(range)
+            .into_iter()
+            .map(|t| {
+                let (p, d) = self.at(t);
+                Node { t, p, d: [d, d] }
+            })
+            .collect();
+        Self::hermite(&nodes)
+    }
     /// The distinct knots inside a range, with its ends.
     pub fn breaks(&self, range: [f64; 2]) -> Vec<f64> {
         let mut out = vec![range[0]];
@@ -435,6 +481,22 @@ impl Curve {
                     .expect("three candidates")
             }
         }
+    }
+    /// Parameters to measure a curve's part at: 17 evenly spaced, and for a
+    /// spline four steps to every span.
+    pub fn samples(&self, range: [f64; 2]) -> Vec<f64> {
+        let breaks = match self {
+            Self::Spline(s) => s.breaks(range),
+            _ => range.to_vec(),
+        };
+        let steps = 4.max(16usize.div_ceil(breaks.len() - 1));
+        let mut out = vec![range[0]];
+        for pair in breaks.windows(2) {
+            out.extend(
+                (1..=steps).map(|k| pair[0] + (pair[1] - pair[0]) * k as f64 / steps as f64),
+            );
+        }
+        out
     }
     /// Parameters that a chord follows the curve between, to a sagitta.
     pub fn stations(&self, range: [f64; 2], sag: f64) -> Vec<f64> {

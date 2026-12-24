@@ -32,6 +32,7 @@ use super::{
 
 mod blend;
 mod boolean;
+mod bound;
 mod chart;
 mod drill;
 mod geom;
@@ -127,6 +128,35 @@ impl EditSolid {
     /// bands have no length.
     pub fn drill(point: [f64; 3], direction: [f64; 3], bands: &[DrillBand]) -> Option<Self> {
         drill::solid(point, direction, bands).map(|solid| Self { solid })
+    }
+
+    /// Takes a name from every face with both of two names that has nothing
+    /// on that name's side of a plane: the first name's side is behind the
+    /// plane, against its normal.
+    pub fn name_sides(&mut self, point: [f64; 3], normal: [f64; 3], names: &[Origin; 2]) {
+        let Some(n) = geom::unit(normal) else { return };
+        let solid = &mut self.solid;
+        for face in &mut solid.faces {
+            if !names.iter().all(|name| face.origins.contains(name)) {
+                continue;
+            }
+            // Room for the tolerance of the edges the face ends at.
+            let mut room = 1e-6f64;
+            let mut reach = [f64::INFINITY, f64::NEG_INFINITY];
+            for u in face.loops.iter().flatten() {
+                let e = &solid.edges[u.edge];
+                room = room.max(e.tol);
+                for t in e.curve.samples(e.range) {
+                    let h = geom::dot(geom::sub(e.curve.point(t), point), n);
+                    reach = [reach[0].min(h), reach[1].max(h)];
+                }
+            }
+            let sides = [reach[0] < -room, reach[1] > room];
+            if sides[0] != sides[1] {
+                let gone = &names[usize::from(sides[0])];
+                face.origins.retain(|own| own != gone);
+            }
+        }
     }
 
     /// The image under a rotation or reflection, given by its rows, and a

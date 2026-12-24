@@ -261,6 +261,11 @@ impl Chart {
     pub fn seen(&self, p: V) -> Option<Option<Side>> {
         let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None);
+        // Past the apex is the other half of a cone, which no face is on.
+        let limits = self.limits();
+        if (0..2).any(|i| own[i] < limits[i][0] - 1e-9 || own[i] > limits[i][1] + 1e-9) {
+            return Some(None);
+        }
         let path = self.clearest(
             (0..64).map(|k| {
                 let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);
@@ -365,10 +370,16 @@ impl Chart {
 
     /// A point well inside the part of the face on the left of some sides.
     pub fn interior(&self, mine: &[Side]) -> Option<V> {
+        self.interiors(mine).into_iter().next()
+    }
+
+    /// Points inside the part of the face on the left of some sides, those
+    /// with the most room first.
+    pub fn interiors(&self, mine: &[Side]) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits();
         let n = mine.len();
-        let mut best: Option<(f64, Uv)> = None;
+        let mut found: Vec<(f64, Uv)> = Vec::new();
         let mut take = |a: Uv, b: Uv, open: bool| {
             let (path, clear) = self.crossings(a, b);
             if clear < 1.0 {
@@ -377,11 +388,8 @@ impl Chart {
             let way = less(b, a);
             let whole = (way[0] * self.scale[0]).hypot(way[1] * self.scale[1]);
             let mut consider = |from: f64, to: f64| {
-                let long = to - from;
-                if best.is_none_or(|b| long > b.0) {
-                    let s = 0.5 * (from + to) / whole;
-                    best = Some((long, [a[0] + s * way[0], a[1] + s * way[1]]));
-                }
+                let s = 0.5 * (from + to) / whole;
+                found.push((to - from, [a[0] + s * way[0], a[1] + s * way[1]]));
             };
             for pair in path.windows(2) {
                 if own.contains(&pair[0].to) && own.contains(&pair[1].from) {
@@ -419,16 +427,19 @@ impl Chart {
                 }
             }
         }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
         // A path may go on round a closed patch, whose parameters do not.
-        best.map(|(_, uv)| {
-            self.surface.point(std::array::from_fn(|i| {
-                match (&*self.surface, self.periods[i]) {
-                    (Surface::Patch(_), Some(turn)) => {
-                        limits[i][0] + (uv[i] - limits[i][0]).rem_euclid(turn)
-                    }
-                    _ => uv[i],
+        let held = |uv: Uv| -> Uv {
+            std::array::from_fn(|i| match (&*self.surface, self.periods[i]) {
+                (Surface::Patch(_), Some(turn)) => {
+                    limits[i][0] + (uv[i] - limits[i][0]).rem_euclid(turn)
                 }
-            }))
-        })
+                _ => uv[i],
+            })
+        };
+        found
+            .into_iter()
+            .map(|(_, uv)| self.surface.point(held(uv)))
+            .collect()
     }
 }

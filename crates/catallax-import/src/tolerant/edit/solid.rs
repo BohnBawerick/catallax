@@ -1,7 +1,7 @@
 //! A closed solid in binary64, and where a point is on its faces and in it.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
@@ -303,6 +303,12 @@ impl<'a> Read<'a> {
     /// A point inside a face, away from its boundary, with the outward
     /// normal there.
     pub fn inside(&self, face: usize) -> Option<(V, V)> {
+        let q = self.points_in(face).into_iter().next()?;
+        Some((q, self.normal(face, q)))
+    }
+
+    /// Points inside a face, those with the most room first.
+    pub fn points_in(&self, face: usize) -> Vec<V> {
         let f = &self.solid.faces[face];
         let mut uses = f.loops.iter().flatten();
         if uses.all(|u| self.is_seam(face, u.edge)) {
@@ -321,7 +327,7 @@ impl<'a> Read<'a> {
                     _ => f.surface.point([0.3, 0.2]),
                 },
             };
-            return Some((q, self.normal(face, q)));
+            return vec![q];
         }
         let sides: Vec<Side> = f
             .loops
@@ -329,8 +335,7 @@ impl<'a> Read<'a> {
             .flatten()
             .map(|u| (u.edge, u.forward))
             .collect();
-        let q = self.chart(face).interior(&sides)?;
-        Some((q, self.normal(face, q)))
+        self.chart(face).interiors(&sides)
     }
 
     /// Whether separate sheets of the boundary meet at a point: faces there
@@ -843,7 +848,9 @@ impl Solid {
     /// Gives each sheet of the boundary at a vertex its own copy of it.
     ///
     /// Faces that meet at a vertex and share no edge there are separate
-    /// sheets that touch, as two edges of [`Self::part_edges`] are.
+    /// sheets that touch, as two edges of [`Self::part_edges`] are. A face with
+    /// two corners there, such as one with a round window that touches its
+    /// edge, belongs to one sheet, and its two boundaries share the vertex.
     pub fn part_vertices(&mut self) {
         // The ends of edges that meet at each vertex, joined where a face
         // goes from one to the next.
@@ -857,15 +864,20 @@ impl Solid {
             i
         }
         let mut used = vec![false; self.edges.len()];
-        for row in self.faces.iter().flat_map(|face| &face.loops) {
-            for (k, u) in row.iter().enumerate() {
-                let next = row[(k + 1) % row.len()];
-                used[u.edge] = true;
-                let (a, b) = (
-                    root(&mut group, end(u.edge, usize::from(u.forward))),
-                    root(&mut group, end(next.edge, usize::from(!next.forward))),
-                );
-                group[a.max(b)] = a.min(b);
+        for face in &self.faces {
+            let mut corner: BTreeMap<usize, usize> = BTreeMap::new();
+            for row in &face.loops {
+                for (k, u) in row.iter().enumerate() {
+                    let next = row[(k + 1) % row.len()];
+                    used[u.edge] = true;
+                    let last = end(u.edge, usize::from(u.forward));
+                    let at = self.edges[u.edge].ends[usize::from(u.forward)];
+                    let first = *corner.entry(at).or_insert(last);
+                    for other in [end(next.edge, usize::from(!next.forward)), first] {
+                        let (a, b) = (root(&mut group, last), root(&mut group, other));
+                        group[a.max(b)] = a.min(b);
+                    }
+                }
             }
         }
         let mut sheets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.vertices.len()];
@@ -921,8 +933,11 @@ impl Solid {
 
     /// Measures the edges and vertices that `fresh` names against their faces
     /// and stores the largest gap of each with a tenth more. Returns the
-    /// largest value stored for them. The gap is read at points, four in every
-    /// smooth piece of an edge; it is no proved bound.
+    /// largest value stored for them.
+    ///
+    /// The gap from a plane, cylinder, cone, sphere or torus is a bound over
+    /// the whole edge. From a spline patch or a turned curve it is the largest
+    /// of samples, four in every smooth piece of the edge; it is no proved bound.
     pub fn measure(
         &mut self,
         fresh: &dyn Fn(usize) -> bool,
@@ -940,27 +955,15 @@ impl Solid {
                 continue;
             }
             let e = &self.edges[i];
-            // Between two of its knots a spline is one smooth piece, so each
-            // piece is read, however short.
-            let pieces = match &*e.curve {
-                Curve::Spline(s) => s.breaks(e.range),
-                _ => (0..=4)
-                    .map(|k| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 4.0)
-                    .collect(),
-            };
-            let stations: Vec<f64> = pieces
-                .windows(2)
-                .flat_map(|w| {
-                    (0..4)
-                        .map(|k| w[0] + (w[1] - w[0]) * f64::from(k) / 4.0)
-                        .collect::<Vec<_>>()
-                })
-                .chain([e.range[1]])
-                .collect();
+            let stations = e.curve.samples(e.range);
             dec.charge_work(4 + stations.len() as u64)?;
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
+                if let Some(whole) = super::bound::whole_gap(&e.curve, e.range, surface) {
+                    gap = gap.max(whole);
+                    continue;
+                }
                 let mut seed = None;
                 for &t in &stations {
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);

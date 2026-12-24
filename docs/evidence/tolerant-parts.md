@@ -8,7 +8,7 @@ Most public STEP files open with a tolerance and no exact model, and no command 
 - **Class.** Every opened solid, whatever its surfaces and however it was opened.
 - **Two ways were compared** on 13 files. Numerical admission covered 2 of them, because it needs a proof for each edge and has none for most surface kinds. Constructions that read a solid with its stored tolerances worked on all 13, so that is what was built.
 - **Method.** One binary64 solid with a tolerance on each corner and edge, and one Boolean on it. The Boolean follows OpenCASCADE's general fuse: corners, edges and faces within their tolerances become one shared piece first, the shared curves are cut at those corners, each face is cut along what crosses it, and each part is kept by the side it is on ([specification](https://dev.opencascade.org/doc/overview/html/specification__boolean_operations.html)).
-- **What it replaces.** The fallback from this path to the numerical bore. The bore's own construction can move onto it next.
+- **What it replaces.** The fallback from this path to the numerical bore, and the bore's own construction ([holes](tolerant-holes.md)).
 
 ## Rules that hold for every shape
 
@@ -73,12 +73,12 @@ A result is written as STEP and read from those bytes. The reader used to place 
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Near tangency.** Two faces that almost touch along a long stretch may be refused, as in the two placements of the scan.
 - **The display of a closed spline face.** After a step, a face whose edges start on its border can be drawn too coarsely. The fine display pass reaches its refinement limit there and a coarse one takes over. A rod with such a wall is drawn with 2.5% too little volume. The solid is right, and so is the file.
-- **The gap is measured and not proved.** It is read at four points in every smooth piece of an edge.
+- **The gap from a spline or turned face is measured and not proved.** It is read at four points in every smooth piece of an edge. From the other surfaces it is a [bound over the whole edge](tolerant-holes.md#method).
 
 ## Next steps
 
 - **Mitred strips.** Neighbouring strips should end on each other at a small corner. That covers the 27 shorter runs and the 108 refusals at small corners.
-- **`boolean_tolerant` can go.** It cuts Catallax's own fitted bodies and is about 9,300 lines with its fillets. It refuses intersections, numerical tools and unions with a tool of several lumps, and this Boolean takes all three. Two things have to move first. Its results carry a gap proved over each whole edge, so [`edge_proof`](../../crates/catallax-topology/src/numerical/edge_proof.rs) has to read an `EditSolid`. And bend, twist and the numerical STEP writer read a `NumericalBody`, which this one does not make. `hole/through_tolerant.rs` and `catallax-boolean/src/numerical.rs` would go with it.
+- **`boolean_tolerant` can go.** It cuts Catallax's own fitted bodies and is about 9,300 lines with its fillets. It refuses intersections, numerical tools and unions with a tool of several lumps, and this Boolean takes all three. Two things have to move first. Its results carry a gap proved over each whole edge, so [`edge_proof`](../../crates/catallax-topology/src/numerical/edge_proof.rs) has to read an `EditSolid`. And bend, twist and the numerical STEP writer read a `NumericalBody`, which this one does not make. `catallax-boolean/src/numerical.rs` would go with it.
 - **One binary64 geometry.** The [reader that opens every body](open-every-body.md) and this one each evaluate curves and surfaces and find nearest points, by the same method. `edit::geom` should read the reader's carriers. Its gap measure climbs to the widest place, and should replace the four points a piece used here.
 - **Union of touching copies** already works.
 - **Split** is this Boolean with a half space, keeping either side.

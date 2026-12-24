@@ -1778,6 +1778,7 @@ fn surface_periodic_axes(
             Geometry::Surface(
                 Surface::Replica(parent, _)
                 | Surface::Offset(parent, ..)
+                | Surface::RectangularTrim(parent, ..)
                 | Surface::CurveBounded(parent, ..),
             ) => entity = parent,
             _ => return Ok([false; 2]),

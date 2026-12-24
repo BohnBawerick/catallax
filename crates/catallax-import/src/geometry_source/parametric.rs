@@ -4,6 +4,7 @@ mod analytic;
 use super::enclosure::{EnclosingChart, Local};
 use super::expression::{self as ex, Expr, Triple};
 use super::*;
+use crate::tolerant::plain::{Piece, PlainReader};
 pub(crate) use analytic::AnalyticProjection;
 use analytic::{AnalyticChart, Kind};
 use catallax_numbers::{Ball, Interval, Rational, Refusal};
@@ -504,6 +505,13 @@ impl Binary64Chart {
     }
 }
 
+/// A composite the plain reader cannot lay out.
+fn unread(cause: crate::tolerant::Error) -> MappingError {
+    match cause {
+        crate::tolerant::Error::Numerical(refusal) => refusal.into(),
+        crate::tolerant::Error::Source(refusal) => refusal.into(),
+    }
+}
 fn error(detail: &str) -> MappingError {
     Refusal::new("import.geometry-parameter-mapping", detail).into()
 }
@@ -561,6 +569,8 @@ impl ParsedStep {
             length_mm: length_mm.clone(),
             angles,
             active: BTreeSet::new(),
+            inputs: [Expr::parameter(0), Expr::parameter(1)],
+            backwards: [false; 2],
         }
         .curve(id, 0, dec)
     }
@@ -578,6 +588,8 @@ impl ParsedStep {
             length_mm: length_mm.clone(),
             angles,
             active: BTreeSet::new(),
+            inputs: [Expr::parameter(0), Expr::parameter(1)],
+            backwards: [false; 2],
         }
         .surface(id, dec)
     }
@@ -587,8 +599,33 @@ struct Compiler<'a> {
     length_mm: Rational,
     angles: AngleUnit,
     active: BTreeSet<EntityId>,
+    /// The parameters of the carrier being read, in those of the whole: its
+    /// own, or where a composite puts its pieces.
+    inputs: [Expr; 2],
+    /// Whether a parameter runs against the whole's.
+    backwards: [bool; 2],
 }
 impl Compiler<'_> {
+    /// Reads with `axis` running over one piece of a composite, and puts what
+    /// was read on the piece's part of the whole's parameter.
+    fn piece<T>(
+        &mut self,
+        axis: usize,
+        piece: &Piece,
+        read: impl FnOnce(&mut Self) -> Result<T, MappingError>,
+    ) -> Result<T, MappingError> {
+        let slope = piece.slope();
+        let own = &piece.run[0] - &(&slope * &piece.whole[0]);
+        let input = Expr::rational(own).add(&self.inputs[axis].mul(&Expr::rational(slope.clone())));
+        let outer = (
+            std::mem::replace(&mut self.inputs[axis], input),
+            self.backwards[axis],
+        );
+        self.backwards[axis] ^= slope < Rational::zero();
+        let result = read(self);
+        (self.inputs[axis], self.backwards[axis]) = outer;
+        result
+    }
     fn enter(&mut self, id: EntityId, dec: &mut Decider) -> Result<(), MappingError> {
         dec.charge_work(1)?;
         if self.active.len() >= 128 || !self.active.insert(id) {
@@ -621,8 +658,7 @@ impl Compiler<'_> {
         dec: &mut Decider,
     ) -> Result<ParameterChart, MappingError> {
         let frame = self.frame(placement, dec)?;
-        let u = Expr::parameter(0);
-        let v = Expr::parameter(1);
+        let [u, v] = self.inputs.clone();
         let length = Expr::rational(self.length_mm.clone());
         let angle = self.angles.factor();
         let a = u.mul(&angle);
@@ -700,7 +736,7 @@ impl Compiler<'_> {
         let Geometry::Curve(curve) = self.source.geometry(id, dec)? else {
             return Err(error("expected CURVE"));
         };
-        let t = Expr::parameter(axis);
+        let t = self.inputs[axis].clone();
         let zero = Expr::integer(0);
         let mut out = match curve {
             Curve::Line(p, v) => {
@@ -808,27 +844,29 @@ impl Compiler<'_> {
                 for c in &mut charts {
                     let tangent = ex::derivative(&c.coordinates, axis, dec)?;
                     // OCCT negates STEP distance before its tangent x reference convention.
-                    let offset = ex::scale(
-                        &ex::unit(&ex::cross(&tangent, &normal)),
-                        &self.length(&distance).neg(),
-                    );
+                    let distance = if self.backwards[axis] {
+                        self.length(&distance)
+                    } else {
+                        self.length(&distance).neg()
+                    };
+                    let offset = ex::scale(&ex::unit(&ex::cross(&tangent, &normal)), &distance);
                     c.coordinates = ex::add(&c.coordinates, &offset);
                 }
                 charts
             }
             Curve::Composite(segments, _) => {
+                let pieces = PlainReader::new(self.source, &self.length_mm, &self.angles)
+                    .segments(&segments, dec);
                 let mut charts = Vec::new();
-                for segment in segments {
-                    let Geometry::CompositeSegment(_, _, parent) =
-                        self.source.geometry(segment, dec)?
-                    else {
-                        return Err(error("expected COMPOSITE_CURVE_SEGMENT"));
-                    };
-                    let mut part = self.curve(parent, axis, dec)?;
-                    for c in &mut part {
-                        c.wrappers.push(segment);
-                    }
-                    charts.extend(part);
+                for piece in pieces.map_err(unread)? {
+                    let part = self.piece(axis, &piece, |compiler| {
+                        compiler.curve(piece.parent, axis, dec)
+                    })?;
+                    charts.extend(part.into_iter().filter_map(|mut c| {
+                        c.wrappers.push(piece.entity);
+                        c.domain[axis] = piece.within(&c.domain[axis])?;
+                        Some(c)
+                    }));
                 }
                 charts
             }
@@ -866,8 +904,7 @@ impl Compiler<'_> {
         let Geometry::Surface(surface) = self.source.geometry(id, dec)? else {
             return Err(error("expected SURFACE"));
         };
-        let u = Expr::parameter(0);
-        let v = Expr::parameter(1);
+        let [u, v] = self.inputs.clone();
         let a = u.mul(&self.angles.factor());
         let b = v.mul(&self.angles.factor());
         let zero = Expr::integer(0);
@@ -1010,26 +1047,32 @@ impl Compiler<'_> {
                         c.ruling = None;
                         let du = ex::derivative(&c.coordinates, 0, dec)?;
                         let dv = ex::derivative(&c.coordinates, 1, dec)?;
+                        let distance = if self.backwards[0] ^ self.backwards[1] {
+                            self.length(&distance).neg()
+                        } else {
+                            self.length(&distance)
+                        };
                         c.coordinates = ex::add(
                             &c.coordinates,
-                            &ex::scale(&ex::unit(&ex::cross(&du, &dv)), &self.length(&distance)),
+                            &ex::scale(&ex::unit(&ex::cross(&du, &dv)), &distance),
                         );
                     }
                     charts
                 }
             }
             Surface::RectangularComposite(rows) => {
+                let patches = PlainReader::new(self.source, &self.length_mm, &self.angles)
+                    .patches(&rows, dec);
                 let mut charts = Vec::new();
-                for patch in rows.into_iter().flatten() {
-                    let Geometry::SurfacePatch(parent, _, _) = self.source.geometry(patch, dec)?
-                    else {
-                        return Err(error("expected SURFACE_PATCH"));
-                    };
-                    let mut part = self.surface(parent, dec)?;
-                    for c in &mut part {
-                        c.wrappers.push(patch);
-                    }
-                    charts.extend(part);
+                for [across, along] in patches.map_err(unread)? {
+                    let part = self.piece(0, &across, |compiler| {
+                        compiler.piece(1, &along, |compiler| compiler.surface(across.parent, dec))
+                    })?;
+                    charts.extend(part.into_iter().filter_map(|mut c| {
+                        c.wrappers.push(across.entity);
+                        c.domain = [across.within(&c.domain[0])?, along.within(&c.domain[1])?];
+                        Some(c)
+                    }));
                 }
                 charts
             }

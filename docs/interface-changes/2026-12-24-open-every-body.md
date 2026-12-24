@@ -1,0 +1,7 @@
+
+## 2026-12-24: `open_step` gives every body a tolerant solid before it tries a proof
+
+Pieces: 8, SolidDraft
+Change: `open_step` first reads every body as a tolerant solid, and proofs run on the work that is left. A body no proof takes is a `TolerantSolid` with the warning `binary64-pass`, whose text says at how many points its tolerances were measured. Its trims carry no `source_pcurve`, because an opening no longer reads a file's u/v curves; `tolerant::admission::import_step` still does. `TolerantImport::compile_carriers` is new: an opening compiles no native carriers, so a reader that calls `native_curve` or `native_surface` calls it first. The tolerant display and the STEP writer do. `catallax_numbers::optional_work` is new. `ParsedStep::read` charges a unit for four bytes instead of one for each. A placement whose reference direction is missing or along its axis reads as if none were written; one along the axis was refused. Files in Latin-1, and unit factors without a type, are read.
+Why: 176 of 422 public files did not open whole at 20 million, and a tolerance could miss a gap between two stations. See [the evidence](../evidence/open-every-body.md).
+Migration: an opening that ran out used to leave `exhausted` set on the request. Proofs that run out no longer do, so read the bodies' tiers to see what is missing. A `match` on a body's tier needs no change. Stated tolerances can be wider than before, where an edge leaves its face between two of the old stations.

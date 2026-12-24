@@ -675,6 +675,7 @@ fn build_once(
     dec: &mut Decider,
 ) -> Result<(PreviewMesh<String, String>, BTreeSet<usize>), Refusal> {
     let body = import.bodies()[index].definition();
+    import.compile_carriers(index, dec).map_err(source_error)?;
     let (first_trim, face_trims) = body_trims(import, body.name());
     let mut mesh = PreviewMesh::default();
     let vertices = body

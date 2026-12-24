@@ -539,6 +539,29 @@ fn regions(
         loops,
         points: points.to_vec(),
     };
+    // A curve with a free end separates nothing: an edge of the other body
+    // that only rests on this face. Where a curve is missing instead, the
+    // faces of the result do not close.
+    let mut inner: Vec<usize> = inner.to_vec();
+    let edge: BTreeSet<usize> = rows
+        .iter()
+        .flatten()
+        .flat_map(|d| pieces[d.piece].ends)
+        .collect();
+    loop {
+        let mut met: BTreeMap<usize, usize> = BTreeMap::new();
+        for end in inner.iter().flat_map(|piece| pieces[*piece].ends) {
+            *met.entry(end).or_default() += 1;
+        }
+        let before = inner.len();
+        inner.retain(|piece| {
+            let tied = |v: &usize| edge.contains(v) || met[v] > 1;
+            pieces[*piece].ends.iter().all(tied)
+        });
+        if inner.len() == before {
+            break;
+        }
+    }
     if inner.is_empty() {
         return Ok(vec![whole(rows.to_vec())]);
     }
@@ -553,7 +576,7 @@ fn regions(
             leave.entry(ends(pieces, *d)[0]).or_default().push(*d);
         }
     }
-    for &piece in inner {
+    for &piece in &inner {
         for forward in [true, false] {
             let d = Dart { piece, forward };
             darts.push(d);

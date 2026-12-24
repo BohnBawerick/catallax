@@ -258,6 +258,7 @@ fn ring(z: &str, major: &str) -> Value {
 fn a_tool_may_touch_the_part_in_any_way() {
     use std::f64::consts::PI;
     let part = part(SAMPLED);
+    let mut wrong = Vec::new();
     for (name, tool, kind, change, lumps) in [
         (
             "resting on a face",
@@ -422,14 +423,22 @@ fn a_tool_may_touch_the_part_in_any_way() {
         ),
     ] {
         let name = format!("{name}, {kind}");
-        let result = part.tolerant(&name, &[tool, boolean("result", kind, "part", "tool")]);
-        assert_eq!(result.opened().bodies().len(), lumps, "{name}");
-        let found = volume(&result) - BLOCK;
-        assert!(
-            (found - change).abs() < 0.3,
-            "{name}: {found}, not {change}"
-        );
+        let (built, work) = part.build(&[tool, boolean("result", kind, "part", "tool")]);
+        assert!(work.used < 2_000_000, "{name}: {work:?}");
+        let found = built.map(|built| match built {
+            EvaluationOutcome::Tolerant(result) => {
+                (volume(&result) - BLOCK, result.opened().bodies().len())
+            }
+            other => panic!("{name}: {other:?}"),
+        });
+        if !found
+            .as_ref()
+            .is_ok_and(|(volume, count)| (volume - change).abs() < 0.3 && *count == lumps)
+        {
+            wrong.push(format!("{name}: {found:?}, not {change} in {lumps}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     // Two bores of one size that cross, whose walls touch at two points.
     let along = json!({"id": "along", "op": "cylinder", "radius": "2", "height": "30",
         "pose": turned([1, 0, 1, 0], ["-15", "5.5", "3"])});
@@ -502,7 +511,7 @@ fn a_loose_part_writes_iges() {
             boolean("cut", "subtract", "part", "tool"),
         ],
     );
-    for (opened, faces) in [(part.opened.as_ref(), 7), (cut.opened(), 10)] {
+    for (opened, faces) in [(part.opened.as_ref(), 7), (cut.opened(), 11)] {
         let appearance = IgesAppearance {
             bodies: [(0, "Block".to_owned())].into(),
             ..IgesAppearance::default()

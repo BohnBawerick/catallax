@@ -55,12 +55,11 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
         }
         return hits;
     }
-    let mut seed = None;
-    let patch = matches!(surface, Surface::Patch(_));
+    // The nearest point of the whole surface each time: a search that goes on
+    // from the last foot stays on one turn of a thread.
     let mut read = |t: f64| -> Reading {
         let (p, d) = curve.at(t);
-        let foot = surface.foot(p, if patch { seed } else { None });
-        seed = (patch && !foot.border).then_some(foot.uv);
+        let foot = surface.foot(p, None);
         Reading {
             t,
             signed: foot.signed,
@@ -91,7 +90,8 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
         if clear(&a, &m) && clear(&m, &b) {
             continue;
         }
-        let small = half <= 1e-7;
+        // Shorter than the tolerance, a stretch has one side or none.
+        let small = half.is_nan() || half <= 0.5 * tol;
         if let [Some(da), Some(dm), Some(db)] = [a.slope, m.slope, b.slope] {
             // The cubic's controls, and how far the middle is off it.
             let c = [
@@ -108,7 +108,9 @@ pub(crate) fn crossings(curve: &Curve, range: [f64; 2], surface: &Surface, tol: 
             if c.iter().all(|x| (*x > 0.0) == (c[0] > 0.0)) && least - off > tol {
                 continue;
             }
-            if most + off <= tol {
+            // Between one tolerance and two, near and clear are both right,
+            // so a stretch at just the tolerance is decided too.
+            if most + off <= 2.0 * tol {
                 match flat.last_mut() {
                     Some(last) if (a.t - last[1]).abs() <= 1e-12 * (1.0 + a.t.abs()) => {
                         last[1] = b.t;

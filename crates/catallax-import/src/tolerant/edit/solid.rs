@@ -1,7 +1,7 @@
 //! A closed solid in binary64, and where a point is on its faces and in it.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
@@ -785,7 +785,9 @@ impl Solid {
     /// Gives each sheet of the boundary at a vertex its own copy of it.
     ///
     /// Faces that meet at a vertex and share no edge there are separate
-    /// sheets that touch, as two edges of [`Self::part_edges`] are.
+    /// sheets that touch, as two edges of [`Self::part_edges`] are. A face with
+    /// two corners there, such as one with a round window that touches its
+    /// edge, belongs to one sheet, and its two boundaries share the vertex.
     pub fn part_vertices(&mut self) {
         // The ends of edges that meet at each vertex, joined where a face
         // goes from one to the next.
@@ -799,15 +801,20 @@ impl Solid {
             i
         }
         let mut used = vec![false; self.edges.len()];
-        for row in self.faces.iter().flat_map(|face| &face.loops) {
-            for (k, u) in row.iter().enumerate() {
-                let next = row[(k + 1) % row.len()];
-                used[u.edge] = true;
-                let (a, b) = (
-                    root(&mut group, end(u.edge, usize::from(u.forward))),
-                    root(&mut group, end(next.edge, usize::from(!next.forward))),
-                );
-                group[a.max(b)] = a.min(b);
+        for face in &self.faces {
+            let mut corner: BTreeMap<usize, usize> = BTreeMap::new();
+            for row in &face.loops {
+                for (k, u) in row.iter().enumerate() {
+                    let next = row[(k + 1) % row.len()];
+                    used[u.edge] = true;
+                    let last = end(u.edge, usize::from(u.forward));
+                    let at = self.edges[u.edge].ends[usize::from(u.forward)];
+                    let first = *corner.entry(at).or_insert(last);
+                    for other in [end(next.edge, usize::from(!next.forward)), first] {
+                        let (a, b) = (root(&mut group, last), root(&mut group, other));
+                        group[a.max(b)] = a.min(b);
+                    }
+                }
             }
         }
         let mut sheets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.vertices.len()];

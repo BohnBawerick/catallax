@@ -583,6 +583,8 @@ Both kernels implement the named hole operation from these axial bands, includin
 
 Standard 118-degree blind drill points and 82- and 100-degree countersinks build as exact algebraic definitions within the unchanged 100,000,000 request allowance. Construction retains the defining meridian stations and coaxial circular sections, including real annular floors when a head is shorter than its transition depth. Planar first-hit extrusions and separated single-branch stock-quadric caps are implemented; general non-planar limits remain an unfinished reduction.
 
+**On a body with stored tolerances.** An imported part that is not exact, and a body after a numerical fillet, bend or twist, take the same hole step with every depth, tip and head. The tool is placed where the recipe puts it and never moved. It may lean, cross edges and older holes, touch a wall, end level with a face, and leave through any surface. The result is `EvaluationOutcome::Tolerant`, which states its tolerance and is never exact. The tolerance bounds the whole length of an edge against a plane, cylinder, cone, sphere or torus, and is sampled on every span of the edge against any other surface. See the [measured results and what still refuses](evidence/tolerant-holes.md).
+
 ### 4.4 Boolean
 
 | Parameter | Value |
@@ -602,7 +604,7 @@ Standard 118-degree blind drill points and 82- and 100-degree countersinks build
 
 This construction cuts planes, cylinders and tori. It accepts clean crossings and supported planar contact where the tool stands on or starts flush with a target face. A disjoint subtraction keeps the target geometry and face names and can update its edge tolerances. A union or subtraction must leave one closed shell. Long sections with very low curvature can exceed the tracing or closed-section search limits and refuse. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant.rs).
 
-When the target retains a [fitted curvature corner patch](#453-curvature-continuous-fillets), the evaluator first tries a certified through-bore for `subtract` with a finite `cylinder` tool, or with an `extrude` of one circle along its sketch normal, which is the same solid (section 4.0). Either way the extrusion runs, the bore is that cylinder, and its walls carry the extrusion's `side` origin. The tool must enter and exit through planar faces square to its axis, clear the other faces and trims, and extend beyond every crossing at both caps. If the certificate fails, the general numerical Boolean runs where the target already qualifies for it, with its full work allowance and the same deadline. A deadline refusal ends the step.
+When the target retains a [fitted curvature corner patch](#453-curvature-continuous-fillets), `subtract` and `union` run on the body with its stored tolerances, as a [hole](#43-hole-and-countersink) does, with any tool. The result is `EvaluationOutcome::Tolerant`.
 
 ### 4.5 Fillet
 
@@ -644,7 +646,7 @@ One singular continuation is built. Take a shell of two faces of revolution abou
 
 - **The rolling-ball definition, as the PRD states it.** It is a pure function of the two surfaces and `r`, and the field kernel can evaluate it exactly because the recipe names both faces. The alternative is the morphological opening `(S ⊖ B_r) ⊕ B_r`. It is fully defined at every corner, but it rounds unselected convex edges too and can remove thin material.
 
-**B-rep continuation after a numerical fillet.** A rolling-ball fillet can round an edge between two planes or between a plane and a cylinder whose axis is parallel or normal to the plane. The source can be a numerical fillet or a chain of supported holes, Booleans, fillets and chamfers on it. A body made by bend or twist still refuses with `features.tolerant-input`.
+**B-rep continuation after a numerical fillet.** A rolling-ball fillet can round an edge between two planes or between a plane and a cylinder whose axis is parallel or normal to the plane. The source can be a numerical fillet or a chain of supported Booleans, fillets and chamfers on it. After a hole, a fillet or chamfer is built within the stored tolerances and the result is `EvaluationOutcome::Tolerant`. A body made by bend or twist still refuses with `features.tolerant-input`.
 
 Select edges by their physical faces. A circular rim split across charts counts as one edge when matching references and ranking candidates by `near`. Chart joins within a periodic face are skipped, and artificial rim endpoints do not count for `touching`. When `near` ranks multiple candidates, the chosen edge's upper distance bound must be below every other candidate's lower bound. Overlapping bounds that prevent this choice cause `recipe.ambiguous-reference`.
 

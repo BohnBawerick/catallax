@@ -318,7 +318,7 @@ impl<'a> Work<'a> {
                     if !bounds.meets(&self.reads[other].boxes[face]) {
                         continue;
                     }
-                    dec.charge_work(6)?;
+                    dec.charge_work(1)?;
                     let e = &self.reads[side].solid.edges[edge];
                     let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
                     let flat = (0..=8).all(|k| {
@@ -331,7 +331,7 @@ impl<'a> Work<'a> {
                         continue;
                     }
                     let (curve, range) = (Arc::clone(&e.curve), e.range);
-                    for hit in roots::crossings(&curve, range, &surface, reach) {
+                    for hit in roots::crossings(&curve, range, &surface, reach, dec)? {
                         let p = curve.point(hit.t);
                         let near = self.paves[side][edge]
                             .iter()

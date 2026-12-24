@@ -213,11 +213,10 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Vec<Option<Vec<[f64; 2]>>>, Refusal> {
         let read = solid::Read::new(&self.solid, dec)?;
-        dec.charge_work(4 * (lines.len() * self.solid.faces.len()) as u64)?;
-        Ok(lines
+        lines
             .iter()
-            .map(|[o, d]| read.spans_inside(*o, *d))
-            .collect())
+            .map(|[o, d]| read.spans_inside(*o, *d, dec))
+            .collect()
     }
 
     /// The largest tolerance stored on the body, in millimetres.

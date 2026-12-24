@@ -2928,8 +2928,9 @@ fn chart_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hole::{HoleBand, HoleTool, through_tolerant::through};
-    use catallax_recipe::HolePart;
+    use crate::hole::{HoleBand, HoleTool};
+    use catallax_recipe::{BooleanKind, ElementId, HolePart, StepId};
+    use catallax_shapes::Curve;
     use catallax_shapes::{RPoint3, RVector3};
     use catallax_topology::{Model, block_in_frame, numerical::build_with_native_trims};
 
@@ -2976,35 +2977,51 @@ mod tests {
                 end: Vec::new(),
             }],
         };
-        let drilled = through(&source, "drilled/a", &tool, &mut dec).unwrap();
+        let tool = tool.build(
+            &mut model,
+            &StepId::new("drilled").unwrap(),
+            &ElementId::new("a").unwrap(),
+        );
+        let shells =
+            crate::boolean_tolerant::tool_shells(&model, tool, &ratio(1, 10_000), &mut dec)
+                .unwrap();
+        let bored = crate::boolean_tolerant::boolean(
+            &source,
+            &shells,
+            BooleanKind::Subtract,
+            "drilled",
+            &|_| Vec::new(),
+            None,
+            &mut dec,
+        )
+        .unwrap()
+        .body;
+        // The bore's wall is two half cylinders, so each rim is two arcs.
         for (joins, run_count, part_count, closed) in [
-            (ChartJoins::Periodic, 1, 4, true),
+            (ChartJoins::Periodic, 2, 2, true),
             (ChartJoins::CylinderRulings, 4, 1, false),
         ] {
             let operand = Operand::read(
-                drilled.body.definition(),
-                drilled.body.native_trims(),
+                bored.definition(),
+                bored.native_trims(),
                 &|_| 0.0,
                 joins,
                 &mut dec,
             )
             .unwrap();
             let runs = physical_runs(&operand, joins, &mut dec);
-            for ring in 0..2 {
-                let prefix = format!("drilled/a/ring/{ring}/arc");
-                let matching: Vec<_> = runs
-                    .iter()
-                    .filter(|run| {
-                        run.parts
-                            .iter()
-                            .any(|&(edge, ..)| operand.edges[edge].key.starts_with(&prefix))
-                    })
-                    .collect();
-                assert_eq!(matching.len(), run_count, "ring {ring}");
-                for run in matching {
-                    assert_eq!(run.parts.len(), part_count, "ring {ring}");
-                    assert_eq!(run.closed, closed, "ring {ring}");
-                }
+            let rims: Vec<_> = runs
+                .iter()
+                .filter(|run| {
+                    run.parts
+                        .iter()
+                        .any(|&(edge, ..)| matches!(operand.edges[edge].curve, Curve::Circle(_)))
+                })
+                .collect();
+            assert_eq!(rims.len(), run_count);
+            for run in rims {
+                assert_eq!(run.parts.len(), part_count);
+                assert_eq!(run.closed, closed);
             }
         }
     }

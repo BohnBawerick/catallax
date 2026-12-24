@@ -735,6 +735,10 @@ impl Solid {
     /// Measures the edges and vertices that `fresh` names against their faces
     /// and stores the largest gap of each with a tenth more. Returns the
     /// largest value stored for them.
+    ///
+    /// The gap from a plane, cylinder, cone, sphere or torus is a bound over
+    /// the whole edge. From a spline patch or a turned curve it is the largest
+    /// of samples, at least four on every span of the edge's curve.
     pub fn measure(
         &mut self,
         fresh: &dyn Fn(usize) -> bool,
@@ -756,9 +760,12 @@ impl Solid {
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
+                if let Some(whole) = super::bound::whole_gap(&e.curve, e.range, surface) {
+                    gap = gap.max(whole);
+                    continue;
+                }
                 let mut seed = None;
-                for k in 0..=16 {
-                    let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
+                for t in e.curve.samples(e.range) {
                     let foot = surface.foot(e.curve.point(t), seed);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);

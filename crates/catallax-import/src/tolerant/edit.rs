@@ -32,6 +32,7 @@ use super::{
 
 mod blend;
 mod boolean;
+mod bound;
 mod drill;
 mod geom;
 mod iges;

@@ -55,7 +55,7 @@ Curves trimmed backwards, and the surfaces swept from them, agree in both senses
 
 ## Broken files
 
-[`step_damage.rs`](../../crates/catallax-import/tests/step_damage.rs) breaks real files and the generated ones at random and opens what is left: another number, reference, flag or name in the place of one, a value past what binary64 holds, or a stretch of the text gone. The test runs 16,000 files. A run of 220,000 more, 20,000 of them at the full allowance, ended with no panic, no spent stack and no file over two minutes. On the way it found four faults, each cured for its class:
+[`step_damage.rs`](../../crates/catallax-import/tests/step_damage.rs) breaks real files and the generated ones at random and opens what is left: another number, reference, flag or name in the place of one, a value past what binary64 holds, or a stretch of the text gone. The test runs 16,000 files. Two runs of 220,000 more, 20,000 in each at the full allowance, ended with no panic, no spent stack and no file over two minutes. On the way it found four faults, each cured for its class:
 
 - The recogniser followed a curve inside a curve without a limit.
 - The Part 21 parser followed lists inside lists without a limit. Sixty-four is the limit now.

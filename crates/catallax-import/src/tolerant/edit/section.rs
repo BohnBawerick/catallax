@@ -893,7 +893,7 @@ pub(crate) fn sections(
         return Ok(found);
     }
     let size = bounds.size();
-    let bound = (1e-4 * size).clamp(5e-7, 2e-6);
+    let bound = (1e-4 * size).clamp(5e-7, super::boolean::FIT);
     let mut walk = Walk {
         surfaces: [a, b],
         seeds: [None, None],

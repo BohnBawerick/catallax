@@ -264,6 +264,11 @@ impl Chart {
     pub fn seen(&self, p: V) -> Option<Option<Side>> {
         let pieces: Vec<usize> = self.rows.keys().copied().collect();
         let own = self.uv(p, None);
+        // Past the apex is the other half of a cone, which no face is on.
+        let limits = self.limits();
+        if (0..2).any(|i| own[i] < limits[i][0] - 1e-9 || own[i] > limits[i][1] + 1e-9) {
+            return Some(None);
+        }
         let path = self.clearest(
             (0..64).map(|k| {
                 let b = self.onto(self.spot(pieces[k % pieces.len()], k), own);

@@ -32,6 +32,9 @@ pub enum Kind {
 /// Two entities closer than this are one, on top of their own tolerances.
 pub(super) const JOIN: f64 = 1e-6;
 
+/// How far a fitted curve may be off its two faces.
+pub(super) const FIT: f64 = 2e-6;
+
 /// A piece of an edge, or of a curve two faces share.
 #[derive(Clone, Debug)]
 struct Piece {
@@ -675,17 +678,36 @@ fn regions(
             ));
         }
         let n = read.normal(face, p);
-        // Read every direction the same small way out from the vertex.
+        // Read every direction the same small way out from the vertex, and
+        // farther out where two leave together: a fitted curve may be off by
+        // FIT, so curves that touch are told apart only where they have
+        // parted by more.
         let least = out
             .iter()
             .map(|d| pieces[d.piece].length())
             .fold(f64::INFINITY, f64::min);
-        let way = |d: Dart| {
-            let share = (0.004 * least / pieces[d.piece].length()).max(1e-6);
-            let [a, b] = leaving(pieces, d, share);
-            tangential(sub(b, a), n)
+        let read_at = |share: f64| -> Vec<V> {
+            out.iter()
+                .map(|d| {
+                    let share = (share * least / pieces[d.piece].length()).max(1e-6);
+                    let [a, b] = leaving(pieces, *d, share);
+                    tangential(sub(b, a), n)
+                })
+                .collect()
         };
-        let ways: Vec<V> = out.iter().map(|d| way(*d)).collect();
+        let parted = |ways: &[V]| {
+            ways.iter()
+                .enumerate()
+                .flat_map(|(i, a)| ways[i + 1..].iter().map(move |b| dist(*a, *b)))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let shares = [0.004, 0.02, 0.08, 0.25];
+        let ways = shares
+            .iter()
+            .map(|share| read_at(*share))
+            .find(|ways| parted(ways) > 4.0 * FIT)
+            .unwrap_or_else(|| read_at(shares[0]));
+        let way = |d: Dart| ways[out.iter().position(|o| *o == d).expect("a way out")];
         for arriving in darts.iter().filter(|d| ends(pieces, **d)[1] == *v) {
             let back = way(Dart {
                 piece: arriving.piece,

@@ -10,7 +10,7 @@ use catallax_topology::FaceStyle;
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, sub};
 use super::read::seams;
 use super::solid::Solid;
-use super::write::{as_written, lumps, outer_loop};
+use super::write::{lumps, outer_loop, surface_of};
 
 /// The solid as one IGES body. `style` gives a face's style by its name.
 pub(crate) fn body(
@@ -20,9 +20,9 @@ pub(crate) fn body(
     dec: &mut Decider,
 ) -> Result<iges::Body, Refusal> {
     let mut solid = solid.clone();
-    for face in &mut solid.faces {
-        let written = as_written(&face.surface);
-        face.surface = Arc::new(match written {
+    for i in 0..solid.faces.len() {
+        let written = surface_of(&solid, i);
+        solid.faces[i].surface = Arc::new(match written {
             Surface::Revolution { curve, f, range } => {
                 Surface::Patch(turned(&curve.spline(range), &f))
             }

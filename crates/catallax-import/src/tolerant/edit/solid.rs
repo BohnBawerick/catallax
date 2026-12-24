@@ -474,11 +474,27 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             b
         }
         Surface::Patch(p) => {
-            let mut b = Bounds::EMPTY;
-            for q in p.controls.iter().flatten() {
-                b.take(*q);
+            // Between borders, a face lies within the parameters of its
+            // boundary. Where the patch closes on itself it may go round.
+            let (closed, domain) = (p.closed(), p.domain());
+            let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for u in face.loops.iter().flatten() {
+                for q in &chords[u.edge].p {
+                    let uv = face.surface.foot(*q, None).uv;
+                    for i in 0..2 {
+                        range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
+                    }
+                }
             }
-            b
+            for i in 0..2 {
+                let slack = 0.01 * (domain[i][1] - domain[i][0]);
+                range[i] = if closed[i] || range[i][0] > range[i][1] {
+                    domain[i]
+                } else {
+                    [range[i][0] - slack, range[i][1] + slack]
+                };
+            }
+            p.bounds_over(range)
         }
         Surface::Revolution { curve, f, range } => {
             let mut b = Bounds::EMPTY;
@@ -492,15 +508,10 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             b
         }
     };
-    if face.loops.iter().all(Vec::is_empty) {
-        extra
-    } else {
-        // The surface's own box, no larger than the boundary's reach allows.
-        let grown = bounds.grown(bounds.size());
-        let mut out = extra.overlap(&grown);
-        out.join(&bounds);
-        out
-    }
+    // A face may be all of its surface but a small window, so its boundary
+    // alone never bounds it.
+    bounds.join(&extra);
+    bounds
 }
 
 fn ring_box(
@@ -750,6 +761,58 @@ impl Solid {
                     let (i, j, k) = uses[k];
                     self.faces[i].loops[j][k].edge = self.edges.len() - 1;
                 }
+            }
+        }
+    }
+
+    /// Gives each sheet of the boundary at a vertex its own copy of it.
+    ///
+    /// Faces that meet at a vertex and share no edge there are separate
+    /// sheets that touch, as two edges of [`Self::part_edges`] are.
+    pub fn part_vertices(&mut self) {
+        // The ends of edges that meet at each vertex, joined where a face
+        // goes from one to the next.
+        let end = |edge: usize, end: usize| 2 * edge + end;
+        let mut group: Vec<usize> = (0..2 * self.edges.len()).collect();
+        fn root(group: &mut [usize], mut i: usize) -> usize {
+            while group[i] != i {
+                group[i] = group[group[i]];
+                i = group[i];
+            }
+            i
+        }
+        let mut used = vec![false; self.edges.len()];
+        for row in self.faces.iter().flat_map(|face| &face.loops) {
+            for (k, u) in row.iter().enumerate() {
+                let next = row[(k + 1) % row.len()];
+                used[u.edge] = true;
+                let (a, b) = (
+                    root(&mut group, end(u.edge, usize::from(u.forward))),
+                    root(&mut group, end(next.edge, usize::from(!next.forward))),
+                );
+                group[a.max(b)] = a.min(b);
+            }
+        }
+        let mut sheets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.vertices.len()];
+        for edge in (0..self.edges.len()).filter(|edge| used[*edge]) {
+            for k in 0..2 {
+                let sheet = root(&mut group, end(edge, k));
+                let v = self.edges[edge].ends[k];
+                let own = match sheets[v].iter().position(|(s, _)| *s == sheet) {
+                    Some(i) => sheets[v][i].1,
+                    None => {
+                        let own = if sheets[v].is_empty() {
+                            v
+                        } else {
+                            self.touches.push(self.vertices[v].p);
+                            self.vertices.push(self.vertices[v]);
+                            self.vertices.len() - 1
+                        };
+                        sheets[v].push((sheet, own));
+                        own
+                    }
+                };
+                self.edges[edge].ends[k] = own;
             }
         }
     }

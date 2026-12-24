@@ -62,7 +62,14 @@ impl Chart {
         pieces: impl Iterator<Item = (usize, &'a Curve, [f64; 2])>,
         sides: BTreeSet<Side>,
     ) -> Self {
-        let surface = &face.surface;
+        let pieces: Vec<(usize, &Curve, [f64; 2])> = pieces.collect();
+        let points: Vec<V> = pieces
+            .iter()
+            .flat_map(|(_, curve, [a, b])| {
+                (0..=8).map(move |k| curve.point(a + (b - a) * f64::from(k) / 8.0))
+            })
+            .collect();
+        let surface = &Arc::new(face.surface.away_from(&points));
         let mut periods = surface.periods();
         if let Surface::Patch(p) = &**surface {
             let (closed, d) = (p.closed(), p.domain());

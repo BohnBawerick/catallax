@@ -1224,6 +1224,7 @@ fn pair(
         return Ok(Outcome::Empty);
     }
     out.part_edges();
+    out.part_vertices();
     out.check_closed().map_err(|why| {
         refuse(
             "tolerant.section",

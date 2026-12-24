@@ -451,6 +451,29 @@ fn moved(nodes: &[Node], by: Uv) -> impl DoubleEndedIterator<Item = Node> + '_ {
     })
 }
 
+/// Whether a chord cuts off more than about a quarter turn of its curve, by the
+/// way over the curve's quarter points. However small the curve is, fewer chords
+/// than that no longer show which way it goes round.
+pub(super) fn turns_far(ends: [P; 2], middle: P, quarters: [P; 2]) -> bool {
+    let way = [ends[0], quarters[0], middle, quarters[1], ends[1]];
+    let length: f64 = way.windows(2).map(|pair| distance(pair[0], pair[1])).sum();
+    length > distance(ends[0], ends[1]) * 1.15
+}
+
+/// The fewest chords an edge may be drawn as: one that bounds a loop alone, or
+/// with one other, must not be a single chord, or the loop would enclose nothing.
+pub(super) fn fewest_chords(edges_of_loop: usize) -> u32 {
+    match edges_of_loop {
+        1 => 4,
+        2 => 2,
+        _ => 1,
+    }
+}
+
+/// Halvings up to which [`turns_far`] is asked: past them a curve that turns
+/// back on itself has a corner there, which no chord follows.
+pub(super) const TURN_DEPTH: u32 = 4;
+
 /// The line a chart draws for a pole, once round, as a rim whose every node is
 /// the pole's one point. It lies at the first height across the frame, and the
 /// face reaches to the second.
@@ -1077,7 +1100,9 @@ mod tests {
         let drawn = draw(
             &region, &surface, false, whole_pass, &mut mesh, &options, dec,
         );
-        assert!(!drawn.unwrap().unwrap().against);
+        let drawn =
+            drawn.unwrap_or_else(|reason| panic!("ring {ring}, {rows} by {around}: {reason:?}"));
+        assert!(!drawn.unwrap().against);
         let area = mesh
             .triangles
             .iter()

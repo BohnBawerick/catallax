@@ -23,7 +23,8 @@ use super::{
     PreviewOmission,
     imported::{Node, SourceChart, SurfaceSamples, push},
     region::{
-        Limits, Region, bends, control, distance, draw, draw_other, failure, follows, optional,
+        Limits, Region, TURN_DEPTH, bends, control, distance, draw, draw_other, failure,
+        fewest_chords, follows, optional, turns_far,
     },
     shell::settle,
     turning::{Turning, closes},
@@ -214,7 +215,9 @@ fn edge_samples(
             carrier.sample((a + mid) * 0.5, dec)?,
             carrier.sample((mid + b) * 0.5, dec)?,
         ];
-        if 1 << depth >= pieces && follows([first, last], actual, quarters, target) {
+        let ends = [first, last];
+        let coarse = depth < TURN_DEPTH && turns_far(ends, actual, quarters);
+        if 1 << depth >= pieces && !coarse && follows(ends, actual, quarters, target) {
             if output.len() > options.max_vertices {
                 return Err(Refusal::new(
                     "mesh.preview-resource-limit",
@@ -667,8 +670,6 @@ fn build_once(
         .iter()
         .map(|vertex| push(&mut mesh, point(&vertex.source.point)?, options))
         .collect::<Result<Vec<_>, _>>()?;
-    // An edge that bounds a loop alone, or with one other, must not be drawn
-    // as one chord: the loop would enclose nothing.
     let mut pieces = vec![1; body.edges().len()];
     for boundary in body
         .shells()
@@ -677,11 +678,8 @@ fn build_once(
         .flat_map(|face| &face.loops)
     {
         for usage in &boundary.edges {
-            pieces[usage.edge] = pieces[usage.edge].max(match boundary.edges.len() {
-                1 => 4,
-                2 => 2,
-                _ => 1,
-            });
+            let fewest = fewest_chords(boundary.edges.len());
+            pieces[usage.edge] = pieces[usage.edge].max(fewest);
         }
     }
     let mut edges = BTreeMap::new();

@@ -10,7 +10,7 @@
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
 use super::{
-    region::{Drawn, Limits, Region, draw, draw_other},
+    region::{Drawn, Limits, Region, TURN_DEPTH, draw, draw_other, fewest_chords, turns_far},
     shell::settle,
     tolerant::NativeChart,
     turning::{Turning, closes},
@@ -508,10 +508,13 @@ pub(super) fn push(
     Ok(index)
 }
 
+#[derive(Clone, Copy)]
 struct Segment {
     range: [f64; 2],
     ends: [usize; 2],
     depth: u32,
+    /// The fewest chords for the whole edge.
+    pieces: u32,
 }
 
 fn edge_segment(
@@ -522,7 +525,12 @@ fn edge_segment(
     options: &PreviewOptions,
     dec: &Decider,
 ) -> Result<(), Refusal> {
-    let Segment { range, ends, depth } = segment;
+    let Segment {
+        range,
+        ends,
+        depth,
+        pieces,
+    } = segment;
     dec.check_deadline()?;
     let p = [0.25, 0.5, 0.75].map(|f| curve.value(range[0] + f * (range[1] - range[0]), dec));
     let [a, b, c] = p;
@@ -535,7 +543,8 @@ fn edge_segment(
         let chord = std::array::from_fn(|i| a[i] + fraction * (b[i] - a[i]));
         norm(sub(*p, chord)) <= target
     });
-    if small {
+    let coarse = depth < TURN_DEPTH && turns_far([a, b], p[1], [p[0], p[2]]);
+    if small && !coarse && 1 << depth >= pieces {
         indices.push(ends[1]);
         return Ok(());
     }
@@ -550,6 +559,7 @@ fn edge_segment(
             range: [range[0], mid],
             ends: [ends[0], middle],
             depth: depth + 1,
+            ..segment
         },
         indices,
         mesh,
@@ -562,6 +572,7 @@ fn edge_segment(
             range: [mid, range[1]],
             ends: [middle, ends[1]],
             depth: depth + 1,
+            ..segment
         },
         indices,
         mesh,
@@ -1426,6 +1437,14 @@ pub fn preview_step(
     let mut shared = BTreeMap::new();
     let mut vertices = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let mut pieces = BTreeMap::new();
+    let faces = || source.solids.iter().flat_map(|solid| &solid.faces);
+    for boundary in faces().flat_map(|face| &face.loops) {
+        for edge in &boundary.edges {
+            let fewest = pieces.entry(edge.edge.as_str()).or_insert(1);
+            *fewest = fewest_chords(boundary.edges.len()).max(*fewest);
+        }
+    }
     for face in source.solids.iter().flat_map(|s| &s.faces) {
         if !names.insert(&face.name) {
             continue;
@@ -1475,6 +1494,7 @@ pub fn preview_step(
                     range,
                     ends,
                     depth: 0,
+                    pieces: pieces[edge.edge.as_str()],
                 },
                 &mut indices,
                 &mut mesh,
@@ -1515,6 +1535,7 @@ pub fn preview_step(
     };
     settle(&mut mesh, &mut drawn, &solids, &mut other, dec)?;
     drop(others);
+    drop(pieces);
     dec.check_deadline()?;
     Ok(StepPreview {
         source_sha256: sha256_hex(bytes),

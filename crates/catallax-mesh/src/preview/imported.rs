@@ -1186,8 +1186,13 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             return Ok(Found::Nothing);
         }
         let mut middles = [[0.0; 3]; 3];
-        for (middle, side) in middles.iter_mut().zip(sides) {
-            *middle = self.middle(side, dec)?;
+        for (i, (middle, side)) in middles.iter_mut().zip(sides).enumerate() {
+            // A side on a trim is no place on the face to measure, as above.
+            *middle = if side.is_constraint_edge() {
+                std::array::from_fn(|axis| (p[i][axis] + p[(i + 1) % 3][axis]) * 0.5)
+            } else {
+                self.middle(side, dec)?
+            };
         }
         let cover = Cover::of(drawn, p, middles, chord)?;
         let mut vertices = nodes.map(|n| n.mesh);

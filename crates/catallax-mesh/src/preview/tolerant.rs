@@ -656,6 +656,9 @@ struct Kept {
     /// Where an edge's sample lies on a face: by face, boundary, use and
     /// fraction.
     places: BTreeMap<(usize, usize, usize, u64), Uv>,
+    /// The trim chords that follow their edge on a face's carrier: by face,
+    /// boundary, use and the fractions at their ends.
+    straight: BTreeSet<((usize, usize, usize), [u64; 2])>,
     /// The shells whose sense flags are read as wrong. See [`misread`].
     misread: BTreeSet<usize>,
 }
@@ -982,12 +985,20 @@ fn build_once(
                         // up between the two. Both faces take the split.
                         if let (false, Some(requests), Some((start, from))) =
                             (edge.degenerate, requests.as_deref_mut(), before)
-                            && bends(carrier, [from, uv], periods, chord, dec)?
                         {
-                            requests
-                                .entry(edge.name.clone())
-                                .or_default()
-                                .push((start + fraction) * 0.5);
+                            let at_use = (face_index, boundary_index, usage_index);
+                            let span = (at_use, [start, fraction].map(f64::to_bits));
+                            // Later rounds ask only about the chords they split.
+                            if !kept.straight.contains(&span) {
+                                if bends(carrier, [from, uv], periods, chord, dec)? {
+                                    requests
+                                        .entry(edge.name.clone())
+                                        .or_default()
+                                        .push((start + fraction) * 0.5);
+                                } else {
+                                    kept.straight.insert(span);
+                                }
+                            }
                         }
                         before = Some((fraction, uv));
                         nodes.push(Node { uv, mesh: index });

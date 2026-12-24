@@ -156,6 +156,46 @@ enum Step {
     Exp(usize),
 }
 
+impl Step {
+    fn operands(self) -> [Option<usize>; 2] {
+        match self {
+            Self::Constant(..) | Self::Parameter(_) => [None; 2],
+            Self::Add(a, b) | Self::Mul(a, b) | Self::Div(a, b) => [Some(a), Some(b)],
+            Self::Sqrt(a) | Self::Sin(a) | Self::Cos(a) | Self::Exp(a) => [Some(a), None],
+        }
+    }
+    /// The same for two steps that give the same bits. Sums and products do not
+    /// depend on the order of their operands.
+    fn key(self) -> (u8, u64, u64) {
+        let sorted = |a: usize, b: usize| (a.min(b) as u64, a.max(b) as u64);
+        let (kind, (a, b)) = match self {
+            Self::Constant(value, bound) => (0, (value.to_bits(), bound.to_bits())),
+            Self::Parameter(axis) => (1, (axis as u64, 0)),
+            Self::Add(a, b) => (2, sorted(a, b)),
+            Self::Mul(a, b) => (3, sorted(a, b)),
+            Self::Div(a, b) => (4, (a as u64, b as u64)),
+            Self::Sqrt(a) => (5, (a as u64, 0)),
+            Self::Sin(a) => (6, (a as u64, 0)),
+            Self::Cos(a) => (7, (a as u64, 0)),
+            Self::Exp(a) => (8, (a as u64, 0)),
+        };
+        (kind, a, b)
+    }
+    /// The step with its operands where `places` puts them.
+    fn moved(self, places: &[usize]) -> Self {
+        match self {
+            Self::Constant(..) | Self::Parameter(_) => self,
+            Self::Add(a, b) => Self::Add(places[a], places[b]),
+            Self::Mul(a, b) => Self::Mul(places[a], places[b]),
+            Self::Div(a, b) => Self::Div(places[a], places[b]),
+            Self::Sqrt(a) => Self::Sqrt(places[a]),
+            Self::Sin(a) => Self::Sin(places[a]),
+            Self::Cos(a) => Self::Cos(places[a]),
+            Self::Exp(a) => Self::Exp(places[a]),
+        }
+    }
+}
+
 /// Three expressions as one binary64 straight-line program.
 ///
 /// A chart's expressions share most of their nodes, and the tree walk of
@@ -182,7 +222,53 @@ impl Program {
         for (output, expression) in outputs.iter_mut().zip(coordinates) {
             *output = Self::step(expression, &mut steps, &mut seen, dec)?;
         }
-        Ok(Self { steps, outputs })
+        Ok(Self { steps, outputs }.folded())
+    }
+
+    /// The same program, to the bit, with everything no parameter reaches worked
+    /// out once, as a placement's axes are, and nothing worked out twice.
+    fn folded(mut self) -> Self {
+        let values = self.run(&[]);
+        let mut moves = vec![false; self.steps.len()];
+        for (at, step) in self.steps.iter_mut().enumerate() {
+            moves[at] = match *step {
+                Step::Constant(..) => false,
+                Step::Parameter(_) => true,
+                Step::Add(a, b) | Step::Mul(a, b) | Step::Div(a, b) => moves[a] || moves[b],
+                Step::Sqrt(a) | Step::Sin(a) | Step::Cos(a) | Step::Exp(a) => moves[a],
+            };
+            if !moves[at] {
+                *step = Step::Constant(values[at].0, values[at].1);
+            }
+        }
+        // Only the steps an output still needs stay, in the order they had.
+        let mut needed = vec![false; self.steps.len()];
+        for output in self.outputs {
+            needed[output] = true;
+        }
+        for (at, step) in self.steps.iter().enumerate().rev() {
+            if needed[at] {
+                for operand in step.operands().into_iter().flatten() {
+                    needed[operand] = true;
+                }
+            }
+        }
+        // A step that does what an earlier one did is that one: a spline's terms
+        // each spell out the same powers and basis functions.
+        let mut done = std::collections::BTreeMap::new();
+        let mut places = vec![0; self.steps.len()];
+        let mut steps = Vec::new();
+        for (at, step) in self.steps.iter().enumerate().filter(|(at, _)| needed[*at]) {
+            let step = step.moved(&places);
+            places[at] = *done.entry(step.key()).or_insert_with(|| {
+                steps.push(step);
+                steps.len() - 1
+            });
+        }
+        Self {
+            steps,
+            outputs: self.outputs.map(|output| places[output]),
+        }
     }
 
     fn step(
@@ -237,6 +323,11 @@ impl Program {
     /// value's bound. A missing parameter, a division by what may be zero or a
     /// root of what may be negative gives a bound that is not finite.
     pub(super) fn evaluate(&self, parameters: &[(f64, f64)]) -> [(f64, f64); 3] {
+        let values = self.run(parameters);
+        self.outputs.map(|output| values[output])
+    }
+
+    fn run(&self, parameters: &[(f64, f64)]) -> Vec<(f64, f64)> {
         const ROUNDING: f64 = f64::EPSILON;
         let mut values: Vec<(f64, f64)> = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
@@ -293,7 +384,7 @@ impl Program {
                 (value, f64::INFINITY)
             });
         }
-        self.outputs.map(|output| values[output])
+        values
     }
 }
 
@@ -346,6 +437,36 @@ mod tests {
         let shared = sine.mul(&sine).add(&sine);
         // The parameter, its sine, the product and the sum, once for all three.
         assert_eq!(program(&[shared.clone(), shared.clone(), shared]).len(), 4);
+    }
+
+    #[test]
+    fn what_no_parameter_reaches_is_one_step_of_the_binary64_program() {
+        let scale = Expr::integer(2)
+            .sqrt()
+            .mul(&Expr::pi())
+            .add(&Expr::integer(5));
+        let moved = Expr::parameter(0).mul(&scale).add(&scale.sin());
+        let compiled = program(&[moved.clone(), moved, scale]);
+        // The parameter, the scale, its sine, the product and the sum.
+        assert_eq!(compiled.len(), 5);
+        let known = std::f64::consts::SQRT_2 * std::f64::consts::PI + 5.0;
+        let [(value, bound), _, (constant, _)] = compiled.evaluate(&[(0.5, 0.0)]);
+        assert_eq!(constant.to_bits(), known.to_bits());
+        assert_eq!(value.to_bits(), (0.5 * known + known.sin()).to_bits());
+        assert!(bound > 0.0 && bound < 1e-13);
+    }
+
+    #[test]
+    fn steps_that_do_the_same_are_one_step_of_the_binary64_program() {
+        // Two terms of a spline, each with its own copy of the square.
+        let square = || {
+            let u = Expr::parameter(0);
+            u.mul(&u)
+        };
+        let term = |scale: i64| square().mul(&Expr::integer(scale));
+        let sum = term(3).add(&term(7));
+        // The parameter, its square, two scales, two products and the sum.
+        assert_eq!(program(&[sum.clone(), sum.clone(), sum]).len(), 7);
     }
 
     #[test]

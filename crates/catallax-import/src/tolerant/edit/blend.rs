@@ -371,19 +371,14 @@ impl Strip {
         let [a, b] = range;
         let first = side.section(a).ok_or_else(lost)?;
         let middle = side.section(0.5 * (a + b)).ok_or_else(lost)?;
-        let quarter = side.section(0.77 * a + 0.23 * b).ok_or_else(lost)?;
         let last = side.section(b).ok_or_else(lost)?;
-        let all = [first, quarter, middle, last];
+        // One section is every section where both faces run along the edge.
+        let long = side.curve().length(range);
+        let even = (0..2).all(|i| side.face(i).surface.runs_along(side.curve(), long));
         let surface = match side.curve() {
             Curve::Line { d, .. } => {
                 let d = unit(*d).ok_or_else(lost)?;
-                let straight = |pick: &dyn Fn(&Section) -> V| {
-                    all.iter().all(|s| {
-                        let off = sub(pick(s), pick(&first));
-                        norm(cross(off, d)) < 1e-9
-                    })
-                };
-                if straight(&|s| s.q[0]) && straight(&|s| s.q[1]) && straight(&|s| s.c) {
+                if even {
                     match side.blend {
                         Blend::Round(r) => {
                             let x = unit(sub(first.m, first.c)).ok_or_else(lost)?;
@@ -404,7 +399,7 @@ impl Strip {
                     [l[0].hypot(l[1]), l[2]]
                 };
                 // A contact point across the axis has passed its own centre.
-                let across = all.iter().any(|s| {
+                let across = [first, middle, last].iter().any(|s| {
                     s.q.iter().any(|q| {
                         let (l, m) = (f.local(*q), f.local(s.m));
                         l[0] * m[0] + l[1] * m[1] <= 0.0
@@ -413,14 +408,7 @@ impl Strip {
                 if across {
                     return Err(lost());
                 }
-                let round = |pick: &dyn Fn(&Section) -> V| {
-                    let [r, h] = at(pick(&first));
-                    all.iter().all(|s| {
-                        let [q, k] = at(pick(s));
-                        (q - r).abs() < 1e-9 && (k - h).abs() < 1e-9
-                    })
-                };
-                if round(&|s| s.q[0]) && round(&|s| s.q[1]) && round(&|s| s.c) {
+                if even {
                     match side.blend {
                         Blend::Round(r) => {
                             let [major, h] = at(first.c);

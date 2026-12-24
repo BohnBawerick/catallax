@@ -1208,6 +1208,65 @@ impl Surface {
             },
         }
     }
+    /// Whether the motion that carries a line or a circle along itself carries
+    /// this surface along itself too. All that is made square to the curve from
+    /// such surfaces is the same at each of its points. `long` is the length of
+    /// the curve.
+    pub fn runs_along(&self, curve: &Curve, long: f64) -> bool {
+        const OFF: f64 = 1e-9;
+        match curve {
+            Curve::Line { d, .. } => {
+                let Some(d) = unit(*d) else { return false };
+                // Rows of controls that go straight along the line, each with
+                // the weights of the first, are a ruled wall.
+                let ruled = |p: &Patch, i: usize| {
+                    let [m, n] = [p.controls.len(), p.controls[0].len()];
+                    let w = |a: usize, b: usize| p.weights.as_ref().map_or(1.0, |w| w[a][b]);
+                    (0..m).all(|a| {
+                        (0..n).all(|b| {
+                            let (c, e) = if i == 0 { (0, b) } else { (a, 0) };
+                            let off = sub(p.controls[a][b], p.controls[c][e]);
+                            norm(cross(off, d)) <= OFF
+                                && (w(a, b) * w(0, 0) - w(a, 0) * w(0, b)).abs()
+                                    <= 1e-12 * w(a, b) * w(0, 0)
+                        })
+                    })
+                };
+                match self {
+                    Self::Plane(f) => dot(f.z, d).abs() * long <= OFF,
+                    Self::Cylinder { f, .. } => norm(cross(f.z, d)) * long <= OFF,
+                    Self::Patch(p) => {
+                        let domain = p.domain();
+                        let (_, du, dv) = p.at(domain.map(|[a, b]| 0.5 * (a + b)));
+                        let n = unit(cross(du, dv));
+                        let flat = |n: V| {
+                            let all = p.controls.iter().flatten();
+                            dot(n, d).abs() * long <= OFF
+                                && all
+                                    .map(|c| dot(n, sub(*c, p.controls[0][0])).abs())
+                                    .all(|off| off <= OFF)
+                        };
+                        ruled(p, 0) || ruled(p, 1) || n.is_some_and(flat)
+                    }
+                    _ => false,
+                }
+            }
+            Curve::Ellipse { f: g, .. } if curve.radius().is_some() => {
+                let square = |f: &Frame| norm(cross(f.z, g.z)) * long <= OFF;
+                let centred = |o: V| norm(cross(sub(o, g.o), g.z)) <= OFF;
+                match self {
+                    Self::Plane(f) => square(f),
+                    Self::Sphere { f, .. } => centred(f.o),
+                    Self::Cylinder { f, .. }
+                    | Self::Cone { f, .. }
+                    | Self::Torus { f, .. }
+                    | Self::Revolution { f, .. } => square(f) && centred(f.o),
+                    Self::Patch(_) => false,
+                }
+            }
+            _ => false,
+        }
+    }
     /// Whether this surface keeps within a distance of another of its kind all
     /// over a box. `None` for two kinds, and where one is a spline or turned
     /// curve.

@@ -607,13 +607,14 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             p.bounds_over(range)
         }
         Surface::Revolution { curve, f, range } => {
+            // The curve leaves its chords by no more than their sagitta.
+            let sag = 1e-3 * curve.length(*range);
             let mut b = Bounds::EMPTY;
-            for i in 0..=64 {
-                let p =
-                    f.local(curve.point(range[0] + (range[1] - range[0]) * f64::from(i) / 64.0));
+            for t in curve.stations(*range, sag) {
+                let p = f.local(curve.point(t));
                 let r = p[0].hypot(p[1]);
                 let c = along(f.o, f.z, p[2]);
-                b.join(&whole(c, r * 1.01));
+                b.join(&whole(c, r + 2.0 * sag));
             }
             b
         }

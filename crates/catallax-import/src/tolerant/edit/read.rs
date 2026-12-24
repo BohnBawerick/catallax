@@ -286,7 +286,6 @@ fn facing(
 /// or at a corner that edges start from, where a loop goes all the way round.
 /// Where every place has an edge across it, those edges are cut there.
 pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
-    const STEPS: usize = 24;
     for f in 0..solid.faces.len() {
         for i in 0..2 {
             let edges = &solid.edges;
@@ -299,16 +298,17 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
             }
             let [from, to] = patch.domain()[i];
             let turn = to - from;
-            // Each edge's path in this parameter, unbroken.
+            // Each edge's path in this parameter, unbroken: read four times in
+            // each of its smooth pieces, so that no step is half a turn.
             let mut paths: Vec<Vec<f64>> = Vec::new();
             let uses: Vec<usize> = face.loops.iter().flatten().map(|u| u.edge).collect();
             for u in face.loops.iter().flatten() {
-                dec.charge_work(8 * STEPS as u64)?;
                 let e = &edges[u.edge];
-                let mut path: Vec<f64> = Vec::with_capacity(STEPS + 1);
-                for k in 0..=STEPS {
-                    let s = k as f64 / STEPS as f64;
-                    let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+                let at = e.curve.samples(e.range);
+                dec.charge_work(8 * at.len() as u64)?;
+                let mut path: Vec<f64> = Vec::with_capacity(at.len());
+                for t in at {
+                    let p = e.curve.point(t);
                     let x = face.surface.foot(p, None).uv[i];
                     path.push(match path.last() {
                         Some(last) => x + ((last - x) / turn).round() * turn,
@@ -358,9 +358,8 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
             if crossed > 0 {
                 for (edge, path) in uses.iter().zip(&paths) {
                     let e = &edges[*edge];
-                    let at =
-                        |k: usize| e.range[0] + k as f64 / STEPS as f64 * (e.range[1] - e.range[0]);
-                    for k in 0..STEPS {
+                    let at = e.curve.samples(e.range);
+                    for k in 0..at.len() - 1 {
                         let (x, y) = (path[k], path[k + 1]);
                         let border = cut + ((x.min(y) - cut) / turn).ceil() * turn;
                         if border > x.max(y) {
@@ -371,7 +370,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
                             let z = face.surface.foot(e.curve.point(t), None).uv[i];
                             Some(z + ((x - z) / turn).round() * turn - border)
                         };
-                        let Some(t) = bisect(&mut value, [at(k), at(k + 1)]) else {
+                        let Some(t) = bisect(&mut value, [at[k], at[k + 1]]) else {
                             continue;
                         };
                         // An edge that ends on the border needs no cut.

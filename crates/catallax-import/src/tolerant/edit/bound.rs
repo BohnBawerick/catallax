@@ -447,8 +447,8 @@ impl Height {
 /// `o` is a point of the part, `uv` its foot on the other surface and `near`
 /// what the other surface is within reach of the part. Polynomials of a low
 /// `order` are quick to work out, and those of a high one hold the distance
-/// closely over a larger part. `None` where the part is
-/// too large for any of this to hold, or has a tip or a pole near it.
+/// closely over a larger part. `None` where the part is too large for any of
+/// this to hold, or has a tip or a pole near it.
 pub(crate) fn gap(
     over: &Surface,
     part: Part,

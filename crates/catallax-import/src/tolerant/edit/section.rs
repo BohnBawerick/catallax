@@ -1058,9 +1058,8 @@ fn rank(s: &Surface) -> u8 {
 ///   than the part reaches has nothing of a shared curve.
 /// - Even. Where no normal of the part is along a normal of the other surface
 ///   near it, or the distance as a whole ([`gap`]) grows one way all over the
-///   part, the distance has no turning point there. A closed curve
-///   goes round one, and so does a point where the surfaces only touch
-///   (Sederberg and Meyers, "Loop detection in surface patch intersections",
+///   part, the distance has no turning point there. A closed curve goes round
+///   one, and so does a point where the surfaces only touch (Sederberg and Meyers, "Loop detection in surface patch intersections",
 ///   1988; Sederberg, Christiansen and Katz, "An improved test for closed
 ///   loops in surface intersections", 1989). So every curve in such a part
 ///   leaves it through a side, and the sides are searched as edges are.
@@ -1156,14 +1155,13 @@ fn cover(
         // All of the part within a touch, at any slope.
         let level = gap.is_some_and(|gap| gap.range[0] >= -NEAR && gap.range[1] <= NEAR);
         if even {
+            // A part that is not told may go to either side.
+            deep[0] |= gap.is_none_or(|gap| gap.range[0] < -TOUCH);
+            deep[1] |= gap.is_none_or(|gap| gap.range[1] > TOUCH);
             if gap.is_some_and(|gap| apart(gap.range, SEEN)) {
                 continue;
             }
             if within {
-                if let Some(gap) = gap {
-                    deep[0] |= gap.range[0] < -TOUCH;
-                    deep[1] |= gap.range[1] > TOUCH;
-                }
                 even_parts.push((part, gap, level.then_some((middle, reach, smooth))));
                 continue;
             }

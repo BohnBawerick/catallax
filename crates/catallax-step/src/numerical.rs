@@ -328,7 +328,8 @@ impl NumericalStep {
         if reread.len() != self.bytes.len() {
             return Err(bad("file-changed", "reread file length differs"));
         }
-        dec.charge_work(reread.len() as u64)?;
+        // A comparison is priced by the machine word, as a rational's limbs are.
+        dec.charge_work(reread.len().div_ceil(size_of::<u64>()) as u64)?;
         if reread != self.bytes {
             return Err(bad("file-changed", "reread file bytes differ"));
         }

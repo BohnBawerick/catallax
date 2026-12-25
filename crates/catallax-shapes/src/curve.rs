@@ -1,7 +1,7 @@
 //! Analytic, finite B-spline and certified intersection curves by definition.
 
 use crate::{BSplineCurve, GeomStore, Point3, PointId, Pose, SurfaceId, Vector3, math};
-use catallax_numbers::{Ball, Decider, Real, RealPoly, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, Rational, Real, RealPoly, Refusal, Sign};
 
 /// The kind of a curve.
 #[non_exhaustive]
@@ -150,14 +150,14 @@ impl EllipseFrame {
         // Keep the chart's rounding order and its two radius enclosures.
         let radius = |sq| {
             Ok::<_, Refusal>(
-                dec.enclose_at(sq, precision)?
+                dec.ball_at(sq, precision)?
                     .sqrt()
                     .expect("positive squared radius"),
             )
         };
         let (a, b) = (radius(major)?, radius(minor)?);
         Ok(Self {
-            center: math::point(center, precision, dec)?,
+            center: math::read_point(center, precision, dec)?,
             x,
             y,
             a,
@@ -457,6 +457,30 @@ impl Curve {
             Self::BSpline(curve) => Self::BSpline(curve.transformed(pose)),
             Self::Intersection(_) | Self::PatchSection(_) | Self::PatchPair(_) => return None,
         })
+    }
+
+    /// [`Self::evaluate`] at one parameter, for a check that looks at a fixed
+    /// number of places. Reading known coordinates charges nothing.
+    pub fn sample(
+        &self,
+        parameter: &Rational,
+        precision: u32,
+        dec: &Decider,
+    ) -> Result<Option<[Ball; 3]>, Refusal> {
+        let at = Ball::from_rational(parameter, precision);
+        match self {
+            Self::BSpline(curve) => curve.sample(parameter, precision, dec).map(Some),
+            Self::Line(line) => {
+                let origin = math::read_point(&line.origin, precision, dec)?;
+                let direction = [
+                    dec.ball_at(&line.dir.x, precision)?,
+                    dec.ball_at(&line.dir.y, precision)?,
+                    dec.ball_at(&line.dir.z, precision)?,
+                ];
+                Ok(Some(math::add(&origin, &math::scale(&direction, &at))))
+            }
+            _ => self.evaluate(&at, dec),
+        }
     }
 
     /// Certified chart enclosure. Rays and intersection definitions have no chart here.

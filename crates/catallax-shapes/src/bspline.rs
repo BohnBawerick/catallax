@@ -252,16 +252,35 @@ impl Net {
     ) -> Result<[Ball; 4], Refusal> {
         let [row, columns] = workspace;
         columns.clear();
-        for j in span[1] - self.degrees[1]..=span[1] {
+        // At a clamped end one row of controls is all there is, and at a
+        // corner one control, which is then read and not evaluated.
+        let [across, along] = [0, 1].map(|axis| {
+            let sole = parameter[axis].at().and_then(|at| {
+                sole_control(&self.knots[axis], self.degrees[axis], span[axis], &at)
+            });
+            (
+                sole,
+                sole.map_or(span[axis] - self.degrees[axis]..=span[axis], |i| i..=i),
+            )
+        });
+        let corner = across.0.is_some() && along.0.is_some();
+        for j in along.1 {
             row.clear();
-            for i in span[0] - self.degrees[0]..=span[0] {
+            for i in across.1.clone() {
                 dec.check_deadline()?;
                 let point = &self.controls[i * self.count[1] + j];
+                let read = |value: &Real| {
+                    if corner {
+                        dec.ball_at(value, precision)
+                    } else {
+                        dec.enclose_at(value, precision)
+                    }
+                };
                 let mut control = [
-                    dec.enclose_at(&point[0], precision)?,
-                    dec.enclose_at(&point[1], precision)?,
-                    dec.enclose_at(&point[2], precision)?,
-                    dec.enclose_at(&point[3], precision)?,
+                    read(&point[0])?,
+                    read(&point[1])?,
+                    read(&point[2])?,
+                    read(&point[3])?,
                 ];
                 if let Some(centre) = centre.as_deref_mut() {
                     let centre = centre.get_or_insert_with(|| {
@@ -343,12 +362,31 @@ impl Net {
     }
 }
 
+/// The one control a span has at `at`, where that is an end of it with full
+/// knot multiplicity: every other basis function is zero there (Piegl and
+/// Tiller, "The NURBS Book", section 2.2).
+fn sole_control(knots: &[Rational], degree: usize, span: usize, at: &Rational) -> Option<usize> {
+    if *at == knots[span] && knots[span + 1 - degree.max(1)] == knots[span] {
+        Some(span - degree)
+    } else if *at == knots[span + 1] && knots[span + degree.max(1)] == knots[span + 1] {
+        Some(span)
+    } else {
+        None
+    }
+}
+
 trait DeBoorParameter: Copy {
     const OWNED_SPAN: bool = false;
+    /// The parameter, where the box is a single one.
+    fn at(self) -> Option<Rational>;
     fn alpha(self, knot: &Rational, width: &Rational, precision: u32) -> Result<Ball, Refusal>;
 }
 
 impl DeBoorParameter for &Ball {
+    fn at(self) -> Option<Rational> {
+        let at = self.lo();
+        (at == self.hi()).then_some(at)
+    }
     fn alpha(self, knot: &Rational, width: &Rational, precision: u32) -> Result<Ball, Refusal> {
         (self - &Ball::from_rational(knot, precision))
             .checked_div(&Ball::from_rational(width, precision))
@@ -358,6 +396,9 @@ impl DeBoorParameter for &Ball {
 
 impl DeBoorParameter for [&Rational; 2] {
     const OWNED_SPAN: bool = true;
+    fn at(self) -> Option<Rational> {
+        (self[0] == self[1]).then(|| self[0].clone())
+    }
     fn alpha(self, knot: &Rational, width: &Rational, precision: u32) -> Result<Ball, Refusal> {
         Ok(bounds(
             &(&(self[0] - knot) / width),
@@ -418,6 +459,10 @@ struct Data {
     constant_weight: bool,
     // Value, u, v, uu, uv and vv homogeneous derivative nets.
     jets: Jets,
+    /// The parameters already found for points of each boundary row, which the
+    /// boundary views of this surface share.
+    #[transfer(skip)]
+    placed: [crate::rational_patch::Placed<(usize, Real)>; 4],
 }
 
 /// A surface's homogeneous value net and its u, v, uu, uv and vv derivative
@@ -634,6 +679,7 @@ impl BSplineSurface {
                 weight_lower,
                 constant_weight,
                 jets: Jets::new(net),
+                placed: Default::default(),
             }),
         }
     }
@@ -933,7 +979,7 @@ impl BSplineSurface {
 
     fn denominator(&self, weight: &Ball, precision: u32, dec: &Decider) -> Result<Ball, Refusal> {
         Ok(if self.data.constant_weight {
-            dec.enclose_at(&self.data.weights[0], precision)?
+            dec.ball_at(&self.data.weights[0], precision)?
         } else {
             bounds(
                 &weight.lo().max(self.data.weight_lower.clone()),

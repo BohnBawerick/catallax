@@ -8,7 +8,7 @@ use catallax_shapes::{
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
-use crate::integrate::{Stop, Work};
+use crate::integrate::{Reduced, Stop, Work};
 use crate::planar;
 use crate::surface::{self, Compiled, Property};
 use crate::{Accuracy, Enclosure};
@@ -22,6 +22,7 @@ pub(crate) struct TraceCache {
     pub(crate) independent_area: bool,
     native_conics: bool,
     carriers: HashMap<catallax_shapes::CurveId, Option<Curve>>,
+    reduced: HashMap<EdgeId, Reduced>,
     torus_rectangles: HashMap<FaceId, Option<std::sync::Arc<crate::torus::rectangle::Domain>>>,
 }
 
@@ -413,9 +414,16 @@ pub(crate) fn measure_with_work(
             continue;
         }
         if matches!(surface, Surface::BSpline(SplineSupport::BezierExtrusion(_))) {
-            prepared.push(Prepared::Band(crate::bezier_extrusion::prepare(
-                model, id, anchor, property, dec,
-            )?));
+            match crate::bezier_extrusion::prepare(model, id, anchor, property, dec)? {
+                crate::bezier_extrusion::Integral::Exact(values) => {
+                    for (index, value) in indices.iter().zip(values) {
+                        exact[*index] = &exact[*index] + &value;
+                    }
+                }
+                crate::bezier_extrusion::Integral::Band(band) => {
+                    prepared.push(Prepared::Band(band));
+                }
+            }
             continue;
         }
         if let Surface::BSpline(SplineSupport::RollingPipe(pipe)) = surface {
@@ -590,7 +598,18 @@ pub(crate) fn measure_with_work(
                             } else {
                                 None
                             };
-                        if (reduce_conics || traces.native_conics)
+                        // A spline, and an arc cut where it meets one, end at the
+                        // roots of polynomials. Quadrature there takes millions
+                        // of units, and the antiderivative a few thousand.
+                        let algebraic = matches!(model.geom().curve(edge.curve), Curve::BSpline(_))
+                            || (matches!(
+                                model.geom().curve(edge.curve),
+                                Curve::Circle(_) | Curve::Ellipse(_)
+                            ) && [from, to]
+                                .into_iter()
+                                .flatten()
+                                .any(|end| model.geom().position(end).as_rational().is_none()));
+                        if (reduce_conics || traces.native_conics || algebraic)
                             && torus.is_none()
                             && exact.is_none()
                             && analytic.is_none()
@@ -602,13 +621,17 @@ pub(crate) fn measure_with_work(
                             } else {
                                 analytic_carrier(model, edge.curve, dec)?
                             };
-                            if reduce_conics || carrier.is_some() {
-                                integral = compiled.boundary.analytic_reduced(
-                                    carrier.as_ref().unwrap_or(model.geom().curve(edge.curve)),
-                                    &model.geom().position(from),
-                                    &model.geom().position(to),
-                                    dec,
-                                )?;
+                            if reduce_conics || carrier.is_some() || algebraic {
+                                let arc = match traces.reduced.entry(c.edge) {
+                                    Entry::Occupied(entry) => entry.into_mut(),
+                                    Entry::Vacant(entry) => entry.insert(Reduced::new(
+                                        carrier.as_ref().unwrap_or(model.geom().curve(edge.curve)),
+                                        &model.geom().position(from),
+                                        &model.geom().position(to),
+                                        dec,
+                                    )?),
+                                };
+                                integral = compiled.boundary.analytic_reduced(arc, dec)?;
                             }
                         }
                         // Admit a finite distance trim only with a complete
@@ -1600,7 +1623,7 @@ fn integrate_face(
                         let program =
                             crate::integrate::section::arc_program(&compiled.boundary, section);
                         let values =
-                            crate::integrate::section::arc(&program, section, depth, work)?;
+                            crate::integrate::section::arc(&program, Some(section), depth, work)?;
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?

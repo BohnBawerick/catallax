@@ -554,8 +554,9 @@ fn a_face_copy_that_winds_without_end_is_refused_before_it_is_walked() {
 /// A builder's hint becomes a break of the plan.
 #[test]
 fn a_hint_is_sampled() {
-    let case = &fixed::cases()[12];
-    assert_eq!(case.name, "08-parameter-stretch");
+    // A rational copy is sampled. A polynomial one is solved, with no plan.
+    let case = &fixed::cases()[3];
+    assert_eq!(case.name, "04a-rational-end-weight");
     let mut dec = Decider::default();
     let plain = gap::plan(
         &copies(&case.geometry),

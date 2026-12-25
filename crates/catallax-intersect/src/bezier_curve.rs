@@ -5,13 +5,16 @@ use catallax_numbers::{
     Decider, FactKind, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof,
 };
 use catallax_shapes::{
-    BSplineCurve, BezierExtrusion, Curve, CurveId, GeomKey, GeomStore, Meet, MeetOf, Plane, Point3,
-    PointDef, Position, SplineSupport, Surface, SurfaceId, Vector3,
+    BSplineCurve, BezierExtrusion, Curve, CurveId, Cylinder, EllipticCylinder, GeomKey, GeomStore,
+    Meet, MeetOf, Point3, PointDef, Position, SplineSupport, Surface, SurfaceId, Vector3,
 };
 
 mod pair;
 
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
+    if let Some(value) = value.rational_ref() {
+        return Ok(value.sign());
+    }
     match dec.sign(value) {
         Outcome::Proven(StrictSign::Positive) => Ok(Sign::Positive),
         Outcome::Proven(StrictSign::Negative) => Ok(Sign::Negative),
@@ -62,7 +65,7 @@ fn section_data(
     let Curve::BSpline(curve) = geom.curve(id) else {
         return Ok(None);
     };
-    for fact in geom.facts().iter() {
+    for fact in geom.facts().facts_about(GeomKey::Curve(id)) {
         if fact.kind != FactKind::Incident {
             continue;
         }
@@ -97,7 +100,7 @@ fn rational_boundary(geom: &GeomStore, id: CurveId) -> Option<&BSplineCurve> {
     let Curve::BSpline(curve) = geom.curve(id) else {
         return None;
     };
-    for fact in geom.facts().iter() {
+    for fact in geom.facts().facts_about(GeomKey::Curve(id)) {
         if fact.kind != FactKind::Incident {
             continue;
         }
@@ -176,11 +179,17 @@ pub(super) fn same(
         (None, None) => return rational_boundary_same(geom, a, b, dec),
     };
     let Curve::BSpline(other) = other else {
-        return Ok(matches!(
-            other,
-            Curve::Line(_) | Curve::Ray(_) | Curve::Circle(_) | Curve::Ellipse(_)
-        )
-        .then_some(false));
+        // The section has two ends. A complete analytic curve, or a complete
+        // component of two analytic surfaces' meeting, is closed or unbounded.
+        let complete = match other {
+            Curve::Line(_) | Curve::Ray(_) | Curve::Circle(_) | Curve::Ellipse(_) => true,
+            Curve::Intersection(meeting) => meeting
+                .surfaces
+                .iter()
+                .all(|surface| !matches!(geom.surface(*surface), Surface::BSpline(_))),
+            _ => false,
+        };
+        return Ok(complete.then_some(false));
     };
     if polynomial(other, dec)? && curve.control_count() == other.control_count() {
         for reverse in [false, true] {
@@ -213,43 +222,95 @@ pub(super) fn same(
     rational_boundary_same(geom, a, b, dec)
 }
 
-fn plane_hits(
-    geom: &mut GeomStore,
-    id: CurveId,
-    surface: SurfaceId,
+/// The chord of a single polynomial span with rational controls, when every
+/// step of its controls goes along the chord or square to it. The place along
+/// the chord then has a derivative with nonnegative Bernstein coefficients, not
+/// all zero, so it rises strictly over the span.
+pub(super) fn advancing_chord(curve: &BSplineCurve) -> Option<Vector3> {
+    let count = curve.control_count();
+    if curve.degree() + 1 != count {
+        return None;
+    }
+    let first_weight = curve.weights().next()?.rational_ref()?;
+    if curve
+        .weights()
+        .any(|weight| weight.rational_ref() != Some(first_weight))
+    {
+        return None;
+    }
+    let chord = curve.control(count - 1).minus(curve.control(0));
+    let mut rises = false;
+    for i in 1..count {
+        let step = curve.control(i).minus(curve.control(i - 1)).dot(&chord);
+        match step.rational_ref()?.sign() {
+            Sign::Negative => return None,
+            Sign::Zero => {}
+            Sign::Positive => rises = true,
+        }
+    }
+    rises.then_some(chord)
+}
+
+/// A surface's global equation along the whole finite curve, as a polynomial
+/// in the curve's parameter.
+pub(super) fn along(
+    implicit: &RealPoly,
     curve: &BSplineCurve,
-    plane: &Plane,
     dec: &mut Decider,
-) -> Result<CurveSurface, Refusal> {
+) -> Result<RealPoly, Refusal> {
+    // A section has unit weights, so its coordinates are polynomials.
     let coordinates = curve.query_span_polynomials(curve.degree(), dec)?;
-    let origin = [&plane.origin.x, &plane.origin.y, &plane.origin.z];
-    let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z];
-    let mut equation = RealPoly::zero(1);
-    for i in 0..3 {
-        equation = equation + (&coordinates[i] - &coordinates[3].scale(origin[i])).scale(normal[i]);
-    }
-    let mut zero = true;
-    for (_, coefficient) in equation.terms() {
-        if sign(&coefficient, dec)? != Sign::Zero {
-            zero = false;
-            break;
+    let mut sum = RealPoly::zero(1);
+    for (monomial, coefficient) in implicit.terms() {
+        let mut term = RealPoly::constant(1, coefficient);
+        for (coordinate, exponent) in coordinates.iter().zip(monomial.exponents()) {
+            for _ in 0..*exponent {
+                term = &term * coordinate;
+            }
         }
+        sum = sum + term;
     }
-    if zero {
-        return Ok(CurveSurface::Contained);
+    Ok(sum)
+}
+
+/// A point of a surface with the coordinate that a plane square to an axis
+/// fixes written as the plane's own number, not as a root's polynomial.
+fn restated(surface: &Surface, mut point: Point3) -> Point3 {
+    let Surface::Plane(plane) = surface else {
+        return point;
+    };
+    let zero = [&plane.normal.x, &plane.normal.y, &plane.normal.z]
+        .map(|value| value.rational_ref().is_some_and(Rational::is_zero));
+    let origin = &plane.origin;
+    match zero {
+        [false, true, true] => point.x = origin.x.clone(),
+        [true, false, true] => point.y = origin.y.clone(),
+        [true, true, false] => point.z = origin.z.clone(),
+        _ => {}
     }
-    let mut hits = Vec::new();
-    for parameter in equation.real_roots(dec)? {
-        if sign(&parameter, dec)? == Sign::Negative
-            || sign(&(&Real::one() - &parameter), dec)? == Sign::Negative
-        {
-            continue;
-        }
+    point
+}
+
+/// Where the equation of a surface vanishes along a finite curve: each point
+/// and whether the curve crosses or touches there. `None` for a curve that
+/// lies on the surface.
+fn meetings_along(
+    surface: &Surface,
+    equation: &RealPoly,
+    curve: &BSplineCurve,
+    dec: &mut Decider,
+) -> Result<Option<Vec<(Point3, Contact)>>, Refusal> {
+    let Some(degree) = equation.total_degree(dec)? else {
+        return Ok(None);
+    };
+    let mut found = Vec::new();
+    let parameters = equation.unit_roots(dec)?;
+    for parameter in &parameters {
         let mut derivative = equation.clone();
         let mut multiplicity = None;
-        for order in 1..=curve.degree() {
+        for order in 1..=degree {
             derivative = derivative.partial(0);
-            if sign(&derivative.eval_real(std::slice::from_ref(&parameter)), dec)? != Sign::Zero {
+            if sign(&derivative.eval_real(std::slice::from_ref(parameter)), dec)? != Sign::Zero {
                 multiplicity = Some(order);
                 break;
             }
@@ -260,24 +321,136 @@ fn plane_hits(
                 "the finite section root multiplicity was not proved",
             )
         })?;
-        let point = geom.add_point(PointDef::Meet(Meet {
-            of: MeetOf::CurveSurface(id, surface),
-            position: Position::Closed(curve.point_at(&parameter, dec)?),
-        }));
-        hits.push(CurveHit {
-            point,
-            contact: if order % 2 == 0 {
+        found.push((
+            restated(surface, curve.point_at(parameter, dec)?),
+            if order % 2 == 0 {
                 Contact::Tangent
             } else {
                 Contact::Crossing
             },
-        });
+        ));
     }
-    Ok(if hits.is_empty() {
+    // Every parameter where the curve meets the surface is here, so a point
+    // that no other one reaches has one parameter.
+    for (index, (point, _)) in found.iter().enumerate() {
+        let apart = |other: &Point3| {
+            [
+                (&point.x, &other.x),
+                (&point.y, &other.y),
+                (&point.z, &other.z),
+            ]
+            .iter()
+            .any(|(a, b)| (a.approx() - b.approx()).sign().is_some())
+        };
+        if found
+            .iter()
+            .enumerate()
+            .all(|(other, (at, _))| other == index || apart(at))
+        {
+            curve.keep_unique_point(point, &parameters[index], dec);
+        }
+    }
+    Ok(Some(found))
+}
+
+fn publish(
+    geom: &mut GeomStore,
+    id: CurveId,
+    surface: SurfaceId,
+    found: Option<Vec<(Point3, Contact)>>,
+) -> CurveSurface {
+    let Some(found) = found else {
+        return CurveSurface::Contained;
+    };
+    let hits: Vec<_> = found
+        .into_iter()
+        .map(|(position, contact)| CurveHit {
+            point: geom.add_point(PointDef::Meet(Meet {
+                of: MeetOf::CurveSurface(id, surface),
+                position: Position::Closed(position),
+            })),
+            contact,
+        })
+        .collect();
+    if hits.is_empty() {
         CurveSurface::Disjoint
     } else {
         CurveSurface::Meets(hits)
-    })
+    }
+}
+
+/// A circle or an ellipse in a plane normal to a polynomial extrusion's
+/// generators. In that plane the wall is one finite section, and the conic is
+/// where the cylinder that stands on it cuts the plane.
+pub(super) fn conic_hits(
+    geom: &mut GeomStore,
+    id: CurveId,
+    surface: SurfaceId,
+    dec: &mut Decider,
+) -> Result<Option<CurveSurface>, Refusal> {
+    let Surface::BSpline(SplineSupport::BezierExtrusion(support)) = geom.surface(surface) else {
+        return Ok(None);
+    };
+    let (center, normal, wall) = match geom.curve(id) {
+        Curve::Circle(circle) => (
+            &circle.center,
+            &circle.normal,
+            Surface::Cylinder(Cylinder {
+                origin: circle.center.clone(),
+                axis: circle.normal.clone(),
+                radius_sq: circle.radius_sq.clone(),
+                ref_dir: circle.ref_dir.clone(),
+            }),
+        ),
+        Curve::Ellipse(ellipse) => (
+            &ellipse.center,
+            &ellipse.normal,
+            Surface::EllipticCylinder(EllipticCylinder {
+                origin: ellipse.center.clone(),
+                axis: ellipse.normal.clone(),
+                major_dir: ellipse.major_dir.clone(),
+                major_sq: ellipse.major_sq.clone(),
+                minor_sq: ellipse.minor_sq.clone(),
+            }),
+        ),
+        _ => return Ok(None),
+    };
+    if sign(&normal.cross(support.direction()).norm_squared(), dec)? != Sign::Zero {
+        return Ok(None);
+    }
+    let Some(section) = level_section(support, center, dec)? else {
+        return Ok(Some(CurveSurface::Disjoint));
+    };
+    let implicit = wall.implicit().expect("a cylinder has an equation");
+    let equation = along(&implicit, &section, dec)?;
+    let found = meetings_along(&wall, &equation, &section, dec)?;
+    Ok(Some(publish(geom, id, surface, found)))
+}
+
+/// The extrusion's complete section in the normal plane through `point`, or
+/// `None` for a plane beyond its ends.
+fn level_section(
+    support: &BezierExtrusion,
+    point: &Point3,
+    dec: &mut Decider,
+) -> Result<Option<BSplineCurve>, Refusal> {
+    let direction = support.direction();
+    let height = point.minus(&support.controls()[0]).dot(direction) / direction.norm_squared();
+    if sign(&height, dec)? == Sign::Negative
+        || sign(&(&Real::one() - &height), dec)? == Sign::Negative
+    {
+        return Ok(None);
+    }
+    let lower = support.lower_edge();
+    let offset = direction.scaled(&height);
+    BSplineCurve::new(
+        lower.degree(),
+        lower.knots().to_vec(),
+        support.controls().iter().map(|p| p.plus(&offset)).collect(),
+        vec![Real::one(); lower.control_count()],
+        dec,
+    )
+    .map(Some)
 }
 
 pub(super) fn hits(
@@ -290,7 +463,16 @@ pub(super) fn hits(
         return Ok(None);
     };
     match geom.surface(surface).clone() {
-        Surface::Plane(plane) => plane_hits(geom, id, surface, &curve, &plane, dec).map(Some),
+        // A curve lies on a global equation or meets it at its roots.
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::EllipticCylinder(_)
+        | Surface::Sphere(_) => {
+            let implicit = geom.implicit(surface).expect("a global equation").clone();
+            let equation = along(&implicit, &curve, dec)?;
+            let found = meetings_along(geom.surface(surface), &equation, &curve, dec)?;
+            Ok(Some(publish(geom, id, surface, found)))
+        }
         Surface::BSpline(SplineSupport::BezierExtrusion(support)) => {
             if matches_section(&curve, &support, dec)? {
                 return Ok(Some(CurveSurface::Contained));
@@ -302,25 +484,9 @@ pub(super) fn hits(
                 ));
             }
             let direction = support.direction();
-            let height = curve
-                .control(0)
-                .minus(&support.controls()[0])
-                .dot(direction)
-                / direction.norm_squared();
-            if sign(&height, dec)? == Sign::Negative
-                || sign(&(&Real::one() - &height), dec)? == Sign::Negative
-            {
+            let Some(other) = level_section(&support, curve.control(0), dec)? else {
                 return Ok(Some(CurveSurface::Disjoint));
-            }
-            let lower = support.lower_edge();
-            let offset = direction.scaled(&height);
-            let other = BSplineCurve::new(
-                lower.degree(),
-                lower.knots().to_vec(),
-                support.controls().iter().map(|p| p.plus(&offset)).collect(),
-                vec![Real::one(); lower.control_count()],
-                dec,
-            )?;
+            };
             let answer = pair::prove(&curve, &other, &normal, direction, dec)?;
             match answer {
                 crate::BezierSectionPair::Coincident => Ok(Some(CurveSurface::Contained)),
@@ -428,12 +594,7 @@ pub(super) fn line_points(
         return Err(overlap());
     };
     let mut result = Vec::new();
-    for parameter in equation.real_roots(dec)? {
-        if sign(&parameter, dec)? == Sign::Negative
-            || sign(&(&Real::one() - &parameter), dec)? == Sign::Negative
-        {
-            continue;
-        }
+    for parameter in equation.unit_roots(dec)? {
         let mut on_line = true;
         for equation in &equations {
             if sign(&equation.eval_real(std::slice::from_ref(&parameter)), dec)? != Sign::Zero {
@@ -464,7 +625,7 @@ pub(super) fn normal_acceleration(
     let Some(curve) = section(geom, id, dec)? else {
         return Ok(None);
     };
-    let parameter = curve.unique_parameter_of(position, dec)?.ok_or_else(|| {
+    let parameter = curve.parameter_on(position, dec)?.ok_or_else(|| {
         Refusal::new(
             "intersect.bezier-point-off-curve",
             "normal acceleration needs a point on the finite section",

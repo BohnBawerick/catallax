@@ -97,7 +97,7 @@ fn crossing_or_touching_loops_never_pass_from_sampled_chords() {
 fn invalid_or_unproved_spans_keep_named_refusals() {
     for (controls, expected) in [
         (vec![], "sketch.bezier-controls"),
-        (vec![p(-2, 4), p(4, 4)], "shapes.bezier-extrusion-embedding"),
+        (vec![p(6, 0), p(-2, 0)], "shapes.bezier-extrusion-embedding"),
         (vec![p(0, 0), p(4, 4)], "shapes.bezier-extrusion-singular"),
     ] {
         let mut lp = arch(false);
@@ -110,15 +110,78 @@ fn invalid_or_unproved_spans_keep_named_refusals() {
         *original = controls;
         assert_eq!(validate(&[lp]).unwrap_err().code, expected);
     }
-    let circle = Loop(vec![Segment::Circle {
-        id: id("circle"),
-        centre: p(9, 9),
-        radius: 1.into(),
-    }]);
-    assert_eq!(
-        validate(&[arch(false), circle]).unwrap_err().code,
-        "sketch.bezier-curve-mix"
-    );
+}
+
+/// Handles that cross still make one straight side. It joins the lines in line
+/// with it, before or after it, as a drawn line would.
+#[test]
+fn a_flat_span_is_a_line_whatever_the_order_of_its_controls() {
+    let line = |name: &str, x, y| Segment::Line {
+        id: id(name),
+        to: p(x, y),
+    };
+    let flat = |controls: Vec<Point2>, x| Segment::Bezier {
+        id: id("flat"),
+        controls,
+        to: p(x, 0),
+    };
+    for (base, sides) in [
+        (vec![flat(vec![p(4, 0), p(2, 0)], 6), line("rest", 9, 0)], 4),
+        (vec![line("rest", 3, 0), flat(vec![p(7, 0), p(5, 0)], 9)], 4),
+        (vec![flat(vec![p(6, 0), p(3, 0)], 9)], 4),
+        (vec![flat(vec![p(2, 0)], 9)], 4),
+    ] {
+        let mut outline = base;
+        outline.extend([line("right", 9, 4), line("top", 0, 4), line("left", 0, 0)]);
+        let profile = validate(&[Loop(outline)]).unwrap();
+        let mut model = Model::new();
+        let step = StepId::new("prism").unwrap();
+        let body = extrude(&mut model, &profile, &step, &Rational::from_i64(5), None).unwrap();
+        assert_eq!(model.faces_of_body(body).len(), sides + 2);
+    }
+    // One that turns back, and an outline with no area, are refused.
+    for (controls, x, code) in [
+        (
+            vec![p(12, 0), p(-3, 0)],
+            9,
+            "shapes.bezier-extrusion-embedding",
+        ),
+        (vec![p(4, 0), p(2, 0)], 6, "sketch.self-intersection"),
+    ] {
+        let mut outline = vec![flat(controls, x)];
+        if x == 9 {
+            outline.extend([line("right", 9, 4), line("top", 0, 4)]);
+        }
+        outline.push(line("back", 0, 0));
+        assert_eq!(validate(&[Loop(outline)]).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn a_circle_beside_a_spline_is_refused_only_where_they_meet() {
+    let unit = |height: &str| {
+        Loop(vec![Segment::Circle {
+            id: id("circle"),
+            centre: Point2([2.into(), Rational::parse(height).unwrap().into()]),
+            radius: 1.into(),
+        }])
+    };
+    // The arch is flat at its top, (2, 3). The circle touches it there from
+    // below and from above, and is clear of it a billionth of a unit away.
+    for (height, meets) in [
+        ("2", true),
+        ("1999999999/1000000000", false),
+        ("4", true),
+        ("4000000001/1000000000", false),
+        ("3", true),
+    ] {
+        let answer = validate(&[arch(false), unit(height)]);
+        assert_eq!(
+            answer.err().map(|refusal| refusal.code),
+            meets.then_some("sketch.loop-intersection"),
+            "{height}"
+        );
+    }
 }
 
 #[test]

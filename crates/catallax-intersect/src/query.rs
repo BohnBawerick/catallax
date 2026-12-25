@@ -357,16 +357,6 @@ pub(super) fn on(geom: &GeomStore, c: CurveId, p: PointId, dec: &mut Decider) ->
 fn sqrt_upper(r: &Rational) -> Rational {
     Ball::from_rational(r, 64).sqrt().unwrap().hi()
 }
-/// Whether hardware intervals already hold the points apart. It proves nothing
-/// otherwise, and costs no charged work.
-fn plainly_apart(a: &Point3, b: &Point3) -> bool {
-    [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
-        .into_iter()
-        .any(|(a, b)| {
-            let (a, b) = (a.approx(), b.approx());
-            a.hi() < b.lo() || b.hi() < a.lo()
-        })
-}
 fn equal_dimensions(a: &Real, b: &Real, dec: &mut Decider) -> Outcome<Apart> {
     if let (Some(a), Some(b)) = (a.as_rational(), b.as_rational()) {
         return if a == b {
@@ -815,7 +805,7 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
             }
             // Equal circles share a centre. Ask that before the radii: proving
             // those of far copies equal is the dear part.
-            if plainly_apart(&a, &b) {
+            if a.plainly_apart(&b) {
                 return Outcome::Proven(Apart);
             }
             match equal_dimensions(&ra, &rb, dec) {
@@ -960,7 +950,7 @@ pub(super) fn spline_parameter<'a>(
     point: &Point3,
     dec: &mut Decider,
 ) -> Result<SplineCurveParameter<'a>, Refusal> {
-    curve.unique_parameter_of(point, dec)?.ok_or_else(|| {
+    curve.parameter_on(point, dec)?.ok_or_else(|| {
         Refusal::new(
             "intersect.spline-parameter",
             "point is not on the finite spline curve",
@@ -991,6 +981,18 @@ pub(super) fn order(
         };
     }
     if let Curve::BSpline(curve) = geom.curve(c) {
+        // Two points of a span that advances along its chord have the order of
+        // their places along it, and neither needs its parameter.
+        if let Some(chord) = crate::bezier_curve::advancing_chord(curve)
+            && let Outcome::ProvenCoincident(_) = on(geom, c, p, dec)
+            && let Outcome::ProvenCoincident(_) = on(geom, c, q, dec)
+        {
+            let ahead = geom.position(q).minus(&geom.position(p)).dot(&chord);
+            return dec.sign(&ahead).map(|sign| match sign {
+                StrictSign::Positive => StrictOrder::Less,
+                StrictSign::Negative => StrictOrder::Greater,
+            });
+        }
         let parameters = (|| -> Result<(Real, Real), Refusal> {
             if crate::curve_is_closed(geom, c, dec)? {
                 return Err(Refusal::new(

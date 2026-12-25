@@ -570,6 +570,46 @@ impl Real {
     pub fn as_rational(&self) -> Option<Rational> {
         self.rational_ref().cloned()
     }
+    /// Whether the definition holds a root that is not built from square and
+    /// fourth roots, so that exact proofs about it are dear.
+    pub fn beyond_radicals(&self) -> bool {
+        self.node.identity_atoms & 0b11 != 0
+    }
+    /// The value of a definition known to be defined, where rational arithmetic
+    /// and products by zero alone give it, as they do for a coordinate that a
+    /// flat curve never leaves. `None` says nothing. Reads a bounded number of
+    /// definitions and decides nothing.
+    pub fn plain_rational(&self) -> Option<Rational> {
+        fn read(value: &Real, left: &mut u32) -> Option<Rational> {
+            if let Some(value) = value.rational_ref() {
+                return Some(value.clone());
+            }
+            *left = left.checked_sub(1)?;
+            Some(match &value.node.expr {
+                Expr::Add(a, b) => read(a, left)? + read(b, left)?,
+                Expr::Sub(a, b) => read(a, left)? - read(b, left)?,
+                Expr::Neg(a) => -read(a, left)?,
+                Expr::Mul(a, b) => match (read(a, left), read(b, left)) {
+                    (Some(a), Some(b)) => a * b,
+                    (Some(zero), None) | (None, Some(zero)) if zero.is_zero() => zero,
+                    _ => return None,
+                },
+                Expr::Div(a, b) => {
+                    let a = read(a, left)?;
+                    if a.is_zero() {
+                        return Some(a);
+                    }
+                    let b = read(b, left)?;
+                    if b.is_zero() {
+                        return None;
+                    }
+                    a / b
+                }
+                _ => return None,
+            })
+        }
+        read(self, &mut 64)
+    }
     /// Realizes syntactically rational coefficients within the current allowance, independent of shared memo state.
     pub fn rational_budgeted(&self, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
         let root = self.node.as_ref();

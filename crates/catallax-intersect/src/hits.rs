@@ -1458,6 +1458,9 @@ fn intersect_with(
     if let Some(answer) = crate::bezier_curve::hits(geom, c, s, dec)? {
         return Ok(Answer::exact(answer));
     }
+    if let Some(answer) = crate::bezier_curve::conic_hits(geom, c, s, dec)? {
+        return Ok(Answer::exact(answer));
+    }
     if let Some(answer) = crate::spline_plane::hits(geom, c, s, dec)? {
         return Ok(Answer::exact(answer));
     }

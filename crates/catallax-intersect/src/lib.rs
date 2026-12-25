@@ -868,6 +868,18 @@ pub fn arc_point(
     arc::point(geom, c, from, to, dec)
 }
 
+/// Some interior point of the arc [`arc_point`] halves, near its middle and with
+/// the plainest parameter there, for questions any interior point answers.
+pub fn arc_sample(
+    geom: &GeomStore,
+    c: CurveId,
+    from: Option<PointId>,
+    to: Option<PointId>,
+    dec: &mut Decider,
+) -> Answered<Point3> {
+    arc::sample(geom, c, from, to, dec)
+}
+
 /// Certified trace of the arc from `from` to `to` (both `None`: the whole closed curve).
 pub fn trace(
     geom: &GeomStore,

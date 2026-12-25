@@ -1,7 +1,9 @@
 //! Cached hardware-interval exclusions; no decisions, refinement or geometry writes.
 
 use catallax_numbers::{Interval, Real};
-use catallax_shapes::{Curve, CurveId, GeomStore, Point3, SplineSupport, Surface, Vector3};
+use catallax_shapes::{
+    Curve, CurveId, Cylinder, GeomStore, Plane, Point3, SplineSupport, Surface, Vector3,
+};
 use catallax_topology::{EdgeId, Model};
 
 mod patch_net;
@@ -10,7 +12,7 @@ pub(crate) use patch_net::{
     Fraction, Net, line_crosses_patch_once, patch_centre, point_misses_chart, point_misses_patch,
     ray_misses_patch,
 };
-pub(crate) use plane_region::{planar_location, spline_clears_path};
+pub(crate) use plane_region::{clears_path, planar_location};
 
 pub(crate) type Box3 = [Interval; 3];
 fn zero() -> Interval {
@@ -206,6 +208,45 @@ pub(crate) fn enclosure(geom: &GeomStore, curve: CurveId) -> Option<Box3> {
     }
 }
 
+/// Whether the complete carrier is strictly outside a box: its own box is
+/// apart from it, or an equation of the carrier keeps one sign on the whole
+/// box. Anything less falls through.
+pub(crate) fn carrier_misses(geom: &GeomStore, curve: CurveId, bounds: &Box3) -> bool {
+    if enclosure(geom, curve).is_some_and(|carrier| {
+        (0..3).any(|i| carrier[i].hi() < bounds[i].lo() || bounds[i].hi() < carrier[i].lo())
+    }) {
+        return true;
+    }
+    match geom.curve(curve) {
+        Curve::Line(line) => {
+            let origin = point(&line.origin);
+            let offset = std::array::from_fn(|i| bounds[i] - origin[i]);
+            cross(offset, vector(&line.dir))
+                .iter()
+                .any(|component| !component.contains_zero())
+        }
+        Curve::Circle(circle) => {
+            let wall = Surface::Cylinder(Cylinder {
+                origin: circle.center.clone(),
+                axis: circle.normal.clone(),
+                radius_sq: circle.radius_sq.clone(),
+                ref_dir: circle.ref_dir.clone(),
+            });
+            let plane = Surface::Plane(Plane {
+                origin: circle.center.clone(),
+                normal: circle.normal.clone(),
+                ref_dir: circle.ref_dir.clone(),
+            });
+            excludes(bounds, &wall) || excludes(bounds, &plane)
+        }
+        Curve::Intersection(section) => section
+            .surfaces
+            .iter()
+            .any(|surface| excludes(bounds, geom.surface(*surface))),
+        _ => false,
+    }
+}
+
 /// Strict exclusion only. Zero, tangency, overflow and unsupported supports fall through.
 pub(crate) fn excludes(bounds: &Box3, surface: &Surface) -> bool {
     if matches!(surface, Surface::BSpline(SplineSupport::RationalPatch(_))) {
@@ -239,7 +280,7 @@ mod tests {
     use super::*;
     use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
     use catallax_shapes::{
-        Circle, Cylinder, Ellipse, IntersectionCurve, Plane, PointDef, RPoint3, RVector3, Sphere,
+        Circle, Ellipse, IntersectionCurve, PointDef, RPoint3, RVector3, Sphere,
     };
     use catallax_topology::Model;
 

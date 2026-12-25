@@ -382,15 +382,21 @@ pub(super) fn adjacent(
                 Ok(None) | Err(_) => {}
             }
         }
-        // A B-spline barrier is settled by its control nets where they can
-        // settle it: clear of the path, or on the source's own curve crossed
-        // once at the start. These are hardware intervals and cost no work.
-        if let Curve::BSpline(spline) = barrier {
-            let own = edge.curve == source_curve
-                || barrier.same_definition(fork.geom().curve(source_curve));
-            if crate::carrier_bounds::spline_clears_path(spline, p, q, &plane.normal, own) {
-                continue;
+        // A barrier of rational arcs is settled by their control nets where
+        // they can settle it: clear of the path, or on the source's own curve
+        // crossed once at the start. These are hardware intervals and cost no
+        // work.
+        let own =
+            edge.curve == source_curve || barrier.same_definition(fork.geom().curve(source_curve));
+        let ends = match (from, to) {
+            (Some(from), Some(to)) if from != to => {
+                Some([from, to].map(|end| fork.geom().position(end)))
             }
+            _ => None,
+        };
+        let ends = ends.as_ref().map(<[Point3; 2]>::each_ref);
+        if crate::carrier_bounds::clears_path(barrier, p, q, &plane.normal, ends, own) {
+            continue;
         }
         let station = |point: &Point3| point.minus(p).dot(&delta) / squared.clone();
         let blocked = match meetings(&mut fork, path, edge.curve, dec)? {

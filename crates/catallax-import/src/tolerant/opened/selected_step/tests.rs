@@ -114,7 +114,7 @@ fn earlier_promotion_wins_across_a_certified_body() {
         };
         let body = &mut admitted.bodies_mut()[0].1;
         let mut definition = body.definition().clone();
-        definition.name = "x".repeat(100_000);
+        definition.name = "x".repeat(800_000);
         *body = body
             .rebuild(definition, body.options().clone(), &mut Decider::default())
             .unwrap();
@@ -906,7 +906,8 @@ fn selected_export_falls_back_after_private_numerical_work_exhaustion() {
     };
     let body = &mut admitted.bodies_mut()[0].1;
     let mut definition = body.definition().clone();
-    definition.name = "x".repeat(DEFAULT_WORK as usize);
+    // The check of the written bytes costs a unit for each machine word.
+    definition.name = "x".repeat(size_of::<u64>() * DEFAULT_WORK as usize);
     let mut dec = Decider::default();
     let (rebuilt, work) = with_operation_budget(u64::MAX, || {
         body.rebuild(definition, body.options().clone(), &mut dec)

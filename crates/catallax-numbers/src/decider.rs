@@ -981,6 +981,15 @@ impl Decider {
         }
         self.enclose_at_cold(x, precision)
     }
+    /// The enclosure [`Self::enclose_at`] gives. A rational value is rounded
+    /// by arithmetic alone: nothing is decided there, so nothing is charged.
+    #[cfg_attr(feature = "work-profile", track_caller)]
+    pub fn ball_at(&self, x: &Real, precision: u32) -> Result<Ball, Refusal> {
+        match x.rational_ref() {
+            Some(value) => Ok(Ball::from_rational(value, precision.max(1))),
+            None => self.enclose_at(x, precision),
+        }
+    }
     fn enclose_at_cold(&self, x: &Real, precision: u32) -> Result<Ball, Refusal> {
         self.check_deadline()?;
         let precision = precision.max(1);
@@ -1127,6 +1136,27 @@ impl Decider {
     #[cfg_attr(feature = "work-profile", track_caller)]
     pub fn real_roots_with_coarse_brackets(&mut self, p: &UPoly) -> Outcome<Vec<RealRoot>> {
         self.real_roots_with_brackets(p, true)
+    }
+
+    /// The same root in a bracket no wider than `width`, inside this request's
+    /// allowance and deadline.
+    pub(crate) fn narrowed(
+        &mut self,
+        root: &crate::Algebraic,
+        width: &Rational,
+    ) -> Result<crate::Algebraic, Refusal> {
+        let mut work = Work::new(self.policy, self.deadline);
+        let result = root.refined_checked(width, &mut work);
+        self.account(&work);
+        if self.expired() {
+            return Err(deadline());
+        }
+        result.map_err(|_| {
+            Refusal::new(
+                "numbers.budget-exhausted",
+                "root isolation exhausted its budget",
+            )
+        })
     }
 
     #[cfg_attr(feature = "work-profile", track_caller)]

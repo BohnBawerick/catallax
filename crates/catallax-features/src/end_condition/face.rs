@@ -371,18 +371,7 @@ fn footprint_bounds(profile: &Profile) -> [[Rational; 2]; 2] {
     std::array::from_fn(|axis| {
         let mut range: Option<[Rational; 2]> = None;
         for segment in profile.loops.iter().flat_map(|boundary| &boundary.segments) {
-            let [lo, hi] = if let Some((centre, radius_sq, _)) = &segment.circle {
-                let radius = Ball::from_rational(radius_sq, 64)
-                    .sqrt()
-                    .expect("positive profile radius")
-                    .hi();
-                [&centre[axis] - &radius, &centre[axis] + &radius]
-            } else {
-                [
-                    segment.start[axis].clone().min(segment.end[axis].clone()),
-                    segment.start[axis].clone().max(segment.end[axis].clone()),
-                ]
-            };
+            let [lo, hi] = segment.bounds()[axis].clone();
             range = Some(match range {
                 Some([a, b]) => [a.min(lo), b.max(hi)],
                 None => [lo, hi],

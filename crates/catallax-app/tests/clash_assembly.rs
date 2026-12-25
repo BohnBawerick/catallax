@@ -513,11 +513,11 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 4, 9, Near("155.7150114"), 221_889),
     (3_000_000, 4, 10, Near("141.3374531"), 105_301),
     (3_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (3_000_000, 5, 6, Clash { marked: true }, 2_391_908),
+    (3_000_000, 5, 6, Clash { marked: true }, 2_391_644),
     (3_000_000, 5, 12, Wide("35.5964"), 1_500_785),
     (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (3_000_000, 7, 8, Exact("1/2"), 637_265),
-    (3_000_000, 7, 9, Clash { marked: false }, 284_738),
+    (3_000_000, 7, 8, Exact("1/2"), 636_501),
+    (3_000_000, 7, 9, Clash { marked: false }, 283_978),
     (3_000_000, 7, 12, Exact("1813/20"), 451_563),
     (3_000_000, 8, 9, Near("17.85372088"), 183_296),
     (3_000_000, 8, 10, Exact("13/2"), 61_814),
@@ -525,7 +525,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 1_778_853),
+    (10_000_000, 0, 1, Exact("1"), 1_737_321),
     (10_000_000, 0, 4, Exact("24"), 390_414),
     (10_000_000, 0, 7, Exact("75"), 788_648),
     (10_000_000, 0, 8, Exact("173/2"), 390_414),
@@ -545,7 +545,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 4, 9, Near("155.7150114"), 221_889),
     (10_000_000, 4, 10, Near("141.3374531"), 105_301),
     (10_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (10_000_000, 5, 6, Clash { marked: true }, 2_391_908),
+    (10_000_000, 5, 6, Clash { marked: true }, 2_391_644),
     (10_000_000, 5, 7, Exact("30"), 5_717_346),
     (10_000_000, 5, 8, Wide("41.5752"), 6_552_621),
     (10_000_000, 5, 9, Wide("55.536"), 6_089_823),
@@ -554,8 +554,8 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 6, 8, Wide("51.9085"), 5_694_586),
     (10_000_000, 6, 9, Wide("65.5305"), 6_083_854),
     (10_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (10_000_000, 7, 8, Exact("1/2"), 637_265),
-    (10_000_000, 7, 9, Clash { marked: false }, 284_738),
+    (10_000_000, 7, 8, Exact("1/2"), 636_501),
+    (10_000_000, 7, 9, Clash { marked: false }, 283_978),
     (10_000_000, 7, 12, Exact("1813/20"), 451_563),
     (10_000_000, 8, 9, Near("17.85372088"), 183_296),
     (10_000_000, 8, 10, Exact("13/2"), 61_814),
@@ -568,7 +568,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 1_778_853), (0, 4, Exact("24"), 390_414)];
+    [(0, 1, Exact("1"), 1_737_321), (0, 4, Exact("24"), 390_414)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
@@ -583,6 +583,7 @@ fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
     // model, as main did: the curves' equations the first allowance built
     // stay for the second.
     let tight = assembly();
+    let mut moved = Vec::new();
     for limit in [3_000_000, 10_000_000] {
         for (i, j) in pairs(EXACT.len())
             .into_iter()
@@ -596,11 +597,10 @@ fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
                 .iter()
                 .find(|row| (row.0, row.1, row.2) == (limit, i, j))
             {
-                assert_eq!(
-                    found(&report[0]),
-                    (format!("{answer:?}"), *work),
-                    "({limit}, {i}, {j})"
-                );
+                let (now, before) = (found(&report[0]), (format!("{answer:?}"), *work));
+                if now != before {
+                    moved.push(format!("({limit}, {i}, {j}): {now:?}, was {before:?}"));
+                }
             }
         }
     }
@@ -617,8 +617,13 @@ fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
             .iter()
             .find(|pair| (EXACT[pair.first], EXACT[pair.second]) == (i, j))
             .unwrap();
-        assert_eq!(found(pair), (format!("{answer:?}"), work), "({i}, {j})");
+        let (now, before) = (found(pair), (format!("{answer:?}"), work));
+        if now != before {
+            moved.push(format!("shared ({i}, {j}): {now:?}, was {before:?}"));
+        }
     }
+    // Every moved pin at once.
+    assert!(moved.is_empty(), "{moved:#?}");
 }
 
 #[test]

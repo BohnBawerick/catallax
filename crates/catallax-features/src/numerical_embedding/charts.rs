@@ -118,9 +118,7 @@ pub(super) fn lift(
                                 + &((&pair[1] - &pair[0])
                                     * Rational::from_ratio(sample, 4).unwrap());
                             let point = match curve {
-                                Curve::BSpline(spline) => {
-                                    spline.evaluate_box([&at, &at], SAMPLE_BITS, dec)?
-                                }
+                                Curve::BSpline(spline) => spline.sample(&at, SAMPLE_BITS, dec)?,
                                 _ => curve
                                     .evaluate(&Ball::from_rational(&at, SAMPLE_BITS), dec)?
                                     .ok_or_else(|| {

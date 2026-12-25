@@ -30,29 +30,6 @@ pub(crate) fn chart(surface: &Surface) -> std::borrow::Cow<'_, Surface> {
     }
 }
 
-/// Whether a pair curve trims the face. Such a curve crosses a Bezier band's
-/// strips, so the face is no band and the band's own queries do not apply.
-pub(crate) fn trimmed_by_pair_curve(
-    model: &catallax_topology::Model,
-    face: catallax_topology::FaceId,
-) -> bool {
-    model
-        .face(face)
-        .loops
-        .iter()
-        .any(|&lp| match model.loop_(lp) {
-            catallax_topology::Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
-                matches!(
-                    model
-                        .geom()
-                        .curve(model.edge(model.coedge(coedge).edge).curve),
-                    catallax_shapes::Curve::PatchPair(_)
-                )
-            }),
-            catallax_topology::Loop::Vertex(_) => false,
-        })
-}
-
 /// Whether a pair curve refined on whole source spans trims the face.
 pub(crate) fn trimmed_by_refined_pair_curve(
     model: &catallax_topology::Model,
@@ -725,14 +702,24 @@ pub(crate) fn canonical_point(
     let _append = catallax_numbers::work_span::append();
     #[cfg(feature = "work-span")]
     let span_tasks = catallax_numbers::work_span::search("point merge");
-    let mut ahead = catallax_numbers::values_ahead!(dec, points.len());
-    for (index, &existing) in points.iter().enumerate() {
+    // A body of many walls has far more known points than near ones.
+    let near: Vec<PointId> = {
+        let geom = model.geom();
+        let position = geom.position(point);
+        points
+            .iter()
+            .copied()
+            .filter(|&known| !geom.position(known).plainly_apart(&position))
+            .collect()
+    };
+    let mut ahead = catallax_numbers::values_ahead!(dec, near.len());
+    for (index, &existing) in near.iter().enumerate() {
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
         let adopted = ahead.take(index, dec, || {
-            let (model, points) = (model.clone(), points.clone());
+            let (model, near) = (model.clone(), near.clone());
             move |index: usize, dec: &mut Decider| {
-                same_canonical_point(&model, points[index], point, dec, code)
+                same_canonical_point(&model, near[index], point, dec, code)
             }
         });
         let same = match adopted {

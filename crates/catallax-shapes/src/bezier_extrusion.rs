@@ -149,6 +149,17 @@ impl BezierExtrusion {
         &self.data.chord
     }
 
+    /// The place along the chord, from 0 to 1, of the profile's point at `u`.
+    pub fn chord_share(&self, u: &Rational) -> Rational {
+        let mut row = self.data.projection.clone();
+        for count in (1..row.len()).rev() {
+            for i in 0..count {
+                row[i] = &row[i] + &(&(&row[i + 1] - &row[i]) * u);
+            }
+        }
+        row.swap_remove(0)
+    }
+
     /// The carrier as one joined rational atlas face, or `None` where its
     /// charts do not join into one. The atlas keeps the carrier's
     /// parameters, the profile's and the height's.
@@ -236,21 +247,77 @@ impl BezierExtrusion {
         {
             return Ok(true);
         }
-        // A single retained corner outside the other finite patch proves that
-        // their point sets differ. Matching corners alone cannot prove equality.
-        for (source, target) in [(self, other), (other, self)] {
-            for point in [&source.controls()[0], source.controls().last().unwrap()] {
-                for corner in [point.clone(), point.plus(source.direction())] {
-                    if target.parameters_at(&corner, dec)?.is_none() {
-                        return Ok(false);
+        // A polynomial of degree two or three that leaves its chord line does
+        // not retrace a curve of lower degree, so its parameter is a rational
+        // coordinate of the curve (Lüroth). Another such polynomial over the same
+        // arc then differs by an affine change of parameter that keeps the ends:
+        // none, or the reversal. Equal arcs have equal controls, once a quadratic
+        // is raised to a cubic (Piegl and Tiller, "The NURBS Book", section 5.5).
+        let (ours, theirs) = (self.cubic(), other.cubic());
+        let mut bases = Vec::new();
+        if exact_sign(
+            &self.direction().minus(other.direction()).norm_squared(),
+            dec,
+        )? == Sign::Zero
+        {
+            bases.push(Real::zero());
+        }
+        if exact_sign(
+            &self.direction().plus(other.direction()).norm_squared(),
+            dec,
+        )? == Sign::Zero
+        {
+            bases.push(Real::one());
+        }
+        let mut straight = true;
+        for controls in [&ours, &theirs] {
+            let chord = controls[3].minus(&controls[0]);
+            for control in &controls[1..3] {
+                let across = control.minus(&controls[0]).cross(&chord).norm_squared();
+                straight &= exact_sign(&across, dec)? == Sign::Zero;
+            }
+        }
+        for base in bases {
+            let offset = other.direction().scaled(&base);
+            for reverse in [false, true] {
+                let mut same = true;
+                for (i, ours) in ours.iter().enumerate() {
+                    // Straight walls with the same corners are the same wall,
+                    // however fast each profile runs along it.
+                    if straight && (1..3).contains(&i) {
+                        continue;
                     }
+                    let j = if reverse { 3 - i } else { i };
+                    let gap = ours.minus(&theirs[j].plus(&offset)).norm_squared();
+                    if exact_sign(&gap, dec)? != Sign::Zero {
+                        same = false;
+                        break;
+                    }
+                }
+                if same {
+                    return Ok(true);
                 }
             }
         }
-        Err(Refusal::new(
-            "shapes.bezier-extrusion-equality",
-            "matching finite patch corners do not prove the complete curved point sets equal",
-        ))
+        Ok(false)
+    }
+
+    /// The profile's controls as a cubic's.
+    fn cubic(&self) -> [Point3; 4] {
+        let controls = self.controls();
+        match controls {
+            [a, b, c] => {
+                let third = Real::from(Rational::from_ratio(1, 3).expect("nonzero denominator"));
+                [
+                    a.clone(),
+                    b.plus(&a.minus(b).scaled(&third)),
+                    b.plus(&c.minus(b).scaled(&third)),
+                    c.clone(),
+                ]
+            }
+            [a, b, c, d] => [a.clone(), b.clone(), c.clone(), d.clone()],
+            _ => unreachable!("a span has three or four controls"),
+        }
     }
 
     /// Exact preimage of a point on the finite patch, or a proved miss.
@@ -263,8 +330,10 @@ impl BezierExtrusion {
         if let Some(place) = self.data.placed.get(point, dec)? {
             return Ok(Some(place));
         }
+        let point = &point.plain();
         let direction = self.direction();
         let height = &point.minus(&self.controls()[0]).dot(direction) / &self.data.axis_sq;
+        let height = height.plain_rational().map_or(height, Real::from);
         if exact_sign(&height, dec)? == Sign::Negative
             || exact_sign(&(&Real::one() - &height), dec)? == Sign::Negative
         {
@@ -408,6 +477,10 @@ impl BezierExtrusion {
 }
 
 fn exact_sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
+    // A rational value shows its sign; there is nothing to decide.
+    if let Some(value) = value.plain_rational() {
+        return Ok(value.sign());
+    }
     match dec.sign(value) {
         Outcome::Proven(StrictSign::Positive) => Ok(Sign::Positive),
         Outcome::Proven(StrictSign::Negative) => Ok(Sign::Negative),

@@ -118,6 +118,10 @@ impl<'a> Primitives<'a> {
 }
 
 enum Parameterization {
+    /// `[0, 1]` by Gauss panels, last run at this precision.
+    Analytic {
+        precision: u32,
+    },
     Turning,
     Unit,
 }
@@ -163,6 +167,15 @@ impl Band {
         }
     }
 
+    /// [`Self::parameter`] for an integrand that is analytic near the whole
+    /// parameter range, integrated by disk-bounded Gauss panels.
+    pub(crate) fn analytic(program: Program) -> Self {
+        Self {
+            parameterization: Parameterization::Analytic { precision: 0 },
+            ..Self::parameter(program)
+        }
+    }
+
     /// The band's share of one attempt. Sixteen panels already leave a band far
     /// tighter than a curved neighbour's trim, so it keeps its last answer while
     /// that stays small against the width of the faces in `rest`, and otherwise
@@ -174,6 +187,19 @@ impl Band {
         rectangle: bool,
         work: &mut Work,
     ) -> Result<Vec<Ball>, Stop> {
+        if let Parameterization::Analytic { precision } = &mut self.parameterization {
+            // The panels settle on a share of the request at once, so a round
+            // that asks for no more gets the same answer again.
+            if let Some(best) = &self.best
+                && (self.level, *precision) == (depth, work.precision)
+            {
+                return Ok(best.clone());
+            }
+            let values = crate::integrate::section::arc(&self.program, None, depth, work)?;
+            (self.level, *precision) = (depth, work.precision);
+            self.best = Some(values.clone());
+            return Ok(values);
+        }
         if rectangle {
             return self.panels(depth, true, work);
         }
@@ -197,7 +223,7 @@ impl Band {
         let count = PANELS.checked_shl(depth).ok_or(Stop::Budget)?;
         let span = match self.parameterization {
             Parameterization::Turning => Rational::from_i64(2),
-            Parameterization::Unit => Rational::one(),
+            Parameterization::Unit | Parameterization::Analytic { .. } => Rational::one(),
         };
         let step = span / Rational::from_integer(Integer::from_u64(count));
         let mut sums: Option<Vec<Ball>> = None;
@@ -205,7 +231,9 @@ impl Band {
             let a = &step * &Rational::from_integer(Integer::from_u64(i));
             let b = &a + &step;
             let values = match self.parameterization {
-                Parameterization::Unit => self.program.parameter_panel(&a, &b, rectangle, work)?,
+                Parameterization::Unit | Parameterization::Analytic { .. } => {
+                    self.program.parameter_panel(&a, &b, rectangle, work)?
+                }
                 Parameterization::Turning if rectangle => {
                     self.program.turning_rectangle(&a, &b, work)?
                 }
@@ -222,7 +250,7 @@ impl Band {
         }
         let sums = sums.ok_or(Stop::Budget)?;
         match self.parameterization {
-            Parameterization::Unit => Ok(sums),
+            Parameterization::Unit | Parameterization::Analytic { .. } => Ok(sums),
             Parameterization::Turning => {
                 let pi = work.pi()?;
                 sums.iter().map(|sum| work.mul(sum, &pi)).collect()

@@ -90,6 +90,55 @@ fn an_imprinted_block_splits_and_the_edited_split_rebuilds() {
     assert_eq!(located(&second, 1, 1, 8), Containment::Outside);
 }
 
+/// A path cuts along a sheet swept from it. The sheets here lie flush on faces
+/// of the block, so each of their free edges is held by one face of the sheet
+/// and one of the block, and still cuts.
+#[test]
+fn a_sheet_flush_on_a_face_imprints_its_edges() {
+    for (points, direction, faces) in [
+        (
+            [["2", "0", "0"], ["6", "0", "0"]].as_slice(),
+            ["0", "0", "1"],
+            8,
+        ),
+        (&[["2", "2", "10"], ["6", "2", "10"]], ["0", "1", "0"], 8),
+        (&[["0", "3", "0"], ["0", "7", "0"]], ["0", "0", "1"], 8),
+        (
+            &[["2", "0", "0"], ["6", "0", "0"], ["8", "0", "0"]],
+            ["0", "0", "1"],
+            9,
+        ),
+        (
+            &[["2", "0", "0"], ["6", "0", "0"], ["6", "10", "0"]],
+            ["0", "0", "1"],
+            11,
+        ),
+        (
+            &[["3", "0", "0"], ["0", "0", "0"], ["0", "4", "0"]],
+            ["0", "0", "1"],
+            8,
+        ),
+    ] {
+        let segments: Vec<Value> = points[1..]
+            .iter()
+            .enumerate()
+            .map(|(i, to)| json!({"kind": "line", "id": format!("l{i}"), "to": to}))
+            .collect();
+        let doc = json!({"format": "catallax-recipe/6", "name": "mark", "result": "m", "steps": [
+            {"id": "b", "op": "block", "size": ["10", "10", "10"], "pose": pose("0")},
+            {"id": "p", "op": "path", "start": points[0], "segments": segments},
+            {"id": "m", "op": "imprint", "target": "b", "path": "p", "direction": direction}]});
+        let marked = build(&Recipe::parse(&doc.to_string()).unwrap(), None);
+        let built = marked.built();
+        assert!(built.model.check(built.result).is_empty());
+        assert_eq!(
+            built.model.faces_of_body(built.result).len(),
+            faces,
+            "{points:?} along {direction:?}"
+        );
+    }
+}
+
 #[test]
 fn imprint_and_split_need_format_six() {
     let doc = json!({"format": "catallax-recipe/5", "name": "old", "result": "half", "steps": [

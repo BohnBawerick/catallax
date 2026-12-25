@@ -282,12 +282,30 @@ fn uv(curve: &BSplineCurve, t: &Rational, dec: &mut Decider) -> Result<[Real; 2]
     Ok([point.x, point.y])
 }
 
-fn midpoint(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> {
-    if let Some(q) = value.as_rational() {
-        Ok(q)
-    } else {
-        Ok(dec.enclose_budgeted_at(value, BITS)?.mid())
+/// One place on a u/v curve for the polygon that stands for it.
+fn corner(curve: &BSplineCurve, t: &Rational, dec: &Decider) -> Result<[Rational; 2], Refusal> {
+    let [u, v, _] = curve.sample(t, BITS, dec)?;
+    Ok([u.mid(), v.mid()])
+}
+
+/// Whether a u/v curve runs straight from its first control to its last. Then
+/// its own two ends say all that a polygon can.
+fn straight(curve: &BSplineCurve, dec: &mut Decider) -> Result<bool, Refusal> {
+    dec.charge_work(curve.control_count() as u64)?;
+    let mut controls = Vec::with_capacity(curve.control_count());
+    for control in curve.controls() {
+        let (Some(u), Some(v)) = (control.x.rational_ref(), control.y.rational_ref()) else {
+            return Ok(false);
+        };
+        controls.push([u, v]);
     }
+    let step = |a: [&Rational; 2], b: [&Rational; 2]| [b[0] - a[0], b[1] - a[1]];
+    let whole = step(controls[0], controls[controls.len() - 1]);
+    Ok(controls.windows(2).all(|pair| {
+        let part = step(pair[0], pair[1]);
+        (&part[0] * &whole[1] - &part[1] * &whole[0]).is_zero()
+            && (&part[0] * &whole[0] + &part[1] * &whole[1]).sign() != Sign::Negative
+    }))
 }
 
 pub(super) fn point(
@@ -304,8 +322,11 @@ pub(super) fn point(
             .try_into()
             .map_err(|_| unreachable!())
     } else {
-        let u = dec.enclose_budgeted_at(&uv[0], BITS)?;
-        let v = dec.enclose_budgeted_at(&uv[1], BITS)?;
+        let mut read = |value: &Real| match value.rational_ref() {
+            Some(value) => Ok(Ball::from_rational(value, BITS)),
+            None => dec.enclose_budgeted_at(value, BITS),
+        };
+        let (u, v) = (read(&uv[0])?, read(&uv[1])?);
         surface.evaluate(&u, &v, dec)
     }
 }
@@ -392,14 +413,17 @@ pub(super) fn check_loops(
                 .get(trim.edge)
                 .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
             if let Some(curve) = index.get(face_index, row, use_index) {
+                if trim.uv[0] != trim.uv[1] && straight(curve, dec)? {
+                    polygon.push(trim.clone());
+                    continue;
+                }
                 let ts = parameters(edge, curve, trim.sense, dec)?;
                 let mut previous = trim.uv[0].clone();
                 for t in &ts[1..] {
                     let at = if t == ts.last().unwrap() {
                         trim.uv[1].clone()
                     } else {
-                        let at = uv(curve, t, dec)?;
-                        [midpoint(&at[0], dec)?, midpoint(&at[1], dec)?]
+                        corner(curve, t, dec)?
                     };
                     polygon.push(NumericalTrim {
                         tag: crate::numerical::CopyTag::Independent,
@@ -473,6 +497,10 @@ fn check_numerical_loops(
                     "a numerical atlas face needs a native UV curve on every edge",
                 )
             })?;
+            if trim.uv[0] != trim.uv[1] && straight(curve, dec)? {
+                polygon.push(trim.clone());
+                continue;
+            }
             let [a, b] = if trim.sense == Sense::Same {
                 edge.parameters.each_ref()
             } else {
@@ -486,8 +514,7 @@ fn check_numerical_loops(
                     trim.uv[1].clone()
                 } else {
                     let t = a + &(&step * &Rational::from_i64(i));
-                    let at = uv(curve, &t, dec)?;
-                    [midpoint(&at[0], dec)?, midpoint(&at[1], dec)?]
+                    corner(curve, &t, dec)?
                 };
                 polygon.push(NumericalTrim {
                     tag: crate::numerical::CopyTag::Independent,

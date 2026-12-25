@@ -1,7 +1,7 @@
 //! Infinitesimal radial order from exact implicit and parametric derivatives.
 //! Equal tangents and curvatures are separated by higher coefficients, never nearby samples.
 
-use crate::geometry::{oriented, product, refusal, sign};
+use crate::geometry::{product, refusal, sign};
 use catallax_intersect::tangent_at;
 use catallax_numbers::{Decider, Real, RealPoly, Refusal, Sign};
 use catallax_shapes::{Curve, CurveId, Point3, PointId, Surface, SurfaceId, Vector3};
@@ -419,7 +419,7 @@ pub(crate) fn outgoing_tangent(
     let tangent = if travel == Sense::Same {
         ts[1].clone()
     } else {
-        oriented(&ts[0], Sense::Reversed)
+        Vector3::new(-&ts[0].x, -&ts[0].y, -&ts[0].z)
     };
     Ok(Germ {
         key,
@@ -451,6 +451,12 @@ fn same_vector(a: &Vector3, b: &Vector3) -> bool {
     a.x.same_definition(&b.x) && a.y.same_definition(&b.y) && a.z.same_definition(&b.z)
 }
 
+fn opposite_vector(a: &Vector3, b: &Vector3) -> bool {
+    [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
+        .into_iter()
+        .all(|(a, b)| a.same_negated_definition(b))
+}
+
 fn half(
     reference: &Vector3,
     v: &Vector3,
@@ -463,6 +469,11 @@ fn half(
     if same_vector(reference, v) {
         dec.check_deadline()?;
         return Ok(false);
+    }
+    // The two ways along one curve open a half turn each.
+    if opposite_vector(reference, v) {
+        dec.check_deadline()?;
+        return Ok(true);
     }
     match sign(&normal.dot(&reference.cross(v)), dec, code)? {
         Sign::Positive => Ok(false),

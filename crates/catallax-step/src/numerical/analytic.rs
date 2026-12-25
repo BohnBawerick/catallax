@@ -260,6 +260,16 @@ fn written_round_surface(error: Refusal) -> Refusal {
     }
 }
 
+/// A radius or semi-axis as the rational the writer rounds to its decimals: its
+/// own value, or the midpoint of an irrational one's 128-bit enclosure, as
+/// every vertex coordinate is. The written file's own checks decide the rest.
+fn length(value: &Real, dec: &Decider) -> Result<Rational, Refusal> {
+    match value.as_rational() {
+        Some(value) => Ok(value),
+        None => Ok(dec.enclose_at(value, BITS)?.mid()),
+    }
+}
+
 pub(super) fn rounded_native_surface(
     w: &mut Writer<'_>,
     key: &str,
@@ -273,9 +283,7 @@ pub(super) fn rounded_native_surface(
                 normal: n,
                 reference: x,
             } = placement(w, &cylinder.origin, &cylinder.axis, &cylinder.ref_dir)?;
-            let radius = crate::number::sqrt_real(&cylinder.radius_sq)
-                .as_rational()
-                .ok_or_else(|| bad("unsupported", "analytic writer requires a rational radius"))?;
+            let radius = length(&crate::number::sqrt_real(&cylinder.radius_sq), w.dec)?;
             let value = w.scalar(&radius)?;
             let radius = written(&radius, w.options)?;
             Ok((
@@ -410,9 +418,7 @@ pub(super) fn rounded_circle(
                 ref_dir: vector_from(&reference),
                 ..source.clone()
             };
-            let Some(radius) = crate::number::sqrt_real(&source.radius_sq).as_rational() else {
-                return Ok(false);
-            };
+            let radius = length(&crate::number::sqrt_real(&source.radius_sq), w.dec)?;
             circle_interval(w, &exact, &radius, edge, source_vertices, anchor, closed).map(|_| true)
         },
     )
@@ -443,9 +449,7 @@ fn emit_circle(
         normal: n,
         reference: x,
     } = placement(w, &source.center, &source.normal, &reference)?;
-    let radius = crate::number::sqrt_real(&source.radius_sq)
-        .as_rational()
-        .ok_or_else(|| bad("unsupported", "analytic writer requires a rational radius"))?;
+    let radius = length(&crate::number::sqrt_real(&source.radius_sq), w.dec)?;
     let value = w.scalar(&radius)?;
     let radius = written(&radius, w.options)?;
     let entity = w

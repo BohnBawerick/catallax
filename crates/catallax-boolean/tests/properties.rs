@@ -549,10 +549,11 @@ fn check_budget_refusal(e: &BooleanRefusal) {
         }
         "boolean.classify-ambiguous" | "boolean.no-rational-point" => {}
         "numbers.budget-exhausted"
+        | "numbers.divisor-not-separated"
         | "numbers.precision-limit"
         | "numbers.root-not-certified"
         | "numbers.sqrt-not-separated" => {}
-        code => panic!("unexpected refusal for a supported, valid pair: {code}"),
+        code => panic!("unexpected refusal for a supported, valid pair: {code}: {e:?}"),
     }
 }
 

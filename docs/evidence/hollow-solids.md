@@ -34,10 +34,11 @@ A search for a boundary point that stops at a pole is now started again on anoth
 
 **Proof.** `crates/catallax-mesh/tests/pole_caps.rs` cuts balls at eight distances from the pole, from 0 to 0.01 rad, with the rim in one or two parts, above and below the cut, as a sphere and as a sweep.
 
-| 162 cut balls | Before | Now |
+| The same test run on main and here | Before | Now |
 | --- | ---: | ---: |
-| Sphere, drawn from the file: refused | 38 of 80 | 0 |
-| Sweep, drawn as opened: cap left out | 7 of 11 | 0 of 82 |
+| Sphere, drawn from the file: refused | 15 of 32 | 0 |
+| Sweep, drawn as opened: round face left out | 12 of 32 | 0 |
+| Sphere, drawn as opened: wrong | 0 of 32 | 0 |
 
 ## The 422 files of the 3D Builds set
 
@@ -49,7 +50,7 @@ A search for a boundary point that stops at a pole is now started again on anoth
 | Bodies with a definition | 888 | 890 |
 | Exact bodies | 39 | 38 |
 
-One body is worse. Body 4 of `tur-009` was exact and now opens within a tolerance. Body 0 of that file has the hollow. It was refused before any proof was tried and now gets the same attempts as any solid, which spend 8.6 million units and leave too few for body 4. It still opens, draws, saves and takes a face edit.
+One body is worse. Body 4 of `tur-009` was exact and now opens within a tolerance. Body 0 of that file has the hollow. It was refused before any proof was tried and now gets the same attempts as any solid. On `tur-004`, the same body alone, those take 8.6 million units more, and here they leave too few for body 4. It still opens, draws, saves and takes a face edit.
 
 ## What still refuses
 

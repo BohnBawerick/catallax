@@ -10,9 +10,7 @@
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
 use super::{
-    region::{
-        Drawn, Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, turns_far,
-    },
+    region::{Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, turns_far},
     shell::settle,
     tolerant::NativeChart,
     turning::{Closure, Turning, closes},
@@ -854,6 +852,9 @@ struct SharedEdge {
     nodes: Vec<(f64, usize)>,
 }
 
+/// A face with its boundary on the chart it is drawn in.
+type Placed<'a> = (Region<'a>, SourceChart);
+
 /// Halvings of an edge's chords up to which a chord is asked whether it bends
 /// on a face's chart, as [`edge_segment`] halves them.
 const BEND_ROUNDS: usize = 24;
@@ -883,7 +884,7 @@ fn placed<'a>(
     mesh: &PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(Region<'a>, SourceChart, Vec<(&'a str, usize)>), Refusal> {
+) -> Result<(Placed<'a>, Vec<(&'a str, usize)>), Refusal> {
     let chart = SourceChart::new(&face.surface, dec)?;
     let periods = chart.periods();
     let mut boundaries = Vec::new();
@@ -969,7 +970,7 @@ fn placed<'a>(
             bent.push((edge, chord));
         }
     }
-    Ok((region, chart, bent))
+    Ok(((region, chart), bent))
 }
 
 /// Reads every face's boundary on its chart, with the chords of the shared
@@ -980,20 +981,20 @@ fn place_faces<'a>(
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<Vec<(Region<'a>, SourceChart)>, Refusal> {
-    let mut found: Vec<Option<(Region<'a>, SourceChart)>> = faces.iter().map(|_| None).collect();
+) -> Result<Vec<Placed<'a>>, Refusal> {
+    let mut found: Vec<Option<Placed<'a>>> = faces.iter().map(|_| None).collect();
     for round in 0..=BEND_ROUNDS {
         let mut splits: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
         for (face, found) in faces.iter().zip(&mut found) {
             if found.is_some() {
                 continue;
             }
-            let (region, chart, bent) = placed(face, shared, mesh, options, dec)
+            let (place, bent) = placed(face, shared, mesh, options, dec)
                 .map_err(|refusal| of_face(face, refusal))?;
             for (edge, chord) in bent {
                 splits.entry(edge).or_default().insert(chord);
             }
-            *found = Some((region, chart));
+            *found = Some(place);
         }
         if round == BEND_ROUNDS {
             break;

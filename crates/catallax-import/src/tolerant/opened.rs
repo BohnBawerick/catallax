@@ -1236,10 +1236,10 @@ fn checked_admit_under(
                 || issue.code == "wire.small-line-requires-curved-or-empty-boundary-analysis"
         };
         let one_shell = healed.bodies()[0].shells.len() == 1;
-        // A solid may have hollows. What several shells of a surface model
-        // bound is not said, so only one is taken for a solid's.
-        let closed = (one_shell || result.source.bodies[index].declared_solid)
-            && healed.report().issues.iter().all(pending);
+        // Closed shells are taken for a solid and its hollows, however the file
+        // declares them. The checked build and the fitted one both refuse those
+        // that do not lie so.
+        let closed = healed.report().issues.iter().all(pending);
         // A surface model's shell with a boundary is a sheet. Numerical
         // admission checks its edge uses as a surface body's: one use on the
         // boundary and two opposite ones inside, so an overused edge still

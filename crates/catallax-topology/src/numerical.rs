@@ -2635,6 +2635,20 @@ fn pole_closure(
     Ok(false)
 }
 
+/// The closed parameter polygon of a loop: every trim with its place in the
+/// loop, and after one that ends on a pole line, the closure along that line to
+/// the next trim, which is no edge's.
+fn outline(
+    boundary: &[NumericalTrim],
+) -> impl Iterator<Item = (Option<usize>, [&[Rational; 2]; 2])> {
+    boundary.iter().enumerate().flat_map(move |(i, trim)| {
+        let [a, b] = &trim.uv;
+        let next = &boundary[(i + 1) % boundary.len()].uv[0];
+        let closure = (b != next).then_some((None, [b, next]));
+        std::iter::once((Some(i), [a, b])).chain(closure)
+    })
+}
+
 fn check_loop(
     face: &NumericalFace,
     boundary: &[NumericalTrim],
@@ -2642,9 +2656,6 @@ fn check_loop(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let n = boundary.len();
-    // The parameter polygon: every trim, and after one that ends on a pole
-    // line, the closure along that line to the next trim.
-    let mut segments: Vec<[&[Rational; 2]; 2]> = Vec::with_capacity(n + 2);
     for (i, trim) in boundary.iter().enumerate() {
         dec.charge_work(1)?;
         let [a, b] = &trim.uv;
@@ -2699,11 +2710,8 @@ fn check_loop(
                 ));
             }
         }
-        segments.push([a, b]);
-        if b != next {
-            segments.push([b, next]);
-        }
     }
+    let segments: Vec<[&[Rational; 2]; 2]> = outline(boundary).map(|(_, ends)| ends).collect();
     let n = segments.len();
     if n < 3 {
         return Err(bad(

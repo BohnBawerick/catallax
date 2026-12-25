@@ -882,6 +882,7 @@ fn may_bend(periods: [Option<f64>; 2], [a, b]: [Uv; 2], length: f64, target: f64
 /// through one runs along that line between two of its points.
 fn placed<'a>(
     face: &'a Face,
+    closing: Option<usize>,
     shared: &BTreeMap<&'a str, SharedEdge>,
     mesh: &PreviewMesh<String, String>,
     options: &PreviewOptions,
@@ -894,7 +895,7 @@ fn placed<'a>(
     let target = options.chord_tolerance.to_f64_nearest();
     // How closely a trim is read has nothing to do with how coarsely it is drawn.
     let projection_target = (options.chord_tolerance.to_f64_nearest() * 0.01).min(1e-4);
-    for lp in &face.loops {
+    for lp in face.loops.iter().filter(|lp| lp.vertex.is_none()) {
         let mut nodes = Vec::new();
         for index in 0..lp.edges.len() {
             let edge = &lp.edges[if lp.orientation {
@@ -957,7 +958,8 @@ fn placed<'a>(
         name: &face.name,
         same_sense: face.same_sense != chart.faces_back(),
         boundaries,
-        vertex: None,
+        // The file's own point, which a pole is known by to its rounding.
+        vertex: closing.map(|at| (at, projection_target)),
         natural: None,
         closure: Closure::of((periods, chart.limits()), 0.0, near),
     };
@@ -979,6 +981,7 @@ fn placed<'a>(
 /// edges halved until none bends away from its edge there.
 fn place_faces<'a>(
     faces: &[&'a Face],
+    vertices: &BTreeMap<&str, usize>,
     shared: &mut BTreeMap<&'a str, SharedEdge>,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
@@ -991,7 +994,11 @@ fn place_faces<'a>(
             if found.is_some() {
                 continue;
             }
-            let (place, bent) = placed(face, shared, mesh, options, dec)
+            // Two points that close a face say nothing of which pole is whose.
+            let mut closing = face.loops.iter().filter_map(|bound| bound.vertex.as_ref());
+            let closing = closing.next().filter(|_| closing.next().is_none());
+            let closing = closing.map(|vertex| vertices[vertex.name.as_str()]);
+            let (place, bent) = placed(face, closing, shared, mesh, options, dec)
                 .map_err(|refusal| of_face(face, refusal))?;
             for (edge, chord) in bent {
                 splits.entry(edge).or_default().insert(chord);
@@ -1586,7 +1593,15 @@ pub fn preview_step(
     }
     names.clear();
     let distinct: Vec<&Face> = faces().filter(|face| names.insert(&face.name)).collect();
-    let regions = place_faces(&distinct, &mut shared, &mut mesh, options, dec)?;
+    for vertex in
+        (distinct.iter().flat_map(|face| &face.loops)).filter_map(|bound| bound.vertex.as_ref())
+    {
+        if !vertices.contains_key(vertex.name.as_str()) {
+            let index = push(&mut mesh, point(&vertex.point)?, options)?;
+            vertices.insert(vertex.name.as_str(), index);
+        }
+    }
+    let regions = place_faces(&distinct, &vertices, &mut shared, &mut mesh, options, dec)?;
     for edge in order {
         let nodes = shared[edge].nodes.iter();
         mesh.edges.push(PreviewEdge {

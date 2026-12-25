@@ -84,7 +84,24 @@ impl File {
     }
 
     pub fn face(&mut self, surface: usize, bounds: &[Vec<(usize, bool)>], same: bool) -> usize {
+        self.face_closed(surface, bounds, None, same)
+    }
+
+    /// A face, and the point that closes it if it has one.
+    pub fn face_closed(
+        &mut self,
+        surface: usize,
+        bounds: &[Vec<(usize, bool)>],
+        point: Option<P>,
+        same: bool,
+    ) -> usize {
         let mut list = Vec::new();
+        if let Some(point) = point {
+            let vertex = self.vertex(point);
+            let ring = self.add(format!("VERTEX_LOOP('',#{vertex})"));
+            let bound = self.add(format!("FACE_BOUND('',#{ring},.T.)"));
+            list.push(format!("#{bound}"));
+        }
         for bound in bounds {
             let uses: Vec<String> = bound
                 .iter()

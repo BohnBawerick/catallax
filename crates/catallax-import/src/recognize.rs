@@ -258,6 +258,57 @@ impl Face {
     }
 }
 
+/// How far a shell reaches, as the three sides of the box round its corners, its
+/// whole rims and the carriers that no edge bounds.
+fn reach(faces: &[Face]) -> f64 {
+    let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    let mut take = |point: &Vec3, by: f64| {
+        for (bound, at) in bounds.iter_mut().zip(point) {
+            let at = at.to_f64_nearest();
+            *bound = [bound[0].min(at - by), bound[1].max(at + by)];
+        }
+    };
+    for face in faces {
+        // A whole ball or ring has no rim to say how far it reaches.
+        if face.loops.iter().all(|bound| bound.edges.is_empty()) {
+            match &face.surface {
+                Surface::Sphere(placement, radius) => {
+                    take(&placement.origin, radius.to_f64_nearest());
+                }
+                Surface::Torus(placement, major, minor)
+                | Surface::TorusSheet(placement, major, minor) => {
+                    take(&placement.origin, (major + minor).to_f64_nearest());
+                }
+                _ => {}
+            }
+        }
+        for bound in &face.loops {
+            bound
+                .vertex
+                .iter()
+                .for_each(|vertex| take(&vertex.point, 0.0));
+            for edge in &bound.edges {
+                take(&edge.start.point, 0.0);
+                take(&edge.end.point, 0.0);
+                match &edge.curve {
+                    Curve::Circle(placement, radius) if edge.start.name == edge.end.name => {
+                        take(&placement.origin, radius.to_f64_nearest());
+                    }
+                    Curve::Ellipse(placement, major, _) if edge.start.name == edge.end.name => {
+                        take(&placement.origin, major.to_f64_nearest());
+                    }
+                    Curve::BSpline(spline) => {
+                        let controls = spline.geometry.controls().iter();
+                        controls.for_each(|point| take(point, 0.0));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    bounds.iter().map(|[low, high]| (high - low).max(0.0)).sum()
+}
+
 /// One `MANIFOLD_SOLID_BREP` with its closed shell, or a `BREP_WITH_VOIDS`
 /// with its outer shell and the shells of its hollows.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -273,8 +324,22 @@ pub struct Solid {
 }
 
 impl Solid {
-    /// A solid of its shells' faces, the outer shell's first.
+    /// A solid of its shells' faces, in any order. The one that reaches farthest
+    /// is taken for the outer one and comes first: no hollow can reach farther.
     pub fn of_shells(name: String, shells: impl IntoIterator<Item = Vec<Face>>) -> Self {
+        let mut shells: Vec<Vec<Face>> = shells.into_iter().collect();
+        if shells.len() > 1 {
+            let reach: Vec<f64> = shells.iter().map(|faces| reach(faces)).collect();
+            // The first of those that reach as far keeps its place.
+            let outer = (0..reach.len()).fold(0, |outer, index| {
+                if reach[index] > reach[outer] {
+                    index
+                } else {
+                    outer
+                }
+            });
+            shells[..=outer].rotate_right(1);
+        }
         let mut solid = Self {
             name,
             faces: Vec::new(),
@@ -289,8 +354,8 @@ impl Solid {
         solid
     }
 
-    /// A solid of the shells its faces' shared edges join, in the order of
-    /// each shell's first face.
+    /// A solid of the shells its faces' shared edges join, the outer one first
+    /// and the rest in the order of each one's first face.
     pub fn of_faces(name: String, faces: Vec<Face>) -> Self {
         let shells = joined_by_edges(faces.len(), |index| {
             faces[index]

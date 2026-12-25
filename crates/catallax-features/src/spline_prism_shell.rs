@@ -1082,7 +1082,7 @@ pub(crate) fn fitted(
             let open = [opened.contains(&caps[0].0), opened.contains(&caps[1].0)];
             if !open.iter().any(|o| *o) {
                 return Err(bad(
-                    "a closed shell of a spline prism leaves a void, and a numerical body holds one shell",
+                    "a closed shell of a spline prism leaves a void, which this construction does not build",
                 ));
             }
             open

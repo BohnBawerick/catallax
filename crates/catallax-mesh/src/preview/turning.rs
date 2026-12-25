@@ -813,8 +813,14 @@ pub(super) fn closes(
         }
         gap = gap.max(distance(row[0], row[2]));
         size = size.max(distance(row[0], row[1]));
-        // One pair of ends well apart will do.
-        if gap > size {
+        // One pair of ends well apart will do. At a pole both are rounding, and
+        // say nothing.
+        let rounding = row
+            .iter()
+            .flatten()
+            .fold(0.0f64, |most, at| most.max(at.abs()))
+            * ROUNDING;
+        if gap > size.max(rounding) {
             return Ok(false);
         }
     }

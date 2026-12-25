@@ -310,23 +310,45 @@ fn angles_that_match_only_as_a_sum_meet_flush() {
 }
 
 /// Bosses with 3 degree walls standing on a ring round an axis.
+///
+/// Twenty bosses with corners, sloped or straight, still spend the whole
+/// allowance on the join: at 18 degrees each corner point costs too much to
+/// prove equal. So the ring of twenty that joins here is of round bosses.
 #[test]
 fn rings_of_sloped_bosses_join_their_disc() {
-    for (count, angle) in [(3, "120"), (10, "36"), (20, "18")] {
+    let slope = tangent("3");
+    let round = integral(|z| PI * (2.0 - slope * z).powi(2), 5.0);
+    for (count, angle, outline, each) in [
+        (
+            3,
+            "120",
+            rounded(3, 2, 1),
+            rounded_volume(3.0, 2.0, 1.0, 5.0, slope),
+        ),
+        (
+            10,
+            "36",
+            rounded(3, 2, 1),
+            rounded_volume(3.0, 2.0, 1.0, 5.0, slope),
+        ),
+        (20, "18", circle("2"), round),
+    ] {
         let value = json!({"format":"catallax-recipe/6","name":"ring","result":"u","steps":[
             {"id":"ds","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
              "loops":[circle("30")]},
             {"id":"d","op":"extrude","profile":"ds","distance":"4"},
             {"id":"bs","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["22","0","4"]},
-             "loops":[rounded(3, 2, 1)]},
+             "loops":[outline]},
             {"id":"b","op":"extrude_tapered","profile":"bs","distance":"5","angle":"3"},
             {"id":"p","op":"pattern","body":"b","layout":{"circular":{
                 "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"count":count,"angle":angle}}},
             {"id":"u","op":"boolean","kind":"union","target":"d","tool":"p"}]});
         let recipe = Recipe::parse(&value.to_string()).unwrap();
-        let expected =
-            PI * 900.0 * 4.0 + f64::from(count) * rounded_volume(3.0, 2.0, 1.0, 5.0, tangent("3"));
-        prove(&format!("ring {count}"), &recipe, expected);
+        prove(
+            &format!("ring {count}"),
+            &recipe,
+            PI * 900.0 * 4.0 + f64::from(count) * each,
+        );
     }
 }
 

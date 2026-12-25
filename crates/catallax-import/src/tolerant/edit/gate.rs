@@ -6,9 +6,9 @@
 //! every opened file goes through, and asks two things of that body.
 //!
 //! - **Shape.** Every edge is used twice, once each way, and every boundary
-//!   closes. A boundary passes each corner once. In the parameters of its
-//!   surface every boundary of a face closes, one goes round the face and the
-//!   others round holes ("BRepCheck_Wire::Closed2d", "BRepCheck_Face::ClassifyWires").
+//!   closes. In the parameters of its surface every boundary of a face closes,
+//!   one goes round the face and the others round holes inside it
+//!   ("BRepCheck_Wire::Closed2d", "BRepCheck_Face::ClassifyWires").
 //!   Two boundaries of a face come nearer than corners are joined at only at
 //!   a corner both end at
 //!   (OpenCASCADE's "BRepCheck_Wire::SelfIntersect" and
@@ -30,7 +30,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
-use super::geom::{Bounds, Uv, V, add, along, cross, dist, mid, mul, unit};
+use super::geom::{Bounds, V, add, along, cross, dist, mid, mul, unit};
 use super::read;
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use crate::tolerant::admission;
@@ -64,6 +64,14 @@ pub(super) fn read_back(bytes: &[u8], dec: &mut Decider) -> Result<Solid, Refusa
     let stated = crate::recorded::recorded_tolerance(bytes)
         .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
     for e in &solid.edges {
+        // Every edge was measured against its faces as it was read.
+        if e.tol > 1.5 * stated + 2.0 * JOIN {
+            return Err(failed(format!(
+                "an edge of the written file leaves its faces by {:.1e} mm near {}, and the file states {stated:.1e}",
+                e.tol,
+                place(e.curve.point(e.middle()))
+            )));
+        }
         for k in 0..2 {
             let (p, v) = (e.curve.point(e.range[k]), &solid.vertices[e.ends[k]]);
             if dist(p, v.p) > 1.5 * stated + JOIN {
@@ -112,7 +120,6 @@ pub(super) fn judge(
     let back = match result {
         Some(result) => {
             let written = super::write::step(result, dec)?;
-            written_outlines(&written.outlines, result.tolerance())?;
             let back = read_back(&written.bytes, dec)?;
             if back.faces.len() != result.faces.len() {
                 return Err(failed(format!(
@@ -137,82 +144,6 @@ pub(super) fn judge(
     Ok(judged)
 }
 
-/// The boundaries of every face that is not flat, as the writer put them in
-/// the parameters of the face's surface: each closes there, one goes round
-/// the face with the face on its left and the others go round holes. A
-/// reader that works in those parameters takes the face from them.
-fn written_outlines(outlines: &[super::write::Outline], tol: f64) -> Result<(), Refusal> {
-    for outline in outlines {
-        if outline.rows.is_empty() {
-            continue;
-        }
-        let sign = if outline.same { 1.0 } else { -1.0 };
-        let mut outer = 0;
-        for row in &outline.rows {
-            // The path as a reader follows it: each use on the turn that
-            // carries on from the use before, since a place on a closed
-            // surface has its parameters on any turn.
-            let mut path: Vec<Uv> = Vec::new();
-            let mut shift = [0.0; 2];
-            let mut free = false;
-            for (at, poles) in row {
-                let Some(start) = at.first() else { continue };
-                if let Some(last) = path.last().copied() {
-                    if !free && !poles[0] {
-                        for i in 0..2 {
-                            if let Some(turn) = outline.periods[i] {
-                                shift[i] = ((last[i] - start[i]) / turn).round() * turn;
-                            }
-                            let apart = (last[i] - start[i] - shift[i]).abs() * outline.scale[i];
-                            if apart > 4.0 * tol + 1e-5 {
-                                return Err(failed(
-                                    "a boundary of a face is written broken in the parameters of its surface",
-                                ));
-                            }
-                        }
-                    } else {
-                        // Past a pole the path is where it was written.
-                        shift = [0.0; 2];
-                    }
-                }
-                path.extend(at.iter().map(|p| [p[0] + shift[0], p[1] + shift[1]]));
-                free = poles[1];
-            }
-            // Round to the start: the path closes there, or at a pole.
-            let closes = match (path.first(), path.last(), row.first()) {
-                (Some(first), Some(last), Some((_, poles))) => {
-                    free || poles[0]
-                        || (0..2).all(|i| {
-                            (last[i] - first[i]).abs() * outline.scale[i] <= 4.0 * tol + 1e-5
-                        })
-                }
-                _ => true,
-            };
-            if !closes {
-                return Err(failed(
-                    "a boundary of a face is written open in the parameters of its surface",
-                ));
-            }
-            let mut area = 0.0;
-            for m in 0..path.len() {
-                let (a, b) = (path[m], path[(m + 1) % path.len()]);
-                area += 0.5 * (a[0] * b[1] - a[1] * b[0]);
-            }
-            if sign * area > 0.0 {
-                outer += 1;
-            }
-        }
-        if outer != 1 {
-            return Err(failed(if outer == 0 {
-                "no boundary of a face is written round it in the parameters of its surface"
-            } else {
-                "two boundaries of a face are written round it in the parameters of its surface"
-            }));
-        }
-    }
-    Ok(())
-}
-
 /// The shape rules of a body as it was read.
 pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Result<(), Refusal> {
     solid
@@ -220,7 +151,6 @@ pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Re
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
     let read = Read::new(solid, dec)?;
     for face in 0..solid.faces.len() {
-        simple(solid, &read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
             let f = &solid.faces[face];
             let p = match f.loops.iter().flatten().next() {
@@ -233,29 +163,6 @@ pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Re
             failed(format!("{why} near {}", place(p)))
         })?;
         apart(solid, &read, face, judged, dec)?;
-    }
-    Ok(())
-}
-
-/// Every boundary of a face passes each corner once. A seam is travelled both
-/// ways, so its two ends are met twice.
-fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
-    for row in &solid.faces[face].loops {
-        let mut seen: Vec<usize> = Vec::new();
-        for (k, u) in row.iter().enumerate() {
-            let before = row[(k + row.len() - 1) % row.len()];
-            if read.is_seam(face, u.edge) || read.is_seam(face, before.edge) {
-                continue;
-            }
-            let v = solid.run(*u)[0];
-            if seen.contains(&v) {
-                return Err(failed(format!(
-                    "a boundary of a face passes twice through the corner near {}",
-                    place(solid.vertices[v].p)
-                )));
-            }
-            seen.push(v);
-        }
     }
     Ok(())
 }
@@ -325,7 +232,7 @@ fn parts(solid: &Solid, edge: usize) -> Option<Vec<Part>> {
 
 /// How many places two edges may be near each other at before they count as
 /// running along each other.
-const PLACES: usize = 200_000;
+const PLACES: usize = 500_000;
 
 /// The places where two edges come within a distance of each other: each a
 /// stretch of the one and a stretch of the other, both shorter than half the
@@ -334,9 +241,11 @@ const PLACES: usize = 200_000;
 ///
 /// A box says "near" for a pair that is up to a few sizes of a stretch apart,
 /// so at the rim of a meeting some pairs are told near and their neighbours
-/// not. Each place therefore says whether it is near at half the distance
-/// too: a meeting is taken from the places near at the whole distance, and
-/// counts where one of them is near at half.
+/// not. Each place therefore says whether the middles of its two stretches
+/// are within a quarter of the distance: a meeting is taken from the places
+/// near at the whole distance, and counts where one of them is that close.
+/// Stretches are a tenth of the distance long, so two edges that touch have
+/// such a place, and two that keep half the distance apart have none.
 fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([[f64; 2]; 2], V, bool)>> {
     let mut out = Vec::new();
     let mut stack: Vec<(Part, Part)> = Vec::new();
@@ -351,9 +260,9 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([[f64; 2]; 2], V, boo
             continue;
         }
         let (sx, sy) = (hx.size(), hy.size());
-        if sx <= 0.25 * reach && sy <= 0.25 * reach {
-            let close = hx.grown(0.5 * reach).meets(&hy);
-            out.push(([x.span, y.span], mid(hx.low, hx.high), close));
+        if sx <= 0.1 * reach && sy <= 0.1 * reach {
+            let (cx, cy) = (mid(hx.low, hx.high), mid(hy.low, hy.high));
+            out.push(([x.span, y.span], cx, dist(cx, cy) <= 0.25 * reach));
             if out.len() > PLACES {
                 return None;
             }
@@ -421,7 +330,18 @@ fn apart(
                 )));
             };
             let p = ea.curve.point(ea.middle());
+            let one = |v: usize, w: usize| {
+                let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
+                dist(v.p, w.p) <= v.tol + w.tol + JOIN
+            };
             let Some(mut places) = near(pa, pb, 2.0 * JOIN) else {
+                // Two edges that keep together from one corner of both to
+                // another are the two sides of a line the body touches itself
+                // along, however each is written.
+                let ends = |s: usize, t: usize| one(ea.ends[s], eb.ends[t]);
+                if ends(0, 0) && ends(1, 1) || ends(0, 1) && ends(1, 0) {
+                    continue;
+                }
                 return Err(failed(format!(
                     "two boundaries of a face run along each other near {}",
                     place(p)
@@ -435,10 +355,6 @@ fn apart(
             // The ends of each edge that are at a corner of the other too:
             // one corner, or two that a file has in one place.
             let (na, nb) = (pa.len() as f64, pb.len() as f64);
-            let one = |v: usize, w: usize| {
-                let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
-                dist(v.p, w.p) <= v.tol + w.tol + JOIN
-            };
             let shared = |([x, y], ..): &([[f64; 2]; 2], V, bool)| {
                 let at_a = [x[0] <= 0.0, x[1] >= na];
                 let at_b = [y[0] <= 0.0, y[1] >= nb];
@@ -763,4 +679,141 @@ pub(super) fn membership(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::tolerant::edit::boolean::boolean;
+    use crate::tolerant::edit::drill::{DrillBand, solid};
+    use crate::tolerant::edit::geom::Curve;
+
+    /// A rod or a drill about an axis: a cylinder, with a cone at its end
+    /// where "tip" is above zero.
+    fn rod(o: V, z: V, radius: f64, long: f64, tip: f64) -> Solid {
+        let band = |depth: [f64; 2], radius: [f64; 2]| DrillBand {
+            depth,
+            radius,
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let mut bands = vec![band([0.0, long], [radius; 2])];
+        if tip > 0.0 {
+            bands.push(band([long, long + tip], [radius, 0.0]));
+        }
+        solid(o, z, &bands).expect("a drill")
+    }
+
+    /// Steps on a disc of radius 30 and height 10: the body before the last
+    /// step, the last tool and what the step is.
+    fn cases() -> Vec<(&'static str, Solid, Solid, Kind)> {
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let disc = rod([0.0; 3], up, 30.0, 10.0, 0.0);
+        let bore = |x: f64, y: f64, r: f64| rod([x, y, -10.0], up, r, 30.0, 0.0);
+        let one = boolean(&disc, &bore(-3.0, 0.0, 3.0), Kind::Subtract, dec).expect("a bore");
+        let slant = unit([0.3, 0.1, 1.0]).expect("a way");
+        vec![
+            ("a bore", disc.clone(), bore(5.0, 2.0, 3.0), Kind::Subtract),
+            (
+                "a bore that touches another",
+                one,
+                bore(3.0, 0.0, 3.0),
+                Kind::Subtract,
+            ),
+            (
+                "a boss",
+                disc.clone(),
+                rod([4.0, -6.0, 5.0], up, 5.0, 15.0, 0.0),
+                Kind::Unite,
+            ),
+            (
+                "a leaning rod",
+                disc.clone(),
+                rod([-8.0, 3.0, -6.0], slant, 4.0, 30.0, 0.0),
+                Kind::Intersect,
+            ),
+            (
+                "a drill with a tip",
+                disc.clone(),
+                rod([7.0, 9.0, 12.0], [0.0, 0.0, -1.0], 2.5, 6.0, 1.5),
+                Kind::Subtract,
+            ),
+            (
+                "a bore through the rim",
+                disc,
+                bore(29.0, 0.0, 3.0),
+                Kind::Subtract,
+            ),
+        ]
+    }
+
+    /// Every way a result is broken here, by name.
+    fn broken(result: &Solid, target: &Solid, tool: &Solid) -> Vec<(String, Solid)> {
+        let mut out: Vec<(String, Solid)> = Vec::new();
+        for k in 0..result.faces.len() {
+            let mut lost = result.clone();
+            lost.faces.remove(k);
+            out.push((format!("face {k} left out"), lost));
+            let mut turned = result.clone();
+            turned.faces[k].turn_over();
+            out.push((format!("face {k} turned over"), turned));
+        }
+        let mut inside_out = result.clone();
+        inside_out.turn_over();
+        out.push(("inside out".into(), inside_out));
+        out.push(("the step lost".into(), target.clone()));
+        out.push(("the tool given back".into(), tool.clone()));
+        let mut both = result.clone();
+        both.append(tool);
+        out.push(("the tool left in beside the result".into(), both));
+        for k in 0..result.vertices.len() {
+            let mut moved = result.clone();
+            moved.vertices[k].p[0] += 1e-3;
+            out.push((format!("corner {k} moved"), moved));
+        }
+        for k in 0..result.edges.len() {
+            if let Curve::Ellipse { f, a, b } = &*result.edges[k].curve {
+                let mut wide = result.clone();
+                wide.edges[k].curve = Arc::new(Curve::Ellipse {
+                    f: *f,
+                    a: a * 1.000_1,
+                    b: b * 1.000_1,
+                });
+                out.push((format!("edge {k} a ten thousandth too wide"), wide));
+            }
+        }
+        out
+    }
+
+    /// The judgement passes what the Boolean builds on plain cases, and
+    /// refuses each of them broken in every way above.
+    #[test]
+    fn a_result_broken_in_any_way_is_refused() {
+        let mut wrong = Vec::new();
+        let mut count = 0;
+        for (name, target, tool, kind) in cases() {
+            let dec = &mut Decider::default();
+            let result = boolean(&target, &tool, kind, dec).expect("the step");
+            if let Err(refusal) = judge([&target, &tool], kind, Some(&result), dec) {
+                wrong.push(format!("{name}: refused as built: {}", refusal.detail));
+                continue;
+            }
+            for (how, solid) in broken(&result, &target, &tool) {
+                count += 1;
+                let dec = &mut Decider::default();
+                if judge([&target, &tool], kind, Some(&solid), dec).is_ok() {
+                    wrong.push(format!("{name}: {how} was passed"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {count}:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
 }

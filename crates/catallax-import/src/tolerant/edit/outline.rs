@@ -22,7 +22,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::geom::{Patch, Surface, Uv, V, dist, mul, on_axis};
+use super::geom::{Frame, Map, Patch, Surface, Uv, V, add, dist, mul, on_axis, sub};
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// How a surface's parameters close: the period of each that comes back to
@@ -126,6 +126,56 @@ impl Shape {
             .find(|(q, ..)| dist(*q, p) < 1e-6)
             .map(|(_, j, value)| (*j, *value))
     }
+}
+
+/// The same surface with its angle about its axis counted from "angle" on, so
+/// that a seam there stands where the surface's own parameters start and
+/// end. A face cut open along it then lies in one turn from zero, as every
+/// reader of the file expects. "None" for a surface with no axis.
+fn turned(surface: &Surface, angle: f64) -> Option<Surface> {
+    let (s, c) = libm::sincos(angle);
+    let frame = |f: &Frame| Frame {
+        x: add(mul(f.x, c), mul(f.y, s)),
+        y: add(mul(f.x, -s), mul(f.y, c)),
+        ..*f
+    };
+    Some(match surface {
+        Surface::Cylinder { f, r } => Surface::Cylinder { f: frame(f), r: *r },
+        Surface::Cone { f, r, slope } => Surface::Cone {
+            f: frame(f),
+            r: *r,
+            slope: *slope,
+        },
+        Surface::Sphere { f, r } => Surface::Sphere { f: frame(f), r: *r },
+        Surface::Torus { f, major, minor } => Surface::Torus {
+            f: frame(f),
+            major: *major,
+            minor: *minor,
+        },
+        Surface::Revolution { curve, f, range } => {
+            // The curve itself is turned: the angle is counted from it.
+            let image = |v: V| {
+                let l = f.vector_local(v);
+                f.vector([l[0] * c - l[1] * s, l[0] * s + l[1] * c, l[2]])
+            };
+            let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(image);
+            let rows: [V; 3] = std::array::from_fn(|i| std::array::from_fn(|j| columns[j][i]));
+            let about = Map {
+                rows,
+                shift: [0.0; 3],
+            };
+            let map = Map {
+                rows,
+                shift: sub(f.o, about.vector(f.o)),
+            };
+            Surface::Revolution {
+                curve: Box::new(map.curve(curve)),
+                f: *f,
+                range: *range,
+            }
+        }
+        Surface::Plane(_) | Surface::Patch(_) => return None,
+    })
 }
 
 /// One point of a boundary in the parameters of its surface.
@@ -637,6 +687,12 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 "no line across a closed face is clear of its boundaries",
                 anywhere(),
             ));
+        };
+        // Round an axis the seam becomes the start of the surface's own
+        // angle. The places found keep their other parameter.
+        let (surface, value) = match turned(&surface, value).filter(|_| way == 0) {
+            Some(turned) => (Arc::new(turned), 0.0),
+            None => (surface, value),
         };
         // Along the line: from a pole or from nowhere, over the crossings, to
         // a pole or to nowhere. Where the line closes, round to its start.

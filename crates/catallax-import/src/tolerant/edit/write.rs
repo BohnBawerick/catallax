@@ -27,25 +27,11 @@ struct Round {
     whole: bool,
 }
 
-/// What a face's boundaries are in the parameters of its surface, as they
-/// were written: for each use the parameters at even steps from its start to
-/// its end, in the order it is travelled, and whether each end is at a pole.
-pub(crate) struct Outline {
-    pub same: bool,
-    pub periods: [Option<f64>; 2],
-    /// Millimetres to a unit of each parameter, at the most.
-    pub scale: [f64; 2],
-    pub rows: Vec<Vec<(Vec<Uv>, [bool; 2])>>,
-}
-
 pub(crate) struct Written {
     pub bytes: Vec<u8>,
     pub faces: Vec<u64>,
     /// The edges and u/v curves as they were written.
     pub known: Known,
-    /// The boundaries of each face that is not flat, in its surface's
-    /// parameters.
-    pub outlines: Vec<Outline>,
 }
 
 struct Text {
@@ -832,7 +818,6 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         })
         .collect();
     let mut known = Known::default();
-    let mut outlines: Vec<Outline> = Vec::new();
     let mut curves: Vec<Vec<u64>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
@@ -899,40 +884,6 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             traces.push(own);
         }
         window(&written, solid, &mut traces);
-        let mut scale = [0.0f64; 2];
-        for (edge, path) in traces.iter().flatten() {
-            let (_, du, dv) = written.at(path.at(solid.edges[*edge].middle()));
-            scale = [scale[0].max(norm(du)), scale[1].max(norm(dv))];
-        }
-        outlines.push(Outline {
-            same: face.same,
-            periods: shape.periods,
-            scale,
-            rows: face
-                .loops
-                .iter()
-                .zip(&traces)
-                .map(|(row, own)| {
-                    row.iter()
-                        .zip(own)
-                        .map(|(u, (_, path))| {
-                            let e = &solid.edges[u.edge];
-                            let [from, to] = if u.forward {
-                                e.range
-                            } else {
-                                [e.range[1], e.range[0]]
-                            };
-                            (
-                                (0..=8)
-                                    .map(|k| path.at(from + (to - from) * f64::from(k) / 8.0))
-                                    .collect(),
-                                [from, to].map(|t| pole_at(&written, e.curve.point(t))),
-                            )
-                        })
-                        .collect()
-                })
-                .collect(),
-        });
         for (edge, path) in traces.iter().flatten() {
             let curve = match path {
                 Trace::Line { o, d } => out.line(o, d),
@@ -1055,7 +1006,6 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         bytes: out.text.into_bytes(),
         faces,
         known,
-        outlines,
     })
 }
 

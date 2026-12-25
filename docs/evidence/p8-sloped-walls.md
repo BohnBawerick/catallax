@@ -97,28 +97,28 @@ is `numbers.operation-budget`.
 
 | Shape | 0.25° before | after | 1° before | after | 3° before | after |
 | --- | --- | --- | --- | --- | --- | --- |
-| Rounded housing outside | refused | 58,850 | refused | 60,324 | 6,869,324 | 62,416 |
-| Outside less rounded cavity | refused | 6,362,533 | refused | 6,018,260 | refused | 6,078,101 |
-| Whole housing | refused | 40,699,913 | refused | 36,213,975 | - | - |
-| Housing with sharp corners | refused | 2,645,869 | refused | 2,539,228 | - | - |
-| Rib on a plate | refused | 53,421 | 63,502,898 | 53,702 | 8,480,471 | 55,869 |
-| Round post with a slot pocket | refused | 1,435,559 | refused | 1,211,391 | refused | 957,225 |
-| Rib through a round boss, tilted plane | refused | 1,287,214 | refused | 1,258,104 | refused | 1,244,704 |
-| Skew four-sided boss, three-sided pocket | refused | 4,700,328 | refused | 4,443,043 | refused | 4,443,102 |
-| Rounded boss and pocket, turned | refused | 18,995,389 | refused | 16,389,481 | refused | 16,071,193 |
+| Rounded housing outside | refused | 43,715 | refused | 44,483 | 6,869,324 | 45,875 |
+| Outside less rounded cavity | refused | 5,441,938 | refused | 5,086,103 | refused | 5,148,654 |
+| Whole housing | refused | 42,298,837 | refused | 37,708,070 | - | - |
+| Housing with sharp corners | refused | 2,471,689 | refused | 2,356,576 | - | - |
+| Rib on a plate | refused | 53,454 | 63,502,898 | 53,735 | 8,480,471 | 55,902 |
+| Round post with a slot pocket | refused | 1,359,354 | refused | 1,138,551 | refused | 882,439 |
+| Rib through a round boss, tilted plane | refused | 1,257,766 | refused | 1,226,932 | refused | 1,212,245 |
+| Skew four-sided boss, three-sided pocket | refused | 4,670,016 | refused | 4,411,319 | refused | 4,409,978 |
+| Rounded boss and pocket, turned | refused | 16,543,441 | refused | 14,338,578 | refused | 14,005,796 |
 
 | Hole | Before | After |
 | --- | --- | --- |
-| 118° drill tip | 8,751,659 | 50,193 |
-| 135° drill tip | 135,583 | 55,696 |
-| 82° countersink | 8,847,580 | 52,747 |
-| 100° countersink | 369,346 | 53,230 |
-| 90° countersink | 13,654 | 13,672 |
-| 2° boss, 118° tip and 82° sink | 25,984,849 | 565,574 |
+| 118° drill tip | 8,751,659 | 50,427 |
+| 135° drill tip | 135,583 | 55,678 |
+| 82° countersink | 8,847,580 | 53,218 |
+| 100° countersink | 369,346 | 53,701 |
+| 90° countersink | 13,654 | 14,094 |
+| 2° boss, 118° tip and 82° sink | 25,984,849 | 565,992 |
 
-The housing's five slopes from 0.25 to 2 degrees took 36 to 41 million units
+The housing's five slopes from 0.25 to 2 degrees took 38 to 42 million units
 for the whole part and its file. Its dearest single step, the wall-to-wall rib,
-took 7.5 to 8.9 million. The dearest step of all 66 cases took 18.4 million,
+took 8.0 to 9.4 million. The dearest step of all 66 cases took 16.0 million,
 against the application's 20 million for one step. Before, 17 of the 66 cases
 built. The housing has no 3 degree column because its 1.2 rib would close before
 its full height of 12.
@@ -173,7 +173,32 @@ A 10 x 10 x 8 block with walls sloped by the angle, and a wedge turned by the
 same angle about the foot of one wall, joined and cut. Each gives one checked
 solid of the closed-form volume that writes a STEP file.
 
-FLUSHTABLE
+| Angle | Joined | Cut |
+| --- | --- | --- |
+| 1° | 91,410 | 94,382 |
+| 3° | 92,511 | 95,247 |
+| 18° | 95,121 | 96,629 |
+| 20° | 95,029 | 96,537 |
+| 36° | 198,806 | 98,468 |
+| 3° wall, 2° turn and 1° copy | 190,522 | 200,936 |
+| 18° wall, 11° turn and 7° copy | 215,502 | 224,326 |
+| 20° wall, 13° turn and 7° copy | 216,404 | 225,235 |
+
+With exact angles on both sides the 3 degree join took 65.9 million units, and
+both refused for work at 1 degree.
+
+Bosses with 3 degree walls on a ring, joined to the disc they stand on:
+
+| Ring | Work |
+| --- | --- |
+| 3 rounded bosses, 120° apart | 5,102,676 |
+| 10 rounded bosses, 36° apart | 52,536,040 |
+| 20 round bosses, 18° apart | 7,490,700 |
+
+The join of ten rounded bosses is one step of 52 million units, over the
+application's 20 million for one step. OpenCASCADE 8.0.1 reads all 19 files of
+this section as one valid solid each, of the closed-form volume within 7 parts
+in 10^15.
 
 Twenty bosses with corners, joined to their disc, refuse for work with straight
 walls and with sloped ones alike, after the same 98 million units in the join. The

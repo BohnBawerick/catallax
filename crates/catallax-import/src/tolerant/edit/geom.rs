@@ -363,6 +363,36 @@ impl<const D: usize> Spline<D> {
             weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
         }
     }
+    /// The curve carried on straight past its ends to cover a range.
+    pub fn carried_to(&self, range: [f64; 2]) -> Self {
+        let mut out = self.clone();
+        let p = self.degree;
+        let [low, high] = self.domain();
+        let steps = |t: f64, end: f64| -> Vec<[f64; D]> {
+            let (q, d) = self.at(end);
+            (1..=p)
+                .map(|j| (t - end) * j as f64 / p as f64)
+                .map(|s| std::array::from_fn(|k| q[k] + d[k] * s))
+                .collect()
+        };
+        if range[1] > high {
+            out.knots.pop();
+            out.knots.extend(vec![range[1]; p + 1]);
+            out.controls.extend(steps(range[1], high));
+            if let Some(w) = &mut out.weights {
+                w.extend(vec![w[w.len() - 1]; p]);
+            }
+        }
+        if range[0] < low {
+            out.knots.splice(..1, vec![range[0]; p + 1]);
+            out.controls
+                .splice(..0, steps(range[0], low).into_iter().rev());
+            if let Some(w) = &mut out.weights {
+                w.splice(..0, vec![w[0]; p]);
+            }
+        }
+        out
+    }
     /// The distinct knots inside a range, with its ends.
     pub fn breaks(&self, range: [f64; 2]) -> Vec<f64> {
         let mut out = vec![range[0]];
@@ -1006,12 +1036,183 @@ impl Patch {
             out
         })
     }
+    /// The patch carried on past every border it does not close at, by a length.
+    pub fn carried_on(&self, by: f64) -> Self {
+        let closed = self.closed();
+        let mut out = Self {
+            samples: Samples::default(),
+            ..self.clone()
+        };
+        for i in (0..2).filter(|i| !closed[*i]) {
+            for end in 0..2 {
+                if let Some(longer) = out.carried(i, end, by) {
+                    out = longer;
+                }
+            }
+        }
+        out
+    }
+    /// One border of a patch carried on. Within half of the last span the
+    /// patch's own polynomials go on, so a round wall stays round. Farther out
+    /// they swing, and the patch goes on straight in its tangent planes.
+    /// `None` where the border is one point, or the knots do not end there.
+    fn carried(&self, i: usize, end: usize, by: f64) -> Option<Self> {
+        let p = self.degree[i];
+        // The rows of controls along the direction, the border last.
+        let own = |a: usize, b: usize| {
+            let (c, w) = (
+                self.controls[a][b],
+                self.weights.as_ref().map_or(1.0, |w| w[a][b]),
+            );
+            [c[0] * w, c[1] * w, c[2] * w, w]
+        };
+        let count = [self.controls.len(), self.controls[0].len()];
+        let mut rows: Vec<Vec<[f64; 4]>> = (0..count[i])
+            .map(|k| {
+                (0..count[1 - i])
+                    .map(|j| if i == 0 { own(k, j) } else { own(j, k) })
+                    .collect()
+            })
+            .collect();
+        let mut knots = self.knots[i].clone();
+        let turn = |knots: &mut Vec<f64>, rows: &mut Vec<Vec<[f64; 4]>>| {
+            knots.reverse();
+            knots.iter_mut().for_each(|k| *k = -*k);
+            rows.reverse();
+        };
+        if end == 0 {
+            turn(&mut knots, &mut rows);
+        }
+        let n = rows.len();
+        let b = knots[n];
+        if p == 0 || knots[n + p] > b || knots[n - 1] >= b {
+            return None;
+        }
+        let last = b - knots[n - 1];
+        let slope = |j: usize| -> [f64; 4] {
+            std::array::from_fn(|k| (rows[n - 1][j][k] - rows[n - 2][j][k]) * p as f64 / last)
+        };
+        let speeds: Vec<f64> = (0..rows[0].len())
+            .map(|j| {
+                let (a, d) = (rows[n - 1][j], slope(j));
+                let v: V = std::array::from_fn(|k| (d[k] - a[k] / a[3] * d[3]) / a[3]);
+                norm(v)
+            })
+            .collect();
+        let speed = speeds.iter().sum::<f64>() / speeds.len() as f64;
+        if speed * last < 1e-9 {
+            return None;
+        }
+        let h = by / speed;
+        let natural = || -> Option<Vec<Vec<[f64; 4]>>> {
+            (h <= 0.5 * last).then_some(())?;
+            let more: Vec<Vec<[f64; 4]>> = (1..=p)
+                .map(|high| {
+                    (0..rows[0].len())
+                        .map(|j| {
+                            let s = n - 1;
+                            let mut d: Vec<[f64; 4]> =
+                                (0..=p).map(|k| rows[s - p + k][j]).collect();
+                            for r in 1..=p {
+                                let t = if r <= high { b + h } else { b };
+                                for k in (r..=p).rev() {
+                                    let (from, to) = (knots[s + k - p], knots[s + 1 + k - r]);
+                                    let a = (t - from) / (to - from);
+                                    d[k] = std::array::from_fn(|c| {
+                                        (1.0 - a) * d[k - 1][c] + a * d[k][c]
+                                    });
+                                }
+                            }
+                            d[p]
+                        })
+                        .collect()
+                })
+                .collect();
+            let fair = more.iter().all(|row| {
+                row.iter()
+                    .zip(&rows[n - 1])
+                    .all(|(c, e)| c[3] > 0.25 * e[3] && c[3] < 4.0 * e[3])
+            });
+            fair.then_some(more)
+        };
+        let more = natural().unwrap_or_else(|| {
+            // The weights go on level, which only changes how fast the
+            // parameter runs.
+            let (mut rise, mut all) = (0.0, 0.0);
+            for j in 0..rows[0].len() {
+                rise += slope(j)[3];
+                all += rows[n - 1][j][3];
+            }
+            let level = rise / all;
+            (1..=p)
+                .map(|k| {
+                    let s = h * k as f64 / p as f64;
+                    (0..rows[0].len())
+                        .map(|j| {
+                            let (a, d) = (rows[n - 1][j], slope(j));
+                            std::array::from_fn(|c| a[c] + s * (d[c] - level * a[c]))
+                        })
+                        .collect()
+                })
+                .collect()
+        });
+        if more.iter().flatten().any(|c| c[3] <= 0.0) {
+            return None;
+        }
+        rows.extend(more);
+        knots.truncate(n + p);
+        knots.extend(std::iter::repeat_n(b + h, p + 1));
+        if end == 0 {
+            turn(&mut knots, &mut rows);
+        }
+        let at = |a: usize, b: usize| if i == 0 { rows[a][b] } else { rows[b][a] };
+        let count = if i == 0 {
+            [rows.len(), count[1]]
+        } else {
+            [count[0], rows.len()]
+        };
+        let net = |f: &dyn Fn([f64; 4]) -> V| -> Vec<Vec<V>> {
+            (0..count[0])
+                .map(|a| (0..count[1]).map(|b| f(at(a, b))).collect())
+                .collect()
+        };
+        let mut all = self.knots.clone();
+        all[i] = knots;
+        Some(Self {
+            degree: self.degree,
+            knots: all,
+            controls: net(&|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]),
+            weights: self.weights.as_ref().map(|_| {
+                (0..count[0])
+                    .map(|a| (0..count[1]).map(|b| at(a, b)[3]).collect())
+                    .collect()
+            }),
+            samples: Samples::default(),
+        })
+    }
     /// A box round the patch over a range of its parameters.
     pub fn bounds_over(&self, range: [[f64; 2]; 2]) -> Bounds {
         let mut out = Bounds::EMPTY;
         for cell in self.cells() {
-            if (0..2).all(|i| cell.part[i][0] <= range[i][1] && cell.part[i][1] >= range[i][0]) {
-                out.join(&cell.bounds);
+            // Only the part of the piece in the range counts: a small face on
+            // a large patch has a small box.
+            let part: [[f64; 2]; 2] = std::array::from_fn(|i| {
+                [
+                    cell.part[i][0].max(range[i][0]),
+                    cell.part[i][1].min(range[i][1]),
+                ]
+            });
+            if part.iter().any(|[from, to]| from > to) {
+                continue;
+            }
+            let spans = std::array::from_fn(|i| {
+                let last = self.knots[i].len() - self.degree[i] - 2;
+                (self.degree[i]..last)
+                    .find(|s| cell.part[i][0] < self.knots[i][s + 1])
+                    .unwrap_or(last)
+            });
+            for c in self.net(spans, part).into_iter().flatten() {
+                out.take(c);
             }
         }
         out
@@ -2575,6 +2776,78 @@ impl Surface {
                 )
             }
         }
+    }
+
+    /// Points whose hull holds a part of the surface that no break crosses, in
+    /// rows along the second parameter, each as long as the number told.
+    pub fn hull(&self, part: Part) -> Option<(Vec<V>, usize)> {
+        let (net, long, _) = self.net(part)?;
+        let flat = |c: [f64; 4]| [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
+        Some((net.into_iter().map(flat).collect(), long))
+    }
+
+    /// The controls of a part of the surface that no break crosses, in
+    /// homogeneous coordinates and in rows along the second parameter, each as
+    /// long as the number told. A turn about an axis has the point where its
+    /// end tangents meet as its middle control. Whether they are the controls
+    /// of one rational Bezier patch, and not of a row of them.
+    pub fn net(&self, part: Part) -> Option<(Vec<[f64; 4]>, usize, bool)> {
+        let [[u0, u1], [v0, v1]] = part;
+        let arc = |x: f64, r: f64| -> Vec<[f64; 4]> {
+            let half = 0.5 * (v1 - v0);
+            [(v0, 1.0), (v0 + half, libm::cos(half)), (v1, 1.0)]
+                .map(|(t, w)| [x * w + r * libm::cos(t), 0.0, r * libm::sin(t), w])
+                .to_vec()
+        };
+        // The part's profile in the frame, where the turn starts.
+        let mut one = true;
+        let (f, profile) = match self {
+            Self::Plane(f) => {
+                let all = [[u0, v0], [u0, v1], [u1, v0], [u1, v1]];
+                let all = all.map(|[x, y]| f.point([x, y, 0.0]));
+                return Some((all.map(|p| [p[0], p[1], p[2], 1.0]).to_vec(), 2, true));
+            }
+            Self::Patch(p) => {
+                let spans = std::array::from_fn(|i| {
+                    let middle = 0.5 * (part[i][0] + part[i][1]);
+                    let count = p.knots[i].len() - p.degree[i] - 1;
+                    span(p.degree[i], &p.knots[i], count, middle)
+                });
+                let net = p.net4(spans, part);
+                let long = net[0].len();
+                return Some((net.into_iter().flatten().collect(), long, true));
+            }
+            Self::Cylinder { f, r } => (f, [v0, v1].map(|v| [*r, 0.0, v, 1.0]).to_vec()),
+            Self::Cone { f, r, slope } => {
+                let at = |v: f64| [r + v * slope, 0.0, v, 1.0];
+                (f, [v0, v1].map(at).to_vec())
+            }
+            Self::Sphere { f, r } => (f, arc(0.0, *r)),
+            Self::Torus { f, major, minor } => (f, arc(*major, *minor)),
+            Self::Revolution { curve, f, .. } => {
+                let pieces = super::bound::pieces(curve, [v0, v1])?;
+                one = pieces.len() == 1;
+                let own = |c: [f64; 4]| {
+                    let l = f.local([c[0] / c[3], c[1] / c[3], c[2] / c[3]]);
+                    [l[0] * c[3], l[1] * c[3], l[2] * c[3], c[3]]
+                };
+                (f, pieces.into_iter().flatten().map(own).collect())
+            }
+        };
+        let half = 0.5 * (u1 - u0);
+        if half >= 1.5 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(3 * profile.len());
+        for (t, own) in [(u0, 1.0), (u0 + half, libm::cos(half)), (u1, 1.0)] {
+            let (s, c) = libm::sincos(t);
+            for [x, y, z, w] in &profile {
+                let l = [c * x - s * y, s * x + c * y, own * z];
+                let (p, w) = (f.vector(l), own * w);
+                out.push([p[0] + w * f.o[0], p[1] + w * f.o[1], p[2] + w * f.o[2], w]);
+            }
+        }
+        Some((out, profile.len(), one))
     }
 
     /// How far the gradient of the distance from this surface may turn between

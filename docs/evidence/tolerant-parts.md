@@ -24,7 +24,7 @@ A review of the first version found ten faults, six of them wrong solids reporte
 | What if two walls touch? | Things that stay within 0.000002 mm of each other over a stretch have one contact there and share no curve. Edges and surfaces use the same distance. | |
 | What if the edges of two faces touch? | They share one corner, at the point where they are nearest: a little beside it they would meet again with no corner. A closed edge whose only corner is the touch gets a second one. Two boundaries of a face may meet only at a corner they share. | Hoffmann, chapter 2; OpenCASCADE's `BRepCheck_Face::IntersectWires` holds files to the same rule |
 | What if a body touches itself along an edge or at a corner? | Each wedge of material gets its own copy. | Hoffmann, *Geometric and Solid Modeling*, 1989, chapter 2 |
-| May a fillet's strip go past other faces? | The strip is intersected with every face it can reach. A hollow it breaks into is taken out before and cut again after. Any other face it goes through refuses it. | |
+| May a fillet's strip go past other faces? | It takes the place of the part of the boundary that its curves cut off, whatever faces that has, a hollow's too ([fillets and chamfers](tolerant-blends.md)). | |
 | Whose is a hollow? | It belongs to the innermost shell round it, among the shells of its own body in the file. One line says where one point of a shell is. The whole shell is there when none of its faces runs through a face of the other shell, which the search for shared curves proves or refuses. | the Jordan-Brouwer theorem |
 | What if the bodies of a file run into each other? | A tool joins the bodies it meets itself, whatever their order. The others stay as they are. | |
 | Which way out is a face, and what does an edge cover? | Every kind of curve and surface goes through the statement the display uses too ([opening](open-every-body.md)). | ISO 10303-42 |
@@ -76,7 +76,7 @@ On the version that was reviewed, 18 of the 82 results of the first family that 
 
 ## The 422 public files
 
-Each file took two cuts, a slot through the whole part, a boss, a mirrored copy, a row of three, and up to five fillets and five chamfers, at the default allowance of 20 million. Only fillets and chamfers that OpenCASCADE completes were tried. 386 files open with a tolerance, and 36 open exact and take the exact steps as before.
+Each file took two cuts, a slot through the whole part, a boss, a mirrored copy, a row of three, and up to five fillets and five chamfers, at the default allowance of 20 million. Only fillets and chamfers that OpenCASCADE completes were tried. 386 files open with a tolerance, and 36 open exact and take the exact steps as before. The rows for fillets and chamfers are the count before [strips became sheets](tolerant-blends.md).
 
 | Step | Tried | Built | Refused | Files that take it | Built before the review |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -148,7 +148,7 @@ Of the 25, 12 are turned parts that OpenCASCADE reads differently as they come, 
 - **A face in two parts** is written as one face with two boundaries round it, and refused.
 - **A rim circle that dips into a bore** by less than 0.000002 mm is refused. The rule above is built for straight edges and for shared curves that are lines or circles.
 
-- **Fillets and chamfers.** OpenCASCADE builds a valid body for 238 of the 316 refused fillets and 266 of the 360 refused chamfers, so most of these refusals are limits of this construction and not of the shape. 73 of the chamfers are on exact parts, where picking the edge nearest a point is not supported. In 212 refusals the strip does not end cleanly: it does not reach the face at its end, misses the edge beside it, or meets the next strip at an angle.
+- **Fillets and chamfers.** 99 are refused on the public files ([what is left](tolerant-blends.md#what-is-left)).
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Faces that keep within a touch of each other** over a strip, a band or an area are one contact at any size. What is still refused is a pair whose curves leave or cross each other at so small an angle that their corners cannot be told apart.
 - **A line along which two walls touch is no edge** unless it is already an edge of one of them, as a seam is. The rims get their shared corners, OpenCASCADE reads the body as valid, and the mesh is closed. OpenCASCADE's own cut splits both walls along such a line.
@@ -157,7 +157,6 @@ Of the 25, 12 are turned parts that OpenCASCADE reads differently as they come, 
 
 ## Next steps
 
-- **Mitred strips.** Neighbouring strips should end on each other at a small corner. That covers most of the runs that stop short and the refusals at small corners.
 - **`boolean_tolerant` can go.** It cuts Catallax's own fitted bodies and is about 9,300 lines with its fillets. It refuses intersections, numerical tools and unions with a tool of several lumps, and this Boolean takes all three. Two things have to move first. Its results carry a gap proved over each whole edge, so [`edge_proof`](../../crates/catallax-topology/src/numerical/edge_proof.rs) has to read an `EditSolid`. And bend, twist and the numerical STEP writer read a `NumericalBody`, which this one does not make. `catallax-boolean/src/numerical.rs` would go with it.
 - **One binary64 geometry.** The [reader that opens every body](open-every-body.md) states every curve and surface, and this one takes them from it. Both still evaluate them and find nearest points, by the same method.
 - **Split** is this Boolean with a half space, keeping either side.

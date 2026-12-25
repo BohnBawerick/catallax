@@ -8,7 +8,9 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
 use super::chart::{Chart, Side};
-use super::geom::{Bounds, Curve, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit};
+use super::geom::{
+    Bounds, Curve, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {
@@ -242,7 +244,11 @@ impl<'a> Read<'a> {
                 (u.edge, Arc::clone(&e.curve), e.range)
             });
             let sides = uses().map(|u| (u.edge, u.forward)).collect();
-            Chart::new(&self.solid.faces[face], pieces, sides)
+            let corners = |edge: usize| {
+                let ends = self.solid.edges[edge].ends;
+                ends.map(|v| (v, self.solid.vertices[v].tol))
+            };
+            Chart::new(&self.solid.faces[face], pieces, sides, &corners)
         })
     }
 
@@ -300,10 +306,14 @@ impl<'a> Read<'a> {
         }
         let foot = self.solid.edges[first.edge].curve.point(near.t);
         // This close, the point is on the left of the nearest edge or on its
-        // right. Two edges that meet at the nearest vertex count together.
+        // right. Two edges that meet at the nearest vertex count together,
+        // however loosely they meet there.
+        let corner = |near: &Near, u: &Use| near.end.map(|k| self.solid.edges[u.edge].ends[k]);
+        let own = corner(&near, &first);
         let mut left = [0.0; 3];
         for (other, u) in &found {
-            let same = other.gap - near.gap <= 1e-9 + 1e-7 * near.gap;
+            let meets = own.is_some() && corner(other, u) == own;
+            let same = meets || other.gap - near.gap <= 1e-9 + 1e-7 * near.gap;
             if !same || (near.end.is_none() && other.end.is_some()) {
                 continue;
             }
@@ -315,7 +325,7 @@ impl<'a> Read<'a> {
                 t = mul(t, -1.0);
             }
             let at = e.curve.point(other.t);
-            if dist(at, foot) > 1e-6 {
+            if !meets && dist(at, foot) > 1e-6 {
                 continue;
             }
             let side = f.surface.foot(at, None).normal;
@@ -332,21 +342,6 @@ impl<'a> Read<'a> {
         } else {
             Place::Out
         }
-    }
-
-    /// Whether all boundaries of a face bound one part of it. One that a change
-    /// left outside another bounds nothing.
-    pub fn is_one_part(&self, face: usize) -> bool {
-        let loops = &self.solid.faces[face].loops;
-        let cycles: Vec<Vec<Side>> = loops
-            .iter()
-            .map(|row| row.iter().map(|u| (u.edge, u.forward)).collect())
-            .collect();
-        loops.len() < 2
-            || self
-                .chart(face)
-                .groups(&cycles)
-                .is_some_and(|group| group.iter().all(|g| *g == group[0]))
     }
 
     /// Points inside a face, those with the most room first.
@@ -547,6 +542,40 @@ pub(crate) fn rays() -> impl Iterator<Item = V> {
     .filter_map(unit)
 }
 
+/// The parameters of a patch that a face on it can reach.
+pub(super) fn patch_range(
+    solid: &Solid,
+    chords: &[Chords],
+    face: &Face,
+    p: &Patch,
+) -> [[f64; 2]; 2] {
+    // Between borders, a face lies within the parameters of its
+    // boundary. Where the patch closes on itself it may go round.
+    let (closed, domain) = (p.closed(), p.domain());
+    let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for u in face.loops.iter().flatten() {
+        let mut seed = None;
+        for q in &chords[u.edge].p {
+            // The last foot leads to the next along one edge.
+            let tol = solid.edges[u.edge].tol;
+            let uv = face.surface.foot_on(*q, seed, tol).uv;
+            seed = Some(uv);
+            for i in 0..2 {
+                range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
+            }
+        }
+    }
+    for i in 0..2 {
+        let slack = 0.01 * (domain[i][1] - domain[i][0]);
+        range[i] = if closed[i] || range[i][0] > range[i][1] {
+            domain[i]
+        } else {
+            [range[i][0] - slack, range[i][1] + slack]
+        };
+    }
+    range
+}
+
 /// A box round a face: its boundary, and for a curved surface the parts that
 /// bulge past the boundary.
 fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
@@ -579,33 +608,7 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             }
             b
         }
-        Surface::Patch(p) => {
-            // Between borders, a face lies within the parameters of its
-            // boundary. Where the patch closes on itself it may go round.
-            let (closed, domain) = (p.closed(), p.domain());
-            let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-            for u in face.loops.iter().flatten() {
-                let mut seed = None;
-                for q in &chords[u.edge].p {
-                    // The last foot leads to the next along one edge.
-                    let tol = solid.edges[u.edge].tol;
-                    let uv = face.surface.foot_on(*q, seed, tol).uv;
-                    seed = Some(uv);
-                    for i in 0..2 {
-                        range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
-                    }
-                }
-            }
-            for i in 0..2 {
-                let slack = 0.01 * (domain[i][1] - domain[i][0]);
-                range[i] = if closed[i] || range[i][0] > range[i][1] {
-                    domain[i]
-                } else {
-                    [range[i][0] - slack, range[i][1] + slack]
-                };
-            }
-            p.bounds_over(range)
-        }
+        Surface::Patch(p) => p.bounds_over(patch_range(solid, chords, face, p)),
         Surface::Revolution { curve, f, range } => {
             // The curve leaves its chords by no more than their sagitta.
             let sag = 1e-3 * curve.length(*range);
@@ -1156,13 +1159,6 @@ impl Solid {
             }
         }
         Ok(largest)
-    }
-
-    /// Makes what was outside the inside.
-    pub fn turn_over(&mut self) {
-        for face in &mut self.faces {
-            face.turn_over();
-        }
     }
 
     /// Adds another solid's shells beside this one's.

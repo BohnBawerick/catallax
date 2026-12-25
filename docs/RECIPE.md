@@ -1431,7 +1431,7 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 #### 4.18.3 Steps after a part that is not exact
 
-An imported part whose file gives it no exact model still takes the steps after it. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before.
+An imported part whose file gives it no exact model still takes the steps after it. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a fillet or chamfer that has no exact form.
 
 **What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `mirror` and `pattern`, one after another. Split, shell, offset, thicken and draft refuse with `features.tolerant-input`.
 
@@ -1473,7 +1473,23 @@ The rules for boundaries are those OpenCASCADE checks a face by. A result that t
 
 A Boolean is judged on what it made. A face of the result that is written as a face of one of the two bodies is written, entity for entity down to the numbers, is that body's own face. The rules that read one face alone, the first four above, are not asked of it again, so a step is not refused for a face it left alone. The last rule is asked of the whole body. A pattern joins its copies one after another and is judged once, against the first body and every copy.
 
-A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees. Its strip may break into a hollow behind the faces, which then opens. Where it would pass through any other face it refuses.
+**Fillets and chamfers.** A strip runs on from its edge to the next where the two turn by no more than 0.1 radians (5.7 degrees), as in OpenCASCADE. Sharper corners end a run, unless the next edge is chosen too.
+
+| Where | What the strip does |
+|---|---|
+| The contact reaches a smooth edge of its face | It goes on onto the next face. |
+| Two chosen edges meet | The strips end on each other, along the curve their surfaces share. Two that miss each other by no more than 0.005 mm share a corner, and the gap is stored. |
+| Three rounded edges meet, all hollow or none | They end on the ball that touches all three faces. A bevelled corner ends in the curves the bevels share. |
+| A face is narrower than the strip | The strip goes over it, and the face is gone. |
+| A wall stands closer than the strip is wide | The strip goes round it, and the wall goes on down to the strip. |
+| The run ends at open air | The strip runs out over the end. |
+| The run ends at a wall | The strip ends on the wall. |
+| Neither, such as where the faces go on past the edge | The strip ends square to the edge, on a flat piece. |
+| A hollow lies behind the faces | The strip opens it. |
+
+The strips replace the part of the boundary that holds the edges, from contact curve to contact curve. Which part that is follows from the curves alone, however many faces it runs over. Where they do not close round one, no body comes out and the step refuses. Nothing looks for crossings of a strip with the faces it touches along its border, so each such pair is proved clear: away from the border the two do not meet, and beside it, within a quarter of the strip's size, the strip goes no deeper through the face than 0.0001 mm and the tolerance of its own edges. What is not proved is refused.
+
+An opened part with an exact model whose fillet or chamfer has no exact form goes on in the same way, with a stated tolerance. So do the steps after it.
 
 ### 4.19 Mesh import
 

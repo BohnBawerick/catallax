@@ -30,6 +30,7 @@ use super::{
     opened::{BodyView, OpenedStep},
 };
 
+mod apart;
 mod blend;
 mod boolean;
 mod bound;
@@ -44,7 +45,9 @@ mod read;
 mod roots;
 mod section;
 mod series;
+mod sheet;
 mod solid;
+mod strip;
 mod write;
 
 pub use blend::Blend;

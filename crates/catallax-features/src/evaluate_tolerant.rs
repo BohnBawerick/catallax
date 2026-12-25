@@ -238,7 +238,35 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    fn edited_step(
+    /// Whether a step rounds or bevels a body that came from a file the caller
+    /// has opened, by way of any steps.
+    pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
+        let inputs = step.op.inputs();
+        if self.opened.is_empty()
+            || inputs.iter().any(|(id, _)| self.edits.contains_key(*id))
+            || !matches!(
+                step.op,
+                Operation::Fillet { .. } | Operation::Chamfer { .. }
+            )
+        {
+            return false;
+        }
+        let mut wanted: Vec<&StepId> = step.op.inputs().iter().map(|(id, _)| *id).collect();
+        for earlier in recipe.steps.iter().rev() {
+            if !wanted.contains(&&earlier.id) {
+                continue;
+            }
+            if let Operation::ImportStep { file, .. } = &earlier.op
+                && self.opened.contains_key(&file.sha256)
+            {
+                return true;
+            }
+            wanted.extend(earlier.op.inputs().iter().map(|(id, _)| *id));
+        }
+        false
+    }
+
+    pub(super) fn edited_step(
         &mut self,
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,

@@ -233,7 +233,20 @@ pub(super) fn run(
 ) -> Result<Outcome, Refusal> {
     let span = catallax_numbers::OperationSpan::begin("brep", &step.id, step.op.name(), dec);
     let mut changes = Changes::default();
-    let result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
+    let mut result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
+    // The exact steps have no construction for many edges of an opened part.
+    // The part is a solid like any other, so the step goes on within a stated
+    // tolerance, as it does on a part that opened with one.
+    if let (Err(refusal), Some(context)) = (&result, modes.numerical.as_deref_mut())
+        && refusal.undecided().is_none()
+        && context.goes_on_from_file(step, recipe)
+        && context
+            .edited_step(step, inputs.bodies, model, dec)
+            .is_ok_and(|built| built)
+    {
+        changes = Changes::default();
+        result = Ok(Value::Numerical);
+    }
     span.finish(
         dec,
         result.as_ref().err(),

@@ -1484,7 +1484,9 @@ mod tests {
             out.push((format!("face {k} turned over"), turned));
         }
         let mut inside_out = result.clone();
-        inside_out.turn_over();
+        for face in &mut inside_out.faces {
+            face.turn_over();
+        }
         out.push(("inside out".into(), inside_out));
         out.push(("the step lost".into(), target.clone()));
         out.push(("the tool given back".into(), tool.clone()));

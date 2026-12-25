@@ -98,9 +98,9 @@ struct Work<'a> {
 impl<'a> Work<'a> {
     fn new(target: &'a Solid, tool: &'a Solid, dec: &mut Decider) -> Result<Self, Refusal> {
         let reads = [Read::new(target, dec)?, Read::new(tool, dec)?];
-        let mut vertices = target.vertices.clone();
+        let mut vertices = zones(target);
         let start = vertices.len();
-        vertices.extend(tool.vertices.iter().copied());
+        vertices.extend(zones(tool));
         let made = vertices.len();
         let solids = [target, tool];
         let shift = [0, start];
@@ -497,6 +497,92 @@ impl<'a> Work<'a> {
         }
         out
     }
+}
+
+/// The corners of a solid, each with a tolerance that also covers the point at
+/// which its own faces meet.
+///
+/// A corner's tolerance reaches the ends of its edges. Where a corner is loose,
+/// its faces and the lines they share still go on to meet at one point, beside
+/// the corner and possibly farther from it than any edge ends: three square
+/// walls that are each 1 off a corner leave edges that end 1.41 from it, and
+/// meet 1.73 from it. An edge of another body that lies in two of the faces
+/// goes through the third there, and that is the corner and no second one.
+fn zones(solid: &Solid) -> Vec<Vertex> {
+    let mut out = solid.vertices.clone();
+    if out.iter().all(|v| v.tol <= JOIN) {
+        return out;
+    }
+    let mut faces: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); out.len()];
+    let mut beside: Vec<f64> = vec![f64::INFINITY; out.len()];
+    for (i, face) in solid.faces.iter().enumerate() {
+        for u in face.loops.iter().flatten() {
+            let [a, b] = solid.edges[u.edge].ends;
+            faces[a].insert(i);
+            faces[b].insert(i);
+            if a != b {
+                let long = dist(solid.vertices[a].p, solid.vertices[b].p);
+                beside[a] = beside[a].min(long);
+                beside[b] = beside[b].min(long);
+            }
+        }
+    }
+    for (i, v) in out.iter_mut().enumerate().filter(|(_, v)| v.tol > JOIN) {
+        let surfaces = faces[i].iter().map(|face| &*solid.faces[*face].surface);
+        // Not half way to the next corner: that one is another place.
+        if let Some(p) = common_point(surfaces.collect(), v.p)
+            && dist(p, v.p) < 0.5 * beside[i]
+        {
+            v.tol = v.tol.max(dist(p, v.p));
+        }
+    }
+    out
+}
+
+/// The point nearest another at which surfaces meet: Gauss-Newton steps on
+/// their distances, each the shortest that does. `None` where they come to no
+/// common point.
+fn common_point(surfaces: Vec<&Surface>, start: V) -> Option<V> {
+    let mut p = start;
+    for _ in 0..20 {
+        let mut rows = [[0.0; 3]; 3];
+        let mut rhs = [0.0; 3];
+        for surface in &surfaces {
+            let foot = surface.foot(p, None);
+            if foot.border {
+                return None;
+            }
+            for i in 0..3 {
+                rhs[i] -= foot.normal[i] * foot.signed;
+                for (j, x) in rows[i].iter_mut().enumerate() {
+                    *x += foot.normal[i] * foot.normal[j];
+                }
+            }
+        }
+        // Along what the surfaces share there is nothing to say.
+        for (i, row) in rows.iter_mut().enumerate() {
+            row[i] += 1e-9;
+        }
+        let step = solve(rows, rhs)?;
+        p = super::geom::add(p, step);
+        if norm(step) <= 1e-3 * JOIN {
+            let far = |s: &&Surface| s.foot(p, None).signed.abs();
+            return (surfaces.iter().map(far).fold(0.0, f64::max) <= JOIN).then_some(p);
+        }
+    }
+    None
+}
+
+/// Three equations in three unknowns.
+fn solve(m: [[f64; 3]; 3], rhs: V) -> Option<V> {
+    let columns = [
+        super::geom::cross(m[1], m[2]),
+        super::geom::cross(m[2], m[0]),
+        super::geom::cross(m[0], m[1]),
+    ];
+    let det = dot(m[0], columns[0]);
+    (det.abs() > 0.0)
+        .then(|| std::array::from_fn(|i| (0..3).map(|k| columns[k][i] * rhs[k]).sum::<f64>() / det))
 }
 
 /// Whether a stretch of a curve that keeps near a surface lies in it. A curve

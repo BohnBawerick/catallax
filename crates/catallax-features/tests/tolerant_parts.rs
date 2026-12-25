@@ -1356,6 +1356,52 @@ fn walls_that_touch_are_drawn_closed() {
     }
 }
 
+/// A part with a loose corner against its own copy, moved or mirrored so that
+/// walls of the two lie in each other and the loose corner of one is on an edge
+/// or a wall of the other. The corner is one place, however far from it its
+/// walls meet.
+#[test]
+fn a_loose_part_joins_its_own_copy() {
+    let mut wrong = Vec::new();
+    for (which, bytes) in [("numerical", NUMERICAL), ("sampled", SAMPLED)] {
+        let opened = part(bytes).opened;
+        let id = StepId::new("part").unwrap();
+        let dec = &mut Decider::default();
+        let part = EditSolid::of_opened(&opened, &id, None, dec).unwrap();
+        for (k, at) in [
+            [8.0, 0.0, 0.0],
+            [-8.0, 0.0, 0.0],
+            [0.0, 7.0, 0.0],
+            [0.0, -7.0, 0.0],
+            [0.0, 0.0, 2.5],
+            [0.0, 0.0, -2.5],
+            [8.0, 7.0, 0.0],
+            [-8.0, 0.0, 2.5],
+            [0.0, 0.0, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let copy = part.placed(STILL, at, &Clone::clone);
+            for kind in [
+                BooleanKind::Unite,
+                BooleanKind::Subtract,
+                BooleanKind::Intersect,
+            ] {
+                let lines = Random(k as u64 + 1).lines(200);
+                let why = match part.boolean(&copy, kind, dec) {
+                    Ok(result) => wrong_line([&part, &copy, &result], kind, &lines),
+                    // The part without itself.
+                    Err(refusal) if refusal.code == "tolerant.empty" && k == 8 => None,
+                    Err(refusal) => Some(format!("{refusal:?}")),
+                };
+                wrong.extend(why.map(|why| format!("{which} {at:?} {kind:?}: {why}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A tool far smaller than the wall it stands in is cut all the same: no row
 /// of points over the wall has to find it. Balls and a ring on rods up to a
 /// thousand times their size, cut out and added, judged along lines through

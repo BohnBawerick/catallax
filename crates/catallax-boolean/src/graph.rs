@@ -2187,10 +2187,18 @@ fn face_pair(
         return Ok(());
     }
     // A trimmed corner cone is a small part of its support, whose sections are
-    // the dearest to solve and to cut. Ask first whether the faces can meet.
-    if [sa, sb]
-        .iter()
-        .any(|s| matches!(model.geom().surface(*s), catallax_shapes::Surface::Cone(_)))
+    // the dearest to solve and to cut. Ask first whether the faces can meet. A
+    // plane cuts a rational cone in a conic at less than the question costs.
+    let [mut cone, mut plane] = [false; 2];
+    for surface in [sa, sb] {
+        match model.geom().surface(surface) {
+            catallax_shapes::Surface::Cone(_) => cone = true,
+            catallax_shapes::Surface::Plane(_) => plane = true,
+            _ => {}
+        }
+    }
+    if cone
+        && (algebraic || !plane)
         && !pass.pairs.contains_key(&(sa, sb))
         && pass.trimmed.boxes_miss(model, fa, fb, dec)
     {

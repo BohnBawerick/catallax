@@ -12,9 +12,9 @@
 //! that has none. Boxes strictly apart along any axis of any frame prove the
 //! solids apart by at least the boxes' gap. A part turned by a rational rotation keeps its
 //! side faces' normals rational, and its box in their frame is tight where
-//! its box in the model axes is not. The clash search runs it only where
-//! the search without it spends the request ([`super::arrangement`]), so a
-//! pair that search answers keeps its answer and work.
+//! its box in the model axes is not. A relation query asks for it as soon as
+//! the boxes in the model axes meet, before any Boolean. Solids whose planar
+//! faces all lie along the model axes have no other frame and pay nothing.
 
 mod passage;
 pub(super) use passage::passage;

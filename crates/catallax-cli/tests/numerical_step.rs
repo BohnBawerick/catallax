@@ -1696,3 +1696,28 @@ fn assert_written_record(numerical: &Value, cap: &str) {
     }
     assert!(written["levers"]["reach_mm"].as_f64().unwrap() > 0.0);
 }
+
+/// A fitted answer names the angles it does not build as asked, like an exact
+/// one. The skew hole makes the answer fitted; the post beside it is sloped.
+#[test]
+fn a_fitted_answer_states_the_angles_it_does_not_build_as_asked() {
+    let dir = std::env::temp_dir().join(format!("catallax-verify-angles-{}", std::process::id()));
+    let mut recipe = collar_with_skew_hole("2");
+    let steps = recipe["steps"].as_array_mut().unwrap();
+    let before = steps.len() - 1;
+    steps.splice(
+        before..before,
+        [
+            json!({"id":"foot","op":"sketch",
+                "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+                "loops":[[{"kind":"circle","id":"c","centre":["0","0"],"radius":"6"}]]}),
+            json!({"id":"post","op":"extrude_tapered","profile":"foot","distance":"4","angle":"3"}),
+        ],
+    );
+    let manifest = answer_recipe(recipe, &dir, 100_000_000)["manifest"].clone();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+    assert_eq!(manifest["status"], "answered", "{manifest}");
+    assert_eq!(manifest["built_angles"][0]["step"], "post", "{manifest}");
+    assert_eq!(manifest["built_angles"][0]["asked_degrees"], "3");
+}

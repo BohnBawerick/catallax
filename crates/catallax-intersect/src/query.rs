@@ -806,17 +806,17 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
                 ..
             },
         ) => {
-            // Equal circles share a centre. Ask that first: proving the equal
-            // radii of far copies equal is the dear part.
-            if plainly_apart(&a, &b) {
-                return Outcome::Proven(Apart);
-            }
             if !known(FactKind::Coaxial, dec) {
                 match sign(&na.cross(&nb).norm_squared(), dec) {
                     Ok(Sign::Zero) => {}
                     Ok(_) => return Outcome::Proven(Apart),
                     Err(error) => return error.outcome(),
                 }
+            }
+            // Equal circles share a centre. Ask that before the radii: proving
+            // those of far copies equal is the dear part.
+            if plainly_apart(&a, &b) {
+                return Outcome::Proven(Apart);
             }
             match equal_dimensions(&ra, &rb, dec) {
                 Outcome::ProvenCoincident(_) if known(FactKind::Concentric, dec) => zero(),

@@ -27,6 +27,14 @@ impl Origin {
     pub fn key(&self) -> String {
         serde_json::to_string(self).expect("an origin always serialises")
     }
+
+    /// Whether this name, as a recipe saved it, means the face `origin` names.
+    /// A mesh import once called its whole surface `mesh`. That name still
+    /// means every face of the import, also inside the name of a copy, a wall,
+    /// an edge or a corner made from one.
+    pub fn names(&self, origin: &Origin) -> bool {
+        self.step == origin.step && self.role.names(&origin.role)
+    }
 }
 
 impl Ord for Origin {
@@ -128,13 +136,15 @@ pub enum Role {
     Surface,
     /// The blend surface of a smooth blend.
     Smooth,
-    /// A face of an imported STEP or IGES body.
+    /// A face of an imported STEP, IGES or mesh body.
     Imported {
-        /// The face's entity name in the imported file: `"#1234"` for STEP,
-        /// the directory-entry sequence number `"D17"` for IGES.
+        /// The face's name in the imported file: the entity name `"#1234"`
+        /// for STEP, the directory-entry sequence number `"D17"` for IGES and
+        /// `"t42"` for a mesh, after the face's first triangle, counted from 0.
         key: String,
     },
-    /// The surface of an imported mesh.
+    /// Every face of an imported mesh. No face is made with this role: older
+    /// recipes refer to the whole surface by it.
     Mesh,
     /// The face a split leaves on its plane.
     Cut,
@@ -172,6 +182,30 @@ impl Role {
             Role::Mesh => "mesh",
             Role::Cut => "cut",
             Role::Fill { .. } => "fill",
+        }
+    }
+
+    /// [`Origin::names`] for two roles of one step.
+    fn names(&self, role: &Role) -> bool {
+        use Role as R;
+        match (self, role) {
+            (R::Mesh, R::Imported { .. }) => true,
+            (
+                R::Copy { instance, of },
+                R::Copy {
+                    instance: k,
+                    of: made,
+                },
+            ) => instance == k && of.names(made),
+            (R::Inner { of }, R::Inner { of: made })
+            | (R::Offset { of }, R::Offset { of: made }) => of.names(made),
+            (R::Blend { edge }, R::Blend { edge: made })
+            | (R::Bevel { edge }, R::Bevel { edge: made })
+            | (R::Round { edge }, R::Round { edge: made })
+            | (R::Rim { edge }, R::Rim { edge: made }) => edge.names(made),
+            (R::Corner { vertex }, R::Corner { vertex: made })
+            | (R::RoundCorner { vertex }, R::RoundCorner { vertex: made }) => vertex.names(made),
+            _ => self == role,
         }
     }
 }
@@ -249,6 +283,12 @@ impl EdgeName {
     pub fn between(&self) -> &[Origin; 2] {
         &self.between
     }
+
+    /// Whether this name, as a recipe saved it, means the edge `edge` names.
+    pub fn names(&self, edge: &EdgeName) -> bool {
+        let ([a, b], [x, y]) = (self.between(), edge.between());
+        (a.names(x) && b.names(y)) || (a.names(y) && b.names(x))
+    }
 }
 
 #[derive(Deserialize)]
@@ -291,6 +331,15 @@ impl VertexName {
     pub fn faces(&self) -> &[Origin] {
         &self.faces
     }
+
+    /// Whether this name, as a recipe saved it, means the vertex `vertex`
+    /// names: each origin of one means one of the other's.
+    pub fn names(&self, vertex: &VertexName) -> bool {
+        let (saved, made) = (self.faces(), vertex.faces());
+        saved.len() == made.len()
+            && saved.iter().all(|a| made.iter().any(|b| a.names(b)))
+            && made.iter().all(|b| saved.iter().any(|a| a.names(b)))
+    }
 }
 
 #[derive(Deserialize)]
@@ -321,7 +370,11 @@ pub struct OriginPattern {
 impl OriginPattern {
     /// True when `origin` matches.
     pub fn matches(&self, origin: &Origin) -> bool {
-        self.step == origin.step && self.role.as_ref().is_none_or(|r| *r == origin.role)
+        self.step == origin.step
+            && self
+                .role
+                .as_ref()
+                .is_none_or(|role| role.names(&origin.role))
     }
 }
 

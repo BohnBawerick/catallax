@@ -67,7 +67,7 @@ The [tolerance and proof rules](ARCHITECTURE.md#tolerance-and-proof) apply to ea
 
 A body is a solid: a bounded closed set `S` in space that is the closure of its interior. Set operations are regularised: `A ∪* B` is the closure of the interior of `A ∪ B`, and likewise for `−` and `∩`. The empty set is a valid body. Its result is the empty body, not a refusal.
 
-Each definition below defines the point set `S` the step makes. The face structure is the maximal one on its boundary, as in the B-rep half's contract (ND6): no edge separates two faces on the same surface with the same sense. Two bounded exceptions. A fillet rail that touches a countersink mouth at an isolated point cuts a cap off the plane beside that contact, because a maximal face would pass through the contact vertex twice. Each cap keeps the plane's names. An imprint keeps the edges it cuts into faces (section 4.23). Each face carries the names of section 3.
+Each definition below defines the point set `S` the step makes. The face structure is the maximal one on its boundary, as in the B-rep half's contract (ND6): no edge separates two faces on the same surface with the same sense. There are three bounded exceptions. A fillet rail that touches a countersink mouth at an isolated point cuts a cap off the plane beside that contact, because a maximal face would pass through the contact vertex twice. Each cap keeps the plane's names. An imprint keeps the edges it cuts into faces (section 4.23). A mesh Boolean and a decimation keep the edge between two imported faces that meet in one plane (sections 4.21 and 4.22). Each face carries the names of section 3.
 
 Agreement between the kernels is agreement on the set and on the names. The B-rep's boundary must be the boundary of `S`. The field must be negative inside `S`, positive outside and zero on its boundary. It need not be the true signed distance, except where a definition reads distance values: offset, shell, thicken, smooth blend and graded features. At every boundary point away from edges, both kernels must report the same origin set.
 
@@ -210,8 +210,8 @@ Each operation's section lists the roles it makes. All of them:
 | `beams` | lattice | none |
 | `surface` | gyroid | none |
 | `smooth` | smooth blend | none |
-| `imported` | STEP import | `key` |
-| `mesh` | mesh import | none |
+| `imported` | STEP, IGES and mesh import | `key` |
+| `mesh` | none; in a reference, every face of a mesh import | none |
 | `cut` | split | none |
 | `fill` | fill | `segment`, absent for a face filled again in a body |
 
@@ -1472,7 +1472,7 @@ A fillet or chamfer runs on from its edge to the next where the two go on smooth
 
 **Definition.** The closed, oriented triangle mesh bounds a polyhedron, and the solid is the region it encloses, placed by `pose` after `scale`. Every coordinate in the file is a binary or decimal number, which is an exact rational. PRD section 7 describes the reconstruction route: an AI model writes ordinary recipe steps from the mesh, and the app measures the deviation. The import step stays as the reference that deviation is measured from.
 
-**Names.** `mesh`, one origin for the whole surface.
+**Names.** `imported`, one origin for each planar face. Edge-connected coplanar triangles make one face, and its `key` is `t` and the number of its first triangle in the file, counted from 0, such as `t42`. The file is fixed by its hash, so the key is too. A region whose boundary passes a vertex twice is built triangle by triangle, each with its own key. Recipes saved while the whole surface had one origin refer to it by the role `mesh`. That role still matches every face of the import, also inside the origin of a copy, an inner wall, an edge or a corner made from one.
 
 **Impossible.** A mesh that is not closed or not consistently oriented. Triangles that cross. `scale <= 0`.
 
@@ -1549,7 +1549,7 @@ Version 5 adds `mesh_boolean`: the union, difference or intersection of two clos
 
 **Definition.** The region is the one `boolean` defines for the same two solids (section 4.4). The result's surface is made of pieces of the operands' triangles, each split along the curve where the two surfaces cross; the tool's pieces face inward for `subtract`. Every new vertex is the exact rational point where an edge of one mesh crosses the plane of a triangle of the other, or crosses an edge of the other in a plane they share, and every decision is an exact orientation sign, so nothing is joined by distance, as in section 4.19. Where the two surfaces share a planar region, the result keeps one copy of it, the target's, when the solids lie on the same side of it and the operation is `union` or `intersect`, or on opposite sides and the operation is `subtract`; otherwise it keeps neither, since material then lies on both sides or on none.
 
-**Names.** It makes no faces. Each face keeps the origin of the mesh step its triangles came from, so a result face names `import_mesh` steps through any chain of mesh steps. Coplanar neighbouring triangles join one planar face only when they share that origin.
+**Names.** It makes no faces. Each face keeps the origin of the imported face its triangles came from, through any chain of mesh steps. Coplanar neighbouring triangles join one planar face only when they share that origin. A name belongs to one plane. Pieces of one cut face that lie apart in its plane keep its name, as section 3.2 has it. Where a mesh step leaves the triangles of a face in faces that share an edge or lie in different planes, the name ends. Each of those faces gets a key of its own: the old key, a dot and the number of its first triangle in the file, such as `t44.45`, with `-2` and so on where one triangle of the file ends up in several of them. So no two faces that share an edge have one name. A saved reference to a name that has ended matches nothing, and the step that uses it refuses; it never takes one of the pieces. A reference to the whole import by `mesh`, or by the step alone, still includes them.
 
 **Impossible.** None beyond the operands' own: two valid closed meshes always have a Boolean.
 
@@ -1570,7 +1570,7 @@ Version 5 adds `mesh_decimate`: a closed triangle mesh with edges collapsed towa
 
 **Definition.** Edges collapse one at a time, cheapest first by the quadric error metric of Garland and Heckbert ("Surface simplification using quadric error metrics", SIGGRAPH 1997), until at most `triangles` remain or the queue of collapses is empty. A vertex's quadric is the sum over its triangles of the squared distance to each triangle's plane, weighted by a third of the triangle's area, as SMLib's `SmQuadricVertexAttr` weights it; a collapse adds the two quadrics. Each edge is queued at one placement for the surviving vertex: whichever of the two ends and their midpoint has the least error, Garland and Heckbert's own fallback set. Ties break by vertex index. A collapse is allowed when it keeps a 2-manifold, by the link condition of Dey, Edelsbrunner, Guha and Nekhayev ("Topology preserving edge contraction", 1999), and when no moved triangle turns over or becomes flat: each moved triangle's exact normal keeps a positive dot product with its old one. A refused collapse leaves the queue. After each collapse, every edge at the surviving vertex is queued again with new costs, so a refused edge comes back only when a collapse moves one of its ends. An empty queue therefore does not prove that no allowed collapse is left: a refused edge can be allowed at another placement, or after a collapse nearby that moves neither of its ends. A second `mesh_decimate` step starts a new queue and can collapse more. A count at or above the mesh's own keeps the mesh as it is.
 
-**Names.** It makes no faces. A collapse keeps every triangle it does not remove, with corners moved, so each result triangle keeps its input triangle's origin.
+**Names.** It makes no faces. A collapse keeps every triangle it does not remove, with corners moved, so each result triangle keeps its input triangle's origin, unless the collapses bent its face into several. Then the face's name ends and its pieces are named as in section 4.21. Neighbours from two faces of the import that end up in one plane stay two faces.
 
 **Impossible.** `triangles` of zero.
 

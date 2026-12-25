@@ -1737,7 +1737,7 @@ impl Rounding<'_> {
             let named = |v| {
                 model
                     .vertex_name(body, v)
-                    .is_some_and(|name| name == law.from)
+                    .is_some_and(|name| law.from.names(&name))
             };
             let from = match (named(a), named(b)) {
                 (true, false) => a,

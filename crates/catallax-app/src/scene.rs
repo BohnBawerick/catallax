@@ -82,13 +82,14 @@ pub struct MeshSolid {
     pub pose: Pose,
     /// Whether the recipe can import it, so that fillets and cuts can follow.
     /// When false the solid still opens through
-    /// [`open_step`](catallax_import::tolerant::opened::open_step), which gives
-    /// it display, measurement and direct edits, in the file's own frame: put
-    /// it in place with [`Self::pose`]. It is also false when the deadline or
+    /// [`open_step_placed`](catallax_import::tolerant::opened::open_step_placed)
+    /// with [`Self::pose`], which gives it display, measurement and direct
+    /// edits where the mesh is. It is also false when the deadline or
     /// the work allowance ended before the recipe importer had answered.
     pub takes_features: bool,
-    /// The fitted faces, each with its import key, the triangles it replaces
-    /// and its distance from them. Empty for [`SolidFile::Mesh`].
+    /// The faces, each with its import key, the triangles it replaces and its
+    /// distance from them. A flat solid's faces are planes at no distance, and
+    /// `facet` where fitting was asked for.
     pub faces: Vec<FittedFace>,
     /// The areas that kept flat facets, each with the reason.
     pub unfitted: Vec<Unfitted>,
@@ -180,6 +181,30 @@ fn fitted(
     Ok(solid)
 }
 
+/// The plane of a mesh triangle, facing out of the material.
+fn plane_of(mesh: &ClosedMesh, triangle: u32) -> FittedSurface {
+    let corners = mesh.triangles()[triangle as usize].map(|v| mesh.vertex(v));
+    let side =
+        |to: usize| -> [Rational; 3] { std::array::from_fn(|i| &corners[to][i] - &corners[0][i]) };
+    let (u, v) = (side(1), side(2));
+    let normal: [Rational; 3] = std::array::from_fn(|i| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        &(&u[j] * &v[k]) - &(&u[k] * &v[j])
+    });
+    // Scaled first, so that a small triangle's normal does not vanish.
+    let largest = normal.iter().map(Rational::abs).max().expect("three parts");
+    let normal = normal.map(|x| {
+        x.checked_div(&largest)
+            .expect("a mesh triangle has an area")
+            .to_f64_nearest()
+    });
+    let length = normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+    FittedSurface::Plane {
+        origin: corners[0].each_ref().map(Rational::to_f64_nearest),
+        normal: normal.map(|x| x / length),
+    }
+}
+
 /// Turns a closed mesh into a checked solid.
 ///
 /// With `fit`, planes, cylinders, cones, spheres and tori replace the
@@ -254,6 +279,8 @@ pub fn solid_from_mesh(
     let original = |triangles: Vec<u32>| -> Vec<u32> {
         triangles.into_iter().map(|t| kept[t as usize]).collect()
     };
+    // Read before fitting, which may use up the time or the allowance.
+    let flat = closed.planar_faces(&[], dec)?;
     let mut unfitted = Vec::new();
     if let Some(options) = fit {
         match bounded(dec, |dec| fitted(&closed, options, dec)) {
@@ -322,7 +349,16 @@ pub fn solid_from_mesh(
         kind: SolidFile::Mesh,
         pose: Pose::identity(),
         takes_features: true,
-        faces: Vec::new(),
+        faces: flat
+            .into_iter()
+            .map(|face| FittedFace {
+                key: face.key(),
+                surface: plane_of(&closed, face.triangles[0]),
+                triangles: original(face.triangles),
+                deviation_mm: 0.0,
+                facet: fit.is_some(),
+            })
+            .collect(),
         unfitted,
         deviation_mm: 0.0,
         empty_triangles,

@@ -274,7 +274,7 @@ impl Model {
     /// merged face whose origin set contains it.
     pub fn faces_with_origin(&self, body: BodyId, origin: &Origin) -> Vec<FaceId> {
         self.unique_faces(body)
-            .filter(|f| self.face_origins(*f).contains(origin))
+            .filter(|f| self.face_origins(*f).iter().any(|o| origin.names(o)))
             .collect()
     }
 
@@ -292,7 +292,8 @@ impl Model {
             if faces.next().is_some() { return false; }
             let first = self.face_origins(first);
             let second = self.face_origins(second);
-            (first.contains(a) && second.contains(b)) || (first.contains(b) && second.contains(a))
+            let named = |face: &[Origin], saved: &Origin| face.iter().any(|o| saved.names(o));
+            (named(first, a) && named(second, b)) || (named(first, b) && named(second, a))
         }).collect()
     }
 

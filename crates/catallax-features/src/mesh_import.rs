@@ -6,9 +6,10 @@
 //! edge-connected set of coplanar triangles into one planar face, records the
 //! exact incidences it creates, and costs time linear in the triangle count.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use catallax_import::mesh::ClosedMesh;
+use catallax_import::mesh::{ClosedMesh, PlanarFace};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::{Origin, Role, StepId};
 use catallax_shapes::{Curve, Isometry, Line, Plane, Point3, PointDef, RPoint3, Surface};
@@ -23,16 +24,10 @@ struct Builder<'a> {
     reals: Vec<Point3>,
     vertices: Vec<VertexId>,
     edges: HashMap<(u32, u32), EdgeId>,
-    /// The face origin of each triangle.
-    origins: &'a [Origin],
-    labels: &'a [u32],
+    names: &'a FaceNames,
 }
 
 impl Builder<'_> {
-    fn origin(&self, t: u32) -> &Origin {
-        &self.origins[self.labels.get(t as usize).map_or(0, |&l| l as usize)]
-    }
-
     fn edge(&mut self, model: &mut Model, a: u32, b: u32) -> (EdgeId, Sense) {
         let key = (a.min(b), a.max(b));
         let (points, reals, vertices) = (&self.points, &self.reals, &self.vertices);
@@ -53,9 +48,10 @@ impl Builder<'_> {
         (edge, if a < b { Sense::Same } else { Sense::Reversed })
     }
 
-    /// One planar face through triangle `t`'s plane, bounded by vertex loops.
-    fn face(&mut self, model: &mut Model, t: u32, loops: &[Vec<u32>]) -> catallax_topology::FaceId {
-        let corners = self.mesh.triangles()[t as usize];
+    /// One planar face through its first triangle's plane.
+    fn face(&mut self, model: &mut Model, face: &PlanarFace) -> catallax_topology::FaceId {
+        let first = face.triangles[0] as usize;
+        let corners = self.mesh.triangles()[first];
         let [a, b, c] = corners.map(|v| &self.points[v as usize]);
         let (ab, ac) = (b.minus(a), c.minus(a));
         let plane = Plane {
@@ -63,7 +59,8 @@ impl Builder<'_> {
             normal: ab.cross(&ac).to_real(),
             ref_dir: ab.to_real(),
         };
-        let paths = loops
+        let paths = face
+            .loops
             .iter()
             .map(|lp| {
                 (0..lp.len())
@@ -77,98 +74,164 @@ impl Builder<'_> {
             Sense::Same,
             paths,
             None,
-            vec![self.origin(t).clone()],
+            vec![self.names.origins[self.names.labels[first] as usize].clone()],
         )
     }
 }
 
-fn root(parents: &mut [u32], mut t: u32) -> u32 {
-    while parents[t as usize] != t {
-        let up = parents[parents[t as usize] as usize];
-        parents[t as usize] = up;
-        t = up;
-    }
-    t
+/// What the faces of a mesh body are called.
+#[derive(Clone, Debug)]
+pub(crate) struct FaceNames {
+    /// The origins, each once.
+    pub origins: Arc<[Origin]>,
+    /// Each triangle's index into them.
+    pub labels: Arc<[u32]>,
+    /// Each triangle's number in the file it came from.
+    pub numbers: Arc<[u32]>,
 }
 
-/// Boundary loops of one coplanar region, outer loop first, or `None` when a
-/// boundary vertex is passed twice and the region is built triangle by triangle.
-fn region_loops(
-    mesh: &ClosedMesh,
-    region: &[u32],
-    of: &[u32],
-    dec: &mut Decider,
-) -> Result<Option<Vec<Vec<u32>>>, Refusal> {
-    let mut next: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut starts = Vec::new();
-    for &t in region {
-        let tri = mesh.triangles()[t as usize];
-        for slot in 0..3 {
-            if of[mesh.twin(t, slot) as usize] != of[t as usize] {
-                let (a, b) = (tri[slot], tri[(slot + 1) % 3]);
-                if next.insert(a, b).is_some() {
-                    return Ok(None);
-                }
-                starts.push(a);
+impl FaceNames {
+    /// The names once a mesh step has moved corners or cut triangles. A name
+    /// belongs to one plane. Where its triangles now make faces that share an
+    /// edge or lie in different planes, the name ends: each of those faces gets
+    /// one of its own, the old key and the number of its first triangle in the
+    /// file. Pieces of one plane that lie apart keep the name, as the pieces of
+    /// any cut face do.
+    fn after_step(
+        self,
+        mesh: &ClosedMesh,
+        faces: &[PlanarFace],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        dec.charge_work(mesh.triangles().len() as u64)?;
+        let mut face_of = vec![0; self.labels.len()];
+        let mut pieces: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (index, face) in faces.iter().enumerate() {
+            for &t in &face.triangles {
+                face_of[t as usize] = index;
+            }
+            let label = self.labels[face.triangles[0] as usize];
+            pieces.entry(label).or_default().push(index);
+        }
+        pieces.retain(|_, pieces| pieces.len() > 1);
+        let mut ended = Vec::new();
+        for (label, pieces) in pieces {
+            let first = faces[pieces[0]].triangles[0];
+            let meets = pieces.iter().any(|&piece| {
+                faces[piece].triangles.iter().any(|&t| {
+                    (0..3).any(|slot| {
+                        let u = mesh.twin(t, slot) as usize;
+                        face_of[u] != piece && self.labels[u] == label
+                    })
+                })
+            });
+            let mut apart = meets;
+            for &piece in &pieces[1..] {
+                apart = apart || !mesh.coplanar(first, faces[piece].triangles[0], dec)?;
+            }
+            if apart {
+                ended.push((label, pieces));
             }
         }
-    }
-    let mut loops = Vec::new();
-    for start in starts {
-        if !next.contains_key(&start) {
-            continue;
+        if ended.is_empty() {
+            return Ok(self);
         }
-        let mut lp = vec![start];
-        let mut at = next.remove(&start).expect("present");
-        while at != start {
-            lp.push(at);
-            let Some(following) = next.remove(&at) else {
-                return Ok(None);
+        let mut origins = self.origins.to_vec();
+        let mut labels = self.labels.to_vec();
+        let mut taken: HashSet<Origin> = origins.iter().cloned().collect();
+        for (label, pieces) in ended {
+            let old = origins[label as usize].clone();
+            let Role::Imported { key } = &old.role else {
+                unreachable!("a mesh face is named by its key in the file");
             };
-            at = following;
+            for piece in pieces {
+                let triangles = &faces[piece].triangles;
+                let number = triangles.iter().map(|&t| self.numbers[t as usize]).min();
+                let number = number.expect("a face has triangles");
+                // Cutting can leave one triangle of the file in several pieces.
+                let fresh = (1..)
+                    .map(|copy| Origin {
+                        step: old.step.clone(),
+                        role: Role::Imported {
+                            key: match copy {
+                                1 => format!("{key}.{number}"),
+                                _ => format!("{key}.{number}-{copy}"),
+                            },
+                        },
+                    })
+                    .find(|origin| !taken.contains(origin))
+                    .expect("the counter does not end");
+                for &t in triangles {
+                    labels[t as usize] = origins.len() as u32;
+                }
+                taken.insert(fresh.clone());
+                origins.push(fresh);
+            }
         }
-        loops.push(lp);
+        Ok(Self {
+            origins: origins.into(),
+            labels: labels.into(),
+            numbers: self.numbers,
+        })
     }
-    let (k, sign) = mesh.projection(region[0]);
-    let mut outer = Vec::new();
-    for (i, lp) in loops.iter().enumerate() {
-        if mesh.loop_area_sign(k, lp, dec)? == sign {
-            outer.push(i);
-        }
-    }
-    if outer.len() != 1 {
-        return Ok(None);
-    }
-    loops.swap(0, outer[0]);
-    Ok(Some(loops))
 }
 
-/// Builds the solid. Returns the body and the sum over axes of the largest
-/// absolute coordinate, which bounds the body for later operations.
+/// Builds the solid of an imported mesh. Each planar face gets its own origin,
+/// keyed by its first triangle in the file. Returns the body, the sum over axes
+/// of the largest absolute coordinate, which bounds the body for later
+/// operations, and the names for the mesh steps that follow.
 pub(crate) fn build(
     model: &mut Model,
     mesh: &ClosedMesh,
     placement: &Isometry,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<(BodyId, Rational), Refusal> {
-    let origins = [Origin {
-        step: step.clone(),
-        role: Role::Mesh,
-    }];
-    build_labelled(model, mesh, placement, &origins, &[], dec)
+) -> Result<(BodyId, Rational, FaceNames), Refusal> {
+    let faces = mesh.planar_faces(&[], dec)?;
+    let mut labels = vec![0; mesh.triangles().len()];
+    for (label, face) in faces.iter().enumerate() {
+        for &t in &face.triangles {
+            labels[t as usize] = label as u32;
+        }
+    }
+    let names = FaceNames {
+        origins: faces
+            .iter()
+            .map(|face| Origin {
+                step: step.clone(),
+                role: Role::Imported { key: face.key() },
+            })
+            .collect(),
+        labels: labels.into(),
+        numbers: (0..mesh.triangles().len() as u32).collect(),
+    };
+    let (body, radius) = build_faces(model, mesh, placement, &faces, &names, dec)?;
+    Ok((body, radius, names))
 }
 
-/// [`build`] with a face origin per triangle: triangle `t` takes
-/// `origins[labels[t]]`, or the first origin when `labels` is empty. Coplanar
-/// triangles join one face only when they share an origin, so a mesh Boolean's
-/// faces keep the names of the steps they came from.
-pub(crate) fn build_labelled(
+/// Builds the solid a mesh step made of triangles that already have names.
+/// Coplanar triangles join one face only when they share an origin, so the
+/// faces keep the names of the faces they came from, except those that
+/// [`FaceNames::after_step`] ends. Returns the names with those replaced.
+pub(crate) fn build_named(
+    model: &mut Model,
+    mesh: &ClosedMesh,
+    names: FaceNames,
+    dec: &mut Decider,
+) -> Result<(BodyId, Rational, FaceNames), Refusal> {
+    let faces = mesh.planar_faces(&names.labels, dec)?;
+    let names = names.after_step(mesh, &faces, dec)?;
+    let still = Isometry::identity();
+    let (body, radius) = build_faces(model, mesh, &still, &faces, &names, dec)?;
+    Ok((body, radius, names))
+}
+
+fn build_faces(
     model: &mut Model,
     mesh: &ClosedMesh,
     placement: &Isometry,
-    origins: &[Origin],
-    labels: &[u32],
+    faces: &[PlanarFace],
+    names: &FaceNames,
     dec: &mut Decider,
 ) -> Result<(BodyId, Rational), Refusal> {
     let triangles = mesh.triangles();
@@ -222,28 +285,8 @@ pub(crate) fn build_labelled(
         reals,
         vertices,
         edges: HashMap::new(),
-        origins,
-        labels,
+        names,
     };
-    let label = |t: u32| labels.get(t as usize).copied().unwrap_or(0);
-
-    let mut parents: Vec<u32> = (0..triangles.len() as u32).collect();
-    for t in 0..triangles.len() as u32 {
-        for slot in 0..3 {
-            let u = mesh.twin(t, slot);
-            if t < u && label(t) == label(u) && mesh.coplanar_across(t, slot, dec)? {
-                let (a, b) = (root(&mut parents, t), root(&mut parents, u));
-                parents[a.max(b) as usize] = a.min(b);
-            }
-        }
-    }
-    let of: Vec<u32> = (0..triangles.len() as u32)
-        .map(|t| root(&mut parents, t))
-        .collect();
-    let mut regions: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for (t, &r) in of.iter().enumerate() {
-        regions.entry(r).or_default().push(t as u32);
-    }
 
     let mut shell_of = vec![0usize; triangles.len()];
     for (i, shell) in mesh.shells().iter().enumerate() {
@@ -252,19 +295,9 @@ pub(crate) fn build_labelled(
         }
     }
     let mut shell_faces = vec![Vec::new(); mesh.shells().len()];
-    for region in regions.values() {
-        // Face construction is linear in the region's triangles.
-        dec.charge_work(region.len() as u64)?;
-        let faces = &mut shell_faces[shell_of[region[0] as usize]];
-        match region_loops(mesh, region, &of, dec)? {
-            Some(loops) => faces.push(builder.face(model, region[0], &loops)),
-            None => {
-                for &t in region {
-                    let loops = [triangles[t as usize].to_vec()];
-                    faces.push(builder.face(model, t, &loops));
-                }
-            }
-        }
+    for face in faces {
+        let built = builder.face(model, face);
+        shell_faces[shell_of[face.triangles[0] as usize]].push(built);
     }
     let shells: Vec<_> = shell_faces
         .into_iter()

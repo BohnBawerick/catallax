@@ -15,10 +15,13 @@
 pub mod boolean;
 pub(crate) mod bvh;
 pub mod decimate;
+mod faces;
 pub mod fit;
 pub(crate) mod parse;
 mod predicates;
 pub mod skin;
+
+pub use faces::PlanarFace;
 
 use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 
@@ -1104,6 +1107,17 @@ impl ClosedMesh {
         let [a, b, c] = self.corners(t);
         let coplanar = orient3d(a, b, c, self.p(far)) == Sign::Zero;
         dec.charge_work(1 + predicates::take_exact_work())?;
+        Ok(coplanar)
+    }
+
+    /// Whether two triangles lie in one plane. Work is charged to `dec`.
+    pub fn coplanar(&self, t: u32, u: u32, dec: &mut Decider) -> Result<bool, Refusal> {
+        let [a, b, c] = self.corners(t);
+        let coplanar = self
+            .corners(u)
+            .into_iter()
+            .all(|p| orient3d(a, b, c, p) == Sign::Zero);
+        dec.charge_work(3 + predicates::take_exact_work())?;
         Ok(coplanar)
     }
 

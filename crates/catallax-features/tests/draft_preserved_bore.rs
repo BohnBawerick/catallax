@@ -116,6 +116,9 @@ fn series(x: &Rational, first: u32) -> [Rational; 2] {
 /// Tangent and secant of a small positive angle in degrees.
 fn slope(degrees: &str) -> [Bound; 2] {
     let x = pi().times(degrees).times("1/180");
+    // A wall is built from the asked angle up to one part in 2^55 above it
+    // (RECIPE.md section 1.3.2).
+    let x = Bound::new(x.lo.clone(), &x.hi + &x.hi.mul_pow2(-55));
     let [low, low_omitted] = series(&x.lo, 1);
     let [high, high_omitted] = series(&x.hi, 1);
     let sine = Bound::new(&low - &low_omitted, &high + &high_omitted);

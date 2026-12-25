@@ -760,6 +760,22 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             if let Some(measurements) = measurements {
                 manifest["face_measurements"] = measurements;
             }
+            let slopes = match catallax_features::built_slopes(&recipe, &mut dec) {
+                Ok(slopes) => slopes,
+                Err(error) => return Ok(refused(error.code, error.detail)),
+            };
+            if !slopes.is_empty() {
+                manifest["built_slopes"] = slopes
+                    .iter()
+                    .map(|slope| {
+                        json!({
+                            "step": slope.step.to_string(),
+                            "asked_degrees": slope.asked_degrees.to_string(),
+                            "excess_degrees": slope.excess_degrees.to_decimal_bounds(3).1,
+                        })
+                    })
+                    .collect();
+            }
             Ok(manifest)
         }
         _ => {

@@ -658,6 +658,43 @@ fn plane_torus_line(
     Ok(Some((Point3::origin().plus(&offset), direction, torus)))
 }
 
+/// A line that moves along one model axis only, from where that coordinate is
+/// zero and at unit rate. An edge along an axis often starts at an irrational
+/// point and runs an irrational length, and its meeting points would carry
+/// both through every later comparison.
+fn single_axis_line(
+    origin: &Point3,
+    direction: &catallax_shapes::Vector3,
+) -> Option<(Point3, catallax_shapes::Vector3)> {
+    let mut start = [&origin.x, &origin.y, &origin.z].map(Real::clone);
+    let mut rate = [Real::zero(), Real::zero(), Real::zero()];
+    let mut moving = [&direction.x, &direction.y, &direction.z]
+        .into_iter()
+        .enumerate()
+        .filter(|(_, rate)| !rate.rational_ref().is_some_and(Rational::is_zero))
+        .map(|(axis, _)| axis);
+    let (axis, None) = (moving.next()?, moving.next()) else {
+        return None;
+    };
+    start[axis] = Real::zero();
+    rate[axis] = Real::one();
+    let ([x, y, z], [u, v, w]) = (start, rate);
+    Some((Point3::new(x, y, z), Vector3::new(u, v, w)))
+}
+
+fn rational_line(origin: &Point3, direction: &catallax_shapes::Vector3) -> bool {
+    [
+        &origin.x,
+        &origin.y,
+        &origin.z,
+        &direction.x,
+        &direction.y,
+        &direction.z,
+    ]
+    .iter()
+    .all(|value| value.rational_ref().is_some())
+}
+
 // A line already supplies a separating parameter. Eliminating x, y and z
 // independently loses that correlation and needlessly eliminates coefficients.
 fn algebraic_line(
@@ -667,6 +704,12 @@ fn algebraic_line(
     implicit: &RealPoly,
     dec: &mut Decider,
 ) -> Result<Solutions, Refusal> {
+    let restated = single_axis_line(origin, direction);
+    let (origin, direction) = restated
+        .as_ref()
+        .map_or((origin, direction), |(origin, direction)| {
+            (origin, direction)
+        });
     if let Surface::Torus(torus) = surface
         && let Some(points) = axial_torus(origin, direction, torus, dec)?
     {
@@ -735,7 +778,18 @@ fn algebraic_line(
     let mut points = Vec::with_capacity(roots.len());
     for root in roots {
         dec.check_deadline()?;
-        points.push(origin.plus(&direction.scaled(&root)));
+        // A coordinate the line does not move in stays as the line states it.
+        // Adding zero times an irrational parameter would hide that value
+        // from every later comparison.
+        let at = |from: &Real, rate: &Real| match rate.rational_ref() {
+            Some(rate) if rate.is_zero() => from.clone(),
+            _ => from + &(rate * &root),
+        };
+        points.push(Point3::new(
+            at(&origin.x, &direction.x),
+            at(&origin.y, &direction.y),
+            at(&origin.z, &direction.z),
+        ));
     }
     Ok(Solutions::Points(points))
 }
@@ -1472,8 +1526,12 @@ fn intersect_with(
         solutions
     } else if let CurveForm::Line { origin, dir } = &form
         && (matches!(construction, PointConstruction::LineParameter)
-            || !geom.surface(s).has_rational_definition())
+            || !geom.surface(s).has_rational_definition()
+            || !rational_line(origin, dir))
     {
+        // A line meets a surface in the roots of one polynomial in its own
+        // parameter. Only a rational line on a rational surface keeps its
+        // eliminated world coordinates, whose arithmetic is all rational.
         algebraic_line(origin, dir, geom.surface(s), implicit, dec)?
     } else if let Some((origin, direction, torus)) = plane_torus_line(geom, c, s, dec)? {
         let equation = geom.implicit(torus).expect("a torus has an equation");

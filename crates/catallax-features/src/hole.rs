@@ -2,7 +2,7 @@
 
 use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, Outcome, Rational, Real, Refusal, Sign, StrictSign,
-    sin_cos_degrees,
+    WallSlope,
 };
 use catallax_recipe::{
     HoleDepth, HoleHead, HolePart, HolePlacement, HoleTip, Origin, Role, StepId,
@@ -141,8 +141,8 @@ pub fn validate(
 
 fn slope(angle: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
     angle_range(angle)?;
-    let [sine, cosine] = sin_cos_degrees(angle, dec)?;
-    Ok(sine / (Real::one() + cosine))
+    let half = angle.mul_pow2(-1);
+    WallSlope::new(&half, dec)?.tangent(dec)
 }
 
 impl HoleTool {

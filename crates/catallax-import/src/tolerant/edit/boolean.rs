@@ -39,6 +39,14 @@ pub(super) const JOIN: f64 = 1e-6;
 /// their boundaries, so every stretch is either one contact or has its curve.
 pub(super) const CONTACT: f64 = 2.0 * JOIN;
 
+/// The widest contact that one corner may stand for, on bodies of a size. Two
+/// faces that bend from each other by a radius `r` keep within a touch over a
+/// width of `sqrt(8 * r * CONTACT)`. Faces that agree over more than that for
+/// the size of the bodies share an area, and an area is no corner.
+fn widest_corner(size: f64) -> f64 {
+    (8.0 * size * CONTACT).sqrt()
+}
+
 /// How far a fitted curve may be off its two faces.
 pub(super) const FIT: f64 = 2e-6;
 
@@ -1329,6 +1337,8 @@ fn pair(
             .collect()
     });
     let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let [size, other] = work.reads.each_ref().map(|read| read.bounds.size());
+    let widest = widest_corner(size.max(other));
     for a in 0..target.faces.len() {
         for b in 0..tool.faces.len() {
             if !work.reads[0].boxes[a]
@@ -1372,7 +1382,9 @@ fn pair(
                 // The surfaces keep within a touch of each other round such a
                 // point, and a corner already found there is the same one. A
                 // straight line that both contain is no touch: they go through
-                // each other along it.
+                // each other along it. Faces that agree over an area do so from
+                // one end of it to the other, so what is farther than a corner
+                // can be is another place.
                 let far = |v: &usize| dist(work.vertices[*v].p, p);
                 let held = on[0][a]
                     .union(&on[1][b])
@@ -1380,13 +1392,14 @@ fn pair(
                     .filter(|v| {
                         let q = work.vertices[*v].p;
                         far(v) <= JOIN
-                            || (0..=4).all(|k| {
-                                let p = along(p, sub(q, p), f64::from(k) / 4.0);
-                                let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
-                                let [m, n] = feet.map(|foot| foot.normal);
-                                feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
-                                    && norm(super::geom::cross(m, n)) <= 0.1
-                            })
+                            || far(v) <= widest
+                                && (0..=4).all(|k| {
+                                    let p = along(p, sub(q, p), f64::from(k) / 4.0);
+                                    let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
+                                    let [m, n] = feet.map(|foot| foot.normal);
+                                    feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
+                                        && norm(super::geom::cross(m, n)) <= 0.1
+                                })
                     })
                     .min_by(|v, w| far(v).total_cmp(&far(w)));
                 let v = match held {
@@ -1565,6 +1578,14 @@ fn pair(
         return Err(refuse(
             "tolerant.section",
             format!("an edge of the result leaves its face by {after:.1e} mm"),
+        ));
+    }
+    // A corner wider than that has taken in what is beside it.
+    let corner = out.vertices.iter().map(|v| v.tol).fold(0.0, f64::max);
+    if corner > 4.0 * before + 10.0 * JOIN + 2.0 * widest {
+        return Err(refuse(
+            "tolerant.section",
+            format!("a corner of the result is {corner:.1e} mm wide"),
         ));
     }
     let [a, b] = &work.reads;

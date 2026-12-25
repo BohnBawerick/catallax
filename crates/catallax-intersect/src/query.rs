@@ -357,6 +357,16 @@ pub(super) fn on(geom: &GeomStore, c: CurveId, p: PointId, dec: &mut Decider) ->
 fn sqrt_upper(r: &Rational) -> Rational {
     Ball::from_rational(r, 64).sqrt().unwrap().hi()
 }
+/// Whether hardware intervals already hold the points apart. It proves nothing
+/// otherwise, and costs no charged work.
+fn plainly_apart(a: &Point3, b: &Point3) -> bool {
+    [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
+        .into_iter()
+        .any(|(a, b)| {
+            let (a, b) = (a.approx(), b.approx());
+            a.hi() < b.lo() || b.hi() < a.lo()
+        })
+}
 fn equal_dimensions(a: &Real, b: &Real, dec: &mut Decider) -> Outcome<Apart> {
     if let (Some(a), Some(b)) = (a.as_rational(), b.as_rational()) {
         return if a == b {
@@ -796,6 +806,11 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
                 ..
             },
         ) => {
+            // Equal circles share a centre. Ask that first: proving the equal
+            // radii of far copies equal is the dear part.
+            if plainly_apart(&a, &b) {
+                return Outcome::Proven(Apart);
+            }
             if !known(FactKind::Coaxial, dec) {
                 match sign(&na.cross(&nb).norm_squared(), dec) {
                     Ok(Sign::Zero) => {}

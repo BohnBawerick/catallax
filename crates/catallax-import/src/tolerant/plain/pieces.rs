@@ -136,6 +136,20 @@ impl PlainReader<'_> {
         }
         Ok(pieces)
     }
+    /// The part a trim leaves of a curve that turns, which is all a surface
+    /// swept from it has. `None` where it turns all the way or not at all.
+    pub(crate) fn arc(
+        &self,
+        entity: EntityId,
+        depth: usize,
+        dec: &mut Decider,
+    ) -> Result<Option<[Rational; 2]>, Error> {
+        let curve = self.read_curve(entity, depth, dec)?;
+        let Some([low, high]) = curve.and_then(|curve| curve.arc()) else {
+            return Ok(None);
+        };
+        Ok(Some([exact(low)?, exact(high)?]))
+    }
     /// The parameters a bounded curve runs over, from its start to its end: in
     /// two parts where it passes the start of a curve that closes.
     fn runs(

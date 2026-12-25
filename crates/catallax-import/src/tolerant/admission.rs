@@ -506,17 +506,10 @@ impl TolerantImport {
         }
         let mut file = Self::recognize_definition(self.body_definition(index, dec)?, dec)?;
         for model in file.surface_models.drain(..) {
-            if model.shells.len() != 1 {
-                return Err(invalid(
-                    "import.checked-body-shells",
-                    "checked upgrade requires one closed material shell",
-                ));
-            }
-            file.solids.push(crate::Solid {
-                name: model.name,
-                faces: model.shells.into_iter().next().expect("one shell").faces,
-                voids: Vec::new(),
-            });
+            file.solids.push(crate::Solid::of_shells(
+                model.name,
+                model.shells.into_iter().map(|shell| shell.faces),
+            ));
         }
         Ok(file)
     }

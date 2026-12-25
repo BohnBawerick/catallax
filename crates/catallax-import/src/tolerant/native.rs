@@ -1350,7 +1350,14 @@ impl NativeSurface {
             .map_err(mapped)?;
         let carrier = Carrier::new(entity, charts, 2, CoordinateSpace::Millimetres, &angles)?;
         let (periodic, back) = surface_periodic_axes(source, entity, dec)?;
-        let periods = periodic.map(|periodic| periodic.then_some(carrier.period));
+        // An arc's sweep turns no further than the arc.
+        let unlimited = |axis: usize| {
+            let mut charts = carrier.charts.iter();
+            charts.all(|chart| chart.domain()[axis].iter().all(Option::is_none))
+        };
+        let periods = std::array::from_fn(|axis| {
+            (periodic[axis] && unlimited(axis)).then_some(carrier.period)
+        });
         let family =
             FamilySeeds::from_source(source, entity, length_mm, &angles, dec).map_err(mapped)?;
         let analytic = carrier.charts[0]

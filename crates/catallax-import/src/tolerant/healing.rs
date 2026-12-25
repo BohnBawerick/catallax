@@ -111,6 +111,15 @@ pub enum HealingChange {
         /// Shell name retained by the rebuilt candidate.
         retained_shell: String,
     },
+    /// One declared shell whose faces close into several that share no edge.
+    ShellsSeparated {
+        /// Source body.
+        body: String,
+        /// The declared shell, whose name the first of them keeps.
+        source_shell: String,
+        /// The names of all of them.
+        shells: Vec<String>,
+    },
     /// A face trace was reconstructed from its finite 3D curve and surface.
     TraceRebuilt {
         /// Source body.
@@ -169,6 +178,7 @@ impl HealingChange {
             | Self::FaceReversed { body, .. }
             | Self::SmallLineRemoved { body, .. }
             | Self::ShellsSewn { body, .. }
+            | Self::ShellsSeparated { body, .. }
             | Self::TraceRebuilt { body, .. }
             | Self::WireCrossingCut { body, .. }
             | Self::DegenerateEdgeInserted { body, .. } => body,

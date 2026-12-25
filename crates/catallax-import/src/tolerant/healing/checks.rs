@@ -660,11 +660,59 @@ fn outer_boundary(
     Ok(largest.filter(|_| !tied).map(|(b, _)| b))
 }
 
+/// Takes a declared shell for as many as its shared edges make of it, where
+/// each of them closes. A file can write a solid's hollows, or its separate
+/// pieces, as the faces of one shell.
+fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Result<(), Error> {
+    let mut separated = Vec::with_capacity(body.shells.len());
+    for shell in std::mem::take(&mut body.shells) {
+        let edges = |face: usize| {
+            shell.faces[face]
+                .loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .map(|usage| usage.edge)
+        };
+        let mut uses = BTreeMap::<usize, usize>::new();
+        for edge in (0..shell.faces.len()).flat_map(edges) {
+            dec.charge_work(1)?;
+            *uses.entry(edge).or_default() += 1;
+        }
+        let parts = crate::recognize::joined_by_edges(shell.faces.len(), edges);
+        if parts.len() < 2 || uses.values().any(|count| *count != 2) {
+            separated.push(shell);
+            continue;
+        }
+        let names: Vec<String> = (0..parts.len())
+            .map(|index| super::super::shell_name(&shell.name, index))
+            .collect();
+        plan.changes.push(HealingChange::ShellsSeparated {
+            body: body.name.clone(),
+            source_shell: shell.name.clone(),
+            shells: names.clone(),
+        });
+        let mut faces: Vec<_> = shell.faces.into_iter().map(Some).collect();
+        for (name, part) in names.into_iter().zip(parts) {
+            separated.push(super::super::TolerantShell {
+                name,
+                declared_closed: shell.declared_closed,
+                faces: part
+                    .into_iter()
+                    .map(|face| faces[face].take().expect("a face is in one shell"))
+                    .collect(),
+            });
+        }
+    }
+    body.shells = separated;
+    Ok(())
+}
+
 pub(super) fn shells(
     body: &mut TolerantBody,
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
+    separate(body, plan, dec)?;
     let uses = usage(body, dec)?;
     for s in 0..body.shells.len() {
         let count = body.shells[s].faces.len();

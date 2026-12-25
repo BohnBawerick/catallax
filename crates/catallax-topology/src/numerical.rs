@@ -1,7 +1,7 @@
 //! Numerical admission of finite edges and explicit parameter boundaries.
 //! Exact constructors, incidence facts and checkpoints are not used for admission.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{
     Ball, Decider, MarkLog, NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample,
@@ -37,6 +37,7 @@ mod native;
 /// (Checkpoint 2 decisions, section 4.5).
 pub mod predicate;
 mod retighten;
+mod shells;
 pub use native::{
     BooleanEdgeBounds, NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
     build_with_sampled_carriers, check_native_trim_geometry, index_native_trim,
@@ -208,8 +209,11 @@ pub struct NumericalDefinition {
     pub vertices: Vec<NumericalVertex>,
     /// Shared finite edges.
     pub edges: Vec<NumericalEdge>,
-    /// Faces of one connected shell. `build` requires closure; `build_surface`
-    /// permits boundary edges without asserting enclosed material.
+    /// The faces of the body. In a solid the edges they share join them into
+    /// closed shells, and a build finds which shells are hollows of which: any
+    /// number of pieces, each with any number of hollows, that keep clear of
+    /// each other. `build_surface` takes one connected shell and permits
+    /// boundary edges without asserting enclosed material.
     pub faces: Vec<NumericalFace>,
 }
 
@@ -789,6 +793,25 @@ impl NumericalBody {
     pub fn kind(&self) -> BodyKind {
         self.model.body(self.body).kind
     }
+    /// The faces of each shell of each piece of material, by their places in
+    /// the definition: a piece's outer shell first, then its hollows.
+    pub fn pieces(&self) -> Vec<Vec<Vec<usize>>> {
+        let places: BTreeMap<_, _> = (self.model.face_handles())
+            .into_iter()
+            .enumerate()
+            .map(|(place, face)| (face, place))
+            .collect();
+        (self.model.body(self.body).lumps.iter())
+            .map(|lump| {
+                (self.model.lump(*lump).shells.iter())
+                    .map(|shell| {
+                        let faces = &self.model.shell(*shell).faces;
+                        faces.iter().map(|face| places[face]).collect()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
     /// Counts of the stored B-rep. No mesh stands in for this body.
     pub fn counts(&self) -> EntityCounts {
         self.model.counts(self.body)
@@ -843,8 +866,14 @@ impl NumericalBody {
         } else {
             StoredTolerances::of(definition, &self.tolerances, &self.evidence)?
         };
-        let (model, body) =
-            ModelGeometry::of(definition).topology(definition, self.kind(), Some(&stored));
+        // A record from before the model kept its shells has one of them.
+        let faces = (0..definition.faces.len()).collect();
+        let (model, body) = ModelGeometry::of(definition).topology(
+            definition,
+            self.kind(),
+            &[vec![faces]],
+            Some(&stored),
+        );
         self.model = model;
         self.body = body;
         Ok(())
@@ -1423,6 +1452,8 @@ fn bad(code: &'static str, detail: impl Into<String>) -> Refusal {
         "definition" => "numerical.invalid-definition",
         "unsupported" => "numerical.unsupported-carrier",
         "trim" => "numerical.invalid-trim",
+        "shell-crossing" => "numerical.shell-crossing",
+        "shell-nesting" => "numerical.shell-nesting",
         "unknown-face" => "numerical.unknown-face",
         "unknown-vertex" => "numerical.unknown-vertex",
         "repair-tolerance-exceeded" => "numerical.repair-tolerance-exceeded",
@@ -1801,10 +1832,13 @@ fn build_inner_kind_on(
         curves,
         surfaces,
     };
+    // Each shell on its own first: a hollow is placed only once every shell is
+    // known to close.
+    let mut lumps = shells::of_kind(&definition, kind);
     {
         // The structure does not depend on any tolerance, so a broken shell
         // refuses here, before a distance is measured.
-        let (unmeasured, body) = geometry.topology(&definition, kind, None);
+        let (unmeasured, body) = geometry.topology(&definition, kind, &lumps, None);
         if let Some(fault) = crate::check::structure(&unmeasured, body)
             .into_iter()
             .next()
@@ -1818,6 +1852,10 @@ fn build_inner_kind_on(
                 "unused vertices or edges are not part of this result",
             ));
         }
+    }
+    if lumps[0].len() > 1 {
+        let shells = lumps.swap_remove(0);
+        lumps = shells::pieces(&definition, &native, shells, &options.tolerance_mm, dec)?;
     }
     let certified = continuation.is_some_and(|(_, proof)| proof.is_some());
     let mut certificates = match continuation {
@@ -1862,6 +1900,12 @@ fn build_inner_kind_on(
         name: "topology.structure".into(),
         scope: definition.name.clone(),
     }];
+    if lumps.iter().map(Vec::len).sum::<usize>() > 1 {
+        checks.push(NumericalCheck::Passed {
+            name: "topology.shells-clear-and-nested".into(),
+            scope: definition.name.clone(),
+        });
+    }
     for (edge_index, edge) in definition.edges.iter().enumerate() {
         let mut samples = Vec::new();
         for i in 0..2 {
@@ -2172,7 +2216,7 @@ fn build_inner_kind_on(
     // entities and compares their stored tolerances; it evaluates nothing and
     // makes no decision, so like every `Model::check` it is not charged.
     let stored = StoredTolerances::of(&definition, &tolerances, &evidence)?;
-    let (model, body) = geometry.topology(&definition, kind, Some(&stored));
+    let (model, body) = geometry.topology(&definition, kind, &lumps, Some(&stored));
     if let Some(fault) = model.check(body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
     }
@@ -2297,7 +2341,7 @@ impl ModelGeometry {
 
     /// One body of `kind` over a copy of this geometry: a vertex, an edge and
     /// a face per entry of the definition's tables, one coedge per edge use,
-    /// one shell and one lump.
+    /// and the shells and lumps given.
     ///
     /// With `tolerances`, each vertex and each edge stores its own, except an
     /// uncertified edge whose curve lies exactly on the surfaces of its faces:
@@ -2310,6 +2354,7 @@ impl ModelGeometry {
         &self,
         definition: &NumericalDefinition,
         kind: BodyKind,
+        lumps: &[Vec<Vec<usize>>],
         tolerances: Option<&StoredTolerances<'_>>,
     ) -> (Model, BodyId) {
         let mut model = self.model.clone();
@@ -2360,7 +2405,7 @@ impl ModelGeometry {
                 }
             }
         }
-        let faces = definition
+        let faces: Vec<_> = definition
             .faces
             .iter()
             .enumerate()
@@ -2389,13 +2434,23 @@ impl ModelGeometry {
                 })
             })
             .collect();
-        let shell = model.add_shell(Shell { faces });
-        let lump = model.add_lump(Lump {
-            shells: vec![shell],
-        });
+        let lumps = lumps
+            .iter()
+            .map(|shells| {
+                let shells = shells
+                    .iter()
+                    .map(|shell| {
+                        model.add_shell(Shell {
+                            faces: shell.iter().map(|index| faces[*index]).collect(),
+                        })
+                    })
+                    .collect();
+                model.add_lump(Lump { shells })
+            })
+            .collect();
         let body = model.add_body(Body {
             kind,
-            lumps: vec![lump],
+            lumps,
             wires: Vec::new(),
             marks: MarkLog::new(),
         });

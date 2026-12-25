@@ -611,21 +611,11 @@ impl TolerantFile {
                     faces,
                 });
             }
-            if body.declared_solid && shells.len() != 1 {
-                return Err(ImportRefusal::NotSolid {
-                    detail: format!(
-                        "{}: retained inner shells require material nesting admission",
-                        body.name
-                    ),
-                }
-                .into());
-            }
             if body.declared_solid {
-                file.solids.push(crate::Solid {
-                    name: body.name.clone(),
-                    faces: shells.remove(0).faces,
-                    voids: Vec::new(),
-                });
+                file.solids.push(crate::Solid::of_shells(
+                    body.name.clone(),
+                    shells.into_iter().map(|shell| shell.faces),
+                ));
             } else {
                 file.surface_models.push(crate::SurfaceModel {
                     name: body.name.clone(),
@@ -727,6 +717,15 @@ pub struct BodyToleranceRecord {
 
 fn invalid(detail: &str) -> Error {
     Refusal::new("import.invalid-tolerances", detail).into()
+}
+
+/// The name of a shell a file gives none of its own: the first has its
+/// owner's.
+fn shell_name(owner: &str, index: usize) -> String {
+    match index {
+        0 => owner.into(),
+        _ => format!("{owner}/shell/{index}"),
+    }
 }
 
 fn budget<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -846,7 +845,10 @@ fn from_file(
     let mut bodies = Vec::new();
     for solid in &file.solids {
         let mut body = TolerantBody::new(&solid.name, true, &options);
-        body.shell(&solid.name, true, &solid.faces, dec)?;
+        for (index, faces) in solid.shells().enumerate() {
+            let name = shell_name(&solid.name, index);
+            body.shell(&name, true, faces, dec)?;
+        }
         bodies.push(body);
     }
     for model in &file.surface_models {

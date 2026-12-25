@@ -4,7 +4,7 @@
 //! exactly, directions and angles are not scaled. Anything outside the subset is
 //! refused with its entity name and STEP type.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
@@ -257,6 +257,37 @@ impl Face {
     }
 }
 
+/// The faces shared edges join, in the order of each group's first face.
+pub(crate) fn joined_by_edges<K: Ord, E: IntoIterator<Item = K>>(
+    faces: usize,
+    edges: impl Fn(usize) -> E,
+) -> Vec<Vec<usize>> {
+    fn root(parents: &mut [usize], mut at: usize) -> usize {
+        while parents[at] != at {
+            parents[at] = parents[parents[at]];
+            at = parents[at];
+        }
+        at
+    }
+    let mut parents: Vec<usize> = (0..faces).collect();
+    let mut first = BTreeMap::new();
+    for face in 0..faces {
+        for edge in edges(face) {
+            let other = *first.entry(edge).or_insert(face);
+            let (a, b) = (root(&mut parents, face), root(&mut parents, other));
+            parents[a.max(b)] = a.min(b);
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for face in 0..faces {
+        groups
+            .entry(root(&mut parents, face))
+            .or_default()
+            .push(face);
+    }
+    groups.into_values().collect()
+}
+
 /// One `MANIFOLD_SOLID_BREP` with its closed shell, or a `BREP_WITH_VOIDS`
 /// with its outer shell and the shells of its hollows.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -272,6 +303,44 @@ pub struct Solid {
 }
 
 impl Solid {
+    /// A solid of its shells' faces, the outer shell's first.
+    pub fn of_shells(name: String, shells: impl IntoIterator<Item = Vec<Face>>) -> Self {
+        let mut solid = Self {
+            name,
+            faces: Vec::new(),
+            voids: Vec::new(),
+        };
+        for shell in shells {
+            if !solid.faces.is_empty() {
+                solid.voids.push(solid.faces.len());
+            }
+            solid.faces.extend(shell);
+        }
+        solid
+    }
+
+    /// A solid of the shells its faces' shared edges join, in the order of
+    /// each shell's first face.
+    pub fn of_faces(name: String, faces: Vec<Face>) -> Self {
+        let shells = joined_by_edges(faces.len(), |index| {
+            faces[index]
+                .loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .map(|edge| edge.edge.as_str())
+        });
+        let mut faces: Vec<Option<Face>> = faces.into_iter().map(Some).collect();
+        Self::of_shells(
+            name,
+            shells.into_iter().map(|shell| {
+                shell
+                    .into_iter()
+                    .map(|index| faces[index].take().expect("a face is in one shell"))
+                    .collect()
+            }),
+        )
+    }
+
     /// The faces of each shell, the outer one first.
     pub fn shells(&self) -> impl Iterator<Item = &[Face]> {
         let starts = std::iter::once(0).chain(self.voids.iter().copied());

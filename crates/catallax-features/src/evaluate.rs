@@ -1,6 +1,6 @@
 //! Ordered feature evaluation, with bounds derived from the recipe definitions.
 
-use crate::{Profile, revolve};
+use crate::Profile;
 use catallax_boolean::{BoolOp, boolean};
 use catallax_measure::BoundingBox;
 use catallax_numbers::{Ball, BudgetPolicy, Decider, Rational, Real, Refusal};

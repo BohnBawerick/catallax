@@ -2188,16 +2188,22 @@ fn face_pair(
     }
     // A trimmed corner cone is a small part of its support, whose sections are
     // the dearest to solve and to cut. Ask first whether the faces can meet. A
-    // plane cuts a rational cone in a conic at less than the question costs.
-    let [mut cone, mut plane] = [false; 2];
-    for surface in [sa, sb] {
+    // complete band has its own proof, and a plane cuts a rational cone in a
+    // conic at less than the question costs.
+    let [mut corner, mut plane] = [false; 2];
+    for (face, surface) in [(fa, sa), (fb, sb)] {
         match model.geom().surface(surface) {
-            catallax_shapes::Surface::Cone(_) => cone = true,
+            catallax_shapes::Surface::Cone(_) => {
+                corner |=
+                    model.face(face).loops.iter().any(
+                        |lp| matches!(model.loop_(*lp), Loop::Coedges(edges) if edges.len() > 1),
+                    );
+            }
             catallax_shapes::Surface::Plane(_) => plane = true,
             _ => {}
         }
     }
-    if cone
+    if corner
         && (algebraic || !plane)
         && !pass.pairs.contains_key(&(sa, sb))
         && pass.trimmed.boxes_miss(model, fa, fb, dec)

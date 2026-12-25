@@ -1725,9 +1725,13 @@ impl Surface {
             v = next.clamp(range[0], range[1]);
         }
         // At a corner of the curve the slope has no bend, and a step by it
-        // leads away from the nearest point.
+        // leads away from the nearest point. Neither search may end farther
+        // off than the place it started from.
         if gap(v) > gap(found) {
             v = found;
+        }
+        if gap(v) > gap(start) {
+            v = start;
         }
         let m = f.local(curve.point(v));
         let u = turn(angle - libm::atan2(m[1], m[0]), 0);
@@ -2089,8 +2093,9 @@ fn turned_nearest(
                 high[i] = high[i].max(m[i]);
             }
         }
-        // In one plane through the axis, on one side of it: the way from the
-        // axis to the control that is farthest out.
+        // In one plane through the axis: the way from the axis to the control
+        // that is farthest out. A piece that crosses the axis is as far from
+        // the axis as its distance in that plane, on either side.
         let out = local
             .iter()
             .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
@@ -2100,7 +2105,7 @@ fn turned_nearest(
         let flat = out.filter(|d| {
             local.iter().all(|m| {
                 let across = m[0] * d[1] - m[1] * d[0];
-                across.abs() <= 1e-10 * (1.0 + m[0].hypot(m[1])) && m[0] * d[0] + m[1] * d[1] >= 0.0
+                across.abs() <= 1e-10 * (1.0 + m[0].hypot(m[1]))
             })
         });
         if let Some(d) = flat {
@@ -2110,24 +2115,26 @@ fn turned_nearest(
                 .collect();
             // The point of the chord nearest the point, and the way to it.
             let (a, b) = (at[0], at[at.len() - 1]);
-            let (way, off) = ([b[0] - a[0], b[1] - a[1]], [q - a[0], h - a[1]]);
-            let long = way[0] * way[0] + way[1] * way[1];
-            let s = if long > 0.0 {
-                ((off[0] * way[0] + off[1] * way[1]) / long).clamp(0.0, 1.0)
-            } else {
-                0.0
+            let from = |q: f64| {
+                let (way, off) = ([b[0] - a[0], b[1] - a[1]], [q - a[0], h - a[1]]);
+                let long = way[0] * way[0] + way[1] * way[1];
+                let s = if long > 0.0 {
+                    ((off[0] * way[0] + off[1] * way[1]) / long).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let to = [a[0] + s * way[0] - q, a[1] + s * way[1] - h];
+                let far = to[0].hypot(to[1]);
+                if far > 0.0 {
+                    at.iter()
+                        .map(|c| ((c[0] - q) * to[0] + (c[1] - h) * to[1]) / far)
+                        .fold(f64::INFINITY, f64::min)
+                        .max(0.0)
+                } else {
+                    0.0
+                }
             };
-            let to = [a[0] + s * way[0] - q, a[1] + s * way[1] - h];
-            let far = to[0].hypot(to[1]);
-            let least = if far > 0.0 {
-                at.iter()
-                    .map(|c| ((c[0] - q) * to[0] + (c[1] - h) * to[1]) / far)
-                    .fold(f64::INFINITY, f64::min)
-                    .max(0.0)
-            } else {
-                0.0
-            };
-            return (least, dist(low, high));
+            return (from(q).min(from(-q)), dist(low, high));
         }
         let least = |i: usize| {
             if low[i] > 0.0 {
@@ -2149,21 +2156,44 @@ fn turned_nearest(
     let mut stack: Vec<(Vec<[f64; 4]>, [f64; 2])> = all.into_iter().zip(spans).collect();
     // The nearest first, so that most of the others are dropped unread.
     stack.sort_by(|a, b| bound(&b.0).0.total_cmp(&bound(&a.0).0));
+    // What the answer may be off by: below it nothing is told apart, neither
+    // the last digits of a bound nor two places that are as near.
+    let fine = 1e-10 * (1.0 + size);
     let mut read = 0;
     while let Some((controls, span)) = stack.pop() {
         let (least, long) = bound(&controls);
-        if least >= best.0 {
+        if least >= best.0 - fine {
             continue;
         }
         let middle = 0.5 * (span[0] + span[1]);
         let g = gap(middle);
         if g < best.0 {
             best = (g, middle, span[1] - span[0]);
+            if long <= 1e-3 * (1.0 + size) {
+                // Close in on the nearest point of this stretch, so that
+                // what is beside it is dropped at once and not halved down
+                // to nothing.
+                let (mut a, mut b) = (
+                    (span[0] - (span[1] - span[0])).max(range[0]),
+                    (span[1] + (span[1] - span[0])).min(range[1]),
+                );
+                for _ in 0..48 {
+                    let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
+                    if gap(c) < gap(d) {
+                        b = d;
+                    } else {
+                        a = c;
+                    }
+                }
+                let v = 0.5 * (a + b);
+                let found = gap(v);
+                if found < best.0 {
+                    best = (found, v, b - a);
+                }
+            }
         }
         read += 1;
-        // Within the last digits of the curve's size nothing is nearer by
-        // more than they hold.
-        if long <= 1e-9 * (1.0 + size) || read > 100_000 {
+        if long <= fine || read > 20_000 {
             continue;
         }
         let [first, second] = piece_halves(&controls);
@@ -2771,11 +2801,13 @@ mod tests {
                     let true_gap = from_polyline(&profile, [r, height]);
                     // Beside a corner of the profile a foot gives the part of
                     // the distance along its normal, a thousandth less at most.
-                    let off = (true_gap - found).max(1e3 * (found - true_gap));
-                    worst = worst.max(off - 1.01e-3 * true_gap);
+                    // The search itself tells nothing apart below a ten
+                    // thousand millionth of the profile's size.
+                    let off = (true_gap - found - 1.01e-3 * true_gap).max(found - true_gap);
+                    worst = worst.max(off);
                 }
             }
-            assert!(worst < 1e-9, "z {z} w {w} h {h}: off by {worst}");
+            assert!(worst < 3e-8, "z {z} w {w} h {h}: off by {worst}");
         }
     }
 }

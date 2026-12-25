@@ -943,7 +943,7 @@ fn branch_plane_disjoint(
 /// A circle on a cylinder or a cone whose axis is square to the circle's plane.
 /// The plane cuts the support in a second circle, so the meeting is that of two
 /// circles in one plane: at most one square root over the coefficients.
-fn circular_section(
+fn circle_square_to_axis(
     form: &CurveForm,
     surface: &Surface,
     dec: &mut Decider,
@@ -1551,7 +1551,7 @@ fn intersect_with(
     }
     let solutions = if framed && let Some(solutions) = conic_section_plane(geom, c, s, dec)? {
         solutions
-    } else if let Some(solutions) = circular_section(&form, geom.surface(s), dec)? {
+    } else if let Some(solutions) = circle_square_to_axis(&form, geom.surface(s), dec)? {
         solutions
     } else if (framed || matches!(geom.curve(c), Curve::Circle(_)))
         && let Some(solutions) = algebraic_circle_plane(&form, geom.surface(s), dec)?

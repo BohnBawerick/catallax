@@ -168,13 +168,12 @@ impl Flat {
                     let weight = spline.weights.as_ref().map_or(1.0, |all| number(&all[k]));
                     controls.push([u, v, weight]);
                 }
-                (knots.len() == controls.len() + spline.degree + 1 && !controls.is_empty()).then(
-                    || Self::Spline {
+                (knots.len() == controls.len() + spline.degree + 1 && !controls.is_empty())
+                    .then_some(Self::Spline {
                         degree: spline.degree,
                         knots,
                         controls,
-                    },
-                )
+                    })
             }
             _ => None,
         }
@@ -819,11 +818,11 @@ fn apart(
 /// Directions that are square to nothing in particular.
 const WAYS: [V; 12] = [
     [0.4161, 0.6893, 0.5931],
-    [-0.7071, 0.2113, 0.6748],
+    [-0.7191, 0.2113, 0.6621],
     [0.2308, -0.8617, 0.4518],
     [0.8433, 0.3167, -0.4345],
     [-0.3419, -0.5411, -0.7684],
-    [0.5774, -0.4082, -0.7071],
+    [0.5774, -0.4082, -0.7069],
     [-0.8911, -0.3742, 0.2569],
     [0.1039, 0.3615, -0.9266],
     [0.6644, 0.7209, -0.1973],

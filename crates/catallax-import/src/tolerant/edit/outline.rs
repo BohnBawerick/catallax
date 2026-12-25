@@ -443,20 +443,24 @@ fn crossings(
                     s
                 }
             };
-            let side = |i: usize| {
+            let side = |i: usize| -> i8 {
                 let x = reading(i).uv[way] - level;
-                if x.abs() <= f_tol { 0.0 } else { x.signum() }
+                if x.abs() <= f_tol {
+                    0
+                } else if x > 0.0 {
+                    1
+                } else {
+                    -1
+                }
             };
             // Start where the path is clear of the line.
-            let Some(begin) = (0..n).find(|i| side(*i) != 0.0) else {
-                return None;
-            };
+            let begin = (0..n).find(|i| side(*i) != 0)?;
             let mut i = begin;
             while i < begin + n {
                 let a = side(i);
                 // The next reading clear of the line.
                 let mut j = i + 1;
-                while side(j) == 0.0 {
+                while side(j) == 0 {
                     j += 1;
                 }
                 let b = side(j);
@@ -505,7 +509,7 @@ fn crossings(
                     let (mut s, mut t) = (x.t, y.t);
                     for _ in 0..60 {
                         let m = 0.5 * (s + t);
-                        if (read(m)[way] - level).signum() == a {
+                        if (read(m)[way] - level > 0.0) == (a > 0) {
                             s = m;
                         } else {
                             t = m;

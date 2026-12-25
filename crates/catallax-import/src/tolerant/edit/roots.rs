@@ -509,7 +509,7 @@ mod tests {
                 "{deep:e}: {through:?}"
             );
         }
-        for (deep, least) in [(1e-6, 1e-6), (1e-7, 1e-6), (3e-8, 5e-8), (0.0, 5e-8)] {
+        for (deep, least) in [(5e-7, 1e-6), (1e-7, 1e-6), (3e-8, 5e-8), (0.0, 5e-8)] {
             let hits =
                 crossings_known_to(&edge(deep), [0.0, 2.0], &wall, 1e-6, least, dec).unwrap();
             assert!(

@@ -932,6 +932,10 @@ fn along_line(
     Ok(Some(()))
 }
 
+/// How far from the place where two faces are nearest lines are put through
+/// them: beside a contact, and a little way off.
+const RINGS: [f64; 2] = [1e-3, 0.1];
+
 /// A point of a face that a line through it reads: clear of the face's edges
 /// by their tolerance.
 fn clear(read: &Read<'_>, face: usize, p: V) -> bool {
@@ -941,8 +945,9 @@ fn clear(read: &Read<'_>, face: usize, p: V) -> bool {
 /// Points of the faces of two bodies where a face of the one is near a face
 /// of the other: over the box the two faces share, and at a few distances
 /// round the places where the two surfaces are nearest.
-fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refusal> {
-    let mut all: Vec<Vec<V>> = Vec::new();
+fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)>, Refusal> {
+    // Each pair of faces: whether the two come close, and its points.
+    let mut all: Vec<(bool, Vec<V>)> = Vec::new();
     let mut seen: BTreeSet<[i64; 3]> = BTreeSet::new();
     let mut take = |p: V, out: &mut Vec<V>| {
         if seen.insert(p.map(|x| (x * 1e6).round() as i64)) {
@@ -968,6 +973,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refus
                 let corners = common.corners();
                 let starts = [centre, mid(centre, corners[0]), mid(centre, corners[7])];
                 let mut nearest: Vec<V> = Vec::new();
+                let mut close = false;
                 for q in starts {
                     let foot = f.surface.foot(q, None);
                     if foot.border {
@@ -984,10 +990,18 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refus
                         let over = g.surface.point(g.surface.foot(c, None).uv);
                         c = f.surface.point(f.surface.foot(over, None).uv);
                     }
-                    if common.grown(0.5 * size).holds(c)
-                        && nearest.iter().all(|found| dist(*found, c) > 1e-3)
-                    {
-                        nearest.push(c);
+                    // Only where the two faces come close there: farther apart
+                    // than the widest ring, nothing of the one is beside the
+                    // other, and the one point speaks for the pair.
+                    let apart = dist(c, g.surface.point(g.surface.foot(c, None).uv));
+                    if apart <= RINGS[RINGS.len() - 1] && common.grown(0.5 * size).holds(c) {
+                        close = true;
+                        if nearest.iter().all(|found| dist(*found, c) > 1e-3) {
+                            nearest.push(c);
+                        }
+                    }
+                    if apart > RINGS[RINGS.len() - 1] && !out.is_empty() {
+                        break;
                     }
                 }
                 for c in nearest {
@@ -996,7 +1010,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refus
                     };
                     let x = super::geom::square_to(n);
                     let y = cross(n, x);
-                    for (k, r) in [1e-3, 0.1].into_iter().enumerate() {
+                    for (k, r) in RINGS.into_iter().enumerate() {
                         for third in 0..3 {
                             let angle = 0.3
                                 + 0.9 * k as f64
@@ -1012,7 +1026,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refus
                     }
                 }
                 if !out.is_empty() {
-                    all.push(out);
+                    all.push((close, out));
                 }
             }
         }
@@ -1054,7 +1068,7 @@ pub(super) fn membership(
     // Where a face of the one body is near a face of the other, some line
     // must tell. A point may be on an edge of the result, where none does, so
     // the points of one pair of faces speak together.
-    for near in spots(inputs, dec)? {
+    for (close, near) in spots(inputs, dec)? {
         let mut told = 0;
         for p in &near {
             dec.charge_work(4)?;
@@ -1070,7 +1084,22 @@ pub(super) fn membership(
                 }
             }
         }
-        if told == 0 {
+        // Where the two faces come close, some line must tell: every
+        // direction is tried before the place is given up. Faces that only
+        // share a box are read by the lines through the box as well.
+        if told == 0 && close {
+            for p in &near {
+                for way in WAYS {
+                    let Some(way) = unit(way) else { continue };
+                    if along_line(inputs, kind, result, *p, way, dec)?.is_some() {
+                        told += 1;
+                        judged.lines += 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if told == 0 && close {
             return Err(failed(format!(
                 "no line tells whether the written result is right near {}",
                 place(near[0])

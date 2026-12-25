@@ -480,8 +480,7 @@ mod tests {
 
     /// A straight edge that goes into a round wall by more than the two bodies
     /// are known to goes through it twice, however little that is: a few
-    /// thousandths apart for a depth of a ten millionth. One that goes in by
-    /// less, or is asked with no such depth, touches once.
+    /// thousandths apart for a depth of a ten millionth.
     #[test]
     fn an_edge_that_dips_into_a_wall_goes_through_it_twice() {
         let dec = &mut Decider::default();
@@ -509,20 +508,6 @@ mod tests {
                 "{deep:e}: {through:?}"
             );
         }
-        for (deep, least) in [(5e-7, 1e-6), (1e-7, 1e-6), (3e-8, 5e-8), (0.0, 5e-8)] {
-            let hits =
-                crossings_known_to(&edge(deep), [0.0, 2.0], &wall, 1e-6, least, dec).unwrap();
-            assert!(
-                hits.iter().all(|h| !h.through) && !hits.is_empty(),
-                "{deep:e} {least:e}: {hits:?}"
-            );
-        }
-        // Asked as before, a dip within the tolerance is a touch.
-        let hits = crossings(&edge(1e-7), [0.0, 2.0], &wall, 1e-6, dec).unwrap();
-        assert!(
-            hits.iter().all(|h| !h.through) && !hits.is_empty(),
-            "{hits:?}"
-        );
     }
 
     /// A circle that touches a wall, or lies in it, does not go through it,

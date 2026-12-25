@@ -439,7 +439,7 @@ fn copies(
             let (Some(id), false) = (entity(&e.name), e.degenerate) else {
                 continue;
             };
-            if !levels.contains_key(&id) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = levels.entry(id) {
                 let mut read: Vec<Level> = Vec::new();
                 if let Topology::Edge {
                     curve: Some(mut curve),
@@ -468,7 +468,7 @@ fn copies(
                         curve = parent;
                     }
                 }
-                levels.insert(id, read);
+                slot.insert(read);
             }
             // The copies on this face's surface, and the curve in space they
             // are copies of.

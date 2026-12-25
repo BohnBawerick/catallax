@@ -1068,6 +1068,9 @@ impl GeomStore {
         {
             return fact_decision(dec);
         }
+        if self.position(a).plainly_apart(&self.position(b)) {
+            return Outcome::Proven(Apart);
+        }
         let d = self.position(a).minus(&self.position(b));
         decide_zeroes([d.x, d.y, d.z], dec, |bounds, _| {
             Ok(math::sqrt_upper(&sum_squares(bounds)))

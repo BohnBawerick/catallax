@@ -235,6 +235,55 @@ fn split(arcs: &mut Vec<Arc>, (first, last): (usize, usize)) -> Option<()> {
     (arcs.len() <= ARCS).then_some(())
 }
 
+/// The two runs of arcs that hold an edge's two ends, and whether every arc
+/// that is not between them has been left out.
+type Runs = ((usize, usize), (usize, usize), bool);
+
+/// Leaves out the arcs of a curve that lie past an edge's ends, where each end
+/// is in one run of arcs and the two runs are apart. `None` when every arc is
+/// proved off an end: it is not on this curve.
+fn keep(arcs: &mut Vec<Arc>, closed: &mut bool, [start, end]: [&Box3; 2]) -> Option<Runs> {
+    // A closed curve can start at any arc: one clear of both ends, so that
+    // no run of arcs goes over the seam.
+    if *closed
+        && let Some(first) = arcs
+            .iter()
+            .position(|arc| clear_of(arc, start) && clear_of(arc, end))
+    {
+        arcs.rotate_left(first);
+    }
+    let (first, whole_first) = run(arcs, start)?;
+    let (last, whole_last) = run(arcs, end)?;
+    if !(whole_first && whole_last && (first.1 < last.0 || (*closed && last.1 < first.0))) {
+        return Some((first, last, false));
+    }
+    let count = arcs.len();
+    arcs.rotate_left(first.0);
+    let last = (
+        (last.0 + count - first.0) % count,
+        (last.1 + count - first.0) % count,
+    );
+    arcs.truncate(last.1 + 1);
+    *closed = false;
+    Some(((0, first.1 - first.0), last, true))
+}
+
+/// Halves both runs, the later first so the earlier keeps its place; runs that
+/// overlap are halved once as one.
+fn halve(arcs: &mut Vec<Arc>, first: (usize, usize), last: (usize, usize)) -> Option<()> {
+    let (low, high) = if first.0 <= last.0 {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    if high.0 <= low.1 {
+        split(arcs, (low.0, low.1.max(high.1)))
+    } else {
+        split(arcs, high)?;
+        split(arcs, low)
+    }
+}
+
 /// A whole circle or ellipse as four rational quadratic arcs, a quarter turn
 /// each, in its own direction from its seam (Piegl and Tiller, "The NURBS
 /// Book", section 7.3: the middle weight is the cosine of half the turn).
@@ -342,29 +391,8 @@ fn curved_pieces(
     // Halve the arcs near each end until each end lies in one run of arcs
     // that faces the query point as a whole, and the two runs are apart.
     for _ in 0..PLACING {
-        // A closed curve can start at any arc: one clear of both ends, so that
-        // no run of arcs goes over the seam.
-        if closed
-            && let Some(first) = arcs
-                .iter()
-                .position(|arc| clear_of(arc, &boxed(&start)) && clear_of(arc, &boxed(&end)))
-        {
-            arcs.rotate_left(first);
-        }
-        // An end that every arc is proved off is not on this curve.
-        let (mut first, whole_first) = run(&arcs, &boxed(&start))?;
-        let (mut last, whole_last) = run(&arcs, &boxed(&end))?;
-        if whole_first && whole_last && (first.1 < last.0 || (closed && last.1 < first.0)) {
-            // Keep the arcs from the one run to the other.
-            let count = arcs.len();
-            arcs.rotate_left(first.0);
-            last = (
-                (last.0 + count - first.0) % count,
-                (last.1 + count - first.0) % count,
-            );
-            first = (0, first.1 - first.0);
-            arcs.truncate(last.1 + 1);
-            closed = false;
+        let (first, last, kept) = keep(&mut arcs, &mut closed, [&boxed(&start), &boxed(&end)])?;
+        if kept {
             let facing = |range: (usize, usize)| {
                 facing(&arcs[range.0..=range.1].iter().collect::<Vec<_>>(), query)
             };
@@ -381,19 +409,7 @@ fn curved_pieces(
                 return Some(());
             }
         }
-        // Halve both runs, the later first so the earlier keeps its place;
-        // runs that overlap are halved once as one.
-        let (low, high) = if first.0 <= last.0 {
-            (first, last)
-        } else {
-            (last, first)
-        };
-        if high.0 <= low.1 {
-            split(&mut arcs, (low.0, low.1.max(high.1)))?;
-        } else {
-            split(&mut arcs, high)?;
-            split(&mut arcs, low)?;
-        }
+        halve(&mut arcs, first, last)?;
     }
     None
 }
@@ -542,7 +558,8 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
     None
 }
 
-/// Whether a planar curve of rational arcs is proved to meet the straight path from
+/// Whether a planar curve of rational arcs, or the stretch of it between `ends`
+/// in its own direction, is proved to meet the straight path from
 /// `p` to `q` nowhere, or, when `own` holds, only at `p`, which the path
 /// starts on and the curve crosses there.
 ///
@@ -559,11 +576,23 @@ pub(crate) fn clears_path(
     p: &Point3,
     q: &Point3,
     normal: &Vector3,
+    ends: Option<[&Point3; 2]>,
     own: bool,
 ) -> bool {
-    let Some((arcs, _)) = chain(curve) else {
+    let Some((mut arcs, mut closed)) = chain(curve) else {
         return false;
     };
+    // The path may well cross the rest of the curve. Whatever is not left out
+    // here only has to be cleared as well.
+    if let Some(ends) = ends {
+        let ends = ends.map(point);
+        for _ in 0..PLACING {
+            match keep(&mut arcs, &mut closed, ends.each_ref()) {
+                Some((first, last, false)) if halve(&mut arcs, first, last).is_some() => {}
+                _ => break,
+            }
+        }
+    }
     let from = point(p);
     let to = point(q);
     let normal = vector(normal);
@@ -628,8 +657,9 @@ pub(crate) fn clears_path(
     if !own {
         return held.is_empty();
     }
+    // The path starts on another edge of this curve, and this one is clear.
     let Some(&(first, rising)) = held.first() else {
-        return false;
+        return true;
     };
     held.iter()
         .enumerate()
@@ -798,15 +828,42 @@ mod tests {
             let normal = Vector3::new(Real::zero(), Real::zero(), Real::one());
             // From the arc's middle (12/5, 16/5) a short step toward the origin.
             let start = point("12/5", "16/5");
-            assert!(clears_path(&arc, &start, &point("2", "3"), &normal, true));
+            assert!(clears_path(
+                &arc,
+                &start,
+                &point("2", "3"),
+                &normal,
+                None,
+                true
+            ));
             // The same path does not clear a curve that merely passes its start.
-            assert!(!clears_path(&arc, &start, &point("2", "3"), &normal, false));
+            assert!(!clears_path(
+                &arc,
+                &start,
+                &point("2", "3"),
+                &normal,
+                None,
+                false
+            ));
             // A path across the arc meets it.
             assert!(!clears_path(
                 &arc,
                 &point("1", "1"),
                 &point("5", "5"),
                 &normal,
+                None,
+                false
+            ));
+            // The same path clears a stretch of the curve that it goes past.
+            let ends = [&point("4", "0"), &point("3.2", "2.4")];
+            let past = [point("1", "1"), point("1", "6")];
+            assert!(!clears_path(&arc, &past[0], &past[1], &normal, None, false));
+            assert!(clears_path(
+                &arc,
+                &past[0],
+                &past[1],
+                &normal,
+                Some(ends),
                 false
             ));
             // Paths wholly inside or wholly outside clear it.
@@ -815,6 +872,7 @@ mod tests {
                 &point("1", "1"),
                 &point("2", "1"),
                 &normal,
+                None,
                 false
             ));
             assert!(clears_path(
@@ -822,6 +880,7 @@ mod tests {
                 &point("5", "5"),
                 &point("6", "5"),
                 &normal,
+                None,
                 false
             ));
         }

@@ -204,17 +204,13 @@ fn point(
         .map_err(|_| unreachable!())
 }
 
-fn unit(vector: &Vector3) -> Vector3 {
-    vector.scaled(&(&Real::one() / &vector.norm_squared().sqrt()))
-}
-
 fn direction(
     source: &Vector3,
     errors: &mut Errors,
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<([Rational; 3], Vector3), Refusal> {
-    let source = unit(source);
+    let source = source.unit();
     let values: [Rational; 3] = [&source.x, &source.y, &source.z]
         .map(|value| rounded(value, &mut errors.direction, options, false, dec))
         .into_iter()
@@ -232,7 +228,7 @@ fn direction(
         values[1].clone().into(),
         values[2].clone().into(),
     );
-    Ok((values, unit(&actual)))
+    Ok((values, actual.unit()))
 }
 
 fn parameter(
@@ -381,7 +377,7 @@ pub(super) fn build(
                 let origin = point(&source.origin, &mut errors, options, w.dec)?;
                 let (normal, n) = direction(&source.normal, &mut errors, options, w.dec)?;
                 let (reference, r) = direction(&source.ref_dir, &mut errors, options, w.dec)?;
-                let x = unit(&n.cross(&r).cross(&n));
+                let x = n.cross(&r).cross(&n).unit();
                 face.surface = Surface::Plane(Plane {
                     origin: point_from(&origin),
                     normal: n,

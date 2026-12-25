@@ -388,7 +388,14 @@ pub(super) fn adjacent(
         // work.
         let own =
             edge.curve == source_curve || barrier.same_definition(fork.geom().curve(source_curve));
-        if crate::carrier_bounds::clears_path(barrier, p, q, &plane.normal, own) {
+        let ends = match (from, to) {
+            (Some(from), Some(to)) if from != to => {
+                Some([from, to].map(|end| fork.geom().position(end)))
+            }
+            _ => None,
+        };
+        let ends = ends.as_ref().map(<[Point3; 2]>::each_ref);
+        if crate::carrier_bounds::clears_path(barrier, p, q, &plane.normal, ends, own) {
             continue;
         }
         let station = |point: &Point3| point.minus(p).dot(&delta) / squared.clone();

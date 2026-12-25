@@ -1349,6 +1349,9 @@ impl BSplineCurve {
         let mut only = None;
         for (span, interval) in self.spans() {
             dec.check_deadline()?;
+            if self.hull_misses(span, &query, bits, dec)? {
+                continue;
+            }
             let coordinates = self.query_span_polynomials(span, dec)?;
             let equation = (0..3).find_map(|axis| {
                 let target = Real::from_rational(targets[axis].plain_rational()?);
@@ -1378,6 +1381,32 @@ impl BSplineCurve {
             }
         }
         Ok(only)
+    }
+    /// Whether a span's control hull has a coordinate range clear of a point.
+    fn hull_misses(
+        &self,
+        span: usize,
+        query: &[Ball; 3],
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<bool, Refusal> {
+        for (axis, query) in query.iter().enumerate() {
+            let mut hull: Option<Ball> = None;
+            for i in span - self.degree()..=span {
+                let control = self.control(i);
+                let coordinate = [&control.x, &control.y, &control.z][axis];
+                let value = dec.ball_at(coordinate, bits)?;
+                hull = Some(match hull {
+                    None => value,
+                    Some(old) => old.hull(&value),
+                });
+            }
+            let hull = hull.expect("nonempty positive-weight span hull");
+            if query.hi() < hull.lo() || query.lo() > hull.hi() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     fn preimage<'a>(
         &'a self,
@@ -1420,25 +1449,7 @@ impl BSplineCurve {
         let canonical_seam = unique && self.is_closed() == Some(true);
         for (span, interval) in self.spans() {
             dec.check_deadline()?;
-            let mut possible = true;
-            for axis in 0..3 {
-                let mut hull: Option<Ball> = None;
-                for i in span - self.degree()..=span {
-                    let control = self.control(i);
-                    let coordinate = [&control.x, &control.y, &control.z][axis];
-                    let value = dec.ball_at(coordinate, bits)?;
-                    hull = Some(match hull {
-                        None => value,
-                        Some(old) => old.hull(&value),
-                    });
-                }
-                let hull = hull.expect("nonempty positive-weight span hull");
-                if query[axis].hi() < hull.lo() || query[axis].lo() > hull.hi() {
-                    possible = false;
-                    break;
-                }
-            }
-            if !possible {
+            if self.hull_misses(span, &query, bits, dec)? {
                 continue;
             }
             let at_end = match self.near(span, point, &query, bits, dec)? {

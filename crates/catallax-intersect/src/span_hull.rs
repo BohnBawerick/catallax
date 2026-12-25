@@ -120,8 +120,8 @@ impl SpanHull {
             dec.check_deadline()?;
             let (point, weight) = (curve.control(i), curve.weight(i));
             let scaled = [&point.x, &point.y, &point.z].map(|value| value * weight);
-            let [x, y, z] = scaled.each_ref().map(|value| dec.enclose_at(value, bits));
-            row.push([x?, y?, z?, dec.enclose_at(weight, bits)?]);
+            let [x, y, z] = scaled.each_ref().map(|value| dec.ball_at(value, bits));
+            row.push([x?, y?, z?, dec.ball_at(weight, bits)?]);
         }
         let mut controls = Vec::with_capacity(degree + 1);
         for index in 0..=degree {
@@ -165,7 +165,7 @@ impl SpanHull {
         let [low, high] = self
             .range
             .each_ref()
-            .map(|end| dec.enclose_at(&(&(end - &start) / &width), bits));
+            .map(|end| dec.ball_at(&(&(end - &start) / &width), bits));
         let Some(controls) = cut(self.span_controls(bits, dec)?, &low?, &high?) else {
             return Ok(None);
         };

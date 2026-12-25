@@ -149,6 +149,21 @@ impl Point3 {
         Self::new(zero.clone(), zero.clone(), zero)
     }
 
+    /// Whether hardware intervals already hold the points apart. It proves
+    /// nothing otherwise, and costs no charged work.
+    pub fn plainly_apart(&self, other: &Self) -> bool {
+        [
+            (&self.x, &other.x),
+            (&self.y, &other.y),
+            (&self.z, &other.z),
+        ]
+        .into_iter()
+        .any(|(a, b)| {
+            let (a, b) = (a.approx(), b.approx());
+            a.hi() < b.lo() || b.hi() < a.lo()
+        })
+    }
+
     /// Borrowed cached rational components; never refines or rounds.
     pub fn rational_components(&self) -> Option<[&Rational; 3]> {
         Some([
@@ -221,6 +236,12 @@ impl Vector3 {
     pub fn as_rational(&self) -> Option<RVector3> {
         let [x, y, z] = self.rational_components()?;
         Some(RVector3::new(x.clone(), y.clone(), z.clone()))
+    }
+
+    /// The unit vector along a nonzero vector. A rational length is written
+    /// as its number, so the parts of a rational unit vector stay rational.
+    pub fn unit(&self) -> Vector3 {
+        self.scaled(&(&Real::one() / &crate::math::exact_sqrt(&self.norm_squared())))
     }
 
     /// `self + other`.

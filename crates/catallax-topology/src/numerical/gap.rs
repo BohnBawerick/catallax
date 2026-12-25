@@ -13,7 +13,11 @@
 //!    for a line on a plane or along a generator. A circle or an ellipse
 //!    against a lift that is one too, at the same angular rate, has a conic
 //!    residual: its stationary points are the roots of a quartic. Both are
-//!    the pairs of OpenCASCADE's `ElementaryMaximum`.
+//!    the pairs of OpenCASCADE's `ElementaryMaximum`. Where every copy is a
+//!    line or a spline of equal weights and the composed degree is low, the
+//!    residual between two breaks of step 3 is one polynomial. As many samples
+//!    as it has coefficients state it, and its stationary points are the roots
+//!    of its derivative.
 //! 3. Otherwise cut the edge at every break: knots of the 3D curve, knots of
 //!    the face copy, every crossing of the face copy with a surface knot
 //!    line, seam or pole line, the surface's domain border, and any joint the
@@ -666,6 +670,8 @@ pub enum Method {
     StraightResidual,
     /// A conic residual, read at its ends and its stationary points.
     ConicResidual,
+    /// A polynomial residual, read at its ends and its stationary points.
+    PolynomialResidual,
     /// The two ends alone, by request.
     EndsOnly,
     /// Cut, sampled, refined and polished.
@@ -1303,6 +1309,18 @@ fn search_edge(
         );
     }
     let breaks = breaks(search, hints, dec)?;
+    if let Some(degree) = polynomial_residual(lifted) {
+        let best = polynomial_maximum(search, &breaks, degree, dec)?;
+        let exit = domain_exit(search, &breaks)?;
+        // Every stationary point that can hold the maximum was read.
+        return finish(
+            search,
+            best,
+            (0.0, exit, Method::PolynomialResidual),
+            (Vec::new(), Vec::new()),
+            dec,
+        );
+    }
     let plan = planned(lifted, &breaks);
     // Refuse before the first sample when the plan alone is more than
     // planning left of the allowance: its samples, the first tail transform
@@ -1389,23 +1407,7 @@ fn search_edge(
     // Third pass: polish every local maximum of the samples.
     let best = polish(search, &samples, |search, t, _| search.sample(t), dec)?;
 
-    // The first parameter in traversal order outside the surface's domain.
-    let mut exit = None;
-    if matches!(lifted.surface, Surface64::Spline(_)) {
-        let forward = first <= last;
-        let mut order: Vec<&[f64]> = breaks.windows(2).collect();
-        if !forward {
-            order.reverse();
-        }
-        for pair in order {
-            let middle = pair[0] + (pair[1] - pair[0]) / 2.0;
-            search.reserve(1)?;
-            if lifted.outside(middle, &mut search.scratch) {
-                exit = Some(if forward { pair[0] } else { pair[1] });
-                break;
-            }
-        }
-    }
+    let exit = domain_exit(search, &breaks)?;
     finish(
         search,
         best,
@@ -1413,6 +1415,28 @@ fn search_edge(
         (plan, refinements),
         dec,
     )
+}
+
+/// The first parameter in traversal order outside a spline surface's domain.
+fn domain_exit(search: &mut Search<'_>, breaks: &[f64]) -> Result<Option<f64>, Refusal> {
+    let lifted = search.lifted;
+    if !matches!(lifted.surface, Surface64::Spline(_)) {
+        return Ok(None);
+    }
+    let [first, last] = lifted.parameters;
+    let forward = first <= last;
+    let mut order: Vec<&[f64]> = breaks.windows(2).collect();
+    if !forward {
+        order.reverse();
+    }
+    for pair in order {
+        let middle = pair[0] + (pair[1] - pair[0]) / 2.0;
+        search.reserve(1)?;
+        if lifted.outside(middle, &mut search.scratch) {
+            return Ok(Some(if forward { pair[0] } else { pair[1] }));
+        }
+    }
+    Ok(None)
 }
 
 /// A sampled value that step 6 can bracket and polish.
@@ -1693,6 +1717,138 @@ fn conic_maximum(search: &mut Search<'_>, dec: &mut Decider) -> Result<Sample, R
         for z in &shares {
             read(search, from + 2.0 * numeric::arctangent(*z))?;
         }
+    }
+    search.settle(dec)?;
+    Ok(best)
+}
+
+/// Source: judgement. The residual is refitted in powers of a share of its
+/// piece, whose coefficients grow about fourfold per degree. Up to twelve, the
+/// degree of a cubic copy on a cubic wall, keeps a fitted value within about a
+/// billionth of the largest gap. The fit only places the samples.
+const MOST_POLYNOMIAL_DEGREE: usize = 12;
+
+/// The degree of the residual between two breaks where it is one polynomial
+/// of a low degree: every copy is a line or a spline whose weights are equal,
+/// on a plane or on a spline surface whose weights are equal.
+fn polynomial_residual(lifted: &Lifted) -> Option<usize> {
+    let curve = match &lifted.curve {
+        Curve64::Line { .. } => true,
+        Curve64::Spline(spline) => spline.even(),
+        Curve64::Conic { .. } | Curve64::Sampled(_) => false,
+    };
+    let face = match &lifted.face {
+        Face64::Native(spline) => spline.even(),
+        Face64::Linear { .. } | Face64::Projected => true,
+    };
+    let surface = match &lifted.surface {
+        Surface64::Plane { .. } => true,
+        Surface64::Spline(net) => net.even(),
+        Surface64::Revolved { .. } | Surface64::Sampled(_) => false,
+    };
+    let degree = shape(lifted).composed_degree();
+    (curve && face && surface && (1..=MOST_POLYNOMIAL_DEGREE).contains(&degree)).then_some(degree)
+}
+
+/// The largest sample of a residual that is one polynomial `r` of the given
+/// degree between each two breaks.
+///
+/// `degree + 1` samples at Chebyshev points give `r` in shifted Chebyshev
+/// form (Mason and Handscomb, "Chebyshev Polynomials", 2003, section 6.3), and
+/// so in powers of the share of the piece. The squared length is stationary
+/// where `r . r' = 0`, whose roots are isolated in Bernstein form as those of
+/// a conic residual are ([`conic_maximum`]). The Bernstein coefficients of
+/// the squared length bound it over the piece, so a piece that cannot pass
+/// the largest value read, or that is inside its own rounding error, needs
+/// no roots.
+fn polynomial_maximum(
+    search: &mut Search<'_>,
+    breaks: &[f64],
+    degree: usize,
+    dec: &mut Decider,
+) -> Result<Sample, Refusal> {
+    let shares = numeric::chebyshev_shares(degree + 1);
+    // The shifted Chebyshev polynomials T(2 s - 1), in powers of s.
+    let mut basis = vec![vec![1.0], vec![-1.0, 2.0]];
+    for k in 2..=degree {
+        let mut next = vec![0.0; k + 1];
+        for (power, value) in basis[k - 1].iter().enumerate() {
+            next[power] -= 2.0 * value;
+            next[power + 1] += 4.0 * value;
+        }
+        for (power, value) in basis[k - 2].iter().enumerate() {
+            next[power] -= value;
+        }
+        basis.push(next);
+    }
+    let at = |polynomial: &[f64], s: f64| polynomial.iter().rev().fold(0.0, |sum, c| sum * s + c);
+    let mut best = search.sample(breaks[0])?;
+    let mut roots = Vec::new();
+    for pair in breaks.windows(2) {
+        let [from, to] = [pair[0], pair[1]];
+        let mut keep = |sample: Sample| {
+            if sample.squared > best.squared {
+                best = sample;
+            }
+        };
+        let mut power = vec![[0.0_f64; 3]; degree + 1];
+        let mut error = 0.0_f64;
+        for &share in &shares {
+            let sample = search.sample(from + share * (to - from))?;
+            error = error.max(sample.error);
+            for (k, polynomial) in basis.iter().enumerate() {
+                let scale = if k == 0 { 1.0 } else { 2.0 } / shares.len() as f64;
+                let weight = scale * at(polynomial, share);
+                for (sum, coefficient) in power.iter_mut().zip(polynomial) {
+                    for (value, residual) in sum.iter_mut().zip(&sample.residual) {
+                        *value += weight * residual * coefficient;
+                    }
+                }
+            }
+            keep(sample);
+        }
+        keep(search.sample(to)?);
+        // The squared length and half its derivative, in powers of the share.
+        let mut squared = vec![0.0; 2 * degree + 1];
+        for (i, a) in power.iter().enumerate() {
+            for (j, b) in power.iter().enumerate() {
+                squared[i + j] += a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            }
+        }
+        let bound = numeric::bernstein_from_power(&squared)
+            .into_iter()
+            .fold(0.0_f64, f64::max);
+        if bound <= best.squared.max(error * error) {
+            continue;
+        }
+        let slope: Vec<f64> = (1..squared.len())
+            .map(|i| i as f64 / 2.0 * squared[i])
+            .collect();
+        let size = slope.iter().fold(0.0_f64, |sum, c| sum.max(c.abs()));
+        roots.clear();
+        search.reserve(1)?;
+        let before = search.left();
+        let mut left = before;
+        let finished = numeric::sign_changes(
+            &numeric::bernstein_from_power(&slope),
+            numeric::UNIT_ROUNDOFF * numeric::roundings(slope.len() - 1) * size,
+            &mut roots,
+            &mut left,
+        );
+        // The halvings are recorded whether or not the search finished.
+        search.reserve(before - left)?;
+        if finished.is_none() {
+            return Err(work_cap(
+                "an edge spent its work allowance before its gap was resolved",
+            ));
+        }
+        for &share in &roots {
+            let sample = search.sample(from + share * (to - from))?;
+            if sample.squared > best.squared {
+                best = sample;
+            }
+        }
+        search.settle(dec)?;
     }
     search.settle(dec)?;
     Ok(best)

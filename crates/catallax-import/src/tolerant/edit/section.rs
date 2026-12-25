@@ -1601,7 +1601,8 @@ mod tests {
             low: [-8.0; 3],
             high: [8.0; 3],
         };
-        let (_, reach, _) = ring.hold([[0.0, 1.5], [3.141, 3.142]]);
+        let half = std::f64::consts::PI;
+        let (_, reach, _) = ring.hold([[0.0, 1.5], [half - 5e-4, half + 5e-4]]);
         assert!(reach < 0.01, "{reach}");
         let shared = sections(&ring, &wall, &bounds, &[], dec).unwrap();
         assert_eq!(shared.curves.len(), 1);

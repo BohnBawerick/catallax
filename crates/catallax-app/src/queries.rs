@@ -295,7 +295,7 @@ pub fn section_solid(
 }
 
 /// Exact orthographic outline for a single convex planar solid or a whole
-/// sphere. Direction points toward the viewer. Every polyhedral vertex must
+/// sphere, with or without hollows. Direction points toward the viewer. Every polyhedral vertex must
 /// lie in every outward face halfspace; nonconvex and other curved bodies
 /// refuse rather than returning hidden or incomplete contour edges.
 pub fn silhouette(
@@ -321,13 +321,14 @@ pub fn silhouette(
         if faces.is_empty() {
             return Ok(Answer::with_marks(empty(), marks));
         }
-        let lumps = &model.body(body).lumps;
-        if lumps.len() != 1 || model.lump(lumps[0]).shells.len() != 1 {
+        let [lump] = model.body(body).lumps[..] else {
             return Err(Refusal::new(
                 "app.silhouette-occlusion",
-                "outline needs one convex shell; occlusion between shells is unfinished",
+                "outline needs one piece; occlusion between pieces is unfinished",
             ));
-        }
+        };
+        // A hollow lies inside the outer shell and never shows in the outline.
+        let faces = model.shell(model.lump(lump).shells[0]).faces.clone();
         let direction = direction.to_real();
         if faces.len() == 1 {
             let face = model.face(faces[0]);

@@ -926,8 +926,11 @@ pub(super) fn build(
         ));
     }
     let count = body.counts();
-    if count.shells != 1 || count.lumps != 1 {
-        return Err(bad("unsupported", "one retained closed shell required"));
+    if count.lumps != 1 || body.kind() == BodyKind::Surface && count.shells != 1 {
+        return Err(bad(
+            "unsupported",
+            "one piece of material or one sheet required",
+        ));
     }
     let mut w = Writer {
         graph: Graph::default(),

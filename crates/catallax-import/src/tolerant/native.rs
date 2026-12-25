@@ -1350,7 +1350,14 @@ impl NativeSurface {
             .map_err(mapped)?;
         let carrier = Carrier::new(entity, charts, 2, CoordinateSpace::Millimetres, &angles)?;
         let (periodic, back) = surface_periodic_axes(source, entity, dec)?;
-        let periods = periodic.map(|periodic| periodic.then_some(carrier.period));
+        // An arc's sweep turns no further than the arc.
+        let unlimited = |axis: usize| {
+            let mut charts = carrier.charts.iter();
+            charts.all(|chart| chart.domain()[axis].iter().all(Option::is_none))
+        };
+        let periods = std::array::from_fn(|axis| {
+            (periodic[axis] && unlimited(axis)).then_some(carrier.period)
+        });
         let family =
             FamilySeeds::from_source(source, entity, length_mm, &angles, dec).map_err(mapped)?;
         let analytic = carrier.charts[0]
@@ -1517,6 +1524,7 @@ impl NativeSurface {
         let mut projection =
             self.0
                 .project_known(point_mm, canonical, known, self.2.as_ref(), direct, dec)?;
+        self.past_pole(point_mm, &mut projection, dec)?;
         if let Some(seed) = seed {
             let parameters =
                 self.align_parameters(projection.location.parameters, Some(seed.parameters));
@@ -1534,6 +1542,38 @@ impl NativeSurface {
             }
         }
         Ok(projection)
+    }
+
+    /// Goes on from a search that stopped at the end of a surface where it meets
+    /// its axis. The point then lies past the pole, on another meridian, and no
+    /// step along this one comes nearer.
+    fn past_pole(
+        &self,
+        point_mm: [f64; 3],
+        projection: &mut NativeProjection,
+        dec: &mut Decider,
+    ) -> Result<(), Error> {
+        for (axis, period) in self.1.iter().enumerate() {
+            let Some(period) = period else { continue };
+            for turn in [0.5, 0.25, 0.75] {
+                if projection.converged || projection.settled {
+                    return Ok(());
+                }
+                let mut parameters = projection.location.parameters;
+                parameters[axis] = (parameters[axis] + turn * period).rem_euclid(*period);
+                let Ok(location) = self.0.location(parameters) else {
+                    continue;
+                };
+                let Some(start) = self.0.initial_projection(point_mm, location, None, dec)? else {
+                    continue;
+                };
+                let found = self.0.refine_from(point_mm, start, true, dec)?;
+                if found.residual_mm < projection.residual_mm {
+                    *projection = found;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The projection a tolerance may be measured from: [`Self::project`]'s,

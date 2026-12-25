@@ -1142,8 +1142,11 @@ fn build_inner(
     }
     let d = body.definition();
     let count = body.counts();
-    if count.shells != 1 || count.lumps != 1 {
-        return Err(bad("unsupported", "one retained closed shell required"));
+    if count.lumps != 1 || body.kind() == BodyKind::Surface && count.shells != 1 {
+        return Err(bad(
+            "unsupported",
+            "one piece of material or one sheet required",
+        ));
     }
     if !body.native_trims().is_empty()
         || d.edges
@@ -1314,13 +1317,31 @@ impl Writer<'_> {
                 vec![text("'numerical approximate surface'"), refs([shell])],
             ))
         } else {
-            let shell = self
+            let mut shells = Vec::new();
+            for shell in body.pieces().into_iter().flatten() {
+                let faces: Vec<Id> = shell.into_iter().map(|face| faces[face]).collect();
+                shells.push(
+                    self.graph
+                        .add("CLOSED_SHELL", vec![text("''"), refs(faces)]),
+                );
+            }
+            let name = text("'numerical approximate'");
+            let outer = shells.remove(0);
+            if shells.is_empty() {
+                return Ok(self
+                    .graph
+                    .add("MANIFOLD_SOLID_BREP", vec![name, outer.into()]));
+            }
+            let mut hollows = Vec::with_capacity(shells.len());
+            for shell in shells {
+                hollows.push(self.graph.add(
+                    "ORIENTED_CLOSED_SHELL",
+                    vec![text("''"), text("*"), shell.into(), boolean(true)],
+                ));
+            }
+            Ok(self
                 .graph
-                .add("CLOSED_SHELL", vec![text("''"), refs(faces)]);
-            Ok(self.graph.add(
-                "MANIFOLD_SOLID_BREP",
-                vec![text("'numerical approximate'"), shell.into()],
-            ))
+                .add("BREP_WITH_VOIDS", vec![name, outer.into(), refs(hollows)]))
         }
     }
 

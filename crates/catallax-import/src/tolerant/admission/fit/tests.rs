@@ -570,9 +570,9 @@ fn a_lost_search_is_named_and_bounds_its_gap_up_to_the_cap() {
     use crate::tolerant::admission;
     use crate::tolerant::native::LOSE_SEARCHES;
     let dome = include_str!("../../../../tests/fixtures/rounded/swept-dome-off-its-axis.step");
-    // The first search leaves the upper rim 0.02 mm off as written, and
-    // 0.0094 mm off where the rim is 0.03 mm wider.
-    for (rim, claimed, tolerance) in [("1.0", 1, 0.0..1e-5), ("1.03", 2, 0.009..0.01)] {
+    // A rim 0.03 mm wider than the dome is there is 0.0094 mm off it, and one
+    // 0.1 mm wider is off by more than the cap.
+    for (rim, claimed, tolerance) in [("1.03", 2, 0.009..0.01), ("1.1", 1, 0.0..1e-5)] {
         let source = dome
             .replace(
                 "#9=CARTESIAN_POINT('',(1.0,",

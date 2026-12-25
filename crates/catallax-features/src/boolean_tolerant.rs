@@ -817,8 +817,8 @@ pub(crate) fn boolean(
         ));
     }
 
-    // One closed shell: every rail used once each way, and every kept
-    // region reached from the first across shared rails.
+    // Closed shells: every rail used once each way. The kept regions that
+    // shared rails join are one shell.
     let mut uses: BTreeMap<Rail, [usize; 2]> = BTreeMap::new();
     let mut joined: Vec<usize> = (0..kept.len()).collect();
     let mut first_user: BTreeMap<Rail, usize> = BTreeMap::new();
@@ -843,17 +843,10 @@ pub(crate) fn boolean(
             "the kept faces do not close: an edge of the result is not used once each way",
         ));
     }
-    let shells: BTreeSet<usize> = (0..kept.len())
-        .map(|index| root(&mut joined, index))
-        .collect();
-    if shells.len() != 1 {
-        return Err(refuse(
-            "boolean.tolerant-shells",
-            format!(
-                "the result has {} shells, a void or separate pieces, and a body with tolerant entities holds one",
-                shells.len()
-            ),
-        ));
+    let mut shells: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in 0..kept.len() {
+        let shell = root(&mut joined, index);
+        shells.entry(shell).or_default().push(index);
     }
 
     // The result as a model beside the source: old points, curves and
@@ -1129,12 +1122,15 @@ pub(crate) fn boolean(
         *count += 1;
         faces.push(id);
     }
-    let shell = model.add_shell(Shell {
-        faces: faces.clone(),
-    });
-    let lump = model.add_lump(Lump {
-        shells: vec![shell],
-    });
+    let shells = shells
+        .into_values()
+        .map(|shell| {
+            model.add_shell(Shell {
+                faces: shell.into_iter().map(|index| faces[index]).collect(),
+            })
+        })
+        .collect();
+    let lump = model.add_lump(Lump { shells });
     let body = model.add_body(Body {
         kind: BodyKind::Solid,
         lumps: vec![lump],
@@ -1190,6 +1186,15 @@ pub(crate) fn boolean(
         native.edge = renamed(&edge_keys, &native.edge);
     }
     let admitted = admit(definition, native_trims, dec)?;
+    let pieces = admitted.counts().lumps;
+    if pieces != 1 {
+        return Err(refuse(
+            "boolean.tolerant-shells",
+            format!(
+                "the result is {pieces} separate pieces, and a body with tolerant entities holds one"
+            ),
+        ));
+    }
     let origins = faces
         .into_iter()
         .map(|face| {

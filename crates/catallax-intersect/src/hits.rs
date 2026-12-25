@@ -940,7 +940,10 @@ fn branch_plane_disjoint(
     Ok(false)
 }
 
-fn circular_cylinder(
+/// A circle on a cylinder or a cone whose axis is square to the circle's plane.
+/// The plane cuts the support in a second circle, so the meeting is that of two
+/// circles in one plane: at most one square root over the coefficients.
+fn circle_square_to_axis(
     form: &CurveForm,
     surface: &Surface,
     dec: &mut Decider,
@@ -952,30 +955,49 @@ fn circular_cylinder(
             radius_sq,
             ..
         },
-        Surface::Cylinder(cylinder),
+        _,
     ) = (form, surface)
     else {
         return Ok(None);
     };
+    let rational = center.as_rational().is_some()
+        && normal.as_rational().is_some()
+        && radius_sq.rational_ref().is_some()
+        && surface.has_rational_definition();
+    let (origin, axis) = match surface {
+        Surface::Cylinder(cylinder) => (&cylinder.origin, &cylinder.axis),
+        // A rational cone keeps its rational elimination.
+        Surface::Cone(cone) if !rational => (&cone.apex, &cone.axis),
+        _ => return Ok(None),
+    };
     // Parallel normals use the circular section below. A circle plane parallel
     // to the cylinder axis can first be excluded by its distance from that axis.
     if !normal
-        .cross(&cylinder.axis)
+        .cross(axis)
         .norm_squared()
         .rational_ref()
         .is_some_and(Rational::is_zero)
     {
-        if cylinder_excludes_plane(cylinder, center, normal, dec)? {
+        if let Surface::Cylinder(cylinder) = surface
+            && cylinder_excludes_plane(cylinder, center, normal, dec)?
+        {
             return Ok(Some(Solutions::Points(Vec::new())));
         }
         return Ok(None);
     }
-    let offset = cylinder.origin.minus(center);
+    let offset = origin.minus(center);
+    let section_sq = match surface {
+        Surface::Cone(cone) => {
+            &cone.slope.square() * &(&offset.dot(axis).square() / &axis.norm_squared())
+        }
+        Surface::Cylinder(cylinder) => cylinder.radius_sq.clone(),
+        _ => unreachable!("matched above"),
+    };
     let radial = offset.minus(&normal.scaled(&(offset.dot(normal) / normal.norm_squared())));
     let distance_sq = radial.norm_squared();
     if sign(&distance_sq, dec)? == Sign::Zero {
         return Ok(Some(
-            if sign(&(radius_sq - &cylinder.radius_sq), dec)? == Sign::Zero {
+            if sign(&(radius_sq - &section_sq), dec)? == Sign::Zero {
                 Solutions::Contained
             } else {
                 Solutions::Points(Vec::new())
@@ -983,15 +1005,28 @@ fn circular_cylinder(
         ));
     }
     // The radical plane proves separation without eliminating world coordinates.
-    // Nonempty intersections retain the original solver's RUR witnesses.
+    // Nonempty rational intersections retain the original solver's RUR witnesses.
     let fraction =
-        (&(&distance_sq + radius_sq) - &cylinder.radius_sq) / (&Real::from_i64(2) * &distance_sq);
+        (&(&distance_sq + radius_sq) - &section_sq) / (&Real::from_i64(2) * &distance_sq);
     let height_numerator = radius_sq - &(&fraction.square() * &distance_sq);
-    Ok(if sign(&height_numerator, dec)? == Sign::Negative {
-        Some(Solutions::Points(Vec::new()))
-    } else {
-        None
-    })
+    let height = sign(&height_numerator, dec)?;
+    if height == Sign::Negative {
+        return Ok(Some(Solutions::Points(Vec::new())));
+    }
+    if rational || !matches!(surface, Surface::Cone(_)) {
+        return Ok(None);
+    }
+    let middle = center.plus(&radial.scaled(&fraction));
+    if height == Sign::Zero {
+        return Ok(Some(Solutions::Points(vec![middle])));
+    }
+    let side = normal.cross(&radial);
+    let reach = (&height_numerator / &side.norm_squared()).sqrt();
+    let side = side.scaled(&reach);
+    Ok(Some(Solutions::Points(vec![
+        middle.plus(&side),
+        middle.plus(&side.scaled(&Real::from_i64(-1))),
+    ])))
 }
 
 // Encloses the circle's axis-aligned box relative to the apex and evaluates
@@ -1516,7 +1551,7 @@ fn intersect_with(
     }
     let solutions = if framed && let Some(solutions) = conic_section_plane(geom, c, s, dec)? {
         solutions
-    } else if let Some(solutions) = circular_cylinder(&form, geom.surface(s), dec)? {
+    } else if let Some(solutions) = circle_square_to_axis(&form, geom.surface(s), dec)? {
         solutions
     } else if (framed || matches!(geom.curve(c), Curve::Circle(_)))
         && let Some(solutions) = algebraic_circle_plane(&form, geom.surface(s), dec)?

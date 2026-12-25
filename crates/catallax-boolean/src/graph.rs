@@ -1644,7 +1644,6 @@ fn section_inputs(
         singular: BTreeSet::new(),
         supports: Vec::new(),
         active: Vec::new(),
-        overlapping_coincidence: false,
         plane_torus_sections: first.iter().chain(second).all(|face| {
             matches!(
                 model.geom().surface(model.face(*face).surface),
@@ -1740,18 +1739,16 @@ fn section_inputs(
         singular,
         supports,
         mut active,
-        overlapping_coincidence,
         ..
     } = pass;
     if !section_ends.carriers.is_empty() {
         trimmed.carriers = Some(std::sync::Arc::new(section_ends.carriers));
     }
-    // Otherwise every section piece lies on a carrier of a potentially meeting
-    // pair, so a skipped carrier keeps no piece and a point found only on
-    // skipped carriers is neither a kept cut nor an isolated point.
-    if overlapping_coincidence {
-        active.fill(true);
-    }
+    // Two faces that meet along a curve share a carrier of their own pair, and
+    // two overlapping faces on one support split along each other's edges,
+    // which their pair adds. So every section piece the imprint needs lies on
+    // a carrier of a potentially meeting pair. A skipped carrier can cross such
+    // an overlap, but a piece there would only split both faces alike.
     let mut covered = BTreeMap::new();
     if has_native_spline {
         let mut lines = Vec::new();
@@ -2149,10 +2146,6 @@ struct PairPass {
     // component, or the face surface carrying a coincident face's edge.
     supports: Vec<BTreeSet<SurfaceId>>,
     active: Vec<bool>,
-    // A coincident face pair that may overlap has a two-dimensional common
-    // region, where a carrier can keep a section piece without a potentially
-    // meeting generating pair.
-    overlapping_coincidence: bool,
     // Whether every face of both operands lies on a plane or a torus. Only
     // then does a plane and a torus at an angle to its axis take the traced
     // section: its curves meet only planes and their own torus quickly.
@@ -2191,6 +2184,30 @@ fn face_pair(
         }
     }
     if algebraic && pass.bounds.disjoint(model, fa, fb, dec)? {
+        return Ok(());
+    }
+    // A trimmed corner cone is a small part of its support, whose sections are
+    // the dearest to solve and to cut. Ask first whether the faces can meet. A
+    // complete band has its own proof, and a plane cuts a rational cone in a
+    // conic at less than the question costs.
+    let [mut corner, mut plane] = [false; 2];
+    for (face, surface) in [(fa, sa), (fb, sb)] {
+        match model.geom().surface(surface) {
+            catallax_shapes::Surface::Cone(_) => {
+                corner |=
+                    model.face(face).loops.iter().any(
+                        |lp| matches!(model.loop_(*lp), Loop::Coedges(edges) if edges.len() > 1),
+                    );
+            }
+            catallax_shapes::Surface::Plane(_) => plane = true,
+            _ => {}
+        }
+    }
+    if corner
+        && (algebraic || !plane)
+        && !pass.pairs.contains_key(&(sa, sb))
+        && pass.trimmed.boxes_miss(model, fa, fb, dec)
+    {
         return Ok(());
     }
     #[cfg(feature = "work-span")]
@@ -2279,7 +2296,6 @@ fn face_pair(
         singular,
         supports,
         active,
-        overlapping_coincidence,
         ..
     } = pass;
     // Disjoint and point-only supports have no carrier activity to
@@ -2295,7 +2311,6 @@ fn face_pair(
     match pair {
         SurfacePair::Disjoint => {}
         SurfacePair::Coincident { .. } => {
-            *overlapping_coincidence |= relevant(dec);
             for face in [fa, fb] {
                 let surface = model.face(face).surface;
                 for curve in face_edges(model, face) {

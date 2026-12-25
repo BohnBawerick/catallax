@@ -1,6 +1,6 @@
 //! Ordered feature evaluation, with bounds derived from the recipe definitions.
 
-use crate::{Profile, revolve};
+use crate::Profile;
 use catallax_boolean::{BoolOp, boolean};
 use catallax_measure::BoundingBox;
 use catallax_numbers::{Ball, BudgetPolicy, Decider, Rational, Real, Refusal};
@@ -347,6 +347,7 @@ pub fn evaluate(recipe: &Recipe, dec: &mut Decider) -> Result<Built, BuildError>
         EvaluationState::default(),
         0,
         None,
+        recipe,
         dec,
     )
     .map(|state| state.finish(Arc::new(recipe.clone())))
@@ -463,6 +464,7 @@ pub fn evaluate_with_numerical_hole(
                 *state,
                 start,
                 None,
+                recipe,
                 dec,
             )
             .map(|state| {
@@ -598,6 +600,7 @@ fn numerical_hole_impl(
         EvaluationState::default(),
         0,
         None,
+        recipe,
         dec,
     )?;
     let after_prefix = catallax_numbers::current_operation_work().used;
@@ -623,6 +626,7 @@ fn numerical_hole_impl(
             tip,
             head.as_ref(),
             &source.radius,
+            &crate::AnglePlan::of(recipe, dec)?,
             dec,
         )?
         .cylinder_span()
@@ -713,9 +717,32 @@ pub fn evaluate_with_files(
         EvaluationState::default(),
         0,
         None,
+        recipe,
         dec,
     )
     .map(|state| state.finish(Arc::new(recipe.clone())))
+}
+
+/// [`evaluate_with_files`] for the leading steps of `whole`, with the angles the
+/// whole recipe gives them ([`crate::AnglePlan`]).
+pub fn evaluate_part_with_files(
+    part: &Recipe,
+    whole: &Recipe,
+    files: &ImportFiles<'_>,
+    dec: &mut Decider,
+) -> Result<Built, BuildError> {
+    evaluate_impl(
+        part,
+        files,
+        None,
+        None,
+        EvaluationState::default(),
+        0,
+        None,
+        whole,
+        dec,
+    )
+    .map(|state| state.finish(Arc::new(part.clone())))
 }
 
 /// Resumes from the longest unchanged leading sequence of steps, then evaluates
@@ -743,24 +770,34 @@ pub fn evaluate_incremental_with_files(
     dec: &mut Decider,
 ) -> Result<EvaluationCheckpoint, BuildError> {
     let (state, start) = resume_state(recipe, prefix, dec);
-    let state = evaluate_impl(recipe, files, None, None, state, start, None, dec)?;
+    let state = evaluate_impl(recipe, files, None, None, state, start, None, recipe, dec)?;
     Ok(checkpoint(state, recipe, dec))
 }
 
 fn resume_state(
     recipe: &Recipe,
     prefix: Option<EvaluationCheckpoint>,
-    dec: &Decider,
+    dec: &mut Decider,
 ) -> (EvaluationState, usize) {
     if let Some(prefix) = prefix
         && prefix.0.policy == *dec.policy()
         && prefix.built().recipe().format == recipe.format
     {
-        let old_steps = &prefix.built().recipe().steps;
+        let old = prefix.built().recipe();
+        let old_steps = &old.steps;
+        // A later step can tie an earlier angle to its own, which changes the
+        // turn the earlier step is built with.
+        let angles = [old, recipe].map(|recipe| crate::AnglePlan::of(recipe, dec).ok());
         let start = old_steps
             .iter()
             .zip(&recipe.steps)
-            .take_while(|(old, new)| old == new)
+            .take_while(|(old, new)| {
+                old == new
+                    && match &angles {
+                        [Some(a), Some(b)] => a.agrees(b, &new.op),
+                        _ => false,
+                    }
+            })
             .count();
         if start > 0 {
             let rewind = start < old_steps.len();
@@ -812,6 +849,7 @@ pub fn evaluate_certified(
         EvaluationState::default(),
         0,
         None,
+        recipe,
         dec,
     )?;
     let built = state.finish(
@@ -836,9 +874,15 @@ fn evaluate_impl(
     mut state: EvaluationState,
     start: usize,
     numerical: Option<&mut numerical_fillet::Context>,
+    whole: &Recipe,
     dec: &mut Decider,
 ) -> Result<EvaluationState, BuildError> {
     recipe.check().map_err(BuildError::Recipe)?;
+    // `recipe` can be the leading steps of `whole`, which decides the angles.
+    let angles = crate::AnglePlan::of(whole, dec).map_err(|refusal| BuildError::Geometry {
+        step: recipe.result.clone(),
+        refusal,
+    })?;
     catallax_numbers::reuse_operation_enclosures();
 
     let mut verified_sources = BTreeSet::new();
@@ -929,6 +973,7 @@ fn evaluate_impl(
             bodies: &values.bodies,
             meshes: &values.meshes,
             records: step::Published::new(&state.fillets, &state.chamfers),
+            angles: &angles,
         };
         let step::Outcome {
             value,
@@ -1028,6 +1073,7 @@ pub(crate) fn numerical_sweep_impl(
         EvaluationState::default(),
         0,
         None,
+        recipe,
         dec,
     )?;
     let body = state.values.bodies[&recipe.result].body;

@@ -145,6 +145,8 @@ pub(super) struct Inputs<'a> {
     pub(super) bodies: &'a OrdMap<StepId, BodyValue>,
     pub(super) meshes: &'a OrdMap<StepId, crate::mesh_ops::MeshValue>,
     pub(super) records: Published<'a>,
+    /// The turn built for each angle of the whole recipe.
+    pub(super) angles: &'a crate::AnglePlan,
 }
 
 /// The optional constructions of one evaluation.
@@ -411,6 +413,7 @@ fn build(
         bodies,
         meshes,
         records,
+        angles,
     } = inputs;
     let Modes {
         certification,
@@ -439,6 +442,7 @@ fn build(
                 head.as_ref(),
                 &step.id,
                 recipe,
+                angles,
                 dec,
             )?;
             return Ok(Value::Numerical);
@@ -735,7 +739,7 @@ fn build(
                 &profiles[profile],
                 &step.id,
                 distance.value(),
-                angle.value(),
+                &angles.angle(angle.value(), dec)?,
                 dec,
             );
             let (body, radius) = match (built, numerical_sweep.as_deref_mut()) {
@@ -750,7 +754,7 @@ fn build(
                         &profiles[profile],
                         &step.id,
                         distance.value(),
-                        angle.value(),
+                        &angles.angle(angle.value(), dec)?,
                         dec,
                     )?
                 }
@@ -972,7 +976,8 @@ fn build(
             angle,
         } => {
             let profile = &profiles[profile];
-            let body = revolve(model, profile, &step.id, axis, angle.value(), dec)?;
+            let angle = angles.angle(angle.value(), dec)?;
+            let body = crate::revolve::revolve_angle(model, profile, &step.id, axis, &angle, dec)?;
             let origin = RPoint3::new(
                 axis.point.0[0].value().clone(),
                 axis.point.0[1].value().clone(),
@@ -1146,6 +1151,7 @@ fn build(
                         tip,
                         head.as_ref(),
                         &target.radius,
+                        angles,
                         dec,
                     )
                 })
@@ -1353,7 +1359,7 @@ fn build(
             let definition = crate::draft::DraftDefinition::new(
                 vector(pull).to_real(),
                 crate::draft::neutral_plane(neutral),
-                angle.value(),
+                &angles.angle(angle.value(), dec)?,
                 dec,
             )?;
             let target = &bodies[body];
@@ -1592,7 +1598,7 @@ fn build(
         }
         Operation::Pattern { body, layout } => {
             // Validate even count-one and empty patterns before set identities.
-            crate::pattern_placement(layout, 0, dec)?;
+            crate::pattern_placement(layout, 0, angles, dec)?;
             let source = &bodies[body];
             if layout.count() > 1 {
                 require_material(model, &[source.body])?;
@@ -1609,9 +1615,13 @@ fn build(
             } else {
                 None
             };
+            let copies_apart = match &source_bounds {
+                Some(seed) => crate::placement::copies_apart(layout, seed, angles, dec)?,
+                None => false,
+            };
             let mut placed_bounds = source_bounds.iter().cloned().collect::<Vec<_>>();
             for instance in 1..layout.count() {
-                let map = crate::pattern_placement(layout, instance, dec)?;
+                let map = crate::pattern_placement(layout, instance, angles, dec)?;
                 let shift = [&map.translation.x, &map.translation.y, &map.translation.z]
                     .into_iter()
                     .try_fold(Rational::zero(), |sum, v| {
@@ -1624,6 +1634,10 @@ fn build(
                         crate::copy_origin(&step.id, instance, origin)
                     });
                 copied.place(records, &map, &step.id, instance, changes)?;
+                if copies_apart {
+                    body = unite_separated(model, body, copy);
+                    continue;
+                }
                 let copy_bounds = source_bounds
                     .as_ref()
                     .map(|bounds| transformed_bounds(bounds, &map, dec))

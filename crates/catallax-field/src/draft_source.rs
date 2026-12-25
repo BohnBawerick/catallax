@@ -1371,7 +1371,12 @@ impl Plan {
                     let seed = roots[body];
                     let mut root = seed;
                     for instance in 1..layout.count() {
-                        let map = catallax_features::pattern_placement(layout, instance, dec)?;
+                        let map = catallax_features::pattern_placement(
+                            layout,
+                            instance,
+                            &self.angles,
+                            dec,
+                        )?;
                         let copy = source.copy(seed, &map, &step.id, instance);
                         root = source.boolean(BooleanKind::Union, root, copy);
                     }

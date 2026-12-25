@@ -221,6 +221,15 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
             manifest["printing"] = printing;
         }
     }
+    // Every route that answers for a recipe goes through here, whatever builds
+    // the body and however the request wraps the recipe.
+    if request.source != "name-edit"
+        && manifest["status"] == "answered"
+        && let Some(recipe) = held_recipe(&request.problem)
+        && let Err(refusal) = state_built_angles(&mut manifest, &recipe)
+    {
+        manifest = request_refused(request, refusal.code, refusal.detail);
+    }
     if manifest["status"] != "answered" {
         crate::prepare_output(&request.out)?;
     }
@@ -289,6 +298,40 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
     }
     publication?;
     Ok(response)
+}
+
+/// The recipe a problem is, or holds under `recipe` in any wrapper.
+fn held_recipe(problem: &Value) -> Option<catallax_recipe::Recipe> {
+    let mut problem = problem;
+    while let Some(inner) = problem.get("recipe") {
+        problem = inner;
+    }
+    catallax_recipe::Recipe::parse(&problem.to_string()).ok()
+}
+
+/// Adds `built_angles` for the angles `recipe` does not build as asked. Without
+/// one the answer stays as it is.
+pub(crate) fn state_built_angles(
+    answer: &mut Value,
+    recipe: &catallax_recipe::Recipe,
+) -> Result<(), catallax_numbers::Refusal> {
+    let mut dec = Decider::default();
+    let angles = catallax_features::AnglePlan::of(recipe, &mut dec)?.built(recipe, &mut dec)?;
+    if !angles.is_empty() {
+        answer["built_angles"] = angles
+            .iter()
+            .map(|angle| {
+                let [low, high] = &angle.difference_degrees;
+                json!({
+                    "step": angle.step.to_string(),
+                    "asked_degrees": angle.asked_degrees.to_string(),
+                    "difference_degrees":
+                        [low.to_decimal_bounds(3).0, high.to_decimal_bounds(3).1],
+                })
+            })
+            .collect();
+    }
+    Ok(())
 }
 
 fn evaluate(request: &Request) -> std::io::Result<Value> {

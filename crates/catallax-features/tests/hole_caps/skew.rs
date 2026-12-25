@@ -236,6 +236,7 @@ pub(super) fn component(diameter: &Rational, dec: &mut Decider) -> Component {
         &HoleTip::Flat,
         None,
         &q("26"),
+        &catallax_features::AnglePlan::default(),
         dec,
     )
     .unwrap()

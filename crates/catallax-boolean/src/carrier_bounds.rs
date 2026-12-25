@@ -229,13 +229,6 @@ pub(crate) fn excludes(bounds: &Box3, surface: &Surface) -> bool {
             squared(cross(std::array::from_fn(|i| bounds[i] - origin[i]), axis))
                 - c.radius_sq.approx() * squared(axis)
         }
-        // Both nappes: a box clear of them is clear of the cone.
-        Surface::Cone(c) => {
-            let apex = point(&c.apex);
-            let axis = vector(&c.axis);
-            let from = std::array::from_fn(|i| bounds[i] - apex[i]);
-            squared(cross(from, axis)) - c.slope.approx().square() * dot(from, axis).square()
-        }
         _ => return false,
     };
     !value.contains_zero()

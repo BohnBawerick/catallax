@@ -362,11 +362,8 @@ fn faces_a_hair_apart_never_leave_two_solids() {
     }
     // A gap somebody can mean stays a gap.
     let built = evaluate(&blocks("10.001", "union"), &mut Decider::default()).unwrap();
-    assert_eq!(
-        built.model.counts(built.result).lumps,
-        1,
-        "they share an edge line"
-    );
+    let lumps = built.model.counts(built.result).lumps;
+    assert_eq!(lumps, 2, "two blocks that share only an edge line");
     // A pin a hair smaller than the ring it stands in.
     let pin = |radius: &str| {
         let value = json!({"format":"catallax-recipe/6","name":"pin","result":"u","steps":[

@@ -1115,9 +1115,17 @@ fn every_route_states_the_angles_it_does_not_build_as_asked() {
     let circle = json!({"kind":"circle","id":"c","centre":["0","0"],"radius":"6"});
     let ellipse =
         json!({"kind":"ellipse","id":"c","centre":["0","0"],"axis":["6","0"],"ratio":"1/2"});
+    let line = |id: &str, x: &str, y: &str| json!({"kind":"line","id":id,"to":[x, y]});
+    let square = json!([
+        line("s", "6", "-6"),
+        line("e", "6", "6"),
+        line("n", "-6", "6"),
+        line("w", "-6", "-6")
+    ]);
+    let [circle, ellipse] = [circle, ellipse].map(|closed| json!([closed]));
     let post = |outline: &Value, angle: &str| {
         json!({"format":"catallax-recipe/6","name":"post","result":"post","steps":[
-            {"id":"s","op":"sketch","plane":plane,"loops":[[outline]]},
+            {"id":"s","op":"sketch","plane":plane,"loops":[outline]},
             {"id":"post","op":"extrude_tapered","profile":"s","distance":"4","angle":angle}]})
     };
     let answer = |source: &str, problem: Value| {
@@ -1150,7 +1158,7 @@ fn every_route_states_the_angles_it_does_not_build_as_asked() {
             ("recipe", json!({"format":"catallax-step/1","recipe":round})),
             (
                 "recipe",
-                json!({"format":"catallax-numerical-step/1","recipe":round,"tolerance_mm":"0.01"}),
+                json!({"format":"catallax-numerical-step/1","recipe":post(&square, angle),"tolerance_mm":"0.01"}),
             ),
             ("recipe", post(&ellipse, angle)),
             ("compare", round.clone()),

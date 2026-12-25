@@ -288,7 +288,7 @@ A `catallax-response/1` object has `manifest`, `work`, `wall_ms` and the additiv
 
 The geometric manifest is `catallax-manifest/3`. For question sources it retains the fields and meanings of manifest/2. Recipe sources return `status`, `exact`, `result`, `marks`, `step`, `refusal` and `kernel`; omitted properties mean unmeasured. A comparison returns `comparison` instead of geometry. `comparison` contains `verdict`, sample counts, ordered findings and `not_comparable`. Findings contain `code`, `detail`, `pass` and diagnostic exact-coordinate `witness`, `brep_faces`, `field_faces` and `gap` strings. These are sampled display checks, never global geometric certificates; `exact` is false for this source. Free-text details and witness formatting are diagnostic.
 
-A recipe manifest gains `built_slopes` when a taper, draft or hole cone is built just past the angle asked for ([RECIPE.md section 1.3.2](RECIPE.md#132-wall-slopes)). Each entry has the `step`, `asked_degrees` and `excess_degrees`, an upper bound on the difference in decimal degrees. The field is absent when every angle is built as asked. `exact` describes the body at its built slopes.
+A recipe manifest gains `built_angles` when a taper, draft, hole cone, revolve or circular pattern is not built at exactly the angle asked for ([RECIPE.md section 1.3.2](RECIPE.md#132-wall-slopes)). Each entry has the `step`, `asked_degrees` and `difference_degrees`: a lower and an upper bound, in decimal degrees, on the built angle less the asked one. The field is absent when every angle is built as asked. `exact` describes the body at its built angles.
 
 `comparison.sampled_distance_upper_mm` serializes the library's
 `Report::sampled_distance_upper` as an exact rational string in millimetres

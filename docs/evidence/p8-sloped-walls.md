@@ -29,8 +29,8 @@ The second and third costs do not depend on the angle.
 
 ## Class covered
 
-- Every wall whose steepness is asked in degrees: tapered extrusions, drafts,
-  drill tips and countersinks, in both evaluators.
+- Every angle asked for in degrees: tapered extrusions, drafts, drill tips,
+  countersinks, revolves, circular patterns and turned edits, in both evaluators.
 - Every line with an irrational definition that meets a surface.
 - Every join of two bodies with overlapping faces on one support.
 
@@ -53,6 +53,25 @@ lies on its cone, and no filter settles a zero. As a trial, the angle's root was
 written down directly instead of isolating its conjugates. That removed the
 first cost at 1 degree and still built only 10 of 49 parts, against 8 before.
 
+**One angle, one construction.** A wall and a turn by the same angle must meet
+on one plane. The recipe's steps are read first, and every angle gets its turn
+from that plan: rational where nothing ties it, exact where a ring closes with
+it, and the exact sum where the recipe adds others up to it. Both sides take the
+same turn, so nothing depends on the order of steps or on threads. A step whose
+angle a later edit ties differently is built again.
+
+**Near misses.** Any two constructions of one plane can differ in the last digit,
+whatever made them. A join that leaves several pieces is therefore looked at
+again. Where a face of one body runs along a face of the other within 1 nm
+without lying on it, one body is moved across by 2 nm, either way, and the join is
+run again. Fewer pieces prove that only the hair kept them apart, and the join
+refuses `boolean.near-miss`. It reads planes, cylinders, cones, spheres and tori.
+
+**Turned copies.** A turn wrote `0·x + 0·y + 1·z` in full, and an algebraic
+number times zero is a zero only a proof can see. So every copied axis carried
+hidden zeros. Those products are now left out. A ring whose seed fits one
+sector of the circle needs no join between its copies.
+
 **Lines.** A line that is not rational is substituted into the surface's
 equation, giving one polynomial in the line's own parameter. This route already
 served surfaces that are not rational. A line along one model axis is first
@@ -65,8 +84,8 @@ a face pair that can meet, and the others stay out.
 
 ## What it replaces
 
-- The exact cyclotomic angle in drafts, tapers and hole cones. Turns keep it,
-  because the copies of a pattern must close after a whole turn.
+- The exact cyclotomic angle in drafts, tapers, hole cones, revolves and patterns,
+  except where a circle closes.
 - Elimination of world coordinates for lines that are not rational.
 - The rule that made every curve live once two faces overlapped on a support.
 - A private copy of the simplest-rational search in the fillet builder.
@@ -131,8 +150,14 @@ kernel's own certified volumes are checked in
   built take less work. Drafted parts with only flat faces now export to IGES,
   where irrational definitions refused. Drafted cones still refuse there.
 - **Neutral.** Coordinates and volumes of walls at such angles change in about
-  the 17th digit. `built_slopes` says which angles and by how much. At 1 degree
+  the 17th digit. `built_angles` says which angles and by how much. At 1 degree
   the wall is steeper by less than 6e-18 degrees.
+- **Saved recipes.** Partial revolves, and circular patterns that do not close,
+  now move too where their angle is not a multiple of 15 or 22.5 degrees. At a
+  radius of 1 m that is less than 2e-13 mm. Full turns, closing rings and simple
+  angles do not move.
+- **New refusal.** A join, pattern or mirror that used to answer several bodies
+  because of a gap below 1 nm now refuses `boolean.near-miss`.
 - **Better, in clash reports.** Two solids whose upright boxes meet are now
   compared in the frames of their planar face normals before any Boolean. This
   came up because the P4 tray against a turned boss answered "at least
@@ -140,9 +165,17 @@ kernel's own certified volumes are checked in
   finished, and only the search after them compared turned boxes. The pair now
   answers 3.53864 for 5.3 million units. All 78 pairs of the clash test keep
   their answers.
-- **Slightly dearer.** Two turned parts that do clash pay for that comparison:
-  2.94 instead of 2.39 million units for the two turned bosses.
-- **Trade-off.** A wall tapered by an angle such as 20 degrees and a plane
-  turned by 20 degrees in a circular pattern or a partial revolve were exactly
-  parallel and now differ by less than one part in 2^55. Two such faces that
-  should lie on one plane no longer merge exactly. Walls at the same slope angle still match each other exactly.
+  Work spent on a comparison that finds no gap is given back.
+
+## Flush faces and rings
+
+A 10 x 10 x 8 block with walls sloped by the angle, and a wedge turned by the
+same angle about the foot of one wall, joined and cut. Each gives one checked
+solid of the closed-form volume that writes a STEP file.
+
+FLUSHTABLE
+
+Twenty bosses with corners, joined to their disc, refuse for work with straight
+walls and with sloped ones alike, after the same 98 million units in the join. The
+cost is proving corner points equal at 18 degrees, where a coordinate has degree
+eight. It does not depend on the slope and is left for a later task.

@@ -389,6 +389,161 @@ fn a_round_hole_that_breaks_through_a_spline_wall_is_cut_and_exported() {
     export("notch", &body);
 }
 
+/// The area a disc shares with an outline: over every short chord, the wedge
+/// from the disc's centre, which is a triangle inside the disc and a sector
+/// outside it.
+fn shared(outline: &[Value], centre: P, radius: f64) -> f64 {
+    let points: Vec<P> = outline
+        .iter()
+        .flat_map(|side| {
+            let control = |value: &Value| [0, 1].map(|axis| value[axis].as_f64().unwrap());
+            let mut row = vec![control(&side["from"])];
+            row.extend(
+                side["controls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(control),
+            );
+            row.push(control(&side["to"]));
+            let count = if row.len() == 2 { 1 } else { 1 << 16 };
+            (0..count).map(move |i| {
+                let t = f64::from(i) / f64::from(count);
+                let mut row = row.clone();
+                while row.len() > 1 {
+                    row = row
+                        .windows(2)
+                        .map(|p| [0, 1].map(|axis| p[0][axis] * (1.0 - t) + p[1][axis] * t))
+                        .collect();
+                }
+                [row[0][0] - centre[0], row[0][1] - centre[1]]
+            })
+        })
+        .collect();
+    let cross = |a: P, b: P| a[0] * b[1] - a[1] * b[0];
+    let dot = |a: P, b: P| a[0] * b[0] + a[1] * b[1];
+    (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            let along = [b[0] - a[0], b[1] - a[1]];
+            let (length, half) = (dot(along, along), -dot(a, along));
+            let reach = half * half - length * (dot(a, a) - radius * radius);
+            let sector = |a: P, b: P| radius * radius * cross(a, b).atan2(dot(a, b));
+            if reach <= 0.0 {
+                return sector(a, b);
+            }
+            let [enter, leave] =
+                [-1.0, 1.0].map(|way| ((half + way * reach.sqrt()) / length).clamp(0.0, 1.0));
+            let at = |t: f64| [a[0] + along[0] * t, a[1] + along[1] * t];
+            sector(a, at(enter)) + cross(at(enter), at(leave)) + sector(at(leave), b)
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+/// A round hole, a round boss and a round piece kept, on walls of either
+/// degree. Where the part and the circle mirror one another, the crossings are
+/// pairs of roots of one polynomial, or of two that mirror one another.
+#[test]
+fn round_cuts_through_spline_walls_are_right_on_and_off_a_mirror_line() {
+    let wall = |from: P, controls: &[P], to: P| json!({"type":"bezier","from":from,"controls":controls,"to":to});
+    let boxed = |top: &[P], bottom: &[P]| {
+        let low = if bottom.is_empty() {
+            line([-10.0, -6.0], [10.0, -6.0])
+        } else {
+            wall([-10.0, -6.0], bottom, [10.0, -6.0])
+        };
+        vec![
+            low,
+            line([10.0, -6.0], [10.0, 6.0]),
+            wall([10.0, 6.0], top, [-10.0, 6.0]),
+            line([-10.0, 6.0], [-10.0, -6.0]),
+        ]
+    };
+    let halves = vec![
+        line([-10.0, -6.0], [10.0, -6.0]),
+        line([10.0, -6.0], [10.0, 6.0]),
+        wall([10.0, 6.0], &[[7.0, 9.0], [4.0, 8.0]], [0.0, 8.0]),
+        wall([0.0, 8.0], &[[-4.0, 8.0], [-7.0, 9.0]], [-10.0, 6.0]),
+        line([-10.0, 6.0], [-10.0, -6.0]),
+    ];
+    let (leaning, even) = ([[1.0, 9.0]], [[0.0, 9.0]]);
+    let cubic = [[4.0, 9.0], [-4.0, 9.0]];
+    let (up, down) = ([[8.0, 14.0], [-8.0, 14.0]], [[-8.0, -14.0], [8.0, -14.0]]);
+    for (name, outline, centre, radius, kinds) in [
+        ("quadratic", boxed(&leaning, &[]), [0.0, 7.0], 2.0, 3),
+        ("even quadratic", boxed(&even, &[]), [0.0, 7.0], 2.0, 1),
+        ("even quadratic, off", boxed(&even, &[]), [0.5, 7.0], 2.0, 1),
+        (
+            "two quadratics",
+            boxed(&leaning, &[[1.0, -9.0]]),
+            [0.0, 0.0],
+            7.5,
+            1,
+        ),
+        ("cubic", boxed(&cubic, &[]), [0.0, 8.0], 2.0, 3),
+        ("cubic, off", boxed(&cubic, &[]), [0.5, 8.0], 2.0, 1),
+        ("two cubics", boxed(&up, &down), [0.0, 0.0], 11.0, 1),
+        ("two cubics, off", boxed(&up, &down), [0.5, 0.0], 11.0, 1),
+        ("two halves", halves, [0.0, 8.0], 2.0, 1),
+    ] {
+        // A disc wide enough shares the whole outline.
+        let (whole, common) = (
+            shared(&outline, centre, 1e3),
+            shared(&outline, centre, radius),
+        );
+        let round = PI * radius * radius;
+        for (kind, expected) in [
+            ("subtract", 5.0 * (whole - common)),
+            ("union", 5.0 * (whole - common) + 8.0 * round),
+            ("intersect", 5.0 * common),
+        ]
+        .into_iter()
+        .take(kinds)
+        {
+            let name = format!("{name}, {kind}");
+            let mut steps = prism("block", 5.0, &outline, &[]).to_vec();
+            steps.extend([
+                json!({"id":"round_profile","op":"profile","plane":{"base":"XY","origin":[0,0,-1]},
+                    "circle":{"center":centre,"radius":radius}}),
+                json!({"id":"round","op":"extrude","profile":"round_profile","distance":8}),
+                json!({"id":"cut","op":"boolean","kind":kind,"target":"block","tool":"round"}),
+            ]);
+            let body = build(&name, &part(steps, "cut"));
+            close(&name, volume(&name, &body), expected, 1e-4);
+            if radius < 3.0 && kind != "union" {
+                export(&name, &body);
+            }
+        }
+    }
+}
+
+/// A round cut whose circle crosses a flat face at plain points.
+#[test]
+fn a_round_cut_that_ends_at_plain_points_is_measured() {
+    let outline = [
+        line([0.0, 0.0], [20.0, 0.0]),
+        line([20.0, 0.0], [20.0, 20.0]),
+        line([20.0, 20.0], [0.0, 20.0]),
+        line([0.0, 20.0], [0.0, 0.0]),
+    ];
+    let common = 25.0 * (PI - 0.6_f64.acos()) + 12.0;
+    for (kind, expected) in [
+        ("subtract", 10.0 * (400.0 - common)),
+        ("intersect", 10.0 * common),
+    ] {
+        let mut steps = prism("block", 10.0, &outline, &[]).to_vec();
+        steps.extend([
+            json!({"id":"round_profile","op":"profile","plane":"XY","circle":{"center":[3,10],"radius":5}}),
+            json!({"id":"round","op":"extrude","profile":"round_profile","distance":10}),
+            json!({"id":"cut","op":"boolean","kind":kind,"target":"block","tool":"round"}),
+        ]);
+        let body = build(kind, &part(steps, "cut"));
+        close(kind, volume(kind, &body), expected, 1e-8);
+    }
+}
+
 #[test]
 fn a_spline_that_doubles_back_is_an_ordinary_side() {
     // The first span leaves and returns past its own ends; the hole is one

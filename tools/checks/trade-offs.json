@@ -11,16 +11,6 @@
         "edit/references"
       ],
       "why": "Leaving out those curves makes some faces list their boundary from another starting edge. The search for a point inside a face starts from its first edge, and in these three cuts it tries 52 points instead of 44. Which edge comes first is arbitrary. Small Booleans of the bracket and drawing sets fall by 260 to 846 units. Winning it back needs a search that does not depend on the order of edges."
-    },
-    {
-      "cause": "now refused (numbers.operation-budget)",
-      "gained": "Replay cases 347 and 366 answer inside their 100 million units, where main ran out. Over the 161 replay cases that moved, total work falls from 2.54 to 2.27 billion units.",
-      "gained_parts": 2,
-      "lost": "Replay case 176 runs out while its STEP file is written. With one allowance for every step together, it answers with up to 98 million units and from 104 million, but not with 99 to 102 million. Main answers it with 102 million and with 110 million, but not with 104 or 107 million.",
-      "lost_parts": [
-        "replay/176"
-      ],
-      "why": "A measuring round refines every face again. Only a round that spends the whole allowance is undone and run again with the faces that still need it. Main leaves too little for the full round here and so takes the cheaper one. The cuts before it now cost less, so the full round just fits, costs 11.5 million units more and leaves too little for the file. Winning it back means refining only the faces that need it in every round, which moves the measured ranges of many parts."
     }
   ]
 }

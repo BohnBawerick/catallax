@@ -381,6 +381,17 @@ impl PlainCurve {
             _ => None,
         })
     }
+    /// Whether it is a straight line or a circle, which its parameter runs at
+    /// an even pace.
+    pub(super) fn is_even(&self) -> bool {
+        match &self.form {
+            CurveForm::Line(..) => true,
+            CurveForm::Ellipse(_, a, b) => {
+                (norm(*a) - norm(*b)).abs() <= 1e-12 * (norm(*a) + norm(*b))
+            }
+            _ => false,
+        }
+    }
     /// Whether a curve with limits ends where it starts.
     fn closes(&self, meter: &mut Meter) -> bool {
         self.limits().is_some_and(|ends| {
@@ -1042,6 +1053,21 @@ impl PlainSurface {
     /// The point at the surface's own parameters.
     pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> V3 {
         self.evaluate(uv, meter)[0]
+    }
+
+    /// Whether a straight line in its parameters, going the way `d`, is a
+    /// straight line or a circle in space, run at an even pace: any line of a
+    /// plane, and a line that holds one parameter of a cylinder, a cone, a
+    /// sphere or a ring.
+    pub(super) fn line_is_even(&self, d: [f64; 2]) -> bool {
+        match &self.form {
+            SurfaceForm::Plane(_) => true,
+            SurfaceForm::Cylinder(..)
+            | SurfaceForm::Cone(..)
+            | SurfaceForm::Sphere(..)
+            | SurfaceForm::Torus(..) => d.contains(&0.0),
+            _ => false,
+        }
     }
 
     pub(super) fn rounding(&self, point: V3) -> f64 {

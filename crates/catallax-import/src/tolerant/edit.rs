@@ -183,17 +183,37 @@ impl EditSolid {
     /// Joins another body: beside this one where the two are apart, and as
     /// their union where they meet.
     pub fn joined(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
-        let bounds = [
-            solid::Read::new(&self.solid, dec)?.bounds,
-            solid::Read::new(&other.solid, dec)?.bounds,
-        ];
-        let reach = 1e-6 + self.tolerance_mm() + other.tolerance_mm();
-        if bounds[0].grown(reach).meets(&bounds[1]) {
-            return self.boolean(other, BooleanKind::Unite, dec);
+        self.joined_all(std::slice::from_ref(other), dec)
+    }
+
+    /// Joins a row of bodies one after another, each beside what is there
+    /// where the two are apart and as their union where they meet. The row is
+    /// judged once, against this body and every body joined: what is written
+    /// at the end is what is shown, and judging each union on the way would
+    /// read the growing body back once for every body of the row.
+    pub fn joined_all(&self, others: &[Self], dec: &mut Decider) -> Result<Self, Refusal> {
+        let mut all = self.clone();
+        let mut met = false;
+        for other in others {
+            let bounds = [
+                solid::Read::new(&all.solid, dec)?.bounds,
+                solid::Read::new(&other.solid, dec)?.bounds,
+            ];
+            let reach = 1e-6 + all.tolerance_mm() + other.tolerance_mm();
+            if bounds[0].grown(reach).meets(&bounds[1]) {
+                all = all.boolean_unjudged(other, BooleanKind::Unite, dec)?;
+                met = true;
+            } else {
+                all.solid.append(&other.solid);
+            }
         }
-        let mut solid = self.solid.clone();
-        solid.append(&other.solid);
-        Ok(Self { solid })
+        if met {
+            let inputs: Vec<&solid::Solid> = std::iter::once(&self.solid)
+                .chain(others.iter().map(|other| &other.solid))
+                .collect();
+            gate::judge(&inputs, BooleanKind::Unite, Some(&all.solid), dec)?;
+        }
+        Ok(all)
     }
 
     /// The least and greatest corner of the body.
@@ -217,7 +237,7 @@ impl EditSolid {
                 Ok(built)
             }
             Err(refusal) if refusal.code == "tolerant.empty" => {
-                gate::judge([&self.solid, &tool.solid], kind, None, dec)?;
+                gate::judge(&[&self.solid, &tool.solid], kind, None, dec)?;
                 Err(refusal)
             }
             Err(refusal) => Err(refusal),
@@ -249,7 +269,7 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<[usize; 3], Refusal> {
-        let judged = gate::judge([&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
+        let judged = gate::judge(&[&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
         Ok([judged.pairs, judged.spots, judged.lines])
     }
 

@@ -1,4 +1,4 @@
-//! Judges a written result against the two bodies it was made from.
+//! Judges a written result against the bodies it was made from.
 //!
 //! The Boolean finds contacts, cuts faces and sorts their parts. Each of
 //! those can go wrong and still give a closed body. This module trusts none
@@ -23,8 +23,11 @@
 //!
 //! Nothing here reads what the Boolean recorded: no corner, no shared curve,
 //! no part of a face and no class.
+//!
+//! A row of bodies joined one after another is judged once, against every
+//! body of the row: what is written at the end is what is shown.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal};
 
@@ -261,6 +264,12 @@ fn copies(
     let allow = 1.5 * stated + 1e-3;
     let mut carriers = PlainReader::new(parsed, scale, angles);
     let mut meter = Meter::default();
+    // What each edge's curve is a copy of, read once for the faces that use
+    // the edge. From the edge's own curve inwards: the curve in space,
+    // whether the reader of opened files counts its parameter its own way,
+    // and the copies with the surface each is on.
+    type Level = (EntityId, bool, Vec<(EntityId, EntityId)>);
+    let mut levels: BTreeMap<EntityId, Vec<Level>> = BTreeMap::new();
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
             continue;
@@ -277,44 +286,53 @@ fn copies(
             let (Some(id), false) = (entity(&e.name), e.degenerate) else {
                 continue;
             };
-            let Topology::Edge {
-                curve: Some(mut curve),
-                ..
-            } = parsed.topology(id, dec).map_err(source)?
-            else {
-                continue;
-            };
-            // The copies on this face's surface, and the curve in space they
-            // are copies of.
-            let mut found: Vec<EntityId> = Vec::new();
-            for _ in 0..rules::NESTED {
-                let Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, ..)) =
-                    parsed.geometry(curve, dec).map_err(source)?
-                else {
-                    break;
-                };
-                for copy in associated {
-                    if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
-                        parsed.geometry(copy, dec).map_err(source)?
-                        && basis == carrier
-                    {
-                        found.push(copy);
+            if !levels.contains_key(&id) {
+                let mut read: Vec<Level> = Vec::new();
+                if let Topology::Edge {
+                    curve: Some(mut curve),
+                    ..
+                } = parsed.topology(id, dec).map_err(source)?
+                {
+                    for _ in 0..rules::NESTED {
+                        let Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, ..)) =
+                            parsed.geometry(curve, dec).map_err(source)?
+                        else {
+                            break;
+                        };
+                        let mut on = Vec::new();
+                        for copy in associated {
+                            if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
+                                parsed.geometry(copy, dec).map_err(source)?
+                            {
+                                on.push((copy, basis));
+                            }
+                        }
+                        let own = matches!(
+                            parsed.geometry(parent, dec).map_err(source)?,
+                            Geometry::Curve(SourceCurve::Parabola(..) | SourceCurve::Hyperbola(..))
+                        );
+                        read.push((parent, own, on));
+                        curve = parent;
                     }
                 }
-                curve = parent;
-                if !found.is_empty() {
-                    break;
-                }
+                levels.insert(id, read);
             }
+            // The copies on this face's surface, and the curve in space they
+            // are copies of.
+            let Some((curve, own, found)) = levels[&id].iter().find_map(|(parent, own, on)| {
+                let found: Vec<EntityId> = on
+                    .iter()
+                    .filter(|(_, basis)| *basis == carrier)
+                    .map(|(copy, _)| *copy)
+                    .collect();
+                (!found.is_empty()).then_some((*parent, *own, found))
+            }) else {
+                continue;
+            };
             // The reader of opened files counts the parameter of a parabola
             // and of a hyperbola its own way, so nothing here says where on
             // such a curve a copy should be. Its edge is judged by the lines.
-            if found.is_empty()
-                || matches!(
-                    parsed.geometry(curve, dec).map_err(source)?,
-                    Geometry::Curve(SourceCurve::Parabola(..) | SourceCurve::Hyperbola(..))
-                )
-            {
+            if own {
                 continue;
             }
             let (Some(surface), Some(space)) = (
@@ -343,10 +361,24 @@ fn copies(
                 // A spline is written over its edge. A line goes on, and is
                 // read between the edge's corners.
                 let [low, high] = flat.range().unwrap_or(between);
+                // A straight copy whose line in space is a straight line or
+                // a circle run at an even pace, of an edge that is one too:
+                // two such that agree at five places agree between them.
+                // Every other copy is read at thirteen.
+                let even = match &flat {
+                    Flat::Line { d, .. } => space.is_even() && surface.line_is_even(*d),
+                    Flat::Spline { .. } => false,
+                };
+                // A copy can jump to another turn only in a parameter its
+                // surface closes in, and a straight one never does.
+                let closes = match &flat {
+                    Flat::Line { .. } => [false; 2],
+                    Flat::Spline { .. } => surface.closes(&mut meter),
+                };
                 let from = |p: V, s: f64, meter: &mut Meter| dist(p, space.point(s, meter).0);
                 let mut worst: (f64, V) = (0.0, [0.0; 3]);
                 let mut before: Option<([f64; 2], V)> = None;
-                for k in 0..=12 {
+                for k in (0..=12).step_by(if even { 3 } else { 1 }) {
                     let t = low + (high - low) * f64::from(k) / 12.0;
                     let uv = flat.at(t);
                     let p = surface.point(uv, &mut meter);
@@ -362,7 +394,7 @@ fn copies(
                     // between its two points.
                     if let Some((last, q)) = before {
                         let mut way = 0.0;
-                        for i in 0..2 {
+                        for i in (0..2).filter(|i| closes[*i]) {
                             let step = 1e-6 * (1.0 + last[i].abs());
                             let mut beside = last;
                             beside[i] += step;
@@ -448,11 +480,12 @@ fn read_bytes(bytes: &[u8], stated: f64, dec: &mut Decider) -> Result<Solid, Ref
     Ok(all)
 }
 
-/// Writes a result, reads the bytes back and judges that body against the two
-/// bodies the result was made from. Where nothing is left there is nothing to
-/// write, and the inputs are judged against no body.
+/// Writes a result, reads the bytes back and judges that body against the
+/// bodies the result was made from: the first, and those united with it, cut
+/// from it or met with it. Where nothing is left there is nothing to write,
+/// and the inputs are judged against no body.
 pub(super) fn judge(
-    inputs: [&Solid; 2],
+    inputs: &[&Solid],
     kind: Kind,
     result: Option<&Solid>,
     dec: &mut Decider,
@@ -476,12 +509,16 @@ pub(super) fn judge(
     if let Some(back) = &back {
         shape(back, &mut judged, dec)?;
     }
-    let [a, b] = [Read::new(inputs[0], dec)?, Read::new(inputs[1], dec)?];
+    let mut reads = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        reads.push(Read::new(input, dec)?);
+    }
+    let reads: Vec<&Read<'_>> = reads.iter().collect();
     let read = match &back {
         Some(back) => Some(Read::new(back, dec)?),
         None => None,
     };
-    membership([&a, &b], kind, read.as_ref(), &mut judged, dec)?;
+    membership(&reads, kind, read.as_ref(), &mut judged, dec)?;
     Ok(judged)
 }
 
@@ -847,7 +884,7 @@ fn slack(read: &Read<'_>, pass: &Pass) -> f64 {
 /// "None" where the line tells nothing: it grazes a face of one of the bodies
 /// or comes within an edge's tolerance of the edge.
 fn along_line(
-    inputs: [&Read<'_>; 2],
+    inputs: &[&Read<'_>],
     kind: Kind,
     result: Option<&Read<'_>>,
     o: V,
@@ -855,7 +892,7 @@ fn along_line(
     dec: &mut Decider,
 ) -> Result<Option<()>, Refusal> {
     let mut passes: Vec<(&Read<'_>, Vec<Pass>)> = Vec::new();
-    for read in inputs.into_iter().chain(result) {
+    for read in inputs.iter().copied().chain(result) {
         match read.passes(o, way, f64::NEG_INFINITY, dec)? {
             Some(found) if depth(&found, f64::NEG_INFINITY) == 0 => passes.push((read, found)),
             _ => return Ok(None),
@@ -883,17 +920,21 @@ fn along_line(
     }
     for t in middles {
         let deep = |i: usize| depth(&passes[i].1, t);
-        let (in_a, in_b) = (deep(0), deep(1));
+        let ins: Vec<_> = (0..inputs.len()).map(deep).collect();
         let wanted = match kind {
-            Kind::Unite => in_a > 0 || in_b > 0,
-            Kind::Subtract => in_a > 0 && in_b <= 0,
-            Kind::Intersect => in_a > 0 && in_b > 0,
+            Kind::Unite => ins.iter().any(|d| *d > 0),
+            Kind::Subtract => ins[0] > 0 && ins[1..].iter().all(|d| *d <= 0),
+            Kind::Intersect => ins.iter().all(|d| *d > 0),
         };
-        let found = if passes.len() > 2 { deep(2) } else { 0 };
+        let found = if passes.len() > inputs.len() {
+            deep(inputs.len())
+        } else {
+            0
+        };
         // A reader takes every solid of a file as material, whichever way
         // its faces look. So each is one body deep along the line or none: a
         // hollow written as a solid of its own would be taken as filled.
-        if let Some((read, found)) = passes.get(2) {
+        if let Some((read, found)) = passes.get(inputs.len()) {
             let mut bodies: Vec<usize> = found
                 .iter()
                 .map(|pass| read.solid.faces[pass.face].body)
@@ -916,7 +957,7 @@ fn along_line(
         }
         // Bodies of one part may run into each other, and then so may those
         // of the result. Where neither does, the result is one body deep.
-        let single = (0..=1).contains(&in_a) && (0..=1).contains(&in_b);
+        let single = ins.iter().all(|d| (0..=1).contains(d));
         let right = if wanted {
             found >= 1 && (!single || found == 1)
         } else {
@@ -924,7 +965,8 @@ fn along_line(
         };
         if !right {
             return Err(failed(format!(
-                "the written result is not what the two bodies give near {}",
+                "the written result is not what the {} bodies give near {}",
+                if inputs.len() == 2 { "two" } else { "joined" },
                 place(along(o, way, t))
             )));
         }
@@ -1053,22 +1095,59 @@ fn through(bodies: [&Read<'_>; 2], count: usize) -> Vec<[V; 2]> {
         .collect()
 }
 
-/// Checks the body read back along lines placed from the two inputs.
+/// Checks the body read back along lines placed from the inputs, two at a
+/// time: every two of them whose boxes meet.
 pub(super) fn membership(
-    inputs: [&Read<'_>; 2],
+    inputs: &[&Read<'_>],
     kind: Kind,
     result: Option<&Read<'_>>,
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    if !inputs[0].bounds.grown(JOIN).meets(&inputs[1].bounds) {
-        // Bodies apart: one line through each is all there is to ask.
+    let mut pairs: Vec<[usize; 2]> = Vec::new();
+    for i in 0..inputs.len() {
+        for j in i + 1..inputs.len() {
+            if inputs[i].bounds.grown(JOIN).meets(&inputs[j].bounds) {
+                pairs.push([i, j]);
+            }
+        }
+    }
+    // Bodies apart: one line through each is all there is to ask.
+    if pairs.is_empty() {
         return Ok(());
     }
+    // As many lines through shared boxes, in all, as judging a row one union
+    // at a time would put.
+    let lines = (24 * (inputs.len() - 1)).div_ceil(pairs.len()).clamp(4, 24);
+    for [i, j] in pairs {
+        membership_of_two(
+            inputs,
+            [inputs[i], inputs[j]],
+            lines,
+            kind,
+            result,
+            judged,
+            dec,
+        )?;
+    }
+    Ok(())
+}
+
+/// The lines that two of the inputs place, each read through every input and
+/// the result.
+fn membership_of_two(
+    inputs: &[&Read<'_>],
+    two: [&Read<'_>; 2],
+    lines: usize,
+    kind: Kind,
+    result: Option<&Read<'_>>,
+    judged: &mut Judged,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
     // Where a face of the one body is near a face of the other, some line
     // must tell. A point may be on an edge of the result, where none does, so
     // the points of one pair of faces speak together.
-    for (close, near) in spots(inputs, dec)? {
+    for (close, near) in spots(two, dec)? {
         let mut told = 0;
         for p in &near {
             dec.charge_work(4)?;
@@ -1106,7 +1185,7 @@ pub(super) fn membership(
             )));
         }
     }
-    for [p, way] in through(inputs, 24) {
+    for [p, way] in through(two, lines) {
         dec.charge_work(4)?;
         let Some(way) = unit(way) else { continue };
         if along_line(inputs, kind, result, p, way, dec)?.is_some() {
@@ -1233,7 +1312,7 @@ mod tests {
         for (name, target, tool, kind) in cases() {
             let dec = &mut Decider::default();
             let result = boolean(&target, &tool, kind, dec).expect("the step");
-            if let Err(refusal) = judge([&target, &tool], kind, Some(&result), dec) {
+            if let Err(refusal) = judge(&[&target, &tool], kind, Some(&result), dec) {
                 wrong.push(format!("{name}: refused as built: {}", refusal.detail));
                 continue;
             }
@@ -1252,7 +1331,7 @@ mod tests {
                 }
                 count += 1;
                 let dec = &mut Decider::default();
-                if judge([&target, &tool], kind, Some(&solid), dec).is_ok() {
+                if judge(&[&target, &tool], kind, Some(&solid), dec).is_ok() {
                     wrong.push(format!("{name}: {how} was passed"));
                 }
             }
@@ -1266,5 +1345,42 @@ mod tests {
         // Nearly every change shows in the file.
         assert!(same.len() * 20 <= count, "{same:#?}");
         assert!(count >= 100, "{count}");
+    }
+
+    /// A row of bodies joined one after another is judged once, against all
+    /// of them. The whole row passes. The row with its last body left out, or
+    /// with one body left in whole beside the rest, is refused.
+    #[test]
+    fn a_row_is_judged_against_every_body_of_it() {
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let rods: Vec<Solid> = (0..4)
+            .map(|k| {
+                let k = f64::from(k);
+                rod([4.0 * k, 0.0, -0.5 * k], up, 3.0, 10.0 + k, 0.0)
+            })
+            .collect();
+        let mut all = rods[0].clone();
+        let mut short = all.clone();
+        for (k, next) in rods.iter().enumerate().skip(1) {
+            all = boolean(&all, next, Kind::Unite, dec).expect("a union");
+            if k < 3 {
+                short = all.clone();
+            }
+        }
+        let inputs: Vec<&Solid> = rods.iter().collect();
+        if let Err(refusal) = judge(&inputs, Kind::Unite, Some(&all), dec) {
+            panic!("the whole row: {}", refusal.detail);
+        }
+        assert!(
+            judge(&inputs, Kind::Unite, Some(&short), dec).is_err(),
+            "a body left out was passed"
+        );
+        let mut twice = all.clone();
+        twice.append(&rods[1]);
+        assert!(
+            judge(&inputs, Kind::Unite, Some(&twice), dec).is_err(),
+            "a body left in whole was passed"
+        );
     }
 }

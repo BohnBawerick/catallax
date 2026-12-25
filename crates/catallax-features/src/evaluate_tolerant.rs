@@ -332,16 +332,16 @@ impl numerical_fillet::Context {
             Operation::Pattern { body, layout } => {
                 crate::pattern_placement(layout, 0, dec)?;
                 let source = self.solid_of(body, bodies, model, dec)?;
-                let mut all = EditSolid::clone(&source);
+                let mut copies = Vec::new();
                 for instance in 1..layout.count() {
                     let map = crate::pattern_placement(layout, instance, dec)?;
                     let (rows, shift) = rows(&map, dec)?;
-                    let copy = source.placed(rows, shift, &|origin| {
+                    copies.push(source.placed(rows, shift, &|origin| {
                         crate::copy_origin(&step.id, instance, origin)
-                    });
-                    all = all.joined(&copy, dec)?;
+                    }));
                 }
-                all
+                // The whole row is judged once, against every copy.
+                source.joined_all(&copies, dec)?
             }
             Operation::Mirror {
                 body,

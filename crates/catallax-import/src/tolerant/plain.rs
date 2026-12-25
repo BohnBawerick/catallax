@@ -376,6 +376,59 @@ impl PlainCurve {
             _ => None,
         })
     }
+    /// The half of a closed profile that sweeps the whole of its surface, where
+    /// the profile is its own mirror image across the axis. It then has every
+    /// point twice, with the normal out of one half and into the other. The half
+    /// that rises along the axis is the one other readers take
+    /// (OpenCASCADE, `StepToGeom::MakeSurfaceOfRevolution`): its normal looks
+    /// away from the axis.
+    fn half_about(&self, origin: V3, axis: V3, meter: &mut Meter) -> Option<[f64; 2]> {
+        const LOOKS: u32 = 64;
+        let turn = self.period()?;
+        // The height along the axis, and the distance from it.
+        let mut at = |t: f64| {
+            let offset = sub(self.evaluate(t, meter)[0], origin);
+            let height = dot(offset, axis);
+            [height, norm(sub(offset, scale(axis, height)))]
+        };
+        let share = |k: u32| turn * f64::from(k) / f64::from(LOOKS);
+        let lowest = (0..LOOKS)
+            .map(|k| (at(share(k))[0], share(k)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let (mut low, mut high) = (lowest.1 - share(1), lowest.1 + share(1));
+        for _ in 0..60 {
+            let [p, q] = [low + (high - low) / 3.0, high - (high - low) / 3.0];
+            if at(p)[0] <= at(q)[0] {
+                high = q;
+            } else {
+                low = p;
+            }
+        }
+        // A least height is found to half the digits. Where the profile
+        // mirrors, the places as high on either side of it say it to all of them.
+        let mut foot = (low + high) * 0.5;
+        for _ in 0..4 {
+            let step = turn / 4.0;
+            let ([before, _], [after, _]) = (at(foot - step), at(foot + step));
+            let [near, far] = [at(foot + step * 0.999)[0], at(foot + step * 1.001)[0]];
+            let slope = (far - near) / (step * 0.002);
+            let move_by = (before - after) / (2.0 * slope);
+            if !move_by.is_finite() || move_by.abs() > share(1) {
+                return None;
+            }
+            foot += move_by;
+        }
+        let mirrored = (1..LOOKS / 2).all(|k| {
+            let ([low, near], [high, far]) = (at(foot - share(k)), at(foot + share(k)));
+            let slack = SURE_MM.max(1e-12 * self.size);
+            (low - high).abs() <= slack && (near - far).abs() <= slack
+        });
+        mirrored.then(|| {
+            // On the turn whose middle is nearest the curve's own start.
+            let foot = foot - turn * ((foot + turn / 4.0) / turn).round();
+            [foot, foot + turn / 2.0]
+        })
+    }
     /// The part a trim leaves of a circle or an ellipse, however held.
     fn arc(&self) -> Option<[f64; 2]> {
         self.run.or_else(|| match &self.form {
@@ -788,6 +841,13 @@ impl PlainSurface {
             SurfaceForm::Revolution(curve, ..) => [turn, curve.period()],
             SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.periods(),
             SurfaceForm::Plane(_) | SurfaceForm::Spline(..) | SurfaceForm::Patches(_) => [None; 2],
+        }
+    }
+    /// The part of its profile's turn a swept surface has.
+    fn arc(&self) -> Option<[f64; 2]> {
+        match &self.form {
+            SurfaceForm::Extrusion(curve, _) | SurfaceForm::Revolution(curve, ..) => curve.arc(),
+            _ => None,
         }
     }
     fn limits(&self) -> [Option<[f64; 2]>; 2] {
@@ -1799,7 +1859,7 @@ impl<'a> PlainReader<'a> {
                 )
             }
             (SourceSurface::Revolution(curve, axis), _) => {
-                let Some(curve) = self.read_curve(*curve, depth + 1, dec)? else {
+                let Some(mut curve) = self.read_curve(*curve, depth + 1, dec)? else {
                     return Ok(None);
                 };
                 let Geometry::Axis1Placement(origin, axis) = self.source.geometry(*axis, dec)?
@@ -1814,6 +1874,10 @@ impl<'a> PlainReader<'a> {
                     return Ok(None);
                 };
                 let origin = self.triple(origin, length, dec)?;
+                let mut meter = Meter::default();
+                let half = curve.half_about(origin, axis, &mut meter);
+                meter.charge(dec)?;
+                curve.run = curve.run.or(half);
                 (
                     curve.size + norm(origin),
                     SurfaceForm::Revolution(Arc::new(curve), origin, axis),

@@ -5,7 +5,7 @@ with a spline face and an oblique cylinder build as checked solids". The owner
 agreed the case list on 17 Dec 2026. It puts the Bezier arch prism of
 [spline-cap-shell.json](../../crates/catallax-features/tests/fixtures/spline-cap-shell.json)
 on it, shelled 1/2 with its arch kept and open at its end cap. A closed shell
-left the list: its cavity is a void, and a numerical body holds one shell. The
+left the list: its cavity is a void, which this construction does not build. The
 list's other spline case, the revolved vase of P2, comes in a later change.
 
 ## The prism

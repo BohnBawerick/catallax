@@ -136,16 +136,16 @@ impl PlainReader<'_> {
         }
         Ok(pieces)
     }
-    /// The part a trim leaves of a curve that turns, which is all a surface
-    /// swept from it has. `None` where it turns all the way or not at all.
-    pub(crate) fn arc(
+    /// The part of its profile a swept surface has, where that is less than the
+    /// whole turn of the curve it is written from.
+    pub(crate) fn swept_arc(
         &self,
-        entity: EntityId,
+        surface: EntityId,
         depth: usize,
         dec: &mut Decider,
     ) -> Result<Option<[Rational; 2]>, Error> {
-        let curve = self.read_curve(entity, depth, dec)?;
-        let Some([low, high]) = curve.and_then(|curve| curve.arc()) else {
+        let surface = self.read_surface(surface, depth, dec)?;
+        let Some([low, high]) = surface.and_then(|surface| surface.arc()) else {
             return Ok(None);
         };
         Ok(Some([exact(low)?, exact(high)?]))

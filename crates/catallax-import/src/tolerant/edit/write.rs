@@ -1,0 +1,954 @@
+//! Writes a binary64 solid as STEP, with a u/v curve for every edge on a
+//! curved face and the solid's tolerance in the header.
+
+use std::fmt::Write as _;
+
+use catallax_numbers::{Decider, Refusal};
+
+use super::geom::{
+    Bounds, Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul,
+    norm, unit,
+};
+use super::solid::{Read, Solid, Use, refuse};
+use crate::tolerant::admission::Written as Known;
+
+/// The bytes, and the ADVANCED_FACE written for each face.
+pub(crate) struct Written {
+    pub bytes: Vec<u8>,
+    pub faces: Vec<u64>,
+    /// The edges and u/v curves as they were written.
+    pub known: Known,
+}
+
+struct Text {
+    text: String,
+    next: u64,
+}
+
+fn number(x: f64) -> String {
+    let s = format!("{:?}", x + 0.0);
+    match s.split_once('e') {
+        Some((mantissa, power)) => {
+            let dot = if mantissa.contains('.') { "" } else { "." };
+            format!("{mantissa}{dot}E{power}")
+        }
+        None => s,
+    }
+}
+
+fn numbers(v: &[f64]) -> String {
+    let all: Vec<String> = v.iter().map(|x| number(*x)).collect();
+    format!("({})", all.join(","))
+}
+
+fn ids(v: &[u64]) -> String {
+    let all: Vec<String> = v.iter().map(|x| format!("#{x}")).collect();
+    format!("({})", all.join(","))
+}
+
+impl Text {
+    fn add(&mut self, body: &str) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        writeln!(self.text, "#{id}={body};").expect("writing to a string");
+        id
+    }
+    fn point(&mut self, p: &[f64]) -> u64 {
+        self.add(&format!("CARTESIAN_POINT('',{})", numbers(p)))
+    }
+    fn direction(&mut self, d: &[f64]) -> u64 {
+        self.add(&format!("DIRECTION('',{})", numbers(d)))
+    }
+    fn placement(&mut self, f: &Frame) -> u64 {
+        let (o, z, x) = (self.point(&f.o), self.direction(&f.z), self.direction(&f.x));
+        self.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
+    }
+    fn line(&mut self, o: &[f64], d: &[f64]) -> u64 {
+        let size = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let way: Vec<f64> = d.iter().map(|x| x / size).collect();
+        let (p, w) = (self.point(o), self.direction(&way));
+        let v = self.add(&format!("VECTOR('',#{w},{})", number(size)));
+        self.add(&format!("LINE('',#{p},#{v})"))
+    }
+    fn spline<const D: usize>(&mut self, s: &Spline<D>) -> u64 {
+        let controls: Vec<u64> = s.controls.iter().map(|p| self.point(p)).collect();
+        let (times, knots) = knots(&s.knots);
+        let head = format!("{},{}", s.degree, ids(&controls));
+        let tail = "UNSPECIFIED";
+        match s.weights.as_ref().filter(|w| uneven(w)) {
+            None => self.add(&format!(
+                "B_SPLINE_CURVE_WITH_KNOTS('',{head},.{tail}.,.F.,.F.,{times},{knots},.{tail}.)"
+            )),
+            Some(w) => self.add(&format!(
+                "(BOUNDED_CURVE()B_SPLINE_CURVE({head},.{tail}.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS({times},{knots},.{tail}.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE({})REPRESENTATION_ITEM(''))",
+                numbers(w)
+            )),
+        }
+    }
+    fn curve(&mut self, c: &Curve) -> u64 {
+        match c {
+            Curve::Line { o, d } => self.line(o, d),
+            Curve::Ellipse { f, a, b } => {
+                let p = self.placement(f);
+                match c.radius() {
+                    Some(r) => self.add(&format!("CIRCLE('',#{p},{})", number(r))),
+                    None => self.add(&format!("ELLIPSE('',#{p},{},{})", number(*a), number(*b))),
+                }
+            }
+            Curve::Hyperbola { f, a, b } => {
+                let p = self.placement(f);
+                self.add(&format!("HYPERBOLA('',#{p},{},{})", number(*a), number(*b)))
+            }
+            Curve::Parabola { f, focal } => {
+                let p = self.placement(f);
+                self.add(&format!("PARABOLA('',#{p},{})", number(*focal)))
+            }
+            Curve::Spline(s) => self.spline(s),
+        }
+    }
+    fn patch(&mut self, p: &Patch) -> u64 {
+        let rows: Vec<String> = p
+            .controls
+            .iter()
+            .map(|row| {
+                let row: Vec<u64> = row.iter().map(|q| self.point(q)).collect();
+                ids(&row)
+            })
+            .collect();
+        let (mu, ku) = knots(&p.knots[0]);
+        let (mv, kv) = knots(&p.knots[1]);
+        let head = format!(
+            "{},{},({}),.UNSPECIFIED.,.F.,.F.,.F.",
+            p.degree[0],
+            p.degree[1],
+            rows.join(",")
+        );
+        let tail = format!("{mu},{mv},{ku},{kv},.UNSPECIFIED.");
+        match p
+            .weights
+            .as_ref()
+            .filter(|w| uneven(&w.iter().flatten().copied().collect::<Vec<_>>()))
+        {
+            None => self.add(&format!("B_SPLINE_SURFACE_WITH_KNOTS('',{head},{tail})")),
+            Some(w) => {
+                let w: Vec<String> = w.iter().map(|row| numbers(row)).collect();
+                self.add(&format!(
+                    "(BOUNDED_SURFACE()B_SPLINE_SURFACE({head})B_SPLINE_SURFACE_WITH_KNOTS({tail})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+                    w.join(",")
+                ))
+            }
+        }
+    }
+    fn surface(&mut self, s: &Surface) -> u64 {
+        match s {
+            Surface::Plane(f) => {
+                let p = self.placement(f);
+                self.add(&format!("PLANE('',#{p})"))
+            }
+            Surface::Cylinder { f, r } => {
+                let p = self.placement(f);
+                self.add(&format!("CYLINDRICAL_SURFACE('',#{p},{})", number(*r)))
+            }
+            Surface::Cone { f, r, slope } => {
+                // STEP wants a radius that is not negative and an angle that
+                // opens along the axis.
+                let (f, r, slope) = cone_frame(f, *r, *slope);
+                let p = self.placement(&f);
+                self.add(&format!(
+                    "CONICAL_SURFACE('',#{p},{},{})",
+                    number(r),
+                    number(libm::atan(slope))
+                ))
+            }
+            Surface::Sphere { f, r } => {
+                let p = self.placement(f);
+                self.add(&format!("SPHERICAL_SURFACE('',#{p},{})", number(*r)))
+            }
+            Surface::Torus { f, major, minor } => {
+                let p = self.placement(f);
+                self.add(&format!(
+                    "TOROIDAL_SURFACE('',#{p},{},{})",
+                    number(*major),
+                    number(*minor)
+                ))
+            }
+            Surface::Patch(p) => self.patch(p),
+            Surface::Revolution { curve, f, range } => {
+                let c = self.curve(curve);
+                let c = if curve.period().is_some() || matches!(**curve, Curve::Line { .. }) {
+                    self.add(&format!(
+                        "TRIMMED_CURVE('',#{c},(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),.T.,.PARAMETER.)",
+                        number(range[0]),
+                        number(range[1])
+                    ))
+                } else {
+                    c
+                };
+                let (o, z) = (self.point(&f.o), self.direction(&f.z));
+                let a = self.add(&format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+                self.add(&format!("SURFACE_OF_REVOLUTION('',#{c},#{a})"))
+            }
+        }
+    }
+}
+
+/// A cone's frame with the half angle positive, and with a radius at its
+/// origin that is not negative.
+fn cone_frame(f: &Frame, r: f64, slope: f64) -> (Frame, f64, f64) {
+    if slope >= 0.0 && r >= 0.0 {
+        return (*f, r, slope);
+    }
+    if r >= 0.0 {
+        // Turned over about its x direction: the angle and height reverse.
+        let turned = Frame {
+            y: mul(f.y, -1.0),
+            z: mul(f.z, -1.0),
+            ..*f
+        };
+        return (turned, r, -slope);
+    }
+    let moved = Frame {
+        o: along(f.o, f.z, -r / slope),
+        ..*f
+    };
+    cone_frame(&moved, 0.0, slope)
+}
+
+fn uneven(w: &[f64]) -> bool {
+    w.iter().any(|x| (x - w[0]).abs() > 1e-15 * w[0].abs())
+}
+
+fn knots(all: &[f64]) -> (String, String) {
+    let mut values: Vec<f64> = Vec::new();
+    let mut times: Vec<usize> = Vec::new();
+    for &k in all {
+        if values.last().is_some_and(|last| k <= *last) {
+            *times.last_mut().expect("a knot") += 1;
+        } else {
+            values.push(k);
+            times.push(1);
+        }
+    }
+    let times: Vec<String> = times.iter().map(usize::to_string).collect();
+    (format!("({})", times.join(",")), numbers(&values))
+}
+
+/// A curve in a surface's parameters, at the parameters of the edge's curve.
+enum Trace {
+    Line { o: Uv, d: Uv },
+    Fit(Spline<2>),
+}
+impl Trace {
+    fn at(&self, t: f64) -> Uv {
+        match self {
+            Self::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
+            Self::Fit(s) => s.at(t).0,
+        }
+    }
+}
+
+/// A face's surface as it is written. A ball's poles stand away from the
+/// face's edges, where their u/v curves would turn too fast to follow, unless
+/// the face is cut along a seam from pole to pole.
+pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
+    let f = &solid.faces[face];
+    let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();
+    let seam = uses
+        .iter()
+        .enumerate()
+        .any(|(i, u)| uses[..i].iter().any(|v| v.edge == u.edge));
+    if seam {
+        return as_written(&f.surface);
+    }
+    let points: Vec<V> = uses
+        .iter()
+        .flat_map(|u| {
+            let e = &solid.edges[u.edge];
+            (0..=48).map(|k| {
+                e.curve
+                    .point(e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0)
+            })
+        })
+        .collect();
+    as_written(&f.surface.away_from(&points))
+}
+
+/// The surface as it is written: a cone may have been turned over, and a
+/// torus that reaches its own axis is its outer sheet, an arc turned round it.
+fn as_written(s: &Surface) -> Surface {
+    match s {
+        Surface::Cone { f, r, slope } => {
+            let (f, r, slope) = cone_frame(f, *r, *slope);
+            Surface::Cone { f, r, slope }
+        }
+        Surface::Torus { f, major, minor } if minor >= major => {
+            let half = libm::acos(-major / minor);
+            let (s, c) = libm::sincos(half);
+            let x = add(mul(f.x, c), mul(f.z, -s));
+            let y = add(mul(f.x, s), mul(f.z, c));
+            Surface::Revolution {
+                curve: Box::new(Curve::circle(
+                    Frame {
+                        o: along(f.o, f.x, *major),
+                        x,
+                        y,
+                        z: cross(x, y),
+                    },
+                    *minor,
+                )),
+                f: *f,
+                range: [0.0, 2.0 * half],
+            }
+        }
+        _ => s.clone(),
+    }
+}
+
+/// The parameters of an edge's points on a face, as one unbroken path that
+/// goes on from `last`.
+fn trace(
+    surface: &Surface,
+    solid: &Solid,
+    u: Use,
+    last: Option<Uv>,
+    left: V,
+    dec: &mut Decider,
+) -> Result<Trace, Refusal> {
+    let e = &solid.edges[u.edge];
+    let [a, b] = e.range;
+    let span = b - a;
+    let periods = surface.periods();
+    let patch = match surface {
+        Surface::Patch(p) => Some(p),
+        _ => None,
+    };
+    // Whether a patch meets itself along each pair of borders.
+    let closed = patch.map_or([false; 2], Patch::closed);
+    let wrap: [Option<f64>; 2] = std::array::from_fn(|i| {
+        periods[i].or_else(|| {
+            closed[i].then(|| {
+                let d = patch.expect("a patch").domain()[i];
+                d[1] - d[0]
+            })
+        })
+    });
+    let near = |uv: Uv, to: Uv| -> Uv {
+        std::array::from_fn(|i| match wrap[i] {
+            Some(w) => {
+                let moved = uv[i] + ((to[i] - uv[i]) / w).round() * w;
+                match patch {
+                    // A patch has no parameters past its borders.
+                    Some(p) => {
+                        let d = p.domain()[i];
+                        if moved >= d[0] - 1e-9 * w && moved <= d[1] + 1e-9 * w {
+                            moved.clamp(d[0], d[1])
+                        } else {
+                            uv[i]
+                        }
+                    }
+                    None => moved,
+                }
+            }
+            None => uv[i],
+        })
+    };
+    // Read a little inside an end at a pole, where there is no angle.
+    let short = [a, b].map(|t| {
+        if pole_at(surface, e.curve.point(t)) {
+            1e-7 * span
+        } else {
+            0.0
+        }
+    });
+    let inside = |t: f64| t.clamp(a + short[0], b - short[1]);
+    let ends = if u.forward { [a, b] } else { [b, a] };
+    // The first point's sheet: the last use's end, or the material's side.
+    let first = {
+        let p = e.curve.point(inside(ends[0]));
+        let raw = surface.foot(p, None).uv;
+        let middle = e.curve.point(0.5 * (a + b));
+        let reach = 0.02 * dist(p, middle).max(1e-4);
+        let start = match last {
+            Some(last) => last,
+            None => surface.foot(along(p, left, reach), None).uv,
+        };
+        let mut first = near(raw, start);
+        if let Some(patch) = patch {
+            // On a border where the patch meets itself, the edge starts on the
+            // side it goes on into, wherever the last one ended.
+            let t = ends[0] + (ends[1] - ends[0]) / 256.0;
+            let next = surface
+                .foot_on(e.curve.point(inside(t)), Some(raw), e.tol)
+                .uv;
+            for i in 0..2 {
+                let [low, high] = patch.domain()[i];
+                let turn = high - low;
+                let on = |x: f64| (x - low).min(high - x);
+                if closed[i] && on(first[i]) < 1e-7 * turn && on(next[i]) > 1e-7 * turn {
+                    first[i] = if next[i] - low < high - next[i] {
+                        low
+                    } else {
+                        high
+                    };
+                }
+            }
+        }
+        first
+    };
+    let read = |t: f64, seed: Uv| -> Uv {
+        let p = e.curve.point(inside(t));
+        near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
+    };
+    // Follow the path in steps small enough to keep to one sheet.
+    let steps = 32;
+    let mut path = vec![(ends[0], first)];
+    for k in 1..=steps {
+        let t = ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps);
+        let seed = path[path.len() - 1].1;
+        path.push((t, read(t, seed)));
+    }
+    if !u.forward {
+        path.reverse();
+    }
+    // A straight path at an even pace is a line.
+    let (from, to) = (path[2], path[path.len() - 3]);
+    let d: Uv = std::array::from_fn(|i| (to.1[i] - from.1[i]) / (to.0 - from.0));
+    let line = Trace::Line {
+        o: std::array::from_fn(|i| from.1[i] - d[i] * from.0),
+        d,
+    };
+    if d[0].hypot(d[1]) > 0.0
+        && path
+            .iter()
+            .all(|(t, uv)| dist(surface.point(line.at(inside(*t))), surface.point(*uv)) < 1e-9)
+    {
+        return Ok(line);
+    }
+    let node = |t: f64, uv: Uv| {
+        let (_, du, dv) = surface.at(uv);
+        let (x, y, z) = (dot(du, du), dot(du, dv), dot(dv, dv));
+        let det = x * z - y * y;
+        // The edge's own curve may turn a corner at a knot.
+        let d = [-1e-9, 1e-9].map(|side| {
+            let c = e.curve.at((inside(t) + side * span).clamp(a, b)).1;
+            let (g, h) = (dot(c, du), dot(c, dv));
+            if det > 1e-18 * x * z && det > 0.0 {
+                [(g * z - h * y) / det, (h * x - g * y) / det]
+            } else {
+                [0.0, if z > 0.0 { h / z } else { 0.0 }]
+            }
+        });
+        Node { t, p: uv, d }
+    };
+    let mut nodes: Vec<Node<2>> = match &*e.curve {
+        // The breaks of the edge's own curve are breaks of the path.
+        Curve::Spline(s) => {
+            let mut nodes = Vec::new();
+            let mut seed = path[0].1;
+            for t in s.breaks(e.range) {
+                seed = read(t, nearest(&path, t).unwrap_or(seed));
+                nodes.push(node(t, seed));
+            }
+            nodes
+        }
+        _ => path
+            .iter()
+            .step_by(4)
+            .map(|(t, uv)| node(*t, *uv))
+            .collect(),
+    };
+    // Each round halves what is not close enough, down to any corner.
+    for _ in 0..24 {
+        let fit = Spline::hermite(&nodes);
+        let mut more = Vec::with_capacity(nodes.len());
+        let mut grown = false;
+        for pair in nodes.windows(2) {
+            more.push(pair[0]);
+            let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
+                let t = pair[0].t + s * (pair[1].t - pair[0].t);
+                let uv = fit.at(t).0;
+                let foot = read(t, uv);
+                dist(surface.point(uv), surface.point(foot)) > 1e-6
+            });
+            if off {
+                let t = 0.5 * (pair[0].t + pair[1].t);
+                more.push(node(t, read(t, fit.at(t).0)));
+                grown = true;
+            }
+        }
+        more.push(nodes[nodes.len() - 1]);
+        dec.charge_work(4 * (more.len() - nodes.len()) as u64)?;
+        if !grown {
+            let mut fit = fit;
+            if let Some(p) = patch {
+                // The whole path stays in the patch when its controls do.
+                let d = p.domain();
+                for c in &mut fit.controls {
+                    *c = std::array::from_fn(|i| c[i].clamp(d[i][0], d[i][1]));
+                }
+            }
+            return Ok(Trace::Fit(fit));
+        }
+        nodes = more;
+    }
+    Err(refuse(
+        "tolerant.trace",
+        format!(
+            "an edge does not follow its face closely enough near {:?}",
+            {
+                // Where the path is still broken.
+                let worst = nodes
+                    .windows(2)
+                    .min_by(|x, y| (x[1].t - x[0].t).total_cmp(&(y[1].t - y[0].t)));
+                let at = worst.map_or(a, |w| 0.5 * (w[0].t + w[1].t));
+                e.curve.point(at).map(|x| (x * 1e4).round() / 1e4)
+            }
+        ),
+    ))
+}
+
+/// Moves whole loops by turns: the first to start in the first turn from
+/// zero, and each other one to lie in the first one's window.
+fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) {
+    for (axis, period) in surface.periods().into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        let mut start: Option<f64> = None;
+        for row in traces.iter_mut() {
+            let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+            for (edge, path) in row.iter() {
+                let [a, b] = solid.edges[*edge].range;
+                for k in 0..=8 {
+                    let x = path.at(a + (b - a) * f64::from(k) / 8.0)[axis];
+                    range = [range[0].min(x), range[1].max(x)];
+                }
+            }
+            let floor = start.unwrap_or(0.0);
+            let slack = 1e-6 * period;
+            // A loop that goes all the way round keeps to the window whole;
+            // any other goes where its middle falls.
+            let at = if range[1] - range[0] > period - slack || start.is_none() {
+                range[0] + slack
+            } else {
+                0.5 * (range[0] + range[1])
+            };
+            let turns = ((at - floor) / period).floor();
+            if turns != 0.0 {
+                for (_, path) in row.iter_mut() {
+                    match path {
+                        Trace::Line { o, .. } => o[axis] -= turns * period,
+                        Trace::Fit(s) => {
+                            for p in &mut s.controls {
+                                p[axis] -= turns * period;
+                            }
+                        }
+                    }
+                }
+            }
+            if start.is_none() {
+                start = Some(range[0] - turns * period);
+            }
+        }
+    }
+}
+
+fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
+    path.iter()
+        .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
+        .map(|p| p.1)
+}
+
+/// Puts the start of every arc in the first turn and away from its ends, where
+/// a reader finds the same parameter from the vertex.
+fn in_first_turn(solid: &Solid) -> Solid {
+    let mut out = solid.clone();
+    for e in &mut out.edges {
+        let Curve::Ellipse { f, a, b } = &*e.curve else {
+            continue;
+        };
+        let turn = std::f64::consts::TAU;
+        let start = e.range[0].rem_euclid(turn);
+        let span = e.range[1] - e.range[0];
+        if start > 1e-6 && start < turn - 1e-6 || start.abs() <= 0.0 {
+            e.range = [start, start + span];
+            continue;
+        }
+        // The same curve from the other end of its x axis.
+        let start = (start + std::f64::consts::PI).rem_euclid(turn);
+        e.curve = std::sync::Arc::new(Curve::Ellipse {
+            f: Frame {
+                x: mul(f.x, -1.0),
+                y: mul(f.y, -1.0),
+                ..*f
+            },
+            a: *a,
+            b: *b,
+        });
+        e.range = [start, start + span];
+    }
+    out
+}
+
+/// Each lump of a solid by itself, with its voids.
+pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refusal> {
+    let shells = solid.shells();
+    if shells.len() == 1 {
+        return Ok(vec![solid.clone()]);
+    }
+    let lumps = lumps(solid, &shells, dec)?;
+    Ok(lumps
+        .into_iter()
+        .map(|(outer, voids)| {
+            let mut part = Solid {
+                vertices: solid.vertices.clone(),
+                edges: solid.edges.clone(),
+                faces: std::iter::once(outer)
+                    .chain(voids)
+                    .flat_map(|shell| &shells[shell])
+                    .map(|face| solid.faces[*face].clone())
+                    .collect(),
+                ..Solid::default()
+            };
+            part.compact();
+            part
+        })
+        .collect())
+}
+
+/// The shells as separate solids: each outer shell with the voids in it.
+///
+/// A line through a shell tells all there is to know of it: the shell is a void
+/// where the line leaves it into material, and lies in every other shell the
+/// line is inside of. A void belongs to the innermost outer shell round it, the
+/// one that itself lies in all the others. Only shells of one body are asked,
+/// because bodies may run into each other.
+pub(crate) fn lumps(
+    solid: &Solid,
+    shells: &[Vec<usize>],
+    dec: &mut Decider,
+) -> Result<Vec<(usize, Vec<usize>)>, Refusal> {
+    let read = Read::new(solid, dec)?;
+    let body = |shell: usize| solid.faces[shells[shell][0]].body;
+    let boxes: Vec<Bounds> = shells
+        .iter()
+        .map(|faces| {
+            let mut own = Bounds::EMPTY;
+            for face in faces {
+                own.join(&read.boxes[*face]);
+            }
+            own
+        })
+        .collect();
+    let mut voids = vec![false; shells.len()];
+    let mut within: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
+    for (i, faces) in shells.iter().enumerate() {
+        // The first line through a point of this shell that crosses another
+        // cleanly.
+        let mut cross = |shell: usize| -> Result<Vec<super::solid::Pass>, Refusal> {
+            // One point is mostly enough, and finding those of a face is work.
+            for p in faces.iter().flat_map(|face| read.points_in(*face)) {
+                for dir in super::solid::rays() {
+                    let of = shells[shell].iter().copied();
+                    let passes = read.passes_of(of, p, dir, f64::NEG_INFINITY, dec)?;
+                    // A shell that touches this one here says nothing of it, nor
+                    // does a line that slips through a joint of a loose one.
+                    if let Some(passes) = passes
+                        && super::solid::depth(&passes, f64::NEG_INFINITY) == 0
+                        && (shell == i && !passes.is_empty()
+                            || shell != i && passes.iter().all(|pass| pass.t.abs() > 1e-5))
+                    {
+                        return Ok(passes);
+                    }
+                }
+            }
+            Err(refuse(
+                "tolerant.void",
+                "no line crosses a shell of the body cleanly, so its inside is not known",
+            ))
+        };
+        voids[i] = cross(i)?.last().is_some_and(|last| last.lean < 0.0);
+        for j in 0..shells.len() {
+            if j != i
+                && body(j) == body(i)
+                && boxes[j].meets(&boxes[i])
+                && super::solid::depth(&cross(j)?, 0.0) != 0
+            {
+                within[i].push(j);
+            }
+        }
+    }
+    let mut out: Vec<(usize, Vec<usize>)> = (0..shells.len())
+        .filter(|i| !voids[*i])
+        .map(|i| (i, Vec::new()))
+        .collect();
+    for i in (0..shells.len()).filter(|i| voids[*i]) {
+        let round: Vec<usize> = within[i].iter().copied().filter(|j| !voids[*j]).collect();
+        if round.is_empty() {
+            return Err(refuse("tolerant.void", "a hollow lies outside the body"));
+        }
+        let inmost = round.iter().find(|j| {
+            round
+                .iter()
+                .all(|other| other == *j || within[**j].contains(other))
+        });
+        let home = inmost.ok_or_else(|| {
+            refuse(
+                "tolerant.void",
+                "a hollow lies in two bodies that run into each other",
+            )
+        })?;
+        out.iter_mut()
+            .find(|(outer, _)| outer == home)
+            .expect("an outer shell")
+            .1
+            .push(i);
+    }
+    Ok(out)
+}
+
+/// Writes the solid's shells as solids of one part, each void in the solid
+/// round it.
+pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
+    let solid = &in_first_turn(solid);
+    let shells = solid.shells();
+    let outers = lumps(solid, &shells, dec)?;
+    let tolerance = solid.tolerance() + 1e-12;
+    let mut out = Text {
+        text: format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
+            format!("{tolerance:?}")
+        ),
+        next: 1,
+    };
+    let length = out.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    let angle = out.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+    let steradian = out.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
+    let uncertainty = out.add(&format!(
+        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{length},'distance_accuracy_value','')",
+        number(tolerance.max(1e-7))
+    ));
+    let context = out.add(&format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{steradian}))REPRESENTATION_CONTEXT('',''))"
+    ));
+    let flat = out.add(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('2D SPACE',''))",
+    );
+    let read = Read::new(solid, dec)?;
+    let vertices: Vec<u64> = solid
+        .vertices
+        .iter()
+        .map(|v| {
+            let p = out.point(&v.p);
+            out.add(&format!("VERTEX_POINT('',#{p})"))
+        })
+        .collect();
+    let mut known = Known::default();
+    let mut curves: Vec<Vec<u64>> = vec![Vec::new(); solid.edges.len()];
+    let mut surfaces = Vec::with_capacity(solid.faces.len());
+    for (i, face) in solid.faces.iter().enumerate() {
+        let written = surface_of(solid, i);
+        let surface = out.surface(&written);
+        surfaces.push(surface);
+        if matches!(written, Surface::Plane(_)) {
+            continue;
+        }
+        // The parameters of every loop's edges, then the turns that bring
+        // the face's loops into one window from zero up.
+        let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
+        for row in &face.loops {
+            let mut last: Option<Uv> = None;
+            let mut own = Vec::with_capacity(row.len());
+            for u in row {
+                dec.charge_work(40)?;
+                let e = &solid.edges[u.edge];
+                let start = if u.forward { e.range[0] } else { e.range[1] };
+                let p = e.curve.point(start);
+                let n = read.normal(i, p);
+                let t = e.curve.tangent(e.middle()).unwrap_or([1.0, 0.0, 0.0]);
+                let t = e.curve.tangent(start).unwrap_or(t);
+                let left = cross(n, if u.forward { t } else { mul(t, -1.0) });
+                let left = if norm(left) > 0.0 {
+                    unit(left).unwrap_or(n)
+                } else {
+                    n
+                };
+                // After a pole the angle may start anywhere.
+                let pole = pole_at(&written, p);
+                let path = trace(&written, solid, *u, last.filter(|_| !pole), left, dec)?;
+                let end = if u.forward { e.range[1] } else { e.range[0] };
+                last = Some(path.at(end));
+                own.push((u.edge, path));
+            }
+            traces.push(own);
+        }
+        window(&written, solid, &mut traces);
+        for (edge, path) in traces.iter().flatten() {
+            let curve = match path {
+                Trace::Line { o, d } => out.line(o, d),
+                Trace::Fit(s) => out.spline(s),
+            };
+            let shape = out.add(&format!(
+                "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
+            ));
+            let own = out.add(&format!("PCURVE('',#{surface},#{shape})"));
+            curves[*edge].push(own);
+            let stations = Known::stations(solid.edges[*edge].range);
+            known
+                .pcurves
+                .insert(own, stations.map(|t| path.at(t)).collect());
+        }
+    }
+    let edges: Vec<u64> = solid
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let own = out.curve(&e.curve);
+            let curve = match curves[i].len() {
+                0 => own,
+                _ => {
+                    let seam = read.users[i].len() == 2 && read.users[i][0].0 == read.users[i][1].0;
+                    out.add(&format!(
+                        "{}('',#{own},{},.CURVE_3D.)",
+                        if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
+                        ids(&curves[i])
+                    ))
+                }
+            };
+            let edge = out.add(&format!(
+                "EDGE_CURVE('',#{},#{},#{curve},.T.)",
+                vertices[e.ends[0]], vertices[e.ends[1]]
+            ));
+            let points = Known::stations(e.range).map(|t| e.curve.point(t));
+            known.edges.insert(edge, (e.range, points.collect()));
+            edge
+        })
+        .collect();
+    let mut faces = Vec::with_capacity(solid.faces.len());
+    for (i, face) in solid.faces.iter().enumerate() {
+        let mut bounds = Vec::new();
+        let outer = outer_loop(solid, i);
+        for (k, row) in face.loops.iter().enumerate() {
+            let uses: Vec<u64> = row
+                .iter()
+                .map(|u| {
+                    out.add(&format!(
+                        "ORIENTED_EDGE('',*,*,#{},.{}.)",
+                        edges[u.edge],
+                        if u.forward { 'T' } else { 'F' }
+                    ))
+                })
+                .collect();
+            let row = out.add(&format!("EDGE_LOOP('',{})", ids(&uses)));
+            let kind = if outer == Some(k) {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
+            bounds.push(out.add(&format!("{kind}('',#{row},.T.)")));
+        }
+        for p in &face.points {
+            let row = out.add(&format!("VERTEX_LOOP('',#{})", vertices[*p]));
+            bounds.push(out.add(&format!("FACE_BOUND('',#{row},.T.)")));
+        }
+        faces.push(out.add(&format!(
+            "ADVANCED_FACE('',{},#{},.{}.)",
+            ids(&bounds),
+            surfaces[i],
+            if face.same { 'T' } else { 'F' }
+        )));
+    }
+    let shell = |out: &mut Text, i: usize| {
+        let faces: Vec<u64> = shells[i].iter().map(|f| faces[*f]).collect();
+        out.add(&format!("CLOSED_SHELL('',{})", ids(&faces)))
+    };
+    let mut solids = Vec::new();
+    for (outer, inner) in &outers {
+        let whole = shell(&mut out, *outer);
+        if inner.is_empty() {
+            solids.push(out.add(&format!("MANIFOLD_SOLID_BREP('',#{whole})")));
+        } else {
+            let inner: Vec<u64> = inner
+                .iter()
+                .map(|i| {
+                    let s = shell(&mut out, *i);
+                    out.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))
+                })
+                .collect();
+            solids.push(out.add(&format!("BREP_WITH_VOIDS('',#{whole},{})", ids(&inner))));
+        }
+    }
+    let shape = out.add(&format!(
+        "ADVANCED_BREP_SHAPE_REPRESENTATION('',{},#{context})",
+        ids(&solids)
+    ));
+    let app = out.add("APPLICATION_CONTEXT('managed model based 3d engineering')");
+    out.add(&format!(
+        "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering_mim_lf',2020,#{app})"
+    ));
+    let mechanical = out.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+    let product = out.add(&format!("PRODUCT('part','part','',(#{mechanical}))"));
+    let formation = out.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+    let design = out.add(&format!(
+        "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
+    ));
+    let part = out.add(&format!(
+        "PRODUCT_DEFINITION('design','',#{formation},#{design})"
+    ));
+    let defined = out.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
+    out.add(&format!(
+        "SHAPE_DEFINITION_REPRESENTATION(#{defined},#{shape})"
+    ));
+    out.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    Ok(Written {
+        bytes: out.text.into_bytes(),
+        faces,
+        known,
+    })
+}
+
+/// Whether a point is where a surface's angle has no value.
+fn pole_at(s: &Surface, p: V) -> bool {
+    match s {
+        Surface::Sphere { f, .. }
+        | Surface::Cone { f, .. }
+        | Surface::Torus { f, .. }
+        | Surface::Revolution { f, .. } => {
+            let l = f.local(p);
+            l[0].hypot(l[1]) < 1e-6
+        }
+        Surface::Patch(patch) => patch.poles().iter().any(|pole| dist(*pole, p) < 1e-6),
+        _ => false,
+    }
+}
+
+/// The loop round the outside of a face, where one is. Bands and closed
+/// faces have none.
+pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
+    let f = &solid.faces[face];
+    if f.loops.len() + f.points.len() == 1 && !f.loops.is_empty() {
+        return Some(0);
+    }
+    let frame = f.surface.plane_frame()?;
+    let mut best: Option<(f64, usize)> = None;
+    for (k, row) in f.loops.iter().enumerate() {
+        let mut area = 0.0;
+        for u in row {
+            let e = &solid.edges[u.edge];
+            let n = 12;
+            for i in 0..n {
+                let at = |i: i32| {
+                    let s = f64::from(i) / f64::from(n);
+                    frame.local(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
+                };
+                let (a, b) = (at(i), at(i + 1));
+                let own = a[0] * b[1] - a[1] * b[0];
+                area += if u.forward { own } else { -own };
+            }
+        }
+        let area = area.abs();
+        if best.is_none_or(|b| area > b.0) {
+            best = Some((area, k));
+        }
+    }
+    best.map(|b| b.1)
+}

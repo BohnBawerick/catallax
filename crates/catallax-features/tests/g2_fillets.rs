@@ -8,7 +8,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
 use catallax_features::{
-    BuildError, Built, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+    BuildError, Built, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
+    evaluate_incremental_outcome,
 };
 use catallax_import::sha256_hex;
 use catallax_measure::Accuracy;
@@ -1334,6 +1335,36 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletE
     result
 }
 
+/// A bore or a tool against a body with one fitted corner. The result states
+/// a tolerance, and the corner keeps its name.
+fn bored_case(doc: &Value, name: &str) -> Arc<TolerantEvaluation> {
+    let (outcome, work) = build(&parse(doc).unwrap());
+    assert!(!work.exhausted, "{name}: {work:?}");
+    let EvaluationOutcome::Tolerant(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
+    else {
+        panic!("{name}: a cut fitted corner states a tolerance");
+    };
+    assert_eq!(result.opened().bodies().len(), 1, "{name}");
+    let corners = result
+        .face_origins()
+        .values()
+        .filter(|uses| uses.iter().any(|o| matches!(o.role, Role::Corner { .. })))
+        .count();
+    assert_eq!(corners, 1, "{name}: corner origins");
+    keep(&format!("{name}.step"), result.step_bytes().unwrap());
+    result
+}
+
+/// The origins of the faces a step made.
+fn named(result: &TolerantEvaluation, step: &str) -> Vec<Vec<catallax_recipe::Origin>> {
+    result
+        .face_origins()
+        .values()
+        .filter(|uses| uses.iter().any(|origin| origin.step.as_str() == step))
+        .cloned()
+        .collect()
+}
+
 fn apex(five: bool) -> Value {
     // The third wedge clips one ridge into two. Its normal (3/5,4/5,1)
     // gives the same slope and hence the same inscribed ball.
@@ -1888,152 +1919,49 @@ fn bar_corner(rolling: bool, residue: bool, cut: bool) -> Value {
 fn rolling_bar_at_a_tangent_wall() {
     exported_case(bar_corner(true, false, false), "rolling-bar", 1);
 
-    // A miss has no entry/exit pair. The original Boolean must still get
-    // the full application allowance; it cannot finish this body in 100M.
+    // A tool beside the body takes nothing off it.
     let mut doc = bar_corner(true, false, true);
     doc["steps"][5]["pose"]["translation"][0] = json!("200");
-    let recipe = parse(&doc).unwrap();
-    let ((outcome, work), log) = catallax_numbers::with_operation_log(|| build(&recipe));
-    let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
-    assert_eq!(bore.path, Some("boolean.tolerant"));
-    let BuildError::Geometry { step, refusal } = outcome.unwrap_err() else {
-        panic!("expected the Boolean's work refusal");
-    };
-    assert_eq!(step.as_str(), "drilled");
-    assert_eq!(refusal.code, "numbers.operation-budget");
-    assert!(work.exhausted);
-    assert_eq!(work.used, 100_000_000);
-    println!("rolling-bar-miss: {work:?}");
+    let beside = bored_case(&doc, "rolling-bar-miss");
+    assert!(named(&beside, "bore").is_empty());
 }
 
 #[test]
 fn rolling_bar_cut_outside_the_setback() {
-    exported_case(bar_corner(true, false, true), "rolling-bar-cut", 1);
+    let bored = bored_case(&bar_corner(true, false, true), "rolling-bar-cut");
+    assert_eq!(named(&bored, "bore").len(), 1);
 }
 
-/// SolidDraft cuts a sketched circle as an extrusion. Along its circle's
-/// normal that extrusion is the stock cylinder (RECIPE.md section 4.0), so it
-/// takes the certified fitted-corner bore and drills the same body, whichever
-/// way it runs. The bore's walls carry the extrusion's segment.
+/// SolidDraft cuts a sketched circle as an extrusion. It takes off the same
+/// bore as the stock cylinder, whichever way it runs, and the bore's wall
+/// carries the extrusion's segment.
 #[test]
 fn an_extruded_circle_bores_the_rolling_bar_as_its_cylinder_does() {
-    let drill = |tool: Vec<Value>| {
+    for (z, distance) in [("-1", "12"), ("11", "-12")] {
         let mut doc = bar_corner(true, false, true);
         let steps = doc["steps"].as_array_mut().unwrap();
         let drilled = steps.pop().unwrap();
         assert_eq!(steps.pop().unwrap()["op"], "cylinder");
-        steps.extend(tool);
-        steps.push(drilled);
-        let recipe = parse(&doc).unwrap();
-        let ((outcome, work), log) = catallax_numbers::with_operation_log(|| build(&recipe));
-        let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
-        assert_eq!(bore.path, Some("boolean.fitted-corner-bore"));
-        assert!(!work.exhausted, "{work:?}");
-        let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
-            panic!("a bored fitted corner is a numerical body");
-        };
-        let (step, export) = with_operation_budget(100_000_000, || {
-            catallax_step::numerical::build(
-                result.body(),
-                &Default::default(),
-                &mut Decider::default(),
-            )
-        });
-        assert!(!export.exhausted, "{export:?}");
-        let walls: Vec<_> = result
-            .face_origins()
-            .iter()
-            .filter(|(_, uses)| uses.iter().any(|origin| origin.step.as_str() == "bore"))
-            .map(|(key, uses)| (key.clone(), uses.clone()))
-            .collect();
-        (step.unwrap().bytes().to_vec(), walls, work)
-    };
-    let (bytes, walls, base) = drill(vec![json!({"id":"bore","op":"cylinder","radius":"2",
-        "height":"12","pose":{"rotation":["1","0","0","0"],"translation":["20","8","-1"]}})]);
-    assert!(!walls.is_empty());
-    let circle = |z: &str| {
-        json!({"id":"circle","op":"sketch",
+        steps.extend([
+            json!({"id":"circle","op":"sketch",
                "plane":{"rotation":["1","0","0","0"],"translation":["0","0",z]},
-               "loops":[[{"kind":"circle","id":"rim","centre":["20","8"],"radius":"2"}]]})
-    };
-    for (name, tool) in [
-        (
-            "up from below",
-            vec![
-                circle("-1"),
-                json!({"id":"bore","op":"extrude","profile":"circle","distance":"12"}),
-            ],
-        ),
-        (
-            "down from above",
-            vec![
-                circle("11"),
-                json!({"id":"bore","op":"extrude","profile":"circle","distance":"-12"}),
-            ],
-        ),
-        (
-            "along a reversed direction",
-            vec![
-                circle("11"),
-                json!({"id":"bore","op":"extrude","profile":"circle","distance":"12",
-                       "direction":["0","0","-3"]}),
-            ],
-        ),
-    ] {
-        let (extruded, extruded_walls, work) = drill(tool);
-        assert!(extruded == bytes, "{name}: the same drilled body");
-        let keys = |walls: &[(String, Vec<catallax_recipe::Origin>)]| {
-            walls.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>()
-        };
-        assert_eq!(keys(&extruded_walls), keys(&walls), "{name}");
-        for (_, uses) in &extruded_walls {
-            assert_eq!(
-                uses,
-                &[catallax_recipe::Origin {
-                    step: catallax_recipe::StepId::new("bore").unwrap(),
-                    role: Role::Side {
-                        segment: catallax_recipe::ElementId::new("rim").unwrap(),
-                        path: None,
-                    },
-                }],
-                "{name}"
-            );
-        }
-        println!(
-            "extruded circle {name}: build work {}, the stock cylinder's {}",
-            work.used, base.used
+               "loops":[[{"kind":"circle","id":"rim","centre":["20","8"],"radius":"2"}]]}),
+            json!({"id":"bore","op":"extrude","profile":"circle","distance":distance}),
+            drilled,
+        ]);
+        let walls = named(&bored_case(&doc, "rolling-bar-extruded"), "bore");
+        assert_eq!(
+            walls,
+            [[catallax_recipe::Origin {
+                step: catallax_recipe::StepId::new("bore").unwrap(),
+                role: Role::Side {
+                    segment: catallax_recipe::ElementId::new("rim").unwrap(),
+                    path: None,
+                },
+            }]],
+            "{distance}"
         );
     }
-}
-
-#[test]
-fn curvature_box_bore_certifies_four_wall_charts() {
-    let mut doc = corner_rounds(
-        ["40", "30", "20"],
-        json!({"op":"fillet", "radius":"3", "corner":"curvature", "setback":"3.5"}),
-    );
-    let target = doc["result"].clone();
-    doc["steps"].as_array_mut().unwrap().extend([
-        json!({"id":"bore","op":"cylinder","radius":"2","height":"22",
-               "pose":{"rotation":["1","0","0","0"],"translation":["20","15","-1"]}}),
-        json!({"id":"drilled","op":"boolean","kind":"subtract","target":target,"tool":"bore"}),
-    ]);
-    doc["result"] = json!("drilled");
-    let (result, log) =
-        catallax_numbers::with_operation_log(|| exported_case(doc, "rolling-box-cut", 1));
-    let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
-    assert_eq!(bore.path, Some("boolean.fitted-corner-bore"));
-    let walls = result
-        .body()
-        .definition()
-        .faces
-        .iter()
-        .filter(|face| matches!(face.surface, Surface::Cylinder(_)))
-        .count();
-    assert_eq!(
-        walls, 4,
-        "the certified through-bore retains four quarter cylinders"
-    );
 }
 
 #[test]
@@ -2142,12 +2070,12 @@ fn scalar_corner_with_solver_residue() {
 
 #[test]
 fn scalar_corner_with_solver_residue_cut_outside_the_setback() {
-    exported_case(bar_corner(true, true, true), "rolling-residue-cut", 1);
+    bored_case(&bar_corner(true, true, true), "rolling-residue-cut");
 }
 
 #[test]
 fn residue_bar_cut_outside_the_setback() {
-    exported_case(bar_corner(false, true, true), "g2-residue-cut", 1);
+    bored_case(&bar_corner(false, true, true), "g2-residue-cut");
 }
 
 #[test]

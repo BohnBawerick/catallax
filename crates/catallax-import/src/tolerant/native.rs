@@ -1420,6 +1420,30 @@ impl NativeSurface {
     pub fn location(&self, parameters: [f64; 2]) -> Result<NativeLocation, Error> {
         self.0.periodic_location(parameters, self.1)
     }
+    /// [`Self::location`], for a parameter that a u/v curve along a border
+    /// puts outside every chart by no more than its fit: the border's own.
+    pub(super) fn location_at_border(&self, parameters: [f64; 2]) -> Result<NativeLocation, Error> {
+        self.location(parameters).or_else(|refusal| {
+            for chart in &self.0.charts {
+                let mut held = parameters;
+                for (axis, limits) in chart.domain().iter().enumerate() {
+                    let [low, high] = limits
+                        .each_ref()
+                        .map(|limit| limit.as_ref().map(Rational::to_f64_nearest));
+                    held[axis] = held[axis]
+                        .max(low.unwrap_or(f64::NEG_INFINITY))
+                        .min(high.unwrap_or(f64::INFINITY));
+                }
+                let near = (0..2).all(|axis| {
+                    (held[axis] - parameters[axis]).abs() <= 1e-7 * (1.0 + parameters[axis].abs())
+                });
+                if near && let Ok(location) = self.location(held) {
+                    return Ok(location);
+                }
+            }
+            Err(refusal)
+        })
+    }
     /// One physical sample in original source UV.
     pub fn sample(
         &self,

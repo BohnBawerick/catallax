@@ -583,6 +583,8 @@ Both kernels implement the named hole operation from these axial bands, includin
 
 Standard 118-degree blind drill points and 82- and 100-degree countersinks build as exact algebraic definitions within the unchanged 100,000,000 request allowance. Construction retains the defining meridian stations and coaxial circular sections, including real annular floors when a head is shorter than its transition depth. Planar first-hit extrusions and separated single-branch stock-quadric caps are implemented; general non-planar limits remain an unfinished reduction.
 
+**On a body with stored tolerances.** An imported part that is not exact, and a body after a numerical fillet, bend or twist, take the same hole step with every depth, tip and head. The tool is placed where the recipe puts it and never moved. It may lean, cross edges and older holes, touch a wall, end level with a face, and leave through any surface. The result is `EvaluationOutcome::Tolerant`, which states its tolerance and is never exact. The tolerance bounds the whole length of an edge against a plane, cylinder, cone, sphere or torus, and is sampled on every span of the edge against any other surface. See the [measured results and what still refuses](evidence/tolerant-holes.md).
+
 ### 4.4 Boolean
 
 | Parameter | Value |
@@ -602,7 +604,7 @@ Standard 118-degree blind drill points and 82- and 100-degree countersinks build
 
 This construction cuts planes, cylinders and tori. It accepts clean crossings and supported planar contact where the tool stands on or starts flush with a target face. A disjoint subtraction keeps the target geometry and face names and can update its edge tolerances. A union or subtraction must leave one closed shell. Long sections with very low curvature can exceed the tracing or closed-section search limits and refuse. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant.rs).
 
-When the target retains a [fitted curvature corner patch](#453-curvature-continuous-fillets), the evaluator first tries a certified through-bore for `subtract` with a finite `cylinder` tool, or with an `extrude` of one circle along its sketch normal, which is the same solid (section 4.0). Either way the extrusion runs, the bore is that cylinder, and its walls carry the extrusion's `side` origin. The tool must enter and exit through planar faces square to its axis, clear the other faces and trims, and extend beyond every crossing at both caps. If the certificate fails, the general numerical Boolean runs where the target already qualifies for it, with its full work allowance and the same deadline. A deadline refusal ends the step.
+When the target retains a [fitted curvature corner patch](#453-curvature-continuous-fillets), `subtract` and `union` run on the body with its stored tolerances, as a [hole](#43-hole-and-countersink) does, with any tool. The result is `EvaluationOutcome::Tolerant`.
 
 ### 4.5 Fillet
 
@@ -644,7 +646,7 @@ One singular continuation is built. Take a shell of two faces of revolution abou
 
 - **The rolling-ball definition, as the PRD states it.** It is a pure function of the two surfaces and `r`, and the field kernel can evaluate it exactly because the recipe names both faces. The alternative is the morphological opening `(S ⊖ B_r) ⊕ B_r`. It is fully defined at every corner, but it rounds unselected convex edges too and can remove thin material.
 
-**B-rep continuation after a numerical fillet.** A rolling-ball fillet can round an edge between two planes or between a plane and a cylinder whose axis is parallel or normal to the plane. The source can be a numerical fillet or a chain of supported holes, Booleans, fillets and chamfers on it. A body made by bend or twist still refuses with `features.tolerant-input`.
+**B-rep continuation after a numerical fillet.** A rolling-ball fillet can round an edge between two planes or between a plane and a cylinder whose axis is parallel or normal to the plane. The source can be a numerical fillet or a chain of supported Booleans, fillets and chamfers on it. After a hole, a fillet or chamfer is built within the stored tolerances and the result is `EvaluationOutcome::Tolerant`. A body made by bend or twist still refuses with `features.tolerant-input`.
 
 Select edges by their physical faces. A circular rim split across charts counts as one edge when matching references and ranking candidates by `near`. Chart joins within a periodic face are skipped, and artificial rim endpoints do not count for `touching`. When `near` ranks multiple candidates, the chosen edge's upper distance bound must be below every other candidate's lower bound. Overlapping bounds that prevent this choice cause `recipe.ambiguous-reference`.
 
@@ -1426,6 +1428,33 @@ An `import_iges` step may also carry `repair`, an explicit IGES repair policy wi
 Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGES keys on both sides.
 
 - **The same step shape as STEP import.** A separate operation names the format in the saved recipe, so no reader guesses a file's format from its bytes. The alternative, one `import` step with a format field, would change every saved `import_step`.
+
+#### 4.18.3 Steps after a part that is not exact
+
+An imported part whose file gives it no exact model still takes the steps after it. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before.
+
+**What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `mirror` and `pattern`, one after another. Split, shell, offset, thicken and draft refuse with `features.tolerant-input`.
+
+**The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap measured between an edge or corner and its faces, at four points in every smooth piece of the edge, with a tenth more. It is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. Faces keep their origins.
+
+**What the steps decide by.** Two corners or edges closer than the sum of their tolerances and 0.000001 mm are one. Things that stay within 0.000002 mm of each other over a stretch have one contact there. Faces are exact surfaces and carry no tolerance: two that lie farther apart than that, but within the tolerance of a loose part, are not joined, and the step refuses. These are the contacts of two bodies and what a Boolean makes of them:
+
+| Contact | Rule |
+|---|---|
+| corner on corner, edge or face | One corner. The edge or face is cut there where something else crosses it. |
+| edge along edge | One shared edge over the length they have in common. |
+| edge in a face | The edge cuts the face where it runs from boundary to boundary. A piece with a free end separates nothing and is dropped. |
+| face on face, in one surface | The part they share is kept once, by a union on the same side and by a cut on opposite sides, and dropped otherwise. |
+| faces that cross | They are cut along the curve they share: a line, circle or ellipse where it is one, and otherwise a curve walked on both and fitted within 0.000002 mm. |
+| faces that touch at a point, along a line or round a circle | No cut. Surfaces that go no deeper than 0.000002 mm into each other only touch. |
+| faces whose shared curves cross each other or themselves, such as two bores of one size or a ball that touches the wall of a bore | A corner where both faces have one normal. The curves end there. |
+| a cone whose tip is on a face | A corner at the tip. |
+
+A union joins the tool to the bodies of the part that it meets itself. The part's other bodies stay as they are, also where they run into those. Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line.
+
+**What is refused and not guessed.** A curve two faces share that ends inside a face, crosses an edge where no corner was found, or leaves a corner too close to another to order them, refuses with `tolerant.section`. Every result is checked along lines through the parts of its faces, and refuses with `tolerant.check` where it is not what the two bodies give, or where no line tells.
+
+A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees. Its strip may break into a hollow behind the faces, which then opens. Where it would pass through any other face it refuses.
 
 ### 4.19 Mesh import
 

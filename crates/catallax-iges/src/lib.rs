@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, fmt, io::Write};
 mod exact;
 mod export;
 mod format;
+pub mod tolerant;
 
 /// Output length units. Kernel coordinates and all report bounds are millimetres.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,6 +1,8 @@
 //! Fixed-column IGES S/G/D/P/T records, with stable order and metadata.
 use crate::{IgesError, Units, exact};
 use catallax_numbers::Rational;
+use catallax_topology::FaceStyle;
+use std::collections::BTreeMap;
 
 pub(crate) enum Value {
     Length(Rational),
@@ -26,6 +28,14 @@ pub(crate) struct Entity {
 #[derive(Default)]
 pub(crate) struct Graph {
     pub entities: Vec<Entity>,
+    /// Colour definitions already written.
+    colours: BTreeMap<[Rational; 3], usize>,
+}
+/// What the start and global sections say of a file.
+pub(crate) struct Heading {
+    pub start: &'static str,
+    /// The least length the file tells apart, in its units.
+    pub resolution: String,
 }
 impl Graph {
     pub fn add(&mut self, kind: usize, form: usize, values: Vec<Value>) -> usize {
@@ -50,15 +60,82 @@ impl Graph {
                 _ => None,
             })
     }
-    pub fn file(&self, scale: &Rational, units: Units) -> Result<String, IgesError> {
+    /// Attaches a NAME property (type 406 form 15) to `entity` through the
+    /// property pointers after its parameters, with no associativities.
+    pub fn name(&mut self, entity: usize, name: Option<&String>) -> Result<(), IgesError> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        // A delimiter could split the name across parameter records.
+        if !name.is_ascii() || name.contains([',', ';']) {
+            return Err(IgesError::UnrepresentableDefinition(
+                "an IGES name is ASCII without commas or semicolons and the body name is not",
+            ));
+        }
+        let property = self.add(
+            406,
+            15,
+            vec![text(1), text(format!("{}H{name}", name.len()))],
+        );
+        self.entities[(entity - 1) / 2]
+            .values
+            .extend([text(0), text(1), text(property)]);
+        Ok(())
+    }
+    /// Writes a face's level and colour into its directory entry.
+    pub fn style(&mut self, entity: usize, style: &FaceStyle) -> Result<(), IgesError> {
+        let index = (entity - 1) / 2;
+        if let Some(layer) = &style.layer {
+            let level = layer.parse::<usize>().ok().filter(|l| *l > 0).ok_or(
+                IgesError::UnrepresentableDefinition(
+                    "an IGES level is a positive number and the layer name is not one",
+                ),
+            )?;
+            self.entities[index].level = level;
+        }
+        if let Some(colour) = &style.colour {
+            let value = match standard_colour(colour) {
+                Some(number) => number,
+                None => -i64::try_from(self.colour(colour)?).expect("directory pointer fits"),
+            };
+            self.entities[index].colour = value;
+        }
+        Ok(())
+    }
+    /// One colour definition (type 314) per distinct colour, in percent.
+    fn colour(&mut self, colour: &[Rational; 3]) -> Result<usize, IgesError> {
+        if let Some(id) = self.colours.get(colour) {
+            return Ok(*id);
+        }
+        let hundred = Rational::from_i64(100);
+        let mut values = Vec::with_capacity(3);
+        for part in colour {
+            if *part < Rational::zero() || *part > Rational::one() {
+                return Err(IgesError::UnrepresentableDefinition(
+                    "a colour component outside 0 to 1",
+                ));
+            }
+            values.push(text(exact::decimal(&(part * &hundred))?));
+        }
+        let id = self.add(314, 0, values);
+        self.colours.insert(colour.clone(), id);
+        Ok(id)
+    }
+    pub fn file(
+        &self,
+        heading: &Heading,
+        scale: &Rational,
+        units: Units,
+    ) -> Result<String, IgesError> {
         let mut file = String::new();
-        record(&mut file, "Catallax exact-surface B-rep", 'S', 1);
+        record(&mut file, heading.start, 'S', 1);
         let (flag, name) = match units {
             Units::Millimetres => (2, "2HMM"),
         };
         // IGES 5.3 global parameters 1..26. No host paths or wall-clock metadata.
         let global = format!(
-            "1H,,1H;,8HCatallax,8Hgeometry,8HCatallax,8HCatallax,32,38,6,308,15,8HCatallax,1.0,{flag},{name},1,1.0,15H19700101.000000,1.0E-9,1.0E99,0H,0H,11,0,15H19700101.000000,0H;"
+            "1H,,1H;,8HCatallax,8Hgeometry,8HCatallax,8HCatallax,32,38,6,308,15,8HCatallax,1.0,{flag},{name},1,1.0,15H19700101.000000,{},1.0E99,0H,0H,11,0,15H19700101.000000,0H;",
+            heading.resolution
         );
         let gcount = chunks(&global, 72)?.len();
         for (i, c) in chunks(&global, 72)?.into_iter().enumerate() {
@@ -164,4 +241,30 @@ pub(crate) fn lengths(p: [Rational; 3]) -> Vec<Value> {
 }
 pub(crate) fn text(s: impl ToString) -> Value {
     Value::Text(s.to_string())
+}
+
+/// The IGES standard colour number of a colour, 1 (black) to 8 (white).
+fn standard_colour(colour: &[Rational; 3]) -> Option<i64> {
+    let bits = colour
+        .iter()
+        .map(|c| {
+            if c.is_zero() {
+                Some(0)
+            } else if *c == Rational::one() {
+                Some(1)
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<u8>>>()?;
+    Some(match bits.as_slice() {
+        [0, 0, 0] => 1,
+        [1, 0, 0] => 2,
+        [0, 1, 0] => 3,
+        [0, 0, 1] => 4,
+        [1, 1, 0] => 5,
+        [1, 0, 1] => 6,
+        [0, 1, 1] => 7,
+        _ => 8,
+    })
 }

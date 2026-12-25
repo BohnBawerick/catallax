@@ -30,6 +30,7 @@ use crate::geometry_source::{
 };
 
 mod boxes;
+mod carry;
 mod gap;
 mod pieces;
 use boxes::Boxes;
@@ -352,6 +353,10 @@ impl PlainCurve {
             CurveForm::Moved(..) => 32,
             CurveForm::Offset(..) | CurveForm::Pieces(_) => 48,
         }
+    }
+    /// Whether it runs against its parameter.
+    pub(super) fn runs_back(&self) -> bool {
+        self.back
     }
     /// A whole turn, unless a trim leaves less of it.
     pub(super) fn period(&self) -> Option<f64> {

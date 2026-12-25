@@ -515,9 +515,33 @@ pub fn build_incremental_with_files_without_display(
     files: &ImportFiles<'_>,
     decider: &mut Decider,
 ) -> Result<EvaluatedApplicationOutcome, Error> {
+    build_with_opened_without_display(
+        recipe,
+        prefix,
+        files,
+        &catallax_features::OpenedFiles::new(),
+        decider,
+    )
+}
+
+/// [`build_incremental_with_files_without_display`] with STEP files the caller
+/// has already opened, by their SHA-256.
+///
+/// Every step of a recipe can then go on from an imported part that is not
+/// exact, and no rebuild opens the file again. See
+/// [`catallax_features::evaluate_outcome_with_opened`].
+pub fn build_with_opened_without_display(
+    recipe: &Recipe,
+    prefix: Option<EvaluationCheckpoint>,
+    files: &ImportFiles<'_>,
+    opened: &catallax_features::OpenedFiles,
+    decider: &mut Decider,
+) -> Result<EvaluatedApplicationOutcome, Error> {
     bounded_build(|| {
-        match catallax_features::evaluate_incremental_outcome(recipe, prefix, files, decider)
-            .map_err(Error::Build)?
+        match catallax_features::evaluate_outcome_with_opened(
+            recipe, prefix, files, opened, decider,
+        )
+        .map_err(Error::Build)?
         {
             catallax_features::EvaluationOutcome::Exact(checkpoint) => {
                 let built = checkpoint.built();
@@ -532,6 +556,9 @@ pub fn build_incremental_with_files_without_display(
                 Ok(EvaluatedApplicationOutcome::Numerical(Arc::new(
                     NumericalApplicationBody::new(body, recipe, origins),
                 )))
+            }
+            catallax_features::EvaluationOutcome::Tolerant(body) => {
+                Ok(EvaluatedApplicationOutcome::Tolerant(body))
             }
         }
     })

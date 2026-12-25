@@ -166,7 +166,7 @@ kernel's own certified volumes are checked in
   came up because the P4 tray against a turned boss answered "at least
   0.000001" instead of "at least 3.53864": its cheaper Boolean and searches
   finished, and only the search after them compared turned boxes. The pair now
-  answers 3.53864 for 5.3 million units. All 78 pairs of the clash test keep
+  answers 3.53864 for 3.8 million units. All 78 pairs of the clash test keep
   their answers.
   Work spent on a comparison that finds no gap is given back.
 

@@ -673,13 +673,17 @@ fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Resu
                 .flat_map(|bound| &bound.edges)
                 .map(|usage| usage.edge)
         };
+        let parts = catallax_topology::numerical::joined_by_edges(shell.faces.len(), edges);
+        if parts.len() < 2 {
+            separated.push(shell);
+            continue;
+        }
         let mut uses = BTreeMap::<usize, usize>::new();
         for edge in (0..shell.faces.len()).flat_map(edges) {
             dec.charge_work(1)?;
             *uses.entry(edge).or_default() += 1;
         }
-        let parts = catallax_topology::numerical::joined_by_edges(shell.faces.len(), edges);
-        if parts.len() < 2 || uses.values().any(|count| *count != 2) {
+        if uses.values().any(|count| *count != 2) {
             separated.push(shell);
             continue;
         }

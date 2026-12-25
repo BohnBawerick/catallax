@@ -15,7 +15,7 @@ A body with one shell takes neither step, and its work is unchanged.
 
 **What it replaces.** The refusals `retained inner shells require material nesting admission` and `import.checked-body-shells`, the one-shell rules of the direct editor, the sewer, the fitted STEP writer and the tolerant Boolean, and the rule that a declared shell whose faces fall in several groups is no solid.
 
-**Proof.** 1,972 boxes with one hollow block or bar in a random pose, near, through or outside a wall, were checked against the hollow's own corners and rims. None that leaves the box was taken for a hollow. One that lies 0.034 mm inside a wall was refused, and shells are told apart eight times more finely since.
+**Proof.** 1,972 boxes with one hollow block or bar in a random pose, near, through or outside a wall, were checked against the hollow's own corners and rims. Every one inside, down to 0.02 mm from a wall, was taken as a hollow, and none that leaves the box was.
 
 `crates/catallax-import/tests/hollow_solids.rs` moves walls of blocks and bars and of the hollows in them, straight and turned to no particular angle, and reads the volume back from the saved file. A wall that would reach a hollow is refused, and so is one hollow moved into another.
 
@@ -32,7 +32,7 @@ A body with one shell takes neither step, and its work is unchanged.
 - `preview_step` drew an edge through the points its own curve needs. A chart draws a pole as a line, and an edge beside a pole runs along that line between two of its points. The chord then cut across the face, and no point inside the face could mend it. The boundary is now halved where a chord bends off its edge on the chart, as the other way of drawing already did.
 - A surface swept from a trimmed circle was compiled from the whole circle. A ball swept from half a circle then has every point twice, and beside a pole the boundary jumped from one to the other. A sweep now ends where its profile's trim does.
 
-A search for a boundary point that stops at a pole is now started again on another meridian.
+A nearest-point search that stops where a surface meets its axis now goes on from another meridian. It used to run past the end of the sweep and could land on a double of the point.
 
 **Proof.** `crates/catallax-mesh/tests/pole_caps.rs` cuts balls at eight distances from the pole, from 0 to 0.01 rad, with the rim in one or two parts, above and below the cut, as a sphere and as a sweep.
 

@@ -970,26 +970,6 @@ fn build_once(
                                             projection = other;
                                         }
                                     }
-                                    // A search that runs into a pole stops there,
-                                    // though the point lies past it: the way on is
-                                    // on another meridian.
-                                    for (axis, period) in periods.iter().enumerate() {
-                                        let Some(period) = *period else { continue };
-                                        for turn in [0.5, 0.25, 0.75] {
-                                            if projection.residual_mm <= chord {
-                                                break;
-                                            }
-                                            let mut across = chart.wrap(near);
-                                            across[axis] += turn * period;
-                                            let start = display.location(chart.wrap(across)).ok();
-                                            if start.is_some() {
-                                                let other = project(start, dec)?;
-                                                if other.residual_mm < projection.residual_mm {
-                                                    projection = other;
-                                                }
-                                            }
-                                        }
-                                    }
                                     if projection.residual_mm > chord
                                         && !scanned
                                         && let Some(source) = surface

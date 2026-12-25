@@ -83,6 +83,19 @@ pub(super) fn read_back(bytes: &[u8], dec: &mut Decider) -> Result<Solid, Refusa
             }
         }
     }
+    // A point a face has without an edge, as the tip of a cone, is on it.
+    for f in &solid.faces {
+        for &v in &f.points {
+            let p = solid.vertices[v].p;
+            let off = dist(p, f.surface.point(f.surface.foot(p, None).uv));
+            if off > 1.5 * stated + 2.0 * JOIN {
+                return Err(failed(format!(
+                    "a point of a face of the written file is {off:.1e} mm off the face near {}, and the file states {stated:.1e}",
+                    place(p)
+                )));
+            }
+        }
+    }
     Ok(solid)
 }
 
@@ -151,6 +164,7 @@ pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Re
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
     let read = Read::new(solid, dec)?;
     for face in 0..solid.faces.len() {
+        simple(solid, &read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
             let f = &solid.faces[face];
             let p = match f.loops.iter().flatten().next() {
@@ -163,6 +177,30 @@ pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Re
             failed(format!("{why} near {}", place(p)))
         })?;
         apart(solid, &read, face, judged, dec)?;
+    }
+    Ok(())
+}
+
+/// Every boundary of a face passes each corner once: where a boundary comes
+/// back to a corner it is two boundaries that touch there. A seam is
+/// travelled both ways, so its two ends are met twice.
+fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
+    for row in &solid.faces[face].loops {
+        let mut seen: Vec<usize> = Vec::new();
+        for (k, u) in row.iter().enumerate() {
+            let before = row[(k + row.len() - 1) % row.len()];
+            if read.is_seam(face, u.edge) || read.is_seam(face, before.edge) {
+                continue;
+            }
+            let v = solid.run(*u)[0];
+            if seen.contains(&v) {
+                return Err(failed(format!(
+                    "a boundary of a face passes twice through the corner near {}",
+                    place(solid.vertices[v].p)
+                )));
+            }
+            seen.push(v);
+        }
     }
     Ok(())
 }
@@ -230,24 +268,17 @@ fn parts(solid: &Solid, edge: usize) -> Option<Vec<Part>> {
     )
 }
 
-/// How many places two edges may be near each other at before they count as
-/// running along each other.
-const PLACES: usize = 500_000;
+/// How many stretches of one edge may be near another edge before the two
+/// count as running along each other.
+const PLACES: usize = 200_000;
 
-/// The places where two edges come within a distance of each other: each a
-/// stretch of the one and a stretch of the other, both shorter than half the
-/// distance. Every other pair of stretches is proved farther apart by the
-/// boxes round them. "None" where there are too many to be touches.
-///
-/// A box says "near" for a pair that is up to a few sizes of a stretch apart,
-/// so at the rim of a meeting some pairs are told near and their neighbours
-/// not. Each place therefore says whether the middles of its two stretches
-/// are within a quarter of the distance: a meeting is taken from the places
-/// near at the whole distance, and counts where one of them is that close.
-/// Stretches are a tenth of the distance long, so two edges that touch have
-/// such a place, and two that keep half the distance apart have none.
-fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([[f64; 2]; 2], V, bool)>> {
-    let mut out = Vec::new();
+/// The stretches of one edge that may be within a distance of another edge:
+/// each shorter than a seventh of the distance, with its middle. Every other
+/// stretch is proved farther off by the boxes round the two edges' parts.
+/// "None" where there are too many to be touches.
+fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
+    let mut out: Vec<([f64; 2], V)> = Vec::new();
+    let mut seen: BTreeSet<[u64; 2]> = BTreeSet::new();
     let mut stack: Vec<(Part, Part)> = Vec::new();
     for x in a {
         for y in b {
@@ -260,11 +291,12 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([[f64; 2]; 2], V, boo
             continue;
         }
         let (sx, sy) = (hx.size(), hy.size());
-        if sx <= 0.1 * reach && sy <= 0.1 * reach {
-            let (cx, cy) = (mid(hx.low, hx.high), mid(hy.low, hy.high));
-            out.push(([x.span, y.span], cx, dist(cx, cy) <= 0.25 * reach));
-            if out.len() > PLACES {
-                return None;
+        if sx <= 0.15 * reach {
+            if seen.insert(x.span.map(f64::to_bits)) {
+                out.push((x.span, mid(hx.low, hx.high)));
+                if out.len() > PLACES {
+                    return None;
+                }
             }
             continue;
         }
@@ -281,8 +313,14 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([[f64; 2]; 2], V, boo
     Some(out)
 }
 
-/// Two boundary edges of a face come within a touch of each other only where
-/// the stretch over which they do holds a corner both end at.
+/// Two boundary edges of a face come nearer than corners are joined at only
+/// where the stretch over which they do holds a corner both end at.
+///
+/// A stretch of the one edge is near the other where its middle is within
+/// twice the joining distance of it, by the nearest point itself. Stretches
+/// that follow on each other are one meeting. A meeting counts where the two
+/// come within half the joining distance, so two edges that keep a joining
+/// distance apart do not meet, and two that touch do.
 fn apart(
     solid: &Solid,
     read: &Read<'_>,
@@ -299,21 +337,27 @@ fn apart(
     edges.sort_unstable();
     edges.dedup();
     let mut held: Vec<Option<Option<Vec<Part>>>> = vec![None; edges.len()];
+    let reach = 2.0 * JOIN;
     for i in 0..edges.len() {
         for j in i + 1..edges.len() {
             let (a, b) = (edges[i], edges[j]);
             if !read.chords[a]
                 .bounds
-                .grown(JOIN)
+                .grown(reach)
                 .meets(&read.chords[b].bounds)
             {
                 continue;
             }
             let (ea, eb) = (&solid.edges[a], &solid.edges[b]);
-            // Two edges in one place between the same corners are the two
-            // sides of a line the body touches itself along, as the two uses
-            // of a seam are.
-            let same_ends = ea.ends == eb.ends || ea.ends == [eb.ends[1], eb.ends[0]];
+            let one = |v: usize, w: usize| {
+                let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
+                dist(v.p, w.p) <= v.tol + w.tol + JOIN
+            };
+            // Two edges that keep together from one corner of both to another
+            // are the two sides of a line the body touches itself along, as
+            // the two uses of a seam are, however each is written.
+            let ends = |s: usize, t: usize| one(ea.ends[s], eb.ends[t]);
+            let same_ends = ends(0, 0) && ends(1, 1) || ends(0, 1) && ends(1, 0);
             if same_ends && *ea.curve == *eb.curve {
                 continue;
             }
@@ -329,76 +373,54 @@ fn apart(
                     place(ea.curve.point(ea.middle()))
                 )));
             };
-            let p = ea.curve.point(ea.middle());
-            let one = |v: usize, w: usize| {
-                let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
-                dist(v.p, w.p) <= v.tol + w.tol + JOIN
-            };
-            let Some(mut places) = near(pa, pb, 2.0 * JOIN) else {
-                // Two edges that keep together from one corner of both to
-                // another are the two sides of a line the body touches itself
-                // along, however each is written.
-                let ends = |s: usize, t: usize| one(ea.ends[s], eb.ends[t]);
-                if ends(0, 0) && ends(1, 1) || ends(0, 1) && ends(1, 0) {
+            let Some(mut places) = near(pa, pb, reach) else {
+                if same_ends {
                     continue;
                 }
                 return Err(failed(format!(
                     "two boundaries of a face run along each other near {}",
-                    place(p)
+                    place(ea.curve.point(ea.middle()))
                 )));
             };
-            dec.charge_work(1 + places.len() as u64 / 64)?;
+            dec.charge_work(1 + places.len() as u64 / 16)?;
             judged.pairs += 1;
-            if places.is_empty() {
-                continue;
-            }
-            // The ends of each edge that are at a corner of the other too:
-            // one corner, or two that a file has in one place.
-            let (na, nb) = (pa.len() as f64, pb.len() as f64);
-            let shared = |([x, y], ..): &([[f64; 2]; 2], V, bool)| {
-                let at_a = [x[0] <= 0.0, x[1] >= na];
-                let at_b = [y[0] <= 0.0, y[1] >= nb];
-                (0..2).any(|s| (0..2).any(|t| at_a[s] && at_b[t] && one(ea.ends[s], eb.ends[t])))
-            };
-            // One meeting is one unbroken stretch of the first edge. It holds a
-            // corner of both where it reaches an end of that edge at a corner
-            // the other ends at too, or lies within the tolerance of such a
-            // corner: a loose corner stands off the ends of its edges.
-            places.sort_by(|x, y| x.0[0][0].total_cmp(&y.0[0][0]));
-            let within = |p: V| {
+            // How far each stretch's middle is from the other edge.
+            let mut gaps: Vec<([f64; 2], V, f64)> = places
+                .drain(..)
+                .map(|(span, p)| (span, p, read.nearest_on(b, p).gap))
+                .filter(|place| place.2 <= reach)
+                .collect();
+            gaps.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
+            // A meeting holds a corner of both where it comes within the
+            // tolerance of a corner that both edges end at: a loose corner
+            // stands off the ends of its edges.
+            let shared = |p: V| {
                 (0..2).any(|s| {
                     (0..2).any(|t| {
                         let v = &solid.vertices[ea.ends[s]];
-                        one(ea.ends[s], eb.ends[t]) && dist(v.p, p) <= v.tol + JOIN
+                        one(ea.ends[s], eb.ends[t]) && dist(v.p, p) <= v.tol + reach
                     })
                 })
             };
-            let mut bad: Option<usize> = None;
             let mut m = 0;
-            while m < places.len() {
-                // The stretch that starts here: every place that follows on.
-                let mut end = places[m].0[0][1];
-                let mut good = shared(&places[m]) || within(places[m].1);
-                // The place of the stretch where the two are nearest told.
-                let mut close = places[m].2.then_some(m);
+            while m < gaps.len() {
+                let mut end = gaps[m].0[1];
+                let mut good = shared(gaps[m].1);
+                let mut close = (gaps[m].2 <= 0.5 * JOIN).then_some(m);
                 let mut n = m + 1;
-                while n < places.len() && places[n].0[0][0] <= end {
-                    end = end.max(places[n].0[0][1]);
-                    good |= shared(&places[n]) || within(places[n].1);
-                    close = close.or(places[n].2.then_some(n));
+                while n < gaps.len() && gaps[n].0[0] <= end {
+                    end = end.max(gaps[n].0[1]);
+                    good |= shared(gaps[n].1);
+                    close = close.or((gaps[n].2 <= 0.5 * JOIN).then_some(n));
                     n += 1;
                 }
                 if let (false, Some(at)) = (good, close) {
-                    bad = Some(at);
-                    break;
+                    return Err(failed(format!(
+                        "two boundaries of a face touch near {} where they share no corner",
+                        place(gaps[at].1)
+                    )));
                 }
                 m = n;
-            }
-            if let Some(m) = bad {
-                return Err(failed(format!(
-                    "two boundaries of a face touch near {} where they share no corner",
-                    place(places[m].1)
-                )));
             }
         }
     }
@@ -793,6 +815,7 @@ mod tests {
     #[test]
     fn a_result_broken_in_any_way_is_refused() {
         let mut wrong = Vec::new();
+        let mut same: Vec<String> = Vec::new();
         let mut count = 0;
         for (name, target, tool, kind) in cases() {
             let dec = &mut Decider::default();
@@ -801,7 +824,19 @@ mod tests {
                 wrong.push(format!("{name}: refused as built: {}", refusal.detail));
                 continue;
             }
+            let bytes = |solid: &Solid| {
+                super::super::write::step(solid, &mut Decider::default())
+                    .ok()
+                    .map(|written| written.bytes)
+            };
+            let good = bytes(&result);
             for (how, solid) in broken(&result, &target, &tool) {
+                // A change that leaves the written file as it was broke
+                // nothing a reader can see.
+                if bytes(&solid) == good {
+                    same.push(format!("{name}: {how}"));
+                    continue;
+                }
                 count += 1;
                 let dec = &mut Decider::default();
                 if judge([&target, &tool], kind, Some(&solid), dec).is_ok() {
@@ -815,5 +850,8 @@ mod tests {
             wrong.len(),
             wrong.join("\n")
         );
+        // Nearly every change shows in the file.
+        assert!(same.len() * 20 <= count, "{same:#?}");
+        assert!(count >= 100, "{count}");
     }
 }

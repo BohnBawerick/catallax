@@ -692,7 +692,7 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         // angle. The places found keep their other parameter.
         let (surface, value) = match turned(&surface, value).filter(|_| way == 0) {
             Some(turned) => (Arc::new(turned), 0.0),
-            None => (surface, value),
+            None => (Arc::clone(&surface), value),
         };
         // Along the line: from a pole or from nowhere, over the crossings, to
         // a pole or to nowhere. Where the line closes, round to its start.

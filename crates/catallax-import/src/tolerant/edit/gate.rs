@@ -26,6 +26,12 @@
 //!
 //! A row of bodies joined one after another is judged once, against every
 //! body of the row: what is written at the end is what is shown.
+//!
+//! A Boolean is judged on what it made. A face of the result that is written
+//! as a face of one of the inputs is written, entity for entity down to the
+//! numbers, is that input's face. The rules that read one face alone, its
+//! copies and its boundaries, would say of it what they say of the input, so
+//! they are not asked of it again. Membership is asked of the whole body.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,16 +66,133 @@ pub(crate) struct Judged {
     pub spots: usize,
     /// Lines that every body was read along.
     pub lines: usize,
+    /// Faces of the result that are written as a face of an input is, and
+    /// were not read again one by one.
+    pub carried: usize,
+}
+
+/// The entity a name of the reader stands for.
+fn entity(name: &str) -> Option<EntityId> {
+    let digits = name.strip_prefix('#')?;
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().ok()
+}
+
+/// One entity of a written file with every entity it names put in place of
+/// the name, down to the numbers, in short: two entities with the same text
+/// are written alike in all they hold. "None" where a name leads nowhere.
+fn spelled(
+    id: EntityId,
+    entities: &BTreeMap<EntityId, &str>,
+    whole: &mut BTreeMap<EntityId, String>,
+    depth: usize,
+) -> Option<String> {
+    if let Some(done) = whole.get(&id) {
+        return Some(done.clone());
+    }
+    if depth > 32 {
+        return None;
+    }
+    let mut rest = *entities.get(&id)?;
+    let mut text = String::with_capacity(rest.len());
+    while let Some(at) = rest.find('#') {
+        text.push_str(&rest[..at]);
+        let digits = &rest[at + 1..];
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let named: EntityId = digits[..end].parse().ok()?;
+        text.push('<');
+        text.push_str(&spelled(named, entities, whole, depth + 1)?);
+        text.push('>');
+        rest = &digits[end..];
+    }
+    text.push_str(rest);
+    let short = crate::sha256_hex(text.as_bytes());
+    whole.insert(id, short.clone());
+    Some(short)
+}
+
+/// Every face of a file this kernel wrote, with all that is written for it
+/// ([`spelled`]). "None" for a file that is not one entity to a line, as the
+/// writer gives it.
+fn faces_spelled(
+    bytes: &[u8],
+    dec: &mut Decider,
+) -> Result<Option<Vec<(EntityId, String)>>, Refusal> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    let mut entities: BTreeMap<EntityId, &str> = BTreeMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix('#') else {
+            continue;
+        };
+        let Some((id, body)) = rest.split_once('=') else {
+            return Ok(None);
+        };
+        let (Ok(id), Some(body)) = (id.parse::<EntityId>(), body.strip_suffix(';')) else {
+            return Ok(None);
+        };
+        entities.insert(id, body);
+    }
+    dec.charge_work(1 + entities.len() as u64 / 4)?;
+    let mut whole = BTreeMap::new();
+    let mut out = Vec::new();
+    for (id, body) in &entities {
+        if body.starts_with("ADVANCED_FACE(") {
+            let Some(text) = spelled(*id, &entities, &mut whole, 0) else {
+                return Ok(None);
+            };
+            out.push((*id, text));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The faces of a written result that are written as a face of one of the
+/// inputs is written. An input the writer cannot write gives none.
+fn carried(
+    bytes: &[u8],
+    inputs: &[&Solid],
+    dec: &mut Decider,
+) -> Result<BTreeSet<EntityId>, Refusal> {
+    let mut known: BTreeSet<String> = BTreeSet::new();
+    for input in inputs {
+        let Ok(written) = super::write::step(input, dec) else {
+            continue;
+        };
+        if let Some(faces) = faces_spelled(&written.bytes, dec)? {
+            known.extend(faces.into_iter().map(|(_, text)| text));
+        }
+    }
+    let Some(faces) = faces_spelled(bytes, dec)? else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(faces
+        .into_iter()
+        .filter(|(_, text)| known.contains(text))
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// The body a written file holds, as the reader of opened files reads it:
 /// every solid of the file, with each edge and corner measured against its
-/// faces.
-pub(super) fn read_back(bytes: &[u8], dec: &mut Decider) -> Result<Solid, Refusal> {
+/// faces, and the entity each of its faces was read from. The copies of the
+/// faces in `carried` are not read.
+pub(super) fn read_back(
+    bytes: &[u8],
+    carried: &BTreeSet<EntityId>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EntityId>), Refusal> {
     // What the file says its edges and corners are off by at the most.
     let stated = crate::recorded::recorded_tolerance(bytes)
         .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
-    let solid = catallax_numbers::Ball::with_series_reciprocals(|| read_bytes(bytes, stated, dec))?;
+    let (solid, names) = catallax_numbers::Ball::with_series_reciprocals(|| {
+        read_bytes(bytes, stated, carried, dec)
+    })?;
     for e in &solid.edges {
         // Every edge was measured against its faces as it was read.
         if e.tol > 1.5 * stated + 2.0 * JOIN {
@@ -103,7 +226,7 @@ pub(super) fn read_back(bytes: &[u8], dec: &mut Decider) -> Result<Solid, Refusa
             }
         }
     }
-    Ok(solid)
+    Ok((solid, names))
 }
 
 /// A boundary in a surface's parameters, as the file writes it: a line, or a
@@ -246,19 +369,13 @@ fn copies(
     scale: &Rational,
     angles: &AngleUnit,
     stated: f64,
+    carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     // The writer gives angles in radians, and so do the copies it writes.
     if !matches!(angles, AngleUnit::Radians) {
         return Ok(());
     }
-    let entity = |name: &str| -> Option<EntityId> {
-        let digits = name.strip_prefix('#')?;
-        let end = digits
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(digits.len());
-        digits[..end].parse().ok()
-    };
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
@@ -274,6 +391,9 @@ fn copies(
         let Some(id) = entity(&face.name) else {
             continue;
         };
+        if carried.contains(&id) {
+            continue;
+        }
         let Topology::Face {
             surface: Some(carrier),
             ..
@@ -458,14 +578,35 @@ fn copies(
     Ok(())
 }
 
-fn read_bytes(bytes: &[u8], stated: f64, dec: &mut Decider) -> Result<Solid, Refusal> {
+fn read_bytes(
+    bytes: &[u8],
+    stated: f64,
+    carried: &BTreeSet<EntityId>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EntityId>), Refusal> {
     let sha256 = crate::sha256_hex(bytes);
     let (parsed, source, angles) =
         admission::prepare(bytes, &sha256, Default::default(), dec).map_err(super::from_import)?;
     let mut all = Solid::default();
+    // The entity each face is read from, in the order the faces are read.
+    let mut names = Vec::new();
     for body in source.bodies() {
         let body = body.materialize(dec).map_err(super::from_import)?;
-        copies(&body, &parsed, source.mm_per_unit(), &angles, stated, dec)?;
+        names.extend(
+            body.shells()
+                .iter()
+                .flat_map(|shell| &shell.faces)
+                .map(|face| entity(&face.name).unwrap_or(0)),
+        );
+        copies(
+            &body,
+            &parsed,
+            source.mm_per_unit(),
+            &angles,
+            stated,
+            carried,
+            dec,
+        )?;
         let mut solid = read::source_body(
             &body,
             &parsed,
@@ -477,7 +618,7 @@ fn read_bytes(bytes: &[u8], stated: f64, dec: &mut Decider) -> Result<Solid, Ref
         solid.measure(&|_| true, dec)?;
         all.append(&solid);
     }
-    Ok(all)
+    Ok((all, names))
 }
 
 /// Writes a result, reads the bytes back and judges that body against the
@@ -494,7 +635,8 @@ pub(super) fn judge(
     let back = match result {
         Some(result) => {
             let written = super::write::step(result, dec)?;
-            let back = read_back(&written.bytes, dec)?;
+            let carried = carried(&written.bytes, inputs, dec)?;
+            let (back, names) = read_back(&written.bytes, &carried, dec)?;
             if back.faces.len() != result.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
@@ -502,13 +644,22 @@ pub(super) fn judge(
                     result.faces.len()
                 )));
             }
-            Some(back)
+            // Which of the faces read are an input's own. Where the faces
+            // read are not the entities in their order, none is taken so.
+            let own: Vec<bool> = if names.len() == back.faces.len() {
+                names.iter().map(|name| carried.contains(name)).collect()
+            } else {
+                vec![false; back.faces.len()]
+            };
+            judged.carried = own.iter().filter(|own| **own).count();
+            Some((back, own))
         }
         None => None,
     };
-    if let Some(back) = &back {
-        shape(back, &mut judged, dec)?;
+    if let Some((back, own)) = &back {
+        shape(back, own, &mut judged, dec)?;
     }
+    let back = back.map(|(back, _)| back);
     let mut reads = Vec::with_capacity(inputs.len());
     for input in inputs {
         reads.push(Read::new(input, dec)?);
@@ -522,13 +673,19 @@ pub(super) fn judge(
     Ok(judged)
 }
 
-/// The shape rules of a body as it was read.
-pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Result<(), Refusal> {
+/// The shape rules of a body as it was read. The faces marked in `own` are
+/// an input's, and are not read one by one.
+pub(super) fn shape(
+    solid: &Solid,
+    own: &[bool],
+    judged: &mut Judged,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
     solid
         .check_closed()
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
     let read = Read::new(solid, dec)?;
-    for face in 0..solid.faces.len() {
+    for face in (0..solid.faces.len()).filter(|face| !own[*face]) {
         simple(solid, &read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
             let f = &solid.faces[face];
@@ -1345,6 +1502,24 @@ mod tests {
         // Nearly every change shows in the file.
         assert!(same.len() * 20 <= count, "{same:#?}");
         assert!(count >= 100, "{count}");
+    }
+
+    /// A face the step did not touch is written as its input's face is, and
+    /// is not read again: the wall of a disc with a bore through it. The two
+    /// flat faces the bore opens, and the bore's own wall, are read.
+    #[test]
+    fn a_face_the_step_left_alone_is_not_read_again() {
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let disc = rod([0.0; 3], up, 30.0, 10.0, 0.0);
+        let bore = rod([5.0, 2.0, -10.0], up, 3.0, 30.0, 0.0);
+        let cut = boolean(&disc, &bore, Kind::Subtract, dec).expect("a bore");
+        let judged = judge(&[&disc, &bore], Kind::Subtract, Some(&cut), dec).expect("the bore");
+        assert_eq!(cut.faces.len(), 4);
+        assert_eq!(judged.carried, 1, "{judged:?}");
+        // The disc given back whole is its own faces and nothing else, and
+        // the lines tell that the bore is missing.
+        assert!(judge(&[&disc, &bore], Kind::Subtract, Some(&disc), dec).is_err());
     }
 
     /// A row of bodies joined one after another is judged once, against all

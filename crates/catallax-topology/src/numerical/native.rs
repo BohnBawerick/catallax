@@ -288,8 +288,8 @@ fn corner(curve: &BSplineCurve, t: &Rational, dec: &Decider) -> Result<[Rational
     Ok([u.mid(), v.mid()])
 }
 
-/// Whether a u/v curve runs straight from its first control to its last. Then
-/// its own two ends say all that a polygon can.
+/// Whether a u/v curve runs straight from its first control to another at its
+/// last. Then its own two ends say all that a polygon can.
 fn straight(curve: &BSplineCurve, dec: &mut Decider) -> Result<bool, Refusal> {
     dec.charge_work(curve.control_count() as u64)?;
     let mut controls = Vec::with_capacity(curve.control_count());
@@ -301,6 +301,9 @@ fn straight(curve: &BSplineCurve, dec: &mut Decider) -> Result<bool, Refusal> {
     }
     let step = |a: [&Rational; 2], b: [&Rational; 2]| [b[0] - a[0], b[1] - a[1]];
     let whole = step(controls[0], controls[controls.len() - 1]);
+    if whole.iter().all(Rational::is_zero) {
+        return Ok(false);
+    }
     Ok(controls.windows(2).all(|pair| {
         let part = step(pair[0], pair[1]);
         (&part[0] * &whole[1] - &part[1] * &whole[0]).is_zero()
@@ -413,7 +416,7 @@ pub(super) fn check_loops(
                 .get(trim.edge)
                 .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
             if let Some(curve) = index.get(face_index, row, use_index) {
-                if trim.uv[0] != trim.uv[1] && straight(curve, dec)? {
+                if straight(curve, dec)? {
                     polygon.push(trim.clone());
                     continue;
                 }
@@ -497,7 +500,7 @@ fn check_numerical_loops(
                     "a numerical atlas face needs a native UV curve on every edge",
                 )
             })?;
-            if trim.uv[0] != trim.uv[1] && straight(curve, dec)? {
+            if straight(curve, dec)? {
                 polygon.push(trim.clone());
                 continue;
             }
@@ -971,5 +974,37 @@ impl NumericalBody {
             next.inherit(self, dec)?;
             next.lower_growth(self, dec)
         })
+    }
+}
+
+#[cfg(test)]
+mod straight_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_curve_that_runs_on_from_end_to_end_stands_for_itself() {
+        let dec = &mut Decider::default();
+        for (controls, expected) in [
+            ([[0, 0], [1, 1], [3, 3]], true),
+            ([[0, 0], [1, 2], [3, 3]], false),
+            ([[0, 0], [4, 4], [3, 3]], false),
+            // Out and back: it has no chord to stand for it.
+            ([[0, 0], [2, 2], [0, 0]], false),
+        ] {
+            let curve = BSplineCurve::new(
+                2,
+                [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec(),
+                controls
+                    .map(|[u, v]| {
+                        let at = |value| Real::from(Rational::from_i64(value));
+                        catallax_shapes::Point3::new(at(u), at(v), Real::zero())
+                    })
+                    .to_vec(),
+                vec![Real::one(); 3],
+                dec,
+            )
+            .unwrap();
+            assert_eq!(straight(&curve, dec).unwrap(), expected, "{controls:?}");
+        }
     }
 }

@@ -618,13 +618,71 @@ fn version_two_bodies_are_exact_and_numerical_ones_get_their_tolerances_back() {
     // The record holds what its own build measured. Today's search states a
     // smaller error for the same gap, in the twelfth digit.
     let same = |a: &catallax_numbers::Rational, b: &catallax_numbers::Rational| {
-        (a - b).abs() <= b * &catallax_numbers::Rational::parse("1e-9").unwrap()
+        (a - b).abs() <= &b.abs() * &catallax_numbers::Rational::parse("1e-9").unwrap()
     };
     let (today, stored) = (source.tolerances(), imported.tolerances());
     assert_eq!(today.entities.len(), stored.entities.len());
     for (today, stored) in today.entities.iter().zip(&stored.entities) {
         assert_eq!((today.kind, &today.key), (stored.kind, &stored.key));
         assert!(same(&today.tolerance_mm, &stored.tolerance_mm));
+    }
+    let place = catallax_numbers::Rational::parse("1e-7").unwrap();
+    let (today, stored) = (source.evidence(), imported.evidence());
+    assert_eq!(today.tolerance_mm(), stored.tolerance_mm());
+    assert_eq!(today.repairs(), stored.repairs());
+    assert_eq!(today.checks().len(), stored.checks().len());
+    for pair in today.checks().iter().zip(stored.checks()) {
+        use catallax_numbers::NumericalCheck::{ProvedRange, Samples};
+        match pair {
+            (
+                Samples {
+                    name,
+                    scope,
+                    samples,
+                },
+                Samples {
+                    name: stored_name,
+                    scope: stored_scope,
+                    samples: stored,
+                },
+            ) => {
+                assert_eq!((name, scope), (stored_name, stored_scope));
+                assert_eq!(samples.len(), stored.len());
+                for (a, b) in samples.iter().zip(stored) {
+                    // Where a gap is widest it is flat, so its place is known to
+                    // half as many digits as its size.
+                    assert_eq!(a.parameters.len(), b.parameters.len());
+                    assert!(
+                        a.parameters
+                            .iter()
+                            .zip(&b.parameters)
+                            .all(|(a, b)| (a - b).abs() <= place)
+                    );
+                    assert!(same(&a.distance_upper_mm, &b.distance_upper_mm));
+                }
+            }
+            (
+                ProvedRange {
+                    name,
+                    scope,
+                    range,
+                    upper_mm,
+                },
+                ProvedRange {
+                    name: stored_name,
+                    scope: stored_scope,
+                    range: stored_range,
+                    upper_mm: stored,
+                },
+            ) => {
+                assert_eq!(
+                    (name, scope, range),
+                    (stored_name, stored_scope, stored_range)
+                );
+                assert!(same(upper_mm, stored));
+            }
+            (today, stored) => assert_eq!(today, stored),
+        }
     }
     assert!(!imported.tolerances().entities.is_empty());
     for entity in &imported.tolerances().entities {
@@ -642,13 +700,17 @@ fn version_two_bodies_are_exact_and_numerical_ones_get_their_tolerances_back() {
             .bytes()
             .to_vec()
     };
-    // The two files differ only in the digits of that measured gap.
-    let shape = |file: Vec<u8>| -> Vec<u8> {
-        file.into_iter()
-            .filter(|byte| !byte.is_ascii_digit())
-            .collect()
-    };
-    assert_eq!(shape(export(&source)), shape(export(&imported)));
+    // The two files differ only in the line that states that measured gap.
+    let [today, stored] = [&source, &imported].map(|body| {
+        let file = String::from_utf8(export(body)).unwrap();
+        let (stated, rest): (Vec<_>, Vec<_>) = file
+            .lines()
+            .map(String::from)
+            .partition(|line| line.starts_with("FILE_DESCRIPTION"));
+        assert_eq!(stated.len(), 1);
+        rest
+    });
+    assert_eq!(today, stored);
     // Written again, it is a version-five record, and that record's model
     // holds the same tolerances without being built again.
     let rewritten = write_numerical(&imported, &mut Decider::default()).unwrap();

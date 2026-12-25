@@ -97,18 +97,96 @@ fn narrow() -> Rational {
     Rational::one().mul_pow2(-60)
 }
 
+/// A polynomial of degree three or more read so that roots which mirror one
+/// another are written with one number. Exact proofs about two roots of one
+/// polynomial are dear, and a mirrored part brings them in pairs: two crossings
+/// on one wall, whose polynomial is its own mirror image, or one crossing on
+/// each of two mirrored walls, whose polynomials are images under `1 - t`.
+struct Mirrored {
+    polynomial: UPoly,
+    /// The roots asked for are one less these.
+    flipped: bool,
+    /// The point this polynomial's roots mirror in, when they do.
+    centre: Option<Rational>,
+}
+
+impl Mirrored {
+    fn new(polynomial: UPoly) -> Self {
+        let Some(degree) = polynomial.degree().filter(|degree| *degree > 2) else {
+            return Self {
+                polynomial,
+                flipped: false,
+                centre: None,
+            };
+        };
+        let back = UPoly::new(vec![Rational::one(), -Rational::one()]);
+        let image = polynomial.compose(&back);
+        // Of the two images, the one whose coefficients come first.
+        let (own, other) = (polynomial.monic(), image.monic());
+        let flipped = other.coefficients().iter().lt(own.coefficients());
+        let (polynomial, monic) = if flipped {
+            (image, other)
+        } else {
+            (polynomial, own)
+        };
+        // Roots that mirror in a point have it for their mean.
+        let degree = Rational::from_i64(degree as i64);
+        let next = &monic.coefficients()[monic.coefficients().len() - 2];
+        let centre = -(next / &degree);
+        let about = monic.compose(&UPoly::new(vec![&centre + &centre, -Rational::one()]));
+        let centre = (about.monic() == monic).then_some(centre);
+        Self {
+            polynomial,
+            flipped,
+            centre,
+        }
+    }
+}
+
 impl RealPoly {
     /// [`Self::real_roots`] with every root of a rational polynomial in a
-    /// bracket as narrow as a double's own.
+    /// bracket as narrow as a double's own, and roots that mirror one another
+    /// written with one number.
     pub fn narrow_roots(&self, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
         let Some(polynomial) = self.as_rational().and_then(|p| p.to_upoly(0)) else {
             return self.real_roots(dec);
         };
+        let Mirrored {
+            polynomial,
+            flipped,
+            centre,
+        } = Mirrored::new(polynomial);
         match dec.real_roots(&polynomial) {
-            Outcome::Proven(roots) => roots
-                .into_iter()
-                .map(|root| dec.narrowed(&root.value, &narrow()).map(Real::from))
-                .collect(),
+            Outcome::Proven(roots) => {
+                let count = roots.len();
+                let own = if centre.is_some() {
+                    count.div_ceil(2)
+                } else {
+                    count
+                };
+                let mut values = roots
+                    .into_iter()
+                    .take(own)
+                    .map(|root| dec.narrowed(&root.value, &narrow()).map(Real::from))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let Some(centre) = centre {
+                    if count % 2 == 1 {
+                        values[own - 1] = Real::from(centre.clone());
+                    }
+                    let twice = Real::from(&centre + &centre);
+                    for i in (0..count / 2).rev() {
+                        values.push(&twice - &values[i]);
+                    }
+                }
+                if flipped {
+                    values = values
+                        .iter()
+                        .rev()
+                        .map(|root| &Real::one() - root)
+                        .collect();
+                }
+                Ok(values)
+            }
             Outcome::ProvenCoincident(_) => Err(Refusal::new(
                 "numbers.root-isolation",
                 "root isolation answered a coincidence instead of a root list",
@@ -258,6 +336,54 @@ mod tests {
         assert!(at.hi() - at.lo() < 1e-15);
         for allowance in 0..work.used {
             assert!(run(allowance).0.is_err(), "{allowance}");
+        }
+    }
+
+    #[test]
+    fn roots_that_mirror_one_another_share_one_number() {
+        // Degree four, six and eight, as where a quadratic, a cubic and a
+        // quartic wall meet a circle: two roots either side of the centre, and
+        // the same polynomial read from its other end.
+        let q = |a, b| Rational::from_ratio(a, b).unwrap();
+        for (centre, other) in [(q(1, 2), q(1, 2)), (q(3, 7), q(4, 7))] {
+            for half in 2..=4_usize {
+                // u^(2 half) + 3 u^2 - 2/5 about the centre has two real roots.
+                let mut row = vec![Rational::zero(); 2 * half + 1];
+                (row[0], row[2], row[2 * half]) =
+                    (q(-2, 5), &row[2] + &q(3, 1), &row[2 * half] + &q(1, 1));
+                let about = UPoly::new(row).compose(&UPoly::new(vec![-&centre, Rational::one()]));
+                let turned = about.compose(&UPoly::new(vec![Rational::one(), -Rational::one()]));
+                let read = |p: &UPoly| {
+                    let x = RealPoly::var(1, 0);
+                    p.coefficients()
+                        .iter()
+                        .rev()
+                        .fold(RealPoly::constant(1, Real::zero()), |sum, c| {
+                            &(&sum * &x) + &RealPoly::constant(1, Real::from(c.clone()))
+                        })
+                };
+                let dec = &mut Decider::default();
+                let (own, image) = (
+                    read(&about).narrow_roots(dec).unwrap(),
+                    read(&turned).narrow_roots(dec).unwrap(),
+                );
+                let ([a, b], [c, d]) = (&own[..], &image[..]) else {
+                    panic!("two roots each");
+                };
+                assert!(a.approx().hi() < b.approx().lo() && c.approx().hi() < d.approx().lo());
+                let expected = [
+                    (a + b, &centre + &centre),
+                    (c + d, &other + &other),
+                    (a + d, q(1, 1)),
+                    (b + c, q(1, 1)),
+                ];
+                for (sum, plain) in expected {
+                    let (value, work) = crate::with_operation_budget(20_000, || {
+                        Decider::default().rational_value(&sum)
+                    });
+                    assert_eq!(value.unwrap(), Some(plain), "{work:?}");
+                }
+            }
         }
     }
 }

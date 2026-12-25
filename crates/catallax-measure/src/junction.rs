@@ -580,9 +580,7 @@ impl Junction<'_> {
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
     ) -> Answered<Enclosure> {
-        let base = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
-            crate::scalar(model, self.base, accuracy, property, traces, dec)
-        })?;
+        let base = crate::scalar(model, self.base, accuracy, property, traces, dec)?;
         let width = self.sector_width(&base.value, accuracy, Scope::Represented);
         let ring = self.ring::<true>(&width, false, None, dec)?;
         let mut represented = None;
@@ -678,9 +676,7 @@ impl Junction<'_> {
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
     ) -> Result<Measured, Refusal> {
-        let base = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
-            crate::base_properties(model, self.base, accuracy, traces, dec)
-        })?;
+        let base = crate::base_properties(model, self.base, accuracy, traces, dec)?;
         let width = self.sector_width(&base.value.volume, accuracy, scope);
         let local = base
             .value
@@ -726,19 +722,16 @@ impl Junction<'_> {
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
     ) -> Result<(Enclosure, Ring), Refusal> {
-        let (base, center) = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
-            let base = crate::scalar(
-                model,
-                self.base,
-                accuracy,
-                surface::Property::Volume,
-                traces,
-                dec,
-            )?
-            .value;
-            let center = crate::base_centroid(model, self.base, accuracy, &base, traces, dec)?;
-            Ok::<_, Refusal>((base, center))
-        })?;
+        let base = crate::scalar(
+            model,
+            self.base,
+            accuracy,
+            surface::Property::Volume,
+            traces,
+            dec,
+        )?
+        .value;
+        let center = crate::base_centroid(model, self.base, accuracy, &base, traces, dec)?;
         let width = self.sector_width(&base, accuracy, Scope::Represented);
         let local = center
             .as_ref()
@@ -838,18 +831,16 @@ impl Junction<'_> {
         let base_work = total_work / 2;
         let ring_work = total_work - base_work;
         for (i, j) in PAIRS {
-            let mut answer = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
-                engine::measure_with_work(
-                    model,
-                    &faces,
-                    anchor,
-                    accuracy,
-                    surface::Property::SecondMoment(i, j),
-                    base_work / PAIRS.len() as u64,
-                    traces,
-                    dec,
-                )
-            })?;
+            let mut answer = engine::measure_with_work(
+                model,
+                &faces,
+                anchor,
+                accuracy,
+                surface::Property::SecondMoment(i, j),
+                base_work / PAIRS.len() as u64,
+                traces,
+                dec,
+            )?;
             base[i][j] = answer.value.remove(0);
         }
         let second_width = self.second_width(&base, volume, accuracy);

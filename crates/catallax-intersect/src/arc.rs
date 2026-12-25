@@ -4,7 +4,7 @@ use crate::{
     math::*,
     query,
 };
-use catallax_numbers::{Answer, Answered, Decider, Real, Refusal, Sign};
+use catallax_numbers::{Answer, Answered, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{BSplineCurve, CurveId, GeomStore, Point3, PointId};
 
 fn ends(
@@ -158,14 +158,15 @@ fn middle(a: &Real, b: &Real) -> Real {
     (a + b) / Real::from_i64(2)
 }
 
-/// A short rational strictly between two parameters, near their middle, where one
-/// of them is a root of high degree. Their hardware enclosures place it, so it
-/// costs no work. Where they are built from square roots, or too close to tell
-/// apart so, it is their middle, which keeps an arc's own symmetry.
+/// A short rational strictly between two parameters, at their middle or near it.
+/// Any place between them serves, so their hardware enclosures choose it and
+/// nothing needs a proof. A plain middle, as between ends that mirror one
+/// another, is the one number in the middle's box with so short a denominator,
+/// so an arc keeps its own symmetry. Any other exact middle would carry both
+/// ends' roots into every later question about the point. Only ends too close
+/// to tell apart keep it.
 fn between(a: &Real, b: &Real) -> Real {
-    if !a.beyond_radicals() && !b.beyond_radicals() {
-        return middle(a, b);
-    }
+    let exact = middle(a, b);
     let (x, y) = (a.approx(), b.approx());
     let (lo, hi) = if x.hi() < y.lo() {
         (x.hi(), y.lo())
@@ -173,18 +174,30 @@ fn between(a: &Real, b: &Real) -> Real {
         (y.hi(), x.lo())
     };
     let gap = hi - lo;
-    if !(gap > 0.0 && gap.is_finite()) {
-        return middle(a, b);
+    if exact.rational_ref().is_some() || !(gap > 0.0 && gap.is_finite()) {
+        return exact;
+    }
+    let near = exact.approx();
+    if lo < near.lo()
+        && near.hi() < hi
+        && let (Some(low), Some(high)) = (
+            Rational::from_f64_exact(near.lo()),
+            Rational::from_f64_exact(near.hi()),
+        )
+        && let Some(plain) = Rational::simplest_between(&low, &high)
+        && plain.denominator().bit_length() <= 20
+    {
+        return Real::from(plain);
     }
     let unit = 2.0_f64.powi(gap.log2().floor() as i32 - 2);
     let at = ((lo + gap / 2.0) / unit).round() * unit;
     if lo < at
         && at < hi
-        && let Some(at) = catallax_numbers::Rational::from_f64_exact(at)
+        && let Some(at) = Rational::from_f64_exact(at)
     {
         return Real::from(at);
     }
-    middle(a, b)
+    exact
 }
 
 /// The middle of an arc in its own parameter, exactly.
@@ -199,8 +212,7 @@ pub(super) fn point(
 }
 
 /// Some interior point of an arc, near its middle and with the plainest
-/// parameter there. Between ends at roots of high degree the exact middle would
-/// carry both roots into every later question about it.
+/// parameter there.
 pub(super) fn sample(
     geom: &GeomStore,
     c: CurveId,

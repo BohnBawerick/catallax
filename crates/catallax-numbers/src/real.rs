@@ -570,11 +570,6 @@ impl Real {
     pub fn as_rational(&self) -> Option<Rational> {
         self.rational_ref().cloned()
     }
-    /// Whether the definition holds a root that is not built from square and
-    /// fourth roots, so that exact proofs about it are dear.
-    pub fn beyond_radicals(&self) -> bool {
-        self.node.identity_atoms & 0b11 != 0
-    }
     /// The value of a definition known to be defined, where rational arithmetic
     /// and products by zero alone give it, as they do for a coordinate that a
     /// flat curve never leaves. `None` says nothing. Reads a bounded number of

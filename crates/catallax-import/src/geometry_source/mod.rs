@@ -11,6 +11,7 @@ mod expression;
 mod fitting;
 mod mapping;
 mod parametric;
+mod placed;
 pub(crate) mod rules;
 mod tolerant_step;
 mod topology;
@@ -39,13 +40,15 @@ pub struct ParsedStep {
     source: Arc<SourceIdentity>,
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct SourceIdentity {
     sha256: String,
     byte_len: u64,
     schemas: Vec<String>,
     schema_error: Option<String>,
     written_tolerance: Option<crate::recorded::WrittenTolerance>,
+    /// The pose the graph was moved by, when it was.
+    pose: Option<catallax_recipe::Pose>,
 }
 
 impl ParsedStep {
@@ -84,6 +87,7 @@ impl ParsedStep {
                 schemas: document.schemas,
                 schema_error: document.schema_error,
                 written_tolerance,
+                pose: None,
             }),
         }
     }
@@ -168,7 +172,11 @@ impl ParsedStep {
         }
         for (value, written) in values.iter_mut().zip(written) {
             *value = match written {
-                crate::part21::Param::Number(text) => text.parse().ok(),
+                crate::part21::Param::Number(text) => text.parse().ok().or_else(|| {
+                    // A coordinate a pose moved off the decimals.
+                    let exact = catallax_numbers::Rational::parse(text).ok()?;
+                    Some(exact.to_f64_nearest())
+                }),
                 _ => None,
             }
             .filter(|value: &f64| value.is_finite())
@@ -381,12 +389,17 @@ pub struct RetainedGeometry {
 }
 impl RetainedGeometry {
     pub(crate) fn identity(&self) -> String {
-        format!(
+        let mut identity = format!(
             "{} #{} {}",
             self.source.source_sha256(),
             self.entity,
             self.length_mm
-        )
+        );
+        if let Some(pose) = self.source.pose() {
+            let pose = serde_json::to_string(pose).expect("a pose always serialises");
+            identity.push_str(&format!(" at {pose}"));
+        }
+        identity
     }
     /// Immutable original declarations, including wrappers and associated geometry.
     pub fn source(&self) -> &ParsedStep {

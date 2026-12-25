@@ -242,6 +242,7 @@ The [healer measurements](../archive/research/tolerant-import-healing/README.md)
 ### Per-body opening tiers and source replay
 
 `tolerant::opened::open_step` first retains the immutable parsed graph, source units and body declarations. Each body is decoded only when its construction begins. `TolerantBody::declaration` identifies a deferred root; its decoded shell, vertex and edge tables are then empty, not a claim of empty geometry. `materialize` decodes that body under the caller's allowance without changing the retained declaration.
+`open_step_placed` takes a pose as well. `ParsedStep::placed` turns and shifts every point and direction of the graph in exact arithmetic before a body is read, writes out the placement axes the file leaves to their defaults, and keeps parameter curves and the parents of replicas in their own frames. No later stage knows of the pose. A coordinate that no decimal equals is kept as a fraction and rounded to binary64 only when a STEP file is written.
 Each `BodyOutcome` reports `ValidSolid`, `RepairedSolid`, `TolerantSolid` or `SurfaceBody`, with an explicit approximation flag and actual refusal/check history.
 `BodyView` distinguishes a checked model, a separately checked numerical B-rep, native sampled geometry and retained source surfaces.
 Neither native sampled geometry nor retained source surfaces expose an exact `Model` or a conversion to certified solid authority.

@@ -190,13 +190,13 @@ impl std::fmt::Debug for ScanReference {
 }
 
 /// The rational orthogonal matrix of a quaternion of any nonzero length.
-fn rotation(pose: &Pose) -> Result<[[Rational; 3]; 3], Refusal> {
+pub(crate) fn rotation(pose: &Pose) -> Result<[[Rational; 3]; 3], Refusal> {
     let [w, x, y, z] = pose.rotation.clone().map(|n| n.value().clone());
     let norm = &(&(&w * &w) + &(&x * &x)) + &(&(&y * &y) + &(&z * &z));
     if norm.sign() == Sign::Zero {
         return Err(Refusal::new(
             "shapes.zero-quaternion",
-            "the scan pose's rotation quaternion is zero",
+            "the pose's rotation quaternion is zero",
         ));
     }
     let two = Rational::from(2i64);

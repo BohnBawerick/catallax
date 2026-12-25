@@ -25,7 +25,9 @@
 //! no part of a face and no class.
 //!
 //! A row of bodies joined one after another is judged once, against every
-//! body of the row: what is written at the end is what is shown.
+//! body of the row: what is written at the end is what is shown. A round or a
+//! bevel is judged against the one body it was made on: the shape of the
+//! faces it made, and that no solid of the file is inside out.
 //!
 //! A Boolean is judged on what it made. A face of the result that is written
 //! as a face of one of the inputs is written, entity for entity down to the
@@ -1314,6 +1316,19 @@ pub(super) fn membership(
                 pairs.push([i, j]);
             }
         }
+    }
+    // One body, as a round or a bevel leaves it: nothing here says what it
+    // should hold, so lines through its box ask only that each solid read
+    // back is one body deep or none.
+    if let ([_], Some(result)) = (inputs, result) {
+        for [p, way] in through([result, result], 24) {
+            dec.charge_work(4)?;
+            let Some(way) = unit(way) else { continue };
+            if along_line(&[result], Kind::Unite, Some(result), p, way, dec)?.is_some() {
+                judged.lines += 1;
+            }
+        }
+        return Ok(());
     }
     // Bodies apart: one line through each is all there is to ask.
     if pairs.is_empty() {

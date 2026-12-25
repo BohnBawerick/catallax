@@ -297,10 +297,15 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        Ok(Self {
+        let mut built = Self {
             solid: blend::blend(&self.solid, selection, blend, ordered, step, dec)?,
             kept: None,
-        })
+        };
+        // A round or a bevel is judged as it is written, as a Boolean's
+        // result is: the faces it made, and every solid of the file.
+        let (_, kept) = gate::judge(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
+        built.kept = kept.map(std::sync::Arc::new);
+        Ok(built)
     }
 
     /// Where the body touches itself, or two of its lumps touch, without a

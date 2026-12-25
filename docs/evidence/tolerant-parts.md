@@ -125,29 +125,45 @@ The new rules and checks cost time on small parts. Run side by side with the ear
 
 ## The written file is judged, and faces are written closed
 
-Two rounds of review found results that this kernel read as right and OpenCASCADE read as another shape. Two causes, both in what is written and not in the Boolean:
+Two rounds of review found results that this kernel read as right and OpenCASCADE read as another shape. Two causes:
 
 - **Faces on closed surfaces had no seam.** A face that goes round a cylinder, ball, ring, turned face or closed spline, or holds a pole, is now cut open along a line of constant parameter before it is written, so its boundaries close in the surface's own parameters and one goes round the face. A spline ball with a rod cut out was written as 33 mm3 inside out. It is now 523564.1 against OpenCASCADE's 523567.3, valid, with 0 of 960 points wrong.
 - **One contact was read three ways.** A bore that breaks through a wall by 0.000001 mm got two corners from the edge search and no curve from the surface search. One depth now decides both: what the two bodies are known to, and no less than 0.00000005 mm.
 
-Every Boolean's result is then written, read back from the bytes and judged against its two bodies (`tolerant.gate`, rules in RECIPE.md 4.18.3).
+Every Boolean's result, and every pattern as a whole, is then written, opened from the bytes as any result is, and judged against its bodies (`tolerant.gate`, rules in RECIPE.md 4.18.3). A step is judged on the faces it made: a face written exactly as its input's face is written is not read again.
 
 On the review's 976 cases, judged by OpenCASCADE on the written file and by 960 points each:
 
 | | Right | Refused | Flagged |
 |---|---:|---:|---:|
 | Before | 608 | 111 | 257 |
-| After, with the judgement | 790 | 161 | 25 |
+| After, as shipped | 795 | 156 | 25 |
 
 Of the 25, 12 are turned parts that OpenCASCADE reads differently as they come, 8 are spline balls our own line reader reads too few lines of, 2 are dents where the reference has the same point, and 3 are open: two domes that OpenCASCADE calls invalid, and one chain of seven steps that it reads 20 mm3 short of 30814 with a valid file.
 
-**This costs steps on real files, and is not finished.** On the 422 public files 30 steps that were drawn with a face missing are right, and 87 that were right are not: 57 run out of work because the judgement reads the whole written body back for every Boolean, 20 are refused by its rules, and in 10 steps on four turned files OpenCASCADE measures 0.012 to 0.30 percent less volume than its own result, where it agreed to nine digits before. The cause of the last is not found.
+The judgement refuses 10 results on these cases that OpenCASCADE reads as right: 4 faces in two parts, 3 pairs of boundaries that touch away from a shared corner, and 3 edges that end up to 1 mm from their corner.
+
+On the 4,600 cuts, slots, bosses, mirrors, patterns, fillets and chamfers of the 422 public files, against the code before:
+
+| Change | Steps |
+|---|---:|
+| right, still right | 3,553 |
+| drawn with a face missing or with a volume that differed, now right | 32 |
+| right, now out of work | 26 |
+| right, now refused: no seam line clear of the boundaries | 1 |
+| right, now a volume OpenCASCADE measures 0.012 to 0.30 percent short | 15 |
+
+The 26 are 18 patterns whose copies touch over whole faces, where the judgement places thousands of lines, and 8 steps on parts that used half or more of a step's work before. A step's work rises by 20 percent at the median and 27 percent at the ninetieth percentile.
+
+The 15 are on five turned files. They are not another shape: OpenCASCADE's own volume of one such file moves by 0.2 to 13 percent with its precision setting, on the old files as on the new, and at each of 25 points where its solid classifier put the old and the new file on different sides, nine lines counted through the faces gave the same answer in both.
+
+With the seam cut turned off, OpenCASCADE reads 20 of the 976 cases wrong that it reads right with it, and 12 right that it reads wrong with it. The 12 are the first item below.
 
 ## What is left
+
 - **A boundary that passes a corner twice.** Where a ball or a ring meets a bore at its seam, or two boundaries of a face already touch and the seam cut joins them, the written face has a boundary that comes back to a corner. OpenCASCADE calls 40 such results of the review's cases broken and none right, so all are refused. Two recipe tests state the seven results this refuses.
 - **A face in two parts** is written as one face with two boundaries round it, and refused.
 - **A rim circle that dips into a bore** by less than 0.000002 mm is refused. The rule above is built for straight edges and for shared curves that are lines or circles.
-
 - **Fillets and chamfers.** 99 are refused on the public files ([what is left](tolerant-blends.md#what-is-left)).
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Faces that keep within a touch of each other** over a strip, a band or an area are one contact at any size. What is still refused is a pair whose curves leave or cross each other at so small an angle that their corners cannot be told apart.

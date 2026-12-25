@@ -491,8 +491,8 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// Twelve rows of the tray fell again when a line came to meet a surface through
 /// its own parameter (docs/evidence/p8-sloped-walls.md). The shared rows fell
 /// together; the second leaves less for the first to have proved already. The
-/// clash of the two turned bosses pays for comparing their boxes in turned
-/// frames before its Boolean.
+/// clash of the two turned bosses keeps main's work, because the comparison of
+/// their boxes in turned frames gives its work back when it finds no gap.
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 0, 4, Exact("24"), 815_062),
@@ -512,7 +512,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 4, 9, Near("155.7150114"), 221_889),
     (3_000_000, 4, 10, Near("141.3374531"), 105_301),
     (3_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (3_000_000, 5, 6, Clash { marked: true }, 2_935_381),
+    (3_000_000, 5, 6, Clash { marked: true }, 2_391_908),
     (3_000_000, 5, 12, Wide("35.5964"), 1_500_785),
     (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
     (3_000_000, 7, 8, Exact("1/2"), 637_265),
@@ -544,7 +544,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 4, 9, Near("155.7150114"), 221_889),
     (10_000_000, 4, 10, Near("141.3374531"), 105_301),
     (10_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (10_000_000, 5, 6, Clash { marked: true }, 2_935_381),
+    (10_000_000, 5, 6, Clash { marked: true }, 2_391_908),
     (10_000_000, 5, 7, Exact("30"), 5_717_346),
     (10_000_000, 5, 8, Wide("41.5752"), 6_552_621),
     (10_000_000, 5, 9, Wide("55.536"), 6_089_823),

@@ -98,27 +98,27 @@ is `numbers.operation-budget`.
 | Shape | 0.25° before | after | 1° before | after | 3° before | after |
 | --- | --- | --- | --- | --- | --- | --- |
 | Rounded housing outside | refused | 43,715 | refused | 44,483 | 6,869,324 | 45,875 |
-| Outside less rounded cavity | refused | 5,441,938 | refused | 5,086,103 | refused | 5,148,654 |
-| Whole housing | refused | 42,298,837 | refused | 37,708,070 | - | - |
-| Housing with sharp corners | refused | 2,471,689 | refused | 2,356,576 | - | - |
+| Outside less rounded cavity | refused | 5,441,826 | refused | 5,085,991 | refused | 5,148,542 |
+| Whole housing | refused | 39,514,937 | refused | 35,003,714 | - | - |
+| Housing with sharp corners | refused | 2,463,832 | refused | 2,348,719 | - | - |
 | Rib on a plate | refused | 53,454 | 63,502,898 | 53,735 | 8,480,471 | 55,902 |
-| Round post with a slot pocket | refused | 1,359,354 | refused | 1,138,551 | refused | 882,439 |
-| Rib through a round boss, tilted plane | refused | 1,257,766 | refused | 1,226,932 | refused | 1,212,245 |
+| Round post with a slot pocket | refused | 1,358,646 | refused | 1,137,763 | refused | 881,651 |
+| Rib through a round boss, tilted plane | refused | 1,256,902 | refused | 1,226,380 | refused | 1,211,580 |
 | Skew four-sided boss, three-sided pocket | refused | 4,670,016 | refused | 4,411,319 | refused | 4,409,978 |
-| Rounded boss and pocket, turned | refused | 16,543,441 | refused | 14,338,578 | refused | 14,005,796 |
+| Rounded boss and pocket, turned | refused | 18,936,023 | refused | 16,327,245 | refused | 16,006,037 |
 
 | Hole | Before | After |
 | --- | --- | --- |
-| 118° drill tip | 8,751,659 | 50,427 |
+| 118° drill tip | 8,751,659 | 50,224 |
 | 135° drill tip | 135,583 | 55,678 |
-| 82° countersink | 8,847,580 | 53,218 |
-| 100° countersink | 369,346 | 53,701 |
-| 90° countersink | 13,654 | 14,094 |
-| 2° boss, 118° tip and 82° sink | 25,984,849 | 565,992 |
+| 82° countersink | 8,847,580 | 52,778 |
+| 100° countersink | 369,346 | 53,261 |
+| 90° countersink | 13,654 | 13,654 |
+| 2° boss, 118° tip and 82° sink | 25,984,849 | 565,669 |
 
-The housing's five slopes from 0.25 to 2 degrees took 38 to 42 million units
+The housing's five slopes from 0.25 to 2 degrees took 35 to 40 million units
 for the whole part and its file. Its dearest single step, the wall-to-wall rib,
-took 8.0 to 9.4 million. The dearest step of all 66 cases took 16.0 million,
+took 7.5 to 8.9 million. The dearest step of all 66 cases took 18.4 million,
 against the application's 20 million for one step. Before, 17 of the 66 cases
 built. The housing has no 3 degree column because its 1.2 rib would close before
 its full height of 12.
@@ -196,7 +196,7 @@ Bosses with 3 degree walls on a ring, joined to the disc they stand on:
 | --- | --- |
 | 3 rounded bosses, 120° apart | 5,102,676 |
 | 10 rounded bosses, 36° apart | 52,536,040 |
-| 20 round bosses, 18° apart | 7,490,700 |
+| 20 round bosses, 18° apart | 7,478,184 |
 
 The join of ten rounded bosses is one step of 52 million units, over the
 application's 20 million for one step. OpenCASCADE 8.0.1 reads all 19 files of

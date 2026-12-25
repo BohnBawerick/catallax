@@ -557,6 +557,21 @@ fn an_enclosing_curved_tool_refuses_an_empty_cut() {
 }
 
 #[test]
+fn a_tool_inside_the_material_leaves_a_hollow() {
+    let cut = edited(
+        "hollow",
+        vec![
+            block("void-tool", ["-30", "-30", "10"], ["2", "2", "2"]),
+            boolean("void", "subtract", "void-tool"),
+        ],
+        "void-tool",
+        [6, 0],
+    );
+    let counts = cut.body().counts();
+    assert_eq!((counts.lumps, counts.shells), (1, 2));
+}
+
+#[test]
 fn what_the_construction_does_not_cut_refuses_by_name() {
     let refusal = |steps: Vec<Value>| {
         let (outcome, work) = build(&rounded_pocket(steps));
@@ -576,16 +591,6 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
     assert_eq!(
         (step.as_str(), flush.code),
         ("flush", "boolean.tolerant-contact")
-    );
-    // A tool inside the material would leave a void, which is a second
-    // shell.
-    let (step, void) = refusal(vec![
-        block("void-tool", ["-30", "-30", "10"], ["2", "2", "2"]),
-        boolean("void", "subtract", "void-tool"),
-    ]);
-    assert_eq!(
-        (step.as_str(), void.code),
-        ("void", "boolean.tolerant-shells")
     );
     // An intersection has no construction on such a body yet.
     let (step, common) = refusal(vec![

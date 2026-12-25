@@ -162,8 +162,8 @@ pub struct DirectSolid {
     history: Vec<EditRecord>,
 }
 
-// Source definitions are data, not an admission. A single promoted surface
-// shell can therefore retain its original face bindings without a Model cast.
+// Source definitions are data, not an admission. Promoted surface shells can
+// therefore retain their original face bindings without a Model cast.
 fn source_solid(mut file: crate::StepFile, dec: &mut Decider) -> Result<crate::Solid, ImportError> {
     for face in file
         .solids
@@ -182,7 +182,12 @@ fn source_solid(mut file: crate::StepFile, dec: &mut Decider) -> Result<crate::S
             .flat_map(|boundary| &mut boundary.edges)
         {
             if let Curve::Retained(source) = &edge.curve {
-                match source.recognized_curve(dec) {
+                // What an exact build reads, an edit can keep.
+                let read = match source.recognized_curve(dec) {
+                    Err(crate::ImportRefusal::Unsupported { .. }) => source.built_curve(dec),
+                    read => read,
+                };
+                match read {
                     Ok(curve) => edge.curve = curve,
                     Err(crate::ImportRefusal::ResourceLimit) => {
                         return Err(crate::ImportRefusal::ResourceLimit.into());
@@ -192,8 +197,17 @@ fn source_solid(mut file: crate::StepFile, dec: &mut Decider) -> Result<crate::S
             }
         }
         if let Surface::Retained(source) = &face.surface {
-            match source.recognized_surface(&face.loops, dec) {
-                Ok(surface) => face.surface = surface,
+            let read = match source.recognized_surface(&face.loops, dec) {
+                Err(crate::ImportRefusal::Unsupported { .. }) => {
+                    source.built_surface(&face.loops, dec)
+                }
+                read => read.map(|surface| (surface, false)),
+            };
+            match read {
+                Ok((surface, opposite)) => {
+                    face.surface = surface;
+                    face.same_sense = face.same_sense != opposite;
+                }
                 Err(crate::ImportRefusal::ResourceLimit) => {
                     return Err(crate::ImportRefusal::ResourceLimit.into());
                 }
@@ -204,20 +218,16 @@ fn source_solid(mut file: crate::StepFile, dec: &mut Decider) -> Result<crate::S
     if file.solids.len() == 1 && file.surface_models.is_empty() {
         return Ok(file.solids.pop().expect("one source solid"));
     }
-    if file.solids.is_empty()
-        && file.surface_models.len() == 1
-        && file.surface_models[0].shells.len() == 1
-    {
-        let mut source = file.surface_models.pop().expect("one source surface body");
-        return Ok(crate::Solid {
-            name: source.name,
-            faces: source.shells.pop().expect("one source shell").faces,
-            voids: Vec::new(),
-        });
+    if file.solids.is_empty() && file.surface_models.len() == 1 {
+        let source = file.surface_models.pop().expect("one source surface body");
+        return Ok(crate::Solid::of_shells(
+            source.name,
+            source.shells.into_iter().map(|shell| shell.faces),
+        ));
     }
     Err(bad(
         "direct.body-kind",
-        "direct edits require one source body with one shell",
+        "direct edits require one source body",
     ))
 }
 

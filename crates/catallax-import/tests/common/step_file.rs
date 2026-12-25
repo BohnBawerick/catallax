@@ -84,7 +84,24 @@ impl File {
     }
 
     pub fn face(&mut self, surface: usize, bounds: &[Vec<(usize, bool)>], same: bool) -> usize {
+        self.face_closed(surface, bounds, None, same)
+    }
+
+    /// A face, and the point that closes it if it has one.
+    pub fn face_closed(
+        &mut self,
+        surface: usize,
+        bounds: &[Vec<(usize, bool)>],
+        point: Option<P>,
+        same: bool,
+    ) -> usize {
         let mut list = Vec::new();
+        if let Some(point) = point {
+            let vertex = self.vertex(point);
+            let ring = self.add(format!("VERTEX_LOOP('',#{vertex})"));
+            let bound = self.add(format!("FACE_BOUND('',#{ring},.T.)"));
+            list.push(format!("#{bound}"));
+        }
         for bound in bounds {
             let uses: Vec<String> = bound
                 .iter()
@@ -102,6 +119,72 @@ impl File {
             list.join(","),
             flag(same)
         ))
+    }
+
+    /// The faces of a box put somewhere by `place`, looking out of it, or into
+    /// it: the low and the high end of x, then of y, then of z.
+    pub fn block(&mut self, [low, high]: [P; 2], place: &dyn Fn(P) -> P, out: bool) -> Vec<usize> {
+        let zero = place([0.; 3]);
+        let along = |d: P| -> P {
+            let end = place(d);
+            std::array::from_fn(|k| end[k] - zero[k])
+        };
+        let corners: Vec<(usize, P)> = (0..8)
+            .map(|i| {
+                let at = |k: usize| if i >> k & 1 == 1 { high[k] } else { low[k] };
+                let p = place(std::array::from_fn(at));
+                (self.vertex(p), p)
+            })
+            .collect();
+        let mut edges = std::collections::BTreeMap::new();
+        let mut faces = Vec::new();
+        for axis in 0..3 {
+            let (u, v) = (1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3));
+            for side in [0, 1] {
+                let base = side << axis;
+                let mut ring = [base, base | u, base | u | v, base | v];
+                if (side == 0) == out {
+                    ring.reverse();
+                }
+                let bound = (0..4)
+                    .map(|i| {
+                        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+                        let key = (a.min(b), a.max(b));
+                        let edge = *edges
+                            .entry(key)
+                            .or_insert_with(|| self.segment(corners[key.0], corners[key.1]));
+                        (edge, a < b)
+                    })
+                    .collect();
+                let mut normal = [0.; 3];
+                normal[axis] = if (side == 1) == out { 1. } else { -1. };
+                let mut reference = [0.; 3];
+                reference[(axis + 1) % 3] = 1.;
+                let plane = [corners[base].1, along(normal), along(reference)];
+                let plane = self.on("PLANE", plane, "");
+                faces.push(self.face(plane, &[bound], true));
+            }
+        }
+        faces
+    }
+
+    /// A solid with hollows, each given by its faces as those of a solid of its
+    /// own.
+    pub fn hollowed(mut self, outer: &[usize], hollows: &[Vec<usize>]) -> Vec<u8> {
+        let outer = self.shell(outer);
+        let voids: Vec<String> = hollows
+            .iter()
+            .map(|faces| {
+                let shell = self.shell(faces);
+                let turned = self.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
+                format!("#{turned}")
+            })
+            .collect();
+        self.add(format!(
+            "BREP_WITH_VOIDS('',#{outer},({}))",
+            voids.join(",")
+        ));
+        self.finish()
     }
 
     pub fn shell(&mut self, faces: &[usize]) -> usize {

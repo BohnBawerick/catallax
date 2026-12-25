@@ -118,7 +118,7 @@ pub(crate) fn surface_parameters(
     .map(|(uv, _)| uv)
 }
 
-/// Structural precheck for one shell with finite coedges or circular rings.
+/// Structural precheck for one solid with finite coedges or circular rings.
 /// Native carriers and explicit line/circle/spline edges are retained; other
 /// curves require a retained trace. This does not qualify charts or admission.
 pub fn embeds(model: &Model, body: BodyId) -> bool {
@@ -130,7 +130,7 @@ pub fn embeds(model: &Model, body: BodyId) -> bool {
 /// the seam it has.
 fn embeds_with(model: &Model, body: BodyId, whole: &BTreeSet<FaceId>) -> bool {
     let counts = model.counts(body);
-    if counts.lumps != 1 || counts.shells != 1 {
+    if counts.lumps != 1 {
         return false;
     }
     for id in model.faces_of_body(body) {

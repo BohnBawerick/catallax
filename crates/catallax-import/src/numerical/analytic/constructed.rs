@@ -47,7 +47,8 @@ impl SewnSurfaceBody {
 /// This is the existing import sewer and carrier mapper, not a second matcher.
 /// Sewing's displacement cap and reconstruction's numerical tolerance are
 /// independent caller controls. Unsupported carriers retain their typed refusal.
-/// Open, ambiguous or disconnected candidates never acquire solid authority;
+/// The faces may close into an outer shell and any number of hollows in it.
+/// Open or ambiguous candidates and separate pieces never acquire solid authority;
 /// the borrowed input faces remain available unchanged on every failure.
 pub fn sew_constructed_surfaces(
     name: &str,
@@ -57,6 +58,14 @@ pub fn sew_constructed_surfaces(
     dec: &mut Decider,
 ) -> Result<SewnSurfaceBody, ImportError> {
     sew_with_reconstruction(name, faces, sewing, options, |_, _| Ok(()), dec)
+}
+
+fn not_one_solid() -> ImportError {
+    Refusal::new(
+        "surface.sew-not-solid",
+        "constructed faces did not sew into one closed solid",
+    )
+    .into()
 }
 
 /// Run bounded geometric reconstruction after seam binding, before admission.
@@ -77,18 +86,13 @@ pub(crate) fn sew_with_reconstruction(
     let healed = crate::tolerant::healing::constructed::sew(name, faces, sewing, dec)?;
     dec.charge_work(healed.report().issues.len() as u64)?;
     if healed.bodies().len() != 1
-        || healed.bodies()[0].shells().len() != 1
         || healed.report().issues.iter().any(|issue| {
             !issue.code.ends_with("-pending")
                 && issue.code != "solid.unresolved-prerequisites"
                 && issue.code != "wire.small-line-requires-curved-or-empty-boundary-analysis"
         })
     {
-        return Err(Refusal::new(
-            "surface.sew-not-solid",
-            "constructed faces did not sew into one connected closed candidate",
-        )
-        .into());
+        return Err(not_one_solid());
     }
     let mut file = healed.definition(dec)?;
     let mut model = file.surface_models.pop().ok_or_else(|| {
@@ -97,15 +101,12 @@ pub(crate) fn sew_with_reconstruction(
             "constructed input must retain its surface model",
         )
     })?;
-    let shell = model
-        .shells
-        .pop()
-        .ok_or_else(|| Refusal::new("surface.sew-kind", "constructed input lost its shell"))?;
-    file.solids.push(Solid {
-        name: model.name,
-        faces: shell.faces,
-        voids: Vec::new(),
-    });
+    file.solids.push(Solid::of_shells(
+        model.name,
+        std::mem::take(&mut model.shells)
+            .into_iter()
+            .map(|shell| shell.faces),
+    ));
     reconstruct(&mut file.solids[0].faces, dec)?;
     let source_checks = intersection_checks(&file, OPTIONAL_EXACT_WORK, dec)?;
     let mut topology_repairs = Vec::new();
@@ -121,6 +122,9 @@ pub(crate) fn sew_with_reconstruction(
         dec,
     )?;
     let body = n::admit_import(definition, parts.native, options, dec)?;
+    if body.counts().lumps != 1 {
+        return Err(not_one_solid());
+    }
     dec.check_deadline()?;
     let faces = file
         .solids

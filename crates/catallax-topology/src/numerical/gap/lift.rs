@@ -826,6 +826,185 @@ fn spend_units(left: &mut u64, units: u64) -> Option<()> {
     Some(())
 }
 
+/// The three points whose hull holds the unit arc between two angles less than
+/// half a turn apart: its ends and where the tangents there meet. They are the
+/// controls of the arc as a rational quadratic (Piegl and Tiller, "The NURBS
+/// Book", section 7.3).
+fn arc_controls([from, to]: [f64; 2]) -> [[f64; 2]; 3] {
+    let at = |angle: f64, reach: f64| {
+        let (sine, cosine) = sin_cos(angle);
+        [cosine * reach, sine * reach]
+    };
+    let (_, half) = sin_cos((to - from) / 2.0);
+    [
+        at(from, 1.0),
+        at(from + (to - from) / 2.0, 1.0 / half),
+        at(to, 1.0),
+    ]
+}
+
+impl Net {
+    /// The controls of the surface over a rectangle inside one knot span each
+    /// way, as a patch of its own. Each is the blossom at the rectangle's ends
+    /// (Ramshaw, "Blossoms are polar forms", 1989).
+    fn patch(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
+        let [first_u, first_v] = std::array::from_fn(|axis| {
+            let [lo, hi] = rect[axis];
+            let (knots, degree) = (&self.knots[axis], self.degrees[axis]);
+            find_span(knots, degree, self.count[axis], lo + (hi - lo) / 2.0) - degree
+        });
+        let columns: Vec<Vec<[f64; 4]>> = (0..=self.degrees[0])
+            .map(|i| {
+                let row = (first_u + i) * self.count[1] + first_v;
+                let controls = &self.controls[row..=row + self.degrees[1]];
+                self.restricted(1, first_v, controls, rect[1])
+            })
+            .collect();
+        (0..=self.degrees[1])
+            .map(|j| {
+                let across: Vec<[f64; 4]> = columns.iter().map(|column| column[j]).collect();
+                self.restricted(0, first_u, &across, rect[0])
+            })
+            .collect()
+    }
+
+    /// The controls of one curve of the net between two parameters of the span
+    /// whose first control is `first`.
+    fn restricted(
+        &self,
+        axis: usize,
+        first: usize,
+        controls: &[[f64; 4]],
+        [from, to]: [f64; 2],
+    ) -> Vec<[f64; 4]> {
+        let (knots, degree) = (&self.knots[axis], self.degrees[axis]);
+        (0..=degree)
+            .map(|late| {
+                let mut points = controls.to_vec();
+                for round in 1..=degree {
+                    let t = if round <= late { to } else { from };
+                    for j in (round..=degree).rev() {
+                        let low = knots[first + j];
+                        let share = (t - low) / (knots[first + j + degree + 1 - round] - low);
+                        points[j] = std::array::from_fn(|k| {
+                            points[j - 1][k] + share * (points[j][k] - points[j - 1][k])
+                        });
+                    }
+                }
+                points[degree]
+            })
+            .collect()
+    }
+}
+
+impl Surface64 {
+    /// Parameter rectangles that cover `rect`, each one `hull` can take: at
+    /// most a quarter turn wide on a round, and inside one knot span on a
+    /// spline.
+    pub(super) fn cells(&self, rect: [[f64; 2]; 2]) -> Vec<[[f64; 2]; 2]> {
+        let quarters = |[lo, hi]: [f64; 2]| -> Vec<f64> {
+            let count = ((hi - lo) / std::f64::consts::FRAC_PI_2).ceil().max(1.0);
+            (0..=count as usize)
+                .map(|k| lo + (hi - lo) * k as f64 / count)
+                .collect()
+        };
+        let breaks: [Vec<f64>; 2] = match self {
+            Self::Spline(net) => std::array::from_fn(|axis| {
+                let domain = net.domain(axis);
+                let [lo, hi] = rect[axis].map(|t| super::super::shells::held(t, domain));
+                let mut breaks = vec![lo];
+                for knot in &net.knots[axis] {
+                    if *knot > lo && *knot < hi && breaks.last() != Some(knot) {
+                        breaks.push(*knot);
+                    }
+                }
+                breaks.push(hi);
+                breaks
+            }),
+            Self::Revolved { kind, .. } => [
+                quarters(rect[0]),
+                match kind {
+                    Revolved::Sphere | Revolved::Torus => quarters(rect[1]),
+                    _ => rect[1].to_vec(),
+                },
+            ],
+            Self::Plane { .. } | Self::Sampled(_) => rect.map(|range| range.to_vec()),
+        };
+        breaks[0]
+            .windows(2)
+            .flat_map(|u| breaks[1].windows(2).map(|v| [[u[0], u[1]], [v[0], v[1]]]))
+            .collect()
+    }
+
+    /// Points whose convex hull holds the surface over `rect`, a part of one
+    /// of its `cells`, row by row of v. They close on the surface as the
+    /// rectangle shrinks.
+    pub(super) fn hull(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 3]>> {
+        let [us, vs] = rect;
+        match self {
+            Self::Sampled(_) => unreachable!("a framed surface is rounded from a kernel surface"),
+            Self::Plane { origin, frame } => vs
+                .iter()
+                .map(|v| {
+                    us.iter()
+                        .map(|u| {
+                            std::array::from_fn(|k| origin[k] + u * frame[0][k] + v * frame[1][k])
+                        })
+                        .collect()
+                })
+                .collect(),
+            Self::Spline(net) => net
+                .patch(rect)
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
+                        .collect()
+                })
+                .collect(),
+            Self::Revolved {
+                kind,
+                origin,
+                frame,
+                sizes,
+            } => {
+                // The profile, as the two radii across the axis and the height.
+                let profile: Vec<[f64; 3]> = match kind {
+                    Revolved::Cylinder => vs.map(|v| [sizes[0], sizes[0], v]).to_vec(),
+                    Revolved::EllipticCylinder => vs.map(|v| [sizes[0], sizes[1], v]).to_vec(),
+                    Revolved::Cone => vs.map(|v| [v * sizes[0], v * sizes[0], v]).to_vec(),
+                    Revolved::Sphere => arc_controls(vs)
+                        .map(|[c, s]| [sizes[0] * c, sizes[0] * c, sizes[0] * s])
+                        .to_vec(),
+                    Revolved::Torus => arc_controls(vs)
+                        .map(|[c, s]| {
+                            let radius = sizes[0] + sizes[1] * c;
+                            [radius, radius, sizes[1] * s]
+                        })
+                        .to_vec(),
+                };
+                let around = arc_controls(us);
+                profile
+                    .iter()
+                    .map(|[a, b, height]| {
+                        around
+                            .iter()
+                            .map(|[c, s]| {
+                                std::array::from_fn(|k| {
+                                    origin[k]
+                                        + a * c * frame[0][k]
+                                        + b * s * frame[1][k]
+                                        + height * frame[2][k]
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
 impl Surface64 {
     /// The work a sampled surface states for one evaluation, on top of the
     /// checker's own unit. A kernel surface has none.

@@ -136,6 +136,20 @@ impl PlainReader<'_> {
         }
         Ok(pieces)
     }
+    /// The part of its profile a swept surface has, where that is less than the
+    /// whole turn of the curve it is written from.
+    pub(crate) fn swept_arc(
+        &self,
+        surface: EntityId,
+        depth: usize,
+        dec: &mut Decider,
+    ) -> Result<Option<[Rational; 2]>, Error> {
+        let surface = self.read_surface(surface, depth, dec)?;
+        let Some([low, high]) = surface.and_then(|surface| surface.arc()) else {
+            return Ok(None);
+        };
+        Ok(Some([exact(low)?, exact(high)?]))
+    }
     /// The parameters a bounded curve runs over, from its start to its end: in
     /// two parts where it passes the start of a curve that closes.
     fn runs(

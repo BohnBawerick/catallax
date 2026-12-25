@@ -521,7 +521,7 @@ fn admit(
     cap: &mut EdgeCap,
     dec: &mut Decider,
 ) -> Result<n::NumericalBody, Refusal> {
-    match recorded {
+    let body = match recorded {
         Some(recorded) => n::admit_recorded(
             kind,
             definition,
@@ -543,7 +543,15 @@ fn admit(
                 cap.refused = Some(solid.to_owned());
             }
         }),
+    }?;
+    if body.counts().lumps > 1 {
+        // Written back as one solid it would claim to be in one piece.
+        return Err(Refusal::new(
+            "import.numerical-pieces",
+            "the solid's faces close into separate pieces of material",
+        ));
     }
+    Ok(body)
 }
 
 // Only verified, retained source definitions from the opened-file transaction

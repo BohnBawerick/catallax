@@ -466,6 +466,11 @@ impl Model {
         self.vertices.handles()
     }
 
+    /// Every face of the model, in creation order.
+    pub(crate) fn face_handles(&self) -> Vec<FaceId> {
+        self.faces.handles()
+    }
+
     /// Every edge of the model, in creation order.
     pub(crate) fn edge_handles(&self) -> Vec<EdgeId> {
         self.edges.handles()

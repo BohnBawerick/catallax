@@ -589,70 +589,25 @@ fn a_revolved_arc_imports_as_its_sphere_or_ring() {
     close(exact_volume(&source), PI * 4. * (15. - 2.) / 3.);
 }
 
-/// An upright box as a shell, looking out of itself.
-fn block(f: &mut File, low: P, high: P) -> usize {
-    let corner =
-        |i: usize| -> P { std::array::from_fn(|k| if i >> k & 1 == 1 { high[k] } else { low[k] }) };
-    let vertices: Vec<(usize, P)> = (0..8).map(|i| (f.vertex(corner(i)), corner(i))).collect();
-    let mut edges = std::collections::BTreeMap::new();
-    let mut faces = Vec::new();
-    for axis in 0..3 {
-        let (u, v) = (1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3));
-        for side in [0, 1] {
-            let base = side << axis;
-            let mut ring = [base, base | u, base | u | v, base | v];
-            if side == 0 {
-                ring.reverse();
-            }
-            let bound = (0..4)
-                .map(|i| {
-                    let (a, b) = (ring[i], ring[(i + 1) % 4]);
-                    let key = (a.min(b), a.max(b));
-                    let edge = *edges
-                        .entry(key)
-                        .or_insert_with(|| f.segment(vertices[key.0], vertices[key.1]));
-                    (edge, a < b)
-                })
-                .collect();
-            let mut normal = [0.; 3];
-            normal[axis] = if side == 1 { 1. } else { -1. };
-            let mut reference = [0.; 3];
-            reference[(axis + 1) % 3] = 1.;
-            let plane = f.on("PLANE", [corner(base), normal, reference], "");
-            faces.push(f.face(plane, &[bound], true));
-        }
-    }
-    f.shell(&faces)
-}
-
-fn hollow(holes: &[(P, P)]) -> Vec<u8> {
+fn hollow(holes: &[[P; 2]]) -> Vec<u8> {
     let mut f = File::default();
-    let outer = block(&mut f, [0., 0., 0.], [10., 10., 10.]);
-    let voids: Vec<String> = holes
-        .iter()
-        .map(|&(low, high)| {
-            let shell = block(&mut f, low, high);
-            let turned = f.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
-            format!("#{turned}")
-        })
+    let outer = f.block([[0.; 3], [10.; 3]], &|p| p, true);
+    let voids: Vec<_> = (holes.iter())
+        .map(|&hole| f.block(hole, &|p| p, true))
         .collect();
-    f.add(format!(
-        "BREP_WITH_VOIDS('',#{outer},({}))",
-        voids.join(",")
-    ));
-    f.finish()
+    f.hollowed(&outer, &voids)
 }
 
 #[test]
 fn a_hollow_solid_imports_with_its_voids() {
-    let small = ([1., 1., 1.], [3., 4., 5.]);
-    let other = ([5., 5., 5.], [9., 9., 9.]);
+    let small = [[1., 1., 1.], [3., 4., 5.]];
+    let other = [[5., 5., 5.], [9., 9., 9.]];
     close(exact_volume(&hollow(&[small, other])), 1000. - 24. - 64.);
     // Outside the solid, inside another hollow, or through the wall.
     for bad in [
-        ([11., 1., 1.], [12., 2., 2.]),
-        ([6., 6., 6.], [7., 7., 7.]),
-        ([5., 0.5, 0.5], [12., 2., 2.]),
+        [[11., 1., 1.], [12., 2., 2.]],
+        [[6., 6., 6.], [7., 7., 7.]],
+        [[5., 0.5, 0.5], [12., 2., 2.]],
     ] {
         assert!(import(&hollow(&[other, bad])).1.is_err(), "{bad:?}");
     }

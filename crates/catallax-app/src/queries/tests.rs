@@ -356,6 +356,36 @@ fn empty_bodies_have_empty_curves_zero_overlap_and_no_contacts() {
     assert!(contact.value.first.is_empty() && contact.value.second.is_empty());
 }
 
+/// A hollow shows in a section and in how parts lie to each other, and never
+/// in the outline.
+#[test]
+fn queries_read_a_solid_with_hollows() {
+    let mut model = Model::new();
+    let dec = &mut Decider::default();
+    let mut body = cube(&mut model, [0; 3], 10);
+    for at in [[1; 3], [5; 3]] {
+        let hollow = cube(&mut model, at, 3);
+        body = boolean(&mut model, body, hollow, BoolOp::Subtract, dec)
+            .unwrap()
+            .body;
+    }
+    assert_eq!(model.counts(body).shells, 3);
+    let outline = silhouette(&model, body, &vector(1, 1, 1), dec).unwrap();
+    assert_eq!(outline.value.edges.len(), 6);
+    let across = plane(point(0, 0, 2), vector(0, 0, 1));
+    let section = section_curves(&model, body, &across, dec).unwrap();
+    assert_eq!(section.value.curves.len(), 8);
+    let mut relation = |at: [i64; 3], size: i64| {
+        let other = cube(&mut model, at, size);
+        body_relation(&model, body, other, &Accuracy::default(), dec)
+            .unwrap()
+            .value
+    };
+    assert!(matches!(relation([2; 3], 1), BodyRelation::Clear { .. }));
+    assert!(matches!(relation([1; 3], 3), BodyRelation::Contact));
+    assert!(matches!(relation([2; 3], 3), BodyRelation::Clash { .. }));
+}
+
 #[test]
 fn nonconvex_outline_refuses_with_operand_counts() {
     let mut model = Model::new();

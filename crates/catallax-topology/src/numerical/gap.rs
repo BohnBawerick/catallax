@@ -147,6 +147,17 @@ impl FramedSurface {
         Some([lift::dot(&offset, &frame[0]), lift::dot(&offset, &frame[1])])
     }
 
+    /// Parameter rectangles that cover `rect` and that [`Self::hull`] takes.
+    pub(in crate::numerical) fn cells(&self, rect: [[f64; 2]; 2]) -> Vec<[[f64; 2]; 2]> {
+        self.surface.cells(rect)
+    }
+
+    /// Points whose convex hull holds the surface over `rect`, a part of one
+    /// of [`Self::cells`], row by row of v.
+    pub(in crate::numerical) fn hull(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 3]>> {
+        self.surface.hull(rect)
+    }
+
     /// A box that holds the surface over the u/v rectangle `rect`, or `None`
     /// for a plane, whose faces lie inside the box of their edges. A surface
     /// of revolution is held by the box of its local frame's extent: its

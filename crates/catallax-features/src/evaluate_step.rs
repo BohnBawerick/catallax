@@ -688,11 +688,11 @@ fn build(
                 catallax_import::mesh::ClosedMesh::read(files[&file.sha256], scale.value(), dec)?;
             let placement = crate::profile::placement(pose, dec)?;
             let placement = Isometry::from(&placement);
-            let (body, radius) =
+            let (body, radius, names) =
                 crate::mesh_import::build(model, &mesh, &placement, &step.id, dec)?;
             return Ok(Value::Mesh(
                 BodyValue { body, radius },
-                crate::mesh_ops::MeshValue::imported(mesh, placement, &step.id),
+                crate::mesh_ops::MeshValue::imported(mesh, placement, names),
             ));
         }
         Operation::MeshBoolean { kind, target, tool } => {

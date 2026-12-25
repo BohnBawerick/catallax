@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 
 use super::ParsedStep;
 use crate::part21::{Entity, Graph, Param};
@@ -276,7 +276,12 @@ fn parameters_text(output: &mut String, values: &[Param]) {
         }
         match value {
             Param::Ref(id) => write!(output, "#{id}").expect("string formatting"),
-            Param::Number(text) => output.push_str(text),
+            Param::Number(text) => match text.contains('/').then(|| Rational::parse(text)) {
+                Some(Ok(exact)) => {
+                    write!(output, "{:.17e}", exact.to_f64_nearest()).expect("string formatting")
+                }
+                _ => output.push_str(text),
+            },
             Param::Str(text) => quoted(output, text),
             Param::Enum(text) => {
                 output.push('.');

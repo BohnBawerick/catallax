@@ -902,6 +902,23 @@ pub(crate) fn prepare(
     options: ToleranceOptions,
     dec: &mut Decider,
 ) -> Result<(Arc<ParsedStep>, Arc<TolerantFile>, AngleUnit), Error> {
+    prepare_placed(
+        bytes,
+        expected_sha256,
+        options,
+        &catallax_recipe::Pose::identity(),
+        dec,
+    )
+}
+
+/// [`prepare`] with the file moved by `pose` before any body is read.
+pub(crate) fn prepare_placed(
+    bytes: &[u8],
+    expected_sha256: &str,
+    options: ToleranceOptions,
+    pose: &catallax_recipe::Pose,
+    dec: &mut Decider,
+) -> Result<(Arc<ParsedStep>, Arc<TolerantFile>, AngleUnit), Error> {
     if options.initial_mm < Rational::zero()
         || options.maximum_mm <= Rational::zero()
         || options.initial_mm > options.maximum_mm
@@ -911,7 +928,7 @@ pub(crate) fn prepare(
             "invalid source tolerance controls",
         ));
     }
-    let parsed = Arc::new(ParsedStep::read(bytes, dec)?);
+    let parsed = ParsedStep::read(bytes, dec)?;
     if parsed.source_sha256() != expected_sha256 {
         return Err(ImportRefusal::HashMismatch {
             expected: expected_sha256.into(),
@@ -921,6 +938,7 @@ pub(crate) fn prepare(
     }
     parsed.schemas()?;
     let (scale, declarations, contexts) = parsed.native_inventory(dec)?;
+    let parsed = Arc::new(parsed.placed(pose, &scale, dec)?);
     let angles = source_angles(&contexts)?;
     let mut source = TolerantFile {
         source_sha256: expected_sha256.into(),

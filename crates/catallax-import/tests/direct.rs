@@ -808,6 +808,22 @@ fn turning_a_face_tilts_it_between_its_planar_neighbours() {
             let error = &p[2] - &(r("12") + &p[1] * &slope);
             assert!(error.abs() < r("0.000000001"), "{p:?}");
         }
+
+        // 20 degrees is built at a rational turn just past it. The record
+        // states the difference, which over this face is a few 1e-17 mm.
+        for angle in ["1", "20"] {
+            let near = edited(&cube, turn(angle));
+            let Construction::Numerical {
+                offset_error_upper_mm,
+                intersection_error_upper_mm,
+            } = &near.history()[0].construction
+            else {
+                panic!("a face not at {angle} degrees is recorded as exact")
+            };
+            assert!(intersection_error_upper_mm.is_zero());
+            assert!(offset_error_upper_mm > &r("0"));
+            assert!(offset_error_upper_mm < &r("0.000000000000001"));
+        }
     });
     assert!(!work.exhausted);
 }

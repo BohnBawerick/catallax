@@ -60,13 +60,6 @@ it, and the exact sum where the recipe adds others up to it. Both sides take the
 same turn, so nothing depends on the order of steps or on threads. A step whose
 angle a later edit ties differently is built again.
 
-**Near misses.** Any two constructions of one plane can differ in the last digit,
-whatever made them. A join that leaves several pieces is therefore looked at
-again. Where a face of one body runs along a face of the other within 1 nm
-without lying on it, one body is moved across by 2 nm, either way, and the join is
-run again. Fewer pieces prove that only the hair kept them apart, and the join
-refuses `boolean.near-miss`. It reads planes, cylinders, cones, spheres and tori.
-
 **Turned copies.** A turn wrote `0·x + 0·y + 1·z` in full, and an algebraic
 number times zero is a zero only a proof can see. So every copied axis carried
 hidden zeros. Those products are now left out. A ring whose seed fits one
@@ -177,8 +170,9 @@ kernel's own certified volumes are checked in
   - Work falls on 18 of the 20, by up to 58%. It rises on 455 by 0.3% and on 471
     by 4.6%: a point given by its line's parameter costs less to find and a
     little more to measure and to round for the file.
-- **New refusal.** A join, pattern or mirror that used to answer several bodies
-  because of a gap below 1 nm now refuses `boolean.near-miss`.
+- **Turned faces of imported bodies.** They take the same rational turn. The
+  record states how far that is from the asked angle: a few 1e-17 mm for a 10 mm
+  face at 20 degrees. At 1 degree the edit refused for work and now builds.
 - **Better, in clash reports.** Two solids whose upright boxes meet are now
   compared in the frames of their planar face normals before any Boolean. This
   came up because the P4 tray against a turned boss answered "at least

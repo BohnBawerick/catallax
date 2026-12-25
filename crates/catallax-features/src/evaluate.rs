@@ -723,6 +723,28 @@ pub fn evaluate_with_files(
     .map(|state| state.finish(Arc::new(recipe.clone())))
 }
 
+/// [`evaluate_with_files`] for the leading steps of `whole`, with the angles the
+/// whole recipe gives them ([`crate::AnglePlan`]).
+pub fn evaluate_part_with_files(
+    part: &Recipe,
+    whole: &Recipe,
+    files: &ImportFiles<'_>,
+    dec: &mut Decider,
+) -> Result<Built, BuildError> {
+    evaluate_impl(
+        part,
+        files,
+        None,
+        None,
+        EvaluationState::default(),
+        0,
+        None,
+        whole,
+        dec,
+    )
+    .map(|state| state.finish(Arc::new(part.clone())))
+}
+
 /// Resumes from the longest unchanged leading sequence of steps, then evaluates
 /// the remaining steps in recipe order.
 ///

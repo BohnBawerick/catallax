@@ -49,7 +49,8 @@ pub struct IndependentStep {
     pub field: KernelBuild,
 }
 
-/// Builds every body-valued prefix in both kernels with a fresh thread, decider
+/// Builds every body-valued prefix in both kernels, at the angles the whole
+/// recipe gives its steps, with a fresh thread, decider
 /// and the same per-build work allowance. Call outside an operation budget.
 /// Reference rows report no body; they are validated by the recipe and by each
 /// subsequent body build. This is construction coverage, not sampled agreement,
@@ -84,13 +85,13 @@ pub fn independent_steps(
                         let ((construction, work), log) = with_operation_log(|| with_operation_budget(max_work, || {
                             let mut dec = Decider::default();
                             if field {
-                                catallax_field::Plan::compile_with_files_checked(&prefix, files, &mut dec)
+                                catallax_field::Plan::compile_part_with_files_checked(&prefix, recipe, files, &mut dec)
                                     .map(|p| Construction::Built {
                                         faces: p.faces().iter().enumerate().filter(|(i,_)| p.result_face(*i).is_some()).count(),
                                         empty: p.is_proven_empty(),
                                     }).map_err(|r| (None, r))
                             } else {
-                                catallax_features::evaluate_with_files(&prefix, files, &mut dec)
+                                catallax_features::evaluate_part_with_files(&prefix, recipe, files, &mut dec)
                                     .and_then(|b| {
                                         if let Some(s) = b.stand_ins.first() {
                                             return Err(BuildError::Geometry { step: s.step.clone(), refusal: Refusal::new("compare.envelope-only", "region stand-in is not an independent construction of the field feature") });

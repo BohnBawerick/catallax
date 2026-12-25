@@ -134,8 +134,8 @@ pub use evaluate::{
     ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt, StandIn, evaluate,
     evaluate_certified, evaluate_incremental, evaluate_incremental_outcome,
     evaluate_incremental_with_files, evaluate_numerical, evaluate_numerical_hole,
-    evaluate_with_files, evaluate_with_numerical_hole, fitted_verdict, numerical_hole_eligible,
-    replay_numerical, result_ancestry, retry_numerical_hole,
+    evaluate_part_with_files, evaluate_with_files, evaluate_with_numerical_hole, fitted_verdict,
+    numerical_hole_eligible, replay_numerical, result_ancestry, retry_numerical_hole,
 };
 pub use extrude::extrude;
 pub use offset_fit::{EllipticOffsetFit, OffsetSpanBound, fit_elliptic_offset};

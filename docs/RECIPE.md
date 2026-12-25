@@ -72,7 +72,7 @@ A face at radius 1 m turned by any one such angle moves by less than `2·10^-13`
 
 `catallax_features::AnglePlan` holds the construction, and `AnglePlan::built` lists every angle that is not built as asked, with bounds on the difference. The verification manifest carries the list as `built_angles`.
 
-The ties are found by following how far the faces of each body can lean: a wall adds its angle, a revolve turns its end, and copy `k` of a pattern adds `k` angles. Up to 4,096 different leans are followed. What that misses, such as two angles typed a hair apart, is caught by the join: where faces of the two bodies run along each other within the 1 nm modelling tolerance and only that gap leaves the result in pieces, the join refuses `boolean.near-miss`.
+The ties are found by following how far the faces of each body can lean: a wall adds its angle, a revolve turns its end, and copy `k` of a pattern adds `k` angles. A recipe with more than 16,384 different leans builds every angle exactly instead, which needs no ties. Two angles typed a hair apart are two angles.
 
 Every derived carrier must retain its inputs, branch selectors, parameter domains and orientation. Analytic reduction must preserve names and trims. It is complete only with certified charts, predicates, intersections, integration and export, as required by [ARCHITECTURE.md](ARCHITECTURE.md#geometry-by-definition). Missing carriers or proofs are implementation gaps, never impossible geometry.
 

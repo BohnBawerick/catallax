@@ -189,6 +189,7 @@ impl Text {
             Surface::Patch(p) => self.patch(p),
             Surface::Revolution { curve, f, range } => {
                 let c = self.curve(curve);
+                let range = arc_turn(curve, *range);
                 let c = if curve.period().is_some() || matches!(**curve, Curve::Line { .. }) {
                     self.add(&format!(
                         "TRIMMED_CURVE('',#{c},(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),.T.,.PARAMETER.)",
@@ -203,6 +204,20 @@ impl Text {
                 self.add(&format!("SURFACE_OF_REVOLUTION('',#{c},#{a})"))
             }
         }
+    }
+}
+
+/// The arc of a turned face's profile as it is written: on the turn of its
+/// curve that starts from zero, where the curve closes and the arc is less
+/// than the whole of it. A reader that takes an arc to have two ends takes no
+/// other turn of the curve for it, and the ends it reads start from zero.
+fn arc_turn(curve: &Curve, range: [f64; 2]) -> [f64; 2] {
+    match curve.period() {
+        Some(turn) if range[1] - range[0] < turn * (1.0 - 1e-9) => {
+            let start = range[0].rem_euclid(turn);
+            [start, start + (range[1] - range[0])]
+        }
+        _ => range,
     }
 }
 
@@ -563,7 +578,8 @@ fn trace(
 }
 
 /// Moves whole loops by turns: the first to start in the first turn from
-/// zero, and each other one to lie in the first one's window.
+/// zero, and each other one to lie in the first one's window. On the arc of a
+/// turned face's profile, to the turn the arc is written on.
 fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) {
     for (axis, period) in surface.periods().into_iter().enumerate() {
         let Some(period) = period else { continue };
@@ -601,6 +617,39 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
             }
             if start.is_none() {
                 start = Some(range[0] - turns * period);
+            }
+        }
+    }
+    // The profile of a turned face may be an arc of a curve that closes. Its
+    // parameter then has two ends, and a reader takes no other turn of the
+    // curve for it. So each loop is put on the turn the arc is written on.
+    if let Surface::Revolution { curve, range, .. } = surface
+        && surface.periods()[1].is_none()
+        && let Some(turn) = curve.period()
+    {
+        let range = arc_turn(curve, *range);
+        let middle = 0.5 * (range[0] + range[1]);
+        for row in traces.iter_mut() {
+            let mut own = [f64::INFINITY, f64::NEG_INFINITY];
+            for (edge, path) in row.iter() {
+                let [a, b] = solid.edges[*edge].range;
+                for k in 0..=8 {
+                    let x = path.at(a + (b - a) * f64::from(k) / 8.0)[1];
+                    own = [own[0].min(x), own[1].max(x)];
+                }
+            }
+            let turns = ((0.5 * (own[0] + own[1]) - middle) / turn).round();
+            if turns != 0.0 {
+                for (_, path) in row.iter_mut() {
+                    match path {
+                        Trace::Line { o, .. } => o[1] -= turns * turn,
+                        Trace::Fit(s) => {
+                            for p in &mut s.controls {
+                                p[1] -= turns * turn;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

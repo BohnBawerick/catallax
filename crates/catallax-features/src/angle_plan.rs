@@ -29,9 +29,9 @@ use catallax_numbers::{Angle, Decider, Rational, Refusal};
 use catallax_recipe::{HoleDepth, HoleHead, HoleTip, Operation, PatternLayout, Recipe, StepId};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Tilts followed through one recipe. Later ones add no relation, and the
-/// near-miss check of the Boolean covers what they would have tied.
-const MAX_TILTS: usize = 4096;
+/// Tilts followed through one recipe. A recipe with more builds every angle
+/// exactly, which needs no relation to be right.
+const MAX_TILTS: usize = 16_384;
 
 /// A whole number of each angle, by its place among the recipe's angles.
 type Sum = BTreeMap<usize, i64>;
@@ -105,8 +105,9 @@ fn within_quarter(value: &Rational) -> Rational {
     value - &(&quarter * &Rational::from((value / &quarter).floor()))
 }
 
-/// Every relation between the angles that the recipe's tilts make.
-fn relations(recipe: &Recipe, sizes: &[Rational]) -> BTreeSet<Vec<(usize, i64)>> {
+/// Every relation between the angles that the recipe's tilts make, or none
+/// past [`MAX_TILTS`].
+fn relations(recipe: &Recipe, sizes: &[Rational]) -> Option<BTreeSet<Vec<(usize, i64)>>> {
     let place = |size: &Rational| {
         sizes
             .binary_search(&size.abs())
@@ -133,10 +134,10 @@ fn relations(recipe: &Recipe, sizes: &[Rational]) -> BTreeSet<Vec<(usize, i64)>>
                 found.insert(ring.into_iter().collect());
             }
             let seed = own.clone();
-            'copies: for copy in 1..count {
+            for copy in 1..count {
                 for tilt in &seed {
                     if own.len() >= MAX_TILTS {
-                        break 'copies;
+                        return None;
                     }
                     own.insert(plus(tilt, turn, copy));
                     own.insert(plus(tilt, turn, -copy));
@@ -149,11 +150,9 @@ fn relations(recipe: &Recipe, sizes: &[Rational]) -> BTreeSet<Vec<(usize, i64)>>
                 own.insert(plus(&Sum::new(), angle, -1));
             }
         }
-        for tilt in &own {
-            if all.len() >= MAX_TILTS {
-                break;
-            }
-            all.insert(tilt.clone());
+        all.extend(own.iter().cloned());
+        if all.len() > MAX_TILTS {
+            return None;
         }
         tilts.insert(&step.id, own);
     }
@@ -170,7 +169,7 @@ fn relations(recipe: &Recipe, sizes: &[Rational]) -> BTreeSet<Vec<(usize, i64)>>
             found.insert(relation.into_iter().collect());
         }
     }
-    found
+    Some(found)
 }
 
 /// How an angle is built.
@@ -268,7 +267,14 @@ impl AnglePlan {
         if sizes.iter().all(Angle::is_simple) {
             return Ok(Self::default());
         }
-        let relations = relations(recipe, &sizes);
+        let Some(relations) = relations(recipe, &sizes) else {
+            return Ok(Self {
+                angles: sizes
+                    .into_iter()
+                    .map(|size| (size.clone(), Angle::exact(&size)))
+                    .collect(),
+            });
+        };
         dec.charge_traversal(relations.len() as u64)?;
         let (builds, order) = solve(relations, &sizes);
         let mut angles: Vec<Option<Angle>> = Vec::with_capacity(sizes.len());
@@ -442,6 +448,15 @@ mod tests {
                 .is_zero()
         );
         assert_eq!(angle("-10"), sum.reversed());
+    }
+
+    #[test]
+    fn a_recipe_with_too_many_tilts_builds_every_angle_exactly() {
+        let plan = plan(vec![sketch(), wall("w", "3"), ring("r", "w", 9_000, "7")]);
+        let dec = &mut Decider::default();
+        for angle in ["3", "7"] {
+            assert!(plan.angle(&q(angle), dec).unwrap().is_exact());
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub(super) fn move_face(
     replace(faces, key, &surface, dec)
 }
 
-/// A plane turned about a line and then translated. Its equation is exact when
+/// A plane turned by a built angle about a line and then translated. Its equation is exact when
 /// the turned plane has a rational one; otherwise it is rounded, and the two
 /// residuals bound how far it lies from the exact plane.
 struct TurnedPlane {
@@ -61,14 +61,33 @@ fn turn_face(
             "a turn requires a planar support",
         ));
     };
-    let turned = turned_plane(old, turn, translation, tolerance_mm, dec)?;
+    let angle = catallax_numbers::Angle::near(&turn.angle_degrees, dec)?;
+    let turned = turned_plane(old, turn, &angle, translation, tolerance_mm, dec)?;
     let update = plane_vertices(faces, selected, old, &turned.placement, dec)?;
     // The scaled exact normal has a component of size one, so the residual of
     // its equation at a point bounds that point's distance from the exact
     // plane. The residual is linear, so the moved face's corners bound it.
+    // The face is built at `angle`, not at the asked one. The difference moves a
+    // point by at most its size in radians times the point's distance from the
+    // turning line, which its distance from one point of that line bounds. A
+    // degree is less than 11/630 of a radian.
+    let [low, high] = angle.difference_degrees();
+    let off = a::arithmetic(
+        &low.abs().max(high.abs()),
+        &Rational::from_ratio(11, 630).expect("fixed denominator"),
+        '*',
+        dec,
+    )?;
+    let hinge = a::offset(&turn.origin_mm, translation, &Rational::one(), '+', dec)?;
     let mut offset_error = Rational::zero();
     for vertex in update.vertices.values() {
         let mut residual = turned.offset_error.clone();
+        if !off.is_zero() {
+            for coordinate in &a::sub(&vertex.point, &hinge, dec)? {
+                let term = a::arithmetic(&off, &coordinate.abs(), '*', dec)?;
+                residual = a::arithmetic(&residual, &term, '+', dec)?;
+            }
+        }
         for (error, coordinate) in turned.normal_error.iter().zip(&vertex.point) {
             if !error.is_zero() {
                 let term = a::arithmetic(error, &coordinate.abs(), '*', dec)?;
@@ -85,6 +104,7 @@ fn turn_face(
 fn turned_plane(
     old: &Placement,
     turn: &Turn,
+    angle: &catallax_numbers::Angle,
     translation: &Vec3,
     tolerance_mm: &Rational,
     dec: &mut Decider,
@@ -94,7 +114,7 @@ fn turned_plane(
     if square.is_zero() {
         return Err(bad("direct.turn-axis", "the turning axis has no direction"));
     }
-    let [sine, cosine] = catallax_numbers::Angle::near(&turn.angle_degrees, dec)?.sin_cos(dec)?;
+    let [sine, cosine] = angle.sin_cos(dec)?;
     let length = Real::from(square.clone()).sqrt();
     let versine = &Real::one() - &cosine;
     // Rodrigues' formula with an axis of any length.

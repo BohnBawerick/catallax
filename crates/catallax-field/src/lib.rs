@@ -311,6 +311,8 @@ pub struct Plan {
     // Only explicit canonical expansions rename roles; domain predicates retain
     // the generated feature role, independently of the public stock name.
     definition_roles: BTreeMap<usize, catallax_recipe::Role>,
+    // The turn built for each angle of the recipe.
+    angles: catallax_features::AnglePlan,
     consumed: Vec<catallax_features::ConsumedFace>,
     // Certified unions of distinct connected interior components, with no
     // hidden shared facet. Their signed minimum is a true Euclidean distance.
@@ -387,7 +389,18 @@ impl Plan {
         files: &catallax_features::ImportFiles<'_>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        Self::compile_recipe(recipe, files, dec, false)
+        Self::compile_part_with_files_checked(recipe, recipe, files, dec)
+    }
+
+    /// [`Plan::compile_with_files_checked`] for the leading steps of `whole`,
+    /// with the angles the whole recipe gives them.
+    pub fn compile_part_with_files_checked(
+        part: &Recipe,
+        whole: &Recipe,
+        files: &catallax_features::ImportFiles<'_>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Self::compile_recipe(part, whole, files, dec, false)
             .map_err(ComparisonBuildRefusal::into_refusal)
     }
 
@@ -398,7 +411,7 @@ impl Plan {
         files: &catallax_features::ImportFiles<'_>,
         dec: &mut Decider,
     ) -> Result<Self, ComparisonBuildRefusal> {
-        Self::compile_recipe(recipe, files, dec, true)
+        Self::compile_recipe(recipe, recipe, files, dec, true)
     }
 
     fn touching_blocks(a: &Operation, b: &Operation) -> bool {
@@ -552,6 +565,7 @@ impl Plan {
 
     fn compile_recipe(
         recipe: &Recipe,
+        whole: &Recipe,
         files: &catallax_features::ImportFiles<'_>,
         dec: &mut Decider,
         spline_proofs: bool,
@@ -559,7 +573,7 @@ impl Plan {
         recipe.check().map_err(|e| {
             ComparisonBuildRefusal::Ordinary(Refusal::new("field.recipe", e.to_string()))
         })?;
-        let angles = catallax_features::AnglePlan::of(recipe, dec)
+        let angles = catallax_features::AnglePlan::of(whole, dec)
             .map_err(ComparisonBuildRefusal::Ordinary)?;
         let spline_sources = if spline_proofs {
             Self::selected_fillet_lineage(recipe)
@@ -574,6 +588,7 @@ impl Plan {
             leaf_registers: vec![],
             leaf_polarities: vec![],
             definition_roles: BTreeMap::new(),
+            angles: angles.clone(),
             consumed: Vec::new(),
             separated_unions: BTreeSet::new(),
             domains: vec![ownership::Domain::Source, ownership::Domain::Absent],

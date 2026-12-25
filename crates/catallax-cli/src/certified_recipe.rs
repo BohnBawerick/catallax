@@ -393,10 +393,10 @@ fn edit(
             resolved.push(json!({"kind":"edge","old_handle":edge.index(),"reference":name,"status":if matches.is_empty(){"missing"}else{"resolved"},"matches":matches}));
         }
     }
-    Ok(
-        json!({"status":"answered","step":edit.step,"parameter":edit.parameter,"value":edit.value,
-        "result":summary,"certificate":certificate::record(edited.built()),"names":names(&edited),"resolved":resolved}),
-    )
+    let mut answer = json!({"status":"answered","step":edit.step,"parameter":edit.parameter,"value":edit.value,
+        "result":summary,"certificate":certificate::record(edited.built()),"names":names(&edited),"resolved":resolved});
+    crate::verification::state_built_angles(&mut answer, &recipe)?;
+    Ok(answer)
 }
 
 pub(crate) fn evaluate(problem: &Value, out: &Path) -> std::io::Result<Value> {

@@ -354,66 +354,39 @@ fn rings_of_sloped_bosses_join_their_disc() {
     }
 }
 
-/// Whatever leaves two faces a hair apart, the answer is one solid or a
-/// refusal by name, never two solids without a word.
+/// The leading steps of a recipe keep the angles of the whole. A later ring that
+/// closes at the angle of a wall makes the wall exact, and the wall alone is not.
 #[test]
-fn faces_a_hair_apart_never_leave_two_solids() {
-    // A second block whose side is tilted by a sketch point off by `hair`.
-    let blocks = |hair: &str, kind: &str| {
-        let sketch = |id: &str, loop_: Value| {
-            json!({"id":id,"op":"sketch","loops":[loop_],
-                "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}})
-        };
-        let far = format!("{}", 10.0);
-        let value = json!({"format":"catallax-recipe/6","name":"hair","result":"u","steps":[
-            sketch("as", json!([line("s", "10", "0"), line("e", "10", "10"),
-                line("n", "0", "10"), line("w", "0", "0")])),
-            {"id":"a","op":"extrude","profile":"as","distance":"5"},
-            sketch("bs", json!([line("s", "20", "0"), line("e", "20", "10"),
-                line("n", hair, "10"), line("w", &far, "0")])),
-            {"id":"b","op":"extrude","profile":"bs","distance":"5"},
-            {"id":"u","op":"boolean","kind":kind,"target":"a","tool":"b"}]});
+fn a_part_of_a_recipe_takes_the_angles_of_the_whole() {
+    let sketch = json!({"id":"s","op":"sketch","loops":[rounded(3, 2, 1)],
+        "plane":{"rotation":["1","0","0","0"],"translation":["22","0","0"]}});
+    let wall = json!({"id":"w","op":"extrude_tapered","profile":"s","distance":"2","angle":"18"});
+    let ring = json!({"id":"r","op":"pattern","body":"w","layout":{"circular":{
+        "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"count":20,"angle":"18"}}});
+    let recipe = |steps: Vec<Value>| {
+        let last = steps.last().unwrap()["id"].clone();
+        let value = json!({"format":"catallax-recipe/6","name":"part","steps":steps,"result":last});
         Recipe::parse(&value.to_string()).unwrap()
     };
-    for hair in ["10.0000000001", "10.0000000000000000001"] {
-        match evaluate(&blocks(hair, "union"), &mut Decider::default()) {
-            Ok(built) => assert_eq!(built.model.counts(built.result).lumps, 1, "{hair}"),
-            Err(BuildError::Geometry { refusal, .. }) => {
-                assert_eq!(refusal.code, catallax_boolean::NEAR_MISS, "{refusal}");
-            }
-            Err(error) => panic!("{error}"),
-        }
-    }
-    // A gap somebody can mean stays a gap.
-    let built = evaluate(&blocks("10.001", "union"), &mut Decider::default()).unwrap();
-    let lumps = built.model.counts(built.result).lumps;
-    assert_eq!(lumps, 2, "two blocks that share only an edge line");
-    // A pin a hair smaller than the ring it stands in.
-    let pin = |radius: &str| {
-        let value = json!({"format":"catallax-recipe/6","name":"pin","result":"u","steps":[
-            {"id":"rs","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
-             "loops":[circle("9"), [{"kind":"circle","id":"bore","centre":["0","0"],"radius":"4"}]]},
-            {"id":"r","op":"extrude","profile":"rs","distance":"5"},
-            {"id":"ps","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
-             "loops":[circle(radius)]},
-            {"id":"p","op":"extrude","profile":"ps","distance":"5"},
-            {"id":"u","op":"boolean","kind":"union","target":"r","tool":"p"}]});
-        evaluate(
-            &Recipe::parse(&value.to_string()).unwrap(),
-            &mut Decider::default(),
-        )
+    let whole = recipe(vec![sketch.clone(), wall.clone(), ring]);
+    let part = recipe(vec![sketch, wall]);
+    let files = catallax_features::ImportFiles::new();
+    let rational = |built: &catallax_features::Built| {
+        let geom = built.model.geom();
+        built
+            .model
+            .faces_of_body(built.result)
+            .into_iter()
+            .all(|f| {
+                geom.surface(built.model.face(f).surface)
+                    .has_rational_definition()
+            })
     };
-    match pin("3.9999999999999999") {
-        Err(BuildError::Geometry { refusal, .. }) => {
-            assert_eq!(refusal.code, catallax_boolean::NEAR_MISS, "{refusal}");
-        }
-        other => panic!(
-            "{:?}",
-            other.map(|built| built.model.counts(built.result).lumps)
-        ),
-    }
-    let clear = pin("3.99").unwrap();
-    assert_eq!(clear.model.counts(clear.result).lumps, 2);
+    let dec = &mut Decider::default();
+    let alone = evaluate(&part, dec).unwrap();
+    assert!(rational(&alone));
+    let built = catallax_features::evaluate_part_with_files(&part, &whole, &files, dec).unwrap();
+    assert!(!rational(&built));
 }
 
 #[test]

@@ -60,13 +60,6 @@ it, and the exact sum where the recipe adds others up to it. Both sides take the
 same turn, so nothing depends on the order of steps or on threads. A step whose
 angle a later edit ties differently is built again.
 
-**Near misses.** Any two constructions of one plane can differ in the last digit,
-whatever made them. A join that leaves several pieces is therefore looked at
-again. Where a face of one body runs along a face of the other within 1 nm
-without lying on it, one body is moved across by 2 nm, either way, and the join is
-run again. Fewer pieces prove that only the hair kept them apart, and the join
-refuses `boolean.near-miss`. It reads planes, cylinders, cones, spheres and tori.
-
 **Turned copies.** A turn wrote `0·x + 0·y + 1·z` in full, and an algebraic
 number times zero is a zero only a proof can see. So every copied axis carried
 hidden zeros. Those products are now left out. A ring whose seed fits one
@@ -159,8 +152,31 @@ kernel's own certified volumes are checked in
 - **Neutral, in files.** An edge can run the other way in a STEP file, because a
   join no longer visits curves of faces that cannot meet. The two flush wedge
   parts keep every point, line and plane, with two half circles reversed.
-- **New refusal.** A join, pattern or mirror that used to answer several bodies
-  because of a gap below 1 nm now refuses `boolean.near-miss`.
+- **Recorded answers.** 2 of the 24 rebuild cases and 20 of the 477 replay cases
+  moved, and `tools/checks/record.py` grades none worse, disputed or wrong. None
+  of these parts asks for an angle. The cause in each is lines solved through
+  their own parameter, or curves a join no longer visits.
+  - Rebuild 12, the shelled tray: the STEP file is the same, byte for byte. Its
+    stated deviation goes from 4.613e-15 to 4.606e-15 mm.
+  - Rebuild 18, the drilled bracket: three faces list their boundary from another
+    starting edge. Volume 180,110.176727 mm³, area, 21 faces and validity in
+    OpenCASCADE are the same.
+  - Replay 181: two edges run the other way. All points and directions, the
+    volume, the area and 11 faces are the same.
+  - The other 19 replay cases (9, 21, 63, 117, 129, 130, 188, 190, 252, 253, 255,
+    272, 279, 317, 319, 320, 454, 455, 471): the STEP file is the same, byte for
+    byte. Bounds on the centroid, area or volume move by less than 1e-36, or the
+    stated file deviation moves by less than 1e-16 mm.
+  - Work falls on 18 of the 20, by up to 58%. It rises on 455 by 0.3% and on 471
+    by 4.6%: a point given by its line's parameter costs less to find and a
+    little more to measure and to round for the file.
+- **Trade-off, in edit speed.** Three hole cuts of one SolidDraft edit set cost
+  629 to 790 units more, 3 to 4%. A face there lists its boundary from another
+  starting edge, and the search for a point inside it tries 52 points instead of 44.
+  In the same set the joins before them fall from about 215,000 units to 50,000.
+- **Turned faces of imported bodies.** They take the same rational turn. The
+  record states how far that is from the asked angle: a few 1e-17 mm for a 10 mm
+  face at 20 degrees. At 1 degree the edit refused for work and now builds.
 - **Better, in clash reports.** Two solids whose upright boxes meet are now
   compared in the frames of their planar face normals before any Boolean. This
   came up because the P4 tray against a turned boss answered "at least

@@ -1370,10 +1370,13 @@ impl Plan {
                 Operation::Pattern { body, layout } => {
                     let seed = roots[body];
                     let mut root = seed;
-                    let angles = catallax_features::AnglePlan::of(recipe, dec)?;
                     for instance in 1..layout.count() {
-                        let map =
-                            catallax_features::pattern_placement(layout, instance, &angles, dec)?;
+                        let map = catallax_features::pattern_placement(
+                            layout,
+                            instance,
+                            &self.angles,
+                            dec,
+                        )?;
                         let copy = source.copy(seed, &map, &step.id, instance);
                         root = source.boolean(BooleanKind::Union, root, copy);
                     }

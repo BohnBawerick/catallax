@@ -33,7 +33,6 @@ mod germ;
 mod glue;
 mod graph;
 mod imprinting;
-mod near_miss;
 pub mod numerical;
 mod point_identity;
 mod points;
@@ -68,7 +67,6 @@ use catallax_shapes::{Point3, RPoint3};
 use catallax_topology::{Body, BodyId, BodyKind, EdgeId, FaceId, Model};
 
 pub use face_queries::PreparedFaceQueries;
-pub use near_miss::NEAR_MISS;
 pub use sheet::{SheetPiece, SheetSide, SheetSplit, split_by_sheet};
 pub use split::{SplitAnswer, half_space, imprint_body, imprint_faces, split_body, split_by_plane};
 pub use subgap::SUB_TOLERANCE_MERGE;
@@ -173,31 +171,7 @@ pub fn boolean(
     op: BoolOp,
     dec: &mut Decider,
 ) -> Result<BooleanAnswer, BooleanRefusal> {
-    boolean_impl(model, a, b, op, dec, Near::Exact, None)
-}
-
-/// What a Boolean does about faces nearer than the modelling tolerance.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Near {
-    /// Decides them as they lie.
-    Exact,
-    /// Refuses [`NEAR_MISS`] where they alone keep the result in pieces.
-    Refuse,
-    /// Merges parallel planes first, then refuses as above.
-    Merge,
-}
-
-/// [`boolean`] for joining the copies of a part, which refuses [`NEAR_MISS`]
-/// where only a gap below the 1 nm modelling tolerance keeps the result in
-/// pieces.
-pub fn boolean_joining(
-    model: &mut Model,
-    a: BodyId,
-    b: BodyId,
-    op: BoolOp,
-    dec: &mut Decider,
-) -> Result<BooleanAnswer, BooleanRefusal> {
-    boolean_impl(model, a, b, op, dec, Near::Refuse, None)
+    boolean_impl(model, a, b, op, dec, false, None)
 }
 
 /// [`boolean`] for constructing a part, which merges sub-tolerance gaps
@@ -205,8 +179,7 @@ pub fn boolean_joining(
 /// straight-edged face plane of `a`, with its face corners closer than the
 /// 1 nm modelling tolerance to it, is merged with it first, on a copy of `b`; the result then carries a [`SUB_TOLERANCE_MERGE`]
 /// mark bounding how far that copy's boundary moved. Without such a plane the
-/// answer is the one [`boolean`] gives, unless only a gap below the tolerance
-/// keeps it in pieces, which refuses [`NEAR_MISS`].
+/// answer is the one [`boolean`] gives.
 pub fn boolean_merging_gaps(
     model: &mut Model,
     a: BodyId,
@@ -214,7 +187,7 @@ pub fn boolean_merging_gaps(
     op: BoolOp,
     dec: &mut Decider,
 ) -> Result<BooleanAnswer, BooleanRefusal> {
-    boolean_impl(model, a, b, op, dec, Near::Merge, None)
+    boolean_impl(model, a, b, op, dec, true, None)
 }
 
 /// Subtract `tool` from `target`, retaining the source IDs of sewn topology.
@@ -231,7 +204,7 @@ pub fn subtract_with_history(
         tool,
         BoolOp::Subtract,
         dec,
-        Near::Exact,
+        false,
         Some(&mut history),
     )?;
     Ok((answer, history))
@@ -243,7 +216,7 @@ fn boolean_impl(
     b: BodyId,
     op: BoolOp,
     dec: &mut Decider,
-    near: Near,
+    merge: bool,
     history: Option<&mut SubtractionHistory>,
 ) -> Result<BooleanAnswer, BooleanRefusal> {
     if [a, b]
@@ -278,7 +251,7 @@ fn boolean_impl(
         });
     }
     let before = dec.stats().clone();
-    let merged = if near == Near::Merge
+    let merged = if merge
         && a != b
         && [a, b]
             .iter()
@@ -300,23 +273,9 @@ fn boolean_impl(
         answer
     };
     // A history would name the merged copy's faces, so no caller asks for both.
-    debug_assert!(near == Near::Exact || history.is_none());
+    debug_assert!(!(merge && history.is_some()));
     let b = merged.unwrap_or(b);
-    let operands = (near != Near::Exact).then(|| model.clone());
-    let answer = combine(model, a, b, op, dec, history).map(with_search)?;
-    if let Some(operands) = operands {
-        let pieces = model.body(answer.body).lumps.len();
-        near_miss::check(&operands, [a, b], op, pieces, dec, |model, b, dec| {
-            combine(model, a, b, op, dec, None)
-                .map(|answer| model.body(answer.body).lumps.len())
-                .map_err(|refused| refused.refusal)
-        })
-        .map_err(|refusal| BooleanRefusal {
-            stage: Stage::Sew,
-            refusal,
-        })?;
-    }
-    Ok(answer)
+    combine(model, a, b, op, dec, history).map(with_search)
 }
 
 fn combine(

@@ -1648,7 +1648,7 @@ fn build(
                 {
                     unite_separated(model, body, copy)
                 } else {
-                    catallax_boolean::boolean_joining(model, body, copy, BoolOp::Unite, dec)
+                    boolean(model, body, copy, BoolOp::Unite, dec)
                         .map_err(|e| e.refusal)?
                         .body
                 };
@@ -1696,7 +1696,7 @@ fn build(
                 {
                     unite_separated(model, source.body, copy)
                 } else {
-                    catallax_boolean::boolean_joining(model, source.body, copy, BoolOp::Unite, dec)
+                    boolean(model, source.body, copy, BoolOp::Unite, dec)
                         .map_err(|e| e.refusal)?
                         .body
                 }
@@ -2134,12 +2134,8 @@ fn transformed_bounds(
     Ok(BoundingBox { min, max })
 }
 
-/// Boxes further apart than the modelling tolerance. A nearer pair goes to the
-/// Boolean, which refuses a gap too small to be meant.
 fn separated(a: &BoundingBox, b: &BoundingBox) -> bool {
-    let tolerance = catallax_numbers::ModellingTolerance::default();
-    let reach = tolerance.millimetres();
-    (0..3).any(|i| &a.max[i] + reach < b.min[i] || &b.max[i] + reach < a.min[i])
+    (0..3).any(|i| a.max[i] < b.min[i] || b.max[i] < a.min[i])
 }
 
 fn require_material(model: &Model, bodies: &[BodyId]) -> Result<(), Refusal> {

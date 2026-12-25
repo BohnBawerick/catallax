@@ -854,6 +854,8 @@ struct SharedEdge {
 
 /// A face with its boundary on the chart it is drawn in.
 type Placed<'a> = (Region<'a>, SourceChart);
+/// Chords of shared edges, by edge and the place of the chord on it.
+type Chords<'a> = Vec<(&'a str, usize)>;
 
 /// Halvings of an edge's chords up to which a chord is asked whether it bends
 /// on a face's chart, as [`edge_segment`] halves them.
@@ -884,7 +886,7 @@ fn placed<'a>(
     mesh: &PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(Placed<'a>, Vec<(&'a str, usize)>), Refusal> {
+) -> Result<(Placed<'a>, Chords<'a>), Refusal> {
     let chart = SourceChart::new(&face.surface, dec)?;
     let periods = chart.periods();
     let mut boundaries = Vec::new();

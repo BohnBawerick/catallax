@@ -1431,7 +1431,7 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 #### 4.18.3 Steps after a part that is not exact
 
-An imported part whose file gives it no exact model still takes the steps after it. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before.
+An imported part whose file gives it no exact model still takes the steps after it. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a fillet or chamfer that has no exact form.
 
 **What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `mirror` and `pattern`, one after another. Split, shell, offset, thicken and draft refuse with `features.tolerant-input`.
 
@@ -1458,7 +1458,23 @@ A union joins the tool to the bodies of the part that it meets itself. The part'
 
 **What is refused and not guessed.** A curve two faces share that ends inside a face, crosses an edge where no corner was found, or leaves a corner too close to another to order them, refuses with `tolerant.section`. So do two faces that run along each other over an area without being one surface. Every result is checked along lines through the parts of its faces, and through the point of each face nearest the middle of every face of the other body that can meet it, whatever the search found. It refuses with `tolerant.check` where it is not what the two bodies give, where no line tells, or where a part of a face has no point to put a line through. A hollow or a separate shell counts as inside or outside a shell of its body only when none of its faces runs through a face of that shell, and `tolerant.void` refuses a body whose shells do.
 
-A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees. Its strip may break into a hollow behind the faces, which then opens. Where it would pass through any other face it refuses.
+**Fillets and chamfers.** A strip runs on from its edge to the next where the two turn by no more than 0.1 radians (5.7 degrees), as in OpenCASCADE. Sharper corners end a run, unless the next edge is chosen too.
+
+| Where | What the strip does |
+|---|---|
+| The contact reaches a smooth edge of its face | It goes on onto the next face. |
+| Two chosen edges meet | The strips end on each other, along the curve their surfaces share. Two that miss each other by no more than 0.005 mm share a corner, and the gap is stored. |
+| Three rounded edges meet, all hollow or none | They end on the ball that touches all three faces. A bevelled corner ends in the curves the bevels share. |
+| A face is narrower than the strip | The strip goes over it, and the face is gone. |
+| A wall stands closer than the strip is wide | The strip goes round it, and the wall goes on down to the strip. |
+| The run ends at open air | The strip runs out over the end. |
+| The run ends at a wall | The strip ends on the wall. |
+| Neither, such as where the faces go on past the edge | The strip ends square to the edge, on a flat piece. |
+| A hollow lies behind the faces | The strip opens it. |
+
+The strips replace the part of the boundary that holds the edges, from contact curve to contact curve. Which part that is follows from the curves alone, however many faces it runs over. Where they do not close round one, no body comes out and the step refuses. Nothing looks for crossings of a strip with the faces it touches along its border, so each such pair is proved clear: away from the border the two do not meet, and beside it, within a quarter of the strip's size, the strip goes no deeper through the face than 0.0001 mm and the tolerance of its own edges. What is not proved is refused.
+
+An opened part with an exact model whose fillet or chamfer has no exact form goes on in the same way, with a stated tolerance. So do the steps after it.
 
 ### 4.19 Mesh import
 

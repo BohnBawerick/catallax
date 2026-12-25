@@ -6,7 +6,7 @@
 //! edge-connected set of coplanar triangles into one planar face, records the
 //! exact incidences it creates, and costs time linear in the triangle count.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use catallax_import::mesh::{ClosedMesh, PlanarFace};
@@ -86,6 +86,94 @@ pub(crate) struct FaceNames {
     pub origins: Arc<[Origin]>,
     /// Each triangle's index into them.
     pub labels: Arc<[u32]>,
+    /// Each triangle's number in the file it came from.
+    pub numbers: Arc<[u32]>,
+}
+
+impl FaceNames {
+    /// The names once a mesh step has moved corners or cut triangles. A name
+    /// belongs to one plane. Where its triangles now make faces that share an
+    /// edge or lie in different planes, the name ends: each of those faces gets
+    /// one of its own, the old key and the number of its first triangle in the
+    /// file. Pieces of one plane that lie apart keep the name, as the pieces of
+    /// any cut face do.
+    fn after_step(
+        self,
+        mesh: &ClosedMesh,
+        faces: &[PlanarFace],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        dec.charge_work(mesh.triangles().len() as u64)?;
+        let mut face_of = vec![0; self.labels.len()];
+        let mut pieces: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (index, face) in faces.iter().enumerate() {
+            for &t in &face.triangles {
+                face_of[t as usize] = index;
+            }
+            let label = self.labels[face.triangles[0] as usize];
+            pieces.entry(label).or_default().push(index);
+        }
+        pieces.retain(|_, pieces| pieces.len() > 1);
+        let mut ended = Vec::new();
+        for (label, pieces) in pieces {
+            let first = faces[pieces[0]].triangles[0];
+            let meets = pieces.iter().any(|&piece| {
+                faces[piece].triangles.iter().any(|&t| {
+                    (0..3).any(|slot| {
+                        let u = mesh.twin(t, slot) as usize;
+                        face_of[u] != piece && self.labels[u] == label
+                    })
+                })
+            });
+            let mut apart = meets;
+            for &piece in &pieces[1..] {
+                apart = apart || !mesh.coplanar(first, faces[piece].triangles[0], dec)?;
+            }
+            if apart {
+                ended.push((label, pieces));
+            }
+        }
+        if ended.is_empty() {
+            return Ok(self);
+        }
+        let mut origins = self.origins.to_vec();
+        let mut labels = self.labels.to_vec();
+        let mut taken: HashSet<Origin> = origins.iter().cloned().collect();
+        for (label, pieces) in ended {
+            let old = origins[label as usize].clone();
+            let Role::Imported { key } = &old.role else {
+                unreachable!("a mesh face is named by its key in the file");
+            };
+            for piece in pieces {
+                let triangles = &faces[piece].triangles;
+                let number = triangles.iter().map(|&t| self.numbers[t as usize]).min();
+                let number = number.expect("a face has triangles");
+                // Cutting can leave one triangle of the file in several pieces.
+                let fresh = (1..)
+                    .map(|copy| Origin {
+                        step: old.step.clone(),
+                        role: Role::Imported {
+                            key: match copy {
+                                1 => format!("{key}.{number}"),
+                                _ => format!("{key}.{number}-{copy}"),
+                            },
+                        },
+                    })
+                    .find(|origin| !taken.contains(origin))
+                    .expect("the counter does not end");
+                for &t in triangles {
+                    labels[t as usize] = origins.len() as u32;
+                }
+                taken.insert(fresh.clone());
+                origins.push(fresh);
+            }
+        }
+        Ok(Self {
+            origins: origins.into(),
+            labels: labels.into(),
+            numbers: self.numbers,
+        })
+    }
 }
 
 /// Builds the solid of an imported mesh. Each planar face gets its own origin,
@@ -115,22 +203,27 @@ pub(crate) fn build(
             })
             .collect(),
         labels: labels.into(),
+        numbers: (0..mesh.triangles().len() as u32).collect(),
     };
     let (body, radius) = build_faces(model, mesh, placement, &faces, &names, dec)?;
     Ok((body, radius, names))
 }
 
-/// Builds the solid of a mesh whose triangles already have names. Coplanar
-/// triangles join one face only when they share an origin, so a mesh Boolean's
-/// faces keep the names of the faces they came from.
+/// Builds the solid a mesh step made of triangles that already have names.
+/// Coplanar triangles join one face only when they share an origin, so the
+/// faces keep the names of the faces they came from, except those that
+/// [`FaceNames::after_step`] ends. Returns the names with those replaced.
 pub(crate) fn build_named(
     model: &mut Model,
     mesh: &ClosedMesh,
-    names: &FaceNames,
+    names: FaceNames,
     dec: &mut Decider,
-) -> Result<(BodyId, Rational), Refusal> {
+) -> Result<(BodyId, Rational, FaceNames), Refusal> {
     let faces = mesh.planar_faces(&names.labels, dec)?;
-    build_faces(model, mesh, &Isometry::identity(), &faces, names, dec)
+    let names = names.after_step(mesh, &faces, dec)?;
+    let still = Isometry::identity();
+    let (body, radius) = build_faces(model, mesh, &still, &faces, &names, dec)?;
+    Ok((body, radius, names))
 }
 
 fn build_faces(

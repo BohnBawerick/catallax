@@ -153,6 +153,7 @@ impl numerical_fillet::Context {
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,
         model: &Model,
+        angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if let Operation::ImportStep {
@@ -186,7 +187,7 @@ impl numerical_fillet::Context {
         if !reads_edited && !cut_here {
             return Ok(false);
         }
-        self.edited_step(step, bodies, model, dec)
+        self.edited_step(step, bodies, model, angles, dec)
             .map_err(|refusal| from_edit(refusal, step))
     }
 
@@ -271,6 +272,7 @@ impl numerical_fillet::Context {
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,
         model: &Model,
+        angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let built = match &step.op {
@@ -358,11 +360,11 @@ impl numerical_fillet::Context {
                 solid.blend(edges, size, other_distance.is_some(), &step.id, dec)?
             }
             Operation::Pattern { body, layout } => {
-                crate::pattern_placement(layout, 0, dec)?;
+                crate::pattern_placement(layout, 0, angles, dec)?;
                 let source = self.solid_of(body, bodies, model, dec)?;
                 let mut copies = Vec::new();
                 for instance in 1..layout.count() {
-                    let map = crate::pattern_placement(layout, instance, dec)?;
+                    let map = crate::pattern_placement(layout, instance, angles, dec)?;
                     let (rows, shift) = rows(&map, dec)?;
                     copies.push(source.placed(rows, shift, &|origin| {
                         crate::copy_origin(&step.id, instance, origin)

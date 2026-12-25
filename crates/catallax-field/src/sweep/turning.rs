@@ -96,7 +96,13 @@ impl Turn {
                 .map(Into::into),
             ),
         };
-        let built = Feature::revolve(profile, step, &axis, &Rational::from_i64(self.angle), dec)?;
+        let built = Feature::revolve(
+            profile,
+            step,
+            &axis,
+            &catallax_numbers::Angle::exact(&Rational::from_i64(self.angle)),
+            dec,
+        )?;
         if let Some(sectors) = built
             .as_ref()
             .and_then(|(_, faces)| circular_sectors(profile, faces, self.angle))

@@ -1843,6 +1843,7 @@ pub fn evaluate_outcome_with_opened(
         state,
         start,
         Some(&mut context),
+        recipe,
         dec,
     )?;
     if let Some(result) =

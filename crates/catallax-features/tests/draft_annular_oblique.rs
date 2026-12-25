@@ -71,8 +71,13 @@ fn fixture(rate: &str, reversed: bool) -> ObliqueAnnularBound {
         normal: v("1", "0", rate),
         ref_dir: v("0", "1", "0"),
     };
-    let definition =
-        DraftDefinition::new(v("0", "0", "1"), neutral, &q("45"), &mut Decider::default()).unwrap();
+    let definition = DraftDefinition::new(
+        v("0", "0", "1"),
+        neutral,
+        &catallax_numbers::Angle::exact(&q("45")),
+        &mut Decider::default(),
+    )
+    .unwrap();
     ObliqueAnnularBound::new(walls, caps, &definition, &mut Decider::default()).unwrap()
 }
 

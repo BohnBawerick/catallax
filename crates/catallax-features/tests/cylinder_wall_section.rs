@@ -91,6 +91,7 @@ fn skew_wall_section_joins_the_original_cone_ring_after_the_diameter_edit() {
                 &HoleTip::Flat,
                 None,
                 &q("26"),
+                &catallax_features::AnglePlan::default(),
                 &mut dec,
             )
             .unwrap()

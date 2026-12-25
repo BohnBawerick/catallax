@@ -295,7 +295,7 @@ pub fn section_solid(
 }
 
 /// Exact orthographic outline for a single convex planar solid or a whole
-/// sphere. Direction points toward the viewer. Every polyhedral vertex must
+/// sphere, with or without hollows. Direction points toward the viewer. Every polyhedral vertex must
 /// lie in every outward face halfspace; nonconvex and other curved bodies
 /// refuse rather than returning hidden or incomplete contour edges.
 pub fn silhouette(
@@ -321,13 +321,14 @@ pub fn silhouette(
         if faces.is_empty() {
             return Ok(Answer::with_marks(empty(), marks));
         }
-        let lumps = &model.body(body).lumps;
-        if lumps.len() != 1 || model.lump(lumps[0]).shells.len() != 1 {
+        let [lump] = model.body(body).lumps[..] else {
             return Err(Refusal::new(
                 "app.silhouette-occlusion",
-                "outline needs one convex shell; occlusion between shells is unfinished",
+                "outline needs one piece; occlusion between pieces is unfinished",
             ));
-        }
+        };
+        // A hollow lies inside the outer shell and never shows in the outline.
+        let faces = model.shell(model.lump(lump).shells[0]).faces.clone();
         let direction = direction.to_real();
         if faces.len() == 1 {
             let face = model.face(faces[0]);
@@ -465,12 +466,13 @@ pub fn overlap_volume(
 /// encloses the overlap between an inscribed ball and the boxes' overlap,
 /// the bounded kind. A pair still undecided keeps the Boolean's refusal.
 ///
-/// Only where that path spends the request, in the Boolean or in the
+/// Solids whose proven boxes are apart, in the model axes or in a frame of a
+/// planar face normal, are clear without a Boolean.
+///
+/// Only where the path above spends the request, in the Boolean or in the
 /// samples, does its work go back to the allowance and a staged search run
-/// in its place: solids whose proven boxes are apart in a frame of a planar
-/// face normal are clear, and a sample whose classification spends the
-/// request is unknown, with its work given back, up to the work the first
-/// path spent. A pair the first path answers keeps its answer, marks and
+/// in its place: a sample whose classification spends the request is then
+/// unknown, with its work given back, up to the work the first path spent. A pair the first path answers keeps its answer, marks and
 /// work at any allowance.
 ///
 /// A body whose construction carries a distance bound, such as a fitted
@@ -505,8 +507,24 @@ pub fn body_relation(
             return bounds::tolerant_relation(model, first, second, &slack, &what, accuracy, dec);
         }
         // Solids whose proven boxes are strictly apart share no point, so their
-        // overlap is zero without a Boolean.
-        let overlap = if boxes_apart(model, first, second, dec) {
+        // overlap is zero without a Boolean. Where the boxes in the model axes
+        // meet, boxes in the frame of a planar face normal may be apart. They
+        // cost a few boxes, and nothing where every normal is a model axis.
+        let apart = boxes_apart(model, first, second, dec);
+        let floor = if apart {
+            None
+        } else {
+            // Frames that prove no gap give their work back, so every pair
+            // the Boolean decides keeps its answer at any allowance.
+            let found = catallax_numbers::refund_on_refusal(|| {
+                separation::separation(model, &mut model.clone(), first, second, false, dec)
+                    .ok()
+                    .flatten()
+                    .ok_or(())
+            });
+            found.ok()
+        };
+        let overlap = if apart || floor.is_some() {
             let mut marks = model.body(first).marks.clone();
             marks.extend(&model.body(second).marks);
             Answer::with_marks(
@@ -561,7 +579,15 @@ pub fn body_relation(
             );
             return arrangement_relation(model, first, second, accuracy, refused, dec);
         }
-        gap_relation(model, first, second, overlap.marks, None, accuracy, dec)
+        gap_relation(
+            model,
+            first,
+            second,
+            overlap.marks,
+            floor.as_ref(),
+            accuracy,
+            dec,
+        )
     })
 }
 

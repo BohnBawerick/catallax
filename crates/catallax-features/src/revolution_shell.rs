@@ -408,7 +408,7 @@ pub(crate) fn fitted(
     let opened = super::spline_caps::select(model, &faces, open)?;
     if opened.is_empty() {
         return Err(bad(
-            "a closed shell of a solid of revolution leaves a void, and a numerical body holds one shell",
+            "a closed shell of a solid of revolution leaves a void, which this construction does not build",
         ));
     }
     let count = spans

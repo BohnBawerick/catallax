@@ -2,10 +2,7 @@
 mod common;
 use catallax_import::{
     ImportRefusal, read_step, sha256_hex,
-    tolerant::{
-        self,
-        opened::{self, BodyView, Tier},
-    },
+    tolerant::opened::{self, BodyView, Tier},
 };
 use catallax_numbers::Decider;
 use catallax_recipe::StepId;
@@ -105,10 +102,10 @@ fn oriented_inner_shells_are_retained_and_not_silently_discarded() {
     assert_eq!(source_body.shells().len(), 2);
     let shells = source_body.shells();
     assert_ne!(shells[0].faces[0].same_sense, shells[1].faces[0].same_sense);
-    assert!(matches!(
-        opened.source().definition(&mut Decider::default()),
-        Err(tolerant::Error::Source(ImportRefusal::NotSolid { .. }))
-    ));
+    // The definition is what the file declares, and grants no material.
+    let definition = opened.source().definition(&mut Decider::default()).unwrap();
+    let shells: Vec<_> = definition.solids[0].shells().map(<[_]>::len).collect();
+    assert_eq!(shells, [1, 1]);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
 }
 #[test]

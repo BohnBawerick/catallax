@@ -64,6 +64,7 @@ fn span_with_diameter(
         &HoleTip::Flat,
         None,
         &q("100"),
+        &catallax_features::AnglePlan::default(),
         dec,
     )
     .unwrap()
@@ -307,6 +308,7 @@ fn finite_v_fixture(extent: &str, dec: &mut Decider) -> (CylinderSpan, BSplineSu
         &HoleTip::Flat,
         None,
         &(&q(extent) - &q("1")),
+        &catallax_features::AnglePlan::default(),
         dec,
     )
     .unwrap()

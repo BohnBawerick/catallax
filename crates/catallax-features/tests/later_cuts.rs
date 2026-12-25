@@ -250,8 +250,8 @@ fn later_cuts_refuse_by_naming_what_is_missing() {
         (
             "k01 wall hole",
             include_str!("fixtures/p5-later-cuts/k01-wall-hole.json"),
-            "intersect.parametric-surface",
-            "fitted spline boundary",
+            "boolean.parametric-query",
+            "curve equation unavailable",
         ),
         (
             "k02 top slot",
@@ -320,11 +320,7 @@ fn later_cuts_refuse_by_naming_what_is_missing() {
             panic!("{name}: expected a refusal");
         };
         assert_eq!(refusal.code, code, "{name}: {}", refusal.detail);
-        assert_eq!(
-            exhausted,
-            code == "numbers.operation-budget" || name.starts_with("k01"),
-            "{name}"
-        );
+        assert_eq!(exhausted, code == "numbers.operation-budget", "{name}");
         assert!(
             refusal.detail.contains(detail),
             "{name}: {}",

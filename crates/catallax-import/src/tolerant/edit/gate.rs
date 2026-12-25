@@ -692,8 +692,11 @@ pub(super) fn judge(
         }
         None => None,
     };
-    if let Some((back, own)) = &back {
-        shape(back, own, &mut judged, dec)?;
+    if let (Some((back, own)), Some(kept)) = (&back, &kept) {
+        // What the file says its edges and corners are off by at the most.
+        let stated = crate::recorded::recorded_tolerance(&kept.bytes)
+            .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        shape(back, own, stated, &mut judged, dec)?;
     }
     let back = back.map(|(back, _)| back);
     let mut reads = Vec::with_capacity(inputs.len());
@@ -714,6 +717,7 @@ pub(super) fn judge(
 pub(super) fn shape(
     solid: &Solid,
     own: &[bool],
+    stated: f64,
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -734,7 +738,7 @@ pub(super) fn shape(
             };
             failed(format!("{why} near {}", place(p)))
         })?;
-        apart(solid, &read, face, judged, dec)?;
+        apart(solid, &read, face, stated, judged, dec)?;
     }
     Ok(())
 }
@@ -905,10 +909,16 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
 /// that follow on each other are one meeting. A meeting counts where the two
 /// come within half the joining distance, so two edges that keep a joining
 /// distance apart do not meet, and two that touch do.
+///
+/// The file states how far its edges and corners may be off. Nothing in it
+/// tells two boundaries apart that are nearer than that, so an edge or a
+/// corner counts as no closer placed than the file states: a side is told
+/// beyond it, and a corner is shared within it.
 fn apart(
     solid: &Solid,
     read: &Read<'_>,
     face: usize,
+    stated: f64,
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -935,7 +945,7 @@ fn apart(
             let (ea, eb) = (&solid.edges[a], &solid.edges[b]);
             let one = |v: usize, w: usize| {
                 let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
-                dist(v.p, w.p) <= v.tol + w.tol + JOIN
+                dist(v.p, w.p) <= v.tol.max(stated) + w.tol.max(stated) + JOIN
             };
             // Two edges that keep together from one corner of both to another
             // are the two sides of a line the body touches itself along, as
@@ -992,7 +1002,7 @@ fn apart(
             gaps.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
             // A side is told where the two are farther apart than they are
             // placed.
-            let told = ea.tol + eb.tol + 0.1 * JOIN;
+            let told = ea.tol.max(stated) + eb.tol.max(stated) + 0.1 * JOIN;
             // A meeting holds a corner of both where it comes within the
             // tolerance of a corner that both edges end at: a loose corner
             // stands off the ends of its edges.
@@ -1000,7 +1010,7 @@ fn apart(
                 (0..2).any(|s| {
                     (0..2).any(|t| {
                         let v = &solid.vertices[ea.ends[s]];
-                        one(ea.ends[s], eb.ends[t]) && dist(v.p, p) <= v.tol + reach
+                        one(ea.ends[s], eb.ends[t]) && dist(v.p, p) <= v.tol.max(stated) + reach
                     })
                 })
             };

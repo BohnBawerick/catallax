@@ -103,6 +103,8 @@ Results on tolerant parts were read by OpenCASCADE 8.0.1.1 and compared with its
 
 **With contacts taken by their distance as a whole**, every step was run once more on that version and on this one. Of 4,604 steps, 3,560 are right on both, 676 are refused on both, 265 are exact on both, and 32 are built on both with faces left out of the drawing. None that was right is refused or wrong now. 35 more are right: the sixteen, two rows of three (nir-219, nir-220), two slots (nir-173, nir-174), and 15 results that were built before and drawn with faces missing. All the steps tried by both take 7,650 s where they took 8,640 s.
 
+Random pairs of a body and its own copy, 0 to 0.01 mm apart, were run on both versions: 1,316 with one wall of the copy near a wall of the body, and 656 of whole bodies. 291 pairs are right that were not before. Nine that were right are refused, all at 0.000001 to 0.000002 mm, which is the size of a touch itself: the part of a face between the two is too thin to place. About half of all pairs are refused on this version too, most of them from 0.000002 to 0.0001 mm.
+
 One slot on a thread (nir-029) is built where it was refused. Its volume is 27% under OpenCASCADE's, whose own result is larger than the part before the cut. Of 2,500 points, 2,495 agree with the part and the tool, one was on a face, and four are in this result and not in the source by OpenCASCADE's point test. Lines through three of the four put them in the source as well. For the fourth 14 of 24 lines do.
 
 Four or five files run out of memory at the 5 GB the probe allows, in exact steps, on both versions.

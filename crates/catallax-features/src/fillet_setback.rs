@@ -100,7 +100,7 @@ pub(crate) fn build(
         }
         let index = match names
             .each_ref()
-            .map(|name| name.as_ref() == Some(&limit.at))
+            .map(|name| name.as_ref().is_some_and(|name| limit.at.names(name)))
         {
             [true, false] => 0,
             [false, true] => 1,

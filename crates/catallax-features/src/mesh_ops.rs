@@ -3,16 +3,19 @@
 //!
 //! A mesh step keeps its exact triangles beside its B-rep body, so the next
 //! mesh step reads triangles, not faces. Each result's B-rep is built as an
-//! imported mesh's is (section 4.19): coplanar neighbours from the same step
-//! join one planar face.
+//! imported mesh's is (section 4.19): coplanar neighbours from the same face of
+//! the import join one planar face.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use catallax_import::mesh::{ClosedMesh, boolean, decimate};
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_recipe::{BooleanKind, Origin, Role, StepId};
+use catallax_recipe::{BooleanKind, Origin};
 use catallax_shapes::Isometry;
 use catallax_topology::{BodyId, Model};
+
+use crate::mesh_import::FaceNames;
 
 /// The exact triangles of a mesh step.
 #[derive(Clone, Debug)]
@@ -21,28 +24,17 @@ pub(crate) struct MeshValue {
     mesh: Arc<ClosedMesh>,
     /// How they sit in the model; `None` when they are in model coordinates.
     placement: Option<Isometry>,
-    /// Face origins, and each triangle's index into them; no labels means
-    /// every triangle takes the first.
-    origins: Arc<[Origin]>,
-    labels: Arc<[u32]>,
+    names: FaceNames,
 }
 
 impl MeshValue {
     /// An imported mesh as read, before its placement.
-    pub(crate) fn imported(mesh: ClosedMesh, placement: Isometry, step: &StepId) -> Self {
+    pub(crate) fn imported(mesh: ClosedMesh, placement: Isometry, names: FaceNames) -> Self {
         Self {
             mesh: Arc::new(mesh),
             placement: Some(placement),
-            origins: Arc::from([Origin {
-                step: step.clone(),
-                role: Role::Mesh,
-            }]),
-            labels: Arc::from([]),
+            names,
         }
-    }
-
-    fn label(&self, t: u32) -> u32 {
-        self.labels.get(t as usize).copied().unwrap_or(0)
     }
 
     /// The triangles in model coordinates.
@@ -66,24 +58,16 @@ impl MeshValue {
     fn build(
         model: &mut Model,
         mesh: ClosedMesh,
-        origins: Vec<Origin>,
-        labels: Vec<u32>,
+        names: FaceNames,
         dec: &mut Decider,
     ) -> Result<(BodyId, Rational, Self), Refusal> {
         let value = Self {
             mesh: Arc::new(mesh),
             placement: None,
-            origins: origins.into(),
-            labels: labels.into(),
+            names,
         };
-        let (body, radius) = crate::mesh_import::build_labelled(
-            model,
-            &value.mesh,
-            &Isometry::identity(),
-            &value.origins,
-            &value.labels,
-            dec,
-        )?;
+        let (body, radius) =
+            crate::mesh_import::build_named(model, &value.mesh, &value.names, dec)?;
         Ok((body, radius, value))
     }
 }
@@ -105,25 +89,29 @@ pub(crate) fn boolean(
     let outcome = boolean::boolean(&a, &b, kind, dec)?;
     // One origin list for both operands, each origin once, in operand order.
     let mut origins: Vec<Origin> = Vec::new();
-    let mut slot = |origin: &Origin| -> u32 {
-        match origins.iter().position(|o| o == origin) {
-            Some(i) => i as u32,
-            None => {
+    let mut known: HashMap<&Origin, u32> = HashMap::new();
+    let maps: [Vec<u32>; 2] = [target, tool].map(|value| {
+        let slots = value.names.origins.iter().map(|origin| {
+            *known.entry(origin).or_insert_with(|| {
                 origins.push(origin.clone());
                 origins.len() as u32 - 1
-            }
-        }
-    };
-    let maps: [Vec<u32>; 2] = [target, tool].map(|v| v.origins.iter().map(&mut slot).collect());
+            })
+        });
+        slots.collect()
+    });
     let labels = outcome
         .sources
         .iter()
         .map(|&(side, t)| {
             let value = if side == 0 { target } else { tool };
-            maps[side as usize][value.label(t) as usize]
+            maps[side as usize][value.names.labels[t as usize] as usize]
         })
         .collect();
-    MeshValue::build(model, outcome.mesh, origins, labels, dec)
+    let names = FaceNames {
+        origins: origins.into(),
+        labels,
+    };
+    MeshValue::build(model, outcome.mesh, names, dec)
 }
 
 /// `mesh_decimate`: the mesh step with edges collapsed towards `triangles`.
@@ -135,6 +123,13 @@ pub(crate) fn decimate(
 ) -> Result<(BodyId, Rational, MeshValue), Refusal> {
     let placed = input.placed(dec)?;
     let outcome = decimate::decimate(&placed, triangles as usize, dec)?;
-    let labels = outcome.sources.iter().map(|&t| input.label(t)).collect();
-    MeshValue::build(model, outcome.mesh, input.origins.to_vec(), labels, dec)
+    let names = FaceNames {
+        origins: Arc::clone(&input.names.origins),
+        labels: outcome
+            .sources
+            .iter()
+            .map(|&t| input.names.labels[t as usize])
+            .collect(),
+    };
+    MeshValue::build(model, outcome.mesh, names, dec)
 }

@@ -8,7 +8,8 @@ use crate::ImportRefusal;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Param {
     Ref(u64),
-    /// Integer or real, kept as written text.
+    /// Integer or real, kept as written text. A pose can move a coordinate to
+    /// a value no decimal has: it is then `n/d`, which the writer rounds.
     Number(String),
     Str(String),
     Enum(String),

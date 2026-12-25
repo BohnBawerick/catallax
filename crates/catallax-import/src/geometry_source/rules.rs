@@ -344,13 +344,13 @@ pub(crate) fn on_run([low, high]: [f64; 2], t: f64, turn: Option<f64>) -> f64 {
     }
 }
 /// A parameter past an end of a closed curve's limits, as the one inside that
-/// names the same place. One that only rounding put past an end stays there.
+/// names the same place. One that only rounding put past an end is that end.
 pub(crate) fn over_the_start([low, high]: [f64; 2], t: f64) -> f64 {
     let width = high - low;
     if t < low - ONE_POINT * width || t > high + ONE_POINT * width {
         low + (t - low).rem_euclid(width)
     } else {
-        t
+        held(t, [low, high])
     }
 }
 
@@ -470,6 +470,9 @@ mod tests {
         assert_eq!(range([5.0, 3.0], true, false), [5.0, 7.0]);
         assert_eq!(range([3.0, 5.0], false, false), [7.0, 5.0]);
         assert_eq!(over_the_start([2.0, 6.0], 7.0), 3.0);
+        // Rounding alone does not take a parameter off the curve.
+        assert_eq!(over_the_start([2.0, 6.0], 2.0 - 1e-15), 2.0);
+        assert_eq!(over_the_start([2.0, 6.0], 6.0 + 1e-15), 6.0);
         assert_eq!(range([6.0, 3.0], true, false), [2.0, 3.0]);
         assert_eq!(range([3.0, 3.0], true, true), [3.0, 7.0]);
         assert_eq!(range([2.0, 2.0], false, true), [6.0, 2.0]);

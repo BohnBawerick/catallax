@@ -1,6 +1,6 @@
 //! Shared exact model-space placements for the two recipe kernels.
 
-use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{Origin, PatternLayout, Plane, Role, StepId};
 use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation, Vector3};
 
@@ -137,4 +137,78 @@ pub fn copy_origin(step: &StepId, instance: u32, source: &Origin) -> Origin {
             },
         }
     }
+}
+
+/// Whether every two copies of a circular pattern are further apart than the
+/// modelling tolerance, read from a box round its seed.
+///
+/// A seed strictly inside a sector of one step about the axis has each copy
+/// strictly inside its own sector, and sectors that turn no more than once
+/// round do not overlap. A `false` answer proves nothing.
+pub(crate) fn copies_apart(
+    layout: &PatternLayout,
+    seed: &catallax_measure::BoundingBox,
+    angles: &crate::AnglePlan,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let PatternLayout::Circular { axis, count, angle } = layout else {
+        return Ok(false);
+    };
+    let turn = angles.angle(&angle.value().abs(), dec)?;
+    let [low, high] = turn
+        .difference_degrees()
+        .each_ref()
+        .map(|by| turn.asked_degrees() + by);
+    if low.sign() != Sign::Positive
+        || &high * &Rational::from_i64(i64::from(*count)) > Rational::from_i64(360)
+    {
+        return Ok(false);
+    }
+    let point = axis.point.0.each_ref().map(|x| x.value().clone());
+    let direction = axis.direction.0.each_ref().map(|x| x.value().clone());
+    let dot = |a: &[Rational; 3], b: &[Rational; 3]| {
+        &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
+    };
+    let norm = dot(&direction, &direction);
+    // The seed's middle, seen from the axis.
+    let middle: [Rational; 3] =
+        std::array::from_fn(|i| &(&seed.min[i] + &seed.max[i]).mul_pow2(-1) - &point[i]);
+    let share = &dot(&middle, &direction) / &norm;
+    let out: [Rational; 3] = std::array::from_fn(|i| &middle[i] - &(&direction[i] * &share));
+    let reach = dot(&out, &out);
+    if reach.is_zero() {
+        return Ok(false);
+    }
+    let side: [Rational; 3] = std::array::from_fn(|i| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        &(&direction[j] * &out[k]) - &(&direction[k] * &out[j])
+    });
+    dec.charge_counted(|_| {
+        let ball = |value: &Rational| Ball::from_rational(value, 128);
+        let half = &ball(&low).hull(&ball(&high)) * &Ball::pi(128);
+        let half = half.checked_div(&ball(&Rational::from_i64(360)))?;
+        let (sine, cosine) = (half.sin(), half.cos());
+        let out_length = ball(&reach).sqrt()?;
+        let side_length = ball(&(&reach * &norm)).sqrt()?;
+        let tolerance = catallax_numbers::ModellingTolerance::default();
+        // The sector is convex, so the box's corners decide.
+        Some((0..8).all(|corner: usize| {
+            let from: [Rational; 3] = std::array::from_fn(|i| {
+                let end = if corner >> i & 1 == 0 {
+                    &seed.min[i]
+                } else {
+                    &seed.max[i]
+                };
+                end - &point[i]
+            });
+            let (Some(x), Some(y)) = (
+                ball(&dot(&from, &out)).checked_div(&out_length),
+                ball(&dot(&from, &side).abs()).checked_div(&side_length),
+            ) else {
+                return false;
+            };
+            (&(&x * &sine) - &(&y * &cosine)).lo() > *tolerance.millimetres()
+        }))
+    })
+    .map(|answer| answer.unwrap_or(false))
 }

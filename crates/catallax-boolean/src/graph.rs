@@ -2186,6 +2186,20 @@ fn face_pair(
     if algebraic && pass.bounds.disjoint(model, fa, fb, dec)? {
         return Ok(());
     }
+    // A cone meets a cone or a cylinder in a quartic, the dearest pair to
+    // solve. A trimmed corner cone is a small part of its support, so ask first
+    // whether the faces themselves can meet.
+    {
+        use catallax_shapes::Surface::{Cone, Cylinder};
+        if matches!(
+            (model.geom().surface(sa), model.geom().surface(sb)),
+            (Cone(_), Cone(_) | Cylinder(_)) | (Cylinder(_), Cone(_))
+        ) && !pass.pairs.contains_key(&(sa, sb))
+            && pass.trimmed.boxes_miss(model, fa, fb, dec)
+        {
+            return Ok(());
+        }
+    }
     #[cfg(feature = "work-span")]
     catallax_numbers::work_span::read_at(
         "surface pair cache",

@@ -1615,6 +1615,10 @@ fn build(
             } else {
                 None
             };
+            let copies_apart = match &source_bounds {
+                Some(seed) => crate::placement::copies_apart(layout, seed, angles, dec)?,
+                None => false,
+            };
             let mut placed_bounds = source_bounds.iter().cloned().collect::<Vec<_>>();
             for instance in 1..layout.count() {
                 let map = crate::pattern_placement(layout, instance, angles, dec)?;
@@ -1630,6 +1634,10 @@ fn build(
                         crate::copy_origin(&step.id, instance, origin)
                     });
                 copied.place(records, &map, &step.id, instance, changes)?;
+                if copies_apart {
+                    body = unite_separated(model, body, copy);
+                    continue;
+                }
                 let copy_bounds = source_bounds
                     .as_ref()
                     .map(|bounds| transformed_bounds(bounds, &map, dec))

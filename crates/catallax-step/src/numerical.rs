@@ -1319,7 +1319,6 @@ impl Writer<'_> {
         } else {
             let mut shells = Vec::new();
             for shell in body.pieces().into_iter().flatten() {
-                self.dec.charge_work(shell.len() as u64)?;
                 let faces: Vec<Id> = shell.into_iter().map(|face| faces[face]).collect();
                 shells.push(
                     self.graph

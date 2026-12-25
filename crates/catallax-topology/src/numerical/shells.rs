@@ -35,6 +35,9 @@ pub(super) type Lumps = Vec<Vec<Vec<usize>>>;
 
 /// Straight steps to a curved run of a boundary, for each of its spans.
 const STEPS: usize = 32;
+/// The size of patches past which two shells are not told apart, as a share of
+/// how clear of each other they must be.
+const LEAF: f64 = 0.125;
 /// The narrowest patch a ray is followed to, as a share of the body.
 const RAY_LEAF: f64 = 1e-8;
 /// A ray counts only where it meets a face at more than about a degree.
@@ -673,7 +676,7 @@ fn keep_clear(
                             continue;
                         }
                         let (p_size, q_size) = (p.size(), q.size());
-                        if p_size.max(q_size) <= clearance {
+                        if p_size.max(q_size) <= clearance * LEAF {
                             return Err(bad(
                                 "shell-crossing",
                                 "two shells of the body cross or touch: a hollow must keep clear of every other wall",

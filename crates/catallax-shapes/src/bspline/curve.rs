@@ -1352,6 +1352,12 @@ impl BSplineCurve {
             if self.hull_misses(span, &query, bits, dec)? {
                 continue;
             }
+            match self.near(span, point, &query, bits, dec)? {
+                Near::Nowhere => continue,
+                // The inverse gives a span's own end without a root.
+                Near::End(_) => return Ok(None),
+                Near::Somewhere => {}
+            }
             let coordinates = self.query_span_polynomials(span, dec)?;
             let equation = (0..3).find_map(|axis| {
                 let target = Real::from_rational(targets[axis].plain_rational()?);
@@ -1587,10 +1593,7 @@ impl BSplineCurve {
                 .all(|value| value.rational_ref().is_some())
         };
         // Rational equations share their roots by cheap arithmetic.
-        if rational(point) && controls.clone().all(|i| rational(self.control(i)))
-            || knots[span - degree] != knots[span]
-            || knots[span + 1] != knots[span + degree + 1]
-        {
+        if rational(point) && controls.clone().all(|i| rational(self.control(i))) {
             return Ok(Near::Somewhere);
         }
         let mut whole = Vec::with_capacity(degree + 1);
@@ -1602,6 +1605,34 @@ impl BSplineCurve {
                 &(&dec.ball_at(&control.y, bits)? - &query[1]) * &weight,
                 &(&dec.ball_at(&control.z, bits)? - &query[2]) * &weight,
             ]);
+        }
+        // Where knots are not repeated, the span's own controls are the blossom
+        // at its two ends (Ramshaw, "Blossoms are polar forms", 1989).
+        let clamped = [
+            knots[span - degree] == knots[span],
+            knots[span + 1] == knots[span + degree + 1],
+        ];
+        if clamped != [true, true] {
+            whole = (0..=degree)
+                .map(|index| {
+                    let mut row = whole.clone();
+                    for round in 1..=degree {
+                        let at = &knots[span + usize::from(round > degree - index)];
+                        for j in (round..=degree).rev() {
+                            let from = span - degree + j;
+                            let share = (at - &knots[from])
+                                / (&knots[from + degree + 1 - round] - &knots[from]);
+                            let rest =
+                                Ball::from_rational(&(Rational::one() - share.clone()), bits);
+                            let share = Ball::from_rational(&share, bits);
+                            row[j] = std::array::from_fn(|axis| {
+                                &(&row[j - 1][axis] * &rest) + &(&row[j][axis] * &share)
+                            });
+                        }
+                    }
+                    row.pop().expect("a span has controls")
+                })
+                .collect();
         }
         let mut pieces = vec![(whole, [true, true])];
         for _ in 0..HALVINGS {
@@ -1626,7 +1657,9 @@ impl BSplineCurve {
         // A coordinate that rises or falls all along the only piece left
         // passes zero there once, so the span's end is the one place to ask.
         Ok(match pieces.as_slice() {
-            [(piece, ends)] if ends[0] != ends[1] && one_way(piece) => {
+            [(piece, ends)]
+                if ends[0] != ends[1] && clamped[usize::from(ends[1])] && one_way(piece) =>
+            {
                 Near::End(usize::from(ends[1]))
             }
             _ => Near::Somewhere,
@@ -1637,8 +1670,8 @@ impl BSplineCurve {
 /// Where one span can pass a point.
 enum Near {
     Nowhere,
-    /// Only within a sliver at the span's first or last point, which the span
-    /// passes once.
+    /// Only within a sliver at the span's first or last point, which is a
+    /// control of the curve and which the span passes once.
     End(usize),
     Somewhere,
 }

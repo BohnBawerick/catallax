@@ -1039,7 +1039,7 @@ fn breaks(search: &mut Search<'_>, hints: &Hints, dec: &mut Decider) -> Result<V
 /// The first sample plan of an edge. It is a function of the edge's shape:
 /// its degrees, its knots and the places where the face copy crosses the
 /// surface's knot lines. A scaled or shifted copy of the edge gets the same
-/// plan. A straight residual is read at its two ends and has no plan.
+/// plan. A straight, conic or polynomial residual is solved and has no plan.
 pub fn plan(
     copies: &EdgeCopies<'_>,
     hints: &Hints,
@@ -1047,7 +1047,10 @@ pub fn plan(
     dec: &mut Decider,
 ) -> Result<Vec<PlannedPiece>, Refusal> {
     let lifted = lift::lift(copies, dec)?;
-    if straight_residual(&lifted) || conic_residual(&lifted) {
+    if straight_residual(&lifted)
+        || conic_residual(&lifted)
+        || polynomial_residual(&lifted).is_some()
+    {
         return Ok(Vec::new());
     }
     let mut search = Search {
@@ -1774,7 +1777,7 @@ fn polynomial_maximum(
         let mut next = vec![0.0; k + 1];
         for (power, value) in basis[k - 1].iter().enumerate() {
             next[power] -= 2.0 * value;
-            next[power + 1] += 4.0 * value;
+            next[power + 1] += 2.0 * 2.0 * value;
         }
         for (power, value) in basis[k - 2].iter().enumerate() {
             next[power] -= value;

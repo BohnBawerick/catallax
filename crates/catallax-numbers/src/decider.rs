@@ -1138,6 +1138,27 @@ impl Decider {
         self.real_roots_with_brackets(p, true)
     }
 
+    /// The same root in a bracket no wider than `width`, inside this request's
+    /// allowance and deadline.
+    pub(crate) fn narrowed(
+        &mut self,
+        root: &crate::Algebraic,
+        width: &Rational,
+    ) -> Result<crate::Algebraic, Refusal> {
+        let mut work = Work::new(self.policy, self.deadline);
+        let result = root.refined_checked(width, &mut work);
+        self.account(&work);
+        if self.expired() {
+            return Err(deadline());
+        }
+        result.map_err(|_| {
+            Refusal::new(
+                "numbers.budget-exhausted",
+                "root isolation exhausted its budget",
+            )
+        })
+    }
+
     #[cfg_attr(feature = "work-profile", track_caller)]
     fn real_roots_with_brackets(
         &mut self,

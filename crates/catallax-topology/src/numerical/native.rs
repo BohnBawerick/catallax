@@ -413,7 +413,7 @@ pub(super) fn check_loops(
                 .get(trim.edge)
                 .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
             if let Some(curve) = index.get(face_index, row, use_index) {
-                if straight(curve, dec)? {
+                if trim.uv[0] != trim.uv[1] && straight(curve, dec)? {
                     polygon.push(trim.clone());
                     continue;
                 }
@@ -497,7 +497,7 @@ fn check_numerical_loops(
                     "a numerical atlas face needs a native UV curve on every edge",
                 )
             })?;
-            if straight(curve, dec)? {
+            if trim.uv[0] != trim.uv[1] && straight(curve, dec)? {
                 polygon.push(trim.clone());
                 continue;
             }

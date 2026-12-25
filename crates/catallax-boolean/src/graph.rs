@@ -19,7 +19,7 @@ use catallax_numbers::{
 use catallax_shapes::{
     Curve, CurveId, GeomKey, Meet, MeetOf, PointDef, PointId, Position, SurfaceId,
 };
-use catallax_topology::{BodyId, BodyKind, FaceId, Loop, Model, VertexId};
+use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Loop, Model, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn sort_points(
@@ -666,6 +666,8 @@ struct Context<'a> {
     mandatory: &'a BTreeSet<PointId>,
     point_faces: &'a BTreeMap<PointId, SharedFaces>,
     window: SectionWindow,
+    /// Whether the faces of each operand close up, with no free edge.
+    solids: bool,
 }
 
 /// The section pieces of `curve` between consecutive sorted `cuts`.
@@ -707,7 +709,7 @@ fn carrier_pieces(
         else {
             continue;
         };
-        if inside_overlap(model, &faces_of_first, &faces_of_second) {
+        if context.solids && inside_overlap(model, &faces_of_first, &faces_of_second) {
             continue;
         }
         let edge = SectionEdge {
@@ -765,7 +767,9 @@ fn carrier_pieces(
 
 /// Whether a place in both solids is strictly inside two coincident faces. No
 /// edge of either solid and no crossing of their faces passes there: a carrier
-/// that does only extends one from elsewhere.
+/// that does only extends one from elsewhere. An edge of a solid has a face on
+/// each side, so a place that only one face holds is inside that face. A
+/// sheet's free edge has one face too, so sheets are not asked.
 fn inside_overlap(model: &Model, first: &[FaceId], second: &[FaceId]) -> bool {
     let (&[a], &[b]) = (first, second) else {
         return false;
@@ -776,6 +780,23 @@ fn inside_overlap(model: &Model, first: &[FaceId], second: &[FaceId]) -> bool {
             .geom()
             .facts()
             .holds(FactKind::Coincident, surface(a), surface(b))
+}
+
+/// The edges that only one stretch of one face bounds. A solid has none.
+fn free_edges(model: &Model, faces: &[FaceId]) -> Vec<EdgeId> {
+    let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for &face in faces {
+        for &lp in &model.face(face).loops {
+            if let Loop::Coedges(coedges) = model.loop_(lp) {
+                for &coedge in coedges {
+                    *uses.entry(model.coedge(coedge).edge).or_default() += 1;
+                }
+            }
+        }
+    }
+    uses.into_iter()
+        .filter_map(|(edge, count)| (count == 1).then_some(edge))
+        .collect()
 }
 
 /// Discovery order of the complete curve/surface pass, recovered after
@@ -1126,7 +1147,7 @@ fn misses_line(bounds: &HardwareBox, origin: &HardwareBox, direction: &HardwareB
 /// cylinder or sphere: a conic, through its ends and its natural tangents
 /// there. A section's tangent is the cross product of its surfaces'
 /// gradients, as for its natural direction.
-fn conic_arc_box(model: &Model, edge: catallax_topology::EdgeId) -> Option<HardwareBox> {
+fn conic_arc_box(model: &Model, edge: EdgeId) -> Option<HardwareBox> {
     use catallax_shapes::Surface;
     let (Some(from), Some(to)) = crate::geometry::natural_ends(model, edge) else {
         return None;
@@ -1599,20 +1620,7 @@ pub(crate) fn sheet_free_edges(
     dec: &mut Decider,
 ) -> Result<FreeEdges, Refusal> {
     const CODE: &str = "boolean.imprint-ambiguous";
-    let mut uses: BTreeMap<catallax_topology::EdgeId, usize> = BTreeMap::new();
-    for face in model.faces_of_body(sheet) {
-        for lp in &model.face(face).loops {
-            if let Loop::Coedges(coedges) = model.loop_(*lp) {
-                for coedge in coedges {
-                    *uses.entry(model.coedge(*coedge).edge).or_default() += 1;
-                }
-            }
-        }
-    }
-    let free: Vec<catallax_topology::EdgeId> = uses
-        .into_iter()
-        .filter_map(|(edge, count)| (count == 1).then_some(edge))
-        .collect();
+    let free = free_edges(model, &model.faces_of_body(sheet));
     let mut found = FreeEdges::default();
     if free.is_empty() {
         return Ok(found);
@@ -1982,7 +1990,10 @@ fn section_inputs(
     if !section_ends.carriers.is_empty() {
         trimmed.carriers = Some(std::sync::Arc::new(section_ends.carriers));
     }
-    // Every section piece lies in both solids, on a carrier of a potentially
+    let solids = [first, second]
+        .iter()
+        .all(|faces| free_edges(model, faces).is_empty());
+    // Every section piece lies in both operands, on a carrier of a potentially
     // meeting pair: on an edge of one solid, or where two faces cross. So a
     // carrier of no such pair, or one clear of either solid's box, is skipped: it
     // keeps no piece, and a point found only on skipped carriers is neither a
@@ -2276,6 +2287,7 @@ fn section_inputs(
                         mandatory: &mandatory,
                         point_faces: &point_faces,
                         window,
+                        solids,
                     };
                     let mut order = order.clone();
                     let asked = order.hits.len();
@@ -2302,6 +2314,7 @@ fn section_inputs(
             mandatory: &mandatory,
             point_faces: &point_faces,
             window,
+            solids,
         };
         edges.extend(match found {
             Some((ahead, _)) => ahead.commit(model),
@@ -2331,7 +2344,7 @@ fn section_inputs(
         let Some((first, second)) = point_faces.get(&point) else {
             continue;
         };
-        if inside_overlap(model, first, second) {
+        if solids && inside_overlap(model, first, second) {
             continue;
         }
         let adopted = ahead.take(index, dec, || {

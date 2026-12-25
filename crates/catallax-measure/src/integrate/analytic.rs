@@ -13,6 +13,7 @@ use catallax_numbers::{Ball, Rational, Real, Sign};
 
 mod endpoints;
 mod reduced;
+pub(crate) use reduced::Reduced;
 
 // A circle permits any oriented basis in its plane. A raw construction
 // reference can have an irrational length even when a rational unit frame

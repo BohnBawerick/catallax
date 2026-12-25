@@ -44,15 +44,23 @@ fn monomial(from: &[Real; 2], to: &[Real; 2], cosine: u32, sine: u32) -> (Ration
     }
 }
 
-impl Program {
-    pub(super) fn algebraic_endpoints(
-        &self,
+/// An arc whose ends are proved to lie on its rational carrier: position and
+/// derivative as polynomials of the carrier's parameter, the parameter at each
+/// end, and the angle it sweeps where the carrier turns.
+#[derive(Clone)]
+pub(super) struct Placed {
+    inputs: Vec<Polynomial>,
+    ends: [[Real; 2]; 2],
+    angle: Option<(Real, Real, bool)>,
+}
+
+impl Placed {
+    pub(super) fn new(
         curve: &Curve,
         from: &Point3,
         to: &Point3,
-        constants: &[Option<Rational>],
         dec: &mut Decider,
-    ) -> Result<Option<Analytic>, Refusal> {
+    ) -> Result<Option<Self>, Refusal> {
         let mut inputs = Vec::with_capacity(6);
         let mut angle = None;
         let (start, end) = match curve {
@@ -139,11 +147,8 @@ impl Program {
                 if cosine_sign == Sign::Positive && sine_sign == Sign::Zero {
                     return Ok(None);
                 }
-                angle = Some(Angle {
-                    cosine: Value::Algebraic(cosine),
-                    sine: Value::Algebraic(sine),
-                    wrap: cosine_sign != Sign::Negative && sine_sign == Sign::Negative,
-                });
+                let wrap = cosine_sign != Sign::Negative && sine_sign == Sign::Negative;
+                angle = Some((cosine, sine, wrap));
                 (start, end)
             }
             Curve::BSpline(spline) => {
@@ -165,29 +170,43 @@ impl Program {
             }
             _ => return Ok(None),
         };
+        Ok(Some(Self {
+            inputs,
+            ends: [start, end],
+            angle,
+        }))
+    }
+}
+
+impl Program {
+    /// The outputs along a placed arc, or none where one of them is no
+    /// polynomial there.
+    pub(super) fn algebraic_endpoints(
+        &self,
+        arc: &Placed,
+        constants: &[Option<Rational>],
+    ) -> Option<Analytic> {
+        let [start, end] = &arc.ends;
         // Variable divisors, including a sphere's gauge, do not become
         // polynomial merely because its endpoints are algebraic.
-        let polynomials = self.substitute(&inputs, constants, None);
+        let polynomials = self.substitute(&arc.inputs, constants, None);
         let (outputs, scales): (Vec<_>, Vec<_>) = self
             .outputs
             .iter()
             .map(|output| self.factored(*output, constants))
             .unzip();
-        let Some(rows) = outputs
+        let rows = outputs
             .iter()
             .map(|output| polynomials[*output].as_ref())
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
+            .collect::<Option<Vec<_>>>()?;
         let values = rows
             .into_iter()
             .map(|row| {
                 let mut swept = Rational::zero();
                 let mut endpoint = Real::zero();
                 for ((c, s), coefficient) in &row.0 {
-                    let (a, e) = if angle.is_some() {
-                        monomial(&start, &end, *c, *s)
+                    let (a, e) = if arc.angle.is_some() {
+                        monomial(start, end, *c, *s)
                     } else {
                         let power = s + 1;
                         (
@@ -202,11 +221,15 @@ impl Program {
                 (swept, Value::Algebraic(endpoint))
             })
             .collect();
-        Ok(Some(Analytic {
-            angle,
+        Some(Analytic {
+            angle: arc.angle.as_ref().map(|(cosine, sine, wrap)| Angle {
+                cosine: Value::Algebraic(cosine.clone()),
+                sine: Value::Algebraic(sine.clone()),
+                wrap: *wrap,
+            }),
             integrals: values,
             scales,
-        }))
+        })
     }
 }
 
@@ -256,7 +279,10 @@ mod tests {
         let b = Point3::new(Real::zero(), root, Real::zero());
         for (from, to, multiple) in [(&a, &b, 1), (&b, &a, 3)] {
             let integral = program
-                .analytic_reduced(&circle, from, to, &mut dec)
+                .analytic_reduced(
+                    &mut super::super::reduced::Reduced::new(&circle, from, to, &mut dec).unwrap(),
+                    &mut dec,
+                )
                 .unwrap()
                 .unwrap();
             let policy = BudgetPolicy::default();

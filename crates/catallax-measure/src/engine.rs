@@ -8,7 +8,7 @@ use catallax_shapes::{
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
-use crate::integrate::{Stop, Work};
+use crate::integrate::{Reduced, Stop, Work};
 use crate::planar;
 use crate::surface::{self, Compiled, Property};
 use crate::{Accuracy, Enclosure};
@@ -22,6 +22,7 @@ pub(crate) struct TraceCache {
     pub(crate) independent_area: bool,
     native_conics: bool,
     carriers: HashMap<catallax_shapes::CurveId, Option<Curve>>,
+    reduced: HashMap<EdgeId, Reduced>,
     torus_rectangles: HashMap<FaceId, Option<std::sync::Arc<crate::torus::rectangle::Domain>>>,
 }
 
@@ -597,8 +598,18 @@ pub(crate) fn measure_with_work(
                             } else {
                                 None
                             };
-                        let spline = matches!(model.geom().curve(edge.curve), Curve::BSpline(_));
-                        if (reduce_conics || traces.native_conics || spline)
+                        // A spline, and an arc cut where it meets one, end at the
+                        // roots of polynomials. Quadrature there takes millions
+                        // of units, and the antiderivative a few thousand.
+                        let algebraic = matches!(model.geom().curve(edge.curve), Curve::BSpline(_))
+                            || (matches!(
+                                model.geom().curve(edge.curve),
+                                Curve::Circle(_) | Curve::Ellipse(_)
+                            ) && [from, to]
+                                .into_iter()
+                                .flatten()
+                                .any(|end| model.geom().position(end).as_rational().is_none()));
+                        if (reduce_conics || traces.native_conics || algebraic)
                             && torus.is_none()
                             && exact.is_none()
                             && analytic.is_none()
@@ -610,13 +621,17 @@ pub(crate) fn measure_with_work(
                             } else {
                                 analytic_carrier(model, edge.curve, dec)?
                             };
-                            if reduce_conics || carrier.is_some() || spline {
-                                integral = compiled.boundary.analytic_reduced(
-                                    carrier.as_ref().unwrap_or(model.geom().curve(edge.curve)),
-                                    &model.geom().position(from),
-                                    &model.geom().position(to),
-                                    dec,
-                                )?;
+                            if reduce_conics || carrier.is_some() || algebraic {
+                                let arc = match traces.reduced.entry(c.edge) {
+                                    Entry::Occupied(entry) => entry.into_mut(),
+                                    Entry::Vacant(entry) => entry.insert(Reduced::new(
+                                        carrier.as_ref().unwrap_or(model.geom().curve(edge.curve)),
+                                        &model.geom().position(from),
+                                        &model.geom().position(to),
+                                        dec,
+                                    )?),
+                                };
+                                integral = compiled.boundary.analytic_reduced(arc, dec)?;
                             }
                         }
                         // Admit a finite distance trim only with a complete

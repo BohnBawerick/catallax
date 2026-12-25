@@ -117,16 +117,16 @@ fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
 // there with the uncapped allowance, less what the polygon check's sweep in
 // u saves and what reading rational coordinates charged then: the arc decision
 // itself charges nothing. There is one figure for each hole order.
-const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [3_348, 3_348];
-const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 5_000;
-const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [14_318, 14_318];
-const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [10_596, 10_596];
-const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [3_424, 3_424];
-const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [3_436, 3_436];
-const LEANING_ARC_WIDE_RECORDED_MAIN_WORK: [u64; 2] = [3_436, 3_436];
-const LINE_END_CHORD_RECORDED_MAIN_WORK: [u64; 2] = [3_458, 3_458];
+const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [1_668, 1_668];
+const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 1_640;
+const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [9_998, 9_998];
+const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [2_196, 2_196];
+const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [1_744, 1_744];
+const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [1_756, 1_756];
+const LEANING_ARC_WIDE_RECORDED_MAIN_WORK: [u64; 2] = [1_756, 1_756];
+const LINE_END_CHORD_RECORDED_MAIN_WORK: [u64; 2] = [1_778, 1_778];
 // Without and with whole turns added to the arcs' parameters.
-const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[6_566, 6_566], [6_554, 6_554]];
+const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[3_206, 3_206], [3_194, 3_194]];
 
 // The split circular hole of `split_annulus("1", false)` and a complete rim
 // 199/200 of the way from (1, 0) to (8/5, 4/5). That is outside the hole's
@@ -614,9 +614,8 @@ fn polygon_check(face: &NumericalFace, edges: &[NumericalEdge]) -> Result<(), Re
     )
 }
 
-// Runs `admit` inside the work the base revision charged the same call,
-// measured there with the uncapped allowance. The arc decision charges
-// nothing, so the face admits with exactly that work.
+// Runs `admit` inside the work its sampled polygon check needs. The arc
+// decision charges nothing, so the face admits with exactly that work.
 fn admits_within<T>(main_work: u64, admit: impl FnOnce() -> Result<T, Refusal>) {
     let (result, work) = with_operation_budget(main_work, admit);
     result.unwrap();
@@ -1105,7 +1104,7 @@ fn two_line_and_arc_holes_use_the_projected_arcs_in_either_order() {
                 assert_eq!(error.code, "numerical.invalid-trim");
                 assert!(error.to_string().contains("interior holes overlap or nest"));
             } else {
-                admits_within(8_472, admit);
+                admits_within(3_432, admit);
             }
             face.loops.swap(1, 2);
         }
@@ -1318,7 +1317,7 @@ fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
         ..Default::default()
     });
     wind.check(&mut dec).unwrap();
-    admits_within(9_463, || {
+    admits_within(4_423, || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1386,7 +1385,7 @@ fn a_later_split_with_disjoint_ends_does_not_hide_a_hole_in_the_bay() {
             "numerical.invalid-trim"
         );
     }
-    refuses_within(74_102, "not strictly inside", || {
+    refuses_within(58_313, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1410,7 +1409,7 @@ fn projected_singleton_ends_at_different_heights_do_not_hide_a_hole_in_the_bay()
     // The second arc's centre is 2^-20 off the origin and its radius 2^-20
     // longer, so it too keeps at least 1 from the origin.
     assert!(hole_far_end_inside(&def, &q("1")));
-    refuses_within(16_522, "not strictly inside", || {
+    refuses_within(2_506, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1503,7 +1502,7 @@ fn two_separated_bays_both_refuse_their_holes() {
         let y = &far.position[1];
         assert!(&x * &x + y * y < q("1.00001") * q("1.00001"));
     }
-    refuses_within(104_669, "not strictly inside", || {
+    refuses_within(69_148, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             first,
@@ -1545,7 +1544,7 @@ fn a_reversed_circle_frame_needs_no_join_proof_to_refuse_a_hole_in_the_bay() {
     polygon_check(&def.faces[0], &def.edges).unwrap();
     // The base admitted at this allowance, short of a join proof. The
     // hole's own ends are clear of both arcs, so no join needs one.
-    refuses_within(45_753, "not strictly inside", || {
+    refuses_within(32_080, "not strictly inside", || {
         admit_recorded(
             BodyKind::Surface,
             def,
@@ -1573,7 +1572,7 @@ fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
     hole[1].uv[1] = declared;
     // The curve and vertex stay at radius 1.0001; only the UV end moves.
     // The whole physical half-disk remains outside the unit-radius bay.
-    admits_within(6_944, || {
+    admits_within(1_904, || {
         admit_recorded(
             BodyKind::Surface,
             def,

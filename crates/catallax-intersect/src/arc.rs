@@ -158,10 +158,14 @@ fn middle(a: &Real, b: &Real) -> Real {
     (a + b) / Real::from_i64(2)
 }
 
-/// A short rational strictly between two parameters, near their middle. Their
-/// hardware enclosures place it, so it costs no work. Where they are rational
-/// themselves, or too close to tell apart so, it is their middle.
+/// A short rational strictly between two parameters, near their middle, where one
+/// of them is a root of high degree. Their hardware enclosures place it, so it
+/// costs no work. Where they are built from square roots, or too close to tell
+/// apart so, it is their middle, which keeps an arc's own symmetry.
 fn between(a: &Real, b: &Real) -> Real {
+    if !a.beyond_radicals() && !b.beyond_radicals() {
+        return middle(a, b);
+    }
     let (x, y) = (a.approx(), b.approx());
     let (lo, hi) = if x.hi() < y.lo() {
         (x.hi(), y.lo())
@@ -169,7 +173,7 @@ fn between(a: &Real, b: &Real) -> Real {
         (y.hi(), x.lo())
     };
     let gap = hi - lo;
-    if a.rational_ref().is_some() && b.rational_ref().is_some() || !(gap > 0.0 && gap.is_finite()) {
+    if !(gap > 0.0 && gap.is_finite()) {
         return middle(a, b);
     }
     let unit = 2.0_f64.powi(gap.log2().floor() as i32 - 2);

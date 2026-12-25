@@ -86,7 +86,8 @@ fn control(gap: bool) -> catallax_topology::numerical::NumericalBody {
 fn standalone_numerical_writes_keep_the_operation_budget_refusal() {
     let body = control(false);
     let mut definition = body.definition().clone();
-    definition.name = "x".repeat(source::DEFAULT_WORK as usize);
+    // The check of the written bytes costs a unit for each machine word.
+    definition.name = "x".repeat(size_of::<u64>() * source::DEFAULT_WORK as usize);
     let mut dec = Decider::default();
     let body = body
         .rebuild(definition, body.options().clone(), &mut dec)

@@ -112,6 +112,51 @@ fn invalid_or_unproved_spans_keep_named_refusals() {
     }
 }
 
+/// Handles that cross still make one straight side. It joins the lines in line
+/// with it, before or after it, as a drawn line would.
+#[test]
+fn a_flat_span_is_a_line_whatever_the_order_of_its_controls() {
+    let line = |name: &str, x, y| Segment::Line {
+        id: id(name),
+        to: p(x, y),
+    };
+    let flat = |controls: Vec<Point2>, x| Segment::Bezier {
+        id: id("flat"),
+        controls,
+        to: p(x, 0),
+    };
+    for (base, sides) in [
+        (vec![flat(vec![p(4, 0), p(2, 0)], 6), line("rest", 9, 0)], 4),
+        (vec![line("rest", 3, 0), flat(vec![p(7, 0), p(5, 0)], 9)], 4),
+        (vec![flat(vec![p(6, 0), p(3, 0)], 9)], 4),
+        (vec![flat(vec![p(2, 0)], 9)], 4),
+    ] {
+        let mut outline = base;
+        outline.extend([line("right", 9, 4), line("top", 0, 4), line("left", 0, 0)]);
+        let profile = validate(&[Loop(outline)]).unwrap();
+        let mut model = Model::new();
+        let step = StepId::new("prism").unwrap();
+        let body = extrude(&mut model, &profile, &step, &Rational::from_i64(5), None).unwrap();
+        assert_eq!(model.faces_of_body(body).len(), sides + 2);
+    }
+    // One that turns back, and an outline with no area, are refused.
+    for (controls, x, code) in [
+        (
+            vec![p(12, 0), p(-3, 0)],
+            9,
+            "shapes.bezier-extrusion-embedding",
+        ),
+        (vec![p(4, 0), p(2, 0)], 6, "sketch.self-intersection"),
+    ] {
+        let mut outline = vec![flat(controls, x)];
+        if x == 9 {
+            outline.extend([line("right", 9, 4), line("top", 0, 4)]);
+        }
+        outline.push(line("back", 0, 0));
+        assert_eq!(validate(&[Loop(outline)]).unwrap_err().code, code);
+    }
+}
+
 #[test]
 fn a_circle_beside_a_spline_is_refused_only_where_they_meet() {
     let unit = |height: &str| {

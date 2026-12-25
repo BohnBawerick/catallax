@@ -21,8 +21,8 @@ FIXTURES = Path(__file__).resolve().parents[2] / 'crates/catallax-cli/tests/fixt
 # out curves of faces that cannot meet; the two narrow fixtures keep the bytes
 # from before wedge repair.
 STEP_DIGESTS = {
-    'soliddraft-flush-bracket': '5df062f2ea27e98467d41a972f4ff02a603d20e20b07c5f28a99d9baf898cdfc',
-    'soliddraft-flush-minimal': 'cf6a42c74822b41100609de15cf96236cabc443fff8c247bbe4ea3eddc5697c6',
+    'soliddraft-flush-bracket': 'f98681c8d11d74dff20c4d24865edca48ca3180d74e6711338014b22cb817120',
+    'soliddraft-flush-minimal': '1aa6ed3edc735dab5ec1e7ca7c698cdc4973b7fb021e4c8212e9a4a94654d221',
     'soliddraft-narrow': 'b052c2ab1a8b8825081880b9126c21ebe7ae124d4cc2eb7253ed7b51c2dc653e',
     'soliddraft-narrow-just-under':
         'e2597e2cc18ec5c3a63ec8af0f9139b62a3c59a8f0df3346e39b13acc4ce428e',

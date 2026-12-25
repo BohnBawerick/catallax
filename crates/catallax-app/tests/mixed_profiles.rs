@@ -344,6 +344,52 @@ fn a_slot_across_two_spline_walls_is_cut_and_exported() {
 }
 
 #[test]
+fn a_round_hole_that_breaks_through_a_spline_wall_is_cut_and_exported() {
+    let (bow, radius, centre) = (
+        [[20.0, 0.0], [8.0, 18.0], [-9.0, 15.0], [-20.0, 0.0]],
+        4.0_f64,
+        11.0,
+    );
+    let outline = [
+        spline(bow),
+        spline([[-20.0, 0.0], [-8.0, -18.0], [8.0, -18.0], [20.0, 0.0]]),
+    ];
+    let mut steps = prism("eye", 5.0, &outline, &[]).to_vec();
+    steps.extend([
+        json!({"id":"hole_profile","op":"profile","plane":"XY",
+            "circle":{"center":[0,centre],"radius":radius}}),
+        json!({"id":"hole","op":"extrude","profile":"hole_profile","distance":5}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"eye","tool":"hole"}),
+    ]);
+    let body = build("notch", &part(steps, "cut"));
+    // What the circle takes away, in upright strips under the bow.
+    const N: usize = 1 << 17;
+    let at = |i: usize| -> P {
+        let t = i as f64 / N as f64;
+        let s = 1.0 - t;
+        let weights = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+        [0, 1].map(|axis| (0..4).map(|k| weights[k] * bow[k][axis]).sum())
+    };
+    let taken: f64 = (0..N)
+        .map(|i| {
+            let (a, b) = (at(i), at(i + 1));
+            let half = (radius * radius - (a[0] + b[0]).powi(2) / 4.0)
+                .max(0.0)
+                .sqrt();
+            let top = ((a[1] + b[1]) / 2.0).clamp(centre - half, centre + half);
+            (a[0] - b[0]) * (top - (centre - half))
+        })
+        .sum();
+    close(
+        "notch",
+        volume("notch", &body),
+        5.0 * (area(&outline) - taken),
+        1e-4,
+    );
+    export("notch", &body);
+}
+
+#[test]
 fn a_spline_that_doubles_back_is_an_ordinary_side() {
     // The first span leaves and returns past its own ends; the hole is one
     // span that closes on itself.
@@ -391,7 +437,7 @@ fn gear_case(teeth: usize, expected: f64) {
     let measured = volume(&name, &bored);
     close(&name, measured, whole - 720.0 * PI, 1e-4);
     // The true profile's volume, integrated from its formulas outside this test.
-    close("true gear", measured, expected, 0.5);
+    close("true gear", measured, expected, 2e-5 * expected);
     export(&format!("{name} bored"), &bored);
 }
 
@@ -403,6 +449,13 @@ fn a_twenty_tooth_gear_is_an_ordinary_part() {
 #[test]
 fn a_forty_tooth_gear_is_an_ordinary_part() {
     gear_case(40, 97_434.419);
+}
+
+/// The two ends of the range of gears a user may ask for.
+#[test]
+fn gears_of_seventeen_and_a_hundred_teeth_are_ordinary_parts() {
+    gear_case(17, 15_473.330);
+    gear_case(100, 624_167.621);
 }
 
 /// A camshaft lobe: a base arc and a nose arc joined by tangent spline flanks,
@@ -464,7 +517,7 @@ fn a_cam_with_a_keyed_bore_builds_joins_and_exports() {
 }
 
 #[test]
-fn a_mixed_outline_turns_and_rounds_like_any_other() {
+fn a_mixed_outline_takes_a_fillet_and_its_full_turn_is_a_checked_solid() {
     let outline = vec![
         line([10.0, 0.0], [30.0, 0.0]),
         line([30.0, 0.0], [30.0, 12.0]),
@@ -489,7 +542,9 @@ fn a_mixed_outline_turns_and_rounds_like_any_other() {
         1e-5,
     );
     export("rounded", &body);
-    // The same outline turned once about an axis beside it.
+    // The same outline turned once about an axis beside it. This proves the
+    // solid only. The application has no display mesh for a turned spline and
+    // the writer no surface for it, with or without arcs in the outline.
     steps[1] = json!({"id":"turned","op":"revolve","profile":"block_profile",
         "axis_origin":[0,0,0],"axis_direction":[0,1,0],"angle_deg":360});
     steps.truncate(2);

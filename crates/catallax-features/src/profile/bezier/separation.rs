@@ -8,7 +8,7 @@ fn bounds(points: &[P], axis: &P) -> (Rational, Rational) {
     )
 }
 
-// Both spans curve, so a hull touches its supporting line only at the span's
+// Both spans curve, for a flat one is read as a line, so a hull touches its supporting line only at the span's
 // own ends, and two hulls on either side of one line meet only where those do.
 fn contact(a: &[P], b: &[P], axis: &P, cut: &Rational, allowed: &[P]) -> bool {
     let endpoints = |p: &[P]| [p[0].clone(), p.last().unwrap().clone()];

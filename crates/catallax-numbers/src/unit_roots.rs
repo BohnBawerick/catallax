@@ -105,10 +105,10 @@ impl RealPoly {
             return self.real_roots(dec);
         };
         match dec.real_roots(&polynomial) {
-            Outcome::Proven(roots) => Ok(roots
+            Outcome::Proven(roots) => roots
                 .into_iter()
-                .map(|root| Real::from(root.value.refined(&narrow())))
-                .collect()),
+                .map(|root| dec.narrowed(&root.value, &narrow()).map(Real::from))
+                .collect(),
             Outcome::ProvenCoincident(_) => Err(Refusal::new(
                 "numbers.root-isolation",
                 "root isolation answered a coincidence instead of a root list",
@@ -239,5 +239,25 @@ mod tests {
             })
             .collect();
         assert_eq!(irrational, [Sign::Positive]);
+    }
+
+    #[test]
+    fn narrow_roots_refuse_at_every_allowance_that_is_too_small() {
+        // x^3 - 2, whose one real root is irrational.
+        let x = RealPoly::var(1, 0);
+        let cubic = &(&(&x * &x) * &x) - &RealPoly::constant(1, Real::from_i64(2));
+        let run = |allowance| {
+            crate::with_operation_budget(allowance, || cubic.narrow_roots(&mut Decider::default()))
+        };
+        let (roots, work) = run(1_000_000);
+        let [root] = &roots.unwrap()[..] else {
+            panic!("one real root");
+        };
+        let at = root.approx();
+        assert!(at.lo() <= 2_f64.cbrt() && at.hi() >= 2_f64.cbrt());
+        assert!(at.hi() - at.lo() < 1e-15);
+        for allowance in 0..work.used {
+            assert!(run(allowance).0.is_err(), "{allowance}");
+        }
     }
 }

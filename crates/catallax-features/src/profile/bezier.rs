@@ -34,6 +34,33 @@ fn advances(controls: &[P]) -> bool {
             .all(|p| dot(&sub(&p[1], &p[0]), &chord).sign() != Sign::Negative)
 }
 
+/// Whether every control lies on one line, so that the curve does too.
+fn flat(controls: &[P]) -> bool {
+    let start = &controls[0];
+    let ways: Vec<P> = controls.iter().map(|p| sub(p, start)).collect();
+    ways.iter()
+        .find(|way| !way.iter().all(Rational::is_zero))
+        .is_none_or(|way| ways.iter().all(|p| cross(p, way).is_zero()))
+}
+
+/// Whether a flat span runs from its start to its end without turning back,
+/// whatever the order of its controls: its speed along the chord, a quadratic
+/// for a cubic, is nowhere negative.
+fn runs_one_way(controls: &[P]) -> bool {
+    let chord = sub(&controls[controls.len() - 1], &controls[0]);
+    let speeds: Vec<Rational> = controls
+        .windows(2)
+        .map(|p| dot(&sub(&p[1], &p[0]), &chord))
+        .collect();
+    let forward = |speed: &Rational| speed.sign() != Sign::Negative;
+    match speeds.as_slice() {
+        // In Bernstein form `a (1-t)^2 + 2 b t (1-t) + c t^2` with `b` below
+        // zero reaches down to zero exactly where `b^2 = a c`.
+        [a, b, c] => forward(a) && forward(c) && (forward(b) || b * b <= a * c),
+        speeds => speeds.iter().all(forward),
+    }
+}
+
 /// The controls of the same curve between two of its parameters: its blossom
 /// at each mix of the two (Piegl and Tiller, "The NURBS Book", section 5.3).
 fn between(controls: &[P], [from, to]: [&Rational; 2]) -> Vec<P> {
@@ -88,8 +115,8 @@ fn cuts(controls: &[P]) -> Option<Vec<Rational>> {
 }
 
 /// The checked controls of a span from `start` to `end`, in pieces that each
-/// advance along their chord, or none for one that runs straight from end to
-/// end and is a line.
+/// advance along their chord, or none for one that is flat and runs one way
+/// from end to end: it is a line.
 pub(super) fn spans(
     start: &P,
     interior: &[Point2],
@@ -106,16 +133,18 @@ pub(super) fn spans(
         .chain(interior.iter().map(point))
         .chain(std::iter::once(end.clone()))
         .collect();
-    let chord = sub(end, start);
-    let straight = start != end
-        && controls
-            .iter()
-            .all(|p| cross(&sub(p, start), &chord).is_zero())
-        && controls
-            .windows(2)
-            .all(|p| dot(&sub(&p[1], &p[0]), &chord).sign() != Sign::Negative);
-    if straight {
-        return Ok(Vec::new());
+    // A flat span is a line or nothing. Every later step may then take each
+    // span to curve: its equation on a line's or a circle's carrier is not zero,
+    // and no wall over it is a plane.
+    if flat(&controls) {
+        return if start != end && runs_one_way(&controls) {
+            Ok(Vec::new())
+        } else {
+            Err(bad(
+                "shapes.bezier-extrusion-embedding",
+                "a straight polynomial span must not run back over itself",
+            ))
+        };
     }
     let pieces = match cuts(&controls) {
         Some(ends) if ends.len() > 2 => ends
@@ -244,8 +273,8 @@ fn meets_carrier(
         }
         None => Side::Across(sub(&other.end, &other.start)).along_span(&v),
     };
-    // Neither a circle nor a line holds a whole curved polynomial span, so the
-    // equation is not zero. Its roots at the span's ends divide out exactly,
+    // Neither a circle nor a line holds a whole curved polynomial span, and
+    // [`spans`] keeps no flat one, so the equation is not zero. Its roots at the span's ends divide out exactly,
     // and what stays decides the open span, however tangent the join is.
     for (end, at) in [
         (&controls[0], Rational::zero()),

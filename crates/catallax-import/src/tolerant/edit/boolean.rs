@@ -17,7 +17,7 @@ use super::check;
 use super::geom::{Bounds, Curve, Surface, V, along, dist, dot, norm, sub};
 use super::read::seams;
 use super::roots;
-use super::section::{Held, Section, Shared, lies_in, sections};
+use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// Which of the two solids' material is kept.
@@ -100,6 +100,10 @@ struct Work<'a> {
     /// Where an edge goes through a face of the other solid: the edge's
     /// side, the edge and that face, and the corner there.
     through: BTreeSet<([usize; 3], usize)>,
+    /// How deep a face of one body goes into the other before it goes
+    /// through it: what the two bodies' edges and faces are off by, and no
+    /// less than any file is known to.
+    least: f64,
     pieces: Vec<Piece>,
     /// How many of the pieces are pieces of edges; the rest are of curves
     /// two faces share.
@@ -131,6 +135,15 @@ impl<'a> Work<'a> {
             held: std::array::from_fn(|s| vec![BTreeSet::new(); solids[s].faces.len()]),
             lies: std::array::from_fn(|s| vec![Vec::new(); solids[s].edges.len()]),
             through: BTreeSet::new(),
+            least: {
+                let loose = |s: &Solid| {
+                    let edges = s.edges.iter().map(|e| e.tol);
+                    edges
+                        .chain(s.faces.iter().map(|f| f.tol))
+                        .fold(0.0, f64::max)
+                };
+                (loose(target) + loose(tool)).clamp(super::section::KNOWN_TO, CONTACT)
+            },
             stands: (0..made).collect(),
             starts: [start, made],
             pieces: Vec::new(),
@@ -138,6 +151,13 @@ impl<'a> Work<'a> {
             reads,
             vertices,
         })
+    }
+
+    /// How deep an edge that is found within `reach` goes into a face before
+    /// it goes through it: what the two bodies are known to, and for a loose
+    /// edge what it is off by.
+    fn known_to(&self, reach: f64) -> f64 {
+        self.least.max(2.0 * (reach - JOIN))
     }
 
     fn stand(&self, mut v: usize) -> usize {
@@ -377,7 +397,9 @@ impl<'a> Work<'a> {
                     dec.charge_work(1)?;
                     let e = &self.reads[side].solid.edges[edge];
                     let surface = &self.reads[other].solid.faces[face].surface;
-                    let hits = roots::crossings(&e.curve, e.range, surface, reach, dec)?;
+                    let known = self.known_to(reach);
+                    let hits =
+                        roots::crossings_known_to(&e.curve, e.range, surface, reach, known, dec)?;
                     // An edge lies in a face where one stretch covers all of it.
                     if hits.iter().any(|hit| hit.covers(e.range)) {
                         self.lies[side][edge].push((face, e.range));
@@ -424,13 +446,16 @@ impl<'a> Work<'a> {
                 hit.t = t;
             }
             let p = curve.point(hit.t);
+            let known = self.known_to(reach);
             let mut near = None;
             for (t, v) in &self.paves[side][edge] {
                 let v = self.stand(*v);
                 let mut failed = None;
                 // An edge that goes through a face twice, at places far enough
                 // apart for the two curves the faces share there, has two
-                // corners, however little it leaves the face between them.
+                // corners where it leaves the face between them by more than
+                // the two are known to. Any other two meetings are one
+                // contact where the edge keeps within a touch between them.
                 let twice = hit.through
                     && self
                         .through
@@ -438,15 +463,20 @@ impl<'a> Work<'a> {
                         .any(|(key, w)| *key == [side, edge, face] && self.stand(*w) == v)
                     && dist(self.vertices[v].p, p)
                         > 2.0 * super::section::APART + self.vertices[v].tol;
+                let within = if twice {
+                    known.min(reach.max(CONTACT))
+                } else {
+                    reach.max(CONTACT)
+                };
                 if dist(self.vertices[v].p, p) <= reach + self.vertices[v].tol
                     || steep.is_finite()
-                        && !twice
                         && one_contact(hit.t, *t, turn, |range| {
-                            along_surface(&curve, range, &surface, reach.max(CONTACT), dec)
-                                .unwrap_or_else(|refusal| {
+                            along_surface(&curve, range, &surface, within, dec).unwrap_or_else(
+                                |refusal| {
                                     failed = Some(refusal);
                                     false
-                                })
+                                },
+                            )
                         })
                 {
                     near = Some(v);
@@ -1386,7 +1416,7 @@ fn pair(
                 curves,
                 corners,
                 touch,
-            } = sections(surfaces[0], surfaces[1], &bounds, &known, dec)?;
+            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)?;
             let on_both = |p: &V| {
                 work.reads[0].place(a, *p, JOIN) != Place::Out
                     && work.reads[1].place(b, *p, JOIN) != Place::Out
@@ -1751,12 +1781,25 @@ fn add_curve(
             })
         })
     };
+    // A part that runs along an edge of the face which lies in the other
+    // face is on the boundary, and stays untold.
+    let along = |work: &Work<'_>, side: usize, k: usize| {
+        let p = place_at(0.5 * (stops[k].0 + stops[k + 1].0));
+        let read = &work.reads[side];
+        let uses = read.solid.faces[faces[side]].loops.iter();
+        uses.flatten().any(|u| {
+            read.nearest_on(u.edge, p).gap <= CONTACT + read.solid.edges[u.edge].tol
+                && work.lies[side][u.edge]
+                    .iter()
+                    .any(|(face, _)| *face == faces[1 - side])
+        })
+    };
     for side in 0..2 {
         let n = told.len();
         for _ in 0..n {
             let mut changed = false;
             for k in 0..n {
-                if told[k][side].is_some() {
+                if told[k][side].is_some() || along(work, side, k) {
                     continue;
                 }
                 let before = if k > 0 {

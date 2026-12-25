@@ -70,6 +70,22 @@ pub(crate) fn crossings(
     tol: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Hit>, Refusal> {
+    crossings_known_to(curve, range, surface, tol, f64::INFINITY, dec)
+}
+
+/// [`crossings`] of an edge and a face of two bodies that are known to
+/// `least`. A curve that goes into the surface by more than that and comes
+/// back goes through it twice, where the two places are far enough apart for
+/// two corners ([`APART`]): the faces beside the curve share two curves with
+/// the surface there.
+pub(crate) fn crossings_known_to(
+    curve: &Curve,
+    range: [f64; 2],
+    surface: &Surface,
+    tol: f64,
+    least: f64,
+    dec: &mut Decider,
+) -> Result<Vec<Hit>, Refusal> {
     dec.charge_work(1)?;
     let mut hits: Vec<Hit> = Vec::new();
     if range[0] >= range[1] {
@@ -216,12 +232,7 @@ pub(crate) fn crossings(
                 let turn = read(0.5 * (low.t + high.t));
                 let through = |x: &Reading| (x.signed > 0.0) != (turn.signed > 0.0);
                 if turn.signed.abs() <= tol && through(&a) == through(&b) {
-                    // A curve that goes into the surface by less than the
-                    // tolerance and comes back goes through it twice. Where
-                    // the two places are far enough apart for two corners,
-                    // they are two: the faces beside the curve share two
-                    // curves with the surface there ([`APART`]).
-                    let twice = if through(&a) {
+                    let twice = if through(&a) && turn.signed.abs() > least {
                         let first = change(&mut |t| read(t).signed, [a, turn], tol);
                         let second = change(&mut |t| read(t).signed, [turn, b], tol);
                         first
@@ -257,10 +268,11 @@ pub(crate) fn crossings(
         // an edge does where a wall breaks through a bore by next to nothing.
         // Where it does, clear of rounding and at places far enough apart for
         // corners, those are the meetings, and the edge does not lie there.
-        let whole = from <= range[0] && to >= range[1];
+        let whole = (from <= range[0] && to >= range[1]) || !least.is_finite();
         let told: Vec<Reading> = (0..=8)
+            .filter(|_| !whole)
             .map(|k| read(from + (to - from) * f64::from(k) / 8.0))
-            .filter(|reading| reading.signed.abs() > 1e-3 * tol)
+            .filter(|reading| reading.signed.abs() > least)
             .collect();
         let through: Vec<Hit> = told
             .windows(2)

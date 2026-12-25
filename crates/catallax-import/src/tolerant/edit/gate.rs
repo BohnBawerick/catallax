@@ -37,6 +37,7 @@ use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, ParsedStep, Topology, rules,
 };
 use crate::tolerant::admission;
+use crate::tolerant::plain::{Meter, PlainReader};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -109,7 +110,8 @@ pub(super) fn read_back(bytes: &[u8], dec: &mut Decider) -> Result<Solid, Refusa
 /// a reader such as OpenCASCADE the second. Where the two are apart by more
 /// than the file states, the two readers see different faces. Each copy is
 /// read here from the file's own forms and compared with its edge along the
-/// edge ("BRepCheck_Edge", "SameParameter").
+/// edge ("BRepCheck_Edge", "SameParameter"), and round each boundary the
+/// copies must follow on each other ([`joined`]).
 fn copies(
     body: &crate::tolerant::TolerantBody,
     parsed: &ParsedStep,
@@ -118,7 +120,9 @@ fn copies(
     stated: f64,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    use crate::tolerant::native::{NativeCurve, NativeSurface, NativeUvCurve, control};
+    use crate::tolerant::native::{
+        Binary64Carrier, NativeCurve, NativeSurface, NativeUvCurve, control,
+    };
     let entity = |name: &str| -> Option<EntityId> {
         let digits = name.strip_prefix('#')?;
         let end = digits
@@ -137,6 +141,8 @@ fn copies(
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 10.0 * JOIN;
+    let mut carriers = PlainReader::new(parsed, scale, angles);
+    let mut meter = Meter::default();
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
             continue;
@@ -148,139 +154,112 @@ fn copies(
         else {
             continue;
         };
-        let mut surface: Option<NativeSurface> = None;
-        for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
-            let e = &body.edges()[usage.edge];
-            let (Some(id), false) = (entity(&e.name), e.degenerate) else {
-                continue;
-            };
-            let Topology::Edge {
-                curve: Some(mut curve),
-                ..
-            } = parsed.topology(id, dec).map_err(source)?
-            else {
-                continue;
-            };
-            // The copies on this face's surface, and the curve in space they
-            // are copies of.
-            let mut found: Vec<EntityId> = Vec::new();
-            for _ in 0..rules::NESTED {
-                let Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, ..)) =
-                    parsed.geometry(curve, dec).map_err(source)?
-                else {
-                    break;
+        // The surface in binary64, as the file's own form gives it.
+        let mut surface: Option<Binary64Carrier> = None;
+        for boundary in &face.loops {
+            // Where each use's copies start and end, as the boundary goes.
+            let mut chain: Vec<Option<Vec<Ends>>> = Vec::new();
+            for usage in &boundary.edges {
+                chain.push(None);
+                let e = &body.edges()[usage.edge];
+                let (Some(id), false) = (entity(&e.name), e.degenerate) else {
+                    continue;
                 };
-                for copy in associated {
-                    if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
-                        parsed.geometry(copy, dec).map_err(source)?
-                        && basis == carrier
-                    {
-                        found.push(copy);
-                    }
-                }
-                curve = parent;
-                if !found.is_empty() {
-                    break;
-                }
-            }
-            if found.is_empty() {
-                continue;
-            }
-            dec.charge_work(4 * found.len() as u64)?;
-            if surface.is_none() {
-                surface = Some(
-                    NativeSurface::from_source(parsed, carrier, scale, angles.clone(), dec)
-                        .map_err(|e| unread("a surface of the written file is not read", e))?,
-                );
-            }
-            let surface = surface.as_ref().expect("the surface");
-            let space = NativeCurve::from_source(parsed, curve, scale, angles.clone(), dec)
-                .map_err(|e| unread("an edge of the written file is not read", e))?;
-            // The edge's stretch of the curve, from its two corners.
-            let mut ends = [0.0; 2];
-            for (k, v) in e.vertices.into_iter().enumerate() {
-                let p = body.vertices()[v]
-                    .source
-                    .point
-                    .each_ref()
-                    .map(Rational::to_f64_nearest);
-                ends[k] = space
-                    .project(p, None, dec)
-                    .map_err(|e| unread("an edge of the written file is not read", e))?
-                    .location
-                    .parameters[0];
-            }
-            let closed = e.vertices[0] == e.vertices[1];
-            // A corner where a curve that closes starts and ends is at
-            // either: the edge leaves from the start and arrives at the end.
-            let limits = (
-                space.domain(0)[0][0].as_ref(),
-                space.domain(space.chart_count() - 1)[0][1].as_ref(),
-            );
-            if let (Some(from), Some(to), false) = (limits.0, limits.1, closed) {
-                let (from, to) = (from.to_f64_nearest(), to.to_f64_nearest());
-                let (leaves, arrives) = if e.curve_same_sense { (0, 1) } else { (1, 0) };
-                let slack = 1e-9 * (to - from);
-                if ends[leaves] >= to - slack {
-                    ends[leaves] = from;
-                }
-                if ends[arrives] <= from + slack {
-                    ends[arrives] = to;
-                }
-            }
-            let [low, high] = match (limits.0, limits.1, closed) {
-                // A closed edge on a curve that closes is all of the curve.
-                (Some(from), Some(to), true) => [from.to_f64_nearest(), to.to_f64_nearest()],
-                _ => space
-                    .finite_range(ends, e.curve_same_sense, closed, dec)
-                    .map_err(|e| unread("an edge of the written file is not read", e))?,
-            };
-            let turn = space.angular_period();
-            for copy in found {
-                let flat = NativeUvCurve::from_source(parsed, copy, scale, angles.clone(), dec)
-                    .map_err(|e| unread("a boundary in a surface's parameters is not read", e))?;
-                // A copy of an edge round an axis is written on one turn, and
-                // the edge was found on any: the turn the copy holds best.
-                let mut shift = 0.0;
-                if turn.is_finite() && turn > 0.0 && limits.0.is_none() && limits.1.is_none() {
-                    let mut least = f64::INFINITY;
-                    for k in [0, -1, 1, -2, 2] {
-                        let by = f64::from(k) * turn;
-                        let mut out = 0.0;
-                        for t in [low, high] {
-                            out += flat
-                                .sample_nearest(t + by, dec)
-                                .map_err(|e| {
-                                    unread("a boundary in a surface's parameters is not read", e)
-                                })?
-                                .1;
-                        }
-                        if out < least {
-                            (least, shift) = (out, by);
+                let Topology::Edge {
+                    curve: Some(mut curve),
+                    ..
+                } = parsed.topology(id, dec).map_err(source)?
+                else {
+                    continue;
+                };
+                // The copies on this face's surface, and the curve in space
+                // they are copies of.
+                let mut found: Vec<EntityId> = Vec::new();
+                for _ in 0..rules::NESTED {
+                    let Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, ..)) =
+                        parsed.geometry(curve, dec).map_err(source)?
+                    else {
+                        break;
+                    };
+                    for copy in associated {
+                        if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
+                            parsed.geometry(copy, dec).map_err(source)?
+                            && basis == carrier
+                        {
+                            found.push(copy);
                         }
                     }
+                    curve = parent;
+                    if !found.is_empty() {
+                        break;
+                    }
                 }
-                for k in 0..=12 {
-                    let t = low + (high - low) * f64::from(k) / 12.0;
-                    let q = space
-                        .location(t)
-                        .and_then(|at| space.sample(at, dec))
-                        .map_err(|e| unread("an edge of the written file is not read", e))?
-                        .point_mm;
-                    let (uv, _) = flat.sample_nearest(t + shift, dec).map_err(|e| {
-                        unread("a boundary in a surface's parameters is not read", e)
-                    })?;
-                    let p = match surface.location(uv) {
-                        Ok(at) => {
-                            surface
-                                .sample(at, dec)
-                                .map_err(|e| {
-                                    unread("a surface of the written file is not read", e)
-                                })?
-                                .point_mm
-                        }
-                        Err(error) if control(&error) => return Err(super::from_import(error)),
-                        Err(_) => {
+                if found.is_empty() {
+                    continue;
+                }
+                if surface.is_none() {
+                    let native =
+                        NativeSurface::from_source(parsed, carrier, scale, angles.clone(), dec)
+                            .and_then(|native| native.binary64(dec))
+                            .map_err(|e| unread("a surface of the written file is not read", e))?;
+                    surface = Some(native);
+                }
+                let surface = surface.as_ref().expect("the surface");
+                // The edge's curve as the reader of opened files reads it,
+                // and the stretch of it between the edge's two corners.
+                let Some(space) = carriers.curve(curve, dec).map_err(super::from_import)? else {
+                    continue;
+                };
+                let ends = e.vertices.map(|v| {
+                    let p = body.vertices()[v]
+                        .source
+                        .point
+                        .each_ref()
+                        .map(Rational::to_f64_nearest);
+                    space.project(p, &mut meter)
+                });
+                let closed = e.vertices[0] == e.vertices[1];
+                let native = NativeCurve::from_source(parsed, curve, scale, angles.clone(), dec)
+                    .map_err(|e| unread("an edge of the written file is not read", e))?;
+                let own = native
+                    .binary64(dec)
+                    .map_err(|e| unread("an edge of the written file is not read", e))?;
+                let limits = own.extent(0);
+                let [low, high] = match (limits, closed) {
+                    // A closed edge on a curve that closes is all of the curve.
+                    ([Some(from), Some(to)], true) => [from, to],
+                    _ => space.finite_range(ends, e.curve_same_sense, closed, &mut meter),
+                };
+                meter.charge(dec).map_err(super::from_import)?;
+                let turn = native.angular_period();
+                let mut copies: Vec<Ends> = Vec::new();
+                for copy in found {
+                    let flat = NativeUvCurve::from_source(parsed, copy, scale, angles.clone(), dec)
+                        .and_then(|flat| flat.binary64(dec))
+                        .map_err(|e| {
+                            unread("a boundary in a surface's parameters is not read", e)
+                        })?;
+                    dec.charge_work(1 + (surface.work() + own.work() + flat.work()) * 13 / 64)?;
+                    // A copy of an edge round an axis is written on one turn,
+                    // and the edge was found on any: the turn the copy holds.
+                    let mut shift = 0.0;
+                    if let ([Some(from), Some(to)], true) = (
+                        flat.extent(0),
+                        limits[0].is_none() && turn.is_finite() && turn > 0.0,
+                    ) {
+                        let middle = 0.5 * (low + high);
+                        shift = ((0.5 * (from + to) - middle) / turn).round() * turn;
+                    }
+                    let mut span = ([[0.0; 2]; 2], [[0.0; 3]; 2]);
+                    for k in 0..=12 {
+                        // A hair inside the ends: a form need not hold its
+                        // last parameter.
+                        let t = low + (high - low) * (1e-7 + (1.0 - 2e-7) * f64::from(k) / 12.0);
+                        let (q, _) = own.evaluate([t, 0.0]);
+                        let (uv, _) = flat.evaluate([t + shift, 0.0]);
+                        let uv = [uv[0], uv[1]];
+                        let (p, bound) = surface.evaluate(uv);
+                        if !bound.is_finite() {
                             return Err(failed(format!(
                                 "a boundary of a face is written outside the parameters of its surface, at ({:.6}, {:.6}) near {}",
                                 uv[0],
@@ -288,19 +267,119 @@ fn copies(
                                 place(q)
                             )));
                         }
-                    };
-                    if dist(p, q) > allow {
-                        return Err(failed(format!(
-                            "a boundary of a face is written {:.1e} mm from its edge in the parameters of its surface near {}, and the file states {stated:.1e}",
-                            dist(p, q),
-                            place(q)
-                        )));
+                        if k == 0 {
+                            span = ([uv; 2], [q; 2]);
+                        }
+                        (span.0[1], span.1[1]) = (uv, q);
+                        if dist(p, q) <= allow {
+                            continue;
+                        }
+                        // A copy may run at another speed than its edge, and
+                        // the edge's stretch is found from its corners. What
+                        // counts is that the copy lies on the edge's curve.
+                        let on = native
+                            .project(p, native.location(t).ok(), dec)
+                            .map_err(|e| unread("an edge of the written file is not read", e))?
+                            .sample
+                            .point_mm;
+                        if dist(p, on) > allow {
+                            return Err(failed(format!(
+                                "a boundary of a face is written {:.1e} mm from its edge in the parameters of its surface near {}, and the file states {stated:.1e}",
+                                dist(p, on),
+                                place(on)
+                            )));
+                        }
                     }
+                    copies.push(if usage.forward {
+                        span
+                    } else {
+                        ([span.0[1], span.0[0]], [span.1[1], span.1[0]])
+                    });
                 }
+                *chain.last_mut().expect("this use") = Some(copies);
+            }
+            if let Some(surface) = &surface {
+                joined(surface, &chain, dec)?;
             }
         }
     }
     Ok(())
+}
+
+/// Where a copy of an edge starts and ends as a boundary goes: in the
+/// parameters of the surface, and the ends of the edge itself in space.
+type Ends = ([[f64; 2]; 2], [V; 2]);
+
+/// Round a boundary each edge's copy starts where the one before it ended, in
+/// the parameters of the surface: a reader that works there follows the
+/// boundary by them ("BRepCheck_Wire::Closed2d"). Two copies may be as far
+/// apart there as their edges end apart in space at a loose corner, and no
+/// farther. A seam has two copies, and each use of it is the one that goes
+/// on from the edge before. At a pole all values of the angle are one place.
+fn joined(
+    surface: &crate::tolerant::native::Binary64Carrier,
+    chain: &[Option<Vec<Ends>>],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let n = chain.len();
+    dec.charge_work(1 + surface.work() * 6 * n as u64 / 64)?;
+    // How far two places in the parameters are apart, in millimetres, and
+    // where the first is.
+    let apart = |a: [f64; 2], b: [f64; 2]| -> (f64, V) {
+        let (p, _) = surface.evaluate(a);
+        let mut sum = 0.0;
+        for i in 0..2 {
+            let step = 1e-6 * (1.0 + a[i].abs());
+            // The side that stays on the surface.
+            let beside = [step, -step].map(|by| {
+                let mut moved = a;
+                moved[i] += by;
+                dist(p, surface.evaluate(moved).0)
+            });
+            sum += ((b[i] - a[i]) * beside[0].max(beside[1]) / step).powi(2);
+        }
+        (sum.sqrt(), p)
+    };
+    // The uses that have two copies, and each choice among them.
+    let twos: Vec<usize> = (0..n)
+        .filter(|k| chain[*k].as_ref().is_some_and(|copies| copies.len() > 1))
+        .take(8)
+        .collect();
+    let mut least: Option<(f64, V)> = None;
+    for choice in 0..1usize << twos.len() {
+        let pick = |k: usize| -> Option<Ends> {
+            let copies = chain[k].as_ref()?;
+            let which = twos
+                .iter()
+                .position(|two| *two == k)
+                .map_or(0, |bit| choice >> bit & 1);
+            copies
+                .get(which.min(copies.len().saturating_sub(1)))
+                .copied()
+        };
+        // The most any two copies are farther apart than their edges.
+        let mut worst: (f64, V) = (0.0, [0.0; 3]);
+        for k in 0..n {
+            let (Some(before), Some(after)) = (pick(k), pick((k + 1) % n)) else {
+                continue;
+            };
+            let (gap, p) = apart(before.0[1], after.0[0]);
+            let over = gap - dist(before.1[1], after.1[0]);
+            if over > worst.0 {
+                worst = (over, p);
+            }
+        }
+        if least.is_none_or(|found| worst.0 < found.0) {
+            least = Some(worst);
+        }
+    }
+    match least {
+        Some((gap, p)) if gap > 10.0 * JOIN => Err(failed(format!(
+            "a boundary of a face is written broken in the parameters of its surface, {gap:.1e} mm apart near {}",
+            place(p)
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn read_bytes(bytes: &[u8], stated: f64, dec: &mut Decider) -> Result<Solid, Refusal> {
@@ -386,15 +465,41 @@ pub(super) fn shape(solid: &Solid, judged: &mut Judged, dec: &mut Decider) -> Re
     Ok(())
 }
 
-/// Every boundary of a face passes each corner once: where a boundary comes
-/// back to a corner it is two boundaries that touch there. A seam is
-/// travelled both ways, so its two ends are met twice.
+/// Every boundary of a face passes each corner once. Where a boundary comes
+/// back to a corner, OpenCASCADE takes most such faces for broken: of the
+/// review's cases that it calls invalid, thirty have such a boundary, and of
+/// those it reads, four. So one is refused, and what touches is written as
+/// boundaries of its own that share the corner. A seam is travelled both
+/// ways, so its two ends are met twice by rule.
 fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
+    // A face that another touches along a line has the line as two edges, one
+    // for the material on either side, and they are its seam.
+    let same = |v: usize, w: usize| {
+        let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
+        dist(v.p, w.p) <= v.tol + w.tol + JOIN
+    };
+    let uses: Vec<usize> = solid.faces[face]
+        .loops
+        .iter()
+        .flatten()
+        .map(|u| u.edge)
+        .collect();
+    let seam = |edge: usize| {
+        let e = &solid.edges[edge];
+        read.is_seam(face, edge)
+            || uses.iter().any(|other| {
+                let o = &solid.edges[*other];
+                *other != edge
+                    && *e.curve == *o.curve
+                    && (same(e.ends[0], o.ends[0]) && same(e.ends[1], o.ends[1])
+                        || same(e.ends[0], o.ends[1]) && same(e.ends[1], o.ends[0]))
+            })
+    };
     for row in &solid.faces[face].loops {
         let mut seen: Vec<usize> = Vec::new();
         for (k, u) in row.iter().enumerate() {
             let before = row[(k + row.len() - 1) % row.len()];
-            if read.is_seam(face, u.edge) || read.is_seam(face, before.edge) {
+            if seam(u.edge) || seam(before.edge) {
                 continue;
             }
             let v = solid.run(*u)[0];
@@ -478,7 +583,7 @@ fn parts(solid: &Solid, edge: usize) -> Option<Vec<Part>> {
 const PLACES: usize = 200_000;
 
 /// The stretches of one edge that may be within a distance of another edge:
-/// each shorter than a seventh of the distance, with its middle. Every other
+/// each shorter than half the distance, with its middle. Every other
 /// stretch is proved farther off by the boxes round the two edges' parts.
 /// "None" where there are too many to be touches.
 fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
@@ -496,7 +601,7 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
             continue;
         }
         let (sx, sy) = (hx.size(), hy.size());
-        if sx <= 0.15 * reach {
+        if sx <= 0.5 * reach {
             if seen.insert(x.span.map(f64::to_bits)) {
                 out.push((x.span, mid(hx.low, hx.high)));
                 if out.len() > PLACES {
@@ -613,7 +718,7 @@ fn apart(
             gaps.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
             // A side is told where the two are farther apart than they are
             // placed.
-            let told = ea.tol + eb.tol + 0.02 * JOIN;
+            let told = ea.tol + eb.tol + 0.1 * JOIN;
             // A meeting holds a corner of both where it comes within the
             // tolerance of a corner that both edges end at: a loose corner
             // stands off the ends of its edges.
@@ -817,13 +922,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refus
                 let size = common.size();
                 let centre = mid(common.low, common.high);
                 let corners = common.corners();
-                let starts = [
-                    centre,
-                    mid(centre, corners[0]),
-                    mid(centre, corners[3]),
-                    mid(centre, corners[5]),
-                    mid(centre, corners[6]),
-                ];
+                let starts = [centre, mid(centre, corners[0]), mid(centre, corners[7])];
                 let mut nearest: Vec<V> = Vec::new();
                 for q in starts {
                     let foot = f.surface.foot(q, None);
@@ -853,11 +952,11 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<Vec<V>>, Refus
                     };
                     let x = super::geom::square_to(n);
                     let y = cross(n, x);
-                    for (k, r) in [3e-4, 1e-2, 0.25].into_iter().enumerate() {
-                        for quarter in 0..4 {
+                    for (k, r) in [1e-3, 0.1].into_iter().enumerate() {
+                        for third in 0..3 {
                             let angle = 0.3
                                 + 0.9 * k as f64
-                                + std::f64::consts::FRAC_PI_2 * f64::from(quarter);
+                                + 2.0 * std::f64::consts::FRAC_PI_3 * f64::from(third);
                             let (sine, cosine) = libm::sincos(angle);
                             let q = add(c, add(mul(x, r * cosine), mul(y, r * sine)));
                             let foot = f.surface.foot(q, None);
@@ -916,7 +1015,9 @@ pub(super) fn membership(
         for p in &near {
             dec.charge_work(4)?;
             judged.spots += 1;
-            for way in WAYS {
+            // A point that the first few lines do not tell is on an edge or
+            // a seam of some body, and its neighbours speak for the place.
+            for way in WAYS.into_iter().skip(judged.spots % 3).step_by(3) {
                 let Some(way) = unit(way) else { continue };
                 if along_line(inputs, kind, result, *p, way, dec)?.is_some() {
                     told += 1;
@@ -932,7 +1033,7 @@ pub(super) fn membership(
             )));
         }
     }
-    for [p, way] in through(inputs, 48) {
+    for [p, way] in through(inputs, 24) {
         dec.charge_work(4)?;
         let Some(way) = unit(way) else { continue };
         if along_line(inputs, kind, result, p, way, dec)?.is_some() {

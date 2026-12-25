@@ -2145,6 +2145,15 @@ impl NativeSurface {
     }
 }
 
+impl NativeUvCurve {
+    /// This curve in a surface's parameters, in binary64: its points are
+    /// parameters of the surface and never millimetres. See
+    /// [`Binary64Carrier`].
+    pub(crate) fn binary64(&self, dec: &mut Decider) -> Result<Binary64Carrier, Error> {
+        Binary64Carrier::new(&self.0, [self.1.then_some(self.0.period), None], dec)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

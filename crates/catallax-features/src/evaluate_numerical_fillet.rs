@@ -213,6 +213,7 @@ impl Context {
         head: Option<&catallax_recipe::HoleHead>,
         step: &StepId,
         recipe: &Recipe,
+        angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         crate::hole::validate(diameter, depth, tip, head)?;
@@ -240,8 +241,9 @@ impl Context {
             bound = bound.max(reach);
         }
         for placement in at {
-            let tool =
-                crate::hole::HoleTool::new(placement, diameter, depth, tip, head, &bound, dec)?;
+            let tool = crate::hole::HoleTool::new(
+                placement, diameter, depth, tip, head, &bound, angles, dec,
+            )?;
             let key = format!("{step}/{}", placement.id);
             let drilled = crate::hole::through_tolerant::through(&body, &key, &tool, dec)?;
             for (wall, [low, high]) in drilled.walls {
@@ -1966,6 +1968,7 @@ pub fn evaluate_incremental_outcome(
         state,
         start,
         Some(&mut context),
+        recipe,
         dec,
     )?;
     if let Some(result) = context.bodies.remove(&recipe.result) {

@@ -1360,7 +1360,7 @@ fn wide_footing(dec: &mut Decider) -> (PlanarCell, DraftDefinition, Boss) {
     let definition = DraftDefinition::new(
         exact_vector("0", "0", "1"),
         plane(["0", "0", "0"], ["0", "0", "1"]),
-        &q("3"),
+        &catallax_numbers::Angle::near(&q("3"), dec).unwrap(),
         dec,
     )
     .unwrap();

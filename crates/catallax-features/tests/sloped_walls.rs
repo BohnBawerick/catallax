@@ -2,7 +2,7 @@
 //! holes and a rib, and other shapes, joined, cut, measured and exported
 //! (docs/evidence/p8-sloped-walls.md). Expected volumes are closed forms of
 //! the true angle.
-use catallax_features::{built_slopes, evaluate};
+use catallax_features::{AnglePlan, BuildError, evaluate};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
@@ -240,6 +240,161 @@ fn skew_walls_join_and_cut() {
     );
 }
 
+/// A 10 x 10 x 8 block tapered by `wall` degrees and a wedge that starts upright
+/// on the foot of its wall and turns by `turn` degrees to lie flush with it.
+/// The wedge fills the space between the wall and the upright, or cuts it where
+/// the wall leans out. `copy` turns the wedge once more as a pattern's second
+/// copy, so that only the sum of the two angles is the wall's.
+fn flush(wall: &str, turn: &str, copy: Option<&str>, cut: bool) -> Recipe {
+    let axis = json!({"point":["10","0","0"],
+        "direction":["0", if cut { "1" } else { "-1" },"0"]});
+    let mut steps = vec![
+        json!({"id":"as","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+            "loops":[[line("s","10","-5"),line("e","10","5"),line("n","0","5"),line("w","0","-5")]]}),
+        json!({"id":"a","op":"extrude_tapered","profile":"as","distance":"8",
+            "angle": if cut { format!("-{wall}") } else { wall.to_owned() }}),
+        json!({"id":"ws","op":"sketch","plane":{"rotation":["1","1","1","1"],"translation":["10","0","0"]},
+            "loops":[[line("s","2","0"),line("e","2","6"),line("n","-2","6"),line("w","-2","0")]]}),
+        json!({"id":"w","op":"revolve","profile":"ws","axis":axis,"angle":turn}),
+    ];
+    let mut tool = "w";
+    if let Some(copy) = copy {
+        steps.push(json!({"id":"p","op":"pattern","body":"w",
+            "layout":{"circular":{"axis":axis,"count":2,"angle":copy}}}));
+        tool = "p";
+    }
+    steps.push(
+        json!({"id":"u","op":"boolean","kind": if cut { "subtract" } else { "union" },
+        "target":"a","tool":tool}),
+    );
+    let value = json!({"format":"catallax-recipe/6","name":"flush","steps":steps,"result":"u"});
+    Recipe::parse(&value.to_string()).unwrap()
+}
+
+/// One solid, checked and measured. The wedge has radius 6 and width 4.
+fn flush_is_one_solid(wall: &str, turn: &str, copy: Option<&str>, cut: bool) {
+    let recipe = flush(wall, turn, copy, cut);
+    let t = tangent(wall);
+    let lean = if cut { -t } else { t };
+    // A block whose walls would meet below the top ends in a ridge or a point.
+    let height = if lean > 0.0 {
+        8.0_f64.min(5.0 / lean)
+    } else {
+        8.0
+    };
+    let block = integral(|z| (10.0 - 2.0 * lean * z).powi(2), height);
+    let wedge = 4.0 * 18.0 * Rational::parse(wall).unwrap().to_f64_nearest().to_radians();
+    prove(
+        &format!("flush {wall} {turn} {copy:?} {cut}"),
+        &recipe,
+        if cut { block - wedge } else { block + wedge },
+    );
+}
+
+#[test]
+fn a_wedge_turned_flush_to_a_wall_joins_and_cuts_it() {
+    for angle in ["1", "3", "18", "20", "36"] {
+        for cut in [false, true] {
+            flush_is_one_solid(angle, angle, None, cut);
+        }
+    }
+}
+
+#[test]
+fn angles_that_match_only_as_a_sum_meet_flush() {
+    for (wall, turn, copy) in [("20", "13", "7"), ("3", "2", "1"), ("18", "11", "7")] {
+        for cut in [false, true] {
+            flush_is_one_solid(wall, turn, Some(copy), cut);
+        }
+    }
+}
+
+/// Bosses with 3 degree walls standing on a ring round an axis.
+#[test]
+fn rings_of_sloped_bosses_join_their_disc() {
+    for (count, angle) in [(3, "120"), (10, "36"), (20, "18")] {
+        let value = json!({"format":"catallax-recipe/6","name":"ring","result":"u","steps":[
+            {"id":"ds","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[circle("30")]},
+            {"id":"d","op":"extrude","profile":"ds","distance":"4"},
+            {"id":"bs","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["22","0","4"]},
+             "loops":[rounded(3, 2, 1)]},
+            {"id":"b","op":"extrude_tapered","profile":"bs","distance":"5","angle":"3"},
+            {"id":"p","op":"pattern","body":"b","layout":{"circular":{
+                "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"count":count,"angle":angle}}},
+            {"id":"u","op":"boolean","kind":"union","target":"d","tool":"p"}]});
+        let recipe = Recipe::parse(&value.to_string()).unwrap();
+        let expected =
+            PI * 900.0 * 4.0 + f64::from(count) * rounded_volume(3.0, 2.0, 1.0, 5.0, tangent("3"));
+        prove(&format!("ring {count}"), &recipe, expected);
+    }
+}
+
+/// Whatever leaves two faces a hair apart, the answer is one solid or a
+/// refusal by name, never two solids without a word.
+#[test]
+fn faces_a_hair_apart_never_leave_two_solids() {
+    // A second block whose side is tilted by a sketch point off by `hair`.
+    let blocks = |hair: &str, kind: &str| {
+        let sketch = |id: &str, loop_: Value| {
+            json!({"id":id,"op":"sketch","loops":[loop_],
+                "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}})
+        };
+        let far = format!("{}", 10.0);
+        let value = json!({"format":"catallax-recipe/6","name":"hair","result":"u","steps":[
+            sketch("as", json!([line("s", "10", "0"), line("e", "10", "10"),
+                line("n", "0", "10"), line("w", "0", "0")])),
+            {"id":"a","op":"extrude","profile":"as","distance":"5"},
+            sketch("bs", json!([line("s", "20", "0"), line("e", "20", "10"),
+                line("n", hair, "10"), line("w", &far, "0")])),
+            {"id":"b","op":"extrude","profile":"bs","distance":"5"},
+            {"id":"u","op":"boolean","kind":kind,"target":"a","tool":"b"}]});
+        Recipe::parse(&value.to_string()).unwrap()
+    };
+    for hair in ["10.0000000001", "10.0000000000000000001"] {
+        match evaluate(&blocks(hair, "union"), &mut Decider::default()) {
+            Ok(built) => assert_eq!(built.model.counts(built.result).lumps, 1, "{hair}"),
+            Err(BuildError::Geometry { refusal, .. }) => {
+                assert_eq!(refusal.code, catallax_boolean::NEAR_MISS, "{refusal}");
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    // A gap somebody can mean stays a gap.
+    let built = evaluate(&blocks("10.001", "union"), &mut Decider::default()).unwrap();
+    assert_eq!(
+        built.model.counts(built.result).lumps,
+        1,
+        "they share an edge line"
+    );
+    // A pin a hair smaller than the ring it stands in.
+    let pin = |radius: &str| {
+        let value = json!({"format":"catallax-recipe/6","name":"pin","result":"u","steps":[
+            {"id":"rs","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[circle("9"), [{"kind":"circle","id":"bore","centre":["0","0"],"radius":"4"}]]},
+            {"id":"r","op":"extrude","profile":"rs","distance":"5"},
+            {"id":"ps","op":"sketch","plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[circle(radius)]},
+            {"id":"p","op":"extrude","profile":"ps","distance":"5"},
+            {"id":"u","op":"boolean","kind":"union","target":"r","tool":"p"}]});
+        evaluate(
+            &Recipe::parse(&value.to_string()).unwrap(),
+            &mut Decider::default(),
+        )
+    };
+    match pin("3.9999999999999999") {
+        Err(BuildError::Geometry { refusal, .. }) => {
+            assert_eq!(refusal.code, catallax_boolean::NEAR_MISS, "{refusal}");
+        }
+        other => panic!(
+            "{:?}",
+            other.map(|built| built.model.counts(built.result).lumps)
+        ),
+    }
+    let clear = pin("3.99").unwrap();
+    assert_eq!(clear.model.counts(clear.result).lumps, 2);
+}
+
 #[test]
 fn a_recipe_lists_the_angles_it_does_not_build_as_asked() {
     let hole = |tip: &str, sink: &str| {
@@ -252,13 +407,39 @@ fn a_recipe_lists_the_angles_it_does_not_build_as_asked() {
         Recipe::parse(&value.to_string()).unwrap()
     };
     let dec = &mut Decider::default();
-    assert!(built_slopes(&hole("120", "90"), dec).unwrap().is_empty());
-    let slopes = built_slopes(&hole("118", "82"), dec).unwrap();
-    let asked: Vec<_> = slopes.iter().map(|s| s.asked_degrees.to_string()).collect();
+    let mut built = |recipe: &Recipe| {
+        AnglePlan::of(recipe, dec)
+            .unwrap()
+            .built(recipe, dec)
+            .unwrap()
+    };
+    assert!(built(&hole("120", "90")).is_empty());
+    let angles = built(&hole("118", "82"));
+    let asked: Vec<_> = angles.iter().map(|s| s.asked_degrees.to_string()).collect();
     assert_eq!(asked, ["82", "118"]);
-    for slope in slopes {
-        assert_eq!(slope.step.as_str(), "hole");
-        assert!(slope.excess_degrees > Rational::zero());
-        assert!(slope.excess_degrees < slope.asked_degrees.mul_pow2(-53));
+    for angle in angles {
+        assert_eq!(angle.step.as_str(), "hole");
+        let [low, high] = angle.difference_degrees;
+        assert!(low.is_zero() && high > low && high < angle.asked_degrees.mul_pow2(-53));
+    }
+}
+
+/// A taper just short of 90 degrees is not built as a flat face.
+#[test]
+fn a_taper_short_of_a_quarter_turn_is_never_a_quarter_turn() {
+    let mut part = Part::new("89.99999999999999");
+    part.tool(
+        "",
+        ["0", "0", "0"],
+        circle("15"),
+        "0.00000000000000000000000000001",
+    );
+    match evaluate(&part.recipe(), &mut Decider::default()) {
+        Ok(_) => {}
+        Err(BuildError::Geometry { refusal, .. }) => {
+            assert_ne!(refusal.code, "numbers.division-by-zero");
+            assert_ne!(refusal.code, "draft.unsupported-neutral-orientation");
+        }
+        Err(error) => panic!("{error}"),
     }
 }

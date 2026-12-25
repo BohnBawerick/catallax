@@ -2,7 +2,6 @@
 
 use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, Outcome, Rational, Real, Refusal, Sign, StrictSign,
-    WallSlope,
 };
 use catallax_recipe::{
     HoleDepth, HoleHead, HolePart, HolePlacement, HoleTip, Origin, Role, StepId,
@@ -139,14 +138,15 @@ pub fn validate(
     Ok(())
 }
 
-fn slope(angle: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
+fn slope(angle: &Rational, angles: &crate::AnglePlan, dec: &mut Decider) -> Result<Real, Refusal> {
     angle_range(angle)?;
-    let half = angle.mul_pow2(-1);
-    WallSlope::new(&half, dec)?.tangent(dec)
+    angles.angle(&angle.mul_pow2(-1), dec)?.tangent(dec)
 }
 
 impl HoleTool {
-    /// Compiles the recipe definition without constructing topology.
+    /// Compiles the recipe definition without constructing topology. `angles`
+    /// is the plan of the recipe the hole belongs to.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         at: &HolePlacement,
         diameter: &Rational,
@@ -154,11 +154,12 @@ impl HoleTool {
         tip: &HoleTip,
         head: Option<&HoleHead>,
         bound: &Rational,
+        angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         validate(diameter, depth, tip, head)?;
         let tip_slope = match (depth, tip) {
-            (HoleDepth::Blind(_), HoleTip::Cone(a)) => Some(slope(a.value(), dec)?),
+            (HoleDepth::Blind(_), HoleTip::Cone(a)) => Some(slope(a.value(), angles, dec)?),
             _ => None,
         };
         let half = Rational::from_ratio(1, 2).expect("fixed denominator");
@@ -189,7 +190,7 @@ impl HoleTool {
                         "head diameter must exceed the main diameter",
                     ));
                 }
-                let k = slope(angle.value(), dec)?;
+                let k = slope(angle.value(), angles, dec)?;
                 let entry = Real::from(d.value() * &half);
                 let h = &(&entry - &r) / &k;
                 (entry, h, Some(k))

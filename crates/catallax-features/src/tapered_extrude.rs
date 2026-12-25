@@ -1,7 +1,7 @@
 //! Tapered extrusion through the existing exact draft support arrangement.
 
 use crate::{Profile, draft::DraftDefinition};
-use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Angle, Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{FaceRef, Role, StepId};
 use catallax_shapes::{Plane, RVector3};
 use catallax_topology::{BodyId, Model};
@@ -19,10 +19,10 @@ pub fn extrude_tapered(
     profile: &Profile,
     step: &StepId,
     distance: &Rational,
-    angle_degrees: &Rational,
+    angle: &Angle,
     dec: &mut Decider,
 ) -> Result<BodyId, Refusal> {
-    with_radius(model, profile, step, distance, angle_degrees, dec).map(|(body, _)| body)
+    with_radius(model, profile, step, distance, angle, dec).map(|(body, _)| body)
 }
 
 /// Where the draft arrangement refuses an outline of lines and circular
@@ -33,12 +33,12 @@ pub(crate) fn with_radius(
     profile: &Profile,
     step: &StepId,
     distance: &Rational,
-    angle_degrees: &Rational,
+    angle: &Angle,
     dec: &mut Decider,
 ) -> Result<(BodyId, Rational), Refusal> {
-    match drafted(model, profile, step, distance, angle_degrees, dec) {
+    match drafted(model, profile, step, distance, angle, dec) {
         Err(error) if error.code == "draft.unsupported-arrangement" => {
-            let definition = definition(profile, distance, angle_degrees, dec)?;
+            let definition = definition(profile, distance, angle, dec)?;
             let Some(body) = arcs::build(model, profile, step, distance, &definition, dec)? else {
                 return Err(error);
             };
@@ -56,7 +56,7 @@ pub(crate) fn with_radius(
 fn definition(
     profile: &Profile,
     distance: &Rational,
-    angle_degrees: &Rational,
+    angle: &Angle,
     dec: &mut Decider,
 ) -> Result<DraftDefinition, Refusal> {
     let normal = profile
@@ -78,7 +78,7 @@ fn definition(
                 &RVector3::new(Rational::one(), Rational::zero(), Rational::zero()).to_real(),
             ),
         },
-        angle_degrees,
+        angle,
         dec,
     )
 }
@@ -88,12 +88,12 @@ fn drafted(
     profile: &Profile,
     step: &StepId,
     distance: &Rational,
-    angle_degrees: &Rational,
+    angle: &Angle,
     dec: &mut Decider,
 ) -> Result<(BodyId, Rational), Refusal> {
-    let definition = definition(profile, distance, angle_degrees, dec)?;
+    let definition = definition(profile, distance, angle, dec)?;
     let body = crate::extrude::extrude_with_decider(model, profile, step, distance, None, dec)?;
-    if angle_degrees.is_zero() || profile.is_empty() {
+    if angle.asked_degrees().is_zero() || profile.is_empty() {
         return Ok((
             body,
             crate::evaluate::profile_radius(profile) + distance.abs(),
@@ -117,7 +117,7 @@ fn drafted(
     match crate::draft_build::build(model, body, &selected, &definition, None, step, dec) {
         Ok((body, _, radius)) => Ok((body, radius)),
         Err(error) if error.code == "draft.unsupported-arrangement" => {
-            with_holes(model, profile, step, distance, angle_degrees, dec)?.ok_or(error)
+            with_holes(model, profile, step, distance, angle, dec)?.ok_or(error)
         }
         Err(error) => Err(error),
     }
@@ -131,7 +131,7 @@ fn with_holes(
     profile: &Profile,
     step: &StepId,
     distance: &Rational,
-    angle_degrees: &Rational,
+    angle: &Angle,
     dec: &mut Decider,
 ) -> Result<Option<(BodyId, Rational)>, Refusal> {
     if profile.loops.iter().any(|boundary| boundary.depth > 1)
@@ -139,20 +139,13 @@ fn with_holes(
     {
         return Ok(None);
     }
-    let (outer, radius) = drafted(
-        model,
-        &profile.loops_at(0),
-        step,
-        distance,
-        angle_degrees,
-        dec,
-    )?;
+    let (outer, radius) = drafted(model, &profile.loops_at(0), step, distance, angle, dec)?;
     let (holes, _) = drafted(
         model,
         &profile.loops_at(1),
         step,
         distance,
-        &-angle_degrees,
+        &angle.reversed(),
         dec,
     )?;
     let body =

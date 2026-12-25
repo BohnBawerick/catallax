@@ -77,10 +77,12 @@ pub fn check_face_profile(pose: &Pose, dec: &mut Decider) -> Result<(), Refusal>
     }
 }
 
-/// Exact placement of one body-pattern copy, including copy zero.
+/// Exact placement of one body-pattern copy, including copy zero. `angles` is
+/// the plan of the recipe the pattern belongs to.
 pub fn pattern_placement(
     layout: &PatternLayout,
     instance: u32,
+    angles: &crate::AnglePlan,
     dec: &mut Decider,
 ) -> Result<Isometry, Refusal> {
     if layout.count() == 0 {
@@ -104,10 +106,11 @@ pub fn pattern_placement(
         PatternLayout::Circular { axis, angle, .. } => {
             let [x, y, z] = axis.point.0.each_ref().map(|v| v.value().clone());
             let [dx, dy, dz] = axis.direction.0.each_ref().map(|v| v.value().clone());
-            Isometry::around_axis(
+            let turn = angles.angle(angle.value(), dec)?.times(i64::from(instance));
+            Isometry::turning(
                 &RPoint3::new(x, y, z),
                 &RVector3::new(dx, dy, dz),
-                &(angle.value() * &n),
+                &turn,
                 dec,
             )
         }

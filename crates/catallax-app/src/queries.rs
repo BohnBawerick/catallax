@@ -513,10 +513,16 @@ pub fn body_relation(
         let floor = if apart {
             None
         } else {
-            unless_spent(|| {
+            // Frames that prove no gap give their work back, so every pair
+            // the Boolean decides keeps its answer at any allowance.
+            let found = catallax_numbers::refund_on_refusal(|| {
                 separation::separation(model, &mut model.clone(), first, second, false, dec)
-            })
-            .unwrap_or(Ok(None))?
+                    .ok()
+                    .flatten()
+                    .ok_or(())
+            });
+            dec.check_deadline()?;
+            found.ok()
         };
         let overlap = if apart || floor.is_some() {
             let mut marks = model.body(first).marks.clone();

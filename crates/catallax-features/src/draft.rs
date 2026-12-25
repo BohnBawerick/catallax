@@ -3,7 +3,7 @@
 //! A support alone is not a drafted solid. The arrangement builder must retain
 //! its nappe, material orientation, trims and neutral-connected components.
 
-use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign, WallSlope};
+use catallax_numbers::{Angle, Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign};
 use catallax_shapes::{Cone, Plane, Point3, Surface, Vector3};
 
 /// Exact hollow axial cells and finite oblique radial-separation bounds.
@@ -103,7 +103,7 @@ pub struct DraftDefinition {
     pub pull: Vector3,
     /// The authored neutral plane, never replaced with an axial section.
     pub neutral: Plane,
-    /// Sine of the wall's slope, the [`WallSlope`] of the authored degrees.
+    /// Sine of the wall's slope, as the recipe's angle plan builds it.
     pub sine: Real,
     /// Cosine of the wall's slope.
     pub cosine: Real,
@@ -123,10 +123,10 @@ impl DraftDefinition {
     pub fn new(
         pull: Vector3,
         neutral: Plane,
-        angle: &Rational,
+        angle: &Angle,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        if angle.abs() >= Rational::from_i64(90) {
+        if angle.asked_degrees().abs() >= Rational::from_i64(90) {
             return Err(Refusal::new(
                 "draft.angle",
                 "draft angle must lie strictly between -90 and 90 degrees",
@@ -144,12 +144,12 @@ impl DraftDefinition {
                 "neutral plane normal must be nonzero",
             ));
         }
-        let slope = WallSlope::new(angle, dec)?;
+        let [sine, cosine] = angle.sin_cos(dec)?;
         Ok(Self {
             pull: unit(&pull, dec)?,
             neutral,
-            sine: slope.sine().clone(),
-            cosine: slope.cosine().clone(),
+            sine,
+            cosine,
         })
     }
 

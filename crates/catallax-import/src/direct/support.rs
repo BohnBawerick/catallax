@@ -94,7 +94,7 @@ fn turned_plane(
     if square.is_zero() {
         return Err(bad("direct.turn-axis", "the turning axis has no direction"));
     }
-    let [sine, cosine] = catallax_numbers::sin_cos_degrees(&turn.angle_degrees, dec)?;
+    let [sine, cosine] = catallax_numbers::Angle::near(&turn.angle_degrees, dec)?.sin_cos(dec)?;
     let length = Real::from(square.clone()).sqrt();
     let versine = &Real::one() - &cosine;
     // Rodrigues' formula with an axis of any length.

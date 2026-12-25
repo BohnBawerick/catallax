@@ -274,10 +274,10 @@ impl Context {
         profile: &crate::Profile,
         step: &StepId,
         distance: &Rational,
-        angle: &Rational,
+        angle: &catallax_numbers::Angle,
         dec: &mut Decider,
     ) -> Result<(BodyId, Rational), Refusal> {
-        let [sine, cosine] = catallax_numbers::sin_cos_degrees(angle, dec)?;
+        let [sine, cosine] = angle.sin_cos(dec)?;
         // Real::to_f64 reads a coarse stored interval; enclose the tangent.
         let slope = dec
             .enclose_at(&(&sine / &cosine), 128)?

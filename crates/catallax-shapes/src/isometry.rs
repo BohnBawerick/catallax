@@ -4,7 +4,7 @@ use crate::{
     Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line, Plane, Point3, Pose, RPoint3,
     RVector3, Rotation, Sphere, Surface, Torus, TorusSheet, Vector3,
 };
-use catallax_numbers::{Decider, Rational, Real, Refusal, sin_cos_degrees};
+use catallax_numbers::{Angle, Decider, Rational, Real, Refusal};
 
 /// An orthogonal affine map. Constructors establish orthogonality without fitting.
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
@@ -44,13 +44,23 @@ impl Isometry {
         angle: &Rational,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        Self::turning(point, direction, &Angle::exact(angle), dec)
+    }
+
+    /// Rotation by a built angle about a rational axis.
+    pub fn turning(
+        point: &RPoint3,
+        direction: &RVector3,
+        angle: &Angle,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         if direction.is_zero() {
             return Err(Refusal::new(
                 "pattern.zero-axis",
                 "circular pattern axis must not be zero",
             ));
         }
-        let [s, c] = sin_cos_degrees(angle, dec)?;
+        let [s, c] = angle.sin_cos(dec)?;
         let norm = direction.norm_squared();
         let root = Real::from(norm.clone()).sqrt();
         let root = dec.rational_value(&root)?.map(Real::from).unwrap_or(root);

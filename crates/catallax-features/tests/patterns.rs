@@ -105,6 +105,7 @@ fn circular_uses_incremental_angle_and_a_non_origin_nonunit_axis() {
                 _ => unreachable!(),
             },
             k,
+            &catallax_features::AnglePlan::default(),
             &mut Decider::default(),
         )
         .unwrap();
@@ -296,6 +297,7 @@ fn curved_copies_retain_source_supports_mass_names_and_step_bytes() {
                         catallax_features::pattern_placement(
                             layout,
                             instance,
+                            &catallax_features::AnglePlan::default(),
                             &mut Decider::default(),
                         )
                         .unwrap()
@@ -375,8 +377,13 @@ fn p5_countersink_body_pattern_builds_with_each_copy_named() {
         _ => unreachable!(),
     };
     for instance in 0..4 {
-        let placement =
-            catallax_features::pattern_placement(map, instance, &mut Decider::default()).unwrap();
+        let placement = catallax_features::pattern_placement(
+            map,
+            instance,
+            &catallax_features::AnglePlan::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
         for face in built.model.faces_of_body(source) {
             let origins = built
                 .model

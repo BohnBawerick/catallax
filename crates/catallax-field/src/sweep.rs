@@ -266,7 +266,7 @@ impl Plan {
                     point: centre.clone(),
                     direction: axis.clone(),
                 },
-                &Rational::from_i64(angle),
+                &catallax_numbers::Angle::exact(&Rational::from_i64(angle)),
                 dec,
             )?;
             let sectors = built

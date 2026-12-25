@@ -36,8 +36,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod angle_plan;
 mod boolean_tolerant;
-mod built_slope;
 mod certified;
 /// Exact setback definitions retained beside their topology.
 pub mod chamfer;
@@ -121,7 +121,7 @@ mod tapered_extrude;
 mod tapered_fit;
 mod wrap;
 
-pub use built_slope::{BuiltSlope, built_slopes};
+pub use angle_plan::{AnglePlan, BuiltAngle};
 pub use certified::{
     BodyCertificate, CertificateKey, CertifiedBuilt, EnvelopeRegion, JunctionCertificate,
     PrismTarget, SaddleRegion, SphereBandRegion, certify_junction,

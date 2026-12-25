@@ -59,15 +59,16 @@ mod rational;
 mod real;
 mod real_poly;
 mod real_poly_roots;
-mod slope;
 mod structure;
 mod system;
 mod tower;
 mod trace;
+mod turn;
 mod watch;
 pub use trace::{
     OperationEntry, OperationSpan, record_operation_path, wall_clock_start, with_operation_log,
 };
+pub use turn::Angle;
 #[cfg(feature = "work-span")]
 pub mod work_span;
 
@@ -104,6 +105,5 @@ pub use poly::{MPoly, Monomial, UPoly};
 pub use rational::Rational;
 pub use real::Real;
 pub use real_poly::RealPoly;
-pub use slope::WallSlope;
 pub use system::{BoxRoots, IsolatedRoot, PolySystem, RootBox};
 pub use watch::Watch;

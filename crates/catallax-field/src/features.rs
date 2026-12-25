@@ -728,9 +728,10 @@ impl Feature {
         profile: &Profile,
         step: &StepId,
         axis: &Axis,
-        angle: &Rational,
+        turn: &catallax_numbers::Angle,
         dec: &mut Decider,
     ) -> Result<Option<(Self, Vec<Face>)>, Refusal> {
+        let angle = turn.asked_degrees();
         if angle.sign() != Sign::Positive || *angle > Rational::from_i64(360) {
             return Err(bad("revolve.angle"));
         }
@@ -835,7 +836,7 @@ impl Feature {
                 return Err(bad("boolean.self-touching-shell"));
             }
         }
-        let angle = Angle::new(angle, dec)?;
+        let angle = Angle::new(turn, dec)?;
         let mut faces = Vec::new();
         let mut merge_caps = Vec::new();
         for (index, edges) in profile.loops.iter().enumerate() {

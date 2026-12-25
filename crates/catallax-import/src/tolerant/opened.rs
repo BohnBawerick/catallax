@@ -5,7 +5,7 @@ use catallax_numbers::{
     Decider, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
     optional_work, with_operation_budget,
 };
-use catallax_recipe::StepId;
+use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -244,7 +244,10 @@ impl OpenedStep {
     /// Save immutable source identity and the existing versioned controls.
     /// Reopen reruns admission/healing; no healed-body codec is introduced.
     pub fn saved_controls(&self) -> super::ToleranceRecord {
-        self.source.record()
+        super::ToleranceRecord {
+            pose: self.parsed_source().and_then(ParsedStep::pose).cloned(),
+            ..self.source.record()
+        }
     }
     /// Access one body's actual representation without an implicit promotion.
     pub fn body(&self, index: usize) -> Option<BodyView<'_>> {
@@ -478,9 +481,25 @@ pub fn open_step(
     options: ToleranceOptions,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
+    let pose = Pose::identity();
+    open_step_placed(bytes, expected_sha256, step, options, &pose, dec)
+}
+
+/// [`open_step`] with the file moved by `pose`, in millimetres, before any
+/// body is read. Every view, measurement, edit and export of the result then
+/// has the placed body. The identity gives exactly what [`open_step`] gives.
+pub fn open_step_placed(
+    bytes: &[u8],
+    expected_sha256: &str,
+    step: &StepId,
+    options: ToleranceOptions,
+    pose: &Pose,
+    dec: &mut Decider,
+) -> Result<OpenedStep, Error> {
     let _verdicts = crate::intersect::verdict_scope();
     let before = current_operation_work().used;
-    let (parsed, source, angles) = admission::prepare(bytes, expected_sha256, options, dec)?;
+    let (parsed, source, angles) =
+        admission::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
     let read_work_used = current_operation_work().used.saturating_sub(before);
     open_prepared(step, parsed, source, angles, read_work_used, dec)
 }
@@ -1662,8 +1681,9 @@ pub fn reopen(
         initial_mm: parse(&controls.initial_mm)?,
         maximum_mm: parse(&controls.maximum_mm)?,
     };
+    let pose = controls.pose.clone().unwrap_or_else(Pose::identity);
     let (parsed, source, angles) =
-        admission::prepare(bytes, &controls.source_sha256, options, dec)?;
+        admission::prepare_placed(bytes, &controls.source_sha256, options, &pose, dec)?;
     if source.bodies.len() != controls.bodies.len()
         || source
             .bodies

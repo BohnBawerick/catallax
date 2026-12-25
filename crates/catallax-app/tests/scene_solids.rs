@@ -6,8 +6,12 @@ use catallax_app::scene::{
     SurfaceKind, solid_from_mesh, solids_from_brep_array,
 };
 use catallax_features::{Built, ImportFiles, evaluate, evaluate_with_files};
+use catallax_import::tolerant::opened::{BodyView, open_step_placed};
 use catallax_measure::{Accuracy, volume};
-use catallax_mesh::{MeshOptions, mesh_body};
+use catallax_mesh::{
+    MeshOptions, PreviewOptions, mesh_body, preview_mesh_body, preview_numerical_body,
+    preview_tolerant_body,
+};
 use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
@@ -462,6 +466,147 @@ fn the_pose_puts_a_turned_part_back() {
     let tip = [tip[0] + 1.0 / 3.0, tip[1] + 2.0, tip[2] + 3.0];
     let apart = |p: [f64; 3]| (0..3).map(|i| (p[i] - tip[i]).abs()).fold(0.0, f64::max);
     assert!(apart(placed) < 1e-4 && apart(apex.unwrap()) > 1.0);
+}
+
+/// The volume and centroid of a closed set of triangles.
+fn bulk(triangles: impl Iterator<Item = [[f64; 3]; 3]>) -> (f64, [f64; 3]) {
+    let (mut volume, mut moment) = (0.0, [0.0; 3]);
+    for [a, b, c] in triangles {
+        let part = (a[0] * (b[1] * c[2] - b[2] * c[1])
+            + a[1] * (b[2] * c[0] - b[0] * c[2])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            / 6.0;
+        volume += part;
+        for i in 0..3 {
+            moment[i] += part * (a[i] + b[i] + c[i]) / 4.0;
+        }
+    }
+    (volume, moment.map(|m| m / volume))
+}
+
+fn drawn(view: Option<BodyView<'_>>) -> (f64, [f64; 3]) {
+    let options = PreviewOptions {
+        chord_tolerance: catallax_numbers::Rational::parse("0.01").unwrap(),
+        angular_deviation: None,
+        max_vertices: 200_000,
+    };
+    let dec = &mut Decider::default();
+    match view {
+        Some(BodyView::Certified { model, body }) => {
+            let mesh = preview_mesh_body(model, body, &options, dec).unwrap();
+            let corner = |v: usize| mesh.positions[v];
+            bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
+        }
+        Some(BodyView::Numerical(body)) => {
+            let mesh = preview_numerical_body(body, &options, dec).unwrap();
+            let corner = |v: usize| mesh.positions[v];
+            bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
+        }
+        Some(BodyView::Tolerant { import, body }) => {
+            let mesh = preview_tolerant_body(import, body, &options, dec).unwrap();
+            let corner = |v: usize| mesh.positions[v];
+            bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
+        }
+        _ => panic!("the part opens as a solid"),
+    }
+}
+
+/// A part opened by itself is where its mesh is, turned as it is, and is written
+/// and read back there.
+#[test]
+fn a_turned_part_opens_where_its_mesh_is() {
+    let pose = |shift: [&str; 3]| json!({"rotation": ["5", "1", "2", "3"], "translation": shift});
+    let turned = pose(["1/3", "2", "3"]);
+    // Across the first axis and 20 mm up it: the turn above, then a quarter turn.
+    let across =
+        json!({"rotation": ["4", "6", "5", "1"], "translation": ["41/3", "118/39", "697/39"]});
+    let boss = [
+        cylinder("a", "10", "40", turned.clone()),
+        cylinder("b", "4", "30", across),
+        boolean("c", "union", "a", "b"),
+    ];
+    let source = evaluate(&recipe(&boss), &mut Decider::default()).unwrap();
+    let mut hollow = scene_mesh(&evaluate(&recipe(&boss[..1]), &mut Decider::default()).unwrap());
+    let mut core = scene_mesh(&evaluate(&recipe(&boss[..1]), &mut Decider::default()).unwrap());
+    // The same drum at half its size about its middle, turned inside out.
+    let (_, middle) = bulk(hollow.1.iter().map(|t| t.map(|v| hollow.0[v as usize])));
+    for p in &mut core.0 {
+        *p = std::array::from_fn(|i| 0.5 * (p[i] + middle[i]));
+    }
+    for t in &mut core.1 {
+        t.swap(1, 2);
+    }
+    join(&mut hollow, core, [0.0; 3]);
+
+    // The boss opens within a tolerance and the hollow drum exactly.
+    for (mesh, features) in [(scene_mesh(&source), false), (hollow, true)] {
+        let solid = solid(&mesh, 1000.0).unwrap();
+        assert_eq!(
+            (solid.kind, solid.takes_features),
+            (SolidFile::Step, features)
+        );
+        assert!(solid.pose != catallax_recipe::Pose::identity());
+        let open = |file: &[u8], pose: &catallax_recipe::Pose| {
+            let step = catallax_recipe::StepId::new("part").unwrap();
+            let sha256 = catallax_import::sha256_hex(file);
+            let options = Default::default();
+            open_step_placed(file, &sha256, &step, options, pose, &mut Decider::default()).unwrap()
+        };
+        let want = bulk(
+            mesh.1
+                .iter()
+                .map(|t| t.map(|v| mesh.0[v as usize].map(|x| 1000.0 * x))),
+        );
+        let near = |found: (f64, [f64; 3]), volume: f64| {
+            let apart = (0..3)
+                .map(|i| (found.1[i] - want.1[i]).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                (found.0 / volume - 1.0).abs() < 5e-3 && apart < 0.05,
+                "{found:?} for {want:?}"
+            );
+        };
+        let opened = open(&solid.file, &solid.pose);
+        near(drawn(opened.body(0)), want.0);
+        let written = opened
+            .export_step_document(&mut Decider::default())
+            .unwrap();
+        near(
+            drawn(open(written.bytes(), &catallax_recipe::Pose::identity()).body(0)),
+            want.0,
+        );
+    }
+}
+
+/// A flat part names its faces too, and says which triangles each replaced, so
+/// a colour on them can follow.
+#[test]
+fn a_flat_part_says_which_triangles_make_each_face() {
+    let mesh = box_mesh([40.0, 30.0, 20.0]);
+    let solid = solid(&mesh, 1.0).unwrap();
+    assert_eq!(solid.kind, SolidFile::Mesh);
+    let built = import(&solid, &[]);
+    let named: Vec<String> = built
+        .model
+        .faces_of_body(built.result)
+        .iter()
+        .map(|face| match &built.model.face_origins(*face)[0].role {
+            catallax_recipe::Role::Imported { key } => key.clone(),
+            role => panic!("{role:?}"),
+        })
+        .collect();
+    let keys: Vec<String> = solid.faces.iter().map(|f| f.key.clone()).collect();
+    assert_eq!(keys, named);
+    let triangles: Vec<&[u32]> = solid.faces.iter().map(|f| &f.triangles[..]).collect();
+    assert_eq!(
+        triangles,
+        [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9], [10, 11]]
+    );
+    let catallax_app::scene::FittedSurface::Plane { origin, normal } = solid.faces[1].surface
+    else {
+        panic!("a flat face is a plane");
+    };
+    assert_eq!((origin[2], normal), (20.0, [0.0, 0.0, 1.0]));
 }
 
 #[test]

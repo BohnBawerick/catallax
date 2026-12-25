@@ -457,8 +457,7 @@ impl PlainCurve {
                 [point, slope]
             }
             CurveForm::Spline(knots, controls) => {
-                let [low, high] = knots.domain();
-                let t = rules::held(rules::over_the_start([low, high], t), [low, high]);
+                let t = rules::over_the_start(knots.domain(), t);
                 let span = knots.span(t);
                 let [values, slopes] = knots.basis(span, t);
                 let mut sums = [[0.0; 4]; 2];

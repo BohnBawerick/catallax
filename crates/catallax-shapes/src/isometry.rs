@@ -15,6 +15,21 @@ pub struct Isometry {
     reversing: bool,
 }
 
+/// The sum of these products, without those that have a rational zero factor.
+///
+/// An algebraic number times zero is a zero only a decision can see. Leaving it
+/// out keeps what a turn does not move, such as directions along its axis,
+/// rational. Matrix entries and coordinates are defined, so nothing is hidden.
+fn sum_products<'a>(terms: impl IntoIterator<Item = (&'a Real, &'a Real)>) -> Real {
+    let zero = |value: &Real| value.rational_ref().is_some_and(Rational::is_zero);
+    terms
+        .into_iter()
+        .filter(|(a, b)| !zero(a) && !zero(b))
+        .map(|(a, b)| a * b)
+        .reduce(|sum, product| sum + product)
+        .unwrap_or_else(Real::zero)
+}
+
 impl From<&Pose> for Isometry {
     fn from(pose: &Pose) -> Self {
         Self {
@@ -153,9 +168,7 @@ impl Isometry {
             });
             return Vector3::new(x.into(), y.into(), z.into());
         }
-        let row = |i: usize| {
-            &self.matrix[i][0] * &v.x + &self.matrix[i][1] * &v.y + &self.matrix[i][2] * &v.z
-        };
+        let row = |i: usize| sum_products(self.matrix[i].iter().zip([&v.x, &v.y, &v.z]));
         Vector3::new(row(0), row(1), row(2))
     }
 
@@ -197,9 +210,7 @@ impl Isometry {
         Self {
             matrix: std::array::from_fn(|i| {
                 std::array::from_fn(|j| {
-                    (0..3).fold(Real::zero(), |sum, k| {
-                        sum + &next.matrix[i][k] * &self.matrix[k][j]
-                    })
+                    sum_products((0..3).map(|k| (&next.matrix[i][k], &self.matrix[k][j])))
                 })
             }),
             translation: next.apply_vector(&self.translation).plus(&next.translation),

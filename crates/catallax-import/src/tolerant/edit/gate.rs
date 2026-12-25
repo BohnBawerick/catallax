@@ -346,12 +346,40 @@ fn copies(
                 let [low, high] = flat.range().unwrap_or(between);
                 let from = |p: V, s: f64, meter: &mut Meter| dist(p, space.point(s, meter).0);
                 let mut worst: (f64, V) = (0.0, [0.0; 3]);
+                let mut before: Option<([f64; 2], V)> = None;
                 for k in 0..=12 {
                     let t = low + (high - low) * f64::from(k) / 12.0;
-                    let p = surface.point(flat.at(t), &mut meter);
+                    let uv = flat.at(t);
+                    let p = surface.point(uv, &mut meter);
                     if p.iter().any(|x| !x.is_finite()) {
                         continue;
                     }
+                    // A copy goes on as its edge does. One that jumps to
+                    // another turn of its surface, as to the far side of a
+                    // seam, still names the same points of space, and a
+                    // reader that follows it in the parameters is led across
+                    // the whole face. So the way it goes in the parameters,
+                    // in millimetres, is no more than a few times the way
+                    // between its two points.
+                    if let Some((last, q)) = before {
+                        let mut way = 0.0;
+                        for i in 0..2 {
+                            let step = 1e-6 * (1.0 + last[i].abs());
+                            let mut beside = last;
+                            beside[i] += step;
+                            let r = surface.point(beside, &mut meter);
+                            if r.iter().all(|x| x.is_finite()) {
+                                way += ((uv[i] - last[i]) * dist(q, r) / step).powi(2);
+                            }
+                        }
+                        if way.sqrt() > 4.0 * dist(q, p) + allow {
+                            return Err(failed(format!(
+                                "a boundary of a face is written with a jump in the parameters of its surface near {}",
+                                place(p)
+                            )));
+                        }
+                    }
+                    before = Some((uv, p));
                     let mut off = from(p, t, &mut meter);
                     if off > allow {
                         // A copy may run at another speed than its edge, or

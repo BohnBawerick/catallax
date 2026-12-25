@@ -1435,7 +1435,7 @@ An imported part whose file gives it no exact model still takes the steps after 
 
 **What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `mirror` and `pattern`, one after another. Split, shell, offset, thicken and draft refuse with `features.tolerant-input`.
 
-**The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap measured between an edge or corner and its faces, at four points in every smooth piece of the edge, with a tenth more. It is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. Faces keep their origins.
+**The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap measured between an edge or corner and its faces, at four points in every smooth piece of the edge, with a tenth more. It is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. A face that goes round its surface or holds a pole of it is written cut open along a seam: its boundaries then close in the surface's own parameters, one of them goes round the face, and a reader that works in those parameters has nothing to add or to guess. Faces keep their origins.
 
 **What the steps decide by.** Two corners or edges closer than the sum of their tolerances and 0.000001 mm are one. Things that stay within 0.000002 mm of each other over a stretch have one contact there. Faces are exact surfaces and carry no tolerance: two that lie farther apart than that, but within the tolerance of a loose part, are not joined, and the step refuses. These are the contacts of two bodies and what a Boolean makes of them:
 
@@ -1446,7 +1446,8 @@ An imported part whose file gives it no exact model still takes the steps after 
 | edge in a face | The edge cuts the face where it runs from boundary to boundary. A piece with a free end separates nothing and is dropped. |
 | face on face, in one surface | The part they share is kept once, by a union on the same side and by a cut on opposite sides, and dropped otherwise. |
 | faces that cross | They are cut along the curve they share: a line, circle or ellipse where it is one, and otherwise a curve walked on both and fitted within 0.000002 mm. |
-| faces that touch at a point, along a line, round a circle, or over a strip or an area | No cut. Surfaces that go no deeper than 0.000002 mm into each other only touch. |
+| faces that touch at a point, along a line, round a circle, or over a strip or an area | No cut. Surfaces that keep within 0.000002 mm of each other all over a strip or an area only touch. So do two of which one goes into the other by less than the two bodies are known to: what their edges and faces are off by, and no less than 0.00000005 mm, half of the least any file states. Faces drawn to touch, as a rounded edge and its wall, miss by the last digits of their file and stay a touch. |
+| a face that goes into another by more than that, however little | Cut along the two curves they share, where the curves are more than 0.000016 mm apart. A bore that breaks through a wall by 0.0000001 mm opens it, by a slot about 0.0015 mm wide. Each edge that passes there goes through the other face twice and gets a corner on each curve. Between the two curves each face is on the other side of the other body from its parts beside them, and is placed by that. This holds where the shared curves are lines or circles. Other pairs still take a depth under 0.000002 mm for a touch. |
 | edges of two faces that touch, such as the rims of two holes, or of a hole and a wall | One corner, at the point where the two are nearest. A closed edge whose only corner is such a touch gets a second corner on its far side, so every boundary of a face is a simple loop and two boundaries meet only at a corner they share. |
 | a line of touch that is an edge of one face, such as the seam of a hole's wall | The other face is cut along it, and each wedge of material gets its own copy of the edge. |
 | faces whose shared curves cross each other or themselves, such as two bores of one size or a ball that touches the wall of a bore | A corner where both faces have one normal. The curves end there. |
@@ -1459,6 +1460,16 @@ A union joins the tool to the bodies of the part that it meets itself. The part'
 Two faces are in one surface when the same bound keeps every part of one of them within 0.000002 mm of the other. Points only ever show that they are not. Splines on the same knots are told from their controls.
 
 **What is refused and not guessed.** A curve two faces share that ends inside a face, crosses an edge where no corner was found, or leaves a corner too close to another to order them, refuses with `tolerant.section`. So do two faces whose distance stays unsettled after 400,000 parts. Every result is checked along lines through the parts of its faces, and through the point of each face nearest the middle of every face of the other body that can meet it, whatever the search found. It refuses with `tolerant.check` where it is not what the two bodies give, where no line tells, or where a part of a face has no point to put a line through. A hollow or a separate shell counts as inside or outside a shell of its body only when none of its faces runs through a face of that shell, and `tolerant.void` refuses a body whose shells do.
+
+**The written file is judged again.** After that check a Boolean's result is written as STEP, read back from the bytes, and that body is judged against the two bodies it was made from by code that uses nothing the Boolean recorded. It refuses with `tolerant.gate` and the place where:
+
+- a boundary does not close, passes a corner twice, or does not close in the parameters of its surface; no boundary of a face goes round it, or two do; a hole lies outside its face;
+- two boundaries of a face come within 0.0000005 mm of each other away from a corner they share, or cross between their corners;
+- an edge ends farther from its corner, or leaves its faces by more, than the file states;
+- an edge's copy in the parameters of a face is more than 0.001 mm from the edge, beyond what the file states;
+- a solid of the file is inside out or runs through itself, or the body is not what the operation gives, along lines through points of the two bodies' faces where a face of one is near a face of the other, and along lines through the box the two share.
+
+The rules for boundaries are those OpenCASCADE checks a face by. A result that this kernel reads as right and OpenCASCADE reads as another shape was what earlier checks let through, because they read the body in memory with the Boolean's own reader.
 
 A fillet or chamfer runs on from its edge to the next where the two go on smoothly, and stops at any corner sharper than that. OpenCASCADE goes on over corners of a few degrees. Its strip may break into a hollow behind the faces, which then opens. Where it would pass through any other face it refuses.
 

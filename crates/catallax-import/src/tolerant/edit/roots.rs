@@ -478,6 +478,53 @@ mod tests {
     use super::*;
     use crate::tolerant::edit::geom::{Frame, V};
 
+    /// A straight edge that goes into a round wall by more than the two bodies
+    /// are known to goes through it twice, however little that is: a few
+    /// thousandths apart for a depth of a ten millionth. One that goes in by
+    /// less, or is asked with no such depth, touches once.
+    #[test]
+    fn an_edge_that_dips_into_a_wall_goes_through_it_twice() {
+        let dec = &mut Decider::default();
+        let wall = Surface::Cylinder {
+            f: Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap(),
+            r: 3.0,
+        };
+        let edge = |deep: f64| Curve::Line {
+            o: [3.0 - deep, -1.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+        };
+        for deep in [1e-4, 1e-6, 1e-7] {
+            let hits = crossings_known_to(&edge(deep), [0.0, 2.0], &wall, 1e-6, 5e-8, dec).unwrap();
+            let through: Vec<f64> = hits.iter().filter(|h| h.through).map(|h| h.t).collect();
+            assert_eq!(through.len(), 2, "{deep:e}: {hits:?}");
+            // Half the way between them is where the edge leaves the wall, as
+            // near as corners are joined.
+            let half = (9.0 - (3.0 - deep) * (3.0 - deep)).sqrt();
+            assert!(
+                (through[0] - (1.0 - half)).abs() < 1e-6,
+                "{deep:e}: {through:?}"
+            );
+            assert!(
+                (through[1] - (1.0 + half)).abs() < 1e-6,
+                "{deep:e}: {through:?}"
+            );
+        }
+        for (deep, least) in [(1e-6, 1e-6), (1e-7, 1e-6), (3e-8, 5e-8), (0.0, 5e-8)] {
+            let hits =
+                crossings_known_to(&edge(deep), [0.0, 2.0], &wall, 1e-6, least, dec).unwrap();
+            assert!(
+                hits.iter().all(|h| !h.through) && !hits.is_empty(),
+                "{deep:e} {least:e}: {hits:?}"
+            );
+        }
+        // Asked as before, a dip within the tolerance is a touch.
+        let hits = crossings(&edge(1e-7), [0.0, 2.0], &wall, 1e-6, dec).unwrap();
+        assert!(
+            hits.iter().all(|h| !h.through) && !hits.is_empty(),
+            "{hits:?}"
+        );
+    }
+
     /// A circle that touches a wall, or lies in it, does not go through it,
     /// and one that dips a little under it does, at both places.
     #[test]

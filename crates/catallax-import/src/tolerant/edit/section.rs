@@ -1940,6 +1940,53 @@ mod tests {
         }
     }
 
+    /// A rod that goes into a flat wall by more than the two bodies are known
+    /// to shares two lines with it, however little that is, and the lines are
+    /// where the rod leaves the wall. One that goes in by less, reaches it, or
+    /// stays a hair off, touches it along one line and shares none.
+    #[test]
+    fn a_rod_into_a_wall_by_next_to_nothing_shares_two_lines() {
+        let dec = &mut Decider::default();
+        let rod = Surface::Cylinder {
+            f: axis([0.0; 3]),
+            r: 3.0,
+        };
+        let bounds = Bounds {
+            low: [-5.0; 3],
+            high: [5.0; 3],
+        };
+        for (deep, lines) in [
+            (1e-3, 2),
+            (1e-6, 2),
+            (1e-7, 2),
+            (4e-8, 0),
+            (0.0, 0),
+            (-1e-7, 0),
+        ] {
+            let wall =
+                Surface::Plane(Frame::new([3.0 - deep, 0.0, 0.0], [1.0, 0.0, 0.0], None).unwrap());
+            let shared = sections_known_to(&wall, &rod, &bounds, &[], KNOWN_TO, dec).unwrap();
+            assert_eq!(shared.curves.len(), lines, "{deep:e}");
+            // A touch is found where the two share no curve and are within
+            // one of each other.
+            assert_eq!(shared.touch.is_empty(), lines == 2, "{deep:e}");
+            if let [one, other] = &shared.curves[..] {
+                let at = |s: &Section| s.curve.point(0.5 * (s.range[0] + s.range[1]));
+                let half = (9.0 - (3.0 - deep) * (3.0 - deep)).sqrt();
+                assert!(
+                    (dist(at(one), at(other)) - 2.0 * half).abs() < 1e-9,
+                    "{deep:e}"
+                );
+            }
+        }
+        // Asked with the depth of a touch, as a loose part is, the same rod
+        // shares nothing until it is that deep.
+        let wall =
+            Surface::Plane(Frame::new([3.0 - 1e-6, 0.0, 0.0], [1.0, 0.0, 0.0], None).unwrap());
+        let shared = sections(&wall, &rod, &bounds, &[], dec).unwrap();
+        assert!(shared.curves.is_empty() && !shared.touch.is_empty());
+    }
+
     /// Walls that agree over a wide strip and part slowly beside it, and thin
     /// rings that run within a touch of each other all the way round, are one
     /// contact with no curve, and the search does not grow with how closely

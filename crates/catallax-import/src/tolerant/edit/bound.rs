@@ -387,8 +387,8 @@ pub(crate) struct Gap {
     pub range: [f64; 2],
     /// Whether the distance has no turning point on the part.
     pub even: bool,
-    /// The sine of the angle between the two surfaces at the middle, or most of
-    /// it.
+    /// How much the slope at the middle changes the distance from there to a
+    /// side of the part.
     pub slope: f64,
     /// The least and the greatest distance on each side of the part: where its
     /// second parameter is least and greatest, then its first.
@@ -491,7 +491,7 @@ pub(crate) fn gap(
         range,
         even: long > 0.0 && heights.iter().all(grows),
         slope: (0..2)
-            .map(|i| steep[i].abs() / (first.normal * series::long(&sheet.along[i])))
+            .map(|i| steep[i].abs() / first.normal)
             .fold(0.0, f64::max),
         sides: std::array::from_fn(|k| {
             let end = if k % 2 == 0 { -1.0 } else { 1.0 };

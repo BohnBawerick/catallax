@@ -1169,8 +1169,10 @@ fn cover(
         // A curve may go through a contact that has a slope. One that makes up
         // less over the part than the search sees is the last digits of a file
         // and no slope, and a curve that is there is walked in from beside it.
+        // It is what the slope makes up and not its angle, which is all digits
+        // on a sliver of a part.
         let slope = gap.map_or(0.0, |gap| gap.slope);
-        if level && !(again && slope * reach > SEEN) {
+        if level && !(again && slope > SEEN) {
             if again {
                 found.tips.push((middle, reach, smooth));
             } else {

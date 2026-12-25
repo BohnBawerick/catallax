@@ -5,6 +5,7 @@
 
 use super::*;
 use catallax_import::tolerant::{
+    admission::TolerantImport,
     edit::{self, DrillBand, EditSolid},
     opened::{BodyView, OpenedStep},
 };
@@ -52,16 +53,18 @@ impl TolerantEvaluation {
     pub fn touches(&self) -> &[[f64; 3]] {
         &self.touches
     }
+    /// The file and the place in it of each body that is not exact. After a
+    /// step has changed the part these are all its lumps.
+    pub fn bodies(&self) -> impl Iterator<Item = (&TolerantImport, usize)> + '_ {
+        (0..self.opened.bodies().len()).filter_map(|i| match self.opened.body(i) {
+            Some(BodyView::Tolerant { import, body }) => Some((import, body)),
+            _ => None,
+        })
+    }
     /// The names of the body's edges in the opened file.
     pub fn edge_names(&self) -> impl Iterator<Item = String> + '_ {
-        (0..self.opened.bodies().len())
-            .filter_map(|i| match self.opened.body(i) {
-                Some(BodyView::Tolerant { import, body }) => {
-                    Some(import.bodies()[body].definition().edges())
-                }
-                _ => None,
-            })
-            .flatten()
+        self.bodies()
+            .flat_map(|(import, body)| import.bodies()[body].definition().edges())
             .map(|edge| edge.name.clone())
     }
     /// The STEP file the result was written to and opened from. `None` for an

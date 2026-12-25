@@ -267,7 +267,8 @@ fn corpus_row(id: &str, mut visit: impl FnMut(&Surface, &str)) {
                 visit(&face.surface, &face.key);
             }
         }
-        Ok(EvaluationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
+        // Its surfaces are read from its file and are none of these carriers.
+        Ok(EvaluationOutcome::Tolerant(_)) => eprintln!("Corpus {id}: tolerant"),
         Err(reason) => {
             let reason = reason.to_string();
             assert!(!reason.contains("sha256 mismatch"), "{id}: {reason}");

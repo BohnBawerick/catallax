@@ -413,6 +413,7 @@ fn add_face(batch: &mut Batch, row: &str, index: usize, surface: &Surface) {
 fn add_corpus(batch: &mut Batch) {
     let mut exact = 0;
     let mut fitted = 0;
+    let mut tolerant = 0;
     for (id, built) in corpus::bodies(None) {
         match built {
             EvaluationOutcome::Exact(checkpoint) => {
@@ -432,7 +433,8 @@ fn add_corpus(batch: &mut Batch) {
                     );
                 }
             }
-            EvaluationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
+            // Its surfaces are read from its file and are none of these carriers.
+            EvaluationOutcome::Tolerant(_) => tolerant += 1,
             EvaluationOutcome::Numerical(built) => {
                 fitted += 1;
                 for (index, face) in built.body().definition().faces.iter().enumerate() {
@@ -441,7 +443,7 @@ fn add_corpus(batch: &mut Batch) {
             }
         }
     }
-    eprintln!("Display corpus: {exact} exact, {fitted} fitted");
+    eprintln!("Display corpus: {exact} exact, {fitted} fitted, {tolerant} tolerant");
 }
 
 #[test]

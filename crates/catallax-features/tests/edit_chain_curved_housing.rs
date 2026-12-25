@@ -275,7 +275,7 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
         });
         assert!(!work.exhausted, "middle {middle}: {work:?}");
         let evaluation = match outcome {
-            Ok(EvaluationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
+            Ok(EvaluationOutcome::Tolerant(_)) => panic!("middle {middle}: no edge is proved"),
             Ok(EvaluationOutcome::Numerical(evaluation)) => evaluation,
             Ok(EvaluationOutcome::Exact(_)) => panic!("middle {middle}: an exact round"),
             Err(error) => panic!("middle {middle}: {work:?}: {error}"),

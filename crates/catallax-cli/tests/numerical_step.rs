@@ -361,6 +361,83 @@ fn answer_recipe(problem: Value, out: &std::path::Path, max_work: u64) -> Value 
     .unwrap()
 }
 
+/// A hole in a body with a fitted fillet leaves one that states a tolerance.
+/// The command writes its file, in both forms of the request.
+#[test]
+fn a_hole_after_a_fitted_fillet_answers_with_a_stated_tolerance() {
+    let mut recipe: Value = serde_json::from_str(include_str!(
+        "../../catallax-features/tests/fixtures/owner-curved-pocket.json"
+    ))
+    .unwrap();
+    let side = |step: &str, segment: &str| json!({"step":step,"role":{"side":{"segment":segment}}});
+    let rim: Vec<Value> = [
+        ("top", "near"),
+        ("top", "left"),
+        ("top", "far"),
+        ("right-round", "near"),
+        ("right-round", "right"),
+        ("right-round", "far"),
+    ]
+    .into_iter()
+    .map(|(blank, tool)| json!({"between":[side("blank", blank), side("pocket-tool", tool)]}))
+    .collect();
+    recipe["steps"].as_array_mut().unwrap().extend([
+        json!({"id":"round","op":"fillet","body":"pocket","radius":"1","edges":rim}),
+        json!({"id":"drilled","op":"hole","target":"round",
+            "at":[{"id":"a","point":["-25","0","15"],"direction":["0","-1","0"]}],
+            "diameter":"6","depth":"through","tip":"flat"}),
+    ]);
+    recipe["result"] = json!("drilled");
+    let dir = std::env::temp_dir().join(format!("catallax-verify-stated-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let explicit = |tolerance: &str| json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":tolerance});
+    for problem in [
+        json!({"format":"catallax-step/1","recipe":recipe}),
+        explicit("0.01"),
+    ] {
+        let response = answer_recipe(problem, &dir, 200_000_000);
+        let manifest = &response["manifest"];
+        assert_eq!(manifest["status"], "answered", "{manifest}");
+        assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+        assert_eq!(manifest["proof"], "numerical");
+        assert_eq!(manifest["exact"], false);
+        assert_eq!(manifest["result"]["lumps"], 1);
+        // Measured at samples, so nothing claims a bound over the whole body.
+        assert_eq!(
+            manifest["numerical"]["complete_body_bound"],
+            "unestablished"
+        );
+        assert_eq!(
+            manifest["numerical"]["source"]["checks"][0]["kind"],
+            "measured"
+        );
+        let stated =
+            catallax_numbers::Rational::parse(manifest["step"]["tolerance_mm"].as_str().unwrap())
+                .unwrap();
+        assert!(stated > catallax_numbers::Rational::zero());
+        let file = fs::read(dir.join("answer.step")).unwrap();
+        assert_eq!(
+            manifest["step"]["sha256"],
+            format!("{:x}", Sha256::digest(&file))
+        );
+        assert!(catallax_step::check_seams(&file).is_ok());
+        fs::remove_file(dir.join("answer.step")).unwrap();
+    }
+    // A tolerance asked for is a limit, and a file that misses it is not left.
+    // The exact step's own refusal stands, and the log says why.
+    let response = answer_recipe(explicit("1/10000000000"), &dir, 200_000_000);
+    let manifest = &response["manifest"];
+    assert_eq!(manifest["status"], "refused", "{manifest}");
+    assert_eq!(manifest["refusal"]["code"], "fillet.unsupported-topology");
+    let log = response["operation_log"]["operations"].as_array().unwrap();
+    assert!(log.iter().any(|operation| {
+        operation["operation"] == "numerical-step-preflight"
+            && operation["refusal"]["code"] == "numbers.numerical-tolerance-exceeded"
+    }));
+    assert!(!dir.join("answer.step").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn saved_numerical_recipe_replays_in_all_request_forms() {
     use catallax_features::numerical::{NumericalEdit, NumericalOperation, NumericalRecipe};

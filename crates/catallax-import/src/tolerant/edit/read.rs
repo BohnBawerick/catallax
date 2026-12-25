@@ -396,7 +396,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.
-fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
+pub(super) fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
     places.sort_by(f64::total_cmp);
     places.dedup_by(|a, b| (*a - *b).abs() < 1e-12 * (1.0 + b.abs()));
     let whole = solid.edges[edge].clone();

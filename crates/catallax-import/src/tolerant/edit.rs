@@ -36,8 +36,10 @@ mod bound;
 mod chart;
 mod check;
 mod drill;
+mod gate;
 pub(super) mod geom;
 mod iges;
+mod outline;
 mod read;
 mod roots;
 mod section;
@@ -199,8 +201,32 @@ impl EditSolid {
         Ok([b.low, b.high])
     }
 
-    /// The Boolean of two solids.
+    /// The Boolean of two solids. The result is written, read back from the
+    /// written bytes and judged against the two solids before it is given
+    /// out ([`Self::judged_against`]).
     pub fn boolean(
+        &self,
+        tool: &Self,
+        kind: BooleanKind,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        match self.boolean_unjudged(tool, kind, dec) {
+            Ok(built) => {
+                built.judged_against([self, tool], kind, dec)?;
+                Ok(built)
+            }
+            Err(refusal) if refusal.code == "tolerant.empty" => {
+                gate::judge([&self.solid, &tool.solid], kind, None, dec)?;
+                Err(refusal)
+            }
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// The Boolean as it is built, before it is judged. For measuring what
+    /// the judgement finds and what it costs.
+    #[doc(hidden)]
+    pub fn boolean_unjudged(
         &self,
         tool: &Self,
         kind: BooleanKind,
@@ -209,6 +235,21 @@ impl EditSolid {
         Ok(Self {
             solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
         })
+    }
+
+    /// Judges this body as the Boolean of two others, trusting nothing of how
+    /// it was built: it is written as STEP, the bytes are read back, and that
+    /// body must have closed simple boundaries that meet only at shared
+    /// corners, and be what the operation gives along lines placed from the
+    /// two inputs. Returns how many edge pairs, points and lines were read.
+    pub fn judged_against(
+        &self,
+        [target, tool]: [&Self; 2],
+        kind: BooleanKind,
+        dec: &mut Decider,
+    ) -> Result<[usize; 3], Refusal> {
+        let judged = gate::judge([&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
+        Ok([judged.pairs, judged.spots, judged.lines])
     }
 
     /// Rounds or bevels the edges a selection names, and the edges that run on

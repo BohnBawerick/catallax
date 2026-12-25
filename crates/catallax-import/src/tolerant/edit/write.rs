@@ -13,11 +13,39 @@ use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
 
 /// The bytes, and the ADVANCED_FACE written for each face.
+/// How the path of a use goes on from a pole, where the parameter that goes
+/// round has no value: along the shrunk side with the face on its left
+/// ([`super::outline::flat`]).
+struct Round {
+    /// Where the use before ended.
+    from: Uv,
+    /// The parameter that goes round, and the way it goes: up or down.
+    free: usize,
+    way: f64,
+    /// Whether the use before was of the same edge, so that the path goes
+    /// all the way round.
+    whole: bool,
+}
+
+/// What a face's boundaries are in the parameters of its surface, as they
+/// were written: for each use the parameters at even steps from its start to
+/// its end, in the order it is travelled, and whether each end is at a pole.
+pub(crate) struct Outline {
+    pub same: bool,
+    pub periods: [Option<f64>; 2],
+    /// Millimetres to a unit of each parameter, at the most.
+    pub scale: [f64; 2],
+    pub rows: Vec<Vec<(Vec<Uv>, [bool; 2])>>,
+}
+
 pub(crate) struct Written {
     pub bytes: Vec<u8>,
     pub faces: Vec<u64>,
     /// The edges and u/v curves as they were written.
     pub known: Known,
+    /// The boundaries of each face that is not flat, in its surface's
+    /// parameters.
+    pub outlines: Vec<Outline>,
 }
 
 struct Text {
@@ -311,6 +339,7 @@ fn trace(
     solid: &Solid,
     u: Use,
     last: Option<Uv>,
+    round: Option<Round>,
     left: V,
     dec: &mut Decider,
 ) -> Result<Trace, Refusal> {
@@ -373,6 +402,33 @@ fn trace(
             None => surface.foot(along(p, left, reach), None).uv,
         };
         let mut first = near(raw, start);
+        if let Some(r) = &round
+            && let Some(w) = wrap[r.free]
+        {
+            // On from the pole: the next value this way of where the last use
+            // ended, and a whole turn on where the same edge comes back.
+            let (i, slack) = (r.free, 1e-9 * w);
+            let mut x = raw[i] + ((r.from[i] - raw[i]) / w).round() * w;
+            while r.way * (x - r.from[i]) < -slack {
+                x += r.way * w;
+            }
+            while r.way * (x - r.from[i]) >= w - slack {
+                x -= r.way * w;
+            }
+            if (x - r.from[i]).abs() <= slack && r.whole {
+                x += r.way * w;
+            }
+            match patch {
+                // A patch has no parameters past its borders.
+                Some(p) => {
+                    let d = p.domain()[i];
+                    if x >= d[0] - slack && x <= d[1] + slack {
+                        first[i] = x.clamp(d[0], d[1]);
+                    }
+                }
+                None => first[i] = x,
+            }
+        }
         if let Some(patch) = patch {
             // On a border where the patch meets itself, the edge starts on the
             // side it goes on into, wherever the last one ended.
@@ -736,8 +792,12 @@ pub(crate) fn lumps(
 /// round it.
 pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     // A part that was opened and not cut may have such an edge too.
-    let mut solid = in_first_turn(solid);
+    let mut solid = solid.clone();
     solid.part_closed();
+    // A reader that works in the parameters of a surface is given every
+    // boundary closed there.
+    super::outline::close(&mut solid, dec)?;
+    let solid = in_first_turn(&solid);
     let solid = &solid;
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
@@ -772,6 +832,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         })
         .collect();
     let mut known = Known::default();
+    let mut outlines: Vec<Outline> = Vec::new();
     let mut curves: Vec<Vec<u64>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
@@ -784,8 +845,11 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         // The parameters of every loop's edges, then the turns that bring
         // the face's loops into one window from zero up.
         let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
+        let shape = super::outline::Shape::of(&written);
         for row in &face.loops {
             let mut last: Option<Uv> = None;
+            // The edge of the use before, and its parameters at its middle.
+            let mut before: Option<(usize, Uv)> = None;
             let mut own = Vec::with_capacity(row.len());
             for u in row {
                 dec.charge_work(40)?;
@@ -801,16 +865,74 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 } else {
                     n
                 };
-                // After a pole the angle may start anywhere.
-                let pole = pole_at(&written, p);
-                let path = trace(&written, solid, *u, last.filter(|_| !pole), left, dec)?;
+                // At a pole the angle has no value. The path goes on along
+                // the shrunk side with the face on its left.
+                let pole = shape.pole_at(p).filter(|_| pole_at(&written, p));
+                let round = match (pole, last, before) {
+                    (Some((j, value)), Some(from), Some((edge, middle))) => {
+                        let top = middle[j] < value;
+                        let sign = if face.same { 1.0 } else { -1.0 };
+                        Some(Round {
+                            from,
+                            free: 1 - j,
+                            way: sign * if (j == 1) == top { -1.0 } else { 1.0 },
+                            whole: edge == u.edge,
+                        })
+                    }
+                    _ => None,
+                };
+                let at_pole = pole_at(&written, p);
+                let path = trace(
+                    &written,
+                    solid,
+                    *u,
+                    last.filter(|_| !at_pole),
+                    round,
+                    left,
+                    dec,
+                )?;
                 let end = if u.forward { e.range[1] } else { e.range[0] };
                 last = Some(path.at(end));
+                before = Some((u.edge, path.at(e.middle())));
                 own.push((u.edge, path));
             }
             traces.push(own);
         }
         window(&written, solid, &mut traces);
+        let mut scale = [0.0f64; 2];
+        for (edge, path) in traces.iter().flatten() {
+            let (_, du, dv) = written.at(path.at(solid.edges[*edge].middle()));
+            scale = [scale[0].max(norm(du)), scale[1].max(norm(dv))];
+        }
+        outlines.push(Outline {
+            same: face.same,
+            periods: shape.periods,
+            scale,
+            rows: face
+                .loops
+                .iter()
+                .zip(&traces)
+                .map(|(row, own)| {
+                    row.iter()
+                        .zip(own)
+                        .map(|(u, (_, path))| {
+                            let e = &solid.edges[u.edge];
+                            let [from, to] = if u.forward {
+                                e.range
+                            } else {
+                                [e.range[1], e.range[0]]
+                            };
+                            (
+                                (0..=8)
+                                    .map(|k| path.at(from + (to - from) * f64::from(k) / 8.0))
+                                    .collect(),
+                                [from, to].map(|t| pole_at(&written, e.curve.point(t))),
+                            )
+                        })
+                        .collect()
+                })
+                .collect(),
+        });
         for (edge, path) in traces.iter().flatten() {
             let curve = match path {
                 Trace::Line { o, d } => out.line(o, d),
@@ -933,6 +1055,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         bytes: out.text.into_bytes(),
         faces,
         known,
+        outlines,
     })
 }
 

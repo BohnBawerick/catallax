@@ -109,6 +109,7 @@ impl Chart {
         face: &Face,
         pieces: impl Iterator<Item = (usize, Arc<Curve>, [f64; 2])>,
         sides: BTreeSet<Side>,
+        corners: &dyn Fn(usize) -> [(usize, f64); 2],
     ) -> Self {
         let pieces: Vec<(usize, Arc<Curve>, [f64; 2])> = pieces.collect();
         let points: Vec<V> = pieces
@@ -175,7 +176,48 @@ impl Chart {
             .into_iter()
             .map(|(id, curve, _)| (id, curve))
             .collect();
+        out.close(corners);
         out
+    }
+
+    /// Brings the ends of pieces that share a corner together. They may miss
+    /// each other by as much as the corner is loose, and a path must not slip
+    /// through between them.
+    fn close(&mut self, corners: &dyn Fn(usize) -> [(usize, f64); 2]) {
+        let mut held: BTreeMap<usize, (f64, Vec<(usize, usize)>)> = BTreeMap::new();
+        for id in self.rows.keys() {
+            for (end, (corner, tol)) in corners(*id).into_iter().enumerate() {
+                let own = held.entry(corner).or_default();
+                own.0 = own.0.max(tol);
+                own.1.push((*id, end));
+            }
+        }
+        for (tol, ends) in held.into_values() {
+            let at = |(id, end): (usize, usize)| {
+                let row = &self.rows[&id].at;
+                if end == 0 { row[0] } else { row[row.len() - 1] }
+            };
+            let first = at(ends[0]);
+            let all: Vec<Uv> = ends.iter().map(|end| self.onto(at(*end), first)).collect();
+            let shared: Uv =
+                std::array::from_fn(|i| all.iter().map(|uv| uv[i]).sum::<f64>() / all.len() as f64);
+            let p = self.surface.point(shared);
+            let off = all.iter().map(|uv| dist(self.surface.point(*uv), p));
+            let off = off.fold(0.0, f64::max);
+            if off <= 1e-9 || off > 2.0 * tol + 1e-6 || self.at_pole(shared) {
+                continue;
+            }
+            let ends: Vec<_> = ends
+                .iter()
+                .map(|end| (*end, self.onto(shared, at(*end))))
+                .collect();
+            for ((id, end), uv) in ends {
+                let row = self.rows.get_mut(&id).expect("a piece of the chart");
+                let k = if end == 0 { 0 } else { row.at.len() - 1 };
+                row.at[k] = uv;
+                row.off = row.off.max(off);
+            }
+        }
     }
 
     /// The parameters of a point, on the turn nearest another's.

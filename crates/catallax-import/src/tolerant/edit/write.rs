@@ -403,7 +403,11 @@ fn trace(
     let steps = 32;
     let mut path = vec![(ends[0], first)];
     for k in 1..=steps {
-        let t = ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps);
+        let t = if k == steps {
+            ends[1]
+        } else {
+            ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps)
+        };
         let seed = path[path.len() - 1].1;
         path.push((t, read(t, seed)));
     }
@@ -417,7 +421,16 @@ fn trace(
         o: std::array::from_fn(|i| from.1[i] - d[i] * from.0),
         d,
     };
-    if d[0].hypot(d[1]) > 0.0
+    // A line that leaves a patch, by however little, has no surface there.
+    let stays = patch.is_none_or(|p| {
+        let domain = p.domain();
+        ends.iter().all(|t| {
+            let uv = line.at(*t);
+            (0..2).all(|i| (domain[i][0]..=domain[i][1]).contains(&uv[i]))
+        })
+    });
+    if stays
+        && d[0].hypot(d[1]) > 0.0
         && path
             .iter()
             .all(|(t, uv)| dist(surface.point(line.at(inside(*t))), surface.point(*uv)) < 1e-9)

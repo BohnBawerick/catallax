@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
+use super::apart::{Border, meeting};
 use super::chart::{Chart, Side};
 use super::check;
 use super::geom::{Bounds, Curve, Surface, V, along, dist, dot, norm, sub};
@@ -348,7 +349,12 @@ impl<'a> Work<'a> {
     /// it over a stretch, and where another edge goes through at the same
     /// place, such as the seam of a bore tangent to the edge, that point is
     /// the place and the grazing ones join it.
-    fn cross_faces(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
+    ///
+    /// A strip meets a face it is `settled` with only along edges that are `on`
+    /// the body. So no edge of that face meets it anywhere else, and neither
+    /// does another edge of the strip meet the face. Both only come near it,
+    /// and where, no reading could tell.
+    fn cross_faces(&mut self, sheet: Option<&Sheet>, dec: &mut Decider) -> Result<(), Refusal> {
         let mut found: Vec<(f64, [usize; 3], roots::Hit)> = Vec::new();
         for side in 0..2 {
             let other = 1 - side;
@@ -360,6 +366,20 @@ impl<'a> Work<'a> {
                 }
                 for face in 0..self.reads[other].solid.faces.len() {
                     if !bounds.meets(&self.reads[other].boxes[face]) {
+                        continue;
+                    }
+                    let known = self.reads[side].users[edge].iter().any(|(own, _)| {
+                        let [a, b] = if side == 0 {
+                            [*own, face]
+                        } else {
+                            [face, *own]
+                        };
+                        sheet.is_some_and(|sheet| {
+                            sheet.settles(self.reads[0].solid, a, b)
+                                && (side == 0 || !sheet.on.contains(&edge))
+                        })
+                    });
+                    if known {
                         continue;
                     }
                     dec.charge_work(1)?;
@@ -646,6 +666,9 @@ fn one_surface(reads: [&Read<'_>; 2], a: usize, b: usize, bounds: &Bounds) -> bo
         &reads[0].solid.faces[a].surface,
         &reads[1].solid.faces[b].surface,
     ];
+    if Arc::ptr_eq(surfaces[0], surfaces[1]) {
+        return true;
+    }
     if let Some(same) = surfaces[0].same_over(surfaces[1], bounds, CONTACT) {
         return same;
     }
@@ -738,7 +761,8 @@ fn stops_at(p: V) -> Refusal {
 }
 
 /// Cuts a face along the pieces inside it. From `of_edges` on, the pieces are
-/// of curves two faces share.
+/// of curves two faces share. Where the other is an `open` sheet, such a curve
+/// may end where the sheet does, and then it cuts nothing.
 #[allow(clippy::too_many_arguments)]
 fn regions(
     read: &Read<'_>,
@@ -750,6 +774,7 @@ fn regions(
     of_edges: usize,
     vertices: &[Vertex],
     points: &[usize],
+    open: bool,
 ) -> Result<Vec<Region>, Refusal> {
     let whole = |loops: Vec<Vec<Dart>>| Region {
         side,
@@ -785,7 +810,8 @@ fn regions(
     }
     // Two faces go through each other along the curve they share, so it cuts
     // both all the way.
-    if let Some(piece) = shared.iter().find(|piece| !inner.contains(piece)) {
+    let loose = shared.iter().find(|piece| !inner.contains(piece));
+    if let Some(piece) = loose.filter(|_| !open) {
         return Err(stops_at(pieces[*piece].middle()));
     }
     if inner.is_empty() {
@@ -932,7 +958,8 @@ fn regions(
         (d.piece, Arc::clone(&p.curve), p.range)
     });
     let sides = darts.iter().map(|d| d.side()).collect();
-    let chart = Arc::new(Chart::new(&read.solid.faces[face], used, sides));
+    let corners = |piece: usize| pieces[piece].ends.map(|v| (v, vertices[v].tol));
+    let chart = Arc::new(Chart::new(&read.solid.faces[face], used, sides, &corners));
     let bounds: Vec<Vec<Side>> = cycles
         .iter()
         .map(|cycle| cycle.iter().map(|d| d.side()).collect())
@@ -1126,29 +1153,144 @@ enum Outcome {
     Joined(Solid),
 }
 
-/// The Boolean of two lumps.
-fn pair(
-    target: &Solid,
-    tool: &Solid,
-    kind: Kind,
+/// Two solids, or a solid and an open sheet, with every place found where the
+/// boundary of one meets the other's.
+struct Cuts<'a> {
+    work: Work<'a>,
+    /// The pieces of each edge of either.
+    parts: [Vec<Vec<usize>>; 2],
+    /// The piece each piece stands for, and whether both go the same way.
+    stands: Vec<(usize, bool)>,
+    /// The pieces that cut each face of either.
+    inner: [Vec<BTreeSet<usize>>; 2],
+    /// Faces of the other that lie in one surface with a face.
+    partners: BTreeMap<(usize, usize), Vec<usize>>,
+    /// Pieces of edges that lie on the other's boundary.
+    shared: BTreeSet<usize>,
+    /// Whether the second is an open sheet.
+    open: bool,
+}
+
+impl Cuts<'_> {
+    /// The parts that some pieces cut a face into.
+    fn regions(
+        &self,
+        side: usize,
+        face: usize,
+        across: &[usize],
+        dec: &mut Decider,
+    ) -> Result<Vec<Region>, Refusal> {
+        let work = &self.work;
+        let f = &work.reads[side].solid.faces[face];
+        let rows: Vec<Vec<Dart>> = f
+            .loops
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .flat_map(|u| {
+                        let mut run: Vec<Dart> = self.parts[side][u.edge]
+                            .iter()
+                            .map(|p| {
+                                let (piece, same) = self.stands[*p];
+                                Dart {
+                                    piece,
+                                    forward: u.forward == same,
+                                }
+                            })
+                            .collect();
+                        if !u.forward {
+                            run.reverse();
+                        }
+                        run
+                    })
+                    .collect()
+            })
+            .filter(|row: &Vec<Dart>| !row.is_empty())
+            .collect();
+        dec.charge_work(1 + 4 * across.len() as u64)?;
+        let shift = if side == 0 { 0 } else { work.starts[0] };
+        let points: Vec<usize> = f.points.iter().map(|p| work.stand(p + shift)).collect();
+        regions(
+            &work.reads[side],
+            side,
+            face,
+            &rows,
+            across,
+            &work.pieces,
+            work.of_edges,
+            &work.vertices,
+            &points,
+            self.open && side == 0,
+        )
+    }
+
+    /// The pieces as edges, with the vertices they end at.
+    fn edges(&self) -> Solid {
+        Solid {
+            vertices: self.work.vertices.clone(),
+            edges: self
+                .work
+                .pieces
+                .iter()
+                .map(|p| Edge {
+                    curve: Arc::clone(&p.curve),
+                    range: p.range,
+                    ends: p.ends,
+                    tol: p.tol,
+                })
+                .collect(),
+            ..Solid::default()
+        }
+    }
+
+    /// A part of a face as a face.
+    fn face(&self, region: &Region) -> Face {
+        Face {
+            loops: region
+                .loops
+                .iter()
+                .flat_map(|row| simple_loops(row, &self.work.pieces))
+                .map(|row| {
+                    row.iter()
+                        .map(|d| Use {
+                            edge: d.piece,
+                            forward: d.forward,
+                        })
+                        .collect()
+                })
+                .collect(),
+            points: region.points.clone(),
+            ..self.work.reads[region.side].solid.faces[region.face].clone()
+        }
+    }
+}
+
+/// How far off a face a strip's border may run where it goes on past a corner,
+/// in mm.
+const SLACK: f64 = super::sheet::JOINT;
+
+/// Finds where two boundaries meet. `None` where their boxes do not.
+///
+/// Where the second is an open sheet, it tells which pairs of faces share
+/// nothing but edges it has already, and which lie in one surface.
+fn cuts<'a>(
+    target: &'a Solid,
+    tool: &'a Solid,
+    sheet: Option<&Sheet>,
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
-) -> Result<Outcome, Refusal> {
+) -> Result<Option<Cuts<'a>>, Refusal> {
     let mut work = Work::new(target, tool, dec)?;
     if !work.reads[0]
         .bounds
         .grown(JOIN)
         .meets(&work.reads[1].bounds)
     {
-        return Ok(if kind == Kind::Intersect {
-            Outcome::Empty
-        } else {
-            Outcome::Apart
-        });
+        return Ok(None);
     }
     work.touch_vertices(dec)?;
     work.cross_edges(dec)?;
-    work.cross_faces(dec)?;
+    work.cross_faces(sheet, dec)?;
     // The pieces of every edge, then of every curve two faces share.
     let mut parts: [Vec<Vec<usize>>; 2] = [Vec::new(), Vec::new()];
     for side in 0..2 {
@@ -1211,6 +1353,43 @@ fn pair(
             }
         }
     }
+    // A strip follows one surface from corner to corner, and at a corner it may
+    // go a little past where that surface's face ends. There it lies along the
+    // face that goes on from it, off it by as much as strips may miss each
+    // other, and it cuts that face.
+    for &edge in sheet.into_iter().flat_map(|sheet| &sheet.on) {
+        for &piece in &parts[1][edge] {
+            if shared.contains(&piece) {
+                continue;
+            }
+            let p = &work.pieces[piece];
+            let [a, b] = p.range;
+            let row: Vec<V> = (0..=8)
+                .map(|k| p.curve.point(a + (b - a) * f64::from(k) / 8.0))
+                .collect();
+            let of: Vec<usize> = work.reads[1].users[edge].iter().map(|u| u.0).collect();
+            let near = (0..target.faces.len())
+                .filter(|face| {
+                    let settles =
+                        |own: &usize| sheet.is_some_and(|s| s.settles(target, *face, *own));
+                    of.iter().any(settles)
+                })
+                .filter_map(|face| {
+                    let surface = &target.faces[face].surface;
+                    let gap = row.iter().map(|q| surface.foot(*q, None).signed.abs());
+                    let gap = gap.fold(0.0, f64::max);
+                    (gap <= SLACK && work.reads[0].place(face, row[4], JOIN + gap) == Place::In)
+                        .then_some((gap, face))
+                })
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((gap, face)) = near {
+                inner[0][face].insert(piece);
+                shared.insert(piece);
+                let tol = &mut work.pieces[piece].tol;
+                *tol = tol.max(1.1 * gap);
+            }
+        }
+    }
     near.extend(
         shared
             .iter()
@@ -1240,12 +1419,15 @@ fn pair(
             if !work.reads[0].boxes[a]
                 .grown(JOIN)
                 .meets(&work.reads[1].boxes[b])
+                || sheet.is_some_and(|sheet| sheet.settles(target, a, b))
             {
                 continue;
             }
             dec.charge_work(10)?;
             let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
-            if one_surface([&work.reads[0], &work.reads[1]], a, b, &common.grown(JOIN)) {
+            if sheet.is_some_and(|sheet| sheet.continues(target, a, b))
+                || one_surface([&work.reads[0], &work.reads[1]], a, b, &common.grown(JOIN))
+            {
                 partners.entry((0, a)).or_default().push(b);
                 partners.entry((1, b)).or_default().push(a);
                 continue;
@@ -1308,53 +1490,42 @@ fn pair(
         }
     }
     stands.extend((stands.len()..work.pieces.len()).map(|i| (i, true)));
+    Ok(Some(Cuts {
+        work,
+        parts,
+        stands,
+        inner,
+        partners,
+        shared,
+        open: false,
+    }))
+}
+
+/// The Boolean of two lumps.
+fn pair(
+    target: &Solid,
+    tool: &Solid,
+    kind: Kind,
+    near: &mut Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<Outcome, Refusal> {
+    let Some(cuts) = cuts(target, tool, None, near, dec)? else {
+        return Ok(if kind == Kind::Intersect {
+            Outcome::Empty
+        } else {
+            Outcome::Apart
+        });
+    };
+    let work = &cuts.work;
     // Cut the faces.
     let mut all: Vec<Region> = Vec::new();
     for side in 0..2 {
-        for (face, f) in work.reads[side].solid.faces.iter().enumerate() {
-            let rows: Vec<Vec<Dart>> = f
-                .loops
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .flat_map(|u| {
-                            let mut run: Vec<Dart> = parts[side][u.edge]
-                                .iter()
-                                .map(|p| {
-                                    let (piece, same) = stands[*p];
-                                    Dart {
-                                        piece,
-                                        forward: u.forward == same,
-                                    }
-                                })
-                                .collect();
-                            if !u.forward {
-                                run.reverse();
-                            }
-                            run
-                        })
-                        .collect()
-                })
-                .filter(|row: &Vec<Dart>| !row.is_empty())
-                .collect();
-            let across: Vec<usize> = inner[side][face].iter().copied().collect();
-            dec.charge_work(1 + 4 * across.len() as u64)?;
-            let shift = if side == 0 { 0 } else { work.starts[0] };
-            let points: Vec<usize> = f.points.iter().map(|p| work.stand(p + shift)).collect();
-            all.extend(regions(
-                &work.reads[side],
-                side,
-                face,
-                &rows,
-                &across,
-                &work.pieces,
-                work.of_edges,
-                &work.vertices,
-                &points,
-            )?);
+        for (face, across) in cuts.inner[side].iter().enumerate() {
+            let across: Vec<usize> = across.iter().copied().collect();
+            all.extend(cuts.regions(side, face, &across, dec)?);
         }
     }
-    let classes = classify(&work, &all, &partners, &shared, dec)?;
+    let classes = classify(work, &all, &cuts.partners, &cuts.shared, dec)?;
     // Bodies with nothing in each other stay as they are, whether or not
     // they touch. A union also joins them where they share part of a face.
     let meet = classes.iter().any(|class| match kind {
@@ -1388,20 +1559,7 @@ fn pair(
         });
     }
     // Keep what the operation keeps.
-    let mut out = Solid {
-        vertices: work.vertices.clone(),
-        edges: work
-            .pieces
-            .iter()
-            .map(|p| Edge {
-                curve: Arc::clone(&p.curve),
-                range: p.range,
-                ends: p.ends,
-                tol: p.tol,
-            })
-            .collect(),
-        ..Solid::default()
-    };
+    let mut out = cuts.edges();
     for (region, class) in all.iter().zip(&classes) {
         let keep = match (kind, region.side, class) {
             (Kind::Unite, _, Class::Out)
@@ -1412,24 +1570,7 @@ fn pair(
             _ => None,
         };
         let Some(as_is) = keep else { continue };
-        let source = &work.reads[region.side].solid.faces[region.face];
-        let mut face = Face {
-            loops: region
-                .loops
-                .iter()
-                .flat_map(|row| simple_loops(row, &work.pieces))
-                .map(|row| {
-                    row.iter()
-                        .map(|d| Use {
-                            edge: d.piece,
-                            forward: d.forward,
-                        })
-                        .collect()
-                })
-                .collect(),
-            points: region.points.clone(),
-            ..source.clone()
-        };
+        let mut face = cuts.face(region);
         if !as_is {
             face.turn_over();
         }
@@ -1440,22 +1581,7 @@ fn pair(
         check::agrees([a, b], kind, &[], &points, dec)?;
         return Ok(Outcome::Empty);
     }
-    out.part_edges();
-    out.part_vertices();
-    out.check_closed().map_err(|why| {
-        refuse(
-            "tolerant.section",
-            format!("the parts of the two bodies do not close into a solid: {why}"),
-        )
-    })?;
-    out.join_edges();
-    out.compact();
-    out.part_closed();
-    out.measure(&|_| true, dec)?;
-    // The rule for the corners of the two bodies holds for the new ones too.
-    out.join_corners(JOIN);
-    seams(&mut out, dec)?;
-    out.compact();
+    finish(&mut out, dec)?;
     // A Boolean moves nothing and fits its new edges closely, so its result
     // is about as tight as the bodies were. A wider gap is a mistake here.
     // Where two surfaces touch, a corner may stand for the whole contact.
@@ -1473,6 +1599,365 @@ fn pair(
         face.body = 0;
     }
     Ok(Outcome::Joined(out))
+}
+
+/// Makes a solid of the parts that are kept.
+fn finish(out: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+    out.part_edges();
+    out.part_vertices();
+    out.check_closed().map_err(|why| {
+        refuse(
+            "tolerant.section",
+            format!("the parts of the two bodies do not close into a solid: {why}"),
+        )
+    })?;
+    out.join_edges();
+    out.compact();
+    out.part_closed();
+    // A cut at the very end of a curve may miss it by a rounding.
+    for e in &mut out.edges {
+        if let Curve::Spline(s) = &*e.curve {
+            let [low, high] = s.domain();
+            let near = 1e-9 * (high - low);
+            for t in &mut e.range {
+                if *t > low - near && *t < high + near {
+                    *t = t.clamp(low, high);
+                }
+            }
+        }
+    }
+    out.measure(&|_| true, dec)?;
+    // The rule for the corners of the two bodies holds for the new ones too.
+    out.join_corners(JOIN);
+    seams(out, dec)?;
+    out.compact();
+    Ok(())
+}
+
+/// An open sheet that takes the place of part of a body's boundary.
+pub(super) struct Sheet {
+    /// The sheet's faces, turned the way they are in the result.
+    pub solid: Solid,
+    /// Whether the result has more material than the body, and not less.
+    pub adds: bool,
+    /// The size of the blend, in mm.
+    pub reach: f64,
+    /// Pairs of a body's surface and a sheet's that share nothing but edges of
+    /// the sheet.
+    pub settled: Vec<[Arc<Surface>; 2]>,
+    /// Pairs of a body's surface and the same one carried on past its borders,
+    /// which the sheet has pieces of.
+    pub carried: Vec<[Arc<Surface>; 2]>,
+    /// The sheet's edges that run on the body's faces.
+    pub on: BTreeSet<usize>,
+    /// Stretches of the body's edges that the sheet takes the place of.
+    pub gone: Vec<(Arc<Curve>, [f64; 2])>,
+}
+
+impl Sheet {
+    /// Whether a face of the body and one of the sheet share only edges that
+    /// the sheet has already.
+    fn settles(&self, body: &Solid, a: usize, b: usize) -> bool {
+        self.pairs(&self.settled, body, a, b)
+    }
+
+    /// Whether a face of the sheet goes on in the surface of one of the body.
+    fn continues(&self, body: &Solid, a: usize, b: usize) -> bool {
+        self.pairs(&self.carried, body, a, b)
+    }
+
+    fn pairs(&self, all: &[[Arc<Surface>; 2]], body: &Solid, a: usize, b: usize) -> bool {
+        let (a, b) = (&body.faces[a].surface, &self.solid.faces[b].surface);
+        all.iter()
+            .any(|[x, y]| Arc::ptr_eq(x, a) && Arc::ptr_eq(y, b))
+    }
+}
+
+/// What a sheet makes of a body.
+pub(super) enum Glued {
+    /// The body, and which of its faces are parts of the sheet's faces.
+    Done(Solid, Vec<(usize, usize)>),
+    /// A border of the sheet stops inside the body, near a point.
+    Short(V),
+    /// The sheet meets a face beside it off their common border, or no proof
+    /// was found that it does not.
+    Crossed(V),
+    /// The sheet touches the body along none of its borders.
+    Wide,
+    /// The body has none of the edges that the sheet is for.
+    Lost,
+}
+
+/// Puts a sheet into a body's boundary in place of the part it cuts off.
+///
+/// The sheet and the boundary are cut along each other as two bodies are. The
+/// part that holds the edges that go is dropped, from curve to curve of the
+/// sheet, and the parts of the sheet that border it take its place. Each curve
+/// tells by the way the sheet goes along it which side of it is dropped. So
+/// nothing depends on how many faces or corners the sheet runs over, and where
+/// the curves do not close round the dropped part, no solid comes out.
+pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glued, Refusal> {
+    let mut near = Vec::new();
+    let Some(mut cuts) = cuts(body, &sheet.solid, Some(sheet), &mut near, dec)? else {
+        return Ok(Glued::Lost);
+    };
+    cuts.open = true;
+    // Nothing looked for a crossing of a strip with the faces beside it. So
+    // there must be none.
+    let [own, strips] = &cuts.work.reads;
+    for a in 0..body.faces.len() {
+        for b in 0..sheet.solid.faces.len() {
+            if !sheet.settles(body, a, b) || !own.boxes[a].meets(&strips.boxes[b]) {
+                continue;
+            }
+            // A border that runs on past the face it is on is as loose there.
+            let uses = sheet.solid.faces[b].loops.iter().flatten();
+            let parts = uses.flat_map(|u| &cuts.parts[1][u.edge]);
+            let loose = parts.map(|piece| cuts.work.pieces[*piece].tol);
+            let border = Border {
+                wide: super::sheet::JOINT.max(0.25 * sheet.reach),
+                give: 1e-4 + loose.fold(0.0, f64::max),
+            };
+            let met = meeting([own, strips], [a, b], Some(border), dec)?;
+            if let Some(p) = met {
+                return Ok(Glued::Crossed(p));
+            }
+        }
+    }
+    let of = |cuts: &Cuts<'_>, side: usize, dec: &mut Decider| {
+        let mut all = Vec::new();
+        for (face, across) in cuts.inner[side].iter().enumerate() {
+            let across: Vec<usize> = across.iter().copied().collect();
+            all.extend(cuts.regions(side, face, &across, dec)?);
+        }
+        Ok::<_, Refusal>(all)
+    };
+    let new = of(&cuts, 1, dec)?;
+    // The parts of the sheet in the material, or out of it where the sheet
+    // adds some. The rest hangs over.
+    let mut used = vec![false; new.len()];
+    for (i, region) in new.iter().enumerate() {
+        let [there, own] = &cuts.work.reads;
+        let points = points_in(own, region);
+        let on = cuts.partners.get(&(1, region.face)).is_some_and(|others| {
+            others.iter().any(|other| {
+                points
+                    .iter()
+                    .map(|p| there.beside(*other, *p, CONTACT))
+                    .find(|place| !matches!(place, Place::On(_)))
+                    == Some(Place::In)
+            })
+        });
+        if on {
+            continue;
+        }
+        let mut last = None;
+        for p in points.iter().filter(|p| !on_boundary(there, **p)) {
+            if !there.bounds.grown(1e-6).holds(*p) {
+                last = Some(Ok(false));
+                break;
+            }
+            match there.contains(*p, dec) {
+                Err(error) if error.code == "tolerant.side" => last = Some(Err(error)),
+                told => {
+                    last = Some(told);
+                    break;
+                }
+            }
+        }
+        let inside = last.unwrap_or_else(|| {
+            Err(refuse(
+                "tolerant.side",
+                "a part of a face is too thin to place",
+            ))
+        })?;
+        used[i] = inside != sheet.adds;
+    }
+    let borders = |all: &[Region]| {
+        let mut at: BTreeMap<Dart, usize> = BTreeMap::new();
+        for (i, region) in all.iter().enumerate() {
+            at.extend(region.loops.iter().flatten().map(|d| (*d, i)));
+        }
+        at
+    };
+    let back = |d: Dart| Dart {
+        piece: d.piece,
+        forward: !d.forward,
+    };
+    let of_new = borders(&new);
+    // A cut is a curve along which a part of the sheet that counts ends.
+    let mut cut: BTreeSet<usize> = BTreeSet::new();
+    for (region, _) in new.iter().zip(&used).filter(|(_, used)| **used) {
+        cut.extend(region.loops.iter().flatten().map(|d| d.piece));
+    }
+    let old = of(&cuts, 0, dec)?;
+    let of_old = borders(&old);
+    let mut gone = vec![false; old.len()];
+    let mut kept = vec![false; old.len()];
+    let mut placed = vec![false; new.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (d, region) in &of_old {
+        let piece = &cuts.work.pieces[d.piece];
+        let middle = 0.5 * (piece.range[0] + piece.range[1]);
+        if sheet.gone.iter().any(|(curve, range)| {
+            Arc::ptr_eq(curve, &piece.curve) && (range[0]..=range[1]).contains(&middle)
+        }) {
+            stack.push(*region);
+        }
+    }
+    if stack.is_empty() {
+        return Ok(Glued::Lost);
+    }
+    let clash = |p: V| {
+        refuse(
+            "tolerant.section",
+            format!(
+                "the strip does not part the body near ({:.4}, {:.4}, {:.4})",
+                p[0], p[1], p[2]
+            ),
+        )
+    };
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut gone[i], true) {
+            continue;
+        }
+        for d in old[i].loops.iter().flatten() {
+            if !cut.contains(&d.piece) {
+                stack.extend(of_old.get(&back(*d)));
+                continue;
+            }
+            // The sheet takes over the dropped part's side of the curve.
+            let next = of_new.get(d).filter(|r| used[**r]);
+            let Some(&next) = next else {
+                return Err(clash(cuts.work.pieces[d.piece].middle()));
+            };
+            let mut sheets = vec![next];
+            while let Some(r) = sheets.pop() {
+                if std::mem::replace(&mut placed[r], true) {
+                    continue;
+                }
+                for d in new[r].loops.iter().flatten() {
+                    let own = of_new.get(&back(*d)).filter(|r| used[**r]);
+                    if let Some(own) = own {
+                        sheets.push(*own);
+                        continue;
+                    }
+                    match (of_old.get(d), of_old.get(&back(*d))) {
+                        (None, None) => {
+                            return Ok(Glued::Short(cuts.work.pieces[d.piece].middle()));
+                        }
+                        (own, other) => {
+                            stack.extend(own);
+                            if let Some(other) = other {
+                                kept[*other] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(i) = (0..old.len()).find(|i| gone[*i] && kept[*i]) {
+        let d = old[i].loops[0][0];
+        return Err(clash(cuts.work.pieces[d.piece].middle()));
+    }
+    // A strip wider than one face of its edge takes that face away. One that
+    // rests on neither is a cut and no round.
+    let rests = (0..new.len()).filter(|r| placed[*r]).any(|r| {
+        let darts = new[r].loops.iter().flatten();
+        darts.map(|d| d.piece).any(|piece| {
+            let own = |edge: &usize| {
+                cuts.parts[1][*edge]
+                    .iter()
+                    .any(|p| cuts.stands[*p].0 == piece)
+            };
+            sheet.on.iter().any(own)
+        })
+    });
+    if !rests {
+        return Ok(Glued::Wide);
+    }
+    // A curve that no part of the sheet took part in cuts nothing.
+    let real: BTreeSet<usize> = (0..new.len())
+        .filter(|r| placed[*r])
+        .flat_map(|r| new[r].loops.iter().flatten().map(|d| d.piece))
+        .collect();
+    let mut out = cuts.edges();
+    let mut lost: Vec<Region> = Vec::new();
+    let mut stays: Vec<Region> = Vec::new();
+    let mut old: Vec<(Region, bool)> = old.into_iter().zip(gone).collect();
+    for face in 0..body.faces.len() {
+        let (own, rest): (Vec<_>, Vec<_>) = old.into_iter().partition(|(r, _)| r.face == face);
+        old = rest;
+        if cuts.inner[0][face].is_subset(&real) {
+            for (region, gone) in own {
+                if gone {
+                    lost.push(region);
+                } else {
+                    stays.push(region);
+                }
+            }
+            continue;
+        }
+        let dropped: BTreeSet<Dart> = own
+            .iter()
+            .filter(|(_, gone)| *gone)
+            .flat_map(|(r, _)| r.loops.iter().flatten().copied())
+            .collect();
+        cuts.inner[0][face].retain(|piece| real.contains(piece));
+        let across: Vec<usize> = cuts.inner[0][face].iter().copied().collect();
+        for region in cuts.regions(0, face, &across, dec)? {
+            if region.loops.iter().flatten().any(|d| dropped.contains(d)) {
+                lost.push(region);
+            } else {
+                stays.push(region);
+            }
+        }
+    }
+    // A hollow that the dropped part holds goes with it. No curve reaches it,
+    // so one point tells.
+    let shells = body.shells();
+    if shells.len() > 1 && !sheet.adds {
+        let mut part = cuts.edges();
+        part.faces.extend(lost.iter().map(|r| cuts.face(r)));
+        for r in (0..new.len()).filter(|r| placed[*r]) {
+            let mut face = cuts.face(&new[r]);
+            face.turn_over();
+            part.faces.push(face);
+        }
+        part.compact();
+        let part = Read::new(&part, dec)?;
+        for faces in &shells {
+            let whole = faces.iter().all(|face| {
+                cuts.inner[0][*face].is_empty() && lost.iter().all(|r| r.face != *face)
+            });
+            let read = &cuts.work.reads[0];
+            let first = faces
+                .iter()
+                .find_map(|f| read.points_in(*f).first().copied());
+            if let (true, Some(p)) = (whole, first)
+                && part.bounds.holds(p)
+                && part.contains(p, dec)?
+            {
+                stays.retain(|region| !faces.contains(&region.face));
+            }
+        }
+    }
+    let own = body.faces.first().map_or(0, |face| face.body);
+    out.faces
+        .extend(stays.iter().map(|region| cuts.face(region)));
+    let first = out.faces.len();
+    let mut made = Vec::new();
+    for r in (0..new.len()).filter(|r| placed[*r]) {
+        made.push((out.faces.len(), new[r].face));
+        out.faces.push(Face {
+            body: own,
+            ..cuts.face(&new[r])
+        });
+    }
+    debug_assert_eq!(first + made.len(), out.faces.len());
+    finish(&mut out, dec)?;
+    Ok(Glued::Done(out, made))
 }
 
 /// Adds the parts of a curve two faces share that are inside both.
@@ -1633,7 +2118,9 @@ fn add_curve(
             [Some(a), Some(b)] => [a, b],
             // A closed curve inside both faces has its one corner anywhere.
             [None, None] if closed => [work.vertex_at(point(from), 0.0); 2],
-            _ => return Err(stops_at(point(if known[0].is_none() { from } else { to }))),
+            _ => {
+                return Err(stops_at(point(if known[0].is_none() { from } else { to })));
+            }
         };
         // Both ends of a curve at one corner would leave a reader to guess which
         // end an edge from there starts at.

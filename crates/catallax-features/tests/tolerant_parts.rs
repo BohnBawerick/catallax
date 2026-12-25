@@ -1520,10 +1520,245 @@ fn an_exact_part_stays_exact() {
 fn a_round_too_large_for_its_faces_refuses() {
     let part = part(SAMPLED);
     let (built, _) = part.build(&[json!({"id": "round", "op": "fillet", "body": "part",
-        "radius": "5.5", "edges": edge(SAMPLED_FACES)})]);
+        "radius": "25", "edges": edge(SAMPLED_FACES)})]);
     let Err(BuildError::Geometry { step, refusal }) = built else {
-        panic!("a 5.5 mm round reaches the bore");
+        panic!("a 25 mm round is wider than the part");
     };
     assert_eq!(step.as_str(), "round");
     assert_eq!(refusal.code, "fillet.radius-too-large");
+}
+
+/// A prism over an outline, counterclockwise from above. Its faces are the
+/// sides in order, the base and the top.
+fn prism(outline: &[[f64; 2]], [low, high]: [f64; 2]) -> Vec<u8> {
+    let mut file = step_file::File::default();
+    let n = outline.len();
+    let at = |i: usize, z: f64| [outline[i % n][0], outline[i % n][1], z];
+    let rings = [low, high].map(|z| -> Vec<usize> {
+        let corners: Vec<usize> = (0..n).map(|i| file.vertex(at(i, z))).collect();
+        corners
+    });
+    let segments: Vec<[usize; 3]> = (0..n)
+        .map(|i| {
+            let j = (i + 1) % n;
+            let [a, b] = [(0, low), (1, high)].map(|(k, z): (usize, f64)| {
+                file.segment((rings[k][i], at(i, z)), (rings[k][j], at(j, z)))
+            });
+            let up = file.segment((rings[0][i], at(i, low)), (rings[1][i], at(i, high)));
+            [a, b, up]
+        })
+        .collect();
+    let mut faces = Vec::new();
+    for i in 0..n {
+        let (p, q) = (at(i, low), at(i + 1, low));
+        let along = [q[0] - p[0], q[1] - p[1], 0.0];
+        let long = along[0].hypot(along[1]);
+        let along = along.map(|x| x / long);
+        let plane = file.on("PLANE", [p, [along[1], -along[0], 0.0], along], "");
+        let j = (i + 1) % n;
+        let ring = vec![
+            (segments[i][0], true),
+            (segments[j][2], true),
+            (segments[i][1], false),
+            (segments[i][2], false),
+        ];
+        faces.push(file.face(plane, &[ring], true));
+    }
+    let base = file.on("PLANE", [at(0, low), step_file::DOWN, step_file::X], "");
+    let top = file.on("PLANE", [at(0, high), step_file::Z, step_file::X], "");
+    let under = (0..n).rev().map(|i| (segments[i][0], false)).collect();
+    faces.push(file.face(base, &[under], true));
+    let over = (0..n).map(|i| (segments[i][1], true)).collect();
+    faces.push(file.face(top, &[over], true));
+    file.solid(&faces)
+}
+
+/// The edges between one face and others, by the order of the faces.
+fn edges_of(solid: &EditSolid, face: usize, others: &[usize]) -> EdgeSelection {
+    let names: Vec<Value> = solid
+        .origins()
+        .map(|all| serde_json::to_value(&all[0]).unwrap())
+        .collect();
+    let pairs: Vec<Value> = others
+        .iter()
+        .map(|other| json!({"between": [names[face], names[*other]]}))
+        .collect();
+    serde_json::from_value(json!(pairs)).unwrap()
+}
+
+/// Compares a body with a formula along lines: `inside` is positive in the
+/// right body and negative outside it, by about the distance to its boundary.
+fn wrong_place(
+    solid: &EditSolid,
+    [low, high]: [[f64; 3]; 2],
+    inside: impl Fn([f64; 3]) -> f64,
+) -> Option<String> {
+    let mut random = Random(11);
+    let lines: Vec<[[f64; 3]; 2]> = (0..400)
+        .map(|_| {
+            let p = std::array::from_fn(|k| random.next(low[k], high[k]));
+            let d: [f64; 3] = std::array::from_fn(|_| random.next(-1.0, 1.0));
+            let long = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+            [p, d.map(|x| x / long)]
+        })
+        .collect();
+    let spans = solid.spans_inside(&lines, &mut Decider::default()).unwrap();
+    let mut read = 0;
+    for ([p, d], spans) in lines.iter().zip(&spans) {
+        let Some(spans) = spans else { continue };
+        read += 1;
+        for k in -60..=60 {
+            let t = 0.1 * f64::from(k);
+            let q = std::array::from_fn(|i| p[i] + t * d[i]);
+            let deep = inside(q);
+            let found = spans.iter().any(|s| s[0] < t && t < s[1]);
+            if deep.abs() > 1e-3 && found != (deep > 0.0) {
+                return Some(format!("{q:?}: {deep} from the boundary"));
+            }
+        }
+    }
+    (10 * read < 9 * lines.len()).then(|| format!("only {read} lines read"))
+}
+
+/// How far in from its side a rounded or bevelled edge takes a flat face, at a
+/// depth below it.
+fn setback(blend: Blend, deep: f64) -> f64 {
+    match blend {
+        Blend::Round(r) if deep < r => r - (r * r - (r - deep) * (r - deep)).sqrt(),
+        Blend::Bevel([a, _]) if deep < a => a - deep,
+        _ => 0.0,
+    }
+}
+
+/// A run goes on over a corner of a few degrees, which nobody asked for by
+/// name, and its strips end on each other at sharp and at hollow corners.
+#[test]
+fn a_strip_goes_round_every_corner() {
+    // The side from (20, 0) turns by 3 degrees at (10, -0.26), and (8, 9) is
+    // the hollow corner of an L.
+    let outline = [
+        [0.0, 0.0],
+        [10.0, -0.26],
+        [20.0, 0.0],
+        [20.0, 9.0],
+        [8.0, 9.0],
+        [8.0, 16.0],
+        [0.0, 16.0],
+    ];
+    let solid = read(&prism(&outline, [0.0, 6.0]));
+    // The second side is left out.
+    let edges = edges_of(&solid, 8, &[0, 2, 3, 4, 5, 6]);
+    let step = StepId::new("strip").unwrap();
+    for blend in [Blend::Round(1.0), Blend::Bevel([1.0, 1.0])] {
+        let made = solid
+            .blend(&edges, blend, false, &step, &mut Decider::default())
+            .unwrap();
+        let inside = |p: [f64; 3]| {
+            // The distance in from each side's line; an L is two boxes.
+            let side = |i: usize| {
+                let ([a, b], [c, d]) = (outline[i], outline[(i + 1) % 7]);
+                let long = (c - a).hypot(d - b);
+                ((c - a) * (p[1] - b) - (d - b) * (p[0] - a)) / long
+            };
+            let deep = 6.0 - p[2];
+            let back = setback(blend, deep.max(0.0));
+            let all = |sides: &[usize]| sides.iter().map(|i| side(*i)).fold(f64::MAX, f64::min);
+            let body = all(&[0, 1, 2, 6])
+                .min(all(&[3]).max(all(&[4])))
+                .min(side(5));
+            (body - back).min(deep).min(p[2])
+        };
+        let wrong = wrong_place(&made, [[-1.0, -1.0, 4.0], [21.0, 17.0, 7.0]], inside);
+        assert!(wrong.is_none(), "{blend:?} {wrong:?}");
+    }
+}
+
+/// Three rounded edges end on one ball at their corner.
+#[test]
+fn every_edge_of_a_box_is_rounded() {
+    let size = [10.0, 8.0, 6.0];
+    let solid = read(&blocks(&[[[0.0; 3], size]]));
+    let all: EdgeSelection = serde_json::from_value(json!("all")).unwrap();
+    let step = StepId::new("strip").unwrap();
+    let made = solid
+        .blend(
+            &all,
+            Blend::Round(1.0),
+            false,
+            &step,
+            &mut Decider::default(),
+        )
+        .unwrap();
+    // As far as 1 mm from a box that is 1 mm smaller on every side.
+    let inside = |p: [f64; 3]| {
+        let off: [f64; 3] = std::array::from_fn(|k| {
+            let half = 0.5 * size[k];
+            (p[k] - half).abs() - (half - 1.0)
+        });
+        let out = off.iter().map(|x| x.max(0.0).powi(2)).sum::<f64>().sqrt();
+        1.0 - out - off.iter().copied().fold(f64::MIN, f64::max).min(0.0)
+    };
+    let wrong = wrong_place(&made, [[-0.5; 3], [10.5, 8.5, 6.5]], inside);
+    assert!(wrong.is_none(), "{wrong:?}");
+    assert_eq!(made.origins().count(), 26);
+}
+
+/// What stands closer to an edge than its strip is wide stays, and the strip
+/// goes round it.
+#[test]
+fn a_strip_goes_round_what_stands_in_its_way() {
+    let square = |[a, b]: [[f64; 2]; 2]| [a, [b[0], a[1]], b, [a[0], b[1]]];
+    let plate = read(&prism(&square([[0.0, 0.0], [30.0, 20.0]]), [0.0, 8.0]));
+    let post = read(&prism(&square([[10.0, 0.7], [16.0, 9.0]]), [2.0, 14.0]));
+    let post = post.placed(STILL, [0.0; 3], &|origin| Origin {
+        step: StepId::new("post").unwrap(),
+        role: origin.role.clone(),
+    });
+    let edges = edges_of(&plate, 5, &[0]);
+    let dec = &mut Decider::default();
+    let solid = plate.boolean(&post, BooleanKind::Unite, dec).unwrap();
+    let step = StepId::new("strip").unwrap();
+    for blend in [Blend::Round(2.0), Blend::Bevel([2.0, 2.0])] {
+        let made = solid.blend(&edges, blend, false, &step, dec).unwrap();
+        let inside = |[x, y, z]: [f64; 3]| {
+            let within = |low: [f64; 3], high: [f64; 3]| {
+                let p = [x, y, z];
+                (0..3)
+                    .map(|k| (p[k] - low[k]).min(high[k] - p[k]))
+                    .fold(f64::MAX, f64::min)
+            };
+            let back = setback(blend, (8.0 - z).max(0.0));
+            let plate = within([0.0; 3], [30.0, 20.0, 8.0]).min(y - back);
+            plate.max(within([10.0, 0.7, 0.0], [16.0, 9.0, 14.0]))
+        };
+        let wrong = wrong_place(&made, [[-1.0, -1.0, 5.0], [31.0, 5.0, 10.0]], inside);
+        assert!(wrong.is_none(), "{blend:?} {wrong:?}");
+    }
+}
+
+/// An opened part that is exact takes a round that has no exact form as well:
+/// the body goes on within a tolerance.
+#[test]
+fn an_exact_part_goes_on_within_a_tolerance() {
+    let outline = [
+        [0.0, 0.0],
+        [10.0, -0.5],
+        [20.0, 0.0],
+        [20.0, 9.0],
+        [0.0, 9.0],
+    ];
+    let part = part(prism(&outline, [0.0, 6.0]).leak());
+    let names = read(part.bytes);
+    let names: Vec<Value> = names
+        .origins()
+        .map(|all| serde_json::to_value(&all[0]).unwrap())
+        .collect();
+    let round = json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
+        "edges": [{"between": [names[6], names[0]]}]});
+    let result = part.tolerant("round", &[round]);
+    // Two sides of 10.0125 mm, less what the corner of 5.7 degrees shares.
+    let long = 2.0 * 10.0f64.hypot(0.5);
+    let gone = 20.0 * 9.0 * 6.0 + 30.0 - volume(&result);
+    let quarter = 1.0 - std::f64::consts::FRAC_PI_4;
+    assert!((gone - quarter * long).abs() < 0.03, "{gone}");
 }

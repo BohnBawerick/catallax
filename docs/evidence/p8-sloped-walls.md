@@ -156,6 +156,9 @@ kernel's own certified volumes are checked in
   now move too where their angle is not a multiple of 15 or 22.5 degrees. At a
   radius of 1 m that is less than 2e-13 mm. Full turns, closing rings and simple
   angles do not move.
+- **Neutral, in files.** An edge can run the other way in a STEP file, because a
+  join no longer visits curves of faces that cannot meet. The two flush wedge
+  parts keep every point, line and plane, with two half circles reversed.
 - **New refusal.** A join, pattern or mirror that used to answer several bodies
   because of a gap below 1 nm now refuses `boolean.near-miss`.
 - **Better, in clash reports.** Two solids whose upright boxes meet are now

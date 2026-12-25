@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
+use catallax_topology::numerical::joined_by_edges;
 
 use crate::geometry_source::rules;
 use crate::part21::{Entity, Graph, Param, parse};
@@ -272,6 +273,44 @@ pub struct Solid {
 }
 
 impl Solid {
+    /// A solid of its shells' faces, the outer shell's first.
+    pub fn of_shells(name: String, shells: impl IntoIterator<Item = Vec<Face>>) -> Self {
+        let mut solid = Self {
+            name,
+            faces: Vec::new(),
+            voids: Vec::new(),
+        };
+        for shell in shells {
+            if !solid.faces.is_empty() {
+                solid.voids.push(solid.faces.len());
+            }
+            solid.faces.extend(shell);
+        }
+        solid
+    }
+
+    /// A solid of the shells its faces' shared edges join, in the order of
+    /// each shell's first face.
+    pub fn of_faces(name: String, faces: Vec<Face>) -> Self {
+        let shells = joined_by_edges(faces.len(), |index| {
+            faces[index]
+                .loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .map(|edge| edge.edge.as_str())
+        });
+        let mut faces: Vec<Option<Face>> = faces.into_iter().map(Some).collect();
+        Self::of_shells(
+            name,
+            shells.into_iter().map(|shell| {
+                shell
+                    .into_iter()
+                    .map(|index| faces[index].take().expect("a face is in one shell"))
+                    .collect()
+            }),
+        )
+    }
+
     /// The faces of each shell, the outer one first.
     pub fn shells(&self) -> impl Iterator<Item = &[Face]> {
         let starts = std::iter::once(0).chain(self.voids.iter().copied());

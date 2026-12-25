@@ -162,8 +162,12 @@ fn a_body_whose_tolerances_are_missing_is_not_sound() {
     // fact was ever recorded for it: the checker says so for every vertex on
     // an edge and every edge on a face.
     let body = admitted();
-    let (unmeasured, id) =
-        ModelGeometry::of(&body.definition).topology(&body.definition, body.kind(), None);
+    let (unmeasured, id) = ModelGeometry::of(&body.definition).topology(
+        &body.definition,
+        body.kind(),
+        &shells::of_kind(&body.definition, body.kind()),
+        None,
+    );
     let faults = unmeasured.check(id);
     let uses: usize = body
         .definition
@@ -186,8 +190,12 @@ fn a_record_without_tolerances_gets_them_back_from_its_report() {
     // tolerance on any entity.
     let source = admitted();
     let mut read = source.clone();
-    let (model, id) =
-        ModelGeometry::of(&read.definition).topology(&read.definition, read.kind(), None);
+    let (model, id) = ModelGeometry::of(&read.definition).topology(
+        &read.definition,
+        read.kind(),
+        &shells::of_kind(&read.definition, read.kind()),
+        None,
+    );
     (read.model, read.body) = (model, id);
     assert!(!read.topology_faults().is_empty());
     read.restore_model_tolerances().unwrap();

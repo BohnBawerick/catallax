@@ -376,6 +376,13 @@ impl PlainCurve {
             _ => None,
         })
     }
+    /// The part a trim leaves of a circle or an ellipse, however held.
+    fn arc(&self) -> Option<[f64; 2]> {
+        self.run.or_else(|| match &self.form {
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.arc(),
+            _ => None,
+        })
+    }
     /// Whether a curve with limits ends where it starts.
     fn closes(&self, meter: &mut Meter) -> bool {
         self.limits().is_some_and(|ends| {

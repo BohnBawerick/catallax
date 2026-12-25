@@ -10,10 +10,10 @@
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
 use super::{
-    region::{Drawn, Limits, Region, TURN_DEPTH, draw, draw_other, fewest_chords, turns_far},
+    region::{Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, turns_far},
     shell::settle,
     tolerant::NativeChart,
-    turning::{Closure, closes},
+    turning::{Closure, Turning, closes},
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
@@ -502,7 +502,7 @@ struct Segment {
 fn edge_segment(
     curve: &EdgeCurve,
     segment: Segment,
-    indices: &mut Vec<usize>,
+    nodes: &mut Vec<(f64, usize)>,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &Decider,
@@ -527,7 +527,7 @@ fn edge_segment(
     });
     let coarse = depth < TURN_DEPTH && turns_far([a, b], p[1], [p[0], p[2]]);
     if small && !coarse && 1 << depth >= pieces {
-        indices.push(ends[1]);
+        nodes.push((range[1], ends[1]));
         return Ok(());
     }
     if depth >= 24 {
@@ -543,7 +543,7 @@ fn edge_segment(
             depth: depth + 1,
             ..segment
         },
-        indices,
+        nodes,
         mesh,
         options,
         dec,
@@ -556,7 +556,7 @@ fn edge_segment(
             depth: depth + 1,
             ..segment
         },
-        indices,
+        nodes,
         mesh,
         options,
         dec,
@@ -845,20 +845,53 @@ pub(super) fn seed_rectangles(
     Ok(())
 }
 
-/// A drawn face, with its boundary and chart where its surface has another part
-/// for it.
-type FaceDrawn<'a> = (Drawn, Option<(Region<'a>, SourceChart)>);
+/// An edge as every face beside it shares it: its curve, and the parameters and
+/// mesh points it is drawn through.
+struct SharedEdge {
+    curve: EdgeCurve,
+    nodes: Vec<(f64, usize)>,
+}
 
-fn face_mesh<'a>(
+/// A face with its boundary on the chart it is drawn in.
+type Placed<'a> = (Region<'a>, SourceChart);
+/// Chords of shared edges, by edge and the place of the chord on it.
+type Chords<'a> = Vec<(&'a str, usize)>;
+
+/// Halvings of an edge's chords up to which a chord is asked whether it bends
+/// on a face's chart, as [`edge_segment`] halves them.
+const BEND_ROUNDS: usize = 24;
+
+/// Whether a chord turns so far for its length that it can bend off its edge on
+/// the chart by about the target. A chord of length `l` through an angle `a`
+/// lies on circles no wider than `l / sin(a / 2)`, and such a circle bows by
+/// `l / 2 * tan(a / 4)`. Only beside a pole does a drawn edge turn that far.
+fn may_bend(periods: [Option<f64>; 2], [a, b]: [Uv; 2], length: f64, target: f64) -> bool {
+    (0..2).any(|axis| {
+        periods[axis].is_some_and(|period| {
+            let turn = ((b[axis] - a[axis]) / period).abs().min(0.5);
+            length * (turn * std::f64::consts::FRAC_PI_2).tan() > target
+        })
+    })
+}
+
+/// Reads a face's boundary on its chart. The second answer is the chords that
+/// bend there away from their edge, by edge and the place of the chord on it.
+///
+/// An edge is drawn through as many points as its own curve needs. A chart can
+/// need more: it draws a pole as a line, and an edge that passes beside or
+/// through one runs along that line between two of its points.
+fn placed<'a>(
     face: &'a Face,
-    shared: &BTreeMap<&str, usize>,
-    mesh: &mut PreviewMesh<String, String>,
+    shared: &BTreeMap<&'a str, SharedEdge>,
+    mesh: &PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<FaceDrawn<'a>, Refusal> {
+) -> Result<(Placed<'a>, Chords<'a>), Refusal> {
     let chart = SourceChart::new(&face.surface, dec)?;
     let periods = chart.periods();
     let mut boundaries = Vec::new();
+    let mut chords = Vec::new();
+    let target = options.chord_tolerance.to_f64_nearest();
     // How closely a trim is read has nothing to do with how coarsely it is drawn.
     let projection_target = (options.chord_tolerance.to_f64_nearest() * 0.01).min(1e-4);
     for lp in &face.loops {
@@ -869,13 +902,16 @@ fn face_mesh<'a>(
             } else {
                 lp.edges.len() - 1 - index
             }];
-            let indices = &mesh.edges[shared[edge.edge.as_str()]].vertices;
+            let along = &shared[edge.edge.as_str()].nodes;
             let forward = edge.forward == lp.orientation;
-            let first = if forward {
-                indices[0]
-            } else {
-                indices[indices.len() - 1]
+            let place = |offset: usize| {
+                if forward {
+                    offset
+                } else {
+                    along.len() - 1 - offset
+                }
             };
+            let first = along[place(0)].1;
             if let Some(previous) = nodes.last() {
                 let previous: &Node = previous;
                 if previous.mesh != first {
@@ -883,12 +919,8 @@ fn face_mesh<'a>(
                 }
                 nodes.pop();
             }
-            for offset in 0..indices.len() {
-                let index = indices[if forward {
-                    offset
-                } else {
-                    indices.len() - 1 - offset
-                }];
+            for offset in 0..along.len() {
+                let index = along[place(offset)].1;
                 let previous = nodes.last().map(|n: &Node| n.uv);
                 let mut uv =
                     chart.project(mesh.positions[index], previous, projection_target, dec)?;
@@ -897,6 +929,16 @@ fn face_mesh<'a>(
                         if let Some(period) = *period {
                             uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
                         }
+                    }
+                }
+                if let Some(before) = previous.filter(|_| offset > 0) {
+                    let chord = place(offset).min(place(offset - 1));
+                    let length = norm(sub(
+                        mesh.positions[index],
+                        mesh.positions[along[place(offset - 1)].1],
+                    ));
+                    if may_bend(periods, [before, uv], length, target) {
+                        chords.push((edge.edge.as_str(), chord, [before, uv]));
                     }
                 }
                 nodes.push(Node { uv, mesh: index });
@@ -919,10 +961,73 @@ fn face_mesh<'a>(
         natural: None,
         closure: Closure::of((periods, chart.limits()), 0.0, near),
     };
-    let found = draw(&region, &chart, false, |_, _| Ok(false), mesh, options, dec)?
-        .ok_or_else(|| failure("a face was left for a finer pass"))?;
-    let other = found.choice.then_some((region, chart));
-    Ok((found, other))
+    let surface = Turning {
+        carrier: &chart,
+        closure: &region.closure,
+    };
+    let mut bent = Vec::new();
+    for (edge, chord, ends) in chords {
+        if !matches!(shared[edge].curve, EdgeCurve::Line(..)) && bends(&surface, ends, target, dec)?
+        {
+            bent.push((edge, chord));
+        }
+    }
+    Ok(((region, chart), bent))
+}
+
+/// Reads every face's boundary on its chart, with the chords of the shared
+/// edges halved until none bends away from its edge there.
+fn place_faces<'a>(
+    faces: &[&'a Face],
+    shared: &mut BTreeMap<&'a str, SharedEdge>,
+    mesh: &mut PreviewMesh<String, String>,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Vec<Placed<'a>>, Refusal> {
+    let mut found: Vec<Option<Placed<'a>>> = faces.iter().map(|_| None).collect();
+    for round in 0..=BEND_ROUNDS {
+        let mut splits: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+        for (face, found) in faces.iter().zip(&mut found) {
+            if found.is_some() {
+                continue;
+            }
+            let (place, bent) = placed(face, shared, mesh, options, dec)
+                .map_err(|refusal| of_face(face, refusal))?;
+            for (edge, chord) in bent {
+                splits.entry(edge).or_default().insert(chord);
+            }
+            *found = Some(place);
+        }
+        if round == BEND_ROUNDS {
+            break;
+        }
+        for (edge, chords) in &splits {
+            let shared = shared.get_mut(edge).expect("a shared edge");
+            for chord in chords.iter().rev() {
+                let middle = (shared.nodes[*chord].0 + shared.nodes[chord + 1].0) * 0.5;
+                let point = push(mesh, shared.curve.value(middle, dec)?, options)?;
+                shared.nodes.insert(chord + 1, (middle, point));
+            }
+        }
+        for (face, found) in faces.iter().zip(&mut found) {
+            let mut edges = face.loops.iter().flat_map(|bound| &bound.edges);
+            if edges.any(|edge| splits.contains_key(edge.edge.as_str())) {
+                *found = None;
+            }
+        }
+        if splits.is_empty() {
+            break;
+        }
+    }
+    Ok(found
+        .into_iter()
+        .map(|found| found.expect("every face is placed in the last round"))
+        .collect())
+}
+
+fn of_face(face: &Face, mut refusal: Refusal) -> Refusal {
+    refusal.detail = format!("face {}: {}", face.name, refusal.detail);
+    refusal
 }
 
 /// Whether a triangle's own normal is too poorly known to compare with the
@@ -1407,7 +1512,8 @@ pub fn preview_step(
     let source = read_step_with_decider(bytes, dec)
         .map_err(|e| failure(format!("STEP source refused: {e:?}")))?;
     let mut mesh = PreviewMesh::default();
-    let mut shared = BTreeMap::new();
+    let mut shared: BTreeMap<&str, SharedEdge> = BTreeMap::new();
+    let mut order = Vec::new();
     let mut vertices = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut pieces = BTreeMap::new();
@@ -1460,7 +1566,7 @@ pub fn preview_step(
                 }
                 [a, b]
             };
-            let mut indices = vec![ends[0]];
+            let mut nodes = vec![(range[0], ends[0])];
             edge_segment(
                 &curve,
                 Segment {
@@ -1469,19 +1575,27 @@ pub fn preview_step(
                     depth: 0,
                     pieces: pieces[edge.edge.as_str()],
                 },
-                &mut indices,
+                &mut nodes,
                 &mut mesh,
                 options,
                 dec,
             )?;
-            shared.insert(edge.edge.as_str(), mesh.edges.len());
-            mesh.edges.push(PreviewEdge {
-                edge: edge.edge.clone(),
-                vertices: indices,
-            });
+            order.push(edge.edge.as_str());
+            shared.insert(edge.edge.as_str(), SharedEdge { curve, nodes });
         }
     }
     names.clear();
+    let distinct: Vec<&Face> = faces().filter(|face| names.insert(&face.name)).collect();
+    let regions = place_faces(&distinct, &mut shared, &mut mesh, options, dec)?;
+    for edge in order {
+        let nodes = shared[edge].nodes.iter();
+        mesh.edges.push(PreviewEdge {
+            edge: edge.into(),
+            vertices: nodes.map(|(_, index)| *index).collect(),
+        });
+    }
+    names.clear();
+    let mut regions = regions.into_iter();
     let mut drawn = Vec::new();
     let mut others = Vec::new();
     let mut solids = Vec::new();
@@ -1489,13 +1603,21 @@ pub fn preview_step(
         let first = drawn.len();
         for face in &solid.faces {
             if names.insert(&face.name) {
-                let (found, other) =
-                    face_mesh(face, &shared, &mut mesh, options, dec).map_err(|mut refusal| {
-                        refusal.detail = format!("face {}: {}", face.name, refusal.detail);
-                        refusal
-                    })?;
+                let (region, chart) = regions.next().expect("each face was placed once");
+                let undrawn = |refusal| of_face(face, refusal);
+                let found = draw(
+                    &region,
+                    &chart,
+                    false,
+                    |_, _| Ok(false),
+                    &mut mesh,
+                    options,
+                    dec,
+                )
+                .map_err(undrawn)?
+                .ok_or_else(|| undrawn(failure("a face was left for a finer pass")))?;
+                others.push(found.choice.then_some((region, chart)));
                 drawn.push(found);
-                others.push(other);
             }
         }
         solids.push(first..drawn.len());

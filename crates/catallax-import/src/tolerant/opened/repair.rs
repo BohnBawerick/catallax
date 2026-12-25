@@ -193,11 +193,7 @@ pub(super) fn manifold_part(
     if peeled.iter().all(|p| *p) || uses.values().any(|&(n, _)| n > 2) {
         return Ok(None);
     }
-    let mut core = crate::Solid {
-        name: solid.name.clone(),
-        faces: Vec::new(),
-        voids: Vec::new(),
-    };
+    let mut core = Vec::new();
     let mut surfaces = Vec::new();
     for (face, outside) in solid.faces.iter().zip(peeled) {
         if outside {
@@ -211,12 +207,12 @@ pub(super) fn manifold_part(
                 }],
             });
         } else {
-            core.faces.push(face.clone());
+            core.push(face.clone());
         }
     }
     Ok(Some(StepFile {
         mm_per_unit: file.mm_per_unit.clone(),
-        solids: vec![core],
+        solids: vec![crate::Solid::of_faces(solid.name.clone(), core)],
         surface_models: surfaces,
     }))
 }

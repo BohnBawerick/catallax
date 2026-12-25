@@ -916,6 +916,32 @@ impl Compiler<'_> {
         self.active.remove(&id);
         Ok(out)
     }
+    /// The curve a surface is swept from, no longer than its trim leaves it. An
+    /// edge's vertices say how much of its curve it takes. Nothing says so of a
+    /// swept surface but the curve: a ball swept from a whole circle has every
+    /// point twice.
+    fn profile(
+        &mut self,
+        id: EntityId,
+        axis: usize,
+        dec: &mut Decider,
+    ) -> Result<Vec<ParameterChart>, MappingError> {
+        let mut charts = self.curve(id, axis, dec)?;
+        let arc = PlainReader::new(self.source, &self.length_mm, &self.angles)
+            .arc(id, self.active.len(), dec)
+            .map_err(unread)?;
+        if let Some([low, high]) = arc {
+            for c in &mut charts {
+                let [from, to] = &mut c.domain[axis];
+                *from = Some(
+                    from.take()
+                        .map_or(low.clone(), |from| from.max(low.clone())),
+                );
+                *to = Some(to.take().map_or(high.clone(), |to| to.min(high.clone())));
+            }
+        }
+        Ok(charts)
+    }
     fn surface(
         &mut self,
         id: EntityId,
@@ -976,7 +1002,7 @@ impl Compiler<'_> {
                 let distance = v.mul(&Expr::rational(self.length_mm.clone())).mul(&sense);
                 // The sweep one unit of `v` adds, for the binary64 enclosures.
                 let per_unit = Expr::rational(self.length_mm.clone()).mul(&sense);
-                let mut charts = self.curve(profile, 0, dec)?;
+                let mut charts = self.profile(profile, 0, dec)?;
                 for c in &mut charts {
                     if c.coordinate_space != CoordinateSpace::Millimetres {
                         return Err(error("extrusion profile is a parameter-space curve"));
@@ -998,7 +1024,7 @@ impl Compiler<'_> {
                     Some(id) => self.direction(id, dec)?,
                     None => [zero.clone(), zero.clone(), Expr::integer(1)],
                 };
-                let mut charts = self.curve(profile, 1, dec)?;
+                let mut charts = self.profile(profile, 1, dec)?;
                 for c in &mut charts {
                     if c.coordinate_space != CoordinateSpace::Millimetres {
                         return Err(error("revolution profile is a parameter-space curve"));

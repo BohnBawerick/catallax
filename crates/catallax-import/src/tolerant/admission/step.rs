@@ -366,8 +366,8 @@ pub(super) fn rebuild(
             edges[index] = Some(builder.add("EDGE_CURVE", parameters)?);
         }
         let mut shells = Vec::with_capacity(body.shells.len());
-        for shell in &body.shells {
-            let mut faces = Vec::with_capacity(shell.faces.len());
+        let mut faces = Vec::new();
+        for (shell_index, shell) in body.shells.iter().enumerate() {
             for face in &shell.faces {
                 dec.charge_work(1)?;
                 let surface = match builder.source_surface(&face.name, dec)? {
@@ -439,16 +439,22 @@ pub(super) fn rebuild(
                 ];
                 faces.push(builder.add("ADVANCED_FACE", parameters)?);
             }
-            let source: u64 = shell
-                .name
-                .strip_prefix('#')
-                .and_then(|name| name.parse().ok())
-                .ok_or_else(|| {
-                    invalid(
-                        "import.tolerant-broken-reference",
-                        "native shell lacks a source identity",
-                    )
-                })?;
+            // Shells found in one declared shell go back into it.
+            let declared = |shell: &super::super::TolerantShell| -> Option<u64> {
+                let name = shell.name.strip_prefix('#')?;
+                name.split('/').next()?.parse().ok()
+            };
+            let source = declared(shell);
+            if source.is_some() && body.shells.get(shell_index + 1).and_then(declared) == source {
+                continue;
+            }
+            let faces = std::mem::take(&mut faces);
+            let source = source.ok_or_else(|| {
+                invalid(
+                    "import.tolerant-broken-reference",
+                    "native shell lacks a source identity",
+                )
+            })?;
             let source = builder.shell_id(source, dec)?;
             let entity = builder.add(
                 "CLOSED_SHELL",

@@ -1236,7 +1236,10 @@ fn checked_admit_under(
                 || issue.code == "wire.small-line-requires-curved-or-empty-boundary-analysis"
         };
         let one_shell = healed.bodies()[0].shells.len() == 1;
-        let closed = one_shell && healed.report().issues.iter().all(pending);
+        // A solid may have hollows. What several shells of a surface model
+        // bound is not said, so only one is taken for a solid's.
+        let closed = (one_shell || result.source.bodies[index].declared_solid)
+            && healed.report().issues.iter().all(pending);
         // A surface model's shell with a boundary is a sheet. Numerical
         // admission checks its edge uses as a surface body's: one use on the
         // boundary and two opposite ones inside, so an overused edge still
@@ -1278,12 +1281,10 @@ fn checked_admit_under(
                 // Only an already connected, closed candidate reaches here.
                 // Source surface declarations remain unchanged in `source`.
                 if let Some(surface) = definition.surface_models.pop() {
-                    let mut shells = surface.shells;
-                    definition.solids.push(crate::Solid {
-                        name: surface.name,
-                        faces: shells.remove(0).faces,
-                        voids: Vec::new(),
-                    });
+                    definition.solids.push(crate::Solid::of_shells(
+                        surface.name,
+                        surface.shells.into_iter().map(|shell| shell.faces),
+                    ));
                 }
                 definition
             });

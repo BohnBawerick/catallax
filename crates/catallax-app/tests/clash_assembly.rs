@@ -370,7 +370,7 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (1, 4, Exact("27")),     // collar P2 standing in the tray / pin of radius 7 in the housing bore
     (1, 5, Exact("14")),     // collar P2 standing in the tray / boss P3 turned beside the tray
     (1, 6, Clash { marked: false }), // collar P2 standing in the tray / boss P3 turned into the tray corner
-    (1, 7, Exact("78")),            // collar P2 standing in the tray / bracket P1
+    (1, 7, Exact("78")),             // collar P2 standing in the tray / bracket P1
     (1, 8, Exact("179/2")), // collar P2 standing in the tray / pin of radius 7/2 in the bracket bore
     (1, 9, Near("105.1829144")), // collar P2 standing in the tray / bolt of radius 5/2 through a bracket hole
     (1, 10, Near("90.4890238")), // collar P2 standing in the tray / block resting on the bracket plate

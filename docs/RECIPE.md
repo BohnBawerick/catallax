@@ -1486,7 +1486,7 @@ Two faces are in one surface when the same bound keeps every part of one of them
 
 The rules for boundaries are those OpenCASCADE checks a face by. A result that this kernel reads as right and OpenCASCADE reads as another shape was what earlier checks let through, because they read the body in memory with the Boolean's own reader.
 
-A Boolean is judged on what it made. A face of the result that is written as a face of one of the two bodies is written, entity for entity down to the numbers, is that body's own face. The rules that read one face alone, the first four above, are not asked of it again, so a step is not refused for a face it left alone. The last rule is asked of the whole body. A pattern joins its copies one after another and is judged once, against the first body and every copy.
+A Boolean is judged on what it made. A face of the result that is written as a face of one of the two bodies is written, entity for entity down to the numbers, is that body's own face. The rules that read one face alone, the first four above, are not asked of it again, so a step is not refused for a face it left alone. The last rule is asked of the whole body. A pattern joins its copies one after another and is judged once, against the first body and every copy. A fillet or a chamfer is judged the same way against the one body it was made on: the faces it made by the first four rules, and of the last rule only that no solid of the file is inside out or runs through itself.
 
 **Fillets and chamfers.** A strip runs on from its edge to the next where the two turn by no more than 0.1 radians (5.7 degrees), as in OpenCASCADE. Sharper corners end a run, unless the next edge is chosen too.
 

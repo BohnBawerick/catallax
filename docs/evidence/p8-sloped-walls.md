@@ -159,6 +159,24 @@ kernel's own certified volumes are checked in
 - **Neutral, in files.** An edge can run the other way in a STEP file, because a
   join no longer visits curves of faces that cannot meet. The two flush wedge
   parts keep every point, line and plane, with two half circles reversed.
+- **Recorded answers.** 2 of the 24 rebuild cases and 20 of the 477 replay cases
+  moved, and `tools/checks/record.py` grades none worse, disputed or wrong. None
+  of these parts asks for an angle. The cause in each is lines solved through
+  their own parameter, or curves a join no longer visits.
+  - Rebuild 12, the shelled tray: the STEP file is the same, byte for byte. Its
+    stated deviation goes from 4.613e-15 to 4.606e-15 mm.
+  - Rebuild 18, the drilled bracket: three faces list their boundary from another
+    starting edge. Volume 180,110.176727 mm³, area, 21 faces and validity in
+    OpenCASCADE are the same.
+  - Replay 181: two edges run the other way. All points and directions, the
+    volume, the area and 11 faces are the same.
+  - The other 19 replay cases (9, 21, 63, 117, 129, 130, 188, 190, 252, 253, 255,
+    272, 279, 317, 319, 320, 454, 455, 471): the STEP file is the same, byte for
+    byte. Bounds on the centroid, area or volume move by less than 1e-36, or the
+    stated file deviation moves by less than 1e-16 mm.
+  - Work falls on 18 of the 20, by up to 58%. It rises on 455 by 0.3% and on 471
+    by 4.6%: a point given by its line's parameter costs less to find and a
+    little more to measure and to round for the file.
 - **New refusal.** A join, pattern or mirror that used to answer several bodies
   because of a gap below 1 nm now refuses `boolean.near-miss`.
 - **Better, in clash reports.** Two solids whose upright boxes meet are now

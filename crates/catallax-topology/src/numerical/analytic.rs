@@ -619,6 +619,9 @@ struct EnclosedRim {
     center: [Rational; 2],
     // The arcs whose carrier disk holds that disk, by trim in the boundary.
     arcs: BTreeMap<usize, HoldingArc>,
+    // Points between a curved trim's ends, by trim, in its order. The chords
+    // through them pass that disk on the same side as the curve does.
+    joints: BTreeMap<usize, Vec<[Rational; 2]>>,
 }
 
 #[derive(Debug)]
@@ -850,15 +853,21 @@ impl<'a> ClearedCircles<'a> {
                 }
                 continue;
             }
-            count_uncharged_work(1);
-            let [a, b] = &trim.uv;
-            // The declared chord's crossing of the ray to the right of the
-            // witness, with ties broken as for the centre.
-            let crosses = (a[1] > witness[1]) != (b[1] > witness[1])
-                && (side(a, b, witness) == Sign::Positive) == (b[1] > a[1]);
-            inside ^= crosses != parts(a, b, witness, center);
+            let [first, last] = &trim.uv;
+            let joints = rim.joints.get(&index).map_or(&[][..], Vec::as_slice);
+            for (a, b) in std::iter::once(first)
+                .chain(joints)
+                .zip(joints.iter().chain([last]))
+            {
+                count_uncharged_work(1);
+                // The chord's crossing of the ray to the right of the
+                // witness, with ties broken as for the centre.
+                let crosses = (a[1] > witness[1]) != (b[1] > witness[1])
+                    && (side(a, b, witness) == Sign::Positive) == (b[1] > a[1]);
+                inside ^= crosses != parts(a, b, witness, center);
+            }
             if let Some(arc) = rim.arcs.get(&index) {
-                inside ^= arc.segment_holds(a, b, center);
+                inside ^= arc.segment_holds(first, last, center);
             }
         }
         Some(inside)
@@ -927,6 +936,215 @@ fn opposite(sign: Sign) -> Sign {
     }
 }
 
+/// Source: judgement. A piece this small lies within a millionth of its curve's
+/// length of its chord, so one still not clear touches the rim for any use.
+const CLEARANCE_HALVINGS: usize = 20;
+
+fn unclear() -> Refusal {
+    bad(
+        "trim",
+        "a curved boundary lacks continuous clearance from a complete rim",
+    )
+}
+
+/// The homogeneous controls u w, v w, w of one piece of a rational curve in a
+/// planar face's parameters, about a complete rim's centre.
+type Piece = Vec<[Ball; 3]>;
+
+fn spline_pieces(
+    face: &NumericalFace,
+    edge: &NumericalEdge,
+    curve: &catallax_shapes::BSplineCurve,
+    circle: &ProjectedCircle,
+    dec: &mut Decider,
+) -> Result<Vec<Piece>, Refusal> {
+    let [from, to] = if edge.parameters[0] < edge.parameters[1] {
+        edge.parameters.each_ref()
+    } else {
+        [&edge.parameters[1], &edge.parameters[0]]
+    };
+    let mut pieces = Vec::new();
+    for (span, domain) in curve.spans() {
+        let (lo, hi) = (domain[0].max(from), domain[1].min(to));
+        if lo >= hi {
+            continue;
+        }
+        let mut piece = Vec::new();
+        for control in curve.span_bezier_controls_on(span, [lo, hi], dec)? {
+            let [x, y, z, weight] = control.each_ref().map(|value| dec.ball_at(value, BITS));
+            let weight = weight?;
+            let divide = |value: Ball| value.checked_div(&weight).ok_or_else(unclear);
+            let at = face
+                .surface
+                .parameters_of(&[divide(x?)?, divide(y?)?, divide(z?)?], dec)?
+                .ok_or_else(unclear)?;
+            piece.push([
+                &(&at[0] - &circle.center[0]) * &weight,
+                &(&at[1] - &circle.center[1]) * &weight,
+                weight,
+            ]);
+        }
+        pieces.push(piece);
+    }
+    Ok(pieces)
+}
+
+/// A circle's arc as rational quadratics of under a quarter turn each. The
+/// middle control is where the end tangents meet, and its weight is the cosine
+/// of half the piece's angle (Piegl and Tiller, "The NURBS Book", section 7.3).
+fn arc_pieces(
+    face: &NumericalFace,
+    edge: &NumericalEdge,
+    center: &[Ball; 2],
+    circle: &ProjectedCircle,
+    dec: &mut Decider,
+) -> Result<Vec<Piece>, Refusal> {
+    let from = edge.parameters.iter().min().expect("two parameters");
+    let span = (&edge.parameters[1] - &edge.parameters[0]).abs();
+    let quarter = Ball::pi(BITS).lo().mul_pow2(-1);
+    let count = (1..=4)
+        .map(Rational::from_i64)
+        .find(|count| &span / count < quarter)
+        .unwrap_or_else(|| Rational::from_i64(5));
+    let half = &span / &(&count * &Rational::from_i64(2));
+    let weight = Ball::from_rational(&half, BITS).cos();
+    let one = Ball::from_rational(&Rational::one(), BITS);
+    let at = |index: i64, dec: &mut Decider| -> Result<[Ball; 2], Refusal> {
+        let t = from + &(&half * &Rational::from_i64(index));
+        let point = crate::numerical::curve_at(&edge.curve, &t, dec)?.ok_or_else(unclear)?;
+        let uv = face
+            .surface
+            .parameters_of(&point, dec)?
+            .ok_or_else(unclear)?;
+        Ok(std::array::from_fn(|axis| &uv[axis] - &circle.center[axis]))
+    };
+    let mut pieces = Vec::new();
+    let mut start = at(0, dec)?;
+    let mut index = 0;
+    while Rational::from_i64(index) < count {
+        let (middle, end) = (at(2 * index + 1, dec)?, at(2 * index + 2, dec)?);
+        let [u, v] = std::array::from_fn(|axis| {
+            let center = &center[axis] - &circle.center[axis];
+            &middle[axis] - &(&center * &(&one - &weight))
+        });
+        let [a, b] = std::mem::replace(&mut start, end.clone());
+        let [c, d] = end;
+        pieces.push(vec![
+            [a, b, one.clone()],
+            [u, v, weight.clone()],
+            [c, d, one.clone()],
+        ]);
+        index += 1;
+    }
+    Ok(pieces)
+}
+
+/// Proves an edge of a planar face, cut into `pieces`, clear of a complete rim:
+/// outside a hole's enclosing disk, or inside a round outer boundary's
+/// inscribed one. Positive weights keep each piece in the hull of its controls,
+/// so it is halved (de Casteljau) until every hull is clear. The hulls at the
+/// two ends take in the trim's declared ends. Gives the points between the
+/// pieces, in the trim's order: a piece and its chord share a hull, so the
+/// chords from one declared end to the other through those points pass a hole
+/// on the edge's side.
+fn rim_clearance(
+    pieces: Vec<Piece>,
+    edge: &NumericalEdge,
+    trim: &NumericalTrim,
+    circle: &ProjectedCircle,
+    dec: &mut Decider,
+) -> Result<Vec<[Rational; 2]>, Refusal> {
+    let backwards = (edge.parameters[0] > edge.parameters[1]) != (trim.sense == Sense::Reversed);
+    let mut ends = trim.uv.each_ref().map(|end| {
+        std::array::from_fn::<Ball, 2, _>(|axis| {
+            &Ball::from_rational(&end[axis], BITS) - &circle.center[axis]
+        })
+    });
+    if backwards {
+        ends.reverse();
+    }
+    let mut pieces: Vec<(Piece, usize)> = pieces.into_iter().rev().map(|p| (p, 0)).collect();
+    let half = Ball::from_rational(&Rational::one().mul_pow2(-1), BITS);
+    let mut joints = Vec::new();
+    while let Some((piece, depth)) = pieces.pop() {
+        dec.charge_work(1)?;
+        let mut points = piece
+            .iter()
+            .map(|[u, v, weight]| Some([u.checked_div(weight)?, v.checked_div(weight)?]))
+            .collect::<Option<Vec<[Ball; 2]>>>()
+            .ok_or_else(unclear)?;
+        let last = points.len() - 1;
+        let clear = |points: &[[Ball; 2]]| match &circle.interior_radius {
+            Some(radius) => {
+                radius.sign() == Sign::Positive
+                    && points
+                        .iter()
+                        .all(|[u, v]| (u.square() + v.square()).hi() < radius * radius)
+            }
+            None => leaves_disk(points, &circle.enclosing_radius),
+        };
+        // An end of the piece is a point of the edge.
+        if !clear(&points[..1]) || !clear(&points[last..]) {
+            return Err(unclear());
+        }
+        if joints.is_empty() {
+            points.push(ends[0].clone());
+        }
+        if pieces.is_empty() {
+            points.push(ends[1].clone());
+        }
+        if clear(&points) {
+            if !pieces.is_empty() {
+                let end = &points[last];
+                joints.push(std::array::from_fn(|axis| {
+                    (&end[axis] + &circle.center[axis]).mid()
+                }));
+            }
+            continue;
+        }
+        if depth == CLEARANCE_HALVINGS {
+            return Err(unclear());
+        }
+        let mut row = piece;
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        for count in (0..row.len()).rev() {
+            first.push(row[0].clone());
+            second.push(row[count].clone());
+            for i in 0..count {
+                row[i] = std::array::from_fn(|k| &(&row[i][k] + &row[i + 1][k]) * &half);
+            }
+        }
+        second.reverse();
+        pieces.push((second, depth + 1));
+        pieces.push((first, depth + 1));
+    }
+    if backwards {
+        joints.reverse();
+    }
+    Ok(joints)
+}
+
+/// Whether the hull of these points is strictly outside the disk of `radius`
+/// about the origin. The nearest point of a hull that is, a corner or a point
+/// of a side, has the hull beyond the line through it square to its direction.
+fn leaves_disk(points: &[[Ball; 2]], radius: &Rational) -> bool {
+    let squared = Ball::from_rational(&(radius * radius), BITS);
+    let beyond = |way: &[Ball; 2]| {
+        let reach = &squared * &(way[0].square() + way[1].square());
+        points.iter().all(|point| {
+            let along = &(&point[0] * &way[0]) + &(&point[1] * &way[1]);
+            along.lo().sign() == Sign::Positive && along.square().lo() > reach.hi()
+        })
+    };
+    points.iter().enumerate().any(|(index, a)| {
+        beyond(a)
+            || points[index + 1..].iter().any(|b| {
+                let side = [&a[1] - &b[1], &b[0] - &a[0]];
+                beyond(&side) || beyond(&side.map(|value| -value))
+            })
+    })
+}
+
 fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
@@ -939,15 +1157,15 @@ fn circle_clearance(
         && face.loops.iter().any(|boundary| {
             complete_conic(boundary, edges).is_none()
                 && boundary.iter().any(|trim| {
-                    !edges
-                        .get(trim.edge)
-                        .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)))
+                    !edges.get(trim.edge).is_some_and(|edge| {
+                        matches!(edge.curve, Curve::Line(_) | Curve::BSpline(_))
+                    })
                 })
         })
     {
         return Err(bad(
             "trim",
-            "elliptic clearance needs complete conics or straight boundaries",
+            "elliptic clearance needs complete conics, straight or spline boundaries",
         ));
     }
     let mut circles = Vec::with_capacity(face.loops.len());
@@ -998,6 +1216,7 @@ fn circle_clearance(
                 continue;
             }
             let mut arcs = BTreeMap::new();
+            let mut joints = BTreeMap::new();
             for (index, trim) in boundary.iter().enumerate() {
                 let edge = edges
                     .get(trim.edge)
@@ -1028,7 +1247,14 @@ fn circle_clearance(
                             || distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
                     };
                     if !clear {
-                        return Err(bad("trim", "circular arc lacks continuous rim clearance"));
+                        // The rim meets the arc's whole circle, perhaps past
+                        // the arc's own ends.
+                        let pieces = arc_pieces(face, edge, &other.center, circle, dec)?;
+                        let between = rim_clearance(pieces, edge, trim, circle, dec)?;
+                        if !between.is_empty() {
+                            joints.insert(index, between);
+                        }
+                        continue;
                     }
                     if let (true, Some(radius), Some([dot, cosine])) =
                         (holds_rim, &other.interior_radius, &other.along)
@@ -1057,10 +1283,18 @@ fn circle_clearance(
                     }
                     continue;
                 }
+                if let Curve::BSpline(curve) = &edge.curve {
+                    let pieces = spline_pieces(face, edge, curve, circle, dec)?;
+                    let between = rim_clearance(pieces, edge, trim, circle, dec)?;
+                    if !between.is_empty() {
+                        joints.insert(index, between);
+                    }
+                    continue;
+                }
                 if !matches!(edge.curve, Curve::Line(_)) {
                     return Err(bad(
                         "trim",
-                        "complete circular boundaries need finite-line, circular-arc or complete-circle neighbours",
+                        "complete circular boundaries need finite-line, circular-arc, spline or complete-circle neighbours",
                     ));
                 }
                 if let Some(radius) = &circle.interior_radius {
@@ -1082,9 +1316,16 @@ fn circle_clearance(
                     ));
                 }
             }
-            if !arcs.is_empty() {
+            if !arcs.is_empty() || !joints.is_empty() {
                 let center = circle.center.each_ref().map(Ball::mid);
-                enclosed.insert((i, j), EnclosedRim { center, arcs });
+                enclosed.insert(
+                    (i, j),
+                    EnclosedRim {
+                        center,
+                        arcs,
+                        joints,
+                    },
+                );
             }
         }
     }

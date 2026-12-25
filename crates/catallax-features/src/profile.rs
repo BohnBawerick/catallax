@@ -85,6 +85,31 @@ fn same(a: &X, b: &P, dec: &mut Decider) -> Result<bool, Refusal> {
     )
 }
 
+/// A linear form of a point `v` taken from a segment's origin.
+enum Side {
+    /// `a × v`.
+    Across(P),
+    /// `v · a` less an offset.
+    Along(P, Rational),
+}
+
+impl Side {
+    fn of(&self, v: &P) -> Rational {
+        match self {
+            Self::Across(a) => cross(a, v),
+            Self::Along(a, offset) => dot(v, a) - offset.clone(),
+        }
+    }
+
+    fn of_real(&self, v: &X) -> Real {
+        match self {
+            Self::Across(a) => xcross(&real(a), v),
+            Self::Along(a, offset) if offset.is_zero() => xdot(v, &real(a)),
+            Self::Along(a, offset) => xdot(v, &real(a)) - Real::from(offset.clone()),
+        }
+    }
+}
+
 impl Arc {
     fn reversed(&mut self) {
         std::mem::swap(&mut self.start, &mut self.end);
@@ -103,10 +128,36 @@ impl Arc {
         if let Some(controls) = &self.bezier {
             return bezier::contains(controls, p, dec);
         }
-        if let Some((c, _, turn)) = &self.circle {
+        if let Some((c, _, _)) = &self.circle {
             if self.full {
                 return Ok(true);
             }
+            let v = xsub(p, &real(c));
+            self.trims(|side| sign(&side.of_real(&v), dec))
+        } else {
+            let d = sub(&self.end, &self.start);
+            let v = xsub(p, &real(&self.start));
+            if sign(&xcross(&real(&d), &v), dec)? != Sign::Zero {
+                return Ok(false);
+            }
+            self.trims(|side| sign(&side.of_real(&v), dec))
+        }
+    }
+
+    /// Where the linear forms of [`Self::trims`] are taken from: a line's
+    /// start or an arc's centre.
+    fn origin(&self) -> &P {
+        self.circle.as_ref().map_or(&self.start, |(c, _, _)| c)
+    }
+
+    /// Whether a point of a line's or a circle's whole carrier lies on this
+    /// closed segment, by the signs of linear forms in its offset from
+    /// [`Self::origin`]. Each caller supplies the signs in its own numbers.
+    fn trims(&self, mut sign: impl FnMut(&Side) -> Result<Sign, Refusal>) -> Result<bool, Refusal> {
+        if self.full {
+            return Ok(true);
+        }
+        if let Some((c, _, turn)) = &self.circle {
             let (start, end) = if *turn == Turn::Ccw {
                 (&self.start, &self.end)
             } else {
@@ -114,24 +165,53 @@ impl Arc {
             };
             let a = sub(start, c);
             let b = sub(end, c);
-            let v = xsub(p, &real(c));
-            let av = sign(&xcross(&real(&a), &v), dec)?;
-            let vb = sign(&xcross(&v, &real(&b)), dec)?;
-            Ok(match cross(&a, &b).sign() {
-                Sign::Positive => av != Sign::Negative && vb != Sign::Negative,
-                Sign::Negative => av != Sign::Negative || vb != Sign::Negative,
-                Sign::Zero => av != Sign::Negative,
+            let turn = cross(&a, &b).sign();
+            let after = sign(&Side::Across(a))? != Sign::Negative;
+            let before = sign(&Side::Across(b))? != Sign::Positive;
+            Ok(match turn {
+                Sign::Positive => after && before,
+                Sign::Negative => after || before,
+                Sign::Zero => after,
             })
         } else {
             let d = sub(&self.end, &self.start);
-            let q = xsub(p, &real(&self.start));
-            if sign(&xcross(&real(&d), &q), dec)? != Sign::Zero {
-                return Ok(false);
-            }
-            let t = xdot(&q, &real(&d));
-            Ok(sign(&t, dec)? != Sign::Negative
-                && sign(&(t - Real::from(dot(&d, &d))), dec)? != Sign::Positive)
+            let length_sq = dot(&d, &d);
+            Ok(
+                sign(&Side::Along(d.clone(), Rational::zero()))? != Sign::Negative
+                    && sign(&Side::Along(d, length_sq))? != Sign::Positive,
+            )
         }
+    }
+
+    /// A rational box round the segment: tight for a line, the controls' box
+    /// for a spline span, and within a radius bound for an arc.
+    pub(crate) fn bounds(&self) -> [[Rational; 2]; 2] {
+        let mut points = self
+            .bezier
+            .clone()
+            .unwrap_or_else(|| vec![self.start.clone(), self.end.clone()]);
+        if let Some((c, radius_sq, _)) = &self.circle {
+            let radius = Ball::from_rational(radius_sq, 64)
+                .sqrt()
+                .expect("positive profile radius")
+                .hi();
+            for (x, y) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                let out = [x, y].map(Rational::from_i64);
+                if self
+                    .trims(|side| Ok(side.of(&out).sign()))
+                    .expect("rational signs always decide")
+                {
+                    points.push(std::array::from_fn(|i| &c[i] + &(&out[i] * &radius)));
+                }
+            }
+        }
+        std::array::from_fn(|axis| {
+            let values = || points.iter().map(|p| &p[axis]);
+            [
+                values().min().expect("segment ends").clone(),
+                values().max().expect("segment ends").clone(),
+            ]
+        })
     }
 
     pub(crate) fn midpoint(&self) -> X {
@@ -248,6 +328,31 @@ fn intersections(a: &Arc, b: &Arc) -> Vec<X> {
     }
 }
 
+/// Whether two segments have a point in common other than a vertex they share
+/// as neighbours in their loop.
+fn meet(first: &Arc, second: &Arc, adjacent: bool, dec: &mut Decider) -> Result<bool, Refusal> {
+    if first.bezier.is_some() || second.bezier.is_some() {
+        let shared: Vec<P> = [&first.start, &first.end]
+            .into_iter()
+            .filter(|p| adjacent && (*p == &second.start || *p == &second.end))
+            .cloned()
+            .collect();
+        return bezier::meet(first, second, &shared, dec);
+    }
+    for p in intersections(first, second) {
+        if !first.contains(&p, dec)? || !second.contains(&p, dec)? {
+            continue;
+        }
+        let endpoint = adjacent
+            && (same(&p, &first.start, dec)? || same(&p, &first.end, dec)?)
+            && (same(&p, &second.start, dec)? || same(&p, &second.end, dec)?);
+        if !endpoint {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn enclosed(segments: &[Arc], p: &P, dec: &mut Decider) -> Result<bool, Refusal> {
     // A rational ray avoids every vertex and every circle tangency exactly.
     let mut slope = 0_i64;
@@ -277,6 +382,10 @@ fn enclosed(segments: &[Arc], p: &P, dec: &mut Decider) -> Result<bool, Refusal>
     };
     let mut crossings = 0;
     for s in segments {
+        if let Some(controls) = &s.bezier {
+            crossings += bezier::crossings(controls, p, &direction, dec)?;
+            continue;
+        }
         let points = if let Some((c, r, _)) = &s.circle {
             line_circle(p, &direction, c, r)
         } else {
@@ -338,6 +447,8 @@ fn ccw(segments: &[Arc], dec: &Decider) -> Result<bool, Refusal> {
                 area = area
                     + Ball::from_rational(&cross(c, &sub(&s.end, &s.start)), precision)
                     + Ball::from_rational(r, precision) * angle;
+            } else if let Some(controls) = &s.bezier {
+                area = area + Ball::from_rational(&bezier::twice_area(controls), precision);
             } else {
                 area = area + Ball::from_rational(&cross(&s.start, &s.end), precision);
             }
@@ -394,13 +505,6 @@ impl Profile {
         loops: &[Loop],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        if loops
-            .iter()
-            .flat_map(|lp| &lp.0)
-            .any(|s| matches!(s, Segment::Bezier { .. }))
-        {
-            return bezier::profile(plane, loops, dec);
-        }
         if let Some((frame, normalized)) = ellipse::normalize(loops)? {
             let mut profile = Self::new(plane, &normalized, dec)?;
             profile.ellipse_frame = Some(frame);
@@ -416,13 +520,13 @@ impl Profile {
             for (i, s) in lp.0.iter().enumerate() {
                 let previous = &lp.0[(i + lp.0.len() - 1) % lp.0.len()];
                 let end_of = |s: &Segment| match s {
-                    Segment::Line { to, .. } | Segment::Arc { to, .. } => Some(point(to)),
+                    Segment::Line { to, .. }
+                    | Segment::Arc { to, .. }
+                    | Segment::Bezier { to, .. } => Some(point(to)),
                     _ => None,
                 };
                 let arc = match s {
-                    Segment::Bezier { .. }
-                    | Segment::Ellipse { .. }
-                    | Segment::EllipticArc { .. } => {
+                    Segment::Ellipse { .. } | Segment::EllipticArc { .. } => {
                         unreachable!("normalized above")
                     }
                     Segment::Circle { id, centre, radius } => {
@@ -449,12 +553,14 @@ impl Profile {
                             full: true,
                         }
                     }
-                    Segment::Line { id, to } | Segment::Arc { id, to, .. } => {
+                    Segment::Line { id, to }
+                    | Segment::Arc { id, to, .. }
+                    | Segment::Bezier { id, to, .. } => {
                         let start = end_of(previous).ok_or_else(|| {
                             bad("sketch.circle-loop", "a circle cannot join another segment")
                         })?;
                         let end = point(to);
-                        if start == end {
+                        if start == end && !matches!(s, Segment::Bezier { .. }) {
                             return Err(bad(
                                 "sketch.zero-segment",
                                 "segment endpoints must differ",
@@ -475,6 +581,20 @@ impl Profile {
                         } else {
                             None
                         };
+                        if let Segment::Bezier { controls, .. } = s {
+                            let pieces = bezier::spans(&start, controls, &end, dec)?;
+                            if !pieces.is_empty() {
+                                segments.extend(pieces.into_iter().map(|controls| Arc {
+                                    ids: vec![id.clone()],
+                                    start: controls[0].clone(),
+                                    end: controls[controls.len() - 1].clone(),
+                                    circle: None,
+                                    bezier: Some(controls),
+                                    full: false,
+                                }));
+                                continue;
+                            }
+                        }
                         Arc {
                             ids: vec![id.clone()],
                             start,
@@ -493,6 +613,14 @@ impl Profile {
                 parent: None,
             });
         }
+        // Segments whose boxes are apart have no common point.
+        let boxes: Vec<Vec<_>> = boundaries
+            .iter()
+            .map(|b| b.segments.iter().map(Arc::bounds).collect())
+            .collect();
+        let apart = |a: &[[Rational; 2]; 2], b: &[[Rational; 2]; 2]| {
+            (0..2).any(|axis| a[axis][1] < b[axis][0] || b[axis][1] < a[axis][0])
+        };
         for i in 0..boundaries.len() {
             for j in i..boundaries.len() {
                 let a = &boundaries[i].segments;
@@ -503,23 +631,18 @@ impl Profile {
                             continue;
                         }
                         let adjacent = i == j && ((k + 1) % a.len() == l || (l + 1) % a.len() == k);
-                        for p in intersections(first, second) {
-                            if !first.contains(&p, dec)? || !second.contains(&p, dec)? {
-                                continue;
-                            }
-                            let endpoint = adjacent
-                                && (same(&p, &first.start, dec)? || same(&p, &first.end, dec)?)
-                                && (same(&p, &second.start, dec)? || same(&p, &second.end, dec)?);
-                            if !endpoint {
-                                return Err(bad(
-                                    if i == j {
-                                        "sketch.self-intersection"
-                                    } else {
-                                        "sketch.loop-intersection"
-                                    },
-                                    "sketch loops must neither cross nor touch",
-                                ));
-                            }
+                        if apart(&boxes[i][k], &boxes[j][l]) {
+                            continue;
+                        }
+                        if meet(first, second, adjacent, dec)? {
+                            return Err(bad(
+                                if i == j {
+                                    "sketch.self-intersection"
+                                } else {
+                                    "sketch.loop-intersection"
+                                },
+                                "sketch loops must neither cross nor touch",
+                            ));
                         }
                     }
                 }
@@ -627,7 +750,7 @@ fn merge(segments: &mut Vec<Arc>) {
             let b = &segments[j];
             let compatible = match (&a.circle, &b.circle) {
                 (Some(x), Some(y)) => x == y,
-                (None, None) => {
+                (None, None) if a.bezier.is_none() && b.bezier.is_none() => {
                     let u = sub(&a.end, &a.start);
                     let v = sub(&b.end, &b.start);
                     cross(&u, &v).is_zero() && dot(&u, &v).sign() == Sign::Positive

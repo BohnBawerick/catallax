@@ -1,24 +1,14 @@
-//! Exact polynomial boundaries and odd nesting for line and Bezier loops.
+//! Polynomial spline spans of a profile: exact contacts, ray crossings and area.
+//!
+//! A span meets a line or a circle where one rational polynomial in the span's
+//! parameter vanishes, so those contacts, tangencies among them, are decided
+//! exactly. Two spans are kept apart by their control hulls.
 
 use super::*;
-use catallax_numbers::{RealPoly, ZeroProof};
+use catallax_numbers::UPoly;
 use catallax_shapes::{BezierExtrusion, Point3};
 
 mod separation;
-
-fn exact_sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
-    match dec.sign(value) {
-        Outcome::ProvenCoincident(proof) if proof.proof == ZeroProof::SeparationBound => Err(bad(
-            "sketch.bezier-proof",
-            "a separation bound is not exact incidence",
-        )),
-        Outcome::ProvenCoincident(_) => Ok(Sign::Zero),
-        Outcome::Proven(StrictSign::Positive) => Ok(Sign::Positive),
-        Outcome::Proven(StrictSign::Negative) => Ok(Sign::Negative),
-        Outcome::NotExact(n) => Err(Refusal::from(n)),
-        Outcome::Refused(error) => Err(error),
-    }
-}
 
 fn carrier(controls: &[P], dec: &mut Decider) -> Result<BezierExtrusion, Refusal> {
     BezierExtrusion::new(
@@ -29,6 +19,115 @@ fn carrier(controls: &[P], dec: &mut Decider) -> Result<BezierExtrusion, Refusal
         RVector3::new(Rational::zero(), Rational::zero(), Rational::one()),
         dec,
     )
+}
+
+/// Whether every leg of the controls advances along the chord, which the wall
+/// over a span needs.
+fn advances(controls: &[P]) -> bool {
+    let last = controls.len() - 1;
+    let chord = sub(&controls[last], &controls[0]);
+    controls[0] != controls[1]
+        && controls[last - 1] != controls[last]
+        && !chord.iter().all(Rational::is_zero)
+        && controls
+            .windows(2)
+            .all(|p| dot(&sub(&p[1], &p[0]), &chord).sign() != Sign::Negative)
+}
+
+/// The controls of the same curve between two of its parameters: its blossom
+/// at each mix of the two (Piegl and Tiller, "The NURBS Book", section 5.3).
+fn between(controls: &[P], [from, to]: [&Rational; 2]) -> Vec<P> {
+    let degree = controls.len() - 1;
+    (0..=degree)
+        .map(|high| {
+            let mut row = controls.to_vec();
+            for step in 0..degree {
+                let t = if step < high { to } else { from };
+                row = row
+                    .windows(2)
+                    .map(|p| std::array::from_fn(|i| &p[0][i] + &(&(&p[1][i] - &p[0][i]) * t)))
+                    .collect();
+            }
+            row.remove(0)
+        })
+        .collect()
+}
+
+/// A span that needs a cut closer to a turn than this has a cusp there.
+const HALVINGS: usize = 24;
+
+/// The parameters where a span is cut so that every piece advances along its
+/// own chord. The halves of a regular curve come to do so, since their controls
+/// close in on their tangents. Then each piece takes in all the halves it can.
+fn cuts(controls: &[P]) -> Option<Vec<Rational>> {
+    let whole = |ends: [&Rational; 2]| advances(&between(controls, ends));
+    let mut ends = vec![Rational::zero()];
+    let mut pending = vec![(Rational::one(), 0)];
+    while let Some((to, depth)) = pending.pop() {
+        let from = ends.last().expect("the start");
+        if whole([from, &to]) {
+            ends.push(to);
+        } else if depth == HALVINGS {
+            return None;
+        } else {
+            let middle = &(from + &to) / &Rational::from_i64(2);
+            pending.push((to, depth + 1));
+            pending.push((middle, depth + 1));
+        }
+    }
+    let mut kept = vec![Rational::zero()];
+    let mut at = 0;
+    while at + 1 < ends.len() {
+        at = (at + 1..ends.len())
+            .rev()
+            .find(|next| *next == at + 1 || whole([&ends[at], &ends[*next]]))
+            .expect("one half advances");
+        kept.push(ends[at].clone());
+    }
+    Some(kept)
+}
+
+/// The checked controls of a span from `start` to `end`, in pieces that each
+/// advance along their chord, or none for one that runs straight from end to
+/// end and is a line.
+pub(super) fn spans(
+    start: &P,
+    interior: &[Point2],
+    end: &P,
+    dec: &mut Decider,
+) -> Result<Vec<Vec<P>>, Refusal> {
+    if !(1..=2).contains(&interior.len()) {
+        return Err(bad(
+            "sketch.bezier-controls",
+            "a quadratic or cubic needs one or two interior controls",
+        ));
+    }
+    let controls: Vec<_> = std::iter::once(start.clone())
+        .chain(interior.iter().map(point))
+        .chain(std::iter::once(end.clone()))
+        .collect();
+    let chord = sub(end, start);
+    let straight = start != end
+        && controls
+            .iter()
+            .all(|p| cross(&sub(p, start), &chord).is_zero())
+        && controls
+            .windows(2)
+            .all(|p| dot(&sub(&p[1], &p[0]), &chord).sign() != Sign::Negative);
+    if straight {
+        return Ok(Vec::new());
+    }
+    let pieces = match cuts(&controls) {
+        Some(ends) if ends.len() > 2 => ends
+            .windows(2)
+            .map(|at| between(&controls, [&at[0], &at[1]]))
+            .collect(),
+        _ => vec![controls],
+    };
+    for piece in &pieces {
+        carrier(piece, dec)?;
+    }
+    Ok(pieces)
 }
 
 pub(super) fn contains(controls: &[P], p: &X, dec: &mut Decider) -> Result<bool, Refusal> {
@@ -46,13 +145,6 @@ pub(super) fn midpoint(controls: &[P]) -> P {
         }
     }
     row.remove(0)
-}
-
-fn controls(segment: &Arc) -> Vec<P> {
-    segment
-        .bezier
-        .clone()
-        .unwrap_or_else(|| vec![segment.start.clone(), segment.end.clone()])
 }
 
 fn power(controls: &[P]) -> Vec<P> {
@@ -73,229 +165,135 @@ fn power(controls: &[P]) -> Vec<P> {
     result
 }
 
-fn signed_area(segments: &[Arc]) -> Rational {
+/// Twice the signed area between the span and the origin, by Green's theorem.
+pub(super) fn twice_area(controls: &[P]) -> Rational {
+    let coefficients = power(controls);
     let mut area = Rational::zero();
-    for segment in segments {
-        let coefficients = power(&controls(segment));
-        for (i, a) in coefficients.iter().enumerate() {
-            for (j, b) in coefficients.iter().enumerate().skip(1) {
-                area = area
-                    + cross(a, b) * Rational::from_ratio(j as i64, (2 * (i + j)) as i64).unwrap();
-            }
+    for (i, a) in coefficients.iter().enumerate() {
+        for (j, b) in coefficients.iter().enumerate().skip(1) {
+            area = area + cross(a, b) * Rational::from_ratio(j as i64, (i + j) as i64).unwrap();
         }
     }
     area
 }
 
-fn enclosed(segments: &[Arc], point: &P, dec: &mut Decider) -> Result<bool, Refusal> {
-    let mut crossings = 0;
-    for segment in segments {
-        dec.check_deadline()?;
-        let coefficients = power(&controls(segment));
-        if coefficients.iter().enumerate().all(|(i, p)| {
-            p[1] == if i == 0 {
-                point[1].clone()
-            } else {
-                Rational::zero()
-            }
-        }) {
-            continue;
-        }
-        let polynomial = |axis: usize| {
-            RealPoly::from_terms(
-                1,
-                coefficients
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| (vec![i as u32], Real::from(p[axis].clone())))
-                    .collect(),
-            )
-        };
-        let x = polynomial(0);
-        let y = polynomial(1) - RealPoly::constant(1, point[1].clone().into());
-        for root in y.real_roots(dec)? {
-            let from = exact_sign(&root, dec)?;
-            let to = exact_sign(&(&root - &Real::one()), dec)?;
-            if from == Sign::Negative || to == Sign::Positive {
-                continue;
-            }
-            let mut derivative = y.clone();
-            let mut first = None;
-            for order in 1..coefficients.len() {
-                derivative = derivative.partial(0);
-                let sign = exact_sign(&derivative.eval_real(std::slice::from_ref(&root)), dec)?;
-                if sign != Sign::Zero {
-                    first = Some((order, sign));
-                    break;
-                }
-            }
-            let Some((order, sign)) = first else {
-                return Err(bad(
-                    "sketch.bezier-proof",
-                    "the ray root multiplicity is unproved",
-                ));
-            };
-            let counts = if from == Sign::Zero {
-                sign == Sign::Positive
-            } else if to == Sign::Zero {
-                sign == if order % 2 == 0 {
-                    Sign::Positive
-                } else {
-                    Sign::Negative
-                }
-            } else {
-                order % 2 == 1
-            };
-            if counts
-                && exact_sign(&(x.eval_real(&[root]) - Real::from(point[0].clone())), dec)?
-                    == Sign::Positive
-            {
-                crossings += 1;
-            }
-        }
-    }
-    Ok(crossings % 2 == 1)
+/// The span's coordinates less `origin`, as polynomials in its parameter.
+fn offset(controls: &[P], origin: &P) -> [UPoly; 2] {
+    let coefficients = power(controls);
+    std::array::from_fn(|axis| {
+        UPoly::new(
+            coefficients
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if i == 0 {
+                        &p[axis] - &origin[axis]
+                    } else {
+                        p[axis].clone()
+                    }
+                })
+                .collect(),
+        )
+    })
 }
 
-pub(super) fn profile(
-    plane: &catallax_recipe::Pose,
-    loops: &[Loop],
-    dec: &mut Decider,
-) -> Result<Profile, Refusal> {
-    let pose = placement(plane, dec)?;
-    let mut boundaries = Vec::new();
-    for lp in loops.iter().filter(|lp| !lp.0.is_empty()) {
-        let mut segments = Vec::new();
-        let end_of = |s: &Segment| match s {
-            Segment::Line { to, .. } | Segment::Bezier { to, .. } => Ok(point(to)),
-            _ => Err(bad(
-                "sketch.bezier-curve-mix",
-                "Bezier profiles currently accept lines and polynomial spans",
-            )),
+impl Side {
+    fn along_span(&self, v: &[UPoly; 2]) -> UPoly {
+        let combine = |x: Rational, y: Rational| {
+            &(&v[0] * &UPoly::constant(x)) + &(&v[1] * &UPoly::constant(y))
         };
-        for (i, s) in lp.0.iter().enumerate() {
-            dec.check_deadline()?;
-            let start = end_of(&lp.0[(i + lp.0.len() - 1) % lp.0.len()])?;
-            let end = end_of(s)?;
-            if start == end {
-                return Err(bad("sketch.zero-segment", "segment endpoints must differ"));
-            }
-            let bezier = if let Segment::Bezier { controls, .. } = s {
-                if !(1..=2).contains(&controls.len()) {
-                    return Err(bad(
-                        "sketch.bezier-controls",
-                        "a quadratic or cubic needs one or two interior controls",
-                    ));
-                }
-                let controls: Vec<_> = std::iter::once(start.clone())
-                    .chain(controls.iter().map(point))
-                    .chain(std::iter::once(end.clone()))
-                    .collect();
-                let chord = sub(&end, &start);
-                let straight = controls
-                    .iter()
-                    .all(|p| cross(&sub(p, &start), &chord).is_zero())
-                    && controls
-                        .windows(2)
-                        .all(|p| dot(&sub(&p[1], &p[0]), &chord).sign() != Sign::Negative);
-                if straight {
-                    None
-                } else {
-                    carrier(&controls, dec)?;
-                    Some(controls)
-                }
-            } else {
-                None
-            };
-            segments.push(Arc {
-                ids: vec![s.id().clone()],
-                start,
-                end,
-                circle: None,
-                bezier,
-                full: false,
-            });
-        }
-        boundaries.push(Boundary {
-            segments,
-            depth: 0,
-            parent: None,
-        });
-    }
-    for i in 0..boundaries.len() {
-        for j in i..boundaries.len() {
-            let a = &boundaries[i].segments;
-            let b = &boundaries[j].segments;
-            for (k, first) in a.iter().enumerate() {
-                for (l, second) in b.iter().enumerate() {
-                    if i == j && l <= k {
-                        continue;
-                    }
-                    let adjacent = i == j && ((k + 1) % a.len() == l || (l + 1) % a.len() == k);
-                    let allowed: Vec<_> = [&first.start, &first.end]
-                        .into_iter()
-                        .filter(|p| adjacent && (*p == &second.start || *p == &second.end))
-                        .cloned()
-                        .collect();
-                    separation::prove(&controls(first), &controls(second), &allowed, dec).map_err(
-                        |e| {
-                            if e.code == "sketch.bezier-separation" {
-                                bad(
-                                    if i == j {
-                                        "sketch.self-intersection"
-                                    } else {
-                                        "sketch.loop-intersection"
-                                    },
-                                    &e.detail,
-                                )
-                            } else {
-                                e
-                            }
-                        },
-                    )?;
-                }
+        match self {
+            Self::Across(a) => combine(-&a[1], a[0].clone()),
+            Self::Along(a, offset) => {
+                &combine(a[0].clone(), a[1].clone()) - &UPoly::constant(offset.clone())
             }
         }
     }
-    let mut enclosing = vec![Vec::new(); boundaries.len()];
-    for i in 0..boundaries.len() {
-        for j in 0..boundaries.len() {
-            if i != j
-                && enclosed(
-                    &boundaries[j].segments,
-                    &boundaries[i].segments[0].start,
-                    dec,
-                )?
-            {
-                enclosing[i].push(j);
-            }
+}
+
+/// Whether two segments, at least one of them a span, have a point in common
+/// other than the vertices `shared`.
+pub(super) fn meet(
+    first: &Arc,
+    second: &Arc,
+    shared: &[P],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    match (&first.bezier, &second.bezier) {
+        (Some(a), Some(b)) => separation::prove(a, b, shared, dec).map(|()| false),
+        (Some(a), None) => meets_carrier(a, second, shared, dec),
+        (None, Some(b)) => meets_carrier(b, first, shared, dec),
+        (None, None) => unreachable!("lines and arcs meet without a span"),
+    }
+}
+
+/// A span against a line or an arc. The span is on the other segment's carrier
+/// exactly where the carrier's equation, a polynomial in the span's parameter,
+/// vanishes. Each root is then placed on or off the finite segment.
+fn meets_carrier(
+    controls: &[P],
+    other: &Arc,
+    shared: &[P],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let origin = other.origin();
+    let v = offset(controls, origin);
+    let mut equation = match &other.circle {
+        Some((_, radius_sq, _)) => {
+            &(&(&v[0] * &v[0]) + &(&v[1] * &v[1])) - &UPoly::constant(radius_sq.clone())
+        }
+        None => Side::Across(sub(&other.end, &other.start)).along_span(&v),
+    };
+    // Neither a circle nor a line holds a whole curved polynomial span, so the
+    // equation is not zero. Its roots at the span's ends divide out exactly,
+    // and what stays decides the open span, however tangent the join is.
+    for (end, at) in [
+        (&controls[0], Rational::zero()),
+        (&controls[controls.len() - 1], Rational::one()),
+    ] {
+        let factor = UPoly::new(vec![-&at, Rational::one()]);
+        let mut on = false;
+        while equation.eval(&at).is_zero() {
+            equation = equation
+                .div_rem(&factor)
+                .expect("a linear divisor is not zero")
+                .0;
+            on = true;
+        }
+        let from = sub(end, origin);
+        if on && !shared.contains(end) && other.trims(|side| Ok(side.of(&from).sign()))? {
+            return Ok(true);
         }
     }
-    for i in 0..boundaries.len() {
-        boundaries[i].depth = enclosing[i].len();
-        boundaries[i].parent = enclosing[i]
-            .iter()
-            .copied()
-            .max_by_key(|j| enclosing[*j].len());
-        let area = signed_area(&boundaries[i].segments);
-        if area.is_zero() {
-            return Err(bad(
-                "sketch.zero-area",
-                "a profile loop must enclose nonzero area",
-            ));
-        }
-        if (area.sign() == Sign::Positive) != (boundaries[i].depth % 2 == 0) {
-            boundaries[i].segments.reverse();
-            for s in &mut boundaries[i].segments {
-                s.reversed();
-            }
+    for mut root in equation.roots_inside_unit(dec)? {
+        if other.trims(|side| root.sign_of(&side.along_span(&v), dec))? {
+            return Ok(true);
         }
     }
-    Ok(Profile {
-        pose,
-        loops: boundaries,
-        ellipse_frame: None,
-    })
+    Ok(false)
+}
+
+/// How often the ray from `p` along `direction` crosses the span. The ray's line
+/// misses both ends of the span. A tangency without a crossing does not count.
+pub(super) fn crossings(
+    controls: &[P],
+    p: &P,
+    direction: &P,
+    dec: &mut Decider,
+) -> Result<usize, Refusal> {
+    let v = offset(controls, p);
+    let across = Side::Across(direction.clone()).along_span(&v);
+    let ahead = Side::Along(direction.clone(), Rational::zero()).along_span(&v);
+    let mut count = 0;
+    for (factor, multiplicity) in across.square_free_factors() {
+        if multiplicity % 2 == 0 {
+            continue;
+        }
+        for mut root in factor.roots_inside_unit(dec)? {
+            count += usize::from(root.sign_of(&ahead, dec)? == Sign::Positive);
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -305,38 +303,15 @@ mod tests {
     #[test]
     fn polynomial_area_includes_the_curve_bulge() {
         let p = |x, y| [Rational::from_i64(x), Rational::from_i64(y)];
-        for (interior, expected) in [(vec![p(2, 4)], "16/3"), (vec![p(0, 4), p(4, 4)], "48/5")] {
-            let controls = std::iter::once(p(0, 0))
+        for (interior, expected) in [(vec![p(2, 4)], "32/3"), (vec![p(0, 4), p(4, 4)], "96/5")] {
+            let mut controls: Vec<_> = std::iter::once(p(0, 0))
                 .chain(interior)
                 .chain(std::iter::once(p(4, 0)))
                 .collect();
-            let mut curve = Arc {
-                ids: vec![],
-                start: p(0, 0),
-                end: p(4, 0),
-                circle: None,
-                bezier: Some(controls),
-                full: false,
-            };
-            let mut base = Arc {
-                ids: vec![],
-                start: p(4, 0),
-                end: p(0, 0),
-                circle: None,
-                bezier: None,
-                full: false,
-            };
-            // This traversal is clockwise.
-            assert_eq!(
-                signed_area(&[curve.clone(), base.clone()]),
-                -Rational::parse(expected).unwrap()
-            );
-            curve.reversed();
-            base.reversed();
-            assert_eq!(
-                signed_area(&[base, curve]),
-                Rational::parse(expected).unwrap()
-            );
+            // This traversal is clockwise, and its chord runs through the origin.
+            assert_eq!(twice_area(&controls), -Rational::parse(expected).unwrap());
+            controls.reverse();
+            assert_eq!(twice_area(&controls), Rational::parse(expected).unwrap());
         }
     }
 }

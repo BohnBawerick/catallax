@@ -75,7 +75,7 @@ fn area(
                         let next = if &t == parameters[1] {
                             b
                         } else {
-                            let point = curve.evaluate_box([&t, &t], BITS, dec)?;
+                            let point = curve.sample(&t, BITS, dec)?;
                             let uv = face.surface.parameters_of(&point, dec)?.ok_or_else(|| {
                                 fit_failure("a planar boundary has no finite parameter projection")
                             })?;

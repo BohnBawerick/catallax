@@ -422,7 +422,7 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
         {"id": "round", "op": "fillet_g2", "body": "front", "radius": "3",
          "edges": [{"between": [top(), side("x_max")]}]}]});
     let (outcome, work) = build(&parse(&after).unwrap());
-    assert_eq!(work.used, 9245, "{work:?}");
+    assert_eq!(work.used, 9236, "{work:?}");
     let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
         panic!("expected a geometric refusal");
     };
@@ -804,8 +804,8 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
     // target, the stepped rim starts at its upper end (z=15), clear of
     // the axial edge below it. The upper ring is at z=30.
     for (a, b, expected_work, builds) in [
-        (["10", "0"], ["-10", "0"], 14_373_633, true),
-        (["0", "-10"], ["0", "10"], 22_149_218, false),
+        (["10", "0"], ["-10", "0"], 14_110_729, true),
+        (["0", "-10"], ["0", "10"], 21_520_713, false),
     ] {
         let doc = stepped_band(a, b);
         let (outcome, work) = build(&parse(&doc).unwrap());
@@ -1479,7 +1479,7 @@ fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
     assert!(!work.exhausted, "{work:?}");
     assert_eq!(
         (work.used, work.refunded, work.uncharged),
-        (4_222, 57, 15_259)
+        (4_222, 57, 15_757)
     );
 }
 

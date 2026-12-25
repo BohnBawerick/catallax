@@ -1143,9 +1143,13 @@ impl GeomStore {
                     .implicit(a)
                     .ok_or_else(missing_equation)?
                     .equals(self.implicit(b).ok_or_else(missing_equation)?, dec)?,
-                // The finite polynomial patch cannot equal a complete unbounded plane.
-                (Surface::BSpline(crate::SplineSupport::BezierExtrusion(_)), Surface::Plane(_))
-                | (Surface::Plane(_), Surface::BSpline(crate::SplineSupport::BezierExtrusion(_))) => {
+                // The finite polynomial patch cannot equal a complete analytic
+                // surface: that has no border, and a curved polynomial span
+                // lies on no line, circle or ellipse.
+                (Surface::BSpline(crate::SplineSupport::BezierExtrusion(_)), other)
+                | (other, Surface::BSpline(crate::SplineSupport::BezierExtrusion(_)))
+                    if !matches!(other, Surface::BSpline(_)) =>
+                {
                     false
                 }
                 (

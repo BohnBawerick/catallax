@@ -413,9 +413,16 @@ pub(crate) fn measure_with_work(
             continue;
         }
         if matches!(surface, Surface::BSpline(SplineSupport::BezierExtrusion(_))) {
-            prepared.push(Prepared::Band(crate::bezier_extrusion::prepare(
-                model, id, anchor, property, dec,
-            )?));
+            match crate::bezier_extrusion::prepare(model, id, anchor, property, dec)? {
+                crate::bezier_extrusion::Integral::Exact(values) => {
+                    for (index, value) in indices.iter().zip(values) {
+                        exact[*index] = &exact[*index] + &value;
+                    }
+                }
+                crate::bezier_extrusion::Integral::Band(band) => {
+                    prepared.push(Prepared::Band(band));
+                }
+            }
             continue;
         }
         if let Surface::BSpline(SplineSupport::RollingPipe(pipe)) = surface {
@@ -590,7 +597,8 @@ pub(crate) fn measure_with_work(
                             } else {
                                 None
                             };
-                        if (reduce_conics || traces.native_conics)
+                        let spline = matches!(model.geom().curve(edge.curve), Curve::BSpline(_));
+                        if (reduce_conics || traces.native_conics || spline)
                             && torus.is_none()
                             && exact.is_none()
                             && analytic.is_none()
@@ -602,7 +610,7 @@ pub(crate) fn measure_with_work(
                             } else {
                                 analytic_carrier(model, edge.curve, dec)?
                             };
-                            if reduce_conics || carrier.is_some() {
+                            if reduce_conics || carrier.is_some() || spline {
                                 integral = compiled.boundary.analytic_reduced(
                                     carrier.as_ref().unwrap_or(model.geom().curve(edge.curve)),
                                     &model.geom().position(from),
@@ -1600,7 +1608,7 @@ fn integrate_face(
                         let program =
                             crate::integrate::section::arc_program(&compiled.boundary, section);
                         let values =
-                            crate::integrate::section::arc(&program, section, depth, work)?;
+                            crate::integrate::section::arc(&program, Some(section), depth, work)?;
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?

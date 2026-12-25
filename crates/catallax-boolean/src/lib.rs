@@ -610,19 +610,16 @@ fn face_contains_with<P: Clone + Into<Point3>>(
             })?;
         return Ok(checked.locate(&point, dec)? != catallax_numbers::Sign::Positive);
     }
-    if matches!(
-        model.geom().surface(surface),
-        catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(_))
-    ) {
-        let band = catallax_topology::BezierExtrusionBand::of_face(model, face, dec)?.ok_or_else(
-            || {
-                Refusal::new(
-                    "boolean.bezier-band-required",
-                    "finite Bezier face membership needs a checked trim domain",
-                )
-            },
-        )?;
-        return Ok(band.locate(&point, dec)? != catallax_numbers::Sign::Positive);
+    if let catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(
+        wall,
+    )) = model.geom().surface(surface)
+    {
+        if wall.parameters_at(&point, dec)?.is_none() {
+            return Ok(false);
+        }
+        if let Some(found) = imprinting::wall_location(model, face, &point, dec)? {
+            return Ok(found != region::Location::Outside);
+        }
     }
     if let catallax_shapes::Surface::Cone(cone) = model.geom().surface(surface)
         && face_sign(&point.minus(&cone.apex).dot(&cone.axis), dec)?

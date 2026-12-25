@@ -8,30 +8,10 @@ fn bounds(points: &[P], axis: &P) -> (Rational, Rational) {
     )
 }
 
-fn on_line(point: &P, line: &[P]) -> bool {
-    let chord = sub(line.last().unwrap(), &line[0]);
-    let delta = sub(point, &line[0]);
-    cross(&chord, &delta).is_zero()
-        && dot(&delta, &chord).sign() != Sign::Negative
-        && dot(&sub(point, line.last().unwrap()), &chord).sign() != Sign::Positive
-}
-
-// A nonconstant Bernstein row attains its hull's supporting value only at
-// endpoints. A flat row is a line and needs a finite segment check instead.
+// Both spans curve, so a hull touches its supporting line only at the span's
+// own ends, and two hulls on either side of one line meet only where those do.
 fn contact(a: &[P], b: &[P], axis: &P, cut: &Rational, allowed: &[P]) -> bool {
-    let flat_a = a.iter().all(|p| dot(p, axis) == *cut);
-    let flat_b = b.iter().all(|p| dot(p, axis) == *cut);
-    if flat_a && flat_b {
-        return false;
-    }
     let endpoints = |p: &[P]| [p[0].clone(), p.last().unwrap().clone()];
-    if flat_a || flat_b {
-        let (flat, curved) = if flat_a { (a, b) } else { (b, a) };
-        return endpoints(curved)
-            .iter()
-            .filter(|p| dot(p, axis) == *cut && on_line(p, flat))
-            .all(|p| allowed.contains(p));
-    }
     endpoints(a)
         .iter()
         .filter(|p| dot(p, axis) == *cut)
@@ -89,6 +69,7 @@ fn extent(points: &[P]) -> Rational {
     x_hi - x_lo + y_hi - y_lo
 }
 
+/// Proves that two spans have no point in common but the vertices `allowed`.
 pub(super) fn prove(a: &[P], b: &[P], allowed: &[P], dec: &mut Decider) -> Result<(), Refusal> {
     let mut pending = vec![(a.to_vec(), b.to_vec(), 0)];
     let mut cells = 0;
@@ -97,12 +78,6 @@ pub(super) fn prove(a: &[P], b: &[P], allowed: &[P], dec: &mut Decider) -> Resul
         if separated(&a, &b, allowed) {
             continue;
         }
-        if a.len() == 2 && b.len() == 2 {
-            return Err(bad(
-                "sketch.bezier-separation",
-                "profile segments cross or overlap",
-            ));
-        }
         cells += 1;
         if cells > 4096 || depth >= 48 {
             return Err(bad(
@@ -110,7 +85,7 @@ pub(super) fn prove(a: &[P], b: &[P], allowed: &[P], dec: &mut Decider) -> Resul
                 "control hull subdivision did not prove disjoint profile segments",
             ));
         }
-        if b.len() == 2 || a.len() != 2 && extent(&a) >= extent(&b) {
+        if extent(&a) >= extent(&b) {
             let (left, right) = split(&a);
             pending.push((right, b.clone(), depth + 1));
             pending.push((left, b, depth + 1));

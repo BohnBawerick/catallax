@@ -141,6 +141,15 @@ pub(crate) fn point(p: &Point3, precision: u32, dec: &Decider) -> Result<[Ball; 
     ])
 }
 
+/// [`point`], reading rational coordinates by arithmetic alone.
+pub(crate) fn read_point(p: &Point3, precision: u32, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+    Ok([
+        dec.ball_at(&p.x, precision)?,
+        dec.ball_at(&p.y, precision)?,
+        dec.ball_at(&p.z, precision)?,
+    ])
+}
+
 /// A fresh query point: charged, and refused above the caller's precision.
 pub(crate) fn budgeted_point(
     p: &Point3,

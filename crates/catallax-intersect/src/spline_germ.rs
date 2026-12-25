@@ -176,7 +176,7 @@ pub fn native_spline_normal_acceleration(
     let at = match exposed_endpoint(curve, position, dec)? {
         Some(at) => at,
         None => curve
-            .unique_parameter_of(position, dec)?
+            .parameter_on(position, dec)?
             .ok_or_else(|| {
                 missing("normal acceleration needs an exact point on the finite spline")
             })?

@@ -19,8 +19,8 @@ FIXTURES = Path(__file__).resolve().parents[2] / 'crates/catallax-cli/tests/fixt
 # Raw-valid reference exports: the flush pair has D1 affine pcurves;
 # the two narrow fixtures keep the bytes from before wedge repair.
 STEP_DIGESTS = {
-    'soliddraft-flush-bracket': '0b55cbe20a72cddbcb21ef2bbf08e3f2015694f8dea9ffc9a73a9ce3506bb38b',
-    'soliddraft-flush-minimal': '3eb51bbf163dea71f31412503046914f8515e2990e3dc5121b10591856740a33',
+    'soliddraft-flush-bracket': '5df062f2ea27e98467d41a972f4ff02a603d20e20b07c5f28a99d9baf898cdfc',
+    'soliddraft-flush-minimal': 'cf6a42c74822b41100609de15cf96236cabc443fff8c247bbe4ea3eddc5697c6',
     'soliddraft-narrow': 'b052c2ab1a8b8825081880b9126c21ebe7ae124d4cc2eb7253ed7b51c2dc653e',
     'soliddraft-narrow-just-under':
         'e2597e2cc18ec5c3a63ec8af0f9139b62a3c59a8f0df3346e39b13acc4ce428e',

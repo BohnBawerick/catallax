@@ -146,20 +146,46 @@ impl Program {
                 });
                 (start, end)
             }
+            Curve::BSpline(spline) => {
+                let Some(position) = super::span_polynomials(spline, true) else {
+                    return Ok(None);
+                };
+                let derivative = position.each_ref().map(Polynomial::derivative);
+                inputs.extend(position);
+                inputs.extend(derivative);
+                let mut ends = Vec::with_capacity(2);
+                for point in [from, to] {
+                    let Some(at) = spline.parameter_on(point, dec)? else {
+                        return Ok(None);
+                    };
+                    ends.push([Real::zero(), at.value().clone()]);
+                }
+                let end = ends.pop().expect("two ends");
+                (ends.remove(0), end)
+            }
             _ => return Ok(None),
         };
         // Variable divisors, including a sphere's gauge, do not become
         // polynomial merely because its endpoints are algebraic.
-        let Some(polynomials) = self.substitute(&inputs, constants, None) else {
-            return Ok(None);
-        };
-        let values = self
+        let polynomials = self.substitute(&inputs, constants, None);
+        let (outputs, scales): (Vec<_>, Vec<_>) = self
             .outputs
             .iter()
-            .map(|index| {
+            .map(|output| self.factored(*output, constants))
+            .unzip();
+        let Some(rows) = outputs
+            .iter()
+            .map(|output| polynomials[*output].as_ref())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let values = rows
+            .into_iter()
+            .map(|row| {
                 let mut swept = Rational::zero();
                 let mut endpoint = Real::zero();
-                for ((c, s), coefficient) in &polynomials[*index].0 {
+                for ((c, s), coefficient) in &row.0 {
                     let (a, e) = if angle.is_some() {
                         monomial(&start, &end, *c, *s)
                     } else {
@@ -179,6 +205,7 @@ impl Program {
         Ok(Some(Analytic {
             angle,
             integrals: values,
+            scales,
         }))
     }
 }

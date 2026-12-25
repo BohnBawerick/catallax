@@ -93,6 +93,7 @@ fn axial_wall_refusal() -> Recipe {
 fn first_hit_matches_main() {
     let cases = cases();
     let expected = include_str!("fixtures/end-condition-baseline.txt");
+    let mut moved = Vec::new();
     for line in expected.lines().filter(|line| !line.starts_with('#')) {
         let (name, expected) = line.split_once(' ').unwrap();
         let recipe = if name == "axial-cylinder-wall" {
@@ -100,6 +101,11 @@ fn first_hit_matches_main() {
         } else {
             Recipe::parse(&std::fs::read_to_string(&cases[name]).unwrap()).unwrap()
         };
-        assert_eq!(signature(&recipe), expected, "{name}");
+        let now = signature(&recipe);
+        if now != expected {
+            moved.push(format!("{name} {now}"));
+        }
     }
+    // Every moved line at once, ready for the fixture.
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
 }

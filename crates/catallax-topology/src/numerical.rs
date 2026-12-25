@@ -1447,9 +1447,7 @@ fn curve_at(
     dec: &Decider,
 ) -> Result<Option<[Ball; 3]>, Refusal> {
     match curve {
-        Curve::BSpline(curve) => curve
-            .evaluate_box([parameter, parameter], BITS, dec)
-            .map(Some),
+        Curve::BSpline(curve) => curve.sample(parameter, BITS, dec).map(Some),
         _ => curve.evaluate(&Ball::from_rational(parameter, BITS), dec),
     }
 }

@@ -304,8 +304,11 @@ pub(super) fn point(
             .try_into()
             .map_err(|_| unreachable!())
     } else {
-        let u = dec.enclose_budgeted_at(&uv[0], BITS)?;
-        let v = dec.enclose_budgeted_at(&uv[1], BITS)?;
+        let mut read = |value: &Real| match value.rational_ref() {
+            Some(value) => Ok(Ball::from_rational(value, BITS)),
+            None => dec.enclose_budgeted_at(value, BITS),
+        };
+        let (u, v) = (read(&uv[0])?, read(&uv[1])?);
         surface.evaluate(&u, &v, dec)
     }
 }

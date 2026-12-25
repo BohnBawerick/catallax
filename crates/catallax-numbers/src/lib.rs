@@ -63,6 +63,7 @@ mod structure;
 mod system;
 mod tower;
 mod trace;
+mod unit_roots;
 mod watch;
 pub use trace::{
     OperationEntry, OperationSpan, record_operation_path, wall_clock_start, with_operation_log,
@@ -104,4 +105,5 @@ pub use rational::Rational;
 pub use real::Real;
 pub use real_poly::RealPoly;
 pub use system::{BoxRoots, IsolatedRoot, PolySystem, RootBox};
+pub use unit_roots::UnitRoot;
 pub use watch::Watch;

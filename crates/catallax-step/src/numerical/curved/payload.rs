@@ -171,7 +171,10 @@ fn rounded(
 ) -> Result<Rational, Refusal> {
     dec.charge_work(1)?;
     let bits = 128.min(dec.policy().max_precision_bits);
-    let bound = dec.enclose_budgeted_at(value, bits)?;
+    let bound = match value.rational_ref() {
+        Some(value) => Ball::from_rational(value, bits),
+        None => dec.enclose_budgeted_at(value, bits)?,
+    };
     let middle = bound.mid();
     let token = written(&middle, options)?;
     let actual = (&token - &bound.lo())
@@ -501,14 +504,33 @@ pub(super) fn build(
             Surface::BSpline(
                 source @ (SplineSupport::RationalPatch(_) | SplineSupport::BezierExtrusion(_)),
             ) => {
-                let source = source.carrier();
-                let carrier = spline::surface(source, &mut errors, options, w.dec)?;
-                let patch = w.mode.checked_form(
-                    RationalPatch::new(carrier, w.dec),
-                    |e| e.code == "shapes.rational-patch-unproven",
-                    || RationalPatch::new(source.clone(), w.dec).map(|_| true),
-                )?;
-                face.surface = Surface::BSpline(patch.into());
+                let exact = source.carrier();
+                let carrier = spline::surface(exact, &mut errors, options, w.dec)?;
+                let unproven = |e: &Refusal| e.code == "shapes.rational-patch-unproven";
+                let written = RationalPatch::new(carrier, w.dec);
+                // No one direction sees all of a wall whose section turns
+                // through half a circle, so its cover has several charts.
+                let charts = match source {
+                    SplineSupport::BezierExtrusion(wall)
+                        if written.as_ref().err().is_some_and(unproven) =>
+                    {
+                        wall.atlas(w.dec)?
+                    }
+                    _ => None,
+                };
+                let written: SplineSupport = match charts {
+                    Some(charts) => {
+                        spline::atlas(&charts, |_| Ok(false), w.mode, &mut errors, options, w.dec)?
+                            .into()
+                    }
+                    None => w
+                        .mode
+                        .checked_form(written, unproven, || {
+                            RationalPatch::new(exact.clone(), w.dec).map(|_| true)
+                        })?
+                        .into(),
+                };
+                face.surface = Surface::BSpline(written);
                 for trim in face.loops.iter_mut().flatten() {
                     for uv in &mut trim.uv {
                         for value in uv {

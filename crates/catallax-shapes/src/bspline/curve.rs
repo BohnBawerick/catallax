@@ -1,11 +1,12 @@
 //! One-dimensional carriers, including exact views of clamped surface boundaries.
 
 use super::{
-    BSplineSurface, Net, bounds, de_boor, invalid, validate_axis, validate_controls, zero,
+    BSplineSurface, Net, bounds, de_boor, invalid, sole_control, validate_axis, validate_controls,
+    zero,
 };
 use crate::{Isometry, Point3, Pose, math};
 use catallax_numbers::{
-    Ball, Decider, Outcome, Rational, Real, RealPoly, Refusal, Sign, ZeroProof,
+    Ball, Decider, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof,
 };
 use std::sync::Arc;
 
@@ -467,6 +468,14 @@ impl BSplineCurve {
             Definition::Boundary { .. } => None,
         }
     }
+    /// The parameters already found for points of this curve. The views of one
+    /// surface's side share them.
+    fn placed(&self) -> &crate::rational_patch::Placed<(usize, Real)> {
+        match &self.definition {
+            Definition::Owned(data) => &data.placed,
+            Definition::Boundary { surface, side } => &surface.data.placed[*side as usize],
+        }
+    }
     fn axis(&self) -> usize {
         match &self.definition {
             Definition::Boundary { side, .. } => side.axis(),
@@ -584,10 +593,16 @@ impl BSplineCurve {
             ),
         }
     }
-    fn denominator(&self, raw: &Ball, precision: u32, dec: &Decider) -> Result<Ball, Refusal> {
+    fn denominator(
+        &self,
+        raw: &Ball,
+        precision: u32,
+        dec: &Decider,
+        read: Read,
+    ) -> Result<Ball, Refusal> {
         let (lower, constant) = self.weight_bound();
         match constant {
-            Some(w) => dec.enclose_at(w, precision),
+            Some(w) => read(dec, w, precision),
             None => Ok(bounds(&raw.lo().max(lower.clone()), &raw.hi(), precision)),
         }
     }
@@ -596,6 +611,7 @@ impl BSplineCurve {
         parameter: [&Rational; 2],
         precision: u32,
         dec: &Decider,
+        read: Read,
         row: &mut Vec<[Ball; 4]>,
     ) -> Result<[[Ball; 3]; N], Refusal> {
         dec.check_deadline()?;
@@ -630,13 +646,14 @@ impl BSplineCurve {
                         [&lo, &hi],
                         precision,
                         dec,
+                        read,
                         row,
                     )?,
                     None => std::array::from_fn(|_| zero(precision)),
                 });
             }
             let raw = raw.map(|value| value.expect("every homogeneous derivative was assigned"));
-            let denominator = self.denominator(&raw[0][3], precision, dec)?;
+            let denominator = self.denominator(&raw[0][3], precision, dec, read)?;
             let mut next: [Option<[Ball; 3]>; N] = [const { None }; N];
             next[0] = Some(cartesian(&raw[0], &denominator)?);
             if self.weight_bound().1.is_some() {
@@ -700,7 +717,22 @@ impl BSplineCurve {
         dec: &Decider,
     ) -> Result<[Ball; 3], Refusal> {
         let mut row = Vec::with_capacity(self.degree() + 1);
-        let [value] = self.cartesian_jet(parameter, precision, dec, &mut row)?;
+        let [value] =
+            self.cartesian_jet(parameter, precision, dec, Decider::enclose_at, &mut row)?;
+        Ok(value)
+    }
+    /// [`Self::evaluate_box`] at one parameter, for a check that looks at a
+    /// fixed number of places. Reading the known controls charges nothing. A
+    /// search that only its allowance ends pays for them there.
+    pub fn sample(
+        &self,
+        parameter: &Rational,
+        precision: u32,
+        dec: &Decider,
+    ) -> Result<[Ball; 3], Refusal> {
+        let mut row = Vec::with_capacity(self.degree() + 1);
+        let at = [parameter, parameter];
+        let [value] = self.cartesian_jet(at, precision, dec, Decider::ball_at, &mut row)?;
         Ok(value)
     }
     /// Position and first/second derivatives over a finite exact parameter interval.
@@ -711,7 +743,8 @@ impl BSplineCurve {
         dec: &Decider,
     ) -> Result<BSplineCurveJet, Refusal> {
         let mut row = Vec::with_capacity(self.degree() + 1);
-        let [value, first, second] = self.cartesian_jet(parameter, precision, dec, &mut row)?;
+        let [value, first, second] =
+            self.cartesian_jet(parameter, precision, dec, Decider::enclose_at, &mut row)?;
         Ok(BSplineCurveJet {
             value,
             first,
@@ -726,7 +759,7 @@ impl BSplineCurve {
         dec: &Decider,
         row: &mut Vec<[Ball; 4]>,
     ) -> Result<[[Ball; 3]; 2], Refusal> {
-        self.cartesian_jet(parameter, precision, dec, row)
+        self.cartesian_jet(parameter, precision, dec, Decider::enclose_at, row)
     }
     /// Exact rigid transport, retaining the source frame for inverse queries.
     /// Repeated motions compose against the original controls, not the last fit.
@@ -809,6 +842,9 @@ fn cartesian(value: &[Ball; 4], denominator: &Ball) -> Result<[Ball; 3], Refusal
     };
     Ok([divide(0)?, divide(1)?, divide(2)?])
 }
+/// How an evaluation encloses a control's coordinate.
+type Read = fn(&Decider, &Real, u32) -> Result<Ball, Refusal>;
+
 #[allow(clippy::too_many_arguments)]
 fn enclose_row(
     net: &Net,
@@ -818,22 +854,39 @@ fn enclose_row(
     parameter: [&Rational; 2],
     precision: u32,
     dec: &Decider,
+    read: Read,
     row: &mut Vec<[Ball; 4]>,
 ) -> Result<[Ball; 4], Refusal> {
-    row.clear();
-    for i in span - net.degrees[axis]..=span {
-        dec.check_deadline()?;
+    let control = |i: usize| {
         let index = if axis == 0 {
             i * net.count[1] + fixed
         } else {
             fixed * net.count[1] + i
         };
-        let p = &net.controls[index];
+        &net.controls[index]
+    };
+    // An end of a clamped curve is its end control, read and not evaluated.
+    if parameter[0] == parameter[1]
+        && let Some(i) = sole_control(&net.knots[axis], net.degrees[axis], span, parameter[0])
+    {
+        dec.check_deadline()?;
+        let p = control(i);
+        return Ok([
+            dec.ball_at(&p[0], precision)?,
+            dec.ball_at(&p[1], precision)?,
+            dec.ball_at(&p[2], precision)?,
+            dec.ball_at(&p[3], precision)?,
+        ]);
+    }
+    row.clear();
+    for i in span - net.degrees[axis]..=span {
+        dec.check_deadline()?;
+        let p = control(i);
         row.push([
-            dec.enclose_at(&p[0], precision)?,
-            dec.enclose_at(&p[1], precision)?,
-            dec.enclose_at(&p[2], precision)?,
-            dec.enclose_at(&p[3], precision)?,
+            read(dec, &p[0], precision)?,
+            read(dec, &p[1], precision)?,
+            read(dec, &p[2], precision)?,
+            read(dec, &p[3], precision)?,
         ]);
     }
     de_boor(row, &net.knots[axis], span, parameter, precision, dec)
@@ -1204,10 +1257,16 @@ impl BSplineCurve {
     /// is the only one: a solver that found every parameter where the curve
     /// meets a surface through the point, and no other at that position.
     pub fn keep_unique_parameter(&self, point: &Point3, span: usize, value: &Real, dec: &Decider) {
-        if let Definition::Owned(owned) = &self.definition {
-            owned.placed.keep(point, &(span, value.clone()), dec);
-        }
+        self.placed().keep(point, &(span, value.clone()), dec);
         self.place_on_rows(point, value, dec);
+    }
+    /// The parameter kept for `point` in this request, if any.
+    pub fn kept_parameter(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<Real>, Refusal> {
+        Ok(self.placed().get(point, dec)?.map(|(_, value)| value))
     }
     /// Finds a unique preimage, identifying structurally shared closed endpoints.
     /// Other multiple preimages refuse; ordering never selects an arbitrary branch.
@@ -1218,6 +1277,108 @@ impl BSplineCurve {
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
         self.preimage(point, dec, true)
     }
+    /// [`Self::unique_parameter_of`] for a point the caller knows to lie on
+    /// this curve, such as the vertex of an edge along it. Where one of its
+    /// coordinates is a plain number, the curve takes that value at a few
+    /// roots of a rational polynomial. The point is at one of them, so ruling
+    /// out the others by enclosures settles which.
+    pub fn parameter_on<'a>(
+        &'a self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
+        // Rational equations share their roots by cheap arithmetic.
+        let rational = [&point.x, &point.y, &point.z]
+            .iter()
+            .all(|value| value.rational_ref().is_some());
+        if !rational
+            && self.kept_parameter(point, dec)?.is_none()
+            && self.transport().is_none()
+            && self.is_closed() != Some(true)
+            && let Some((span, value)) = self.only_root(point, dec)?
+        {
+            self.keep_unique_parameter(point, span, &value, dec);
+            return Ok(Some(SplineCurveParameter {
+                curve: self,
+                span,
+                value,
+            }));
+        }
+        self.unique_parameter_of(point, dec)
+    }
+    /// A proved parameter of the point, as a root of a rational polynomial where
+    /// [`Self::only_root`] gives one. Every question about the parameter then
+    /// asks about that root and not about the quotient the proof ended in.
+    fn plainest(
+        &self,
+        point: &Point3,
+        (span, interval): (usize, [&Rational; 2]),
+        root: Real,
+        dec: &mut Decider,
+    ) -> Result<Real, Refusal> {
+        if root.rational_ref().is_some() {
+            return Ok(root);
+        }
+        // A root strictly inside the span gives the point itself, so it is
+        // never ruled out, and an only root left is this one.
+        let at = dec.enclose_budgeted_at(&root, 64)?;
+        if at.lo() <= *interval[0] || at.hi() >= *interval[1] {
+            return Ok(root);
+        }
+        Ok(match self.only_root(point, dec)? {
+            Some((only, value)) if only == span => value,
+            _ => root,
+        })
+    }
+    /// The one place where a coordinate that is a plain number takes its value
+    /// and the others are not proved different. `None` where there is no such
+    /// coordinate, or not one such place.
+    fn only_root(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<(usize, Real)>, Refusal> {
+        let bits = 128.min(dec.policy().max_precision_bits);
+        let targets = [&point.x, &point.y, &point.z];
+        let query = [
+            dec.ball_at(targets[0], bits)?,
+            dec.ball_at(targets[1], bits)?,
+            dec.ball_at(targets[2], bits)?,
+        ];
+        let rational = |p: &RealPoly| p.terms().iter().all(|(_, c)| c.rational_ref().is_some());
+        let mut only = None;
+        for (span, interval) in self.spans() {
+            dec.check_deadline()?;
+            let coordinates = self.query_span_polynomials(span, dec)?;
+            let equation = (0..3).find_map(|axis| {
+                let target = Real::from_rational(targets[axis].plain_rational()?);
+                (rational(&coordinates[axis]) && rational(&coordinates[3]))
+                    .then(|| &coordinates[axis] - &coordinates[3].scale(&target))
+                    .filter(|equation| equation.terms().iter().any(|(m, _)| m.degree() > 0))
+            });
+            let Some(equation) = equation else {
+                return Ok(None);
+            };
+            for root in small_roots(&equation, dec)? {
+                let at = dec.ball_at(&root, bits)?;
+                let (lo, hi) = (at.lo(), at.hi());
+                if hi < *interval[0] || lo > *interval[1] {
+                    continue;
+                }
+                let [domain_lo, domain_hi] = self.domain();
+                let held = [lo.max(domain_lo.clone()), hi.min(domain_hi.clone())];
+                let place = self.evaluate_box(held.each_ref(), bits, dec)?;
+                let apart = place
+                    .iter()
+                    .zip(&query)
+                    .any(|(a, b)| a.hi() < b.lo() || b.hi() < a.lo());
+                if !apart && only.replace((span, root)).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(only)
+    }
     fn preimage<'a>(
         &'a self,
         point: &Point3,
@@ -1225,9 +1386,7 @@ impl BSplineCurve {
         unique: bool,
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
         dec.check_deadline()?;
-        if let Definition::Owned(owned) = &self.definition
-            && let Some((span, value)) = owned.placed.get(point, dec)?
-        {
+        if let Some((span, value)) = self.placed().get(point, dec)? {
             return Ok(Some(SplineCurveParameter {
                 curve: self,
                 span,
@@ -1253,9 +1412,9 @@ impl BSplineCurve {
             ));
         }
         let query = [
-            dec.enclose_at(&point.x, bits)?,
-            dec.enclose_at(&point.y, bits)?,
-            dec.enclose_at(&point.z, bits)?,
+            dec.ball_at(&point.x, bits)?,
+            dec.ball_at(&point.y, bits)?,
+            dec.ball_at(&point.z, bits)?,
         ];
         let mut found: Option<SplineCurveParameter<'a>> = None;
         let canonical_seam = unique && self.is_closed() == Some(true);
@@ -1267,7 +1426,7 @@ impl BSplineCurve {
                 for i in span - self.degree()..=span {
                     let control = self.control(i);
                     let coordinate = [&control.x, &control.y, &control.z][axis];
-                    let value = dec.enclose_at(coordinate, bits)?;
+                    let value = dec.ball_at(coordinate, bits)?;
                     hull = Some(match hull {
                         None => value,
                         Some(old) => old.hull(&value),
@@ -1282,35 +1441,37 @@ impl BSplineCurve {
             if !possible {
                 continue;
             }
-            let coordinates = self.query_span_polynomials(span, dec)?;
-            let mut common: Option<RealPoly> = None;
-            let mut excluded = false;
-            for (coordinate, target) in coordinates[..3].iter().zip([&point.x, &point.y, &point.z])
-            {
-                let equation = coordinate - &coordinates[3].scale(target);
-                if equation.is_zero(dec)? {
-                    continue;
+            let at_end = match self.near(span, point, &query, bits, dec)? {
+                Near::Nowhere => continue,
+                Near::End(side) if !canonical_seam => {
+                    let control = self.control([span - self.degree(), span][side]);
+                    let mut same = true;
+                    for (a, b) in [
+                        (&point.x, &control.x),
+                        (&point.y, &control.y),
+                        (&point.z, &control.z),
+                    ] {
+                        same = same
+                            && (a.same_definition(b) || math::sign(&(a - b), dec)? == Sign::Zero);
+                    }
+                    same.then(|| Real::from_rational(interval[side].clone()))
                 }
-                let factor = match &common {
-                    None => equation,
-                    Some(old) => old.gcd(&equation, dec)?,
-                };
-                if factor.total_degree(dec)? == Some(0) {
-                    excluded = true;
-                    break;
-                }
-                common = Some(factor);
-            }
-            if excluded {
-                continue;
-            }
-            let Some(common) = common else {
-                return Err(Refusal::new(
-                    "shapes.spline-inverse",
-                    "constant curve has no isolated point preimage",
-                ));
+                Near::End(_) | Near::Somewhere => None,
             };
-            for parameter in small_roots(&common, dec)? {
+            let parameters = match at_end {
+                Some(parameter) => vec![parameter],
+                None => match self.common_roots(span, point, dec)? {
+                    Some(parameters) => parameters,
+                    None => continue,
+                },
+            };
+            // One root in all, on a curve of one span, is the only preimage.
+            let sole = parameters.len() == 1 && self.spans().count() == 1;
+            let parameters = match <[Real; 1]>::try_from(parameters) {
+                Ok([root]) => vec![self.plainest(point, (span, interval), root, dec)?],
+                Err(several) => several,
+            };
+            for parameter in parameters {
                 if math::sign(
                     &(&parameter - &Real::from_rational(interval[0].clone())),
                     dec,
@@ -1326,6 +1487,9 @@ impl BSplineCurve {
                         value: parameter,
                     };
                     if !unique {
+                        if sole {
+                            self.keep_unique_parameter(point, span, &candidate.value, dec);
+                        }
                         return Ok(Some(candidate));
                     }
                     if canonical_seam
@@ -1357,6 +1521,165 @@ impl BSplineCurve {
         }
         Ok(found)
     }
+
+    /// Every root the span's three point equations share, or `None` where they
+    /// share none. The roots may lie outside the span.
+    fn common_roots(
+        &self,
+        span: usize,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Real>>, Refusal> {
+        let coordinates = self.query_span_polynomials(span, dec)?;
+        let mut common: Option<RealPoly> = None;
+        for (coordinate, target) in coordinates[..3].iter().zip([&point.x, &point.y, &point.z]) {
+            let equation = coordinate - &coordinates[3].scale(target);
+            if equation.is_zero(dec)? {
+                continue;
+            }
+            let factor = match &common {
+                None => equation,
+                Some(old) => old.gcd(&equation, dec)?,
+            };
+            if factor.total_degree(dec)? == Some(0) {
+                return Ok(None);
+            }
+            common = Some(factor);
+        }
+        let Some(common) = common else {
+            return Err(Refusal::new(
+                "shapes.spline-inverse",
+                "constant curve has no isolated point preimage",
+            ));
+        };
+        small_roots(&common, dec).map(Some)
+    }
+
+    /// Where on one Bézier span an algebraic point can lie, by halving the
+    /// span's homogeneous controls less the point (de Casteljau). Positive
+    /// weights keep every piece in the hull of its controls, so a piece whose
+    /// hull leaves zero out does not pass the point.
+    fn near(
+        &self,
+        span: usize,
+        point: &Point3,
+        query: &[Ball; 3],
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<Near, Refusal> {
+        let degree = self.degree();
+        let knots = self.knots();
+        let controls = span - degree..=span;
+        let rational = |p: &Point3| {
+            [&p.x, &p.y, &p.z]
+                .iter()
+                .all(|value| value.rational_ref().is_some())
+        };
+        // Rational equations share their roots by cheap arithmetic.
+        if rational(point) && controls.clone().all(|i| rational(self.control(i)))
+            || knots[span - degree] != knots[span]
+            || knots[span + 1] != knots[span + degree + 1]
+        {
+            return Ok(Near::Somewhere);
+        }
+        let mut whole = Vec::with_capacity(degree + 1);
+        for i in controls {
+            let control = self.control(i);
+            let weight = dec.ball_at(self.weight(i), bits)?;
+            whole.push([
+                &(&dec.ball_at(&control.x, bits)? - &query[0]) * &weight,
+                &(&dec.ball_at(&control.y, bits)? - &query[1]) * &weight,
+                &(&dec.ball_at(&control.z, bits)? - &query[2]) * &weight,
+            ]);
+        }
+        let mut pieces = vec![(whole, [true, true])];
+        for _ in 0..HALVINGS {
+            let mut kept = Vec::with_capacity(2 * pieces.len());
+            for (piece, ends) in pieces {
+                dec.check_deadline()?;
+                let [first, second] = halves(piece);
+                for (piece, ends) in [(first, [ends[0], false]), (second, [false, ends[1]])] {
+                    if holds_zero(&piece) {
+                        kept.push((piece, ends));
+                    }
+                }
+            }
+            if kept.is_empty() {
+                return Ok(Near::Nowhere);
+            }
+            if kept.len() > MOST_PIECES {
+                return Ok(Near::Somewhere);
+            }
+            pieces = kept;
+        }
+        // A coordinate that rises or falls all along the only piece left
+        // passes zero there once, so the span's end is the one place to ask.
+        Ok(match pieces.as_slice() {
+            [(piece, ends)] if ends[0] != ends[1] && one_way(piece) => {
+                Near::End(usize::from(ends[1]))
+            }
+            _ => Near::Somewhere,
+        })
+    }
+}
+
+/// Where one span can pass a point.
+enum Near {
+    Nowhere,
+    /// Only within a sliver at the span's first or last point, which the span
+    /// passes once.
+    End(usize),
+    Somewhere,
+}
+
+/// Source: judgement. A sliver of this many halvings is far below any distance
+/// between distinct points of a part, and its controls still differ by far more
+/// than the 128-bit enclosures they are read at.
+const HALVINGS: usize = 48;
+
+/// Source: judgement. A regular span passes near a point in one place, two
+/// where it nearly closes, and each can straddle a cut.
+const MOST_PIECES: usize = 8;
+
+type Piece = Vec<[Ball; 3]>;
+
+fn halves(mut row: Piece) -> [Piece; 2] {
+    let half = Rational::one().mul_pow2(-1);
+    let half = Ball::from_rational(&half, row[0][0].precision());
+    let mut first = Vec::with_capacity(row.len());
+    let mut second = Vec::with_capacity(row.len());
+    for count in (0..row.len()).rev() {
+        first.push(row[0].clone());
+        second.push(row[count].clone());
+        for i in 0..count {
+            row[i] = std::array::from_fn(|axis| &(&row[i][axis] + &row[i + 1][axis]) * &half);
+        }
+    }
+    second.reverse();
+    [first, second]
+}
+
+fn holds_zero(piece: &Piece) -> bool {
+    (0..3).all(|axis| {
+        !(piece
+            .iter()
+            .all(|c| c[axis].sign() == Some(StrictSign::Positive))
+            || piece
+                .iter()
+                .all(|c| c[axis].sign() == Some(StrictSign::Negative)))
+    })
+}
+
+fn one_way(piece: &Piece) -> bool {
+    (0..3).any(|axis| {
+        [StrictSign::Positive, StrictSign::Negative]
+            .into_iter()
+            .any(|way| {
+                piece
+                    .windows(2)
+                    .all(|pair| (&pair[1][axis] - &pair[0][axis]).sign() == Some(way))
+            })
+    })
 }
 
 fn small_roots(polynomial: &RealPoly, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
@@ -1394,6 +1717,6 @@ fn small_roots(polynomial: &RealPoly, dec: &mut Decider) -> Result<Vec<Real>, Re
                 }
             }
         }
-        _ => polynomial.real_roots(dec),
+        _ => polynomial.narrow_roots(dec),
     }
 }

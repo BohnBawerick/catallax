@@ -164,6 +164,17 @@ impl Point3 {
         Some(RPoint3::new(x.clone(), y.clone(), z.clone()))
     }
 
+    /// The same point, known to be defined, with each coordinate a plain number
+    /// where arithmetic alone gives it ([`Real::plain_rational`]).
+    pub fn plain(&self) -> Self {
+        let read = |value: &Real| {
+            value
+                .plain_rational()
+                .map_or_else(|| value.clone(), Real::from)
+        };
+        Self::new(read(&self.x), read(&self.y), read(&self.z))
+    }
+
     /// `self - other`.
     pub fn minus(&self, other: &Point3) -> Vector3 {
         if let (Some([x, y, z]), Some([a, b, c])) =

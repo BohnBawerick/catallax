@@ -100,6 +100,36 @@ impl Polynomial {
         result
     }
 
+    // The polynomial with these Bernstein coefficients, in the sine's powers.
+    fn bernstein(mut row: Vec<Rational>) -> Self {
+        let mut result = Self::default();
+        let mut binomial = Rational::one();
+        for power in 0..row.len() {
+            result.add_term((0, power as u32), &row[0] * &binomial);
+            let left = row.len() - 1;
+            binomial =
+                binomial * Rational::from_i64(left as i64) / Rational::from_i64(power as i64 + 1);
+            row = row.windows(2).map(|pair| &pair[1] - &pair[0]).collect();
+            if row.is_empty() {
+                break;
+            }
+        }
+        result
+    }
+
+    fn derivative(&self) -> Self {
+        let mut result = Self::default();
+        for ((cosine, power), value) in &self.0 {
+            if *power > 0 {
+                result.add_term(
+                    (*cosine, power - 1),
+                    value * &Rational::from_i64(i64::from(*power)),
+                );
+            }
+        }
+        result
+    }
+
     fn as_constant(&self) -> Option<Rational> {
         if self.0.is_empty() {
             Some(Rational::zero())
@@ -208,6 +238,8 @@ impl Sweep {
 pub(crate) struct Analytic {
     angle: Option<Angle>,
     integrals: Vec<(Rational, Value)>,
+    /// An irrational constant that multiplies each integral, or none at all.
+    scales: Vec<Option<Real>>,
 }
 
 enum Value {
@@ -257,23 +289,50 @@ impl Analytic {
         } else {
             None
         };
-        self.integrals
-            .iter()
-            .map(|(coefficient, endpoint)| {
-                let endpoint = endpoint.evaluate(work)?;
-                if coefficient.is_zero() {
-                    Ok(endpoint)
-                } else {
-                    let coefficient = work.rational(coefficient)?;
-                    let term = work.mul(&coefficient, angle.as_ref().unwrap())?;
-                    work.add(&term, &endpoint)
-                }
-            })
-            .collect()
+        let mut values = Vec::with_capacity(self.integrals.len());
+        for (index, (coefficient, endpoint)) in self.integrals.iter().enumerate() {
+            let mut value = endpoint.evaluate(work)?;
+            if !coefficient.is_zero() {
+                let coefficient = work.rational(coefficient)?;
+                let term = work.mul(&coefficient, angle.as_ref().unwrap())?;
+                value = work.add(&term, &value)?;
+            }
+            if let Some(Some(scale)) = self.scales.get(index) {
+                let scale = work.real(scale)?;
+                value = work.mul(&value, &scale)?;
+            }
+            values.push(value);
+        }
+        Ok(values)
     }
 }
 
+// The integral of a parameter's power over the unit interval.
+fn unit_monomial(power: u32) -> Rational {
+    Rational::one() / Rational::from_i64(i64::from(power) + 1)
+}
+
 impl Program {
+    /// The outputs as rational coefficients of a parameter in `[0, 1]`, lowest
+    /// power first, where each is a polynomial in it.
+    pub(crate) fn unit_polynomials(&self) -> Option<Vec<Vec<Rational>>> {
+        let mut parameter = Polynomial::default();
+        parameter.add_term((0, 1), Rational::one());
+        let values = self.substitute(&[parameter], &[], None);
+        self.outputs
+            .iter()
+            .map(|output| {
+                let terms = &values[*output].as_ref()?.0;
+                let count = terms.keys().map(|(_, power)| power + 1).max().unwrap_or(0);
+                let mut row = vec![Rational::zero(); count as usize];
+                for ((_, power), value) in terms {
+                    row[*power as usize] = value.clone();
+                }
+                Some(row)
+            })
+            .collect()
+    }
+
     pub(crate) fn analytic(&self, curve: &Curve, from: &RPoint3, to: &RPoint3) -> Option<Analytic> {
         self.analytic_rational(curve, from, to, &[])
     }
@@ -344,22 +403,42 @@ impl Program {
                     &mut inputs,
                 )?)
             }
+            // One polynomial span between its two ends, as a line is.
+            Curve::BSpline(spline) => {
+                let ends = [0, spline.control_count() - 1]
+                    .map(|index| spline.control(index).as_rational());
+                let forward = match ends.each_ref().map(Option::as_ref) {
+                    [Some(first), Some(last)] if first == from && last == to => true,
+                    [Some(first), Some(last)] if first == to && last == from => false,
+                    _ => return None,
+                };
+                let position = span_polynomials(spline, forward)?;
+                let derivative = position.each_ref().map(Polynomial::derivative);
+                inputs.extend(position);
+                inputs.extend(derivative);
+                None
+            }
             _ => return None,
         };
-        let values = self.substitute(&inputs, constants, sweep.as_ref())?;
-        let integrals: Vec<_> = self
+        let values = self.substitute(&inputs, constants, sweep.as_ref());
+        let (outputs, scales): (Vec<_>, Vec<_>) = self
             .outputs
             .iter()
-            .map(|i| {
+            .map(|output| self.factored(*output, constants))
+            .unzip();
+        let rows = outputs
+            .iter()
+            .map(|output| values[*output].as_ref())
+            .collect::<Option<Vec<_>>>()?;
+        let integrals: Vec<_> = rows
+            .into_iter()
+            .map(|row| {
                 let mut result = [Rational::zero(), Rational::zero()];
-                for ((cosine, sine), coefficient) in &values[*i].0 {
+                for ((cosine, sine), coefficient) in &row.0 {
                     let integral = if let Some(sweep) = &sweep {
                         sweep.monomial(*cosine, *sine)
                     } else {
-                        [
-                            Rational::zero(),
-                            Rational::one() / Rational::from_i64(i64::from(*sine) + 1),
-                        ]
+                        [Rational::zero(), unit_monomial(*sine)]
                     };
                     for (sum, value) in result.iter_mut().zip(integral) {
                         *sum = &*sum + &(coefficient * &value);
@@ -377,42 +456,106 @@ impl Program {
         } else {
             None
         };
-        Some(Analytic { angle, integrals })
+        Some(Analytic {
+            angle,
+            integrals,
+            scales,
+        })
     }
 
+    /// An output that is an irrational constant times another value, such as a
+    /// cylinder's area and its radius: that value, and the constant.
+    fn factored(&self, output: usize, constants: &[Option<Rational>]) -> (usize, Option<Real>) {
+        let irrational = |index: usize| match &self.nodes[index] {
+            Node::Exact(i) if !matches!(constants.get(*i), Some(Some(_))) => {
+                Some(self.exact[*i].clone())
+            }
+            _ => None,
+        };
+        if let Node::Mul(a, b) = self.nodes[output] {
+            if let Some(scale) = irrational(a) {
+                return (b, Some(scale));
+            }
+            if let Some(scale) = irrational(b) {
+                return (a, Some(scale));
+            }
+        }
+        (output, None)
+    }
+
+    /// Each node as a polynomial, or `None` for one that is not.
     fn substitute(
         &self,
         inputs: &[Polynomial],
         constants: &[Option<Rational>],
         sweep: Option<&Sweep>,
-    ) -> Option<Vec<Polynomial>> {
-        let mut values: Vec<Polynomial> = Vec::with_capacity(self.nodes.len());
+    ) -> Vec<Option<Polynomial>> {
+        let mut values: Vec<Option<Polynomial>> = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
-            let value = match node {
-                Node::Constant(r) => Polynomial::constant(r.clone()),
-                Node::Exact(i) => Polynomial::constant(constants.get(*i)?.as_ref()?.clone()),
-                Node::Input(i) => inputs.get(*i)?.clone(),
-                Node::Add(a, b) => values[*a].add(&values[*b]),
-                Node::Mul(a, b) => values[*a].mul(&values[*b]),
-                Node::Neg(a) => values[*a].scale(&Rational::from_i64(-1)),
-                Node::Div(a, b) | Node::GaugeDiv(a, b) => {
-                    if let Some(divisor) = values[*b].as_constant() {
-                        values[*a].scale(&divisor.recip()?)
-                    } else if values[*a].0.is_empty()
-                        && sweep.is_some_and(|s| s.positive(&values[*b]))
-                    {
-                        Polynomial::default()
-                    } else {
-                        return None;
-                    }
-                }
-                Node::Sqrt(a) => Polynomial::constant(sqrt(&values[*a].as_constant()?)?),
-                Node::Angle(..) => return None,
-            };
-            values.push(value);
+            values.push(polynomial_node(node, &values, inputs, constants, sweep));
         }
-        Some(values)
+        values
     }
+}
+
+/// A single polynomial span's coordinates in its parameter, or in one less it
+/// when it is run backwards. `None` for a curve of several or rational spans.
+fn span_polynomials(
+    spline: &catallax_shapes::BSplineCurve,
+    forward: bool,
+) -> Option<[Polynomial; 3]> {
+    if spline.control_count() != spline.degree() + 1
+        || spline
+            .weights()
+            .any(|w| w.rational_ref() != Some(&Rational::one()))
+    {
+        return None;
+    }
+    let mut controls = spline
+        .controls()
+        .map(catallax_shapes::Point3::as_rational)
+        .collect::<Option<Vec<_>>>()?;
+    if !forward {
+        controls.reverse();
+    }
+    Some(std::array::from_fn(|axis| {
+        Polynomial::bernstein(
+            controls
+                .iter()
+                .map(|p| components(p)[axis].clone())
+                .collect(),
+        )
+    }))
+}
+
+fn polynomial_node(
+    node: &Node,
+    values: &[Option<Polynomial>],
+    inputs: &[Polynomial],
+    constants: &[Option<Rational>],
+    sweep: Option<&Sweep>,
+) -> Option<Polynomial> {
+    let value = |index: usize| values[index].as_ref();
+    Some(match node {
+        Node::Constant(r) => Polynomial::constant(r.clone()),
+        Node::Exact(i) => Polynomial::constant(constants.get(*i)?.as_ref()?.clone()),
+        Node::Input(i) => inputs.get(*i)?.clone(),
+        Node::Add(a, b) => value(*a)?.add(value(*b)?),
+        Node::Mul(a, b) => value(*a)?.mul(value(*b)?),
+        Node::Neg(a) => value(*a)?.scale(&Rational::from_i64(-1)),
+        Node::Div(a, b) | Node::GaugeDiv(a, b) => {
+            let divisor = value(*b)?;
+            if let Some(divisor) = divisor.as_constant() {
+                value(*a)?.scale(&divisor.recip()?)
+            } else if value(*a)?.0.is_empty() && sweep.is_some_and(|s| s.positive(divisor)) {
+                Polynomial::default()
+            } else {
+                return None;
+            }
+        }
+        Node::Sqrt(a) => Polynomial::constant(sqrt(&value(*a)?.as_constant()?)?),
+        Node::Angle(..) => return None,
+    })
 }
 
 fn scale(vector: &RVector3, factor: &Rational) -> RVector3 {

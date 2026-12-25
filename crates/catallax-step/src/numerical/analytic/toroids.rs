@@ -29,18 +29,8 @@ pub(super) fn rounded(
         normal,
         reference,
     } = placement(w, &torus.center, &torus.axis, &torus.ref_dir)?;
-    let major = torus.major.as_rational().ok_or_else(|| {
-        bad(
-            "unsupported",
-            "torus export requires a rational major radius",
-        )
-    })?;
-    let minor = torus.minor.as_rational().ok_or_else(|| {
-        bad(
-            "unsupported",
-            "torus export requires a rational minor radius",
-        )
-    })?;
+    let major = length(&torus.major, w.dec)?;
+    let minor = length(&torus.minor, w.dec)?;
     let major_value = w.scalar(&major)?;
     let minor_value = w.scalar(&minor)?;
     let entity = w.graph.add(

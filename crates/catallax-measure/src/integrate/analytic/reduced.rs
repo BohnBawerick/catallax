@@ -70,6 +70,7 @@ fn curve(curve: &Curve, dec: &mut Decider) -> Result<Option<Curve>, Refusal> {
                 radius_sq: radius_sq.into(),
             })
         }
+        Curve::BSpline(_) => curve.clone(),
         Curve::Ellipse(ellipse) => {
             let Some(center) = point(&ellipse.center, dec)? else {
                 return Ok(None);
@@ -116,16 +117,16 @@ impl Program {
             if let Node::Exact(i) = node
                 && constants[*i].is_none()
             {
-                let Some(reduced) = value(&self.exact[*i], dec)? else {
-                    return Ok(None);
-                };
-                constants[*i] = Some(reduced);
+                constants[*i] = value(&self.exact[*i], dec)?;
             }
         }
         if let (Some(from), Some(to)) = (rational_from, rational_to) {
-            Ok(self.analytic_rational(&curve, &from, &to, &constants))
-        } else {
-            self.algebraic_endpoints(&curve, from, to, &constants, dec)
+            let whole = self.analytic_rational(&curve, &from, &to, &constants);
+            // A spline cut at rational points still has inner ends.
+            if whole.is_some() || !matches!(curve, Curve::BSpline(_)) {
+                return Ok(whole);
+            }
         }
+        self.algebraic_endpoints(&curve, from, to, &constants, dec)
     }
 }

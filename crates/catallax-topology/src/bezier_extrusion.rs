@@ -1,15 +1,19 @@
 //! Checked rectangular trims of exact polynomial ruled patches.
 
-use crate::{BodyId, Edge, EdgeId, FaceId, Loop, Model, Sense, VertexId};
+use crate::{BodyId, Edge, EdgeId, FaceId, Loop, LoopId, Model, Sense, VertexId};
 use catallax_numbers::{
     Decider, GEOMETRIC_GAP_UNPROVEN, Outcome, Rational, Real, Refusal, Sign, StrictSign, ZeroProof,
 };
 use catallax_shapes::{BezierExtrusion, BoundaryRow, Curve, Point3, SplineSupport, Surface};
+use std::collections::BTreeMap;
 
 fn bad(detail: &str) -> Refusal {
     Refusal::new(GEOMETRIC_GAP_UNPROVEN, detail)
 }
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
+    if let Some(value) = value.plain_rational() {
+        return Ok(value.sign());
+    }
     match dec.sign(value) {
         Outcome::Proven(StrictSign::Positive) => Ok(Sign::Positive),
         Outcome::Proven(StrictSign::Negative) => Ok(Sign::Negative),
@@ -251,18 +255,30 @@ impl<'a> BezierExtrusionBand<'a> {
 
     /// Closed finite-domain membership, with zero on a physical boundary.
     pub fn locate(&self, point: &Point3, dec: &mut Decider) -> Result<Sign, Refusal> {
-        let Some((u, v)) = self.support.parameters_at(point, dec)? else {
+        if self.support.parameters_at(point, dec)?.is_none() {
             return Ok(Sign::Positive);
-        };
+        }
+        self.locate_on_support(point, dec)
+    }
+
+    /// [`Self::locate`] for a point known to lie on the finite carrier. The
+    /// profile advances strictly along its chord, so the point's height and its
+    /// place between the two ends of the chord settle it, not its parameter.
+    pub fn locate_on_support(&self, point: &Point3, dec: &mut Decider) -> Result<Sign, Refusal> {
+        let point = &point.plain();
+        let (direction, controls) = (self.support.direction(), self.support.controls());
+        let (first, last) = (&controls[0], &controls[controls.len() - 1]);
+        let v = &point.minus(first).dot(direction) / &direction.norm_squared();
         let lo = sign(&(&v - &self.axial[0]), dec)?;
         let hi = sign(&(&v - &self.axial[1]), dec)?;
         if lo == Sign::Negative || hi == Sign::Positive {
             return Ok(Sign::Positive);
         }
+        let chord = last.minus(first);
         if lo == Sign::Zero
             || hi == Sign::Zero
-            || sign(&u, dec)? == Sign::Zero
-            || sign(&(&u - &Real::one()), dec)? == Sign::Zero
+            || sign(&point.minus(first).dot(&chord), dec)? == Sign::Zero
+            || sign(&point.minus(last).dot(&chord), dec)? == Sign::Zero
         {
             Ok(Sign::Zero)
         } else {
@@ -270,15 +286,19 @@ impl<'a> BezierExtrusionBand<'a> {
         }
     }
 
-    /// Checks every Bezier band and the body's complete structural boundary.
-    /// Returns false when the body has no band from this exact family.
+    /// Checks every Bezier wall and the body's complete structural boundary.
+    /// Returns false when the body has no wall from this exact family.
     pub fn in_body(model: &'a Model, body: BodyId, dec: &mut Decider) -> Result<bool, Refusal> {
         let mut found = false;
         let mut other_spline = false;
         for face in model.faces_of_body(body) {
             match model.geom().surface(model.face(face).surface) {
                 Surface::BSpline(SplineSupport::BezierExtrusion(_)) => {
-                    Self::of_face(model, face, dec)?;
+                    if BezierExtrusionWall::of_face(model, face, dec)?.is_none() {
+                        return Err(bad(
+                            "a Bezier wall has an edge off its rails and generators",
+                        ));
+                    }
                     found = true;
                 }
                 Surface::BSpline(_) => other_spline = true,
@@ -286,8 +306,172 @@ impl<'a> BezierExtrusionBand<'a> {
             }
         }
         if found && (other_spline || !model.check(body).is_empty()) {
-            return Err(bad("a Bezier band body has an unproved complete boundary"));
+            return Err(bad(
+                "a body with a Bezier wall has an unproved complete boundary",
+            ));
         }
         Ok(found)
+    }
+}
+
+/// One straight step of a wall's boundary in its chart, in the loop's order.
+/// The chart is the place along the profile's chord, from 0 to 1, and the
+/// height as a part of the extrusion. The profile advances along its chord, so
+/// the chart keeps the parameters' order and orientation.
+#[derive(Clone, Debug)]
+pub struct WallStep {
+    /// The physical edge.
+    pub edge: EdgeId,
+    /// 0 for a step along the profile, 1 for one along the extrusion.
+    pub along: usize,
+    /// The other coordinate, the same all along the step.
+    pub fixed: Real,
+    /// The coordinate the step runs from.
+    pub from: Real,
+    /// The coordinate the step runs to.
+    pub to: Real,
+    /// The vertices at `from` and `to`.
+    pub ends: [VertexId; 2],
+}
+
+/// The first of the corners that generators join to this one.
+fn first(below: &BTreeMap<VertexId, VertexId>, mut vertex: VertexId) -> VertexId {
+    while let Some(&next) = below.get(&vertex) {
+        vertex = next;
+    }
+    vertex
+}
+
+/// A face of a polynomial extrusion with any straight-stepped boundary: cuts
+/// square to the extrusion leave rails and cuts parallel to it leave
+/// generators. [`BezierExtrusionBand`] is the case of one uncut span.
+pub struct BezierExtrusionWall<'a> {
+    support: &'a BezierExtrusion,
+    loops: Vec<Vec<WallStep>>,
+}
+
+impl<'a> BezierExtrusionWall<'a> {
+    /// The face's boundary in its chart, or `None` for another surface or a
+    /// boundary with an edge that is neither a rail nor a generator.
+    pub fn of_face(
+        model: &'a Model,
+        face: FaceId,
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
+        let f = model.face(face);
+        let Surface::BSpline(SplineSupport::BezierExtrusion(support)) =
+            model.geom().surface(f.surface)
+        else {
+            return Ok(None);
+        };
+        let Some(loops) = Self::steps(model, support, &f.loops, dec)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self { support, loops }))
+    }
+
+    /// A point's chart coordinates, for a point on the wall.
+    pub fn place(support: &BezierExtrusion, point: &Point3) -> [Real; 2] {
+        let offset = point.plain().minus(&support.controls()[0]);
+        [support.chord(), support.direction()].map(|way| &offset.dot(way) / &way.norm_squared())
+    }
+
+    /// The steps of some loops on this wall. The corners that generators join
+    /// keep one place along the chord between them, whatever each corner was
+    /// built from.
+    pub fn steps(
+        model: &Model,
+        support: &BezierExtrusion,
+        loops: &[LoopId],
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Vec<WallStep>>>, Refusal> {
+        struct Side {
+            edge: EdgeId,
+            along: usize,
+            ends: [VertexId; 2],
+        }
+        let mut walks = Vec::with_capacity(loops.len());
+        let mut below = BTreeMap::new();
+        for &lp in loops {
+            let Loop::Coedges(coedges) = model.loop_(lp) else {
+                return Ok(None);
+            };
+            let mut walk = Vec::with_capacity(coedges.len());
+            for &coedge in coedges {
+                dec.check_deadline()?;
+                let coedge = model.coedge(coedge);
+                let edge = model.edge(coedge.edge);
+                let (Some(start), Some(end)) = (edge.start, edge.end) else {
+                    return Ok(None);
+                };
+                let along = match model.geom().curve(edge.curve) {
+                    Curve::BSpline(curve) if support.section_parameter(curve, dec)?.is_some() => 0,
+                    Curve::Line(line)
+                        if sign(&line.dir.cross(support.direction()).norm_squared(), dec)?
+                            == Sign::Zero =>
+                    {
+                        let ends = [start, end].map(|vertex| first(&below, vertex));
+                        if ends[0] != ends[1] {
+                            below.insert(ends[0].max(ends[1]), ends[0].min(ends[1]));
+                        }
+                        1
+                    }
+                    _ => return Ok(None),
+                };
+                walk.push(Side {
+                    edge: coedge.edge,
+                    along,
+                    ends: if coedge.sense == Sense::Same {
+                        [start, end]
+                    } else {
+                        [end, start]
+                    },
+                });
+            }
+            walks.push(walk);
+        }
+        let mut places: BTreeMap<VertexId, [Real; 2]> = BTreeMap::new();
+        let mut place = |vertex: VertexId| {
+            places
+                .entry(vertex)
+                .or_insert_with(|| {
+                    Self::place(support, &model.geom().position(model.vertex(vertex).point))
+                })
+                .clone()
+        };
+        let mut corner = |vertex: VertexId| {
+            let [share, _] = place(first(&below, vertex));
+            let [_, height] = place(vertex);
+            [share, height]
+        };
+        Ok(Some(
+            walks
+                .into_iter()
+                .map(|walk| {
+                    walk.into_iter()
+                        .map(|Side { edge, along, ends }| {
+                            let [a, b] = ends.map(&mut corner);
+                            WallStep {
+                                edge,
+                                along,
+                                fixed: a[1 - along].clone(),
+                                from: a[along].clone(),
+                                to: b[along].clone(),
+                                ends,
+                            }
+                        })
+                        .collect()
+                })
+                .collect(),
+        ))
+    }
+
+    /// The wall's surface.
+    pub fn support(&self) -> &'a BezierExtrusion {
+        self.support
+    }
+    /// The boundary loops in the chart.
+    pub fn loops(&self) -> &[Vec<WallStep>] {
+        &self.loops
     }
 }

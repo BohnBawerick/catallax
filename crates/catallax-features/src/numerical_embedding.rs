@@ -69,7 +69,7 @@ fn exact(value: f64) -> Result<Rational, Refusal> {
 }
 
 fn scalar(value: &Real, dec: &Decider) -> Result<Rational, Refusal> {
-    Ok(dec.enclose_at(value, BITS)?.mid())
+    Ok(dec.ball_at(value, BITS)?.mid())
 }
 
 // Inverse results select a chart; they are not incidence certificates. At a
@@ -1408,7 +1408,13 @@ fn embed(
                                 .position
                                 .each_ref()
                                 .map(Rational::to_f64_nearest);
-                            let at = spline.surface.invert(target, spline.region, None, dec)?;
+                            let seed = spline.surface.corner_at(
+                                target,
+                                spline.region,
+                                tolerances.sample,
+                                dec,
+                            )?;
+                            let at = spline.surface.invert(target, spline.region, seed, dec)?;
                             if distance(spline.surface.point(at), target) > tolerances.sample {
                                 return Err(fit_failure("a vertex has no spline face parameter"));
                             }
@@ -1953,7 +1959,7 @@ pub(crate) fn corner_arc_guide(
             .evaluate(&Ball::from_rational(&exact(angle)?, BITS), dec)?
             .ok_or_else(|| fit_failure("the arc guide has no retained circle chart"))?;
         let at = exact(t)?;
-        let actual = curve.evaluate_box([&at, &at], BITS, dec)?;
+        let actual = curve.sample(&at, BITS, dec)?;
         let error = (0..3).fold(Rational::zero(), |sum, i| {
             let delta = &actual[i] - &expected[i];
             sum + delta.lo().abs().max(delta.hi().abs())
@@ -2154,7 +2160,7 @@ pub(crate) fn fillet_guide(
         let width = &clock[index + 1] - &clock[index];
         let parameter = &clock[index] + &(&width * &local);
         let reference = trace_at(index, &local, dec)?;
-        let actual = curve.evaluate_box([&parameter, &parameter], BITS, dec)?;
+        let actual = curve.sample(&parameter, BITS, dec)?;
         let delta: [Ball; 3] = std::array::from_fn(|axis| &actual[axis] - &reference[axis]);
         let error = (delta[0].square() + delta[1].square() + delta[2].square())
             .sqrt()

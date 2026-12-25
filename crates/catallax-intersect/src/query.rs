@@ -945,7 +945,7 @@ pub(super) fn spline_parameter<'a>(
     point: &Point3,
     dec: &mut Decider,
 ) -> Result<SplineCurveParameter<'a>, Refusal> {
-    curve.unique_parameter_of(point, dec)?.ok_or_else(|| {
+    curve.parameter_on(point, dec)?.ok_or_else(|| {
         Refusal::new(
             "intersect.spline-parameter",
             "point is not on the finite spline curve",
@@ -976,6 +976,18 @@ pub(super) fn order(
         };
     }
     if let Curve::BSpline(curve) = geom.curve(c) {
+        // Two points of a span that advances along its chord have the order of
+        // their places along it, and neither needs its parameter.
+        if let Some(chord) = crate::bezier_curve::advancing_chord(curve)
+            && let Outcome::ProvenCoincident(_) = on(geom, c, p, dec)
+            && let Outcome::ProvenCoincident(_) = on(geom, c, q, dec)
+        {
+            let ahead = geom.position(q).minus(&geom.position(p)).dot(&chord);
+            return dec.sign(&ahead).map(|sign| match sign {
+                StrictSign::Positive => StrictOrder::Less,
+                StrictSign::Negative => StrictOrder::Greater,
+            });
+        }
         let parameters = (|| -> Result<(Real, Real), Refusal> {
             if crate::curve_is_closed(geom, c, dec)? {
                 return Err(Refusal::new(

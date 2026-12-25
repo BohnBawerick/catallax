@@ -150,14 +150,14 @@ impl EllipseFrame {
         // Keep the chart's rounding order and its two radius enclosures.
         let radius = |sq| {
             Ok::<_, Refusal>(
-                dec.enclose_at(sq, precision)?
+                dec.ball_at(sq, precision)?
                     .sqrt()
                     .expect("positive squared radius"),
             )
         };
         let (a, b) = (radius(major)?, radius(minor)?);
         Ok(Self {
-            center: math::point(center, precision, dec)?,
+            center: math::read_point(center, precision, dec)?,
             x,
             y,
             a,

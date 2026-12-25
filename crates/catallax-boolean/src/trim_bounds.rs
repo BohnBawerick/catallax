@@ -658,9 +658,6 @@ impl TrimBounds {
         b: FaceId,
         dec: &mut Decider,
     ) -> bool {
-        if !self.enabled {
-            return false;
-        }
         let boxes = [self.face(model, a, dec), self.face(model, b, dec)];
         if let [Some(x), Some(y)] = &boxes
             && apart(x, y)

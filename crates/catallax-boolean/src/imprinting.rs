@@ -18,8 +18,7 @@ use catallax_topology::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod atlas_rows;
-pub(crate) use atlas_rows::interior as row_interior;
-mod bezier;
+pub(crate) use atlas_rows::{interior as row_interior, wall_location};
 
 #[derive(Default)]
 pub(crate) struct ImprintSources {
@@ -607,17 +606,6 @@ fn pieces(
     let mut distinct = BTreeSet::new();
     halfedges.retain(|x| distinct.insert(*x));
     let loops = walks(model, face, &halfedges, dec, context)?;
-    if let Some(pieces) = bezier::pieces(
-        model,
-        face,
-        &loops,
-        &boundary_edges,
-        sections,
-        &vertex_loops,
-        dec,
-    )? {
-        return Ok(pieces);
-    }
     let mut cells: BTreeMap<Vec<i64>, Vec<LoopId>> = BTreeMap::new();
     // Walks along recorded rows of an atlas find their cells in its own
     // parameters, with no surface witness.

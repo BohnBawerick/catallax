@@ -149,8 +149,8 @@ impl FramedSurface {
 
     /// A box that holds the surface over the u/v rectangle `rect`, or `None`
     /// for a plane, whose faces lie inside the box of their edges. A surface
-    /// of revolution is held by the box of its local frame's extent: a ring
-    /// of its largest radius over the v range, a sphere or a torus whole. A
+    /// of revolution is held by the box of its local frame's extent: its
+    /// largest radius over the v range, turned through the u range. A
     /// spline is held by the controls whose basis functions are nonzero on
     /// the rectangle (Piegl and Tiller, "The NURBS Book", section 4.4, and the
     /// local support of section 2.2; positive weights).
@@ -182,19 +182,32 @@ impl FramedSurface {
                 sizes,
             } => {
                 let [v0, v1] = v_range;
+                let [cosine, sine] = turned(rect[0]);
+                // The turn's own extent where the wall keeps one radius, and
+                // from the axis outwards where the radius varies along it.
+                let wall = |turn: [f64; 2], r: f64| turn.map(|share| share * r);
+                let solid = |turn: [f64; 2], r: f64| [turn[0].min(0.0) * r, turn[1].max(0.0) * r];
                 let local: [[f64; 2]; 3] = match kind {
-                    Revolved::Cylinder => [[-sizes[0], sizes[0]], [-sizes[0], sizes[0]], [v0, v1]],
+                    Revolved::Cylinder => [wall(cosine, sizes[0]), wall(sine, sizes[0]), [v0, v1]],
                     Revolved::EllipticCylinder => {
-                        [[-sizes[0], sizes[0]], [-sizes[1], sizes[1]], [v0, v1]]
+                        [wall(cosine, sizes[0]), wall(sine, sizes[1]), [v0, v1]]
                     }
                     Revolved::Cone => {
                         let r = v0.abs().max(v1.abs()) * sizes[0].abs();
-                        [[-r, r], [-r, r], [v0, v1]]
+                        if v0.min(v1) >= 0.0 {
+                            [solid(cosine, r), solid(sine, r), [v0, v1]]
+                        } else {
+                            [[-r, r], [-r, r], [v0, v1]]
+                        }
                     }
-                    Revolved::Sphere => [[-sizes[0], sizes[0]]; 3],
+                    Revolved::Sphere => {
+                        let r = sizes[0];
+                        [solid(cosine, r), solid(sine, r), [-r, r]]
+                    }
                     Revolved::Torus => {
                         let r = sizes[0].abs() + sizes[1].abs();
-                        [[-r, r], [-r, r], [-sizes[1].abs(), sizes[1].abs()]]
+                        let tube = sizes[1].abs();
+                        [solid(cosine, r), solid(sine, r), [-tube, tube]]
                     }
                 };
                 for a in local[0] {
@@ -270,6 +283,49 @@ pub(in crate::numerical) fn point_rounding(point: &[f64; 3]) -> f64 {
 /// of the largest coordinate, here for the corners of a box.
 const BOX_ROUNDINGS: f64 = 16.0;
 
+/// Source: judgement. A share of a unit circle far above the rounding of an
+/// angle of a few turns and of its sine and cosine, and far below any reach a
+/// box is read with.
+const TURN_SLACK: f64 = 1e-12;
+
+/// Source: judgement. Ten turns: a file's arcs stay well inside them, and an
+/// angle there is rounded by far less than [`TURN_SLACK`].
+const MOST_TURN: f64 = 64.0;
+
+/// The extents of the cosine and the sine over a range of angles: at its two
+/// ends and at each quarter turn inside it.
+fn turned([a, b]: [f64; 2]) -> [[f64; 2]; 2] {
+    let whole = [[-1.0, 1.0]; 2];
+    let (from, to) = (a.min(b), a.max(b));
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let first = (from / quarter - TURN_SLACK).ceil();
+    let last = (to / quarter + TURN_SLACK).floor();
+    if !a.is_finite() || !b.is_finite() || from.abs().max(to.abs()) >= MOST_TURN {
+        return whole;
+    }
+    let mut extent = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    let mut take = |at: [f64; 2]| {
+        for (side, value) in extent.iter_mut().zip(at) {
+            *side = [side[0].min(value), side[1].max(value)];
+        }
+    };
+    for angle in [from, to] {
+        let (sine, cosine) = numeric::sin_cos(angle);
+        take([cosine, sine]);
+    }
+    let mut at = first;
+    while at <= last {
+        take(match (at as i64).rem_euclid(4) {
+            0 => [1.0, 0.0],
+            1 => [0.0, 1.0],
+            2 => [-1.0, 0.0],
+            _ => [0.0, -1.0],
+        });
+        at += 1.0;
+    }
+    extent.map(|[low, high]| [low - TURN_SLACK, high + TURN_SLACK])
+}
+
 /// Source: the halvings that locate a crossing in the edge-gap checker's
 /// plan (`numeric::ROOT_DEPTH`). The tolerance rules follow a change of
 /// side to its crossing by the same count.
@@ -342,7 +398,7 @@ impl FramedCurve {
     }
 
     /// A box that holds the curve over its range: the two ends of a line,
-    /// a conic's centre widened by its two semi-axes, or the controls of a
+    /// a conic's centre and its two semi-axes over its turn, or the controls of a
     /// spline (Piegl and Tiller, "The NURBS Book", section 4.2; positive weights). It is
     /// widened by the binary64 rounding of its own corners.
     pub(in crate::numerical) fn bounding_box(&mut self) -> [[f64; 2]; 3] {
@@ -366,10 +422,19 @@ impl FramedCurve {
                 center,
                 major,
                 minor,
-            } => take(
-                *center,
-                std::array::from_fn(|axis| major[axis].abs() + minor[axis].abs()),
-            ),
+            } => {
+                let [cosine, sine] = turned(self.range);
+                for c in cosine {
+                    for s in sine {
+                        take(
+                            std::array::from_fn(|axis| {
+                                center[axis] + c * major[axis] + s * minor[axis]
+                            }),
+                            [0.0; 3],
+                        );
+                    }
+                }
+            }
             Curve64::Spline(spline) => {
                 for control in &spline.controls {
                     let w = control[3];

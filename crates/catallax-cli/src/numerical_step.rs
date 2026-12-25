@@ -540,10 +540,10 @@ fn publish(
 }
 
 /// Whether the numerical STEP writers have a form for every surface of
-/// `body`: planes, cylinders, cones, spheres, ring tori and retained rational
-/// patches or atlases. The embedding itself takes more, a polynomial spline
-/// among them, so that a fillet can read its source body; a body it takes
-/// that no writer can emit keeps its exact refusal rather than paying for an
+/// `body`: planes, cylinders, cones, spheres, ring tori, retained rational
+/// patches or atlases and extruded polynomial spans. The embedding itself
+/// takes more, so that a fillet can read its source body; a body it takes that
+/// no writer can emit keeps its exact refusal rather than paying for an
 /// embedding and reporting the writer's.
 fn written(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> bool {
     use catallax_shapes::{SplineSupport, Surface};
@@ -556,7 +556,9 @@ fn written(model: &catallax_topology::Model, body: catallax_topology::BodyId) ->
                 | Surface::Sphere(_)
                 | Surface::Torus(_)
                 | Surface::BSpline(
-                    SplineSupport::RationalPatch(_) | SplineSupport::RationalAtlas(_)
+                    SplineSupport::RationalPatch(_)
+                        | SplineSupport::RationalAtlas(_)
+                        | SplineSupport::BezierExtrusion(_)
                 )
         )
     })

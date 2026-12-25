@@ -988,6 +988,12 @@ fn uncached_plan(
             Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(c)),
             Surface::Plane(p),
         ) => bezier::plane(p, c, true, dec),
+        (_, Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(c))) => {
+            bezier::cylinder(a, c, false, dec)
+        }
+        (Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(c)), _) => {
+            bezier::cylinder(b, c, true, dec)
+        }
         (Surface::Plane(p), Surface::Cylinder(c)) => plane_cylinder(p, c, s(1), dec),
         (Surface::Cylinder(c), Surface::Plane(p)) => plane_cylinder(p, c, s(-1), dec),
         (Surface::Plane(p), Surface::Sphere(c)) => plane_sphere(p, c, s(1), dec),

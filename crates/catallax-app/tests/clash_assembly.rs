@@ -519,7 +519,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 3_538_028),
+    (10_000_000, 0, 1, Exact("1"), 3_336_586),
     (10_000_000, 0, 4, Exact("24"), 880_344),
     (10_000_000, 0, 7, Exact("75"), 1_278_578),
     (10_000_000, 0, 8, Exact("173/2"), 880_344),
@@ -562,7 +562,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 3_564_756), (0, 4, Exact("24"), 647_382)];
+    [(0, 1, Exact("1"), 3_363_314), (0, 4, Exact("24"), 647_382)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
@@ -577,6 +577,7 @@ fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
     // model, as main did: the curves' equations the first allowance built
     // stay for the second.
     let tight = assembly();
+    let mut moved = Vec::new();
     for limit in [3_000_000, 10_000_000] {
         for (i, j) in pairs(EXACT.len())
             .into_iter()
@@ -590,11 +591,10 @@ fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
                 .iter()
                 .find(|row| (row.0, row.1, row.2) == (limit, i, j))
             {
-                assert_eq!(
-                    found(&report[0]),
-                    (format!("{answer:?}"), *work),
-                    "({limit}, {i}, {j})"
-                );
+                let (now, before) = (found(&report[0]), (format!("{answer:?}"), *work));
+                if now != before {
+                    moved.push(format!("({limit}, {i}, {j}): {now:?}, was {before:?}"));
+                }
             }
         }
     }
@@ -611,8 +611,13 @@ fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
             .iter()
             .find(|pair| (EXACT[pair.first], EXACT[pair.second]) == (i, j))
             .unwrap();
-        assert_eq!(found(pair), (format!("{answer:?}"), work), "({i}, {j})");
+        let (now, before) = (found(pair), (format!("{answer:?}"), work));
+        if now != before {
+            moved.push(format!("shared ({i}, {j}): {now:?}, was {before:?}"));
+        }
     }
+    // Every moved pin at once.
+    assert!(moved.is_empty(), "{moved:#?}");
 }
 
 #[test]

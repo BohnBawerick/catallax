@@ -97,7 +97,7 @@ fn crossing_or_touching_loops_never_pass_from_sampled_chords() {
 fn invalid_or_unproved_spans_keep_named_refusals() {
     for (controls, expected) in [
         (vec![], "sketch.bezier-controls"),
-        (vec![p(-2, 4), p(4, 4)], "shapes.bezier-extrusion-embedding"),
+        (vec![p(6, 0), p(-2, 0)], "shapes.bezier-extrusion-embedding"),
         (vec![p(0, 0), p(4, 4)], "shapes.bezier-extrusion-singular"),
     ] {
         let mut lp = arch(false);
@@ -110,15 +110,33 @@ fn invalid_or_unproved_spans_keep_named_refusals() {
         *original = controls;
         assert_eq!(validate(&[lp]).unwrap_err().code, expected);
     }
-    let circle = Loop(vec![Segment::Circle {
-        id: id("circle"),
-        centre: p(9, 9),
-        radius: 1.into(),
-    }]);
-    assert_eq!(
-        validate(&[arch(false), circle]).unwrap_err().code,
-        "sketch.bezier-curve-mix"
-    );
+}
+
+#[test]
+fn a_circle_beside_a_spline_is_refused_only_where_they_meet() {
+    let unit = |height: &str| {
+        Loop(vec![Segment::Circle {
+            id: id("circle"),
+            centre: Point2([2.into(), Rational::parse(height).unwrap().into()]),
+            radius: 1.into(),
+        }])
+    };
+    // The arch is flat at its top, (2, 3). The circle touches it there from
+    // below and from above, and is clear of it a billionth of a unit away.
+    for (height, meets) in [
+        ("2", true),
+        ("1999999999/1000000000", false),
+        ("4", true),
+        ("4000000001/1000000000", false),
+        ("3", true),
+    ] {
+        let answer = validate(&[arch(false), unit(height)]);
+        assert_eq!(
+            answer.err().map(|refusal| refusal.code),
+            meets.then_some("sketch.loop-intersection"),
+            "{height}"
+        );
+    }
 }
 
 #[test]

@@ -30,29 +30,6 @@ pub(crate) fn chart(surface: &Surface) -> std::borrow::Cow<'_, Surface> {
     }
 }
 
-/// Whether a pair curve trims the face. Such a curve crosses a Bezier band's
-/// strips, so the face is no band and the band's own queries do not apply.
-pub(crate) fn trimmed_by_pair_curve(
-    model: &catallax_topology::Model,
-    face: catallax_topology::FaceId,
-) -> bool {
-    model
-        .face(face)
-        .loops
-        .iter()
-        .any(|&lp| match model.loop_(lp) {
-            catallax_topology::Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
-                matches!(
-                    model
-                        .geom()
-                        .curve(model.edge(model.coedge(coedge).edge).curve),
-                    catallax_shapes::Curve::PatchPair(_)
-                )
-            }),
-            catallax_topology::Loop::Vertex(_) => false,
-        })
-}
-
 /// Whether a pair curve refined on whole source spans trims the face.
 pub(crate) fn trimmed_by_refined_pair_curve(
     model: &catallax_topology::Model,

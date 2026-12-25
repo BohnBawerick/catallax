@@ -8,7 +8,7 @@ use crate::{
 };
 use catallax_numbers::{Ball, Decider, FactKind, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Circle, Curve, GeomKey, Plane, Point3, PointDef, SplineSupport, Surface};
-use catallax_topology::{BezierExtrusionBand, BodyId, BodyKind, FaceId, Loop, Model};
+use catallax_topology::{BezierExtrusionWall, BodyId, BodyKind, FaceId, Loop, Model};
 use std::collections::BTreeMap;
 
 fn enclose(x: &Real, dec: &mut Decider) -> Result<Ball, Refusal> {
@@ -198,15 +198,15 @@ pub(crate) fn face_box(
         Surface::Sphere(s) => return sphere_box(&s.center, &s.radius, dec).map(Some),
         Surface::Torus(s) => return sphere_box(&s.center, &(&s.major + &s.minor), dec).map(Some),
         Surface::BSpline(_) => {
-            let Some(band) = BezierExtrusionBand::of_face(model, face, dec)? else {
+            let Some(wall) = BezierExtrusionWall::of_face(model, face, dec)? else {
                 return Ok(None);
             };
             let mut bounds = None;
-            // A checked band is the polynomial control hull swept between
-            // these physical rail levels, not necessarily the carrier's [0,1].
-            for axial in band.axial() {
-                let offset = band.support().direction().scaled(axial);
-                for control in band.support().controls() {
+            // The face lies in the profile's control hull swept between its
+            // own rails, which need not reach the carrier's ends.
+            for step in wall.loops().iter().flatten().filter(|step| step.along == 0) {
+                let offset = wall.support().direction().scaled(&step.fixed);
+                for control in wall.support().controls() {
                     include_point(&mut bounds, &control.plus(&offset), dec)?;
                 }
             }

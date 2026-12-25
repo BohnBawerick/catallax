@@ -4,13 +4,11 @@
 use super::*;
 use catallax_shapes::{Ellipse, EllipticCylinder};
 
-fn radii(major_sq: &Real, minor_sq: &Real) -> Result<[Rational; 2], Refusal> {
-    let radius = |value| {
-        crate::number::sqrt_real(value)
-            .as_rational()
-            .ok_or_else(|| bad("unsupported", "elliptic STEP needs rational semi-axes"))
-    };
-    Ok([radius(major_sq)?, radius(minor_sq)?])
+fn radii(major_sq: &Real, minor_sq: &Real, dec: &Decider) -> Result<[Rational; 2], Refusal> {
+    Ok([
+        length(&crate::number::sqrt_real(major_sq), dec)?,
+        length(&crate::number::sqrt_real(minor_sq), dec)?,
+    ])
 }
 
 fn ellipse(
@@ -60,7 +58,7 @@ pub(super) fn uv(
     let [x, y, z] = local(&cylinder.origin, &cylinder.axis, &cylinder.major_dir, p)?;
     let u = phase(
         [&x, &y],
-        &radii(&cylinder.major_sq, &cylinder.minor_sq)?,
+        &radii(&cylinder.major_sq, &cylinder.minor_sq, dec)?,
         &old[0],
         dec,
     )?;
@@ -78,8 +76,8 @@ pub(super) fn surface(
         normal,
         reference,
     } = placement(w, &source.origin, &source.axis, &source.major_dir)?;
-    let (profile, [major_sq, minor_sq]) =
-        ellipse(w, "", entity, &radii(&source.major_sq, &source.minor_sq)?)?;
+    let axes = radii(&source.major_sq, &source.minor_sq, w.dec)?;
+    let (profile, [major_sq, minor_sq]) = ellipse(w, "", entity, &axes)?;
     let axis = w.direction(&rational_vector(&source.axis)?)?;
     let sweep = w
         .graph
@@ -113,12 +111,8 @@ pub(in crate::numerical) fn rounded_ellipse(
         normal,
         reference,
     } = placement(w, &source.center, &source.normal, &source.major_dir)?;
-    let (id, [major_sq, minor_sq]) = ellipse(
-        w,
-        &edge.key,
-        entity,
-        &radii(&source.major_sq, &source.minor_sq)?,
-    )?;
+    let axes = radii(&source.major_sq, &source.minor_sq, w.dec)?;
+    let (id, [major_sq, minor_sq]) = ellipse(w, &edge.key, entity, &axes)?;
     let output = Ellipse {
         center: point_from(&origin),
         normal: vector_from(&normal),
@@ -126,7 +120,7 @@ pub(in crate::numerical) fn rounded_ellipse(
         major_sq,
         minor_sq,
     };
-    let axes = radii(&output.major_sq, &output.minor_sq)?;
+    let axes = radii(&output.major_sq, &output.minor_sq, w.dec)?;
     if edge.vertices[0] != edge.vertices[1] {
         let (parameters, shift) =
             arc_interval(w, source, &output, &axes, edge, vertices, originals)?;
@@ -144,7 +138,7 @@ pub(in crate::numerical) fn rounded_ellipse(
         || {
             at(
                 source,
-                &radii(&source.major_sq, &source.minor_sq)?,
+                &radii(&source.major_sq, &source.minor_sq, w.dec)?,
                 &originals[edge.vertices[0]].position,
                 w.dec,
             )
@@ -198,7 +192,7 @@ fn arc_interval(
             || {
                 at(
                     source,
-                    &radii(&source.major_sq, &source.minor_sq)?,
+                    &radii(&source.major_sq, &source.minor_sq, w.dec)?,
                     &originals[vertex].position,
                     old,
                     w.dec,

@@ -521,7 +521,6 @@ pub fn body_relation(
                     .flatten()
                     .ok_or(())
             });
-            dec.check_deadline()?;
             found.ok()
         };
         let overlap = if apart || floor.is_some() {

@@ -369,7 +369,7 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (1, 3, Wide("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
     (1, 4, Exact("27")),     // collar P2 standing in the tray / pin of radius 7 in the housing bore
     (1, 5, Exact("14")),     // collar P2 standing in the tray / boss P3 turned beside the tray
-    (1, 6, Clash { marked: true }), // collar P2 standing in the tray / boss P3 turned into the tray corner
+    (1, 6, Clash { marked: false }), // collar P2 standing in the tray / boss P3 turned into the tray corner
     (1, 7, Exact("78")),            // collar P2 standing in the tray / bracket P1
     (1, 8, Exact("179/2")), // collar P2 standing in the tray / pin of radius 7/2 in the bracket bore
     (1, 9, Near("105.1829144")), // collar P2 standing in the tray / bolt of radius 5/2 through a bracket hole
@@ -489,17 +489,18 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// since the P15 third batch, which orders a vertex's halfedges once and
 /// skips faces and carriers that boxes rule out; their answers are main's.
 /// Twelve rows of the tray fell again when a line came to meet a surface through
-/// its own parameter (docs/evidence/p8-sloped-walls.md). The shared rows fell
+/// its own parameter, circles were compared by centre before radius and a turn
+/// kept what it does not move rational (docs/evidence/p8-sloped-walls.md). The shared rows fell
 /// together; the second leaves less for the first to have proved already. The
 /// clash of the two turned bosses keeps main's work, because the comparison of
 /// their boxes in turned frames gives its work back when it finds no gap.
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
-    (3_000_000, 0, 4, Exact("24"), 815_062),
-    (3_000_000, 0, 7, Exact("75"), 1_213_296),
-    (3_000_000, 0, 8, Exact("173/2"), 815_062),
-    (3_000_000, 0, 10, Exact("87"), 765_608),
-    (3_000_000, 0, 12, Exact("143/20"), 757_157),
+    (3_000_000, 0, 4, Exact("24"), 390_414),
+    (3_000_000, 0, 7, Exact("75"), 788_648),
+    (3_000_000, 0, 8, Exact("173/2"), 390_414),
+    (3_000_000, 0, 10, Exact("87"), 340_960),
+    (3_000_000, 0, 12, Exact("143/20"), 332_509),
     (3_000_000, 1, 4, Exact("27"), 227_210),
     (3_000_000, 1, 7, Exact("78"), 620_730),
     (3_000_000, 1, 8, Exact("179/2"), 227_210),
@@ -524,13 +525,13 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 2_507_721),
-    (10_000_000, 0, 4, Exact("24"), 815_062),
-    (10_000_000, 0, 7, Exact("75"), 1_213_296),
-    (10_000_000, 0, 8, Exact("173/2"), 815_062),
-    (10_000_000, 0, 9, Near("100.5319182"), 6_776_186),
-    (10_000_000, 0, 10, Exact("87"), 765_608),
-    (10_000_000, 0, 12, Exact("143/20"), 757_157),
+    (10_000_000, 0, 1, Exact("1"), 1_779_730),
+    (10_000_000, 0, 4, Exact("24"), 390_414),
+    (10_000_000, 0, 7, Exact("75"), 788_648),
+    (10_000_000, 0, 8, Exact("173/2"), 390_414),
+    (10_000_000, 0, 9, Near("100.5319182"), 5_414_780),
+    (10_000_000, 0, 10, Exact("87"), 340_960),
+    (10_000_000, 0, 12, Exact("143/20"), 332_509),
     (10_000_000, 1, 4, Exact("27"), 227_210),
     (10_000_000, 1, 7, Exact("78"), 620_730),
     (10_000_000, 1, 8, Exact("179/2"), 227_210),
@@ -567,7 +568,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 2_507_721), (0, 4, Exact("24"), 815_062)];
+    [(0, 1, Exact("1"), 1_779_730), (0, 4, Exact("24"), 390_414)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {

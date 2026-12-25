@@ -1108,7 +1108,7 @@ fn field_stage_clocks_leave_display_bytes_and_work_unchanged() {
 }
 
 /// Whatever route answers for a recipe says which angles it does not build as
-/// asked: 3 degrees here, and none for 30.
+/// asked: 3 degrees here, and none for 45.
 #[test]
 fn every_route_states_the_angles_it_does_not_build_as_asked() {
     let plane = json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
@@ -1148,7 +1148,7 @@ fn every_route_states_the_angles_it_does_not_build_as_asked() {
         );
         response["manifest"].clone()
     };
-    for angle in ["3", "30"] {
+    for angle in ["3", "45"] {
         let round = post(&circle, angle);
         for (source, problem) in [
             ("recipe", round.clone()),
@@ -1166,7 +1166,7 @@ fn every_route_states_the_angles_it_does_not_build_as_asked() {
             let manifest = answer(source, problem.clone());
             assert_eq!(manifest["status"], "answered", "{problem}: {manifest}");
             let angles = &manifest["built_angles"];
-            if angle == "30" {
+            if angle == "45" {
                 assert!(angles.is_null(), "{problem}: {angles}");
             } else {
                 assert_eq!(angles[0]["step"], "post", "{problem}: {manifest}");

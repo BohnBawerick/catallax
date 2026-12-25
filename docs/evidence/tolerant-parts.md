@@ -58,6 +58,22 @@ Half of the pairs stand at any angle, and one in six up to 100 m from the origin
 
 In 2,000 more placements a fillet or chamfer ran past a pocket. 1,773 were built, none was wrong, and 227 were refused with a reason. In another 2,000 the two bodies were 0.000001 to 0.1 mm apart. None of those 6,000 results was wrong, and 2,283 were refused, as [the limits](#what-is-left) say.
 
+## Small tools, touching walls and chains, judged from outside
+
+The lines above come from the same code that builds the result. Three more judges do not: OpenCASCADE reads the written STEP file raw, the application's own mesher draws the body, and points are tested against the formula of each shape (a point is in a block, a rod, a ball, a cone or a ring by its coordinates). OpenCASCADE's own Boolean is listed beside them and is not the judge, since it is wrong on some of these: its volume or its count of bodies differs on 23 results where none of the points disagrees with ours.
+
+| Family | Results | Right | Refused | Notes |
+| --- | ---: | ---: | ---: | --- |
+| The review's examples and their neighbours, on exact values | 109 | 109 | 0 | a ball, cone, rod or ring of radius 0.05 to 5 mm on walls of radius 25 and 50 mm, cut and added |
+| The same on parts OpenCASCADE wrote, one corner moved by 0.0017 mm | 57 | 42 | 14 | the 14 are a loose part against its own shifted copy, see [the limits](#what-is-left); one result is built and the judge cannot build its reference |
+| Small tools on large walls: a block, rod, bore, cone, ball and ring as the wall, each tool on each, sizes 0.05, 0.15, 0.5, 1.5, 5, 15 and 50 mm against 50 mm, cut and added | 504 | 504 | 0 | |
+| Touching: holes that touch each other, a wall, the part's bore or along the first hole's seam, rows of holes, a boss on a rim, a ball in a bore, a drill tip on a wall, a ring on a face, mirror images and rows whose bores touch | 228 | 212 | 16 | the 16 are rows of the loose part against its own copy; the same rows of a part with no loose corner are right |
+| Chains of five to eight random steps on one part | 120 | 118 | 0 | two files are invalid in OpenCASCADE, and so are its own results for the same chains after its own STEP writer and reader: two arcs that touch at their common corner |
+
+Right means all of: a valid body in OpenCASCADE's check, no open edge and no face left out in the mesh, the mesh's volume within 0.3% of the body's, and no point on the wrong side. 955,358 points were tested and none was wrong. The median step took 0.10 s, nine in ten under 0.31 s, the slowest 1.7 s.
+
+On the version that was reviewed, 18 of the 82 results of the first family that were judged are wrong bodies and 4 are refused. In the second family 10 results have faces left out of the picture, 3 files are no valid solid in OpenCASCADE, and the same 14 are refused.
+
 ## The 422 public files
 
 Each file took two cuts, a slot through the whole part, a boss, a mirrored copy, a row of three, and up to five fillets and five chamfers, at the default allowance of 20 million. Only fillets and chamfers that OpenCASCADE completes were tried. 386 files open with a tolerance, and 36 open exact and take the exact steps as before.
@@ -83,6 +99,13 @@ Results on tolerant parts were read by OpenCASCADE 8.0.1.1 and compared with its
 - **4 mirrored threads** (tur-004, tur-005, tur-006 and tur-009). OpenCASCADE's integral gives different volumes for a thread and its mirror image. On tur-005, the one measured along lines as well, both copies are equal.
 - **One boss** (nir-053). OpenCASCADE adds a seam that runs along an edge of the part, and reads faces that do not close. The mirror image of the same part, nir-052, reads well.
 
+**After the search for shared curves was made complete**, every step was run again on the version that was reviewed and on this one, with one probe, and each result was read by OpenCASCADE and drawn by the mesher. The table above is the earlier count and is not redone. Of 4,614 steps, 3,560 are right on both, 675 are refused on both, 261 are exact on both, and 37 are built on both with faces the mesher leaves out of the part as it was opened. No step that was right is wrong now. Nineteen changed:
+
+- **16 that were right are refused.** Six are mirror images that overlap the part (nir-104 to nir-114): two spline faces with different definitions lie in each other over a strip. Nine are fillets on one family of parts (umb-008 to umb-014): two thin rings of 0.092 mm tube run within a touch of each other along a band. In both, the search has to prove that faces which keep within 0.000002 mm over an area do not cross, and gives up after 400,000 parts. The version before read a grid there, saw nothing, and went on. One row of three (fin-013) now runs out of work.
+- **3 that were wrong are refused.** A slot on a thread (nir-029) whose volume was 27% off, and two slots (nir-173, nir-174) that were drawn open.
+
+Five files run out of memory at the 5 GB the probe allows, in exact steps, on both versions.
+
 Volumes are taken body by body. OpenCASCADE measures a shape about one centre, and a boundary with a gap measures more the farther that centre is.
 
 The files come from 13 projects. In 12 of them at least one file takes all seven steps. The thirteenth has one file, lou-001, 34 bodies that run into each other. It takes everything except the row of three, which runs out of work.
@@ -93,12 +116,17 @@ The two blocks with a loose corner take every step and agree.
 
 A result is written as STEP and read from those bytes. The writer hands the reader the ranges, points and u/v values it has just written, so the reader does not place each edge on its curve again. The median step takes 0.5 million units and 0.14 s, and nine in ten take under 3.5 million and 2.9 s. These times were taken with the station busy.
 
+The complete search costs more again. On 254 of the public files, run on both versions on one machine that was busy both times, the 2,179 steps both build take 6,003 s where they took 5,063 s, and the median step 0.37 s where it took 0.29 s. Steps that took under 0.1 s are the most changed: their median is 0.027 s where it was 0.019 s, and one in ten takes over 0.11 s. The tests in `tolerant_parts.rs` take 70 to 95 s where they took 50 s; two of them, on spline walls, take 30 to 45 s and 20 to 29 s where they took 11 s and 6 s.
+
 The new rules and checks cost time on small parts. Run side by side with the earlier version on 47 files, the median step takes 0.21 s where it took 0.12 s, and all the steps together take the same time. On 19 files the median hole takes 0.13 s where it took 0.02 s, all holes together 325 s where they took 200 s, and the slowest 4.1 s where it took 12.4 s.
 
 ## What is left
 
 - **Fillets and chamfers.** OpenCASCADE builds a valid body for 238 of the 316 refused fillets and 266 of the 360 refused chamfers, so most of these refusals are limits of this construction and not of the shape. 73 of the chamfers are on exact parts, where picking the edge nearest a point is not supported. In 212 refusals the strip does not end cleanly: it does not reach the face at its end, misses the edge beside it, or meets the next strip at an angle.
 - **Work.** Rows and mirrors of the largest parts run out.
+- **Faces that keep within a touch of each other over an area or along a band**, and are not one surface by their definitions, are refused where they were built before: 16 of the 3,576 steps on the public files that were right. A part of a surface is taken as one contact only where its distance and the angle between the normals keep all of it within 0.000002 mm, which takes parts of about the square root of that times the radius. A test of the second order, on the difference of the two curvatures, would take such faces at any size. Splines that are the same sweep of the same profile could be told from their definitions.
+- **A line along which two walls touch is no edge** unless it is already an edge of one of them, as a seam is. The rims get their shared corners, OpenCASCADE reads the body as valid, and the mesh is closed. OpenCASCADE's own cut splits both walls along such a line.
+- **A loose part against its own shifted copy** is refused, as before: 30 of the results in the families above.
 - **Faces a hair apart.** Faces are exact surfaces here and only edges and corners carry a tolerance. Two faces that lie farther apart than 0.000002 mm but within a loose part's tolerance are not joined, and such a pair is refused: a loose block against its own copy shifted by up to 0.009 mm, and rods on one axis whose radii differ by 0.000001 to 0.0003 mm.
 - **The gap from a spline or turned face is measured and not proved.** It is read at four points in every smooth piece of an edge. From the other surfaces it is a [bound over the whole edge](tolerant-holes.md#method). The fit of a shared curve is read at three points between two of its nodes, with nodes added until they agree.
 

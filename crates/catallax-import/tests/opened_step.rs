@@ -269,6 +269,59 @@ fn a_placed_opening_replays_in_its_pose_and_the_identity_changes_nothing() {
     assert!(older.is_err());
 }
 
+/// Whether a point is in space is said by what reaches it, not by how many
+/// numbers it has. The readers take a missing one as zero, placed or not.
+#[test]
+fn a_placed_opening_moves_what_a_body_reaches_however_short_it_is_written() {
+    let full = box_step(BoxFixture::new(["2", "3", "4"]));
+    let point = full.replace("'p11',(0.0,3.0,0.0)", "'p11',(0.0,3.0)");
+    let direction = full.replace("(0.,1.,0.)", "(0.,1.)");
+    assert!(point != full && direction != full);
+    let number = |text: &str| Number::parse(text).unwrap();
+    let mut pose = Pose::identity();
+    pose.rotation = ["1", "2", "0", "3"].map(number);
+    pose.translation.0 = ["10", "0", "5"].map(number);
+    let place = |source: &str| {
+        opened::open_step_placed(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            &StepId::new("source").unwrap(),
+            Default::default(),
+            &pose,
+            &mut Decider::default(),
+        )
+    };
+    let corners = |file: opened::OpenedStep| {
+        let direct = DirectSolid::from_opened(file.into(), 0, &mut Decider::default()).unwrap();
+        let edges = direct.faces().iter().flat_map(|face| &face.loops);
+        let ends = edges.flat_map(|l| &l.edges).map(|e| e.start.point.clone());
+        ends.collect::<std::collections::BTreeSet<_>>()
+    };
+    let moved = place(&point).unwrap();
+    assert_eq!(moved.bodies()[0].tier(), open(&point).bodies()[0].tier());
+    let whole = corners(place(&full).unwrap());
+    assert_eq!(corners(moved), whole);
+    assert_eq!(corners(place(&direction).unwrap()), whole);
+
+    // A point in a plane of its own stays out of it, and one that nothing says
+    // how to read refuses the pose.
+    let with = |context: &str| {
+        let extra = format!(
+            "#900=CARTESIAN_POINT('',(1.,2.));\n#901={context};\n\
+             #902=REPRESENTATION('',(#900),#901);\nENDSEC;\nEND-ISO"
+        );
+        full.replace("ENDSEC;\nEND-ISO", &extra)
+    };
+    let flat = with("(GEOMETRIC_REPRESENTATION_CONTEXT(2)REPRESENTATION_CONTEXT('',''))");
+    let unsaid = with("REPRESENTATION_CONTEXT('','')");
+    assert!(flat.contains("#902") && place(&flat).is_ok() && open(&unsaid).bodies().len() == 1);
+    let refused = place(&unsaid).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("import.file-pose"),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn import_cap_proofs_stay_conservative_while_explicit_checked_bounds_stay_tight() {
     use catallax_import::geometry_source::{Curve, Geometry, ParsedStep};

@@ -2,7 +2,7 @@
 
 Pieces: 1 (recipe), 8 (import), features, catallax-app (scene), SolidDraft
 
-Change, names: `import_mesh` gives each planar face its own origin, `{"imported": {"key": "t42"}}`, after the face's first triangle in the file, counted from 0. Before, every face had the one origin `mesh`. Mesh Booleans, decimation and every later step keep these names. `ClosedMesh::planar_faces` gives the same faces, triangles and keys without building a body, and `MeshSolid::faces` is filled for a flat solid too, with `facet` set where fitting was asked for.
+Change, names: `import_mesh` gives each planar face its own origin, `{"imported": {"key": "t42"}}`, after the face's first triangle in the file, counted from 0. Before, every face had the one origin `mesh`. Mesh Booleans, decimation and every later step keep these names. Where a mesh step makes a face into several that share an edge or lie in different planes, the name ends and the pieces get keys such as `t44.45` (RECIPE.md section 4.21). A saved reference to the ended name refuses. `ClosedMesh::planar_faces` gives the same faces, triangles and keys without building a body, and `MeshSolid::faces` is filled for a flat solid too, with `facet` set where fitting was asked for.
 
 Change, pose: `tolerant::opened::open_step_placed` is `open_step` with a `Pose` in millimetres. The file's points and directions are moved, exactly, before any body is read, so drawing, mass, measuring, direct edits and STEP export all have the placed body. `saved_controls` keeps the pose and `opened::reopen` applies it. `open_step` and an identity pose give the bytes they gave before.
 
@@ -14,4 +14,4 @@ Limit: a shift or a quarter turn keeps each body's tier. A turn off the axes can
 
 This corrects two points of [the scene solids fragment](2026-12-23-scene-solids.md). In point 4, open a solid whose `takes_features` is false with `open_step_placed(&solid.file, &solid.sha256, &step, options, &solid.pose, dec)`: what it shows needs no placing afterwards. In point 5, `FittedFace::triangles` and `key` move colours to the faces of a flat solid too.
 
-New refusal: `import.file-pose`, where a file places a part by a transformation operator and a pose other than the identity is asked for.
+New refusal: `import.file-pose`, with a pose other than the identity, where a file places a part by a transformation operator, uses a two-dimensional placement in space, or has a point or direction of fewer than three numbers whose representation does not say its dimension. A short point or direction that a body reaches is filled up with zeros, as the readers do, and moved.

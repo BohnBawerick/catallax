@@ -61,13 +61,12 @@ impl MeshValue {
         names: FaceNames,
         dec: &mut Decider,
     ) -> Result<(BodyId, Rational, Self), Refusal> {
+        let (body, radius, names) = crate::mesh_import::build_named(model, &mesh, names, dec)?;
         let value = Self {
             mesh: Arc::new(mesh),
             placement: None,
             names,
         };
-        let (body, radius) =
-            crate::mesh_import::build_named(model, &value.mesh, &value.names, dec)?;
         Ok((body, radius, value))
     }
 }
@@ -99,17 +98,25 @@ pub(crate) fn boolean(
         });
         slots.collect()
     });
+    let names = |side: u8| {
+        if side == 0 {
+            &target.names
+        } else {
+            &tool.names
+        }
+    };
     let labels = outcome
         .sources
         .iter()
-        .map(|&(side, t)| {
-            let value = if side == 0 { target } else { tool };
-            maps[side as usize][value.names.labels[t as usize] as usize]
-        })
-        .collect();
+        .map(|&(side, t)| maps[side as usize][names(side).labels[t as usize] as usize]);
+    let numbers = outcome
+        .sources
+        .iter()
+        .map(|&(side, t)| names(side).numbers[t as usize]);
     let names = FaceNames {
         origins: origins.into(),
-        labels,
+        labels: labels.collect(),
+        numbers: numbers.collect(),
     };
     MeshValue::build(model, outcome.mesh, names, dec)
 }
@@ -123,13 +130,11 @@ pub(crate) fn decimate(
 ) -> Result<(BodyId, Rational, MeshValue), Refusal> {
     let placed = input.placed(dec)?;
     let outcome = decimate::decimate(&placed, triangles as usize, dec)?;
+    let kept = |of: &[u32]| outcome.sources.iter().map(|&t| of[t as usize]).collect();
     let names = FaceNames {
         origins: Arc::clone(&input.names.origins),
-        labels: outcome
-            .sources
-            .iter()
-            .map(|&t| input.names.labels[t as usize])
-            .collect(),
+        labels: kept(&input.names.labels),
+        numbers: kept(&input.names.numbers),
     };
     MeshValue::build(model, outcome.mesh, names, dec)
 }

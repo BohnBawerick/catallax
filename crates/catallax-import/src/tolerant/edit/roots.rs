@@ -2,7 +2,8 @@
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Curve, Surface, dot, mul, norm, sub, unit};
+use super::geom::{Curve, Surface, dist, dot, mul, norm, sub, unit};
+use super::section::APART;
 
 /// One meeting of a curve with a surface.
 #[derive(Clone, Copy, Debug)]
@@ -52,8 +53,8 @@ struct Reading {
 
 /// The meetings of a curve with a surface's whole extent, in order. A curve
 /// that stays within `tol` of the surface over a stretch gives the stretch's
-/// middle, as a touch, and so does one that goes no deeper than `tol` and
-/// comes back.
+/// middle, as a touch, and so does one that comes no nearer than `tol` and
+/// turns away, or goes through and comes back within the width of a corner.
 ///
 /// A signed distance changes no faster than the length of the path, so a
 /// stretch is clear when its ends are farther from the surface than its
@@ -215,7 +216,24 @@ pub(crate) fn crossings(
                 let turn = read(0.5 * (low.t + high.t));
                 let through = |x: &Reading| (x.signed > 0.0) != (turn.signed > 0.0);
                 if turn.signed.abs() <= tol && through(&a) == through(&b) {
-                    hits.push(Hit::at(turn.t, false));
+                    // A curve that goes into the surface by less than the
+                    // tolerance and comes back goes through it twice. Where
+                    // the two places are far enough apart for two corners,
+                    // they are two: the faces beside the curve share two
+                    // curves with the surface there ([`APART`]).
+                    let twice = if through(&a) {
+                        let first = change(&mut |t| read(t).signed, [a, turn], tol);
+                        let second = change(&mut |t| read(t).signed, [turn, b], tol);
+                        first
+                            .zip(second)
+                            .filter(|(x, y)| dist(curve.point(x.t), curve.point(y.t)) > 2.0 * APART)
+                    } else {
+                        None
+                    };
+                    match twice {
+                        Some((first, second)) => hits.extend([first, second]),
+                        None => hits.push(Hit::at(turn.t, false)),
+                    }
                 } else {
                     hits.extend(change(&mut |t| read(t).signed, [a, turn], tol));
                     hits.extend(change(&mut |t| read(t).signed, [turn, b], tol));
@@ -234,7 +252,29 @@ pub(crate) fn crossings(
         stack.push([m, b]);
         stack.push([a, m]);
     }
-    hits.extend(flat.into_iter().map(Hit::along));
+    for [from, to] in flat {
+        // A stretch that keeps near the surface may still go through it, as
+        // an edge does where a wall breaks through a bore by next to nothing.
+        // Where it does, clear of rounding and at places far enough apart for
+        // corners, those are the meetings, and the edge does not lie there.
+        let whole = from <= range[0] && to >= range[1];
+        let told: Vec<Reading> = (0..=8)
+            .map(|k| read(from + (to - from) * f64::from(k) / 8.0))
+            .filter(|reading| reading.signed.abs() > 1e-3 * tol)
+            .collect();
+        let through: Vec<Hit> = told
+            .windows(2)
+            .filter_map(|w| change(&mut |t| read(t).signed, [w[0], w[1]], tol))
+            .collect();
+        let apart = through
+            .windows(2)
+            .all(|w| dist(curve.point(w[0].t), curve.point(w[1].t)) > 2.0 * APART);
+        if whole || through.is_empty() || !apart {
+            hits.push(Hit::along([from, to]));
+        } else {
+            hits.extend(through);
+        }
+    }
     hits.sort_by(|a, b| a.t.total_cmp(&b.t));
     let speed = ends.iter().map(|r| r.speed).fold(0.0, f64::max);
     hits.dedup_by(|b, a| {

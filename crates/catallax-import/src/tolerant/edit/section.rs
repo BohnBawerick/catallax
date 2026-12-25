@@ -64,6 +64,31 @@ const SAME: f64 = 1e-7;
 /// every pair has a curve or a contact and never both.
 const TOUCH: f64 = super::boolean::CONTACT;
 
+/// Half the least distance at which two curves that two surfaces share are
+/// two curves.
+///
+/// A surface that goes into another by a depth d, where the two bend from
+/// each other by a radius r, shares two curves with it that are
+/// 2 sqrt(2 r d) apart: a thousand times d and more for the depths of a
+/// touch. Those curves are placed as well as any others, and an edge that
+/// passes there goes through the surface twice, at two corners on the two
+/// curves. So what decides between a touch and two curves is how far apart
+/// the curves are, and not how deep the surfaces go: where the edges get two
+/// corners the faces get two curves, in every pair. Under this distance the
+/// two would end at corners too close to keep apart, and the surfaces touch.
+pub(super) const APART: f64 = 4.0 * TOUCH;
+
+/// Whether two surfaces go through each other along two curves: `half` is
+/// the square of half the distance of the curves, and `part` the most the
+/// two surfaces are apart.
+///
+/// Surfaces that agree all over, as two rings a hair apart, also share two
+/// curves on paper. They are nowhere more than a touch apart, and are one
+/// contact.
+fn two(half: f64, part: f64) -> bool {
+    half > APART * APART && part > TOUCH
+}
+
 /// The half plane section of a surface of revolution.
 enum Profile {
     /// All radii at one height.
@@ -121,7 +146,7 @@ fn shared(a: &Profile, b: &Profile) -> Vec<[f64; 2]> {
         | (Profile::Round { r, h, radius }, Profile::Level(at)) => {
             let d = at - h;
             let half = radius * radius - d * d;
-            if d.abs() < radius - TOUCH {
+            if two(half, radius + d.abs()) {
                 out.extend([[r + half.sqrt(), *at], [r - half.sqrt(), *at]]);
             }
         }
@@ -139,7 +164,9 @@ fn shared(a: &Profile, b: &Profile) -> Vec<[f64; 2]> {
             let b = 2.0 * (e * slope - h);
             let c = e * e + h * h - radius * radius;
             let d = b * b - 4.0 * a * c;
-            if (e + slope * h).abs() / a.sqrt() < radius - TOUCH && d > 0.0 {
+            let off = (e + slope * h).abs() / a.sqrt();
+            let half = radius * radius - off * off;
+            if two(half, radius + off) && d > 0.0 {
                 for s in [d.sqrt(), -d.sqrt()] {
                     let x = (s - b) / (2.0 * a);
                     out.push([q + slope * x, x]);
@@ -156,10 +183,10 @@ fn shared(a: &Profile, b: &Profile) -> Vec<[f64; 2]> {
         ) => {
             let (dr, dh) = (q - r, k - h);
             let d = dr.hypot(dh);
-            if d > 1e-9 && d < radius + s - TOUCH && d > (radius - s).abs() + TOUCH {
+            if d > 1e-9 && d < radius + s && d > (radius - s).abs() {
                 let x = (d * d + radius * radius - s * s) / (2.0 * d);
                 let y = radius * radius - x * x;
-                if y > 0.0 {
+                if two(y, d + (radius - s).abs()) {
                     let (ur, uh) = (dr / d, dh / d);
                     for y in [y.sqrt(), -y.sqrt()] {
                         out.push([r + x * ur - y * uh, h + x * uh + y * ur]);
@@ -218,7 +245,8 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
             if c.abs() * size < SAME {
                 let n = unit(along(p.z, f.z, -c))?;
                 let d = dot(sub(p.o, f.o), n);
-                if d.abs() >= *r - TOUCH {
+                let half = r * r - d * d;
+                if !two(half, r + d.abs()) {
                     return Some(Vec::new());
                 }
                 let foot = along(f.o, n, d);
@@ -293,11 +321,15 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Vec<Section>
             let off = sub(g.o, f.o);
             let off = along(off, f.z, -dot(off, f.z));
             let d = norm(off);
-            if d >= r + s - TOUCH || d <= (r - s).abs() + TOUCH || d < 1e-12 {
+            if d >= r + s || d <= (r - s).abs() || d < 1e-12 {
                 return Some(Vec::new());
             }
             let u = mul(off, 1.0 / d);
             let x = (d * d + r * r - s * s) / (2.0 * d);
+            let half = r * r - x * x;
+            if !two(half, d + (r - s).abs()) {
+                return Some(Vec::new());
+            }
             let y = (r * r - x * x).max(0.0).sqrt();
             let w = cross(f.z, u);
             Some(
@@ -347,7 +379,11 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
         match (&p, &q) {
             (Profile::Level(level), Profile::Round { r, h, radius })
             | (Profile::Round { r, h, radius }, Profile::Level(level))
-                if near((level - h).abs() - radius) =>
+                if near((level - h).abs() - radius)
+                    && !two(
+                        radius * radius - (level - h) * (level - h),
+                        radius + (level - h).abs(),
+                    ) =>
             {
                 at.push([*r, *level]);
             }
@@ -359,7 +395,9 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
                 for r in [*r, -r] {
                     let x = (h - slope * (q - r)) / long;
                     let foot = [q + slope * x, x];
-                    if near((foot[0] - r).hypot(foot[1] - h) - radius) {
+                    let off = (foot[0] - r).hypot(foot[1] - h);
+                    let half = radius * radius - off * off;
+                    if near(off - radius) && !two(half, radius + off) {
                         at.push(foot);
                     }
                 }
@@ -374,7 +412,11 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
             ) => {
                 let (dr, dh) = (q - r, k - h);
                 let d = dr.hypot(dh);
-                if d > 1e-9 && (near(d - radius - s) || near(d - (radius - s).abs())) {
+                let x = (d * d + radius * radius - s * s) / (2.0 * d);
+                if d > 1e-9
+                    && (near(d - radius - s) || near(d - (radius - s).abs()))
+                    && !two(radius * radius - x * x, d + (radius - s).abs())
+                {
                     let way = if near(d - radius - s) || radius > s {
                         1.0
                     } else {
@@ -402,7 +444,8 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
             if dot(p.z, f.z).abs() * size < SAME =>
         {
             let d = dot(sub(p.o, f.o), p.z);
-            if near(d.abs() - r) {
+            let half = r * r - d * d;
+            if near(d.abs() - r) && !two(half, r + d.abs()) {
                 return along_line(along(f.o, p.z, d), f.z);
             }
         }
@@ -429,7 +472,12 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds) -> Vec<V> {
             let off = sub(g.o, f.o);
             let off = along(off, f.z, -dot(off, f.z));
             let d = norm(off);
-            if d > 1e-9 && (near(d - r - s) || near(d - (r - s).abs())) {
+            let x = (d * d + r * r - s * s) / (2.0 * d);
+            let half = r * r - x * x;
+            if d > 1e-9
+                && (near(d - r - s) || near(d - (r - s).abs()))
+                && !two(half, d + (r - s).abs())
+            {
                 let way = if near(d - r - s) || r > s { 1.0 } else { -1.0 };
                 return along_line(along(f.o, off, way * r / d), f.z);
             }

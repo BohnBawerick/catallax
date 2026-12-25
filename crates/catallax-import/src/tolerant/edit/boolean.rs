@@ -97,6 +97,9 @@ struct Work<'a> {
     /// Faces of the other solid whose surface each edge lies in, and the
     /// stretch of the edge that does.
     lies: [Vec<Vec<Lie>>; 2],
+    /// Where an edge goes through a face of the other solid: the edge's
+    /// side, the edge and that face, and the corner there.
+    through: BTreeSet<([usize; 3], usize)>,
     pieces: Vec<Piece>,
     /// How many of the pieces are pieces of edges; the rest are of curves
     /// two faces share.
@@ -127,6 +130,7 @@ impl<'a> Work<'a> {
             }),
             held: std::array::from_fn(|s| vec![BTreeSet::new(); solids[s].faces.len()]),
             lies: std::array::from_fn(|s| vec![Vec::new(); solids[s].edges.len()]),
+            through: BTreeSet::new(),
             stands: (0..made).collect(),
             starts: [start, made],
             pieces: Vec::new(),
@@ -424,8 +428,19 @@ impl<'a> Work<'a> {
             for (t, v) in &self.paves[side][edge] {
                 let v = self.stand(*v);
                 let mut failed = None;
+                // An edge that goes through a face twice, at places far enough
+                // apart for the two curves the faces share there, has two
+                // corners, however little it leaves the face between them.
+                let twice = hit.through
+                    && self
+                        .through
+                        .iter()
+                        .any(|(key, w)| *key == [side, edge, face] && self.stand(*w) == v)
+                    && dist(self.vertices[v].p, p)
+                        > 2.0 * super::section::APART + self.vertices[v].tol;
                 if dist(self.vertices[v].p, p) <= reach + self.vertices[v].tol
                     || steep.is_finite()
+                        && !twice
                         && one_contact(hit.t, *t, turn, |range| {
                             along_surface(&curve, range, &surface, reach.max(CONTACT), dec)
                                 .unwrap_or_else(|refusal| {
@@ -462,6 +477,9 @@ impl<'a> Work<'a> {
                     v
                 }
             };
+            if hit.through && steep.is_finite() {
+                self.through.insert(([side, edge, face], v));
+            }
             match place {
                 Place::In => {
                     self.held[other][face].insert(v);
@@ -1625,8 +1643,13 @@ fn add_curve(
         std::array::from_fn(|side| Arc::clone(&work.reads[side].solid.faces[faces[side]].surface));
     // How far the curve may be from a corner on it. Off the surfaces by the
     // error of its fit, it is off to the side by that over the sine of their
-    // angle.
+    // angle. A line or a circle that the two surfaces share is not fitted,
+    // and is where it is: two of them a hair apart each keep their corners.
+    let fitted = matches!(&*curve, Curve::Spline(_));
     let aside = |p: V| {
+        if !fitted {
+            return 0.0;
+        }
         let [m, n] = [0, 1].map(|side| surfaces[side].foot(p, None).normal);
         2.0 * FIT / norm(super::geom::cross(m, n)).max(1e-3)
     };
@@ -1685,7 +1708,84 @@ fn add_curve(
         }
     }
     let twice = !closed && at.len() > 1 && at[0].1 == at[at.len() - 1].1;
-    for pair in stops.windows(2) {
+    // Which side of each face every part is on, where a point of it is clear
+    // of the face's boundary.
+    let place_at = |t: f64| {
+        curve.point(if closed && period.is_none() && t > range[1] {
+            t - span
+        } else {
+            t
+        })
+    };
+    let mut told: Vec<[Option<bool>; 2]> = stops
+        .windows(2)
+        .map(|pair| {
+            let (from, to) = (pair[0].0, pair[1].0);
+            std::array::from_fn(|side| {
+                // The middle first, then ever finer.
+                (1..=4).find_map(|depth: i32| {
+                    let n = 1 << depth;
+                    (1..n).step_by(2).find_map(|k| {
+                        let p = place_at(from + (to - from) * f64::from(k) / f64::from(n));
+                        match work.reads[side].beside(faces[side], p, CONTACT) {
+                            Place::In => Some(true),
+                            Place::Out => Some(false),
+                            Place::On(_) => None,
+                        }
+                    })
+                })
+            })
+        })
+        .collect();
+    // A corner where an edge of a face goes through the other face is where
+    // the curve goes through that edge: the curve is in the face on one side
+    // of the corner and out of it on the other. So a part too near the
+    // boundary for a point to tell is told by the part beyond its corner,
+    // however little it leaves the boundary: an edge that goes through a
+    // face twice leaves two corners and the curve between them.
+    let goes = |work: &Work<'_>, side: usize, v: usize| {
+        let uses = work.reads[side].solid.faces[faces[side]].loops.iter();
+        uses.flatten().any(|u| {
+            work.through.iter().any(|(key, w)| {
+                *key == [side, u.edge, faces[1 - side]] && work.stand(*w) == work.stand(v)
+            })
+        })
+    };
+    for side in 0..2 {
+        let n = told.len();
+        for _ in 0..n {
+            let mut changed = false;
+            for k in 0..n {
+                if told[k][side].is_some() {
+                    continue;
+                }
+                let before = if k > 0 {
+                    Some(k - 1)
+                } else {
+                    (closed && n > 1).then_some(n - 1)
+                };
+                let after = if k + 1 < n {
+                    Some(k + 1)
+                } else {
+                    (closed && n > 1).then_some(0)
+                };
+                for (other, corner) in [(before, stops[k].1), (after, stops[k + 1].1)] {
+                    if let (Some(other), Some(v)) = (other, corner)
+                        && let Some(there) = told[other][side]
+                        && goes(work, side, v)
+                    {
+                        told[k][side] = Some(!there);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    for (part, pair) in stops.windows(2).enumerate() {
         let ([from, to], known) = ([pair[0].0, pair[1].0], [pair[0].1, pair[1].1]);
         // A closed spline has no parameters past its end.
         let on = |t: f64| {
@@ -1705,20 +1805,7 @@ fn add_curve(
         if long <= CONTACT {
             continue;
         }
-        let sides: [Option<bool>; 2] = std::array::from_fn(|side| {
-            // The middle first, then ever finer.
-            (1..=4).find_map(|depth: i32| {
-                let n = 1 << depth;
-                (1..n).step_by(2).find_map(|k| {
-                    let p = point(from + (to - from) * f64::from(k) / f64::from(n));
-                    match work.reads[side].beside(faces[side], p, CONTACT) {
-                        Place::In => Some(true),
-                        Place::Out => Some(false),
-                        Place::On(_) => None,
-                    }
-                })
-            })
-        });
+        let sides = told[part];
         match sides {
             [Some(false), _] | [_, Some(false)] | [None, None] => continue,
             [None, _] | [_, None] => {
@@ -2178,11 +2265,17 @@ fn classify(
         }
     }
     let mut known: BTreeMap<usize, Class> = BTreeMap::new();
+    // Groups that no point places, and why the first of them is not placed.
+    let mut unplaced: BTreeSet<usize> = BTreeSet::new();
+    let mut why: Option<Refusal> = None;
     for i in 0..all.len() {
         if classes[i].is_some() {
             continue;
         }
         let r = root(&mut group, i);
+        if unplaced.contains(&r) {
+            continue;
+        }
         let class = match known.get(&r) {
             Some(class) => *class,
             None => {
@@ -2216,16 +2309,59 @@ fn classify(
                         Err(error) => return Err(error),
                     }
                 }
-                let class = found.ok_or_else(|| {
-                    last.unwrap_or_else(|| {
-                        refuse("tolerant.side", "a part of a face is too thin to place")
-                    })
-                })?;
+                let Some(class) = found else {
+                    unplaced.insert(r);
+                    why = why.or(last);
+                    continue;
+                };
                 known.insert(r, class);
                 class
             }
         };
         classes[i] = Some(class);
+    }
+    // A part that no point places lies along the other body's boundary, as a
+    // strip of a wall that a bore breaks through by next to nothing. Along a
+    // curve the faces share they go through each other, so the part is on
+    // the other side of the other body from the part beside it there.
+    while !unplaced.is_empty() {
+        let mut placed: Option<(usize, Class)> = None;
+        'search: for i in 0..all.len() {
+            if classes[i].is_some() {
+                continue;
+            }
+            let region = &all[i];
+            for d in region.loops.iter().flatten() {
+                if d.piece < work.of_edges {
+                    continue;
+                }
+                let beside = all.iter().enumerate().find_map(|(j, other)| {
+                    let shares = j != i
+                        && other.side == region.side
+                        && other.loops.iter().flatten().any(|e| e.piece == d.piece);
+                    match classes[j].filter(|_| shares) {
+                        Some(Class::In) => Some(Class::Out),
+                        Some(Class::Out) => Some(Class::In),
+                        _ => None,
+                    }
+                });
+                if let Some(class) = beside {
+                    placed = Some((root(&mut group, i), class));
+                    break 'search;
+                }
+            }
+        }
+        let Some((r, class)) = placed else {
+            return Err(why.unwrap_or_else(|| {
+                refuse("tolerant.side", "a part of a face is too thin to place")
+            }));
+        };
+        for i in 0..all.len() {
+            if classes[i].is_none() && root(&mut group, i) == r {
+                classes[i] = Some(class);
+            }
+        }
+        unplaced.remove(&r);
     }
     let classes: Vec<Class> = classes.into_iter().map(|c| c.expect("a class")).collect();
     // Two faces go through each other along the curve they share, so of each

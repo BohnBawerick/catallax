@@ -673,6 +673,7 @@ impl TolerantFile {
             source_sha256: self.source_sha256.clone(),
             initial_mm: self.options.initial_mm.to_string(),
             maximum_mm: self.options.maximum_mm.to_string(),
+            pose: None,
             bodies: self
                 .bodies
                 .iter()
@@ -707,6 +708,9 @@ pub struct ToleranceRecord {
     pub initial_mm: String,
     /// Healing cap, in rational millimetres.
     pub maximum_mm: String,
+    /// The pose the file was opened in, when it was moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<catallax_recipe::Pose>,
     /// Source bodies and all their entity values and growth histories.
     pub bodies: Vec<BodyToleranceRecord>,
 }
@@ -876,6 +880,11 @@ pub fn reopen(
         charge_record(record, dec)?;
         if record.format != "catallax-import-tolerances/1" {
             return Err(invalid("unsupported tolerance record format"));
+        }
+        if record.pose.is_some() {
+            return Err(invalid(
+                "a record of a placed opening replays through opened::reopen",
+            ));
         }
         // charge_record prepays parsing and formatting before either occurs.
         // Records written by this API use canonical integers or fractions;

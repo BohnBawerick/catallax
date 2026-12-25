@@ -992,7 +992,10 @@ impl Ctx<'_> {
             (O::Lattice { .. }, Role::Beams)
             | (O::Gyroid { .. }, Role::Surface)
             | (O::SmoothBlend { .. }, Role::Smooth)
-            | (O::ImportStep { .. } | O::ImportIges { .. }, Role::Imported { .. })
+            | (
+                O::ImportStep { .. } | O::ImportIges { .. } | O::ImportMesh { .. },
+                Role::Imported { .. },
+            )
             | (O::ImportMesh { .. }, Role::Mesh)
             | (O::Split { .. }, Role::Cut) => Ok(()),
             _ => Err(wrong(role.name().into())),

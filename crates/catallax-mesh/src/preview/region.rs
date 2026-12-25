@@ -256,6 +256,7 @@ pub(super) fn draw(
         }
         None => outline(region, surface, told, mesh, options, dec)?,
     };
+    weld(&mut loops);
     let first = loops
         .first()
         .and_then(|nodes| nodes.first())
@@ -340,6 +341,40 @@ pub(super) fn draw(
         choice,
         border,
     }))
+}
+
+/// Gives a corner one place in the chart wherever the boundaries come to it.
+///
+/// Two boundaries that touch share a corner, and one that touches itself
+/// comes back to its own. Each edge found the corner's parameters for itself,
+/// and they differ in their last digits: chords from two places that close
+/// together cross. Places of one mesh point are one where they are a millionth
+/// of the chart apart or less, which the two sides of a seam never are. A
+/// boundary then has no chord from a place to itself.
+fn weld(loops: &mut [Vec<Node>]) {
+    let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for node in loops.iter().flatten() {
+        for (axis, [low, high]) in span.iter_mut().enumerate() {
+            (*low, *high) = (low.min(node.uv[axis]), high.max(node.uv[axis]));
+        }
+    }
+    let near = span.map(|[low, high]| 1e-6 * (high - low));
+    let mut seen: std::collections::BTreeMap<usize, Vec<Uv>> = std::collections::BTreeMap::new();
+    for node in loops.iter_mut().flatten() {
+        let known = seen.entry(node.mesh).or_default();
+        let same = |uv: &&Uv| (0..2).all(|axis| (uv[axis] - node.uv[axis]).abs() <= near[axis]);
+        match known.iter().find(same) {
+            Some(uv) => node.uv = *uv,
+            None => known.push(node.uv),
+        }
+    }
+    for nodes in loops.iter_mut() {
+        let one = |a: &Node, b: &Node| (0..2).all(|axis| a.uv[axis].total_cmp(&b.uv[axis]).is_eq());
+        nodes.dedup_by(|next, node| one(next, node));
+        while nodes.len() > 1 && one(&nodes[0], &nodes[nodes.len() - 1]) {
+            nodes.pop();
+        }
+    }
 }
 
 /// Draws a face as the part of its surface its sense flag does not give.

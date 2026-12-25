@@ -1965,6 +1965,23 @@ fn an_extruded_circle_bores_the_rolling_bar_as_its_cylinder_does() {
 }
 
 #[test]
+fn a_box_with_a_rounded_corner_takes_a_bore() {
+    let mut doc = corner_rounds(
+        ["40", "30", "20"],
+        json!({"op":"fillet", "radius":"3", "corner":"curvature", "setback":"3.5"}),
+    );
+    let target = doc["result"].clone();
+    doc["steps"].as_array_mut().unwrap().extend([
+        json!({"id":"bore","op":"cylinder","radius":"2","height":"22",
+               "pose":{"rotation":["1","0","0","0"],"translation":["20","15","-1"]}}),
+        json!({"id":"drilled","op":"boolean","kind":"subtract","target":target,"tool":"bore"}),
+    ]);
+    doc["result"] = json!("drilled");
+    let bored = bored_case(&doc, "rolling-box-cut");
+    assert_eq!(named(&bored, "bore").len(), 1);
+}
+
+#[test]
 fn scalar_tangent_end_refuses_on_a_strip_without_a_corner_run() {
     let mut doc = bar_corner(true, false, false);
     let outline = doc["steps"][0]["loops"][0].as_array_mut().unwrap();

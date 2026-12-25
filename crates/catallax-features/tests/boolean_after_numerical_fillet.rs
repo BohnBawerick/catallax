@@ -816,6 +816,27 @@ fn booleans_on_deformed_bodies_still_refuse() {
     }
 }
 
+/// A hole leaves a body with a stated tolerance, and OpenCASCADE reads its file
+/// with the others.
+#[test]
+fn a_hole_after_a_slot_states_a_tolerance() {
+    let (drilled, _) = build(&rounded_pocket(vec![
+        slot_tool("slot-tool"),
+        boolean("slot", "subtract", "slot-tool"),
+        json!({"id": "drilled", "op": "hole", "target": "slot",
+            "at": [{"id": "a", "point": ["-25", "0", "15"], "direction": ["0", "-1", "0"]}],
+            "diameter": "6", "depth": "through", "tip": "flat"}),
+    ]));
+    let EvaluationOutcome::Tolerant(drilled) = drilled.unwrap() else {
+        panic!("a drilled body states a tolerance")
+    };
+    assert_eq!(drilled.opened().bodies().len(), 1);
+    if let Some(directory) = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR") {
+        let file = std::path::Path::new(&directory).join("hole-after-slot.step");
+        std::fs::write(file, drilled.step_bytes().unwrap()).unwrap();
+    }
+}
+
 #[test]
 fn a_later_boss_keeps_the_slot_certificates() {
     let slot_steps = || {

@@ -550,7 +550,9 @@ async fn check_corpus(adapter: wgpu::Adapter) {
                     }))
                     .map_err(|_| "geometry check failed".to_owned())
                 }
-                EvaluationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
+                EvaluationOutcome::Tolerant(_) => {
+                    Err("a body with a stated tolerance has no GPU description".to_owned())
+                }
                 EvaluationOutcome::Numerical(built) => {
                     let description = describe_numerical_body(built.body(), &corpus_display_options())
                         .map_err(|error| error.to_string())?;

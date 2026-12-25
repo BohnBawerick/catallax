@@ -214,7 +214,23 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
             });
             json!({"preview": preview, "certified": mesh})
         }
-        EvaluatedApplicationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
+        EvaluatedApplicationOutcome::Tolerant(result) => {
+            let preview = record_mesh(|| {
+                result
+                    .bodies()
+                    .map(|(import, body)| {
+                        catallax_mesh::preview_tolerant_body(
+                            import,
+                            body,
+                            &options,
+                            &mut Decider::default(),
+                        )
+                        .map_err(|error| error.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            });
+            json!({"preview": preview})
+        }
         EvaluatedApplicationOutcome::Numerical(body) => {
             let preview = record_mesh(|| {
                 catallax_mesh::preview_numerical_body(
@@ -229,9 +245,15 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
     }
 }
 
+fn built(line: &Value) -> bool {
+    matches!(
+        line["build"]["status"].as_str(),
+        Some("exact" | "fitted" | "tolerant")
+    )
+}
+
 fn missing_preview(line: &Value) -> bool {
-    matches!(line["build"]["status"].as_str(), Some("exact" | "fitted"))
-        && !line["display"]["preview"]["sha256"].is_string()
+    built(line) && !line["display"]["preview"]["sha256"].is_string()
 }
 
 fn census_preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -254,7 +276,7 @@ fn census_preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             max_work,
             Report::Preview,
         );
-        if matches!(line["build"]["status"].as_str(), Some("exact" | "fitted")) {
+        if self::built(&line) {
             built += 1;
             missing += usize::from(missing_preview(&line));
         }
@@ -336,7 +358,7 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
         _ if work.exhausted => ("refused", Some("numbers.operation-budget".to_owned())),
         Ok(EvaluatedApplicationOutcome::Exact(_)) => ("exact", None),
         Ok(EvaluatedApplicationOutcome::Numerical(_)) => ("fitted", None),
-        Ok(EvaluatedApplicationOutcome::Tolerant(_)) => unreachable!("no opened part is passed"),
+        Ok(EvaluatedApplicationOutcome::Tolerant(_)) => ("tolerant", None),
         Err(catallax_app::Error::Build(catallax_features::BuildError::Geometry {
             refusal,
             ..
@@ -388,8 +410,12 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
                     &bytes,
                 )
             }
-            Ok(EvaluatedApplicationOutcome::Tolerant(_)) => {
-                unreachable!("no opened part is passed")
+            // The build has already written its file and opened it.
+            Ok(EvaluatedApplicationOutcome::Tolerant(body)) => {
+                let started = Instant::now();
+                let (bytes, work) = with_operation_budget(max_work, || body.step_bytes());
+                let refusal = bytes.is_none().then_some("step.unchanged-import");
+                exported(work, started, refusal, bytes.unwrap_or_default())
             }
             Ok(EvaluatedApplicationOutcome::Numerical(body)) => {
                 let started = Instant::now();
@@ -436,7 +462,10 @@ fn describe_outcome(outcome: &EvaluatedApplicationOutcome) -> Value {
         EvaluatedApplicationOutcome::Exact(body) => {
             record(|| display_description(body.checkpoint.built(), &options))
         }
-        EvaluatedApplicationOutcome::Tolerant(_) => unreachable!("no opened part is passed"),
+        // The mesh is the only display of a body that states a tolerance.
+        EvaluatedApplicationOutcome::Tolerant(_) => {
+            json!({"refusal": "a body with a stated tolerance has no display description"})
+        }
         EvaluatedApplicationOutcome::Numerical(body) => {
             record(|| numerical_display_description(body, &options))
         }

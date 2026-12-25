@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
-    NumericalHoleBuilt, StandIn, fitted_verdict,
+    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe, StepId};
@@ -154,12 +154,12 @@ fn follow(
     let retained = |dec: &mut Decider| {
         catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(|outcome| {
             match outcome {
-                EvaluationOutcome::Numerical(body) => body,
+                EvaluationOutcome::Numerical(body) => Fitted::Numerical(body),
+                // A hole or a tool against a fitted body leaves one that
+                // states a tolerance.
+                EvaluationOutcome::Tolerant(body) => Fitted::Tolerant(body),
                 EvaluationOutcome::Exact(_) => {
                     unreachable!("the exact evaluation refused this recipe")
-                }
-                EvaluationOutcome::Tolerant(_) => {
-                    unreachable!("this command passes no opened part")
                 }
             }
         })
@@ -220,6 +220,14 @@ fn follow(
             )))
         }),
     }
+}
+
+/// A body the evaluation went on to after an exact step refused.
+enum Fitted {
+    /// Every edge has a proved bound.
+    Numerical(Arc<NumericalFilletEvaluation>),
+    /// The body was written as STEP, opened from it, and states a tolerance.
+    Tolerant(Arc<TolerantEvaluation>),
 }
 
 /// The evaluator never took the request. The exact verdict stands, also
@@ -418,24 +426,30 @@ fn publish_saved_recipe(
 }
 
 fn publish_recipe(
-    built: Result<Arc<NumericalFilletEvaluation>, BuildError>,
+    built: Result<Fitted, BuildError>,
     recipe: &Recipe,
     out: &Path,
     export_tolerance: Option<&Rational>,
     dec: &mut Decider,
 ) -> io::Result<Value> {
+    let preflight = |error: Refusal, dec: &Decider| {
+        let span = OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
+        span.finish(dec, Some(&error), None);
+        Ok(refused(error.code, error.detail))
+    };
     let built = match built {
-        Ok(built) => built,
+        Ok(Fitted::Numerical(built)) => built,
+        Ok(Fitted::Tolerant(built)) => {
+            return match tolerant_step(&built, export_tolerance) {
+                Ok(bytes) => publish_tolerant(&built, bytes, out),
+                Err(error) => preflight(error, dec),
+            };
+        }
         Err(error) => return Ok(build_refusal(error)),
     };
     let admitted = match Admitted::retained(built, export_tolerance) {
         Ok(admitted) => admitted,
-        Err(error) => {
-            let span =
-                OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
-            span.finish(dec, Some(&error), None);
-            return Ok(refused(error.code, error.detail));
-        }
+        Err(error) => return preflight(error, dec),
     };
     let tolerance = capped_tolerance(&admitted.body, export_tolerance);
     publish(
@@ -445,6 +459,75 @@ fn publish_recipe(
         out,
         dec,
         Publication::New,
+    )
+}
+
+/// The file of a body with a stated tolerance, where it may be published.
+fn tolerant_step<'a>(
+    built: &'a TolerantEvaluation,
+    export_tolerance: Option<&Rational>,
+) -> Result<&'a [u8], Refusal> {
+    if StandIn::read_by_result(built.recipe()) {
+        return Err(stand_in_refusal());
+    }
+    if let Some(tolerance) = export_tolerance {
+        within_tolerance(built.tolerance_mm(), tolerance)?;
+    }
+    let bytes = built.step_bytes().ok_or_else(|| {
+        Refusal::new(
+            "step.unchanged-import",
+            "no step changed the imported file, so there is none to write",
+        )
+    })?;
+    catallax_step::check_seams(bytes)?;
+    Ok(bytes)
+}
+
+/// Publishes the file a body with a stated tolerance was written to. The body
+/// is what those bytes were opened as, so nothing is rounded on the way out.
+/// Its tolerance was measured at samples, and no gap is proved.
+fn publish_tolerant(built: &TolerantEvaluation, bytes: &[u8], out: &Path) -> io::Result<Value> {
+    let recipe_work = current_operation_work().used;
+    let path = out.join("answer.step");
+    let reread = fs::write(&path, bytes).and_then(|()| fs::read(&path));
+    match &reread {
+        Ok(reread) if reread == bytes => {}
+        _ => {
+            let _ = fs::remove_file(&path);
+            return Err(reread
+                .err()
+                .unwrap_or_else(|| io::Error::other("answer.step is not what was written")));
+        }
+    }
+    let mut counts = [0; 5];
+    for (import, body) in built.bodies() {
+        let body = import.bodies()[body].counts();
+        let own = [1, body.shells, body.faces, body.edges, body.vertices];
+        for (sum, own) in counts.iter_mut().zip(own) {
+            *sum += own;
+        }
+    }
+    let [lumps, shells, faces, edges, vertices] = counts;
+    let tolerance = built.tolerance_mm().to_string();
+    let measured = json!([{"kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
+        "largest_mm":tolerance}]);
+    Ok(
+        json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
+        "category":"approximate","marks":[],"refusal":null,
+        "result":{"lumps":lumps,"shells":shells,"faces":faces,"edges":edges,"vertices":vertices},
+        "numerical":{"source":{"tolerance_mm":tolerance,"checks":measured,"repairs":[]},
+            "written":{"recorded_tolerance_mm":tolerance,"rounding_error_mm":"0"},
+            "sweep_fitting":null,
+            "admission":{"verdict":"admitted","largest_entity_tolerance_mm":tolerance},
+            "touches_mm":built.touches(),
+            "complete_body_bound":"unestablished"},
+        "step":{"file":"answer.step","category":"approximate","seams":"required",
+            "sha256":format!("{:x}",Sha256::digest(bytes)),"bytes":bytes.len(),
+            "checks":["seam-contract","bytes-read-back"],"tolerance_mm":tolerance,
+            "complete_body_bound":"unestablished"},
+        "work_stages":{"recipe":recipe_work,"numerical_admission":0,
+            "step_and_reread":current_operation_work().used-recipe_work}
+        }),
     )
 }
 
@@ -988,8 +1071,11 @@ fn check_entity_tolerance(
     body: &numerical::NumericalBody,
     tolerance: &Rational,
 ) -> Result<(), Refusal> {
-    let largest = body.tolerances().largest_mm();
-    if &largest > tolerance {
+    within_tolerance(&body.tolerances().largest_mm(), tolerance)
+}
+
+fn within_tolerance(largest: &Rational, tolerance: &Rational) -> Result<(), Refusal> {
+    if largest > tolerance {
         return Err(Refusal::new(
             "numbers.numerical-tolerance-exceeded",
             format!("retained entity tolerance {largest} mm exceeds {tolerance} mm"),

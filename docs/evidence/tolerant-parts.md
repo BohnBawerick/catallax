@@ -17,14 +17,15 @@ A review of the first version found ten faults, six of them wrong solids reporte
 | Question | Rule | Source |
 | --- | --- | --- |
 | Where does an edge go through a face? | A distance changes no faster than the path is long, so a stretch is clear when its ends are farther off than its length reaches. What is left is halved until the distance is smooth over it, which the surface says, and a cubic through its ends also gives its middle. An edge lies in a face only where one stretch covers it. | Hart, *Sphere tracing*, 1996 |
-| Where do two faces share a curve? | The same bound clears boxes and the cells of a grid. A closed curve that no grid line meets goes round a place where the distance turns, so the least distance is followed down. | Sederberg, Christiansen and Katz, 1989 |
+| Where do two faces share a curve? | One surface is cut into parts inside the box where the faces can meet. The same bound clears a part. Where no normal of a part is along a normal of the other surface near it, the distance has no turning point on the part. A closed curve goes round one, and a touch is one, so every curve in such a part leaves through a side, and the sides are searched as edges are. A part that keeps within a touch all over is one contact. Any other part is halved, down to 0.0000005 mm, where its middle is asked for a point with one normal. A grid of readings did this before and missed what fell between them. | Sederberg and Meyers, *Loop detection in surface patch intersections*, 1988; Sederberg, Christiansen and Katz, 1989; Patrikalakis and Maekawa, chapter 5 |
 | Where do shared curves cross or end? | Where both surfaces have one normal. Newton steps find that point, and the changes of sign of the height on a small circle round it say which curves leave it. It is a corner, and so are the tip of a cone and a crease. | Patrikalakis and Maekawa, *Shape Interrogation*, 2002, section 5.8 |
 | Which boundaries belong to one region, and is a point in a face? | A path across the face stays in one region from one crossing to the next. Where two crossings fall in one place, what is past them tells. | the Jordan curve theorem; a torus is crossed both ways |
 | What is the nearest point of a spline face? | The face is held in boxes of its Bézier control points, and the search ends when no box is nearer than the best point. | Ramshaw, *Blossoming*, 1987 |
 | What if two walls touch? | Things that stay within 0.000002 mm of each other over a stretch have one contact there and share no curve. Edges and surfaces use the same distance. | |
+| What if the edges of two faces touch? | They share one corner, at the point where they are nearest: a little beside it they would meet again with no corner. A closed edge whose only corner is the touch gets a second one. Two boundaries of a face may meet only at a corner they share. | Hoffmann, chapter 2; OpenCASCADE's `BRepCheck_Face::IntersectWires` holds files to the same rule |
 | What if a body touches itself along an edge or at a corner? | Each wedge of material gets its own copy. | Hoffmann, *Geometric and Solid Modeling*, 1989, chapter 2 |
 | May a fillet's strip go past other faces? | The strip is intersected with every face it can reach. A hollow it breaks into is taken out before and cut again after. Any other face it goes through refuses it. | |
-| Whose is a hollow? | It belongs to the innermost shell round it, among the shells of its own body in the file. | |
+| Whose is a hollow? | It belongs to the innermost shell round it, among the shells of its own body in the file. One line says where one point of a shell is. The whole shell is there when none of its faces runs through a face of the other shell, which the search for shared curves proves or refuses. | the Jordan-Brouwer theorem |
 | What if the bodies of a file run into each other? | A tool joins the bodies it meets itself, whatever their order. The others stay as they are. | |
 | Which way out is a face, and what does an edge cover? | Every kind of curve and surface goes through the statement the display uses too ([opening](open-every-body.md)). | ISO 10303-42 |
 
@@ -32,7 +33,7 @@ A review of the first version found ten faults, six of them wrong solids reporte
 
 A shared curve that ends inside a face, or crosses an edge where no corner was found, is refused. Before, it was left out, and a cut could come back as the uncut part.
 
-Every result is then checked, whatever built it. A line through each part of a face near the other body crosses the two bodies and the result. A closed boundary that is the right way out and does not run through itself has every place one body deep or none (the Jordan-Brouwer theorem), and along a line a Boolean of bodies is one of intervals. If the result disagrees anywhere on the line it is refused with `tolerant.check`. A line that slips through a joint of a loose body says nothing, so the next direction is tried. If no line tells, the result is refused as well.
+Every result is then checked, whatever built it. A line through each part of a face near the other body crosses the two bodies and the result. More lines go where the tool is and not where the search found something: through the point of each face nearest the middle of every face of the other body that can meet it. A part of a face with no point to put a line through refuses. A closed boundary that is the right way out and does not run through itself has every place one body deep or none (the Jordan-Brouwer theorem), and along a line a Boolean of bodies is one of intervals. If the result disagrees anywhere on the line it is refused with `tolerant.check`. A line that slips through a joint of a loose body says nothing, so the next direction is tried. If no line tells, the result is refused as well.
 
 A sum of volumes cannot do this. The volume inside a boundary is a sum over its faces, and a Boolean only deals the parts of the faces out again. So the sums agree for a cut that is lost, and for a pocket that sticks out through a fillet.
 
@@ -56,6 +57,22 @@ A wider scan placed pairs of bodies at random, with the same check of 160 lines 
 Half of the pairs stand at any angle, and one in six up to 100 m from the origin along each axis. Each took a union, a cut and an intersection. The 12 refused results are four placements: two faces too close to tell apart. The slowest pair took 6.8 s for its three results.
 
 In 2,000 more placements a fillet or chamfer ran past a pocket. 1,773 were built, none was wrong, and 227 were refused with a reason. In another 2,000 the two bodies were 0.000001 to 0.1 mm apart. None of those 6,000 results was wrong, and 2,283 were refused, as [the limits](#what-is-left) say.
+
+## Small tools, touching walls and chains, judged from outside
+
+The lines above come from the same code that builds the result. Three more judges do not: OpenCASCADE reads the written STEP file raw, the application's own mesher draws the body, and points are tested against the formula of each shape (a point is in a block, a rod, a ball, a cone or a ring by its coordinates). OpenCASCADE's own Boolean is listed beside them and is not the judge, since it is wrong on some of these: its volume or its count of bodies differs on 23 results where none of the points disagrees with ours.
+
+| Family | Results | Right | Refused | Notes |
+| --- | ---: | ---: | ---: | --- |
+| The review's examples and their neighbours, on exact values | 109 | 109 | 0 | a ball, cone, rod or ring of radius 0.05 to 5 mm on walls of radius 25 and 50 mm, cut and added |
+| The same on parts OpenCASCADE wrote, one corner moved by 0.0017 mm | 57 | 42 | 14 | the 14 are a loose part against its own shifted copy, see [the limits](#what-is-left); one result is built and the judge cannot build its reference |
+| Small tools on large walls: a block, rod, bore, cone, ball and ring as the wall, each tool on each, sizes 0.05, 0.15, 0.5, 1.5, 5, 15 and 50 mm against 50 mm, cut and added | 504 | 504 | 0 | |
+| Touching: holes that touch each other, a wall, the part's bore or along the first hole's seam, rows of holes, a boss on a rim, a ball in a bore, a drill tip on a wall, a ring on a face, mirror images and rows whose bores touch | 228 | 212 | 16 | the 16 are rows of the loose part against its own copy; the same rows of a part with no loose corner are right |
+| Chains of five to eight random steps on one part | 120 | 118 | 0 | two files are invalid in OpenCASCADE, and so are its own results for the same chains after its own STEP writer and reader: two arcs that touch at their common corner |
+
+Right means all of: a valid body in OpenCASCADE's check, no open edge and no face left out in the mesh, the mesh's volume within 0.3% of the body's, and no point on the wrong side. 955,358 points were tested and none was wrong. The median step took 0.10 s, nine in ten under 0.31 s, the slowest 1.7 s.
+
+On the version that was reviewed, 18 of the 82 results of the first family that were judged are wrong bodies and 4 are refused. In the second family 10 results have faces left out of the picture, 3 files are no valid solid in OpenCASCADE, and the same 14 are refused.
 
 ## The 422 public files
 
@@ -82,6 +99,13 @@ Results on tolerant parts were read by OpenCASCADE 8.0.1.1 and compared with its
 - **4 mirrored threads** (tur-004, tur-005, tur-006 and tur-009). OpenCASCADE's integral gives different volumes for a thread and its mirror image. On tur-005, the one measured along lines as well, both copies are equal.
 - **One boss** (nir-053). OpenCASCADE adds a seam that runs along an edge of the part, and reads faces that do not close. The mirror image of the same part, nir-052, reads well.
 
+**After the search for shared curves was made complete**, every step was run again on the version that was reviewed and on this one, with one probe, and each result was read by OpenCASCADE and drawn by the mesher. The table above is the earlier count and is not redone. Of 4,614 steps, 3,560 are right on both, 675 are refused on both, 261 are exact on both, and 37 are built on both with faces the mesher leaves out of the part as it was opened. No step that was right is wrong now. Nineteen changed:
+
+- **16 that were right are refused.** Six are mirror images that overlap the part (nir-104 to nir-114): two spline faces with different definitions lie in each other over a strip. Nine are fillets on one family of parts (umb-008 to umb-014): two thin rings of 0.092 mm tube run within a touch of each other along a band. In both, the search has to prove that faces which keep within 0.000002 mm over an area do not cross, and gives up after 400,000 parts. The version before read a grid there, saw nothing, and went on. One row of three (fin-013) now runs out of work.
+- **3 that were wrong are refused.** A slot on a thread (nir-029) whose volume was 27% off, and two slots (nir-173, nir-174) that were drawn open.
+
+Five files run out of memory at the 5 GB the probe allows, in exact steps, on both versions.
+
 Volumes are taken body by body. OpenCASCADE measures a shape about one centre, and a boundary with a gap measures more the farther that centre is.
 
 The files come from 13 projects. In 12 of them at least one file takes all seven steps. The thirteenth has one file, lou-001, 34 bodies that run into each other. It takes everything except the row of three, which runs out of work.
@@ -92,12 +116,17 @@ The two blocks with a loose corner take every step and agree.
 
 A result is written as STEP and read from those bytes. The writer hands the reader the ranges, points and u/v values it has just written, so the reader does not place each edge on its curve again. The median step takes 0.5 million units and 0.14 s, and nine in ten take under 3.5 million and 2.9 s. These times were taken with the station busy.
 
+The complete search costs more again. On 254 of the public files, run on both versions on one machine that was busy both times, the 2,179 steps both build take 6,003 s where they took 5,063 s, and the median step 0.37 s where it took 0.29 s. Steps that took under 0.1 s are the most changed: their median is 0.027 s where it was 0.019 s, and one in ten takes over 0.11 s. The tests in `tolerant_parts.rs` take 70 to 95 s where they took 50 s; two of them, on spline walls, take 30 to 45 s and 20 to 29 s where they took 11 s and 6 s.
+
 The new rules and checks cost time on small parts. Run side by side with the earlier version on 47 files, the median step takes 0.21 s where it took 0.12 s, and all the steps together take the same time. On 19 files the median hole takes 0.13 s where it took 0.02 s, all holes together 325 s where they took 200 s, and the slowest 4.1 s where it took 12.4 s.
 
 ## What is left
 
 - **Fillets and chamfers.** OpenCASCADE builds a valid body for 238 of the 316 refused fillets and 266 of the 360 refused chamfers, so most of these refusals are limits of this construction and not of the shape. 73 of the chamfers are on exact parts, where picking the edge nearest a point is not supported. In 212 refusals the strip does not end cleanly: it does not reach the face at its end, misses the edge beside it, or meets the next strip at an angle.
 - **Work.** Rows and mirrors of the largest parts run out.
+- **Faces that keep within a touch of each other over an area or along a band**, and are not one surface by their definitions, are refused where they were built before: 16 of the 3,576 steps on the public files that were right. A part of a surface is taken as one contact only where its distance and the angle between the normals keep all of it within 0.000002 mm, which takes parts of about the square root of that times the radius. A test of the second order, on the difference of the two curvatures, would take such faces at any size. Splines that are the same sweep of the same profile could be told from their definitions.
+- **A line along which two walls touch is no edge** unless it is already an edge of one of them, as a seam is. The rims get their shared corners, OpenCASCADE reads the body as valid, and the mesh is closed. OpenCASCADE's own cut splits both walls along such a line.
+- **A loose part against its own shifted copy** is refused, as before: 30 of the results in the families above.
 - **Faces a hair apart.** Faces are exact surfaces here and only edges and corners carry a tolerance. Two faces that lie farther apart than 0.000002 mm but within a loose part's tolerance are not joined, and such a pair is refused: a loose block against its own copy shifted by up to 0.009 mm, and rods on one axis whose radii differ by 0.000001 to 0.0003 mm.
 - **The gap from a spline or turned face is measured and not proved.** It is read at four points in every smooth piece of an edge. From the other surfaces it is a [bound over the whole edge](tolerant-holes.md#method). The fit of a shared curve is read at three points between two of its nodes, with nodes added until they agree.
 

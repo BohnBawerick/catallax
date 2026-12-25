@@ -123,7 +123,30 @@ The complete search costs more again. On 254 of the public files, run on both ve
 
 The new rules and checks cost time on small parts. Run side by side with the earlier version on 47 files, the median step takes 0.21 s where it took 0.12 s, and all the steps together take the same time. On 19 files the median hole takes 0.13 s where it took 0.02 s, all holes together 325 s where they took 200 s, and the slowest 4.1 s where it took 12.4 s.
 
+## The written file is judged, and faces are written closed
+
+Two rounds of review found results that this kernel read as right and OpenCASCADE read as another shape. Two causes, both in what is written and not in the Boolean:
+
+- **Faces on closed surfaces had no seam.** A face that goes round a cylinder, ball, ring, turned face or closed spline, or holds a pole, is now cut open along a line of constant parameter before it is written, so its boundaries close in the surface's own parameters and one goes round the face. A spline ball with a rod cut out was written as 33 mm3 inside out. It is now 523564.1 against OpenCASCADE's 523567.3, valid, with 0 of 960 points wrong.
+- **One contact was read three ways.** A bore that breaks through a wall by 0.000001 mm got two corners from the edge search and no curve from the surface search. One depth now decides both: what the two bodies are known to, and no less than 0.00000005 mm.
+
+Every Boolean's result is then written, read back from the bytes and judged against its two bodies (`tolerant.gate`, rules in RECIPE.md 4.18.3).
+
+On the review's 976 cases, judged by OpenCASCADE on the written file and by 960 points each:
+
+| | Right | Refused | Flagged |
+|---|---:|---:|---:|
+| Before | 608 | 111 | 257 |
+| After, with the judgement | 790 | 161 | 25 |
+
+Of the 25, 12 are turned parts that OpenCASCADE reads differently as they come, 8 are spline balls our own line reader reads too few lines of, 2 are dents where the reference has the same point, and 3 are open: two domes that OpenCASCADE calls invalid, and one chain of seven steps that it reads 20 mm3 short of 30814 with a valid file.
+
+**This costs steps on real files, and is not finished.** On the 422 public files 30 steps that were drawn with a face missing are right, and 87 that were right are not: 57 run out of work because the judgement reads the whole written body back for every Boolean, 20 are refused by its rules, and in 10 steps on four turned files OpenCASCADE measures 0.012 to 0.30 percent less volume than its own result, where it agreed to nine digits before. The cause of the last is not found.
+
 ## What is left
+- **A boundary that passes a corner twice.** Where a ball or a ring meets a bore at its seam, or two boundaries of a face already touch and the seam cut joins them, the written face has a boundary that comes back to a corner. OpenCASCADE calls 40 such results of the review's cases broken and none right, so all are refused. Two recipe tests state the seven results this refuses.
+- **A face in two parts** is written as one face with two boundaries round it, and refused.
+- **A rim circle that dips into a bore** by less than 0.000002 mm is refused. The rule above is built for straight edges and for shared curves that are lines or circles.
 
 - **Fillets and chamfers.** OpenCASCADE builds a valid body for 238 of the 316 refused fillets and 266 of the 360 refused chamfers, so most of these refusals are limits of this construction and not of the shape. 73 of the chamfers are on exact parts, where picking the edge nearest a point is not supported. In 212 refusals the strip does not end cleanly: it does not reach the face at its end, misses the edge beside it, or meets the next strip at an angle.
 - **Work.** Rows and mirrors of the largest parts run out.

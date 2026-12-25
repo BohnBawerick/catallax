@@ -1272,6 +1272,135 @@ fn volume_along(solid: &EditSolid) -> f64 {
     long * STEP * STEP
 }
 
+/// The edges of the display mesh that no second triangle closes, with points
+/// that fall together taken as one.
+fn open_edges(result: &TolerantEvaluation) -> usize {
+    let opened = result.opened();
+    let mut open = 0;
+    for i in 0..opened.bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+            panic!("a result is always a tolerant body");
+        };
+        let mesh = catallax_mesh::preview::preview_tolerant_body(
+            import,
+            body,
+            &Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let why: Vec<_> = mesh.omitted.iter().map(|left| left.reason()).collect();
+        assert!(why.is_empty(), "{why:?}");
+        let mut ids = std::collections::BTreeMap::new();
+        let weld: Vec<usize> = mesh
+            .positions
+            .iter()
+            .map(|p| {
+                let next = ids.len();
+                *ids.entry(p.map(|x| (x * 1e7).round() as i64))
+                    .or_insert(next)
+            })
+            .collect();
+        let mut uses = std::collections::BTreeMap::new();
+        for t in &mesh.triangles {
+            let [a, b, c] = t.vertices.map(|v| weld[v]);
+            if a == b || b == c || a == c {
+                continue;
+            }
+            for (x, y) in [(a, b), (b, c), (c, a)] {
+                let (key, way) = if x < y { ([x, y], 1) } else { ([y, x], -1) };
+                *uses.entry(key).or_insert(0) += way;
+            }
+        }
+        open += uses.values().filter(|sum| **sum != 0).count();
+    }
+    open
+}
+
+/// Walls that touch along a line or at a point share a corner where their
+/// rims meet, so every face has boundaries that a reader can follow and the
+/// display closes: holes that touch each other or the part's own bore, with
+/// another hole after them, and a mirror image and a row whose bores touch.
+#[test]
+fn walls_that_touch_are_drawn_closed() {
+    use std::f64::consts::PI;
+    let part = part(SAMPLED);
+    let hole = |id: &str, target: &str, x: &str, y: &str| {
+        json!({"id": id, "op": "hole", "target": target, "diameter": "2",
+            "depth": "through", "tip": "flat",
+            "at": [{"id": "h", "point": [x, y, "6"], "direction": ["0", "0", "-1"]}]})
+    };
+    let touching = [
+        hole("one", "part", "-6", "3"),
+        hole("two", "one", "-6", "5"),
+        hole("three", "two", "6", "-4"),
+    ];
+    let on_the_bore = [hole("one", "part", "4", "0"), hole("two", "one", "-6", "5")];
+    let mirror = [
+        json!({"id": "pair", "op": "mirror", "body": "part", "keep_original": true,
+            "plane": {"point": ["3", "0", "0"], "normal": ["1", "0", "0"]}}),
+    ];
+    let row = [json!({"id": "row", "op": "pattern", "body": "part",
+        "layout": {"linear": {"vector": ["6", "0", "0"], "count": 2}}})];
+    // A copy fills the bore of the other where their bores only touch.
+    let filled = BLOCK + 9.0 * PI * 6.0;
+    for (name, steps, expected) in [
+        ("touching holes", &touching[..], BLOCK - 18.0 * PI),
+        ("a hole on the bore", &on_the_bore[..], BLOCK - 12.0 * PI),
+        ("mirrored bores", &mirror[..], filled + 6.0 * 16.0 * 6.0),
+        ("a row of bores", &row[..], filled + 6.0 * 16.0 * 6.0),
+    ] {
+        let result = part.tolerant(name, steps);
+        assert_eq!(open_edges(&result), 0, "{name}");
+        let ratio = volume(&result) / expected;
+        assert!((ratio - 1.0).abs() < 3e-4, "{name}: {ratio}");
+    }
+}
+
+/// A tool far smaller than the wall it stands in is cut all the same: no row
+/// of points over the wall has to find it. Balls and a ring on rods up to a
+/// thousand times their size, cut out and added, judged along lines through
+/// the tool.
+#[test]
+fn a_small_tool_on_a_large_wall_is_cut() {
+    let dec = &mut Decider::default();
+    let mut wrong = Vec::new();
+    let mut random = Random(3);
+    for (wall, sizes) in [
+        ("10", &[0.5, 4.0][..]),
+        ("25", &[0.5, 1.0][..]),
+        ("50", &[0.05, 0.5, 1.0, 2.0][..]),
+    ] {
+        let post = tool_solid(&rod(["0", "0", "0"], wall, "30"));
+        let wall: f64 = wall.parse().unwrap();
+        for (k, r) in sizes.iter().flat_map(|r| (0..3).map(move |k| (k, *r))) {
+            let (s, c) = (0.37 + 2.1 * f64::from(k) + r).sin_cos();
+            let far = wall + 0.3 * r;
+            let at = [far * c, far * s, 4.0 + 9.0 * f64::from(k)];
+            let ball = tool_solid(
+                &json!({"id": "tool", "op": "sphere", "radius": r.to_string(),
+                "pose": turned(UP, ["0", "0", "0"])}),
+            );
+            let ball = turn(&ball, STILL, at);
+            let lines: Vec<[[f64; 3]; 2]> = (0..120)
+                .map(|_| {
+                    [
+                        at.map(|x| x + random.next(-r, r)),
+                        [(); 3].map(|()| random.next(-1.0, 1.0)),
+                    ]
+                })
+                .collect();
+            for kind in [BooleanKind::Subtract, BooleanKind::Unite] {
+                let why = match post.boolean(&ball, kind, dec) {
+                    Ok(result) => wrong_line([&post, &ball, &result], kind, &lines),
+                    Err(refusal) => Some(format!("{refusal:?}")),
+                };
+                wrong.extend(why.map(|why| format!("wall {wall}, ball {r}, {k}, {kind:?}: {why}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Features follow each other, and later ones find earlier faces by name.
 #[test]
 fn features_go_on_from_each_other() {

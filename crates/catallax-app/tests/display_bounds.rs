@@ -1123,7 +1123,8 @@ fn checked_corpus_faces_stay_within_their_reported_bounds() {
         let body = match body {
             Ok(EvaluatedApplicationOutcome::Exact(body)) => body,
             Ok(EvaluatedApplicationOutcome::Tolerant(_)) => {
-                unreachable!("no opened part is passed")
+                eprintln!("{case}: tolerant outcome has no per-face exact display bound");
+                continue;
             }
             Ok(EvaluatedApplicationOutcome::Numerical(_)) => {
                 eprintln!("{case}: numerical outcome has no per-face exact display bound");

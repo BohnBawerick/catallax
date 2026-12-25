@@ -265,9 +265,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && let Some((evaluation, build)) =
                 numerical_fillets::build(recipe, &files, limit, &build)
         {
-            let names = evaluation.as_deref().map(numerical_fillets::names);
+            let names = evaluation.as_ref().map(numerical_fillets::names);
             report["variants"][label] = json!({"build":build,"names":names});
-            let values = numerical_fillets::consumers(evaluation.as_deref(), &out, limit)?;
+            let values = numerical_fillets::consumers(evaluation.as_ref(), &out, limit)?;
             for (key, value) in values.as_object().unwrap() {
                 report["variants"][label][key] = value.clone();
             }
@@ -276,7 +276,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 root.join("phases.json"),
                 serde_json::to_vec_pretty(&report)?,
             )?;
-            fitted.push(evaluation.as_deref().map(numerical_fillets::origin_keys));
+            fitted.push(evaluation.as_ref().map(numerical_fillets::origin_keys));
             builds.push(None);
             continue;
         }

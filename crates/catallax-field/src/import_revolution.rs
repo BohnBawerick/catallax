@@ -894,8 +894,14 @@ pub(crate) fn feature(
             number(&frame.axis.z),
         ]),
     };
-    let (feature, faces) = Feature::revolve(&profile, step, &axis, &int(360), dec)?
-        .ok_or_else(|| unsupported("the profile of revolution is empty"))?;
+    let (feature, faces) = Feature::revolve(
+        &profile,
+        step,
+        &axis,
+        &catallax_numbers::Angle::exact(&int(360)),
+        dec,
+    )?
+    .ok_or_else(|| unsupported("the profile of revolution is empty"))?;
     let feature = feature.with_volume(Volume::new(&segs));
 
     let mut named = Vec::new();

@@ -53,9 +53,13 @@ fn placement(kind: &str) -> (Value, Isometry) {
     };
     let step: catallax_recipe::Step = serde_json::from_value(operation.clone()).unwrap();
     let map = match step.op {
-        catallax_recipe::Operation::Pattern { layout, .. } => {
-            catallax_features::pattern_placement(&layout, 1, &mut Decider::default()).unwrap()
-        }
+        catallax_recipe::Operation::Pattern { layout, .. } => catallax_features::pattern_placement(
+            &layout,
+            1,
+            &catallax_features::AnglePlan::default(),
+            &mut Decider::default(),
+        )
+        .unwrap(),
         catallax_recipe::Operation::Mirror { plane, .. } => {
             catallax_features::mirror_placement(&plane).unwrap()
         }

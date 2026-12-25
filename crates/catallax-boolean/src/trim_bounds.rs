@@ -658,9 +658,17 @@ impl TrimBounds {
         b: FaceId,
         dec: &mut Decider,
     ) -> bool {
-        if !self.enabled {
-            return false;
-        }
+        self.enabled && self.boxes_miss(model, a, b, dec)
+    }
+
+    /// [`Self::separated`] for any two faces, fitted band or not.
+    pub(crate) fn boxes_miss(
+        &mut self,
+        model: &Model,
+        a: FaceId,
+        b: FaceId,
+        dec: &mut Decider,
+    ) -> bool {
         let boxes = [self.face(model, a, dec), self.face(model, b, dec)];
         if let [Some(x), Some(y)] = &boxes
             && apart(x, y)

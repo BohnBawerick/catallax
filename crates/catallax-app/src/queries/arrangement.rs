@@ -14,12 +14,9 @@
 //! classified first, then one point strictly inside each face; a sample
 //! outside the other solid's proven box is outside without a ray. A
 //! boundary shell with one sample strictly inside the other solid and one
-//! strictly outside crosses its boundary. In the staged search, which runs
-//! only where the search alone spends the request, the two solids' proven
-//! boxes are then compared in the frames of their planar face normals
-//! ([`super::separation`]) when no sample is inside; boxes apart there set
-//! the solids apart, and the gap comes from
-//! [`catallax_measure::solid_gap`]. Otherwise every pair of faces whose
+//! strictly outside crosses its boundary. The solids' proven boxes met in the model axes
+//! and in the frames of their planar face normals ([`super::separation`])
+//! before the Boolean ran, so every pair of faces whose
 //! boxes meet is proven apart by the certified interval search, and
 //! the samples decide per shell, as SMLib decides per solid, since a solid
 //! may have voids: with every shell outside the other solid the pair is
@@ -59,7 +56,7 @@ use catallax_shapes::{
 };
 use catallax_topology::{BodyId, FaceId, Loop, Model, Sense, VertexId};
 
-use super::{BodyRelation, box_accuracy, gap_relation, mark_width, separation::separation};
+use super::{BodyRelation, box_accuracy, gap_relation, mark_width};
 
 /// Bits of the outward enclosures that compare sample coordinates with
 /// boxes, as `PreparedFace` encloses face boxes and boundary points.
@@ -989,18 +986,6 @@ pub(super) fn relation(
     // Boundary samples: vertices, as OpenCASCADE, then one point inside each
     // face, as SMLib.
     let crossing = search.vertices(dec)? || search.face_points(dec)?;
-    // With no sample inside the other solid, proven boxes apart in the frame
-    // of a planar face normal set the solids apart before any face pair is
-    // searched: their boxes in the model axes already meet.
-    if staged.is_some()
-        && !crossing
-        && search.witnesses.is_empty()
-        && let Some(floor) = separation(model, &mut search.scratch, first, second, false, dec)?
-    {
-        let mut marks = model.body(first).marks.clone();
-        marks.extend(&model.body(second).marks);
-        return gap_relation(model, first, second, marks, Some(&floor), accuracy, dec);
-    }
     let mut unproven = None;
     let mut probed = false;
     if !crossing {

@@ -7,7 +7,7 @@
 //! straight generator; neighbours at a sharp corner meet on their supports'
 //! intersection curve.
 
-use crate::{Profile, draft::DraftDefinition, profile::Arc};
+use crate::{Profile, chamfer::root, draft::DraftDefinition, profile::Arc};
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal, Sign};
 use catallax_recipe::{Origin, Role, StepId, Turn};
 use catallax_shapes::{
@@ -87,14 +87,14 @@ fn inward(s: &Arc, p: &P) -> X {
     match &s.circle {
         None => {
             let d = sub(&s.end, &s.start);
-            let length = Real::from(dot(&d, &d)).sqrt();
+            let length = root(&Real::from(dot(&d, &d)));
             [
                 &Real::from(-d[1].clone()) / &length,
                 &Real::from(d[0].clone()) / &length,
             ]
         }
         Some((c, radius_sq, turn)) => {
-            let radius = Real::from(radius_sq.clone()).sqrt();
+            let radius = root(&Real::from(radius_sq.clone()));
             let v = if *turn == Turn::Ccw {
                 sub(c, p)
             } else {
@@ -121,7 +121,7 @@ fn moved(s: &Arc, delta: &Real) -> Moved {
             dir: sub(&s.end, &s.start),
         },
         Some((c, radius_sq, turn)) => {
-            let radius = Real::from(radius_sq.clone()).sqrt();
+            let radius = root(&Real::from(radius_sq.clone()));
             Moved::Circle {
                 centre: c.clone(),
                 radius: if *turn == Turn::Ccw {
@@ -619,7 +619,8 @@ pub(super) fn build(
     } else {
         Sense::Same
     };
-    let delta = &Real::from(distance.abs()) * &(&definition.sine / &definition.cosine);
+    let slope = crate::draft::reduced(&definition.sine / &definition.cosine, dec)?;
+    let delta = &Real::from(distance.abs()) * &slope;
     let zero = RVector3::zero();
     let scale = 1.0 + crate::evaluate::profile_radius(profile).to_f64_nearest();
     let top_point = |q: &X| {

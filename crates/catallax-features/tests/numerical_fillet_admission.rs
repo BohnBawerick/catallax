@@ -574,7 +574,17 @@ fn drill(point: [&str; 3], direction: [&str; 3], dec: &mut Decider) -> hole::Hol
     else {
         panic!("a hole step")
     };
-    hole::HoleTool::new(&at[0], diameter.value(), depth, tip, None, &q("9"), dec).unwrap()
+    hole::HoleTool::new(
+        &at[0],
+        diameter.value(),
+        depth,
+        tip,
+        None,
+        &q("9"),
+        &catallax_features::AnglePlan::default(),
+        dec,
+    )
+    .unwrap()
 }
 
 #[test]

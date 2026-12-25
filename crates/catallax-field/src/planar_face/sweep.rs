@@ -294,7 +294,7 @@ impl Plan {
         let identity = DraftDefinition::new(
             patch.plane.normal.clone(),
             patch.plane.clone(),
-            &Rational::zero(),
+            &catallax_numbers::Angle::exact(&Rational::zero()),
             dec,
         )?;
         let components = swept.draft(&Default::default(), &identity, dec)?;

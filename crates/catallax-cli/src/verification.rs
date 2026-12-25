@@ -760,6 +760,26 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             if let Some(measurements) = measurements {
                 manifest["face_measurements"] = measurements;
             }
+            let angles = match catallax_features::AnglePlan::of(&recipe, &mut dec)
+                .and_then(|plan| plan.built(&recipe, &mut dec))
+            {
+                Ok(angles) => angles,
+                Err(error) => return Ok(refused(error.code, error.detail)),
+            };
+            if !angles.is_empty() {
+                manifest["built_angles"] = angles
+                    .iter()
+                    .map(|angle| {
+                        let [low, high] = &angle.difference_degrees;
+                        json!({
+                            "step": angle.step.to_string(),
+                            "asked_degrees": angle.asked_degrees.to_string(),
+                            "difference_degrees":
+                                [low.to_decimal_bounds(3).0, high.to_decimal_bounds(3).1],
+                        })
+                    })
+                    .collect();
+            }
             Ok(manifest)
         }
         _ => {

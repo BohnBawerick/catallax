@@ -73,7 +73,7 @@ fn named_draft_and_partition_reject_unnamed_boundaries() {
         let definition = DraftDefinition::new(
             Vector3::new(Real::zero(), Real::zero(), Real::one()),
             source.patches[4].plane.clone(),
-            &Rational::zero(),
+            &catallax_numbers::Angle::exact(&Rational::zero()),
             &mut dec,
         )
         .unwrap();

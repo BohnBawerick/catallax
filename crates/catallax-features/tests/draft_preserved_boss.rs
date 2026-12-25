@@ -131,6 +131,9 @@ fn slope(degrees: &str) -> [Bound; 2] {
         return [Bound::exact(&q("1")), Bound::new(s.clone(), &two / &s)];
     }
     let x = pi().times(degrees).times("1/180");
+    // A wall is built from the asked angle up to one part in 2^55 above it
+    // (RECIPE.md section 1.3.2).
+    let x = Bound::new(x.lo.clone(), &x.hi + &x.hi.mul_pow2(-55));
     let [low, low_omitted] = series(&x.lo, 1);
     let [high, high_omitted] = series(&x.hi, 1);
     let sine = Bound::new(&low - &low_omitted, &high + &high_omitted);
@@ -1357,7 +1360,7 @@ fn wide_footing(dec: &mut Decider) -> (PlanarCell, DraftDefinition, Boss) {
     let definition = DraftDefinition::new(
         exact_vector("0", "0", "1"),
         plane(["0", "0", "0"], ["0", "0", "1"]),
-        &q("3"),
+        &catallax_numbers::Angle::near(&q("3"), dec).unwrap(),
         dec,
     )
     .unwrap();

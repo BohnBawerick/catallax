@@ -316,8 +316,13 @@ fn pattern_and_nested_mirror_copies_resolve_canonical_stock_names() {
                             origin
                         }
                     };
-                    let mut map =
-                        pattern_placement(&layout, instance, &mut Decider::default()).unwrap();
+                    let mut map = pattern_placement(
+                        &layout,
+                        instance,
+                        &catallax_features::AnglePlan::default(),
+                        &mut Decider::default(),
+                    )
+                    .unwrap();
                     if mirrored {
                         map = map.then(&mirror_placement(&plane).unwrap());
                     }

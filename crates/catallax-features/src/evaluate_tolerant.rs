@@ -403,7 +403,7 @@ impl numerical_fillet::Context {
         let published = edited.solid.publish(dec)?;
         Ok(Some(TolerantEvaluation {
             recipe,
-            opened: Arc::new(published.opened),
+            opened: published.opened,
             origins: published.origins,
             tolerance_mm: published.tolerance_mm,
             touches: published.touches,

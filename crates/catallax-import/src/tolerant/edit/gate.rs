@@ -34,6 +34,7 @@
 //! they are not asked of it again. Membership is asked of the whole body.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational, Refusal};
 
@@ -46,6 +47,7 @@ use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
 };
 use crate::tolerant::admission;
+use crate::tolerant::opened::{BodyView, OpenedStep};
 use crate::tolerant::plain::{Meter, PlainReader};
 
 fn failed(detail: impl Into<String>) -> Refusal {
@@ -178,20 +180,46 @@ fn carried(
         .collect())
 }
 
-/// The body a written file holds, as the reader of opened files reads it:
-/// every solid of the file, with each edge and corner measured against its
-/// faces, and the entity each of its faces was read from. The copies of the
-/// faces in `carried` are not read.
+/// A result as it was written and opened again from the written bytes, kept
+/// so that giving the body out need not open it a second time.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    /// The body as any opened file gives it.
+    pub opened: Arc<OpenedStep>,
+    /// The bytes it was opened from.
+    pub bytes: Vec<u8>,
+    /// The tolerance the file states, in millimetres.
+    pub tolerance_mm: Rational,
+}
+
+/// The body a written file holds, as every result is opened from its bytes
+/// before it is given out ("check once"): every solid of the file, with each
+/// edge and corner measured against its faces, and the entity each of its
+/// faces was read from. The copies of the faces in `carried` are not read.
 pub(super) fn read_back(
     bytes: &[u8],
+    known: &admission::Written,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
-) -> Result<(Solid, Vec<EntityId>), Refusal> {
+) -> Result<(Solid, Vec<EntityId>, Kept), Refusal> {
     // What the file says its edges and corners are off by at the most.
     let stated = crate::recorded::recorded_tolerance(bytes)
         .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+    let sha256 = crate::sha256_hex(bytes);
+    let native =
+        admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
+    if let Some((_, failure)) = native.body_failures().next() {
+        return Err(super::from_import(failure.error.clone()));
+    }
+    let tolerance_mm = native
+        .bodies()
+        .iter()
+        .map(|body| body.definition().maximum_tolerance_mm().clone())
+        .max()
+        .unwrap_or_else(Rational::zero);
+    let opened = Arc::new(OpenedStep::of_native(native));
     let (solid, names) = catallax_numbers::Ball::with_series_reciprocals(|| {
-        read_bytes(bytes, stated, carried, dec)
+        read_bodies(&opened, stated, carried, dec)
     })?;
     for e in &solid.edges {
         // Every edge was measured against its faces as it was read.
@@ -226,7 +254,12 @@ pub(super) fn read_back(
             }
         }
     }
-    Ok((solid, names))
+    let kept = Kept {
+        opened,
+        bytes: bytes.to_vec(),
+        tolerance_mm,
+    };
+    Ok((solid, names, kept))
 }
 
 /// A boundary in a surface's parameters, as the file writes it: a line, or a
@@ -578,43 +611,36 @@ fn copies(
     Ok(())
 }
 
-fn read_bytes(
-    bytes: &[u8],
+/// Every body of an opened result as one solid, each read from the file's own
+/// entities and measured, with the entity of each face in the order read.
+fn read_bodies(
+    opened: &OpenedStep,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EntityId>), Refusal> {
-    let sha256 = crate::sha256_hex(bytes);
-    let (parsed, source, angles) =
-        admission::prepare(bytes, &sha256, Default::default(), dec).map_err(super::from_import)?;
     let mut all = Solid::default();
-    // The entity each face is read from, in the order the faces are read.
     let mut names = Vec::new();
-    for body in source.bodies() {
-        let body = body.materialize(dec).map_err(super::from_import)?;
+    for index in 0..opened.source().bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = opened.body(index) else {
+            return Err(failed(
+                "the written file did not open as a body with stored tolerances",
+            ));
+        };
+        let (parsed, scale, angles) = (
+            import.parsed_source(),
+            import.source().mm_per_unit(),
+            import.angles(),
+        );
+        let body = import.bodies()[body].definition();
         names.extend(
             body.shells()
                 .iter()
                 .flat_map(|shell| &shell.faces)
                 .map(|face| entity(&face.name).unwrap_or(0)),
         );
-        copies(
-            &body,
-            &parsed,
-            source.mm_per_unit(),
-            &angles,
-            stated,
-            carried,
-            dec,
-        )?;
-        let mut solid = read::source_body(
-            &body,
-            &parsed,
-            source.mm_per_unit(),
-            &angles,
-            &|_| Vec::new(),
-            dec,
-        )?;
+        copies(body, parsed, scale, angles, stated, carried, dec)?;
+        let mut solid = read::source_body(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
         solid.measure(&|_| true, dec)?;
         all.append(&solid);
     }
@@ -630,13 +656,15 @@ pub(super) fn judge(
     kind: Kind,
     result: Option<&Solid>,
     dec: &mut Decider,
-) -> Result<Judged, Refusal> {
+) -> Result<(Judged, Option<Kept>), Refusal> {
     let mut judged = Judged::default();
+    let mut kept = None;
     let back = match result {
         Some(result) => {
             let written = super::write::step(result, dec)?;
             let carried = carried(&written.bytes, inputs, dec)?;
-            let (back, names) = read_back(&written.bytes, &carried, dec)?;
+            let (back, names, opened) = read_back(&written.bytes, &written.known, &carried, dec)?;
+            kept = Some(opened);
             if back.faces.len() != result.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
@@ -670,7 +698,7 @@ pub(super) fn judge(
         None => None,
     };
     membership(&reads, kind, read.as_ref(), &mut judged, dec)?;
-    Ok(judged)
+    Ok((judged, kept))
 }
 
 /// The shape rules of a body as it was read. The faces marked in `own` are
@@ -1514,7 +1542,8 @@ mod tests {
         let disc = rod([0.0; 3], up, 30.0, 10.0, 0.0);
         let bore = rod([5.0, 2.0, -10.0], up, 3.0, 30.0, 0.0);
         let cut = boolean(&disc, &bore, Kind::Subtract, dec).expect("a bore");
-        let judged = judge(&[&disc, &bore], Kind::Subtract, Some(&cut), dec).expect("the bore");
+        let (judged, _) =
+            judge(&[&disc, &bore], Kind::Subtract, Some(&cut), dec).expect("the bore");
         assert_eq!(cut.faces.len(), 4);
         assert_eq!(judged.carried, 1, "{judged:?}");
         // The disc given back whole is its own faces and nothing else, and

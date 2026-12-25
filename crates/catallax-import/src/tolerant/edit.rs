@@ -58,13 +58,16 @@ use solid::{Solid, refuse};
 #[derive(Clone, Debug)]
 pub struct EditSolid {
     solid: Solid,
+    /// The file a Boolean's result was judged in, opened: what `publish`
+    /// gives out where the body still writes to the same bytes.
+    kept: Option<std::sync::Arc<gate::Kept>>,
 }
 
 /// An edited body, written and opened again.
 #[derive(Debug)]
 pub struct Published {
     /// The body as any opened file gives it: one entry for each lump.
-    pub opened: OpenedStep,
+    pub opened: std::sync::Arc<OpenedStep>,
     /// The STEP bytes it was opened from.
     pub bytes: Vec<u8>,
     /// The origins of each face, by its name in the opened body.
@@ -106,7 +109,7 @@ impl EditSolid {
         if solid.faces.is_empty() {
             return Err(refuse("tolerant.open", "the file holds no solid"));
         }
-        Ok(Self { solid })
+        Ok(Self { solid, kept: None })
     }
 
     /// Reads a body the numerical checks admitted, with its stored
@@ -118,6 +121,7 @@ impl EditSolid {
     ) -> Result<Self, Refusal> {
         Ok(Self {
             solid: numerical(body, origins, dec)?,
+            kept: None,
         })
     }
 
@@ -125,13 +129,14 @@ impl EditSolid {
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {
             solid: read::model(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
+            kept: None,
         })
     }
 
     /// A drill's shape from a point along a direction. `None` where the
     /// bands have no length.
     pub fn drill(point: [f64; 3], direction: [f64; 3], bands: &[DrillBand]) -> Option<Self> {
-        drill::solid(point, direction, bands).map(|solid| Self { solid })
+        drill::solid(point, direction, bands).map(|solid| Self { solid, kept: None })
     }
 
     /// Takes a name from every face with both of two names that has nothing
@@ -177,7 +182,7 @@ impl EditSolid {
                 *own = origin(own);
             }
         }
-        Self { solid }
+        Self { solid, kept: None }
     }
 
     /// Joins another body: beside this one where the two are apart, and as
@@ -193,6 +198,7 @@ impl EditSolid {
     /// read the growing body back once for every body of the row.
     pub fn joined_all(&self, others: &[Self], dec: &mut Decider) -> Result<Self, Refusal> {
         let mut all = self.clone();
+        all.kept = None;
         let mut met = false;
         for other in others {
             let bounds = [
@@ -211,7 +217,8 @@ impl EditSolid {
             let inputs: Vec<&solid::Solid> = std::iter::once(&self.solid)
                 .chain(others.iter().map(|other| &other.solid))
                 .collect();
-            gate::judge(&inputs, BooleanKind::Unite, Some(&all.solid), dec)?;
+            let (_, kept) = gate::judge(&inputs, BooleanKind::Unite, Some(&all.solid), dec)?;
+            all.kept = kept.map(std::sync::Arc::new);
         }
         Ok(all)
     }
@@ -232,8 +239,10 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         match self.boolean_unjudged(tool, kind, dec) {
-            Ok(built) => {
-                built.judged_against([self, tool], kind, dec)?;
+            Ok(mut built) => {
+                let (_, kept) =
+                    gate::judge(&[&self.solid, &tool.solid], kind, Some(&built.solid), dec)?;
+                built.kept = kept.map(std::sync::Arc::new);
                 Ok(built)
             }
             Err(refusal) if refusal.code == "tolerant.empty" => {
@@ -255,6 +264,7 @@ impl EditSolid {
     ) -> Result<Self, Refusal> {
         Ok(Self {
             solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
+            kept: None,
         })
     }
 
@@ -269,7 +279,7 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<[usize; 3], Refusal> {
-        let judged = gate::judge(&[&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
+        let (judged, _) = gate::judge(&[&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
         Ok([judged.pairs, judged.spots, judged.lines])
     }
 
@@ -286,6 +296,7 @@ impl EditSolid {
     ) -> Result<Self, Refusal> {
         Ok(Self {
             solid: blend::blend(&self.solid, selection, blend, ordered, step, dec)?,
+            kept: None,
         })
     }
 
@@ -322,21 +333,36 @@ impl EditSolid {
         self.solid.faces.iter().map(|face| face.origins.as_slice())
     }
 
-    /// Writes the body and opens it from the written bytes.
+    /// Writes the body and opens it from the written bytes. A Boolean's
+    /// result was opened from its bytes when it was judged, and where the
+    /// body still writes to those bytes that opening is given out.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
         let written = write::step(&self.solid, dec)?;
-        let sha256 = crate::sha256_hex(&written.bytes);
-        let native = admission::import_written(&written.bytes, &sha256, &written.known, dec)
-            .map_err(from_import)?;
-        if let Some((_, failure)) = native.body_failures().next() {
-            return Err(from_import(failure.error.clone()));
-        }
-        let tolerance_mm = native
-            .bodies()
-            .iter()
-            .map(|body| body.definition().maximum_tolerance_mm().clone())
-            .max()
-            .unwrap_or_else(Rational::zero);
+        let (opened, tolerance_mm) = match &self.kept {
+            Some(kept) if kept.bytes == written.bytes => (
+                std::sync::Arc::clone(&kept.opened),
+                kept.tolerance_mm.clone(),
+            ),
+            _ => {
+                let sha256 = crate::sha256_hex(&written.bytes);
+                let native =
+                    admission::import_written(&written.bytes, &sha256, &written.known, dec)
+                        .map_err(from_import)?;
+                if let Some((_, failure)) = native.body_failures().next() {
+                    return Err(from_import(failure.error.clone()));
+                }
+                let tolerance_mm = native
+                    .bodies()
+                    .iter()
+                    .map(|body| body.definition().maximum_tolerance_mm().clone())
+                    .max()
+                    .unwrap_or_else(Rational::zero);
+                (
+                    std::sync::Arc::new(OpenedStep::of_native(native)),
+                    tolerance_mm,
+                )
+            }
+        };
         let origins = written
             .faces
             .iter()
@@ -344,7 +370,7 @@ impl EditSolid {
             .map(|(id, face)| (format!("#{id}"), face.origins.clone()))
             .collect();
         Ok(Published {
-            opened: OpenedStep::of_native(native),
+            opened,
             bytes: written.bytes,
             origins,
             tolerance_mm,

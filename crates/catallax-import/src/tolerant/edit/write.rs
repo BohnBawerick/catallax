@@ -676,6 +676,33 @@ pub(crate) fn lumps(
             }
         }
     }
+    // One line says where one point of a shell is. The whole shell is there
+    // when it does not run through the other one: a closed boundary parts
+    // space in two (the Jordan-Brouwer theorem), and a connected shell that
+    // does not cross it is on one side.
+    for i in 0..shells.len() {
+        for j in i + 1..shells.len() {
+            if body(i) != body(j) || !boxes[i].meets(&boxes[j]) {
+                continue;
+            }
+            for &a in &shells[i] {
+                for &b in &shells[j] {
+                    if !read.boxes[a].meets(&read.boxes[b]) {
+                        continue;
+                    }
+                    if let Some(p) = super::boolean::through(&read, [a, b], &read.bounds, dec)? {
+                        return Err(refuse(
+                            "tolerant.void",
+                            format!(
+                                "two shells of the body run through each other near ({:.4}, {:.4}, {:.4})",
+                                p[0], p[1], p[2]
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let mut out: Vec<(usize, Vec<usize>)> = (0..shells.len())
         .filter(|i| !voids[*i])
         .map(|i| (i, Vec::new()))
@@ -708,7 +735,10 @@ pub(crate) fn lumps(
 /// Writes the solid's shells as solids of one part, each void in the solid
 /// round it.
 pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
-    let solid = &in_first_turn(solid);
+    // A part that was opened and not cut may have such an edge too.
+    let mut solid = in_first_turn(solid);
+    solid.part_closed();
+    let solid = &solid;
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
     let tolerance = solid.tolerance() + 1e-12;

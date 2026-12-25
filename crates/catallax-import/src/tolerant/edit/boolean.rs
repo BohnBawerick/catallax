@@ -401,6 +401,16 @@ impl<'a> Work<'a> {
             let curve = Arc::clone(&e.curve);
             let turn = curve.period().filter(|_| e.ends[0] == e.ends[1]);
             let surface = Arc::clone(&self.reads[other].solid.faces[face].surface);
+            // An edge that touches is within its tolerance over a stretch, and
+            // the corner is where it is nearest: two rims that touch must not
+            // meet again beside their corner.
+            let mut hit = hit;
+            if steep.is_finite()
+                && !hit.through
+                && let Some(t) = roots::turn_in(&curve, hit.over, e.range, &surface)
+            {
+                hit.t = t;
+            }
             let p = curve.point(hit.t);
             let mut near = None;
             for (t, v) in &self.paves[side][edge] {
@@ -427,9 +437,11 @@ impl<'a> Work<'a> {
             // An edge that touches a face from one side is a point of both:
             // the faces beside the edge cross the other one along curves that
             // end or turn there. Where it touches the face's own edge, two
-            // edges touch and nothing ends.
-            let touch = near.is_none() && !hit.through;
-            if place == Place::Out || (touch && place != Place::In) {
+            // edges touch, and the point is a corner of both: a boundary that
+            // passes one point twice has a corner there, and two boundaries of
+            // one face that touch share one (Hoffmann, "Geometric and Solid
+            // Modeling", 1989, chapter 2).
+            if place == Place::Out {
                 continue;
             }
             let v = match near {
@@ -597,7 +609,7 @@ pub(super) fn chord_gap(a: [V; 2], b: [V; 2]) -> (f64, f64, f64) {
 }
 
 /// Where two edges cross within a distance. Edges that run along each other
-/// have no such point.
+/// have no such point, and neither have edges that touch.
 pub(super) fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> Option<[f64; 2]> {
     for _ in 0..30 {
         let ((p, u), (q, v)) = (a.curve.at(s), b.curve.at(t));
@@ -620,11 +632,16 @@ pub(super) fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> 
             break;
         }
     }
-    (dist(a.curve.point(s), b.curve.point(t)) <= reach).then_some([s, t])
+    // Where two edges touch, steps like these stop beside the place, as soon
+    // as the edges are within reach. Such a meeting is found where the one
+    // edge's distance from the faces of the other turns, to the last digit.
+    let ((p, u), (q, v)) = (a.curve.at(s), b.curve.at(t));
+    let (uu, uv, vv) = (dot(u, u), dot(u, v), dot(v, v));
+    (uu * vv - uv * uv > 1e-4 * uu * vv && dist(p, q) <= reach).then_some([s, t])
 }
 
 /// Whether two faces lie in one surface, over the box they share.
-fn one_surface(reads: &[Read<'_>; 2], a: usize, b: usize, bounds: &Bounds) -> bool {
+fn one_surface(reads: [&Read<'_>; 2], a: usize, b: usize, bounds: &Bounds) -> bool {
     let surfaces = [
         &reads[0].solid.faces[a].surface,
         &reads[1].solid.faces[b].surface,
@@ -893,9 +910,13 @@ fn regions(
         let mut at = *d;
         loop {
             if cycle_of.insert(at, cycles.len()).is_some() {
+                let p = vertices[ends(pieces, at)[0]].p;
                 return Err(refuse(
                     "tolerant.section",
-                    "the curves across a face do not cut it into closed parts",
+                    format!(
+                        "the curves across a face do not cut it into closed parts near ({:.4}, {:.4}, {:.4})",
+                        p[0], p[1], p[2]
+                    ),
                 ));
             }
             row.push(at);
@@ -1224,7 +1245,7 @@ fn pair(
             }
             dec.charge_work(10)?;
             let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
-            if one_surface(&work.reads, a, b, &common.grown(JOIN)) {
+            if one_surface([&work.reads[0], &work.reads[1]], a, b, &common.grown(JOIN)) {
                 partners.entry((0, a)).or_default().push(b);
                 partners.entry((1, b)).or_default().push(a);
                 continue;
@@ -1429,6 +1450,7 @@ fn pair(
     })?;
     out.join_edges();
     out.compact();
+    out.part_closed();
     out.measure(&|_| true, dec)?;
     // The rule for the corners of the two bodies holds for the new ones too.
     out.join_corners(JOIN);
@@ -1789,8 +1811,32 @@ pub(super) fn through(
     let surfaces = faces.map(|face| &*read.solid.faces[face].surface);
     dec.charge_work(4)?;
     let place = common.grown(1e-3 * (1.0 + common.size()));
-    if surfaces[0].same_over(surfaces[1], &place, CONTACT) == Some(true) {
+    // Two faces of one surface share no curve: they lie in each other or
+    // apart, and neither goes through the other. Surfaces of two kinds that
+    // lie in each other are told as a Boolean tells them.
+    if surfaces[0] == surfaces[1] || one_surface([read, read], faces[0], faces[1], &place) {
         return Ok(None);
+    }
+    // An edge of the one that goes through the other, inside it. A curve the
+    // two share that reaches a boundary of either ends at such a place.
+    for (own, other) in [(0, 1), (1, 0)] {
+        for u in read.solid.faces[faces[own]].loops.iter().flatten() {
+            let e = &read.solid.edges[u.edge];
+            let reach = JOIN + e.tol;
+            if !read.chords[u.edge].bounds.grown(reach).meets(&place) {
+                continue;
+            }
+            dec.charge_work(1)?;
+            for hit in roots::crossings(&e.curve, e.range, surfaces[other], reach, dec)? {
+                let p = e.curve.point(hit.t);
+                if place.holds(p)
+                    && read.beside(faces[other], p, CONTACT) == Place::In
+                    && roots::goes_through(&e.curve, hit.t, e.range, surfaces[other], reach)
+                {
+                    return Ok(Some(p));
+                }
+            }
+        }
     }
     for section in sections(surfaces[0], surfaces[1], &place, &[], dec)?.curves {
         let curve = Arc::new(section.curve);
@@ -1816,13 +1862,19 @@ pub(super) fn through(
 
 /// Cuts a boundary that comes back to a corner into boundaries that touch
 /// there, as OpenCASCADE's `BOPAlgo_WireSplitter` does. A boundary with a seam
-/// goes along it both ways and is one.
+/// goes along it both ways and is one, and so is one that goes along the two
+/// edges of a line where the face touches another.
 fn simple_loops(row: &[Dart], pieces: &[Piece]) -> Vec<Vec<Dart>> {
-    let ways: BTreeSet<Dart> = row.iter().copied().collect();
+    // A face that another touches along its seam has the seam as two edges,
+    // one for the material on either side ([`Solid::part_edges`]). The two run
+    // along each other, one each way, as the two uses of a seam do.
     let seam = |d: &Dart| {
-        ways.contains(&Dart {
-            piece: d.piece,
-            forward: !d.forward,
+        row.iter().any(|other| {
+            if other.piece == d.piece {
+                return other.forward != d.forward;
+            }
+            runs_with(&pieces[d.piece], &pieces[other.piece], 0.0)
+                .is_some_and(|same| same == (other.forward != d.forward))
         })
     };
     if row.iter().any(seam) {

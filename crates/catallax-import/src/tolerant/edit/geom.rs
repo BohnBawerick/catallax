@@ -892,8 +892,8 @@ impl Patch {
     }
     /// The control points of the patch over a part of one knot span in each
     /// direction, as that part's own Bezier patch (Ramshaw, "Blossoming",
-    /// 1987). The part lies in their hull.
-    fn net(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<V>> {
+    /// 1987), in homogeneous coordinates. The part lies in their hull.
+    fn net4(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
         let [p, q] = self.degree;
         let blossom = |i: usize, mut d: Vec<[f64; 4]>, high: usize| {
             let (degree, knots, s) = (self.degree[i], &self.knots[i], spans[i]);
@@ -931,9 +931,19 @@ impl Patch {
                 (0..=q)
                     .map(|b| {
                         let column: Vec<[f64; 4]> = rows.iter().map(|row| row[b]).collect();
-                        let c = blossom(0, column, high);
-                        [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
+                        blossom(0, column, high)
                     })
+                    .collect()
+            })
+            .collect()
+    }
+    /// [`Self::net4`] as points.
+    fn net(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<V>> {
+        self.net4(spans, part)
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
                     .collect()
             })
             .collect()
@@ -1729,6 +1739,670 @@ impl Surface {
             }
             _ => 1.0,
         }
+    }
+}
+
+/// A part of a surface: a range of each of its parameters.
+pub(crate) type Part = [[f64; 2]; 2];
+
+/// What was read of the parts of one spline surface: where each is, a cone
+/// round its normals, and which way it is longer. One search asks about the
+/// same large parts from every place it looks at.
+#[derive(Default)]
+pub(crate) struct Held(std::collections::HashMap<[u64; 4], Reading>);
+
+type Reading = ((V, f64, Option<(V, f64)>), usize);
+
+/// A cone that holds the normal of everything square to a tangent in each of
+/// two balls of vectors: its axis and half angle. Each tangent is a middle
+/// and a radius round it. A normal is square to one vector of each ball, so
+/// it leans to either middle by no more than the ball is wide, and from the
+/// line square to both middles by what follows (Sederberg and Meyers, "Loop
+/// detection in surface patch intersections", 1988). `None` where the balls
+/// leave the normal more than a quarter turn.
+fn normal_cone(u: (V, f64), v: (V, f64)) -> Option<(V, f64)> {
+    let lean = |(middle, radius): (V, f64)| {
+        let long = norm(middle);
+        (radius < long).then(|| radius / long)
+    };
+    let (su, sv) = (lean(u)?, lean(v)?);
+    let (a, b) = (unit(u.0)?, unit(v.0)?);
+    let n = cross(a, b);
+    let sine = norm(n);
+    if sine <= 1e-12 {
+        return None;
+    }
+    let off = (su * su + 2.0 * su * sv * dot(a, b).abs() + sv * sv).sqrt() / sine;
+    (off < 1.0).then(|| (mul(n, 1.0 / sine), libm::asin(off)))
+}
+
+/// The angle between two lines.
+pub(crate) fn aslant(a: V, b: V) -> f64 {
+    libm::acos(dot(a, b).abs().min(1.0))
+}
+
+/// A Bezier piece in homogeneous coordinates: the point at its middle, how far
+/// any of it is from there, and a ball round its derivative's directions.
+///
+/// With the middle as origin a point is `N / w` and no longer than the
+/// radius, so the derivative `(N' - (N / w) w') / w` is the differences of
+/// `N`, less the radius times those of `w`, over a weight.
+fn piece_hold(controls: &[[f64; 4]]) -> (V, f64, Option<(V, f64)>) {
+    let n = controls.len() - 1;
+    let mut row = controls.to_vec();
+    for step in 1..=n {
+        for j in 0..=n - step {
+            row[j] = std::array::from_fn(|k| 0.5 * (row[j][k] + row[j + 1][k]));
+        }
+    }
+    let middle: V = std::array::from_fn(|k| row[0][k] / row[0][3]);
+    let reach = controls
+        .iter()
+        .map(|c| dist([c[0] / c[3], c[1] / c[3], c[2] / c[3]], middle))
+        .fold(0.0, f64::max);
+    let moved: Vec<V> = controls
+        .iter()
+        .map(|c| std::array::from_fn(|k| c[k] - middle[k] * c[3]))
+        .collect();
+    let steps: Vec<V> = moved.windows(2).map(|w| sub(w[1], w[0])).collect();
+    let weights = controls
+        .windows(2)
+        .map(|w| (w[1][3] - w[0][3]).abs())
+        .fold(0.0, f64::max);
+    let way = (!steps.is_empty()).then(|| {
+        let mean = mul(
+            steps.iter().fold([0.0; 3], |a, b| add(a, *b)),
+            1.0 / n as f64,
+        );
+        let wide = steps.iter().map(|s| dist(*s, mean)).fold(0.0, f64::max);
+        (mean, wide + reach * weights)
+    });
+    (middle, reach, way)
+}
+
+/// Both halves of a Bezier piece.
+fn piece_halves(controls: &[[f64; 4]]) -> [Vec<[f64; 4]>; 2] {
+    let mut now = controls.to_vec();
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    while !now.is_empty() {
+        low.push(now[0]);
+        high.push(now[now.len() - 1]);
+        now = now
+            .windows(2)
+            .map(|w| std::array::from_fn(|k| 0.5 * (w[0][k] + w[1][k])))
+            .collect();
+    }
+    high.reverse();
+    [low, high]
+}
+
+impl Patch {
+    /// The middle of a part that lies in one span each way, how far any of it
+    /// is from there, and a cone round its normals where one is proved.
+    fn hold(&self, part: Part) -> (V, f64, Option<(V, f64)>) {
+        let count = [self.controls.len(), self.controls[0].len()];
+        let spans: [usize; 2] = std::array::from_fn(|i| {
+            span(
+                self.degree[i],
+                &self.knots[i],
+                count[i],
+                0.5 * (part[i][0] + part[i][1]),
+            )
+        });
+        let net = self.net4(spans, part);
+        let middle = self.at(part.map(|[a, b]| 0.5 * (a + b))).0;
+        let moved = |c: &[f64; 4]| -> V { std::array::from_fn(|k| c[k] - middle[k] * c[3]) };
+        let mut reach = 0.0f64;
+        for c in net.iter().flatten() {
+            reach = reach.max(norm(moved(c)) / c[3]);
+        }
+        // The differences of the net along either direction.
+        let ball = |along: usize| -> Option<(V, f64)> {
+            let (p, q) = (net.len(), net[0].len());
+            let pairs: Vec<([f64; 4], [f64; 4])> = if along == 0 {
+                (0..p - 1)
+                    .flat_map(|a| (0..q).map(move |b| (a, b)))
+                    .map(|(a, b)| (net[a][b], net[a + 1][b]))
+                    .collect()
+            } else {
+                (0..p)
+                    .flat_map(|a| (0..q - 1).map(move |b| (a, b)))
+                    .map(|(a, b)| (net[a][b], net[a][b + 1]))
+                    .collect()
+            };
+            if pairs.is_empty() {
+                return None;
+            }
+            let steps: Vec<V> = pairs.iter().map(|(a, b)| sub(moved(b), moved(a))).collect();
+            let weights = pairs
+                .iter()
+                .map(|(a, b)| (b[3] - a[3]).abs())
+                .fold(0.0, f64::max);
+            let mean = mul(
+                steps.iter().fold([0.0; 3], |a, b| add(a, *b)),
+                1.0 / steps.len() as f64,
+            );
+            let wide = steps.iter().map(|s| dist(*s, mean)).fold(0.0, f64::max);
+            Some((mean, wide + reach * weights))
+        };
+        let cone = ball(0).zip(ball(1)).and_then(|(u, v)| normal_cone(u, v));
+        (middle, reach, cone)
+    }
+
+    /// How far the normal at the feet of points within `reach` of the surface's
+    /// points near `p` may lean from `normal`: over every piece of the patch
+    /// that comes within `far` of the point. `None` where such a piece is at a
+    /// border, or its normals are not held in a cone.
+    fn leans_near(&self, p: V, far: f64, normal: V, held: &mut Held) -> Option<(f64, bool)> {
+        let (domain, closed) = (self.domain(), self.closed());
+        let away = |b: &Bounds| {
+            let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
+            norm(off)
+        };
+        let mut stack: Vec<Part> = self
+            .cells()
+            .iter()
+            .filter(|cell| away(&cell.bounds) <= far)
+            .map(|cell| cell.part)
+            .collect();
+        let mut most = 0.0f64;
+        let mut at_rim = false;
+        let mut read = 0;
+        while let Some(part) = stack.pop() {
+            read += 1;
+            if read > 4096 {
+                return None;
+            }
+            let key = [part[0][0], part[0][1], part[1][0], part[1][1]].map(f64::to_bits);
+            // What is kept is for the large parts that many places ask about.
+            // A long search starts again with nothing rather than keep all.
+            if held.0.len() >= 1 << 16 {
+                held.0.clear();
+            }
+            let ((middle, reach, cone), i) = *held.0.entry(key).or_insert_with(|| {
+                // The way that is longer, which is halved.
+                let ends = |i: usize| {
+                    let mut low = part.map(|[a, b]| 0.5 * (a + b));
+                    let mut high = low;
+                    (low[i], high[i]) = (part[i][0], part[i][1]);
+                    dist(self.at(low).0, self.at(high).0)
+                };
+                (self.hold(part), usize::from(ends(1) > ends(0)))
+            });
+            if dist(middle, p) > reach + far {
+                continue;
+            }
+            let wide = |i: usize| part[i][1] - part[i][0];
+            let small = (0..2).all(|i| wide(i) <= 1e-12 * (domain[i][1] - domain[i][0]));
+            if reach > far && !small {
+                let m = 0.5 * (part[i][0] + part[i][1]);
+                for half in [[part[i][0], m], [m, part[i][1]]] {
+                    let mut next = part;
+                    next[i] = half;
+                    stack.push(next);
+                }
+                continue;
+            }
+            let rim =
+                |i: usize| !closed[i] && (part[i][0] <= domain[i][0] || part[i][1] >= domain[i][1]);
+            let (axis, mut lean) = cone?;
+            if rim(0) || rim(1) {
+                // Past a border the surface is taken to run on along the
+                // border's own tangents, whose normals a cone twice as wide
+                // holds.
+                let twice = 2.0 * libm::sin(lean);
+                if twice >= 1.0 {
+                    return None;
+                }
+                lean = libm::asin(twice);
+                at_rim = true;
+            }
+            most = most.max(aslant(axis, normal) + lean);
+        }
+        (most < std::f64::consts::FRAC_PI_2).then_some((most, at_rim))
+    }
+
+    /// The line of the patch along one parameter at a value of the other.
+    fn iso(&self, along: usize, at: f64) -> Spline<3> {
+        let other = 1 - along;
+        let count = [self.controls.len(), self.controls[0].len()];
+        let [low, high] = self.domain()[other];
+        let t = at.clamp(low, high);
+        let s = span(self.degree[other], &self.knots[other], count[other], t);
+        let (basis, _) = basis(self.degree[other], &self.knots[other], s, t);
+        let mut controls = Vec::with_capacity(count[along]);
+        let mut weights = Vec::with_capacity(count[along]);
+        for k in 0..count[along] {
+            let mut sum = [0.0f64; 4];
+            for (j, share) in basis.iter().enumerate() {
+                let l = s - self.degree[other] + j;
+                let (a, b) = if along == 0 { (k, l) } else { (l, k) };
+                let w = self.weights.as_ref().map_or(1.0, |w| w[a][b]);
+                let c = self.controls[a][b];
+                for x in 0..3 {
+                    sum[x] += share * w * c[x];
+                }
+                sum[3] += share * w;
+            }
+            controls.push([sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]]);
+            weights.push(sum[3]);
+        }
+        Spline {
+            degree: self.degree[along],
+            knots: self.knots[along].clone(),
+            controls,
+            weights: self.weights.is_some().then_some(weights),
+        }
+    }
+}
+
+/// The turn about an axis by an angle, as a placement.
+fn turn_about(f: &Frame, angle: f64) -> Map {
+    let (s, c) = libm::sincos(angle);
+    let image = |v: V| {
+        let l = f.vector_local(v);
+        f.vector([l[0] * c - l[1] * s, l[0] * s + l[1] * c, l[2]])
+    };
+    let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(image);
+    let rows: [V; 3] = std::array::from_fn(|i| std::array::from_fn(|j| columns[j][i]));
+    let map = Map {
+        rows,
+        shift: [0.0; 3],
+    };
+    Map {
+        rows,
+        shift: sub(f.o, map.vector(f.o)),
+    }
+}
+
+/// The Bezier pieces of a curve between two parameters, each with whether it
+/// has the first or the last point of the range.
+#[allow(clippy::type_complexity)]
+fn turned_pieces(curve: &Curve, range: [f64; 2]) -> Option<Vec<(Vec<[f64; 4]>, [bool; 2])>> {
+    let all = super::bound::pieces(curve, range)?;
+    let last = all.len().checked_sub(1)?;
+    Some(
+        all.into_iter()
+            .enumerate()
+            .map(|(i, piece)| (piece, [i == 0, i == last]))
+            .collect(),
+    )
+}
+
+/// The cone of normals of the surface a Bezier piece sweeps about an axis, at
+/// the angle the piece itself stands at.
+fn turned_cone(f: &Frame, controls: &[[f64; 4]]) -> (V, f64, Option<(V, f64)>) {
+    let (middle, reach, way) = piece_hold(controls);
+    let round = cross(f.z, sub(middle, f.o));
+    let cone = way.and_then(|way| normal_cone((round, reach), way));
+    (middle, reach, cone)
+}
+
+impl Surface {
+    /// Parts that together hold every point of the surface in a box. Each is
+    /// smooth inside.
+    pub fn parts_in(&self, bounds: &Bounds) -> Vec<Part> {
+        if (0..3).any(|i| bounds.low[i] > bounds.high[i]) {
+            return Vec::new();
+        }
+        let corners = bounds.corners();
+        let range = |f: &Frame, k: usize| {
+            let all = corners.map(|c| f.local(c)[k]);
+            [
+                all.iter().copied().fold(f64::INFINITY, f64::min),
+                all.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            ]
+        };
+        let quarters = |n: usize| -> Vec<[f64; 2]> {
+            (0..n)
+                .map(|k| [k as f64, (k + 1) as f64].map(|x| x * TAU / n as f64))
+                .collect()
+        };
+        let grid = |us: Vec<[f64; 2]>, vs: Vec<[f64; 2]>| -> Vec<Part> {
+            us.iter()
+                .flat_map(|u| vs.iter().map(move |v| [*u, *v]))
+                .filter(|part| part.iter().all(|[a, b]| b > a))
+                .collect()
+        };
+        match self {
+            Self::Plane(f) => vec![[range(f, 0), range(f, 1)]],
+            Self::Cylinder { f, .. } => grid(quarters(4), vec![range(f, 2)]),
+            Self::Cone { f, r, slope } => {
+                let [low, high] = range(f, 2);
+                let apex = -r / slope;
+                let vs = if apex > low && apex < high {
+                    vec![[low, apex], [apex, high]]
+                } else {
+                    vec![[low, high]]
+                };
+                grid(quarters(4), vs)
+            }
+            Self::Sphere { .. } => grid(quarters(4), vec![[-PI / 2.0, 0.0], [0.0, PI / 2.0]]),
+            Self::Torus { .. } => grid(quarters(4), quarters(4)),
+            Self::Patch(p) => {
+                let breaks = |i: usize| -> Vec<[f64; 2]> {
+                    let [low, high] = p.domain()[i];
+                    let mut at = vec![low];
+                    at.extend(p.knots[i].iter().filter(|k| **k > low && **k < high));
+                    at.push(high);
+                    at.dedup();
+                    at.windows(2).map(|w| [w[0], w[1]]).collect()
+                };
+                grid(breaks(0), breaks(1))
+            }
+            Self::Revolution { curve, range, .. } => {
+                let at = match &**curve {
+                    Curve::Spline(s) => s.breaks(*range),
+                    _ => range.to_vec(),
+                };
+                grid(quarters(4), at.windows(2).map(|w| [w[0], w[1]]).collect())
+            }
+        }
+    }
+
+    /// Whether a value of one parameter is a break between the smooth pieces
+    /// of the surface, where it may have a crease.
+    pub fn breaks_at(&self, axis: usize, value: f64) -> bool {
+        match self {
+            Self::Patch(p) => {
+                let [low, high] = p.domain()[axis];
+                let at = |k: &f64| k.total_cmp(&value).is_eq();
+                value > low && value < high && p.knots[axis].iter().any(at)
+            }
+            Self::Revolution { curve, range, .. } if axis == 1 => match &**curve {
+                Curve::Spline(s) => {
+                    let at = |k: &f64| k.total_cmp(&value).is_eq();
+                    value > range[0] && value < range[1] && s.breaks(*range).iter().any(at)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The point at the middle of a part, how far any point of the part is
+    /// from it at most, and a cone that holds the part's normals: its axis and
+    /// half angle. No cone where none is proved, as at a tip.
+    pub fn hold(&self, part: Part) -> (V, f64, Option<(V, f64)>) {
+        let [um, vm] = part.map(|[a, b]| 0.5 * (a + b));
+        let [du, dv] = part.map(|[a, b]| b - a);
+        let middle = self.point([um, vm]);
+        // The chord of a turn about an axis at a radius.
+        let chord = |radius: f64| 2.0 * radius.abs() * libm::sin((0.25 * du).min(PI / 2.0));
+        let cone =
+            |axis: Option<V>, lean: f64| axis.filter(|_| lean < PI / 2.0).map(|axis| (axis, lean));
+        match self {
+            Self::Plane(f) => (middle, 0.5 * du.hypot(dv), Some((f.z, 0.0))),
+            Self::Cylinder { r, .. } => (
+                middle,
+                chord(*r).hypot(0.5 * dv),
+                cone(self.normal_at([um, vm]), 0.5 * du),
+            ),
+            Self::Cone { f, r, slope } => {
+                let widest = part[1]
+                    .map(|v| (r + v * slope).abs())
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                let (s, c) = libm::sincos(um);
+                let side = if r + vm * slope < 0.0 { -1.0 } else { 1.0 };
+                // The tip has no normal.
+                let tip = -r / slope;
+                let axis = unit(f.vector([c * side, s * side, -slope * side]))
+                    .filter(|_| tip < part[1][0] || tip > part[1][1]);
+                (
+                    middle,
+                    chord(widest) + 0.5 * dv * slope.hypot(1.0),
+                    cone(axis, 0.5 * du),
+                )
+            }
+            Self::Sphere { f, r } => {
+                // Round a pole a turn is short: as the cosine of the height
+                // nearest the equator.
+                let [low, high] = part[1];
+                let level = if low <= 0.0 && high >= 0.0 {
+                    1.0
+                } else {
+                    libm::cos(low.abs().min(high.abs()))
+                };
+                let lean = 0.5 * (du * level + dv);
+                (
+                    middle,
+                    2.0 * r * libm::sin((0.5 * lean).min(PI / 2.0)),
+                    cone(unit(sub(middle, f.o)), lean),
+                )
+            }
+            Self::Torus { f, major, minor } => {
+                let ((s, c), (sv, cv)) = (libm::sincos(um), libm::sincos(vm));
+                // A turn is as long as the tube is far from the axis there:
+                // where the tube comes to the axis, a part is a point however
+                // far it goes round.
+                let far = |v: f64| (major + minor * libm::cos(v)).abs();
+                let [low, high] = part[1];
+                let mut widest = far(low).max(far(high));
+                let (first, last) = ((low / PI).ceil(), (high / PI).floor());
+                let mut k = first;
+                while k <= last {
+                    widest = widest.max(far(k * PI));
+                    k += 1.0;
+                }
+                let reach =
+                    chord(widest) + 2.0 * minor.abs() * libm::sin((0.25 * dv).min(PI / 2.0));
+                (
+                    middle,
+                    reach,
+                    cone(Some(f.vector([c * cv, s * cv, sv])), 0.5 * (du + dv)),
+                )
+            }
+            Self::Patch(p) => p.hold(part),
+            Self::Revolution { curve, f, .. } => {
+                let Some(pieces) = turned_pieces(curve, part[1]) else {
+                    return (middle, f64::INFINITY, None);
+                };
+                let own = curve.point(vm);
+                let l = f.local(own);
+                let mut reach = 0.0f64;
+                let mut lean = Some(0.0f64);
+                // The normal at the middle, at the angle the curve stands at.
+                let (_, tangent) = curve.at(vm);
+                let normal = unit(cross(cross(f.z, sub(own, f.o)), tangent));
+                for (controls, _) in &pieces {
+                    let (at, far, held) = turned_cone(f, controls);
+                    reach = reach.max(dist(at, own) + far);
+                    lean = match (lean, held, normal) {
+                        (Some(lean), Some((axis, wide)), Some(normal)) => {
+                            Some(lean.max(aslant(axis, normal) + wide))
+                        }
+                        _ => None,
+                    };
+                }
+                let turned = turn_about(f, um);
+                let axis = normal.map(|n| turned.vector(n));
+                (
+                    middle,
+                    reach + chord(l[0].hypot(l[1])),
+                    lean.and_then(|lean| cone(axis, lean + 0.5 * du)),
+                )
+            }
+        }
+    }
+
+    /// How far the gradient of the distance from this surface may turn between
+    /// a point and any other within `reach` of it, where the nearest point of
+    /// the surface is no farther than `gap` from the first and has the normal
+    /// `normal`. `None` where nothing bounds it: about an axis, a centre or a
+    /// tip. With it, whether a border of the surface is as near: past a border
+    /// the surface is taken to run on along the border's own tangents, and the
+    /// distance is the one from that.
+    pub fn turns_near(
+        &self,
+        p: V,
+        reach: f64,
+        gap: f64,
+        normal: V,
+        held: &mut Held,
+    ) -> Option<(f64, bool)> {
+        let swing = |radius: f64, reach: f64| (reach < radius).then(|| libm::asin(reach / radius));
+        // Every foot of those points is this near the first.
+        let far = gap.abs() + 2.0 * reach;
+        let whole = |turn: Option<f64>| turn.map(|turn| (turn, false));
+        match self {
+            Self::Plane(_) => Some((0.0, false)),
+            Self::Cylinder { f, .. } => {
+                let l = f.local(p);
+                whole(swing(l[0].hypot(l[1]), reach))
+            }
+            Self::Sphere { f, .. } => whole(swing(dist(p, f.o), reach)),
+            Self::Cone { f, r, slope } => {
+                let l = f.local(p);
+                // On the other side of the tip the other half is nearer.
+                whole(
+                    ((l[2] + r / slope).abs() > reach)
+                        .then(|| swing(l[0].hypot(l[1]), reach))
+                        .flatten(),
+                )
+            }
+            Self::Torus { f, major, .. } => {
+                let l = f.local(p);
+                let q = l[0].hypot(l[1]);
+                let ring = (q - major).hypot(l[2]);
+                // The middle of the tube moves round as the point does.
+                let round = swing(q, reach)?;
+                whole(swing(ring, reach + major.abs() * round))
+            }
+            Self::Patch(patch) => patch.leans_near(p, far, normal, held),
+            Self::Revolution { curve, f, range } => {
+                let l = f.local(p);
+                let q = l[0].hypot(l[1]);
+                let round = swing(q, far)?;
+                let closed = curve
+                    .period()
+                    .is_some_and(|turn| range[1] - range[0] >= turn * (1.0 - 1e-9));
+                let mut stack = turned_pieces(curve, *range)?;
+                let mut most = 0.0f64;
+                let mut at_rim = false;
+                let mut read = 0;
+                while let Some((controls, ends)) = stack.pop() {
+                    read += 1;
+                    if read > 4096 {
+                        return None;
+                    }
+                    let (at, wide, cone) = turned_cone(f, &controls);
+                    let m = f.local(at);
+                    let radius = m[0].hypot(m[1]);
+                    if (radius - q).abs() > wide + far || (m[2] - l[2]).abs() > wide + far {
+                        continue;
+                    }
+                    if wide > far && wide > 1e-12 {
+                        let [low, high] = piece_halves(&controls);
+                        stack.push((low, [ends[0], false]));
+                        stack.push((high, [false, ends[1]]));
+                        continue;
+                    }
+                    // Past a rim the curve runs on along its tangent there, and
+                    // what it sweeps has the rim's own normals.
+                    for (k, end) in ends.into_iter().enumerate() {
+                        at_rim |= end && !closed && !on_axis(curve, f, range[k]);
+                    }
+                    let (axis, lean) = cone?;
+                    // The piece stands at its own angle about the axis, and no
+                    // point of it more than this from its middle's.
+                    let aside = swing(radius, wide)?;
+                    let angle = libm::atan2(l[1], l[0]) - libm::atan2(m[1], m[0]);
+                    let axis = turn_about(f, angle).vector(axis);
+                    most = most.max(aslant(axis, normal) + lean + aside + round);
+                }
+                (most < std::f64::consts::FRAC_PI_2).then_some((most, at_rim))
+            }
+        }
+    }
+
+    /// The line of the surface along one parameter, at a value of the other,
+    /// as a curve with that parameter. `None` where the line is a point.
+    pub fn iso(&self, way: usize, at: f64) -> Option<Curve> {
+        // A circle about an axis through a point, with its angle from there.
+        let ring = |f: &Frame, p: V| -> Option<Curve> {
+            let l = f.local(p);
+            let radius = l[0].hypot(l[1]);
+            let x = f.vector([l[0] / radius, l[1] / radius, 0.0]);
+            (radius > 1e-12).then(|| {
+                Curve::circle(
+                    Frame {
+                        o: along_axis(f, l[2]),
+                        x,
+                        y: cross(f.z, x),
+                        z: f.z,
+                    },
+                    radius,
+                )
+            })
+        };
+        fn along_axis(f: &Frame, h: f64) -> V {
+            along(f.o, f.z, h)
+        }
+        Some(match (self, way) {
+            (Self::Plane(f), 0) => Curve::Line {
+                o: f.point([0.0, at, 0.0]),
+                d: f.x,
+            },
+            (Self::Plane(f), _) => Curve::Line {
+                o: f.point([at, 0.0, 0.0]),
+                d: f.y,
+            },
+            (Self::Cylinder { f, .. }, 1) => Curve::Line {
+                o: along(self.point([at, 0.0]), f.z, 0.0),
+                d: f.z,
+            },
+            (Self::Cone { .. }, 1) => {
+                let (o, _, d) = self.at([at, 0.0]);
+                Curve::Line { o, d }
+            }
+            (Self::Sphere { f, r }, 1) | (Self::Torus { f, minor: r, .. }, 1) => {
+                let (s, c) = libm::sincos(at);
+                let x = f.vector([c, s, 0.0]);
+                let o = match self {
+                    Self::Torus { major, .. } => along(f.o, x, *major),
+                    _ => f.o,
+                };
+                Curve::circle(
+                    Frame {
+                        o,
+                        x,
+                        y: f.z,
+                        z: cross(x, f.z),
+                    },
+                    *r,
+                )
+            }
+            (Self::Revolution { curve, f, .. }, 1) => turn_about(f, at).curve(curve),
+            (Self::Patch(p), _) => Curve::Spline(p.iso(way, at)),
+            // Round the axis: the circle through the point at angle zero.
+            (
+                Self::Cylinder { f, .. }
+                | Self::Cone { f, .. }
+                | Self::Sphere { f, .. }
+                | Self::Torus { f, .. },
+                _,
+            ) => {
+                // The angle is counted from the frame's own x direction.
+                let p = self.point([0.0, at]);
+                let l = f.local(p);
+                let radius = l[0];
+                if radius.abs() <= 1e-12 {
+                    return None;
+                }
+                let side = radius.signum();
+                Curve::circle(
+                    Frame {
+                        o: along(f.o, f.z, l[2]),
+                        x: mul(f.x, side),
+                        y: mul(f.y, side),
+                        z: f.z,
+                    },
+                    radius.abs(),
+                )
+            }
+            (Self::Revolution { curve, f, .. }, _) => return ring(f, curve.point(at)),
+        })
     }
 }
 

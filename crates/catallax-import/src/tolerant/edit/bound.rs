@@ -46,7 +46,7 @@ fn within(f: &Frame, p: Point) -> Point {
 }
 
 /// The curve's part as Bezier pieces in homogeneous coordinates.
-fn pieces(curve: &Curve, [low, high]: [f64; 2]) -> Option<Vec<Vec<Point>>> {
+pub(super) fn pieces(curve: &Curve, [low, high]: [f64; 2]) -> Option<Vec<Vec<Point>>> {
     let flat = |p: [f64; 3]| [p[0], p[1], p[2], 1.0];
     // The middle control of a conic's part between two parameters.
     let conic = |f: &Frame, x: f64, y: f64, w: f64| -> Point {

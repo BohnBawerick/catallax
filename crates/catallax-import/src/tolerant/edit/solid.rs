@@ -998,6 +998,77 @@ impl Solid {
         }
     }
 
+    /// Gives a closed edge a second corner where its one corner is a point at
+    /// which it touches another edge.
+    ///
+    /// A closed edge begins and ends at its corner. Where another boundary
+    /// only touches it there, a reader that looks for the place the two meet
+    /// finds it at both ends of the edge's range at once, and OpenCASCADE then
+    /// reports boundaries that cross. With a second corner on the far side
+    /// the touch is the plain end of two edges. OpenCASCADE's own results have
+    /// that form.
+    pub fn part_closed(&mut self) {
+        let mut at: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.vertices.len()];
+        let mut used = vec![false; self.edges.len()];
+        for u in self.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            used[u.edge] = true;
+        }
+        for (i, e) in self.edges.iter().enumerate().filter(|(i, _)| used[*i]) {
+            for k in 0..2 {
+                at[e.ends[k]].push((i, k));
+            }
+        }
+        for i in 0..self.edges.len() {
+            let e = self.edges[i].clone();
+            let v = e.ends[0];
+            if !used[i] || v != e.ends[1] {
+                continue;
+            }
+            let Some(way) = e.curve.tangent(e.range[0]) else {
+                continue;
+            };
+            let touches = at[v].iter().any(|&(other, k)| {
+                let g = &self.edges[other];
+                other != i
+                    && g.curve
+                        .tangent(g.range[k])
+                        .is_some_and(|t| norm(cross(t, way)) <= 1e-3)
+            });
+            if !touches {
+                continue;
+            }
+            let middle = e.middle();
+            self.vertices.push(Vertex {
+                p: e.curve.point(middle),
+                tol: e.tol,
+            });
+            let w = self.vertices.len() - 1;
+            self.edges[i].range = [e.range[0], middle];
+            self.edges[i].ends = [v, w];
+            self.edges.push(Edge {
+                range: [middle, e.range[1]],
+                ends: [w, v],
+                ..e
+            });
+            let second = self.edges.len() - 1;
+            for row in self.faces.iter_mut().flat_map(|f| &mut f.loops) {
+                let mut next = Vec::with_capacity(row.len() + 1);
+                for u in row.iter() {
+                    if u.edge != i {
+                        next.push(*u);
+                        continue;
+                    }
+                    let far = Use {
+                        edge: second,
+                        forward: u.forward,
+                    };
+                    next.extend(if u.forward { [*u, far] } else { [far, *u] });
+                }
+                *row = next;
+            }
+        }
+    }
+
     /// Every edge is used twice, once each way, and every loop closes.
     pub fn check_closed(&self) -> Result<(), String> {
         let mut uses = vec![[0usize; 2]; self.edges.len()];

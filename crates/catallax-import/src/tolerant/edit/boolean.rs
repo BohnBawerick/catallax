@@ -17,7 +17,7 @@ use super::check;
 use super::geom::{Bounds, Curve, Surface, V, along, dist, dot, norm, sub};
 use super::read::seams;
 use super::roots;
-use super::section::{Section, Shared, sections};
+use super::section::{Held, Section, Shared, lies_in, sections};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// Which of the two solids' material is kept.
@@ -640,49 +640,57 @@ pub(super) fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> 
     (uu * vv - uv * uv > 1e-4 * uu * vv && dist(p, q) <= reach).then_some([s, t])
 }
 
-/// Whether two faces lie in one surface, over the box they share.
-fn one_surface(reads: [&Read<'_>; 2], a: usize, b: usize, bounds: &Bounds) -> bool {
+/// Whether two faces lie in one surface, over the box they share: one of them
+/// lies in the surface of the other, as far as that one goes.
+fn one_surface(
+    reads: [&Read<'_>; 2],
+    a: usize,
+    b: usize,
+    bounds: &Bounds,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
     let surfaces = [
-        &reads[0].solid.faces[a].surface,
-        &reads[1].solid.faces[b].surface,
+        &*reads[0].solid.faces[a].surface,
+        &*reads[1].solid.faces[b].surface,
     ];
     if let Some(same) = surfaces[0].same_over(surfaces[1], bounds, CONTACT) {
-        return same;
+        return Ok(same);
     }
-    // A spline is read on every smooth piece of the face's boundary, and
-    // inside it.
-    let on = |side: usize, face: usize, other: usize| {
-        let surface = &reads[1 - side].solid.faces[other].surface;
-        let read = &reads[side];
-        let mut any = false;
-        for u in read.solid.faces[face].loops.iter().flatten() {
-            let e = &read.solid.edges[u.edge];
-            for t in e.curve.samples(e.range) {
+    for (side, face) in [(0, a), (1, b)] {
+        let (read, surface) = (reads[side], surfaces[1 - side]);
+        let edges = || {
+            let uses = read.solid.faces[face].loops.iter().flatten();
+            uses.map(|u| u.edge)
+        };
+        // A point of the boundary that is off the surface settles it. A face
+        // past the border of the other says nothing of it there.
+        let off = edges().any(|edge| {
+            let e = &read.solid.edges[edge];
+            e.curve.samples(e.range).into_iter().any(|t| {
                 let foot = surface.foot(e.curve.point(t), None);
-                if !foot.border && foot.signed.abs() > JOIN + e.tol {
-                    return false;
-                }
-                any |= !foot.border;
-            }
-        }
-        // A face past the border of the other says nothing of it there. One
-        // with no boundary has to lie in it all over.
-        let whole = read.solid.faces[face].loops.is_empty();
-        let mut inside = read
-            .points_in(face)
-            .into_iter()
-            .map(|p| (p, surface.foot(p, None)))
-            .filter(|(_, foot)| whole || !foot.border)
-            .peekable();
-        (any || whole)
-            && inside.peek().is_some()
-            && inside.all(|(p, foot)| {
-                !foot.border
-                    && foot.signed.abs() <= CONTACT
-                    && dot(foot.normal, read.normal(face, p)).abs() > 1.0 - 1e-6
+                !foot.border && foot.signed.abs() > JOIN + e.tol
             })
-    };
-    on(0, a, b) || on(1, b, a)
+        });
+        if off {
+            continue;
+        }
+        let place = |p: V, reach: f64| {
+            if read.place(face, p, CONTACT) != Place::Out {
+                return Held::In;
+            }
+            let near = |edge| read.nearest_on(edge, p).gap <= reach;
+            if edges().any(near) {
+                Held::Beside
+            } else {
+                Held::Out
+            }
+        };
+        let own = read.boxes[face].overlap(bounds);
+        if lies_in(surfaces[side], surface, &own, &place, dec)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1245,7 +1253,13 @@ fn pair(
             }
             dec.charge_work(10)?;
             let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
-            if one_surface([&work.reads[0], &work.reads[1]], a, b, &common.grown(JOIN)) {
+            if one_surface(
+                [&work.reads[0], &work.reads[1]],
+                a,
+                b,
+                &common.grown(JOIN),
+                dec,
+            )? {
                 partners.entry((0, a)).or_default().push(b);
                 partners.entry((1, b)).or_default().push(a);
                 continue;
@@ -1814,7 +1828,7 @@ pub(super) fn through(
     // Two faces of one surface share no curve: they lie in each other or
     // apart, and neither goes through the other. Surfaces of two kinds that
     // lie in each other are told as a Boolean tells them.
-    if surfaces[0] == surfaces[1] || one_surface([read, read], faces[0], faces[1], &place) {
+    if surfaces[0] == surfaces[1] || one_surface([read, read], faces[0], faces[1], &place, dec)? {
         return Ok(None);
     }
     // An edge of the one that goes through the other, inside it. A curve the

@@ -893,7 +893,7 @@ impl Patch {
     /// The control points of the patch over a part of one knot span in each
     /// direction, as that part's own Bezier patch (Ramshaw, "Blossoming",
     /// 1987), in homogeneous coordinates. The part lies in their hull.
-    fn net4(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
+    pub fn net4(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
         let [p, q] = self.degree;
         let blossom = |i: usize, mut d: Vec<[f64; 4]>, high: usize| {
             let (degree, knots, s) = (self.degree[i], &self.knots[i], spans[i]);
@@ -1759,7 +1759,7 @@ pub(crate) type Part = [[f64; 2]; 2];
 /// round its normals, and which way it is longer. One search asks about the
 /// same large parts from every place it looks at.
 #[derive(Default)]
-pub(crate) struct Held(std::collections::HashMap<[u64; 4], Reading>);
+pub(crate) struct Readings(std::collections::HashMap<[u64; 4], Reading>);
 
 type Reading = ((V, f64, Option<(V, f64)>), usize);
 
@@ -1770,7 +1770,7 @@ type Reading = ((V, f64, Option<(V, f64)>), usize);
 /// line square to both middles by what follows (Sederberg and Meyers, "Loop
 /// detection in surface patch intersections", 1988). `None` where the balls
 /// leave the normal more than a quarter turn.
-fn normal_cone(u: (V, f64), v: (V, f64)) -> Option<(V, f64)> {
+pub(super) fn normal_cone(u: (V, f64), v: (V, f64)) -> Option<(V, f64)> {
     let lean = |(middle, radius): (V, f64)| {
         let long = norm(middle);
         (radius < long).then(|| radius / long)
@@ -1786,6 +1786,44 @@ fn normal_cone(u: (V, f64), v: (V, f64)) -> Option<(V, f64)> {
     (off < 1.0).then(|| (mul(n, 1.0 / sine), libm::asin(off)))
 }
 
+/// What a surface is near a point.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Near {
+    /// How far the gradient of the distance from the surface may turn there.
+    /// `None` where nothing bounds it: about an axis, a centre or a tip.
+    pub turn: Option<f64>,
+    /// Whether a border of the surface is as near.
+    pub rim: bool,
+    /// The parameters of a spline or a turned curve that hold everything of it
+    /// there. Past the end of a closed one they go on.
+    pub over: Option<Part>,
+}
+impl Near {
+    fn of(turn: Option<f64>) -> Self {
+        Self {
+            turn,
+            ..Self::default()
+        }
+    }
+    /// Adds a piece. Where the surface closes, by a period, the piece counts
+    /// where it is beside the others.
+    fn take(&mut self, part: Part, periods: [Option<f64>; 2]) {
+        self.over = Some(match self.over {
+            None => part,
+            Some(all) => std::array::from_fn(|i| {
+                let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
+                let shift = periods[i].map_or(0.0, |period| {
+                    ((middle(all[i]) - middle(part[i])) / period).round() * period
+                });
+                [
+                    all[i][0].min(part[i][0] + shift),
+                    all[i][1].max(part[i][1] + shift),
+                ]
+            }),
+        });
+    }
+}
+
 /// The angle between two lines.
 pub(crate) fn aslant(a: V, b: V) -> f64 {
     libm::acos(dot(a, b).abs().min(1.0))
@@ -1797,7 +1835,7 @@ pub(crate) fn aslant(a: V, b: V) -> f64 {
 /// With the middle as origin a point is `N / w` and no longer than the
 /// radius, so the derivative `(N' - (N / w) w') / w` is the differences of
 /// `N`, less the radius times those of `w`, over a weight.
-fn piece_hold(controls: &[[f64; 4]]) -> (V, f64, Option<(V, f64)>) {
+pub(super) fn piece_hold(controls: &[[f64; 4]]) -> (V, f64, Option<(V, f64)>) {
     let n = controls.len() - 1;
     let mut row = controls.to_vec();
     for step in 1..=n {
@@ -1831,7 +1869,7 @@ fn piece_hold(controls: &[[f64; 4]]) -> (V, f64, Option<(V, f64)>) {
 }
 
 /// Both halves of a Bezier piece.
-fn piece_halves(controls: &[[f64; 4]]) -> [Vec<[f64; 4]>; 2] {
+pub(super) fn piece_halves(controls: &[[f64; 4]]) -> [Vec<[f64; 4]>; 2] {
     let mut now = controls.to_vec();
     let (mut low, mut high) = (Vec::new(), Vec::new());
     while !now.is_empty() {
@@ -1899,11 +1937,59 @@ impl Patch {
         (middle, reach, cone)
     }
 
-    /// How far the normal at the feet of points within `reach` of the surface's
-    /// points near `p` may lean from `normal`: over every piece of the patch
-    /// that comes within `far` of the point. `None` where such a piece is at a
-    /// border, or its normals are not held in a cone.
-    fn leans_near(&self, p: V, far: f64, normal: V, held: &mut Held) -> Option<(f64, bool)> {
+    /// The controls in homogeneous coordinates.
+    pub fn homogeneous(&self) -> Vec<Vec<[f64; 4]>> {
+        let own = |(a, row): (usize, &Vec<V>)| {
+            let weight = |b: usize| self.weights.as_ref().map_or(1.0, |w| w[a][b]);
+            let place = |(b, c): (usize, &V)| {
+                let w = weight(b);
+                [c[0] * w, c[1] * w, c[2] * w, w]
+            };
+            row.iter().enumerate().map(place).collect()
+        };
+        self.controls.iter().enumerate().map(own).collect()
+    }
+    /// The knot span that holds a parameter.
+    pub fn span_at(&self, i: usize, t: f64) -> usize {
+        let count = [self.controls.len(), self.controls[0].len()];
+        span(self.degree[i], &self.knots[i], count[i], t)
+    }
+    /// How far each parameter goes round, where the patch closes on itself.
+    pub fn periods(&self) -> [Option<f64>; 2] {
+        let (domain, closed) = (self.domain(), self.closed());
+        std::array::from_fn(|i| closed[i].then(|| domain[i][1] - domain[i][0]))
+    }
+    /// The knot spans that a range of one parameter goes over, and how far each
+    /// is moved on where the patch closes by a period and the range goes past
+    /// its end.
+    pub fn spans_over(
+        &self,
+        i: usize,
+        [low, high]: [f64; 2],
+        period: Option<f64>,
+    ) -> Vec<(usize, f64)> {
+        let count = [self.controls.len(), self.controls[0].len()][i];
+        let shifts = match period {
+            Some(turn) => vec![-turn, 0.0, turn],
+            None => vec![0.0],
+        };
+        let knots = &self.knots[i];
+        let slack = 1e-9 * (high - low);
+        shifts
+            .into_iter()
+            .flat_map(|shift| (self.degree[i]..count).map(move |s| (s, shift)))
+            .filter(|(s, shift)| {
+                knots[s + 1] > knots[*s]
+                    && knots[*s] + shift < high - slack
+                    && knots[s + 1] + shift > low + slack
+            })
+            .collect()
+    }
+
+    /// The pieces of the patch that come within `far` of a point: how far
+    /// their normals may lean from `normal`, and the parameters they are in. No
+    /// lean where the normals of such a piece are not held in a cone.
+    fn leans_near(&self, p: V, far: f64, normal: V, held: &mut Readings) -> Near {
         let (domain, closed) = (self.domain(), self.closed());
         let away = |b: &Bounds| {
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
@@ -1915,13 +2001,13 @@ impl Patch {
             .filter(|cell| away(&cell.bounds) <= far)
             .map(|cell| cell.part)
             .collect();
-        let mut most = 0.0f64;
-        let mut at_rim = false;
+        let mut most = Some(0.0f64);
+        let mut near = Near::default();
         let mut read = 0;
         while let Some(part) = stack.pop() {
             read += 1;
             if read > 4096 {
-                return None;
+                return Near::default();
             }
             let key = [part[0][0], part[0][1], part[1][0], part[1][1]].map(f64::to_bits);
             // What is kept is for the large parts that many places ask about.
@@ -1944,7 +2030,9 @@ impl Patch {
             }
             let wide = |i: usize| part[i][1] - part[i][0];
             let small = (0..2).all(|i| wide(i) <= 1e-12 * (domain[i][1] - domain[i][0]));
-            if reach > far && !small {
+            // Down to pieces a good deal smaller than what is asked, so that
+            // what they are in is no wider than it has to be.
+            if 4.0 * reach > far && !small {
                 let m = 0.5 * (part[i][0] + part[i][1]);
                 for half in [[part[i][0], m], [m, part[i][1]]] {
                     let mut next = part;
@@ -1955,21 +2043,23 @@ impl Patch {
             }
             let rim =
                 |i: usize| !closed[i] && (part[i][0] <= domain[i][0] || part[i][1] >= domain[i][1]);
-            let (axis, mut lean) = cone?;
-            if rim(0) || rim(1) {
+            near.take(part, self.periods());
+            let at_rim = rim(0) || rim(1);
+            near.rim |= at_rim;
+            let lean = cone.and_then(|(axis, lean)| {
+                if !at_rim {
+                    return Some(aslant(axis, normal) + lean);
+                }
                 // Past a border the surface is taken to run on along the
                 // border's own tangents, whose normals a cone twice as wide
                 // holds.
                 let twice = 2.0 * libm::sin(lean);
-                if twice >= 1.0 {
-                    return None;
-                }
-                lean = libm::asin(twice);
-                at_rim = true;
-            }
-            most = most.max(aslant(axis, normal) + lean);
+                (twice < 1.0).then(|| aslant(axis, normal) + libm::asin(twice))
+            });
+            most = most.zip(lean).map(|(most, lean)| most.max(lean));
         }
-        (most < std::f64::consts::FRAC_PI_2).then_some((most, at_rim))
+        near.turn = most.filter(|most| *most < std::f64::consts::FRAC_PI_2);
+        near
     }
 
     /// The line of the patch along one parameter at a value of the other.
@@ -2023,6 +2113,64 @@ fn turn_about(f: &Frame, angle: f64) -> Map {
         rows,
         shift: sub(f.o, map.vector(f.o)),
     }
+}
+
+/// A curve turned about an axis, over a part of the turn and of the curve, as a
+/// spline surface. Its first parameter is the angle at the part's ends and in
+/// its middle, and nearly so between them.
+pub(super) fn turned_patch(curve: &Curve, f: &Frame, [angles, along]: Part) -> Option<Patch> {
+    let half = 0.5 * (angles[1] - angles[0]);
+    if half.is_nan() || half > 1.0 {
+        return None;
+    }
+    let (degree, knots, row) = match curve {
+        Curve::Spline(s) => {
+            let own = |(i, c): (usize, &V)| {
+                let w = s.weights.as_ref().map_or(1.0, |w| w[i]);
+                [c[0] * w, c[1] * w, c[2] * w, w]
+            };
+            let row: Vec<[f64; 4]> = s.controls.iter().enumerate().map(own).collect();
+            (s.degree, s.knots.clone(), row)
+        }
+        _ => {
+            let mut all = super::bound::pieces(curve, along)?;
+            let row = all.pop().filter(|_| all.is_empty())?;
+            let knots = along.into_iter().flat_map(|t| vec![t; row.len()]).collect();
+            (row.len() - 1, knots, row)
+        }
+    };
+    let low = libm::cos(half);
+    let steps = [
+        (angles[0], 1.0),
+        (0.5 * (angles[0] + angles[1]), low),
+        (angles[1], 1.0),
+    ];
+    let mut controls = Vec::new();
+    let mut weights = Vec::new();
+    for (angle, share) in steps {
+        let (sine, cosine) = libm::sincos(angle);
+        let turned = row.iter().map(|c| {
+            let l = f.vector_local(std::array::from_fn(|i| c[i] - c[3] * f.o[i]));
+            let own = [
+                l[0] * cosine - l[1] * sine,
+                l[0] * sine + l[1] * cosine,
+                l[2] * share,
+            ];
+            let w = c[3] * share;
+            (f.point(own.map(|x| x / w)), w)
+        });
+        let (points, own): (Vec<V>, Vec<f64>) = turned.unzip();
+        controls.push(points);
+        weights.push(own);
+    }
+    let first = [vec![angles[0]; 3], vec![angles[1]; 3]].concat();
+    Some(Patch {
+        degree: [2, degree],
+        knots: [first, knots],
+        controls,
+        weights: Some(weights),
+        samples: Samples::default(),
+    })
 }
 
 /// The parameter of the point of a turned curve that is nearest a point of the
@@ -2166,7 +2314,15 @@ fn turned_nearest(
         if long <= 1e-9 * (1.0 + size) || read > 100_000 {
             continue;
         }
-        let [first, second] = piece_halves(&controls);
+        // Half of a conic's piece ends at the middle of the piece and not of
+        // the curve's own parameter, so a conic is cut at that.
+        let [first, second] = match curve {
+            Curve::Spline(_) => piece_halves(&controls),
+            _ => {
+                let half = |range| super::bound::pieces(curve, range)?.pop();
+                [half([span[0], middle])?, half([middle, span[1]])?]
+            }
+        };
         let halves = [(first, [span[0], middle]), (second, [middle, span[1]])];
         let [x, y] = halves;
         if bound(&x.0).0 <= bound(&y.0).0 {
@@ -2177,8 +2333,6 @@ fn turned_nearest(
             stack.push(y);
         }
     }
-    // A conic's parameter is not its piece's own, so the nearest point may be
-    // a few widths of the last piece away.
     Some((best.1, 4.0 * best.2 + 1e-9 * (range[1] - range[0])))
 }
 
@@ -2396,33 +2550,24 @@ impl Surface {
     /// How far the gradient of the distance from this surface may turn between
     /// a point and any other within `reach` of it, where the nearest point of
     /// the surface is no farther than `gap` from the first and has the normal
-    /// `normal`. `None` where nothing bounds it: about an axis, a centre or a
-    /// tip. With it, whether a border of the surface is as near: past a border
-    /// the surface is taken to run on along the border's own tangents, and the
-    /// distance is the one from that.
-    pub fn turns_near(
-        &self,
-        p: V,
-        reach: f64,
-        gap: f64,
-        normal: V,
-        held: &mut Held,
-    ) -> Option<(f64, bool)> {
+    /// `normal`, and where on the surface the feet of all those points are.
+    /// Past a border the surface is taken to run on along the border's own
+    /// tangents, and the distance is the one from that.
+    pub fn turns_near(&self, p: V, reach: f64, gap: f64, normal: V, held: &mut Readings) -> Near {
         let swing = |radius: f64, reach: f64| (reach < radius).then(|| libm::asin(reach / radius));
         // Every foot of those points is this near the first.
         let far = gap.abs() + 2.0 * reach;
-        let whole = |turn: Option<f64>| turn.map(|turn| (turn, false));
         match self {
-            Self::Plane(_) => Some((0.0, false)),
+            Self::Plane(_) => Near::of(Some(0.0)),
             Self::Cylinder { f, .. } => {
                 let l = f.local(p);
-                whole(swing(l[0].hypot(l[1]), reach))
+                Near::of(swing(l[0].hypot(l[1]), reach))
             }
-            Self::Sphere { f, .. } => whole(swing(dist(p, f.o), reach)),
+            Self::Sphere { f, .. } => Near::of(swing(dist(p, f.o), reach)),
             Self::Cone { f, r, slope } => {
                 let l = f.local(p);
                 // On the other side of the tip the other half is nearer.
-                whole(
+                Near::of(
                     ((l[2] + r / slope).abs() > reach)
                         .then(|| swing(l[0].hypot(l[1]), reach))
                         .flatten(),
@@ -2433,25 +2578,40 @@ impl Surface {
                 let q = l[0].hypot(l[1]);
                 let ring = (q - major).hypot(l[2]);
                 // The middle of the tube moves round as the point does.
-                let round = swing(q, reach)?;
-                whole(swing(ring, reach + major.abs() * round))
+                let round = swing(q, reach);
+                Near::of(round.and_then(|round| swing(ring, reach + major.abs() * round)))
             }
             Self::Patch(patch) => patch.leans_near(p, far, normal, held),
             Self::Revolution { curve, f, range } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
-                let round = swing(q, far)?;
+                let (Some(round), Some(pieces)) = (swing(q, far), turned_pieces(curve, *range))
+                else {
+                    return Near::default();
+                };
                 let closed = curve
                     .period()
                     .is_some_and(|turn| range[1] - range[0] >= turn * (1.0 - 1e-9));
-                let mut stack = turned_pieces(curve, *range)?;
-                let mut most = 0.0f64;
-                let mut at_rim = false;
+                let joined = closed || dist(curve.point(range[0]), curve.point(range[1])) <= 1e-9;
+                let period = joined.then_some(range[1] - range[0]);
+                let breaks = match &**curve {
+                    Curve::Spline(s) => s.breaks(*range),
+                    _ => (0..=pieces.len())
+                        .map(|i| range[0] + (range[1] - range[0]) * i as f64 / pieces.len() as f64)
+                        .collect(),
+                };
+                let mut stack: Vec<_> = pieces
+                    .into_iter()
+                    .zip(breaks.windows(2))
+                    .map(|((controls, ends), w)| (controls, ends, [w[0], w[1]]))
+                    .collect();
+                let mut most = Some(0.0f64);
+                let mut near = Near::default();
                 let mut read = 0;
-                while let Some((controls, ends)) = stack.pop() {
+                while let Some((controls, ends, along)) = stack.pop() {
                     read += 1;
                     if read > 4096 {
-                        return None;
+                        return Near::default();
                     }
                     let (at, wide, cone) = turned_cone(f, &controls);
                     let m = f.local(at);
@@ -2459,26 +2619,41 @@ impl Surface {
                     if (radius - q).abs() > wide + far || (m[2] - l[2]).abs() > wide + far {
                         continue;
                     }
-                    if wide > far && wide > 1e-12 {
+                    if 4.0 * wide > far && wide > 1e-12 {
                         let [low, high] = piece_halves(&controls);
-                        stack.push((low, [ends[0], false]));
-                        stack.push((high, [false, ends[1]]));
+                        let half = 0.5 * (along[0] + along[1]);
+                        stack.push((low, [ends[0], false], [along[0], half]));
+                        stack.push((high, [false, ends[1]], [half, along[1]]));
                         continue;
                     }
+                    // The piece stands at its own angle about the axis, and no
+                    // point of it more than this from its middle's.
+                    let angle = libm::atan2(l[1], l[0]) - libm::atan2(m[1], m[0]);
+                    let aside = swing(radius, wide);
+                    let about = aside.map_or(PI, |aside| aside + round);
+                    // A piece of a conic goes a little faster round its middle
+                    // than its parameter does.
+                    let more = 0.02 * (along[1] - along[0]);
+                    near.take(
+                        [
+                            [angle - about, angle + about],
+                            [along[0] - more, along[1] + more],
+                        ],
+                        [Some(TAU), period],
+                    );
                     // Past a rim the curve runs on along its tangent there, and
                     // what it sweeps has the rim's own normals.
                     for (k, end) in ends.into_iter().enumerate() {
-                        at_rim |= end && !closed && !on_axis(curve, f, range[k]);
+                        near.rim |= end && !closed && !on_axis(curve, f, range[k]);
                     }
-                    let (axis, lean) = cone?;
-                    // The piece stands at its own angle about the axis, and no
-                    // point of it more than this from its middle's.
-                    let aside = swing(radius, wide)?;
-                    let angle = libm::atan2(l[1], l[0]) - libm::atan2(m[1], m[0]);
-                    let axis = turn_about(f, angle).vector(axis);
-                    most = most.max(aslant(axis, normal) + lean + aside + round);
+                    let lean = cone.zip(aside).map(|((axis, lean), aside)| {
+                        let axis = turn_about(f, angle).vector(axis);
+                        aslant(axis, normal) + lean + aside + round
+                    });
+                    most = most.zip(lean).map(|(most, lean)| most.max(lean));
                 }
-                (most < std::f64::consts::FRAC_PI_2).then_some((most, at_rim))
+                near.turn = most.filter(|most| *most < std::f64::consts::FRAC_PI_2);
+                near
             }
         }
     }
@@ -2739,6 +2914,32 @@ mod tests {
                 (o[0] - s * d[0]).hypot(o[1] - s * d[1])
             })
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// A circle turned about an axis beside it is a ring, whose distance has a
+    /// formula.
+    #[test]
+    fn a_turned_circle_is_a_ring() {
+        let f = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).expect("a frame");
+        let across = Frame::new([5.0, 0.0, 0.0], [0.0, 1.0, 0.0], None).expect("a frame");
+        let ring = Surface::Torus {
+            f,
+            major: 5.0,
+            minor: 1.3,
+        };
+        let turned = Surface::Revolution {
+            curve: Box::new(Curve::circle(across, 1.3)),
+            f,
+            range: [0.0, TAU],
+        };
+        for k in 0..2000 {
+            let (a, b) = (0.7 * f64::from(k), 0.331 * f64::from(k));
+            let r = 5.0 + (1.3 + 0.5 * libm::sin(1.7 * f64::from(k))) * libm::cos(b);
+            let z = (1.3 + 0.5 * libm::sin(1.7 * f64::from(k))) * libm::sin(b);
+            let p = [r * libm::cos(a), r * libm::sin(a), z];
+            let far = [&ring, &turned].map(|s| s.foot(p, None).signed.abs());
+            assert!((far[0] - far[1]).abs() < 1e-9, "{k}: {far:?}");
+        }
     }
 
     #[test]

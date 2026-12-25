@@ -141,20 +141,17 @@ pub(crate) fn crossings(
             continue;
         }
         // A short stretch that keeps to the surface lies on it. Along a border
-        // of the surface the distance has no slope to say so. Where the
-        // surface has an equation, the stretch is bounded all along: the bound
-        // is no more than a tenth above what the stretch reaches. A spline or
-        // a turned curve has none, and is read at five points.
+        // of the surface the distance has no slope to say so. The stretch is
+        // bounded all along, and the bound is no more than a tenth above what
+        // the stretch reaches.
         let on = |x: &Reading| x.signed.abs() <= 2.0 * tol;
-        if 16.0 * step <= whole && on(&a) && on(&m) && on(&b) {
-            let lies = match super::bound::whole_gap(curve, [a.t, b.t], surface) {
-                Some(gap) => gap <= 2.2 * tol + 1e-10,
-                None => on(&read(0.5 * (a.t + m.t))) && on(&read(0.5 * (m.t + b.t))),
-            };
-            if lies {
-                lie(&mut flat, a.t, b.t);
-                continue;
-            }
+        if 16.0 * step <= whole
+            && [&a, &m, &b].into_iter().all(on)
+            && super::bound::curve_gap(curve, [a.t, b.t], surface)
+                .is_some_and(|gap| gap <= 2.2 * tol + 2e-9)
+        {
+            lie(&mut flat, a.t, b.t);
+            continue;
         }
         // Shorter than the tolerance, a stretch has one side or none.
         let small = half.is_nan() || half <= 0.5 * tol;
@@ -551,12 +548,25 @@ mod tests {
             })
             .fold(0.0, f64::max);
         assert!(far > 9.0 * tol, "{far}");
-        let hits = crossings(&edge, range, &wall, tol, &mut Decider::default()).unwrap();
-        assert!(hits.iter().all(|hit| !hit.covers(range)), "{hits:?}");
-        assert!(
-            hits.iter().filter(|hit| hit.through).count() >= 16,
-            "{hits:?}"
-        );
+        // The same wall written as a spline.
+        let flat = Surface::Patch(crate::tolerant::edit::geom::Patch {
+            degree: [1, 1],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            controls: vec![
+                vec![[-1.0, 0.0, 9.0], [17.0, 0.0, 9.0]],
+                vec![[-1.0, 0.0, -9.0], [17.0, 0.0, -9.0]],
+            ],
+            weights: None,
+            samples: Default::default(),
+        });
+        for wall in [wall, flat] {
+            let hits = crossings(&edge, range, &wall, tol, &mut Decider::default()).unwrap();
+            assert!(hits.iter().all(|hit| !hit.covers(range)), "{hits:?}");
+            assert!(
+                hits.iter().filter(|hit| hit.through).count() >= 16,
+                "{hits:?}"
+            );
+        }
     }
 
     /// A line that dips into a cone for a seventh of a millimetre just below

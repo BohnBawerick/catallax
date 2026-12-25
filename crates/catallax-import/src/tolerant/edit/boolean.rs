@@ -17,7 +17,7 @@ use super::check;
 use super::geom::{Bounds, Curve, Surface, V, along, dist, dot, norm, sub};
 use super::read::seams;
 use super::roots;
-use super::section::{Section, Shared, sections};
+use super::section::{Held, Section, Shared, lies_in, sections};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// Which of the two solids' material is kept.
@@ -38,6 +38,14 @@ pub(super) const JOIN: f64 = 1e-6;
 /// curve that two faces share is kept where it is farther than this from
 /// their boundaries, so every stretch is either one contact or has its curve.
 pub(super) const CONTACT: f64 = 2.0 * JOIN;
+
+/// The widest contact that one corner may stand for, on bodies of a size. Two
+/// faces that bend from each other by a radius `r` keep within a touch over a
+/// width of `sqrt(8 * r * CONTACT)`. Faces that agree over more than that for
+/// the size of the bodies share an area, and an area is no corner.
+fn widest_corner(size: f64) -> f64 {
+    (8.0 * size * CONTACT).sqrt()
+}
 
 /// How far a fitted curve may be off its two faces.
 pub(super) const FIT: f64 = 2e-6;
@@ -98,9 +106,9 @@ struct Work<'a> {
 impl<'a> Work<'a> {
     fn new(target: &'a Solid, tool: &'a Solid, dec: &mut Decider) -> Result<Self, Refusal> {
         let reads = [Read::new(target, dec)?, Read::new(tool, dec)?];
-        let mut vertices = target.vertices.clone();
+        let mut vertices = zones(target);
         let start = vertices.len();
-        vertices.extend(tool.vertices.iter().copied());
+        vertices.extend(zones(tool));
         let made = vertices.len();
         let solids = [target, tool];
         let shift = [0, start];
@@ -499,6 +507,92 @@ impl<'a> Work<'a> {
     }
 }
 
+/// The corners of a solid, each with a tolerance that also covers the point at
+/// which its own faces meet.
+///
+/// A corner's tolerance reaches the ends of its edges. Where a corner is loose,
+/// its faces and the lines they share still go on to meet at one point, beside
+/// the corner and possibly farther from it than any edge ends: three square
+/// walls that are each 1 off a corner leave edges that end 1.41 from it, and
+/// meet 1.73 from it. An edge of another body that lies in two of the faces
+/// goes through the third there, and that is the corner and no second one.
+fn zones(solid: &Solid) -> Vec<Vertex> {
+    let mut out = solid.vertices.clone();
+    if out.iter().all(|v| v.tol <= JOIN) {
+        return out;
+    }
+    let mut faces: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); out.len()];
+    let mut beside: Vec<f64> = vec![f64::INFINITY; out.len()];
+    for (i, face) in solid.faces.iter().enumerate() {
+        for u in face.loops.iter().flatten() {
+            let [a, b] = solid.edges[u.edge].ends;
+            faces[a].insert(i);
+            faces[b].insert(i);
+            if a != b {
+                let long = dist(solid.vertices[a].p, solid.vertices[b].p);
+                beside[a] = beside[a].min(long);
+                beside[b] = beside[b].min(long);
+            }
+        }
+    }
+    for (i, v) in out.iter_mut().enumerate().filter(|(_, v)| v.tol > JOIN) {
+        let surfaces = faces[i].iter().map(|face| &*solid.faces[*face].surface);
+        // Not half way to the next corner: that one is another place.
+        if let Some(p) = common_point(surfaces.collect(), v.p)
+            && dist(p, v.p) < 0.5 * beside[i]
+        {
+            v.tol = v.tol.max(dist(p, v.p));
+        }
+    }
+    out
+}
+
+/// The point nearest another at which surfaces meet: Gauss-Newton steps on
+/// their distances, each the shortest that does. `None` where they come to no
+/// common point.
+fn common_point(surfaces: Vec<&Surface>, start: V) -> Option<V> {
+    let mut p = start;
+    for _ in 0..20 {
+        let mut rows = [[0.0; 3]; 3];
+        let mut rhs = [0.0; 3];
+        for surface in &surfaces {
+            let foot = surface.foot(p, None);
+            if foot.border {
+                return None;
+            }
+            for i in 0..3 {
+                rhs[i] -= foot.normal[i] * foot.signed;
+                for (j, x) in rows[i].iter_mut().enumerate() {
+                    *x += foot.normal[i] * foot.normal[j];
+                }
+            }
+        }
+        // Along what the surfaces share there is nothing to say.
+        for (i, row) in rows.iter_mut().enumerate() {
+            row[i] += 1e-9;
+        }
+        let step = solve(rows, rhs)?;
+        p = super::geom::add(p, step);
+        if norm(step) <= 1e-3 * JOIN {
+            let far = |s: &&Surface| s.foot(p, None).signed.abs();
+            return (surfaces.iter().map(far).fold(0.0, f64::max) <= JOIN).then_some(p);
+        }
+    }
+    None
+}
+
+/// Three equations in three unknowns.
+fn solve(m: [[f64; 3]; 3], rhs: V) -> Option<V> {
+    let columns = [
+        super::geom::cross(m[1], m[2]),
+        super::geom::cross(m[2], m[0]),
+        super::geom::cross(m[0], m[1]),
+    ];
+    let det = dot(m[0], columns[0]);
+    (det.abs() > 0.0)
+        .then(|| std::array::from_fn(|i| (0..3).map(|k| columns[k][i] * rhs[k]).sum::<f64>() / det))
+}
+
 /// Whether a stretch of a curve that keeps near a surface lies in it. A curve
 /// that only touches the surface leaves the middle of the stretch at least as
 /// fast as a cube does.
@@ -640,49 +734,57 @@ pub(super) fn meet(a: &Edge, b: &Edge, [mut s, mut t]: [f64; 2], reach: f64) -> 
     (uu * vv - uv * uv > 1e-4 * uu * vv && dist(p, q) <= reach).then_some([s, t])
 }
 
-/// Whether two faces lie in one surface, over the box they share.
-fn one_surface(reads: [&Read<'_>; 2], a: usize, b: usize, bounds: &Bounds) -> bool {
+/// Whether two faces lie in one surface, over the box they share: one of them
+/// lies in the surface of the other, as far as that one goes.
+fn one_surface(
+    reads: [&Read<'_>; 2],
+    a: usize,
+    b: usize,
+    bounds: &Bounds,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
     let surfaces = [
-        &reads[0].solid.faces[a].surface,
-        &reads[1].solid.faces[b].surface,
+        &*reads[0].solid.faces[a].surface,
+        &*reads[1].solid.faces[b].surface,
     ];
     if let Some(same) = surfaces[0].same_over(surfaces[1], bounds, CONTACT) {
-        return same;
+        return Ok(same);
     }
-    // A spline is read on every smooth piece of the face's boundary, and
-    // inside it.
-    let on = |side: usize, face: usize, other: usize| {
-        let surface = &reads[1 - side].solid.faces[other].surface;
-        let read = &reads[side];
-        let mut any = false;
-        for u in read.solid.faces[face].loops.iter().flatten() {
-            let e = &read.solid.edges[u.edge];
-            for t in e.curve.samples(e.range) {
+    for (side, face) in [(0, a), (1, b)] {
+        let (read, surface) = (reads[side], surfaces[1 - side]);
+        let edges = || {
+            let uses = read.solid.faces[face].loops.iter().flatten();
+            uses.map(|u| u.edge)
+        };
+        // A point of the boundary that is off the surface settles it. A face
+        // past the border of the other says nothing of it there.
+        let off = edges().any(|edge| {
+            let e = &read.solid.edges[edge];
+            e.curve.samples(e.range).into_iter().any(|t| {
                 let foot = surface.foot(e.curve.point(t), None);
-                if !foot.border && foot.signed.abs() > JOIN + e.tol {
-                    return false;
-                }
-                any |= !foot.border;
-            }
-        }
-        // A face past the border of the other says nothing of it there. One
-        // with no boundary has to lie in it all over.
-        let whole = read.solid.faces[face].loops.is_empty();
-        let mut inside = read
-            .points_in(face)
-            .into_iter()
-            .map(|p| (p, surface.foot(p, None)))
-            .filter(|(_, foot)| whole || !foot.border)
-            .peekable();
-        (any || whole)
-            && inside.peek().is_some()
-            && inside.all(|(p, foot)| {
-                !foot.border
-                    && foot.signed.abs() <= CONTACT
-                    && dot(foot.normal, read.normal(face, p)).abs() > 1.0 - 1e-6
+                !foot.border && foot.signed.abs() > JOIN + e.tol
             })
-    };
-    on(0, a, b) || on(1, b, a)
+        });
+        if off {
+            continue;
+        }
+        let place = |p: V, reach: f64| {
+            if read.place(face, p, CONTACT) != Place::Out {
+                return Held::In;
+            }
+            let near = |edge| read.nearest_on(edge, p).gap <= reach;
+            if edges().any(near) {
+                Held::Beside
+            } else {
+                Held::Out
+            }
+        };
+        let own = read.boxes[face].overlap(bounds);
+        if lies_in(surfaces[side], surface, &own, &place, dec)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1235,6 +1337,8 @@ fn pair(
             .collect()
     });
     let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let [size, other] = work.reads.each_ref().map(|read| read.bounds.size());
+    let widest = widest_corner(size.max(other));
     for a in 0..target.faces.len() {
         for b in 0..tool.faces.len() {
             if !work.reads[0].boxes[a]
@@ -1245,7 +1349,13 @@ fn pair(
             }
             dec.charge_work(10)?;
             let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
-            if one_surface([&work.reads[0], &work.reads[1]], a, b, &common.grown(JOIN)) {
+            if one_surface(
+                [&work.reads[0], &work.reads[1]],
+                a,
+                b,
+                &common.grown(JOIN),
+                dec,
+            )? {
                 partners.entry((0, a)).or_default().push(b);
                 partners.entry((1, b)).or_default().push(a);
                 continue;
@@ -1272,7 +1382,9 @@ fn pair(
                 // The surfaces keep within a touch of each other round such a
                 // point, and a corner already found there is the same one. A
                 // straight line that both contain is no touch: they go through
-                // each other along it.
+                // each other along it. Faces that agree over an area do so from
+                // one end of it to the other, so what is farther than a corner
+                // can be is another place.
                 let far = |v: &usize| dist(work.vertices[*v].p, p);
                 let held = on[0][a]
                     .union(&on[1][b])
@@ -1280,13 +1392,14 @@ fn pair(
                     .filter(|v| {
                         let q = work.vertices[*v].p;
                         far(v) <= JOIN
-                            || (0..=4).all(|k| {
-                                let p = along(p, sub(q, p), f64::from(k) / 4.0);
-                                let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
-                                let [m, n] = feet.map(|foot| foot.normal);
-                                feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
-                                    && norm(super::geom::cross(m, n)) <= 0.1
-                            })
+                            || far(v) <= widest
+                                && (0..=4).all(|k| {
+                                    let p = along(p, sub(q, p), f64::from(k) / 4.0);
+                                    let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
+                                    let [m, n] = feet.map(|foot| foot.normal);
+                                    feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
+                                        && norm(super::geom::cross(m, n)) <= 0.1
+                                })
                     })
                     .min_by(|v, w| far(v).total_cmp(&far(w)));
                 let v = match held {
@@ -1465,6 +1578,14 @@ fn pair(
         return Err(refuse(
             "tolerant.section",
             format!("an edge of the result leaves its face by {after:.1e} mm"),
+        ));
+    }
+    // A corner wider than that has taken in what is beside it.
+    let corner = out.vertices.iter().map(|v| v.tol).fold(0.0, f64::max);
+    if corner > 4.0 * before + 10.0 * JOIN + 2.0 * widest {
+        return Err(refuse(
+            "tolerant.section",
+            format!("a corner of the result is {corner:.1e} mm wide"),
         ));
     }
     let [a, b] = &work.reads;
@@ -1814,7 +1935,7 @@ pub(super) fn through(
     // Two faces of one surface share no curve: they lie in each other or
     // apart, and neither goes through the other. Surfaces of two kinds that
     // lie in each other are told as a Boolean tells them.
-    if surfaces[0] == surfaces[1] || one_surface([read, read], faces[0], faces[1], &place) {
+    if surfaces[0] == surfaces[1] || one_surface([read, read], faces[0], faces[1], &place, dec)? {
         return Ok(None);
     }
     // An edge of the one that goes through the other, inside it. A curve the

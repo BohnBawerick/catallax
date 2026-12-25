@@ -11,18 +11,20 @@ use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 use catallax_mesh::{PreviewMesh, PreviewOptions, preview_tolerant_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
-use catallax_recipe::StepId;
-use step_ways::{Way, ways};
+use catallax_recipe::{Number, Pose, StepId};
+use step_ways::ways;
 
-/// Opens with no work left for a proof, so what opens is the tolerant solid.
-fn open(source: &[u8]) -> OpenedStep {
+/// Opens in `pose` with no work left for a proof, so what opens is the
+/// tolerant solid.
+fn open(source: &[u8], pose: &Pose) -> OpenedStep {
     let under = |allowance: u64| {
         with_operation_budget(allowance, || {
-            opened::open_step(
+            opened::open_step_placed(
                 source,
                 &sha256_hex(source),
                 &StepId::new("way").unwrap(),
                 Default::default(),
+                pose,
                 &mut Decider::default(),
             )
             .unwrap()
@@ -33,23 +35,29 @@ fn open(source: &[u8]) -> OpenedStep {
     under(whole.read_work_used() + whole.native_admission_work_used() + 50)
 }
 
-fn volume(preview: &PreviewMesh<String, String>) -> f64 {
-    preview
-        .triangles
-        .iter()
-        .map(|triangle| {
-            let [a, b, c] = triangle.vertices.map(|index| preview.positions[index]);
-            (a[0] * (b[1] * c[2] - b[2] * c[1])
-                + a[1] * (b[2] * c[0] - b[0] * c[2])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]))
-                / 6.0
-        })
-        .sum()
+/// A volume and its centroid.
+type Bulk = (f64, [f64; 3]);
+
+/// The volume and the centroid of what is drawn.
+fn solid(preview: &PreviewMesh<String, String>) -> Bulk {
+    let (mut volume, mut moment) = (0.0, [0.0; 3]);
+    for triangle in &preview.triangles {
+        let [a, b, c] = triangle.vertices.map(|index| preview.positions[index]);
+        let part = (a[0] * (b[1] * c[2] - b[2] * c[1])
+            + a[1] * (b[2] * c[0] - b[0] * c[2])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            / 6.0;
+        volume += part;
+        for i in 0..3 {
+            moment[i] += part * (a[i] + b[i] + c[i]) / 4.0;
+        }
+    }
+    (volume, moment.map(|m| m / volume))
 }
 
-/// The volume drawn, and the solid written back.
-fn drawn(way: &Way) -> Result<(f64, Vec<u8>), String> {
-    let opened = open(&way.source);
+/// The volume and centroid drawn, and the solid written back.
+fn drawn(source: &[u8], pose: &Pose) -> Result<(Bulk, Vec<u8>), String> {
+    let opened = open(source, pose);
     let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
         return Err(format!("{:?}", opened.first_refusal()));
     };
@@ -70,7 +78,7 @@ fn drawn(way: &Way) -> Result<(f64, Vec<u8>), String> {
     let written = import
         .export_body(body, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;
-    Ok((volume(&preview), written.into_bytes()))
+    Ok((solid(&preview), written.into_bytes()))
 }
 
 /// With `CATALLAX_STEP_WAYS` naming a folder, the files and what is written
@@ -81,7 +89,7 @@ fn every_way_of_writing_a_form_is_drawn_as_its_true_solid() {
     let mut list = String::new();
     let folder = std::env::var("CATALLAX_STEP_WAYS").map(std::path::PathBuf::from);
     for (index, way) in ways().iter().enumerate() {
-        let found = drawn(way);
+        let found = drawn(&way.source, &Pose::identity());
         if let Ok(folder) = &folder {
             std::fs::write(folder.join(format!("{index:03}.step")), &way.source).unwrap();
             if let Ok((_, written)) = &found {
@@ -90,10 +98,66 @@ fn every_way_of_writing_a_form_is_drawn_as_its_true_solid() {
             list.push_str(&format!("{index:03}\t{}\t{}\n", way.volume, way.name));
             std::fs::write(folder.join("ways.tsv"), &list).unwrap();
         }
-        match found.map(|(volume, _)| volume) {
+        match found.map(|((volume, _), _)| volume) {
             // Sixteen straight steps round a rim leave out 2.6 % of its disc.
             Ok(volume) if (volume - way.volume).abs() < 0.03 * way.volume => {}
             found => wrong.push(format!("{}: {found:?}, not {}", way.name, way.volume)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A pose no decimal holds, and where it puts a point.
+fn turned() -> (Pose, impl Fn([f64; 3]) -> [f64; 3]) {
+    let number = |text: &str| Number::parse(text).unwrap();
+    let mut pose = Pose::identity();
+    pose.rotation = ["5", "1", "-2", "3"].map(number);
+    pose.translation.0 = ["1/3", "-20.5", "7"].map(number);
+    let place = |[x, y, z]: [f64; 3]| {
+        let [w, a, b, c] = [5.0, 1.0, -2.0, 3.0];
+        let n = w * w + a * a + b * b + c * c;
+        let rows = [
+            [
+                w * w + a * a - b * b - c * c,
+                2.0 * (a * b - w * c),
+                2.0 * (a * c + w * b),
+            ],
+            [
+                2.0 * (a * b + w * c),
+                w * w - a * a + b * b - c * c,
+                2.0 * (b * c - w * a),
+            ],
+            [
+                2.0 * (a * c - w * b),
+                2.0 * (b * c + w * a),
+                w * w - a * a - b * b + c * c,
+            ],
+        ];
+        let shift = [1.0 / 3.0, -20.5, 7.0];
+        std::array::from_fn(|i| (rows[i][0] * x + rows[i][1] * y + rows[i][2] * z) / n + shift[i])
+    };
+    (pose, place)
+}
+
+/// The same forms, each opened in a turned pose: what is drawn and what is
+/// written back is the solid moved, whichever way the file says it.
+#[test]
+fn every_way_of_writing_a_form_moves_with_its_pose() {
+    let (pose, place) = turned();
+    let mut wrong = Vec::new();
+    for way in ways() {
+        let measured = drawn(&way.source, &Pose::identity()).and_then(|((volume, centre), _)| {
+            let (moved, written) = drawn(&way.source, &pose)?;
+            let (again, _) = drawn(&written, &Pose::identity())?;
+            Ok(((volume, place(centre)), moved, again))
+        });
+        let near = |a: Bulk, b: Bulk| {
+            // The three are cut into triangles separately, 0.005 mm off at most.
+            (a.0 - b.0).abs() < 0.01 * a.0 && (0..3).all(|i| (a.1[i] - b.1[i]).abs() < 0.02)
+        };
+        match measured {
+            Ok((want, moved, again)) if near(want, moved) && near(want, again) => {}
+            found => wrong.push(format!("{}: {found:?}", way.name)),
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

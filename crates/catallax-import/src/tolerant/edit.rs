@@ -43,6 +43,7 @@ mod outline;
 mod read;
 mod roots;
 mod section;
+mod series;
 mod solid;
 mod write;
 

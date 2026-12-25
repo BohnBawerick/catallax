@@ -174,7 +174,7 @@ pub(crate) fn build(
         let matches = [a, b].map(|v| {
             model
                 .vertex_name(body, v)
-                .is_some_and(|name| name == law.from)
+                .is_some_and(|name| law.from.names(&name))
         });
         let ends = match matches {
             [true, false] => [a, b],

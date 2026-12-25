@@ -167,6 +167,10 @@ struct Limits {
     widths: [Option<f64>; 2],
 }
 
+/// How far past a border a point may be and count as on it, over the width of
+/// the surface there.
+const PAST_BORDER: f64 = 1e-6;
+
 impl Limits {
     fn of(chart: &ParameterChart) -> Self {
         let mut limits = Self::default();
@@ -364,18 +368,37 @@ impl Carrier {
         {
             return Err(broken("native parameters are not finite"));
         }
-        let chart = self
-            .limits
-            .iter()
-            .position(|limits| {
-                (0..self.dimension).all(|axis| {
-                    let [low, high] = limits.bounds[axis];
-                    low.is_none_or(|low| parameters[axis] >= low)
-                        && high.is_none_or(|high| parameters[axis] <= high)
-                })
+        let strict = self.limits.iter().position(|limits| {
+            (0..self.dimension).all(|axis| {
+                let [low, high] = limits.bounds[axis];
+                low.is_none_or(|low| parameters[axis] >= low)
+                    && high.is_none_or(|high| parameters[axis] <= high)
             })
-            .ok_or_else(|| broken("parameters are outside every native source chart"))?;
-        Ok(NativeLocation { chart, parameters })
+        });
+        if let Some(chart) = strict {
+            return Ok(NativeLocation { chart, parameters });
+        }
+        // An edge lies on its face to a tolerance, and one that runs along a
+        // border of the surface may be that much past it. The point it means
+        // is on the border.
+        let beside = |limits: &Limits| {
+            let mut own = parameters;
+            for axis in 0..self.dimension {
+                let [low, high] = limits.bounds[axis];
+                let held = low.map_or(own[axis], |low| own[axis].max(low));
+                let held = high.map_or(held, |high| held.min(high));
+                if (held - own[axis]).abs() > PAST_BORDER * limits.widths[axis].unwrap_or(0.0) {
+                    return None;
+                }
+                own[axis] = held;
+            }
+            Some(own)
+        };
+        let mut all = self.limits.iter().enumerate();
+        all.find_map(|(chart, limits)| {
+            beside(limits).map(|parameters| NativeLocation { chart, parameters })
+        })
+        .ok_or_else(|| broken("parameters are outside every native source chart"))
     }
 
     fn periodic_location(

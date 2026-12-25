@@ -334,9 +334,10 @@ fn alone(d: &mut Def, dec: &mut Decider) {
 #[test]
 fn a_dome_keeps_the_whole_of_its_face_to_its_pole() {
     type Base = fn(&mut Def, &mut Decider);
+    type Pieces = Result<&'static [&'static [usize]], &'static str>;
     // The base, how far out of the dome's wall the box is, whether it is a
     // hollow, and the pieces that makes or why it makes none.
-    let cases: [(Base, f64, bool, Result<&[&[usize]], &str>); 6] = [
+    let cases: [(Base, f64, bool, Pieces); 6] = [
         (in_box, 0., true, Err("numerical.shell-crossing")),
         (in_box, -1.5, true, Err("numerical.shell-nesting")),
         (in_box, -1.5, false, Ok(&[&[6, 2], &[6]])),

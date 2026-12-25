@@ -1335,6 +1335,11 @@ fn membership_of_two(
     for (close, near) in spots(two, dec)? {
         let mut told = 0;
         for p in &near {
+            // Two faces that only share a box have nothing of the one beside
+            // the other, and one line that tells speaks for the pair.
+            if told > 0 && !close {
+                break;
+            }
             dec.charge_work(4)?;
             judged.spots += 1;
             // A point that the first few lines do not tell is on an edge or

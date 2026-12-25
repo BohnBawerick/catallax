@@ -87,6 +87,8 @@ fn prove(name: &str, recipe: &Recipe, expected: f64) -> u64 {
         catallax_boolean::check_body(&built.model, built.result, &mut Decider::default())
     });
     assert!(faults.unwrap().is_empty(), "{name}");
+    // Two solids a hair apart have the same volume as one.
+    assert_eq!(built.model.counts(built.result).lumps, 1, "{name}");
     assert!(built.model.body(built.result).marks.is_empty(), "{name}");
     let (volume, _) = with_operation_budget(PART, || {
         catallax_measure::volume(

@@ -1039,6 +1039,11 @@ impl PlainSurface {
         }
     }
     /// A bound on what binary64 loses at a point of the surface.
+    /// The point at the surface's own parameters.
+    pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> V3 {
+        self.evaluate(uv, meter)[0]
+    }
+
     pub(super) fn rounding(&self, point: V3) -> f64 {
         rounding(self.size + norm(point))
     }

@@ -1675,17 +1675,21 @@ impl Surface {
             let m = f.local(curve.point(v));
             (m[0].hypot(m[1]) - q).hypot(m[2] - l[2])
         };
-        let n = 48;
-        let mut best = (f64::INFINITY, range[0]);
-        for i in 0..=n {
-            let v = range[0] + (range[1] - range[0]) * f64::from(i) / f64::from(n);
-            let g = gap(v);
-            if g < best.0 {
-                best = (g, v);
+        // The nearest of the whole profile, from its pieces. A curve with no
+        // such pieces is read at even steps, which may miss a narrow part.
+        let (start, step) = turned_nearest(curve, f, range, [q, l[2]], &gap).unwrap_or_else(|| {
+            let n = 48;
+            let mut best = (f64::INFINITY, range[0]);
+            for i in 0..=n {
+                let v = range[0] + (range[1] - range[0]) * f64::from(i) / f64::from(n);
+                let g = gap(v);
+                if g < best.0 {
+                    best = (g, v);
+                }
             }
-        }
-        let step = (range[1] - range[0]) / f64::from(n);
-        let (mut a, mut b) = ((best.1 - step).max(range[0]), (best.1 + step).min(range[1]));
+            (best.1, (range[1] - range[0]) / f64::from(n))
+        });
+        let (mut a, mut b) = ((start - step).max(range[0]), (start + step).min(range[1]));
         // A golden section search, then Newton steps on the slope.
         for _ in 0..40 {
             let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
@@ -1695,7 +1699,8 @@ impl Surface {
                 a = c;
             }
         }
-        let mut v = 0.5 * (a + b);
+        let found = 0.5 * (a + b);
+        let mut v = found;
         for _ in 0..4 {
             let slope = |v: f64| {
                 let (m, d) = curve.at(v);
@@ -1718,6 +1723,11 @@ impl Surface {
                 break;
             }
             v = next.clamp(range[0], range[1]);
+        }
+        // At a corner of the curve the slope has no bend, and a step by it
+        // leads away from the nearest point.
+        if gap(v) > gap(found) {
+            v = found;
         }
         let m = f.local(curve.point(v));
         let u = turn(angle - libm::atan2(m[1], m[0]), 0);
@@ -2013,6 +2023,163 @@ fn turn_about(f: &Frame, angle: f64) -> Map {
         rows,
         shift: sub(f.o, map.vector(f.o)),
     }
+}
+
+/// The parameter of the point of a turned curve that is nearest a point of the
+/// half plane through the axis, given by its distance from the axis and its
+/// height, and a width of parameter that holds the nearest point itself.
+///
+/// The curve is a chain of rational Bezier pieces, and each lies in the hull
+/// of its controls. A piece in a plane through the axis keeps its shape in
+/// the half plane, so it is no nearer than its controls are along the way to
+/// its chord. Any other piece is bounded by a box: its height lies between
+/// its controls', and its distance from the axis between the least and
+/// greatest of the box. A piece that cannot be nearer than a point already
+/// read is dropped, and any other is halved (Sederberg and Nishita, "Curve
+/// intersection using Bezier clipping", 1990, bound a piece by its controls
+/// in the same way). No part of the profile is skipped, whatever its size.
+/// "None" for a curve with no such pieces.
+fn turned_nearest(
+    curve: &Curve,
+    f: &Frame,
+    range: [f64; 2],
+    [q, h]: [f64; 2],
+    gap: &dyn Fn(f64) -> f64,
+) -> Option<(f64, f64)> {
+    let all = super::bound::pieces(curve, range)?;
+    if all.iter().flatten().any(|c| c[3] <= 0.0) {
+        return None;
+    }
+    // The parameters each piece covers: a spline's own pieces, and even
+    // shares of a conic.
+    let spans: Vec<[f64; 2]> = match curve {
+        Curve::Spline(spline) => {
+            let domain = spline.domain();
+            let part = [range[0].max(domain[0]), range[1].min(domain[1])];
+            spline
+                .breaks(part)
+                .windows(2)
+                .filter(|pair| pair[0] < pair[1])
+                .map(|pair| [pair[0], pair[1]])
+                .collect()
+        }
+        _ => {
+            let n = all.len() as f64;
+            (0..all.len())
+                .map(|i| {
+                    let at = |i: usize| range[0] + (range[1] - range[0]) * i as f64 / n;
+                    [at(i), at(i + 1)]
+                })
+                .collect()
+        }
+    };
+    if spans.len() != all.len() {
+        return None;
+    }
+    // How near a piece can come, and how large it is.
+    let bound = |controls: &[[f64; 4]]| -> (f64, f64) {
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let local: Vec<V> = controls
+            .iter()
+            .map(|c| f.local([c[0] / c[3], c[1] / c[3], c[2] / c[3]]))
+            .collect();
+        for m in &local {
+            for i in 0..3 {
+                low[i] = low[i].min(m[i]);
+                high[i] = high[i].max(m[i]);
+            }
+        }
+        // In one plane through the axis, on one side of it: the way from the
+        // axis to the control that is farthest out.
+        let out = local
+            .iter()
+            .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
+            .map(|m| (m[0], m[1], m[0].hypot(m[1])))
+            .filter(|m| m.2 > 0.0)
+            .map(|m| [m.0 / m.2, m.1 / m.2]);
+        let flat = out.filter(|d| {
+            local.iter().all(|m| {
+                let across = m[0] * d[1] - m[1] * d[0];
+                across.abs() <= 1e-10 * (1.0 + m[0].hypot(m[1])) && m[0] * d[0] + m[1] * d[1] >= 0.0
+            })
+        });
+        if let Some(d) = flat {
+            let at: Vec<[f64; 2]> = local
+                .iter()
+                .map(|m| [m[0] * d[0] + m[1] * d[1], m[2]])
+                .collect();
+            // The point of the chord nearest the point, and the way to it.
+            let (a, b) = (at[0], at[at.len() - 1]);
+            let (way, off) = ([b[0] - a[0], b[1] - a[1]], [q - a[0], h - a[1]]);
+            let long = way[0] * way[0] + way[1] * way[1];
+            let s = if long > 0.0 {
+                ((off[0] * way[0] + off[1] * way[1]) / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let to = [a[0] + s * way[0] - q, a[1] + s * way[1] - h];
+            let far = to[0].hypot(to[1]);
+            let least = if far > 0.0 {
+                at.iter()
+                    .map(|c| ((c[0] - q) * to[0] + (c[1] - h) * to[1]) / far)
+                    .fold(f64::INFINITY, f64::min)
+                    .max(0.0)
+            } else {
+                0.0
+            };
+            return (least, dist(low, high));
+        }
+        let least = |i: usize| {
+            if low[i] > 0.0 {
+                low[i]
+            } else if high[i] < 0.0 {
+                -high[i]
+            } else {
+                0.0
+            }
+        };
+        let most = |i: usize| low[i].abs().max(high[i].abs());
+        let (near, far) = (least(0).hypot(least(1)), most(0).hypot(most(1)));
+        let across = (near - q).max(q - far).max(0.0);
+        let up = (low[2] - h).max(h - high[2]).max(0.0);
+        (across.hypot(up), dist(low, high))
+    };
+    let size = all.iter().map(|c| bound(c).1).fold(0.0, f64::max);
+    let mut best = (f64::INFINITY, range[0], range[1] - range[0]);
+    let mut stack: Vec<(Vec<[f64; 4]>, [f64; 2])> = all.into_iter().zip(spans).collect();
+    // The nearest first, so that most of the others are dropped unread.
+    stack.sort_by(|a, b| bound(&b.0).0.total_cmp(&bound(&a.0).0));
+    let mut read = 0;
+    while let Some((controls, span)) = stack.pop() {
+        let (least, long) = bound(&controls);
+        if least >= best.0 {
+            continue;
+        }
+        let middle = 0.5 * (span[0] + span[1]);
+        let g = gap(middle);
+        if g < best.0 {
+            best = (g, middle, span[1] - span[0]);
+        }
+        read += 1;
+        // Within the last digits of the curve's size nothing is nearer by
+        // more than they hold.
+        if long <= 1e-9 * (1.0 + size) || read > 100_000 {
+            continue;
+        }
+        let [first, second] = piece_halves(&controls);
+        let halves = [(first, [span[0], middle]), (second, [middle, span[1]])];
+        let [x, y] = halves;
+        if bound(&x.0).0 <= bound(&y.0).0 {
+            stack.push(y);
+            stack.push(x);
+        } else {
+            stack.push(x);
+            stack.push(y);
+        }
+    }
+    // A conic's parameter is not its piece's own, so the nearest point may be
+    // a few widths of the last piece away.
+    Some((best.1, 4.0 * best.2 + 1e-9 * (range[1] - range[0])))
 }
 
 /// The Bezier pieces of a curve between two parameters, each with whether it
@@ -2527,6 +2694,88 @@ impl Map {
                 },
                 true,
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shaft of radius 20 with one narrow rib or groove, as a turned
+    /// polyline.
+    fn shaft(z: f64, w: f64, h: f64) -> Surface {
+        let controls = vec![
+            [20.0, 0.0, 0.0],
+            [20.0, 0.0, z],
+            [20.0 + h, 0.0, z + 0.5 * w],
+            [20.0, 0.0, z + w],
+            [20.0, 0.0, 100.0],
+        ];
+        Surface::Revolution {
+            curve: Box::new(Curve::Spline(Spline {
+                degree: 1,
+                knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+                controls,
+                weights: None,
+            })),
+            f: Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).expect("a frame"),
+            range: [0.0, 4.0],
+        }
+    }
+
+    /// The distance of a point of the half plane from a polyline, piece by
+    /// piece.
+    fn from_polyline(points: &[[f64; 2]], q: [f64; 2]) -> f64 {
+        points
+            .windows(2)
+            .map(|w| {
+                let (d, o) = (
+                    [w[1][0] - w[0][0], w[1][1] - w[0][1]],
+                    [q[0] - w[0][0], q[1] - w[0][1]],
+                );
+                let long = d[0] * d[0] + d[1] * d[1];
+                let s = ((o[0] * d[0] + o[1] * d[1]) / long).clamp(0.0, 1.0);
+                (o[0] - s * d[0]).hypot(o[1] - s * d[1])
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn the_nearest_point_of_a_turned_face_is_found_on_a_part_of_any_size() {
+        // A rib and a groove narrower than one 48th of the profile, and a
+        // wider one, at several places along it.
+        for (z, w, h) in [
+            (51.0, 0.6, 2.0),
+            (51.0, 0.4, -0.3),
+            (30.0, 0.05, 0.5),
+            (73.1, 0.2, -0.2),
+            (12.3, 3.0, 1.0),
+        ] {
+            let surface = shaft(z, w, h);
+            let profile = [
+                [20.0, 0.0],
+                [20.0, z],
+                [20.0 + h, z + 0.5 * w],
+                [20.0, z + w],
+                [20.0, 100.0],
+            ];
+            let mut worst = 0.0f64;
+            for i in 0..=80 {
+                for j in 0..=80 {
+                    let r = 20.0 + (h.abs() + 1.0) * (f64::from(i) / 40.0 - 1.0);
+                    let height = z + 0.5 * w + (w + 2.0) * (f64::from(j) / 40.0 - 1.0);
+                    let angle = 0.1 * f64::from(i + 3 * j);
+                    let p = [r * libm::cos(angle), r * libm::sin(angle), height];
+                    let found = surface.foot(p, None).signed.abs();
+                    let true_gap = from_polyline(&profile, [r, height]);
+                    // Beside a corner of the profile a foot gives the part of
+                    // the distance along its normal, a thousandth less at most.
+                    let off = (true_gap - found).max(1e3 * (found - true_gap));
+                    worst = worst.max(off - 1.01e-3 * true_gap);
+                }
+            }
+            assert!(worst < 1e-9, "z {z} w {w} h {h}: off by {worst}");
         }
     }
 }

@@ -641,6 +641,14 @@ fn read_bodies(
         );
         copies(body, parsed, scale, angles, stated, carried, dec)?;
         let mut solid = read::source_body(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
+        // What the opening stores for an edge or a corner is the file's own
+        // word. Each is measured here against its faces, from nothing.
+        for e in &mut solid.edges {
+            e.tol = 0.0;
+        }
+        for v in &mut solid.vertices {
+            v.tol = 0.0;
+        }
         solid.measure(&|_| true, dec)?;
         all.append(&solid);
     }

@@ -82,8 +82,12 @@ fn unit(a: V3) -> Option<V3> {
     (length > 0.0 && length.is_finite()).then(|| a.map(|c| c / length))
 }
 
-/// The faces each shared edge joins, in the order of each shell's first face.
-fn connected(definition: &NumericalDefinition) -> Vec<Vec<usize>> {
+/// The faces shared edges join, by their numbers, in the order of each group's
+/// first face. `edges` gives the edges of a face.
+pub fn joined_by_edges<K: Ord, E: IntoIterator<Item = K>>(
+    faces: usize,
+    edges: impl Fn(usize) -> E,
+) -> Vec<Vec<usize>> {
     fn root(parents: &mut [usize], mut at: usize) -> usize {
         while parents[at] != at {
             parents[at] = parents[parents[at]];
@@ -91,28 +95,31 @@ fn connected(definition: &NumericalDefinition) -> Vec<Vec<usize>> {
         }
         at
     }
-    let mut parents: Vec<usize> = (0..definition.faces.len()).collect();
-    let mut first: BTreeMap<usize, usize> = BTreeMap::new();
-    for (index, face) in definition.faces.iter().enumerate() {
-        for trim in face.loops.iter().flatten() {
-            let other = *first.entry(trim.edge).or_insert(index);
-            let (a, b) = (root(&mut parents, index), root(&mut parents, other));
+    let mut parents: Vec<usize> = (0..faces).collect();
+    let mut first = BTreeMap::new();
+    for face in 0..faces {
+        for edge in edges(face) {
+            let other = *first.entry(edge).or_insert(face);
+            let (a, b) = (root(&mut parents, face), root(&mut parents, other));
             parents[a.max(b)] = a.min(b);
         }
     }
-    let mut shells: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for index in 0..parents.len() {
-        let shell = root(&mut parents, index);
-        shells.entry(shell).or_default().push(index);
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for face in 0..faces {
+        let group = root(&mut parents, face);
+        groups.entry(group).or_default().push(face);
     }
-    shells.into_values().collect()
+    groups.into_values().collect()
 }
 
 /// A body of the shells its edges join, before any is placed: one piece holds
 /// them all. A sheet is one shell whatever its edges join.
 pub(super) fn of_kind(definition: &NumericalDefinition, kind: BodyKind) -> Lumps {
     vec![match kind {
-        BodyKind::Solid => connected(definition),
+        BodyKind::Solid => joined_by_edges(definition.faces.len(), |face| {
+            let loops = definition.faces[face].loops.iter();
+            loops.flatten().map(|trim| trim.edge)
+        }),
         _ => vec![(0..definition.faces.len()).collect()],
     }]
 }

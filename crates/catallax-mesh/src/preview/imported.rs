@@ -858,6 +858,19 @@ struct SharedEdge {
 /// on a face's chart, as [`edge_segment`] halves them.
 const BEND_ROUNDS: usize = 24;
 
+/// Whether a chord turns so far for its length that it can bend off its edge on
+/// the chart by about the target. A chord of length `l` through an angle `a`
+/// lies on circles no wider than `l / sin(a / 2)`, and such a circle bows by
+/// `l / 2 * tan(a / 4)`. Only beside a pole does a drawn edge turn that far.
+fn may_bend(periods: [Option<f64>; 2], [a, b]: [Uv; 2], length: f64, target: f64) -> bool {
+    (0..2).any(|axis| {
+        periods[axis].is_some_and(|period| {
+            let turn = ((b[axis] - a[axis]) / period).abs().min(0.5);
+            length * (turn * std::f64::consts::FRAC_PI_2).tan() > target
+        })
+    })
+}
+
 /// Reads a face's boundary on its chart. The second answer is the chords that
 /// bend there away from their edge, by edge and the place of the chord on it.
 ///
@@ -875,6 +888,7 @@ fn placed<'a>(
     let periods = chart.periods();
     let mut boundaries = Vec::new();
     let mut chords = Vec::new();
+    let target = options.chord_tolerance.to_f64_nearest();
     // How closely a trim is read has nothing to do with how coarsely it is drawn.
     let projection_target = (options.chord_tolerance.to_f64_nearest() * 0.01).min(1e-4);
     for lp in &face.loops {
@@ -916,7 +930,13 @@ fn placed<'a>(
                 }
                 if let Some(before) = previous.filter(|_| offset > 0) {
                     let chord = place(offset).min(place(offset - 1));
-                    chords.push((edge.edge.as_str(), chord, [before, uv]));
+                    let length = norm(sub(
+                        mesh.positions[index],
+                        mesh.positions[along[place(offset - 1)].1],
+                    ));
+                    if may_bend(periods, [before, uv], length, target) {
+                        chords.push((edge.edge.as_str(), chord, [before, uv]));
+                    }
                 }
                 nodes.push(Node { uv, mesh: index });
             }
@@ -942,7 +962,6 @@ fn placed<'a>(
         carrier: &chart,
         closure: &region.closure,
     };
-    let target = options.chord_tolerance.to_f64_nearest();
     let mut bent = Vec::new();
     for (edge, chord, ends) in chords {
         if !matches!(shared[edge].curve, EdgeCurve::Line(..)) && bends(&surface, ends, target, dec)?

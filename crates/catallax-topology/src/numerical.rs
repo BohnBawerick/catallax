@@ -42,6 +42,7 @@ pub use native::{
     BooleanEdgeBounds, NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
     build_with_sampled_carriers, check_native_trim_geometry, index_native_trim,
 };
+pub use shells::joined_by_edges;
 mod source;
 pub use source::definition_from_model;
 /// Editable finite spline sheets with trim, extension and normal thickening.

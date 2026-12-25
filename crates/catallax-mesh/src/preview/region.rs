@@ -97,6 +97,18 @@ fn outline<C: SurfaceSamples>(
     let vertex = region
         .vertex
         .map(|(at, tolerance)| (mesh.positions[at], tolerance));
+    // A point on the boundary, as closely as that is drawn, does not say on
+    // which side of it the face is.
+    let chord = options.chord_tolerance.to_f64_nearest();
+    let on_boundary = |at: P| {
+        region.boundaries.iter().any(|nodes| {
+            nodes.windows(2).any(|pair| {
+                let ends = [pair[0].mesh, pair[1].mesh].map(|mesh_at| mesh.positions[mesh_at]);
+                off_chord(at, ends) <= chord
+            })
+        })
+    };
+    let vertex = vertex.filter(|(at, _)| !on_boundary(*at));
     let turns = region.closure.periods.iter().any(Option::is_some);
     let boundaries = surface.close(&region.boundaries, dec)?;
     let read =

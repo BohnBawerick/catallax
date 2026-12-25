@@ -22,7 +22,7 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::{Curve, Surface};
 
 use super::gap::{FramedCurve, FramedSurface, FramedUvCurve};
-use super::{NumericalDefinition, bad, native::Index, tolerance::BodyFrame};
+use super::{NumericalDefinition, bad, native::Index, outline, tolerance::BodyFrame};
 use crate::{BodyKind, Sense};
 
 type V2 = [f64; 2];
@@ -241,6 +241,8 @@ struct Side {
     slack: V2,
     /// One where the surface's normal looks out of the material, else minus one.
     out: f64,
+    /// How far off its boundary the face's neighbours may be, in space.
+    tolerance: f64,
     bounds: [V2; 3],
 }
 
@@ -250,6 +252,7 @@ impl Side {
         native: &Index<'_>,
         index: usize,
         centre: &[Rational; 3],
+        tolerance: f64,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let face = &definition.faces[index];
@@ -258,11 +261,14 @@ impl Side {
         let mut loops = Vec::with_capacity(face.loops.len());
         for (row, boundary) in face.loops.iter().enumerate() {
             let mut polygon = Vec::new();
-            for (use_index, trim) in boundary.iter().enumerate() {
-                let ends = trim
-                    .uv
-                    .each_ref()
-                    .map(|uv| uv.each_ref().map(Rational::to_f64_nearest));
+            for (use_index, ends) in outline(boundary) {
+                let start = ends[0].each_ref().map(Rational::to_f64_nearest);
+                let Some(use_index) = use_index else {
+                    // Along a pole, where the chart has a line and no edge.
+                    polygon.push(start);
+                    continue;
+                };
+                let trim = &boundary[use_index];
                 let edge = &definition.edges[trim.edge];
                 let mut run: Vec<f64> = match trim.sense {
                     Sense::Same => edge
@@ -311,7 +317,7 @@ impl Side {
                             .expect("a plane has parameters")
                     })
                 } else {
-                    polygon.push(ends[0]);
+                    polygon.push(start);
                     continue;
                 };
                 dec.charge_work((run.len() * STEPS) as u64)?;
@@ -349,6 +355,7 @@ impl Side {
             loops,
             slack,
             out: if face.sense == Sense::Same { 1.0 } else { -1.0 },
+            tolerance,
             bounds: [[f64::INFINITY, f64::NEG_INFINITY]; 3],
         };
         for cell in side.surface.cells(rect) {
@@ -409,12 +416,39 @@ impl Side {
     }
 
     /// A small rectangle about a place, for its normal and its distance from
-    /// the boundary.
+    /// the boundary. It reaches as far each way as the face and its neighbours
+    /// may miss each other, so no line slips between them uncounted.
     fn about(&self, uv: V2) -> Rect {
-        std::array::from_fn(|k| {
-            let step = (self.rect[k][1] - self.rect[k][0]) * 1e-5;
-            [uv[k] - step, uv[k] + step]
-        })
+        let around =
+            |steps: V2| -> Rect { std::array::from_fn(|k| [uv[k] - steps[k], uv[k] + steps[k]]) };
+        let steps = self.rect.map(|[low, high]| (high - low) * 1e-5);
+        let Some(cell) = self.cell(uv) else {
+            return around(steps);
+        };
+        let small = around(steps);
+        let small = std::array::from_fn(|k| small[k].map(|t| held(t, cell[k])));
+        let [a, b, c, d] = Patch::new(&self.surface, small).corners;
+        let length = |a: V3, b: V3| dot(sub(a, b), sub(a, b)).sqrt();
+        let lengths = [
+            length(a, b).max(length(c, d)),
+            length(a, c).max(length(b, d)),
+        ];
+        around(std::array::from_fn(|k| {
+            // Half of the rectangle is one step, or less at the end of a cell.
+            let speed = lengths[k] / (small[k][1] - small[k][0]);
+            let reach = self.tolerance / speed;
+            if reach.is_finite() {
+                steps[k].max(reach)
+            } else {
+                steps[k]
+            }
+        }))
+    }
+
+    /// The surface's cell that holds a place, in which a hull can be taken.
+    fn cell(&self, uv: V2) -> Option<Rect> {
+        let mut cells = self.surface.cells(self.rect).into_iter();
+        cells.find(|cell| (0..2).all(|k| uv[k] >= cell[k][0] && uv[k] <= cell[k][1]))
     }
 
     /// The normal at a place well inside the boundary that looks out of the
@@ -424,12 +458,7 @@ impl Side {
         if self.boundary_meets(about) {
             return None;
         }
-        // Inside one of the surface's cells, so that a hull can be taken.
-        let cell = self
-            .surface
-            .cells(self.rect)
-            .into_iter()
-            .find(|cell| (0..2).all(|k| uv[k] >= cell[k][0] && uv[k] <= cell[k][1]))?;
+        let cell = self.cell(uv)?;
         let rect = std::array::from_fn(|k| about[k].map(|t| held(t, cell[k])));
         Some(
             Patch::new(&self.surface, rect)
@@ -611,13 +640,7 @@ impl Side {
                 })
             })
             .map(|uv| {
-                let cell = self
-                    .surface
-                    .cells(self.rect)
-                    .into_iter()
-                    .find(|cell| (0..2).all(|k| uv[k] >= cell[k][0] && uv[k] <= cell[k][1]))
-                    .expect("the cells cover the face");
-                let mut rect = cell;
+                let mut rect = self.cell(uv).expect("the cells cover the face");
                 for k in 0..2 {
                     rect[k][0] = uv[k];
                 }
@@ -710,11 +733,19 @@ pub(super) fn pieces(
         return Ok(vec![shells]);
     }
     let frame = BodyFrame::of(definition, dec)?;
+    let clearance = clearance.to_f64_nearest();
     let mut parts = Vec::with_capacity(shells.len());
     for shell in &shells {
         let mut sides = Vec::with_capacity(shell.len());
         for index in shell {
-            sides.push(Side::new(definition, native, *index, &frame.centre, dec)?);
+            sides.push(Side::new(
+                definition,
+                native,
+                *index,
+                &frame.centre,
+                clearance,
+                dec,
+            )?);
         }
         let bounds = std::array::from_fn(|k| {
             sides
@@ -732,7 +763,6 @@ pub(super) fn pieces(
             corner,
         });
     }
-    let clearance = clearance.to_f64_nearest();
     let mut meter = Meter::default();
     for (index, part) in parts.iter().enumerate() {
         for other in &parts[..index] {

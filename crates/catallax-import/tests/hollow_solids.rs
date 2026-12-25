@@ -174,6 +174,41 @@ fn a_round_hollow_is_placed_and_edited() {
     assert!(moved(&solid, 3, "-4").is_err());
 }
 
+/// Two closed shells of a surface model are a solid and its hollow, whichever
+/// the file lists first.
+#[test]
+fn the_order_a_file_lists_its_shells_in_says_nothing() {
+    for hollow_first in [false, true] {
+        let mut f = File::default();
+        let faces = [f.block(BLOCK, &|p| p, true), f.block(SMALL, &|p| p, false)];
+        let mut ids = faces.map(|faces| f.shell(&faces));
+        if hollow_first {
+            ids.reverse();
+        }
+        f.add(format!(
+            "SHELL_BASED_SURFACE_MODEL('',(#{},#{}))",
+            ids[0], ids[1]
+        ));
+        let source = f.finish();
+        assert!(
+            (exact_volume(&source) - 1656.).abs() < 1e-9,
+            "{hollow_first}"
+        );
+        let mut f = File::default();
+        let blocks = [(BLOCK, true), (SMALL, false)];
+        let mut faces = Vec::new();
+        for (block, out) in if hollow_first {
+            [blocks[1], blocks[0]]
+        } else {
+            blocks
+        } {
+            faces.extend(f.block(block, &|p| p, out));
+        }
+        let solid = direct(&f.solid(&faces));
+        assert_eq!(shells(&moved(&solid, 0, "0.5").unwrap()), [6, 6]);
+    }
+}
+
 #[test]
 fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
     for place in [&(|p| p) as &dyn Fn(P) -> P, &turned] {

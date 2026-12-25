@@ -671,7 +671,7 @@ fn region(
                 point: point(&origin)?,
                 direction: vector(&axis)?,
             },
-            &Rational::from_i64(360),
+            &catallax_numbers::Angle::exact(&Rational::from_i64(360)),
             dec,
         )?
     } else {

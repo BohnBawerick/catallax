@@ -488,13 +488,19 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// rows and one shared row carry 220 to 736 units less work than main's
 /// since the P15 third batch, which orders a vertex's halfedges once and
 /// skips faces and carriers that boxes rule out; their answers are main's.
+/// Twelve rows of the tray fell again when a line came to meet a surface through
+/// its own parameter, circles were compared by centre before radius and a turn
+/// kept what it does not move rational (docs/evidence/p8-sloped-walls.md). The shared rows fell
+/// together; the second leaves less for the first to have proved already. The
+/// clash of the two turned bosses keeps main's work, because the comparison of
+/// their boxes in turned frames gives its work back when it finds no gap.
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
-    (3_000_000, 0, 4, Exact("24"), 880_344),
-    (3_000_000, 0, 7, Exact("75"), 1_278_578),
-    (3_000_000, 0, 8, Exact("173/2"), 880_344),
-    (3_000_000, 0, 10, Exact("87"), 830_890),
-    (3_000_000, 0, 12, Exact("143/20"), 822_439),
+    (3_000_000, 0, 4, Exact("24"), 390_414),
+    (3_000_000, 0, 7, Exact("75"), 788_648),
+    (3_000_000, 0, 8, Exact("173/2"), 390_414),
+    (3_000_000, 0, 10, Exact("87"), 340_960),
+    (3_000_000, 0, 12, Exact("143/20"), 332_509),
     (3_000_000, 1, 4, Exact("27"), 227_210),
     (3_000_000, 1, 7, Exact("78"), 620_730),
     (3_000_000, 1, 8, Exact("179/2"), 227_210),
@@ -519,13 +525,13 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 3_336_586),
-    (10_000_000, 0, 4, Exact("24"), 880_344),
-    (10_000_000, 0, 7, Exact("75"), 1_278_578),
-    (10_000_000, 0, 8, Exact("173/2"), 880_344),
-    (10_000_000, 0, 9, Near("100.5319182"), 6_977_520),
-    (10_000_000, 0, 10, Exact("87"), 830_890),
-    (10_000_000, 0, 12, Exact("143/20"), 822_439),
+    (10_000_000, 0, 1, Exact("1"), 1_778_853),
+    (10_000_000, 0, 4, Exact("24"), 390_414),
+    (10_000_000, 0, 7, Exact("75"), 788_648),
+    (10_000_000, 0, 8, Exact("173/2"), 390_414),
+    (10_000_000, 0, 9, Near("100.5319182"), 5_414_780),
+    (10_000_000, 0, 10, Exact("87"), 340_960),
+    (10_000_000, 0, 12, Exact("143/20"), 332_509),
     (10_000_000, 1, 4, Exact("27"), 227_210),
     (10_000_000, 1, 7, Exact("78"), 620_730),
     (10_000_000, 1, 8, Exact("179/2"), 227_210),
@@ -562,7 +568,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 3_363_314), (0, 4, Exact("24"), 647_382)];
+    [(0, 1, Exact("1"), 1_778_853), (0, 4, Exact("24"), 390_414)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {

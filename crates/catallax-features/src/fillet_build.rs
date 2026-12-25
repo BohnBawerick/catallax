@@ -1518,43 +1518,10 @@ struct RollingCorner {
     origin: Origin,
 }
 
-/// The rational with the smallest denominator in `[low, high]`, by continued
-/// fractions, or `None` past a denominator of 64 bits.
+/// The rational with the smallest denominator in `[low, high]`, or `None` past
+/// a denominator of 64 bits.
 fn simplest_between(low: &Rational, high: &Rational) -> Option<Rational> {
-    if low > high {
-        return None;
-    }
-    let zero = Rational::zero();
-    if low <= &zero && &zero <= high {
-        return Some(zero);
-    }
-    if high < &zero {
-        return simplest_between(&-high, &-low).map(|q| -q);
-    }
-    let (mut low, mut high) = (low.clone(), high.clone());
-    // Each step keeps `x = whole + 1 / rest` with `rest` in the reciprocal range.
-    let mut wholes = Vec::new();
-    let tail = loop {
-        if wholes.len() > 128 {
-            return None;
-        }
-        let whole = Rational::from(low.floor());
-        if whole == low {
-            break whole;
-        }
-        let next = &whole + &Rational::one();
-        if next <= high {
-            break next;
-        }
-        wholes.push(whole.clone());
-        let (a, b) = ((&high - &whole).recip()?, (&low - &whole).recip()?);
-        (low, high) = (a, b);
-    };
-    let value = wholes
-        .into_iter()
-        .rev()
-        .try_fold(tail, |rest, whole| Some(&whole + &rest.recip()?))?;
-    (value.denominator().bit_length() <= 64).then_some(value)
+    Rational::simplest_between(low, high).filter(|value| value.denominator().bit_length() <= 64)
 }
 
 /// A point with each coordinate replaced by the simple rational it provably

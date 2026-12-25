@@ -658,6 +658,43 @@ fn plane_torus_line(
     Ok(Some((Point3::origin().plus(&offset), direction, torus)))
 }
 
+/// A line that moves along one model axis only, from where that coordinate is
+/// zero and at unit rate. An edge along an axis often starts at an irrational
+/// point and runs an irrational length, and its meeting points would carry
+/// both through every later comparison.
+fn single_axis_line(
+    origin: &Point3,
+    direction: &catallax_shapes::Vector3,
+) -> Option<(Point3, catallax_shapes::Vector3)> {
+    let mut start = [&origin.x, &origin.y, &origin.z].map(Real::clone);
+    let mut rate = [Real::zero(), Real::zero(), Real::zero()];
+    let mut moving = [&direction.x, &direction.y, &direction.z]
+        .into_iter()
+        .enumerate()
+        .filter(|(_, rate)| !rate.rational_ref().is_some_and(Rational::is_zero))
+        .map(|(axis, _)| axis);
+    let (axis, None) = (moving.next()?, moving.next()) else {
+        return None;
+    };
+    start[axis] = Real::zero();
+    rate[axis] = Real::one();
+    let ([x, y, z], [u, v, w]) = (start, rate);
+    Some((Point3::new(x, y, z), Vector3::new(u, v, w)))
+}
+
+fn rational_line(origin: &Point3, direction: &catallax_shapes::Vector3) -> bool {
+    [
+        &origin.x,
+        &origin.y,
+        &origin.z,
+        &direction.x,
+        &direction.y,
+        &direction.z,
+    ]
+    .iter()
+    .all(|value| value.rational_ref().is_some())
+}
+
 // A line already supplies a separating parameter. Eliminating x, y and z
 // independently loses that correlation and needlessly eliminates coefficients.
 fn algebraic_line(
@@ -667,6 +704,12 @@ fn algebraic_line(
     implicit: &RealPoly,
     dec: &mut Decider,
 ) -> Result<Solutions, Refusal> {
+    let restated = single_axis_line(origin, direction);
+    let (origin, direction) = restated
+        .as_ref()
+        .map_or((origin, direction), |(origin, direction)| {
+            (origin, direction)
+        });
     if let Surface::Torus(torus) = surface
         && let Some(points) = axial_torus(origin, direction, torus, dec)?
     {
@@ -735,7 +778,18 @@ fn algebraic_line(
     let mut points = Vec::with_capacity(roots.len());
     for root in roots {
         dec.check_deadline()?;
-        points.push(origin.plus(&direction.scaled(&root)));
+        // A coordinate the line does not move in stays as the line states it.
+        // Adding zero times an irrational parameter would hide that value
+        // from every later comparison.
+        let at = |from: &Real, rate: &Real| match rate.rational_ref() {
+            Some(rate) if rate.is_zero() => from.clone(),
+            _ => from + &(rate * &root),
+        };
+        points.push(Point3::new(
+            at(&origin.x, &direction.x),
+            at(&origin.y, &direction.y),
+            at(&origin.z, &direction.z),
+        ));
     }
     Ok(Solutions::Points(points))
 }
@@ -886,7 +940,10 @@ fn branch_plane_disjoint(
     Ok(false)
 }
 
-fn circular_cylinder(
+/// A circle on a cylinder or a cone whose axis is square to the circle's plane.
+/// The plane cuts the support in a second circle, so the meeting is that of two
+/// circles in one plane: at most one square root over the coefficients.
+fn circle_square_to_axis(
     form: &CurveForm,
     surface: &Surface,
     dec: &mut Decider,
@@ -898,30 +955,49 @@ fn circular_cylinder(
             radius_sq,
             ..
         },
-        Surface::Cylinder(cylinder),
+        _,
     ) = (form, surface)
     else {
         return Ok(None);
     };
+    let rational = center.as_rational().is_some()
+        && normal.as_rational().is_some()
+        && radius_sq.rational_ref().is_some()
+        && surface.has_rational_definition();
+    let (origin, axis) = match surface {
+        Surface::Cylinder(cylinder) => (&cylinder.origin, &cylinder.axis),
+        // A rational cone keeps its rational elimination.
+        Surface::Cone(cone) if !rational => (&cone.apex, &cone.axis),
+        _ => return Ok(None),
+    };
     // Parallel normals use the circular section below. A circle plane parallel
     // to the cylinder axis can first be excluded by its distance from that axis.
     if !normal
-        .cross(&cylinder.axis)
+        .cross(axis)
         .norm_squared()
         .rational_ref()
         .is_some_and(Rational::is_zero)
     {
-        if cylinder_excludes_plane(cylinder, center, normal, dec)? {
+        if let Surface::Cylinder(cylinder) = surface
+            && cylinder_excludes_plane(cylinder, center, normal, dec)?
+        {
             return Ok(Some(Solutions::Points(Vec::new())));
         }
         return Ok(None);
     }
-    let offset = cylinder.origin.minus(center);
+    let offset = origin.minus(center);
+    let section_sq = match surface {
+        Surface::Cone(cone) => {
+            &cone.slope.square() * &(&offset.dot(axis).square() / &axis.norm_squared())
+        }
+        Surface::Cylinder(cylinder) => cylinder.radius_sq.clone(),
+        _ => unreachable!("matched above"),
+    };
     let radial = offset.minus(&normal.scaled(&(offset.dot(normal) / normal.norm_squared())));
     let distance_sq = radial.norm_squared();
     if sign(&distance_sq, dec)? == Sign::Zero {
         return Ok(Some(
-            if sign(&(radius_sq - &cylinder.radius_sq), dec)? == Sign::Zero {
+            if sign(&(radius_sq - &section_sq), dec)? == Sign::Zero {
                 Solutions::Contained
             } else {
                 Solutions::Points(Vec::new())
@@ -929,15 +1005,28 @@ fn circular_cylinder(
         ));
     }
     // The radical plane proves separation without eliminating world coordinates.
-    // Nonempty intersections retain the original solver's RUR witnesses.
+    // Nonempty rational intersections retain the original solver's RUR witnesses.
     let fraction =
-        (&(&distance_sq + radius_sq) - &cylinder.radius_sq) / (&Real::from_i64(2) * &distance_sq);
+        (&(&distance_sq + radius_sq) - &section_sq) / (&Real::from_i64(2) * &distance_sq);
     let height_numerator = radius_sq - &(&fraction.square() * &distance_sq);
-    Ok(if sign(&height_numerator, dec)? == Sign::Negative {
-        Some(Solutions::Points(Vec::new()))
-    } else {
-        None
-    })
+    let height = sign(&height_numerator, dec)?;
+    if height == Sign::Negative {
+        return Ok(Some(Solutions::Points(Vec::new())));
+    }
+    if rational || !matches!(surface, Surface::Cone(_)) {
+        return Ok(None);
+    }
+    let middle = center.plus(&radial.scaled(&fraction));
+    if height == Sign::Zero {
+        return Ok(Some(Solutions::Points(vec![middle])));
+    }
+    let side = normal.cross(&radial);
+    let reach = (&height_numerator / &side.norm_squared()).sqrt();
+    let side = side.scaled(&reach);
+    Ok(Some(Solutions::Points(vec![
+        middle.plus(&side),
+        middle.plus(&side.scaled(&Real::from_i64(-1))),
+    ])))
 }
 
 // Encloses the circle's axis-aligned box relative to the apex and evaluates
@@ -1465,7 +1554,7 @@ fn intersect_with(
     }
     let solutions = if framed && let Some(solutions) = conic_section_plane(geom, c, s, dec)? {
         solutions
-    } else if let Some(solutions) = circular_cylinder(&form, geom.surface(s), dec)? {
+    } else if let Some(solutions) = circle_square_to_axis(&form, geom.surface(s), dec)? {
         solutions
     } else if (framed || matches!(geom.curve(c), Curve::Circle(_)))
         && let Some(solutions) = algebraic_circle_plane(&form, geom.surface(s), dec)?
@@ -1475,8 +1564,12 @@ fn intersect_with(
         solutions
     } else if let CurveForm::Line { origin, dir } = &form
         && (matches!(construction, PointConstruction::LineParameter)
-            || !geom.surface(s).has_rational_definition())
+            || !geom.surface(s).has_rational_definition()
+            || !rational_line(origin, dir))
     {
+        // A line meets a surface in the roots of one polynomial in its own
+        // parameter. Only a rational line on a rational surface keeps its
+        // eliminated world coordinates, whose arithmetic is all rational.
         algebraic_line(origin, dir, geom.surface(s), implicit, dec)?
     } else if let Some((origin, direction, torus)) = plane_torus_line(geom, c, s, dec)? {
         let equation = geom.implicit(torus).expect("a torus has an equation");

@@ -1106,3 +1106,73 @@ fn field_stage_clocks_leave_display_bytes_and_work_unchanged() {
     assert_eq!(diagnostics["total"]["work"], work.used - compiled);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Whatever route answers for a recipe says which angles it does not build as
+/// asked: 3 degrees here, and none for 45.
+#[test]
+fn every_route_states_the_angles_it_does_not_build_as_asked() {
+    let plane = json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
+    let circle = json!([{"kind":"circle","id":"c","centre":["0","0"],"radius":"6"}]);
+    let line = |id: &str, x: &str, y: &str| json!({"kind":"line","id":id,"to":[x, y]});
+    let square = json!([
+        line("s", "6", "-6"),
+        line("e", "6", "6"),
+        line("n", "-6", "6"),
+        line("w", "-6", "-6")
+    ]);
+    let post = |outline: &Value, angle: &str| {
+        json!({"format":"catallax-recipe/6","name":"post","result":"post","steps":[
+            {"id":"s","op":"sketch","plane":plane,"loops":[outline]},
+            {"id":"post","op":"extrude_tapered","profile":"s","distance":"4","angle":angle}]})
+    };
+    let answer = |source: &str, problem: Value| {
+        let dir = std::env::temp_dir().join(format!(
+            "catallax-angles-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let response = catallax_cli::verification::answer(&catallax_cli::verification::Request {
+            format: "catallax-request/1".into(),
+            source: source.into(),
+            problem,
+            out: dir.clone(),
+            max_work: 100_000_000,
+        })
+        .unwrap();
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            written["built_angles"],
+            response["manifest"]["built_angles"]
+        );
+        response["manifest"].clone()
+    };
+    for angle in ["3", "45"] {
+        let round = post(&circle, angle);
+        for (source, problem) in [
+            ("recipe", round.clone()),
+            ("recipe", json!({"format":"catallax-step/1","recipe":round})),
+            (
+                "recipe",
+                json!({"format":"catallax-numerical-step/1","recipe":post(&square, angle),"tolerance_mm":"0.01"}),
+            ),
+            ("compare", round.clone()),
+            (
+                "print",
+                json!({"format":"catallax-print/1","recipe":round,"tolerance":"0.1"}),
+            ),
+        ] {
+            let manifest = answer(source, problem.clone());
+            assert_eq!(manifest["status"], "answered", "{problem}: {manifest}");
+            let angles = &manifest["built_angles"];
+            if angle == "45" {
+                assert!(angles.is_null(), "{problem}: {angles}");
+            } else {
+                assert_eq!(angles[0]["step"], "post", "{problem}: {manifest}");
+                assert_eq!(angles[0]["asked_degrees"], "3");
+                assert_eq!(angles.as_array().unwrap().len(), 1);
+            }
+        }
+    }
+}

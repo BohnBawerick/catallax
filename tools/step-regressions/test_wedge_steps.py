@@ -16,8 +16,10 @@ from test_loopless_faces import raw_solid, unique
 import test_partial_periodic_trims as periodic
 
 FIXTURES = Path(__file__).resolve().parents[2] / 'crates/catallax-cli/tests/fixtures'
-# Raw-valid reference exports: the flush pair has D1 affine pcurves;
-# the two narrow fixtures keep the bytes from before wedge repair.
+# Raw-valid reference exports: the flush pair has D1 affine pcurves, and two
+# half-circle edges that run the other way since joins on a shared plane leave
+# out curves of faces that cannot meet; the two narrow fixtures keep the bytes
+# from before wedge repair.
 STEP_DIGESTS = {
     'soliddraft-flush-bracket': '5df062f2ea27e98467d41a972f4ff02a603d20e20b07c5f28a99d9baf898cdfc',
     'soliddraft-flush-minimal': 'cf6a42c74822b41100609de15cf96236cabc443fff8c247bbe4ea3eddc5697c6',

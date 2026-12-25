@@ -239,6 +239,44 @@ impl Rational {
     pub fn ceil(&self) -> Integer {
         Integer(self.n.0.div_ceil(&self.d.0))
     }
+    /// The rational with the smallest denominator in `[low, high]`, by
+    /// continued fractions. `None` where the interval is empty or needs more
+    /// than 256 steps.
+    pub fn simplest_between(low: &Self, high: &Self) -> Option<Self> {
+        if low > high {
+            return None;
+        }
+        let zero = Self::zero();
+        if low <= &zero && &zero <= high {
+            return Some(zero);
+        }
+        if high < &zero {
+            return Self::simplest_between(&-high, &-low).map(|value| -value);
+        }
+        let (mut low, mut high) = (low.clone(), high.clone());
+        // Each step keeps `x = whole + 1 / rest` with `rest` in the reciprocal range.
+        let mut wholes = Vec::new();
+        let tail = loop {
+            if wholes.len() > 256 {
+                return None;
+            }
+            let whole = Self::from(low.floor());
+            if whole == low {
+                break whole;
+            }
+            let next = &whole + &Self::one();
+            if next <= high {
+                break next;
+            }
+            wholes.push(whole.clone());
+            let (a, b) = ((&high - &whole).recip()?, (&low - &whole).recip()?);
+            (low, high) = (a, b);
+        };
+        wholes
+            .into_iter()
+            .rev()
+            .try_fold(tail, |rest, whole| Some(&whole + &rest.recip()?))
+    }
     /// `self * 2^k`.
     pub fn mul_pow2(&self, k: i64) -> Self {
         if self.is_zero() || k == 0 {

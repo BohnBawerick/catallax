@@ -63,11 +63,13 @@ mod structure;
 mod system;
 mod tower;
 mod trace;
+mod turn;
 mod unit_roots;
 mod watch;
 pub use trace::{
     OperationEntry, OperationSpan, record_operation_path, wall_clock_start, with_operation_log,
 };
+pub use turn::Angle;
 #[cfg(feature = "work-span")]
 pub mod work_span;
 

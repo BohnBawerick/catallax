@@ -324,6 +324,7 @@ mod cylinder_span {
             tip,
             head.as_ref(),
             &q(bound),
+            &catallax_features::AnglePlan::default(),
             &mut Decider::default(),
         )
         .unwrap()

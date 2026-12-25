@@ -1,6 +1,6 @@
 //! Revolutions of planar line and circle boundaries about in-plane axes.
 
-use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal, Sign, sin_cos_degrees};
+use catallax_numbers::{Angle, Decider, MarkLog, Rational, Real, Refusal, Sign, sin_cos_degrees};
 use catallax_recipe::{Axis, Origin, Role, StepId, Turn};
 use catallax_shapes::{
     Circle, Cone, Curve, Cylinder, Line, Plane, Point3, PointDef, RPoint3, RVector3, Sphere,
@@ -325,6 +325,19 @@ pub fn revolve(
     angle: &Rational,
     dec: &mut Decider,
 ) -> Result<BodyId, Refusal> {
+    revolve_angle(model, profile, step, axis, &Angle::exact(angle), dec)
+}
+
+/// [`revolve`] by an angle of the recipe's plan.
+pub(crate) fn revolve_angle(
+    model: &mut Model,
+    profile: &Profile,
+    step: &StepId,
+    axis: &Axis,
+    turn: &Angle,
+    dec: &mut Decider,
+) -> Result<BodyId, Refusal> {
+    let angle = turn.asked_degrees();
     // A Bezier profile turns through a whole turn, where the circle has a
     // rational form.
     if !(profile.has_bezier()
@@ -339,7 +352,13 @@ pub fn revolve(
             "revolution angle must be in (0, 360] degrees",
         ));
     }
-    revolve_by(model, profile, step, axis, Turning::Degrees(angle), dec)
+    let turning = if turn.is_exact() {
+        Turning::Degrees(angle)
+    } else {
+        let [sine, cosine] = turn.sin_cos(dec)?;
+        Turning::Exact { cosine, sine }
+    };
+    revolve_by(model, profile, step, axis, turning, dec)
 }
 
 /// How far a revolution turns.

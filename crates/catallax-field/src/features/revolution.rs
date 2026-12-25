@@ -1,7 +1,7 @@
 //! Exact angular domains for definition-native revolutions.
 
 use crate::{Location, geometry, profile};
-use catallax_numbers::{Decider, Rational, Real, Refusal, Sign, sin_cos_degrees};
+use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{RVector3, Vector3};
 
 #[derive(Clone, Debug)]
@@ -19,7 +19,8 @@ pub(super) fn radius(squared: &Rational) -> Real {
 }
 
 impl Angle {
-    pub(super) fn new(degrees: &Rational, dec: &mut Decider) -> Result<Self, Refusal> {
+    pub(super) fn new(turn: &catallax_numbers::Angle, dec: &mut Decider) -> Result<Self, Refusal> {
+        let degrees = turn.asked_degrees();
         let (cosine, sine) = if *degrees == Rational::from_i64(360) {
             (Real::one(), Real::zero())
         } else if *degrees == Rational::from_i64(90) {
@@ -29,7 +30,7 @@ impl Angle {
         } else if *degrees == Rational::from_i64(270) {
             (Real::zero(), -Real::one())
         } else {
-            let [sine, cosine] = sin_cos_degrees(degrees, dec)?;
+            let [sine, cosine] = turn.sin_cos(dec)?;
             (cosine, sine)
         };
         Ok(Self {
@@ -160,6 +161,7 @@ impl Angle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_numbers::Angle as Turn;
 
     #[test]
     fn algebraic_cap_native_display_keeps_its_chart_coverage_refusal() {
@@ -179,8 +181,12 @@ mod tests {
         let norm = Rational::from_i64(2);
         for degrees in [30, 45, 60, 120, 210, 225, 300, 330] {
             let mut dec = Decider::default();
-            let angle = Angle::new(&Rational::from_i64(degrees), &mut dec).unwrap();
-            let half = Angle::new(&Rational::from_ratio(degrees, 2).unwrap(), &mut dec).unwrap();
+            let angle = Angle::new(&Turn::exact(&Rational::from_i64(degrees)), &mut dec).unwrap();
+            let half = Angle::new(
+                &Turn::exact(&Rational::from_ratio(degrees, 2).unwrap()),
+                &mut dec,
+            )
+            .unwrap();
             for flip in [-1, 1] {
                 let f = Real::from_i64(flip);
                 for (cosine, sine, want) in [

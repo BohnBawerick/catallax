@@ -15,10 +15,13 @@
 pub mod boolean;
 pub(crate) mod bvh;
 pub mod decimate;
+mod faces;
 pub mod fit;
 pub(crate) mod parse;
 mod predicates;
 pub mod skin;
+
+pub use faces::PlanarFace;
 
 use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 

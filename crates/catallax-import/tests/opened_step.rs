@@ -3,6 +3,7 @@ mod common;
 
 use catallax_import::{
     ImportRefusal,
+    direct::{DirectSolid, Edit},
     numerical::StepImport,
     sha256_hex,
     tolerant::{
@@ -11,7 +12,7 @@ use catallax_import::{
     },
 };
 use catallax_numbers::{Decider, with_operation_budget};
-use catallax_recipe::{Role, StepId};
+use catallax_recipe::{Number, Pose, Role, StepId};
 use common::{BoxFixture, box_step, boxes_step, r};
 
 fn open(source: &str) -> opened::OpenedStep {
@@ -188,6 +189,84 @@ fn normal_gap_replays_from_saved_source_controls_with_approximate_history() {
                     .as_array()
                     .is_some_and(|values| !values.is_empty()))
     );
+}
+
+#[test]
+fn a_placed_opening_replays_in_its_pose_and_the_identity_changes_nothing() {
+    let mut fixture = BoxFixture::new(["2", "3", "4"]);
+    fixture.shift = Some((0, [r("0.001"), r("0"), r("0")]));
+    let source = boxes_step(&[fixture]);
+    let step = StepId::new("source").unwrap();
+    let placed = |pose: &Pose| {
+        opened::open_step_placed(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            &step,
+            Default::default(),
+            pose,
+            &mut Decider::default(),
+        )
+        .unwrap()
+    };
+    let still = open(&source);
+    let same = placed(&Pose::identity());
+    assert_eq!(history(&still), history(&same));
+    assert_eq!(checked_artifact(&still), checked_artifact(&same));
+    let text = |file: &opened::OpenedStep| serde_json::to_string(&file.saved_controls()).unwrap();
+    assert_eq!(text(&still), text(&same));
+    assert!(!text(&still).contains("pose"));
+
+    let number = |text: &str| Number::parse(text).unwrap();
+    let mut pose = Pose::identity();
+    pose.rotation = ["1", "2", "0", "3"].map(number);
+    pose.translation.0 = ["10", "1/3", "-5"].map(number);
+    let moved = placed(&pose);
+    assert_eq!(moved.bodies()[0].tier(), still.bodies()[0].tier());
+    assert_ne!(checked_artifact(&moved), checked_artifact(&still));
+    let controls = serde_json::from_str(&text(&moved)).unwrap();
+    let replayed = opened::reopen(source.as_bytes(), &controls, &step, &mut Decider::default());
+    assert_eq!(
+        checked_artifact(&moved),
+        checked_artifact(&replayed.unwrap())
+    );
+    // An edit in the placed frame is the edit in the file's own, moved.
+    let edited = |file: opened::OpenedStep| {
+        let dec = &mut Decider::default();
+        let direct = DirectSolid::from_opened(file.into(), 0, dec).unwrap();
+        let edit = Edit::OffsetFace {
+            face: direct.faces()[1].name.clone(),
+            distance_mm: r("1/2"),
+        };
+        let tolerances = Default::default();
+        let edited = direct.apply(edit, tolerances, Default::default(), dec);
+        let mut points: Vec<(String, [f64; 3])> = Vec::new();
+        for face in edited.unwrap().faces() {
+            for edge in face.loops.iter().flat_map(|l| &l.edges) {
+                let point = edge.start.point.each_ref().map(|x| x.to_f64_nearest());
+                points.push((format!("{} {}", face.name, edge.start.name), point));
+            }
+        }
+        points
+    };
+    let place = |[x, y, z]: [f64; 3]| {
+        // The matrix of the quaternion (1, 2, 0, 3), over its squared length.
+        [
+            (-4.0 * x - 6.0 * y + 12.0 * z) / 14.0 + 10.0,
+            (6.0 * x - 12.0 * y - 4.0 * z) / 14.0 + 1.0 / 3.0,
+            (12.0 * x + 4.0 * y + 6.0 * z) / 14.0 - 5.0,
+        ]
+    };
+    for ((name, before), (same, after)) in edited(still).into_iter().zip(edited(moved)) {
+        assert_eq!(name, same);
+        let want = place(before);
+        let apart = (0..3)
+            .map(|i| (want[i] - after[i]).abs())
+            .fold(0.0, f64::max);
+        assert!(apart < 1e-9, "{name}: {after:?} for {want:?}");
+    }
+    // The older reader takes no pose, so it does not drop one either.
+    let older = tolerant::reopen(source.as_bytes(), &controls, &mut Decider::default());
+    assert!(older.is_err());
 }
 
 #[test]

@@ -5,7 +5,7 @@ use catallax_import::sha256_hex;
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{Origin, Recipe, Role, StepId};
-use serde_json::json;
+use serde_json::{Value, json};
 
 type Tri = [usize; 3];
 
@@ -152,13 +152,138 @@ fn a_closed_mesh_builds_an_exact_solid_with_merged_planar_faces() {
         (1, 1, 6, 12)
     );
     assert_eq!(exact_volume(&built), q("60"));
-    let mesh = Origin {
-        step: StepId::new("scan").unwrap(),
-        role: Role::Mesh,
+    // Each face is named for its first triangle in the file.
+    let names: Vec<Vec<Origin>> = built
+        .model
+        .faces_of_body(built.result)
+        .iter()
+        .map(|face| built.model.face_origins(*face).to_vec())
+        .collect();
+    let key = |n: usize| Role::Imported {
+        key: format!("t{}", 2 * n),
     };
-    for face in built.model.faces_of_body(built.result) {
-        assert_eq!(built.model.face_origins(face), std::slice::from_ref(&mesh));
+    let named = (0..6).map(|n| {
+        vec![Origin {
+            step: StepId::new("scan").unwrap(),
+            role: key(n),
+        }]
+    });
+    assert_eq!(names, named.collect::<Vec<_>>());
+}
+
+/// The imported 30 x 40 x 50 box with `more` steps after it.
+fn build_with(more: &[Value]) -> catallax_features::Built {
+    let (points, triangles) = cuboid([0, 0, 0], [30, 40, 50], 0, false);
+    let bytes = ascii(&points, &triangles);
+    let hash = sha256_hex(&bytes);
+    let import = |id: &str, shift: &str| {
+        json!({"id": id, "op": "import_mesh", "file": {"name": "part.stl", "sha256": hash},
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": [shift, shift, shift]},
+            "scale": "1"})
+    };
+    let mut steps = vec![import("scan", "0"), import("other", "10")];
+    steps.extend(more.iter().cloned());
+    let result = &steps[steps.len() - 1]["id"];
+    let recipe = json!({"format": "catallax-recipe/5", "name": "mesh import",
+        "steps": steps, "result": result});
+    let files = ImportFiles::from([(hash.clone(), &bytes[..])]);
+    let built = evaluate_with_files(
+        &Recipe::parse(&recipe.to_string()).unwrap(),
+        &files,
+        &mut Decider::default(),
+    )
+    .unwrap_or_else(|error| panic!("{more:?}: {error}"));
+    assert!(built.model.check(built.result).is_empty(), "{more:?}");
+    built
+}
+
+/// Every step after a mesh import tells its faces apart, so a colour, a sketch
+/// or a fillet on one of them stays on it.
+#[test]
+fn each_face_keeps_a_name_of_its_own_through_every_later_step() {
+    let face = |key: &str| json!({"step": "scan", "role": {"imported": {"key": key}}});
+    let (top, side) = (face("t2"), face("t10"));
+    let moved = json!({"rotation": ["1", "0", "0", "0"], "translation": ["20", "30", "40"]});
+    let steps = [
+        (
+            7,
+            json!({"op": "fillet", "body": "scan", "radius": "3",
+            "edges": [{"between": [top, side]}]}),
+        ),
+        (
+            7,
+            json!({"op": "chamfer", "body": "scan", "distance": "3",
+            "edges": [{"between": [top, side]}]}),
+        ),
+        (
+            11,
+            json!({"op": "shell", "body": "scan", "open": [{"face": top}], "thickness": "2"}),
+        ),
+        (6, json!({"op": "offset", "body": "scan", "distance": "-2"})),
+        (26, json!({"op": "offset", "body": "scan", "distance": "2"})),
+        (
+            12,
+            json!({"op": "pattern", "body": "scan",
+            "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
+        ),
+        (
+            12,
+            json!({"op": "mirror", "body": "scan", "keep_original": true,
+            "plane": {"point": ["-10", "0", "0"], "normal": ["1", "0", "0"]}}),
+        ),
+        (
+            6,
+            json!({"op": "mesh_decimate", "body": "scan", "triangles": 12}),
+        ),
+        (
+            9,
+            json!({"op": "mesh_boolean", "kind": "subtract", "target": "scan", "tool": "other"}),
+        ),
+        (
+            9,
+            json!({"op": "boolean", "kind": "subtract", "target": "scan", "tool": "other"}),
+        ),
+        (
+            9,
+            json!({"op": "boolean", "kind": "subtract", "target": "scan", "tool": "block"}),
+        ),
+    ];
+    for (faces, mut step) in steps {
+        step["id"] = "last".into();
+        let block =
+            json!({"id": "block", "op": "block", "size": ["40", "40", "40"], "pose": moved});
+        let built = build_with(&[block, step.clone()]);
+        let found = built.model.faces_of_body(built.result);
+        let names: std::collections::HashSet<&[Origin]> = found
+            .iter()
+            .map(|face| built.model.face_origins(*face))
+            .collect();
+        assert_eq!((found.len(), names.len()), (faces, faces), "{step}");
+        assert!(!names.contains(&[][..]), "{step}");
     }
+}
+
+/// Recipes saved while a mesh had one name for its whole surface still choose
+/// what they chose: every face of the import, also through a copy.
+#[test]
+fn a_reference_to_the_whole_mesh_still_means_each_of_its_faces() {
+    let old = json!({"step": "scan", "role": "mesh"});
+    let copy = json!({"step": "two", "role": {"copy": {"instance": 1, "of": old}}});
+    let two = json!({"id": "two", "op": "pattern", "body": "scan",
+        "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}});
+    let fillet = |body: &str, edges: Value| json!({"id": "round", "op": "fillet", "body": body, "radius": "3", "edges": edges});
+    let between = |a: &Value| json!([{"between": [a, a]}]);
+    let faces = |steps: &[Value]| {
+        let built = build_with(steps);
+        built.model.faces_of_body(built.result).len()
+    };
+    // Six faces, twelve edges and eight corners.
+    assert_eq!(faces(&[fillet("scan", between(&old))]), 26);
+    assert_eq!(faces(&[two.clone(), fillet("two", between(&copy))]), 6 + 26);
+    let near = json!({"face": old, "near": ["15", "20", "50"]});
+    let shell = json!({"id": "last", "op": "shell", "body": "scan", "open": [near],
+        "thickness": "2"});
+    assert_eq!(faces(&[shell]), 11);
 }
 
 #[test]

@@ -170,6 +170,10 @@ kernel's own certified volumes are checked in
   - Work falls on 18 of the 20, by up to 58%. It rises on 455 by 0.3% and on 471
     by 4.6%: a point given by its line's parameter costs less to find and a
     little more to measure and to round for the file.
+- **Trade-off, in edit speed.** Three hole cuts of one SolidDraft edit set cost
+  629 to 790 units more, 3 to 4%. A face there lists its boundary from another
+  starting edge, and the search for a point inside it tries 52 points instead of 44.
+  In the same set the joins before them fall from about 215,000 units to 50,000.
 - **Turned faces of imported bodies.** They take the same rational turn. The
   record states how far that is from the asked angle: a few 1e-17 mm for a 10 mm
   face at 20 degrees. At 1 degree the edit refused for work and now builds.

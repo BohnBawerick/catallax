@@ -1,5 +1,16 @@
 {
   "format": "catallax-trade-offs/1",
   "release_baseline": "40693362aa7c67f278b029df28e594b3a1d5de18",
-  "entries": []
+  "entries": [
+    {
+      "cause": "more accepted work in boolean",
+      "gained": "In the same edit set the Booleans that join a boss on a shared plane fall from 212,000 to 220,000 units to 43,000 to 54,000, because curves of faces that cannot meet are left out. Total work of commands 17 and 18 falls, and no answer changes.",
+      "gained_parts": 5,
+      "lost": "Three later hole cuts cost 629 to 790 units more, about 3 to 4 percent of 20,000.",
+      "lost_parts": [
+        "edit/references"
+      ],
+      "why": "Leaving out those curves makes some faces list their boundary from another starting edge. The search for a point inside a face starts from its first edge, and in these three cuts it tries 52 points instead of 44. Which edge comes first is arbitrary, so other faces gain by the same amount. Winning it back needs a search that does not depend on the order of edges."
+    }
+  ]
 }

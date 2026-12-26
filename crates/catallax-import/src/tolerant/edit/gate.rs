@@ -1324,6 +1324,18 @@ pub(super) fn judge(
     result: Option<&Solid>,
     dec: &mut Decider,
 ) -> Result<(Judged, Option<Kept>), Refusal> {
+    let (judged, kept, _) = judge_read(inputs, kind, result, dec)?;
+    Ok((judged, kept))
+}
+
+/// [`judge`], and the body as it was read back from the written bytes, for
+/// what else is to be asked of the file.
+pub(super) fn judge_read(
+    inputs: &[&Solid],
+    kind: Kind,
+    result: Option<&Solid>,
+    dec: &mut Decider,
+) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
     let mut judged = Judged::default();
     let mut kept = None;
     let back = match result {
@@ -1391,13 +1403,14 @@ pub(super) fn judge(
     let fresh: Vec<usize> = (0..whose.len())
         .filter(|face| whose[*face].is_none())
         .collect();
-    let back = read.as_ref().map(|read| Back {
+    let given = read.as_ref().map(|read| Back {
         read,
         of: &of,
         fresh: &fresh,
     });
-    membership(&reads, kind, back, &mut judged, dec)?;
-    Ok((judged, kept))
+    membership(&reads, kind, given, &mut judged, dec)?;
+    drop(read);
+    Ok((judged, kept, back))
 }
 
 /// Writes a body and judges the written file against the body itself: for a

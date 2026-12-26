@@ -303,8 +303,14 @@ impl EditSolid {
             kept: None,
         };
         // A round or a bevel is judged as it is written, as a Boolean's
-        // result is: the faces it made, and every solid of the file.
-        let (_, kept) = gate::judge(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
+        // result is: the faces it made, and every solid of the file. And the
+        // body read back from the written bytes is held to what such a step
+        // may change: nothing outside the wedges of the chosen edges.
+        let (_, kept, back) =
+            gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
+        if let Some(back) = &back {
+            blend::within(&self.solid, selection, blend, ordered, back, dec)?;
+        }
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
     }

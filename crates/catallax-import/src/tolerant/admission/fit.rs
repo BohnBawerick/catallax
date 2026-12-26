@@ -4,7 +4,9 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Rational};
 use catallax_topology::numerical as n;
 
-use crate::geometry_source::{AngleUnit, Curve as SourceCurve, Geometry, ParsedStep, Topology};
+use crate::geometry_source::{
+    AngleUnit, Curve as SourceCurve, Geometry, ParsedStep, Topology, rules,
+};
 use crate::{Curve, Placement, Surface};
 
 use super::super::native::{
@@ -850,7 +852,7 @@ fn closed_surface_samples(
     tolerance: &mut Accumulator,
     dec: &mut Decider,
 ) -> Result<(usize, [[f64; 2]; 2]), Error> {
-    use crate::geometry_source::{Surface as SourceSurface, rules};
+    use crate::geometry_source::Surface as SourceSurface;
     let turn = surface.angular_period();
     // What a parameter the charts do not limit runs over.
     let (carrier, _) = context.parsed.surface_inside(entity, |_| true, dec)?;
@@ -948,7 +950,7 @@ fn pcurves(
     surface: u64,
     dec: &mut Decider,
 ) -> Result<Vec<u64>, Error> {
-    for _ in 0..=crate::geometry_source::rules::NESTED {
+    for _ in 0..=rules::NESTED {
         match context.parsed.geometry(curve, dec)? {
             Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, _, _)) => {
                 let mut result = Vec::new();
@@ -1009,9 +1011,106 @@ impl FaceCopy {
     }
 }
 
+/// For each parameter of a surface, what a loop's copies are moved by to lie
+/// between the limits given with it ([`loop_turns`]).
+type Turns = [Option<(f64, [f64; 2])>; 2];
+
+/// The u/v of a copy between the surface's limits. On the seam it stays on the
+/// side the loop comes from.
+fn moved(mut uv: [f64; 2], turns: Turns, previous: Option<NativeLocation>) -> [f64; 2] {
+    for (axis, turns) in turns.into_iter().enumerate() {
+        let Some((by, [low, high])) = turns else {
+            continue;
+        };
+        let width = high - low;
+        let place = |t: f64| rules::same_place([low, high], t, width);
+        uv[axis] = match previous.map(|location| location.parameters[axis]) {
+            None => place(uv[axis] + by),
+            Some(from) => {
+                let there = place(uv[axis]);
+                let seam = rules::ONE_POINT * width;
+                if there - low > seam && high - there > seam {
+                    there
+                } else if from - low < high - from {
+                    low
+                } else {
+                    high
+                }
+            }
+        };
+    }
+    uv
+}
+
+/// What to add to the u/v copies of a loop on a spline that closes, where the
+/// file counts them on another turn than the spline's own
+/// ([`rules::same_place`]). The spline starts and ends in one place, so a copy
+/// along its seam does not say on which side it lies. The first copy off the
+/// seam says it for the whole loop. `used` counts the uses of each edge in the
+/// face's loops before this one.
+fn loop_turns(
+    context: &mut Context<'_>,
+    surface: Option<(u64, &NativeSurface)>,
+    uses: &[super::super::TolerantUse],
+    edges: &[Option<EdgeSamples>],
+    mut used: BTreeMap<usize, usize>,
+    dec: &mut Decider,
+) -> Result<Turns, Error> {
+    let Some((entity, surface)) = surface else {
+        return Ok([None; 2]);
+    };
+    let limits = surface.unturned_limits();
+    let mut turns: Turns = [None; 2];
+    let mut told = limits.map(|limits| limits.is_none());
+    for usage in uses {
+        if told == [true; 2] {
+            break;
+        }
+        let edge = edges[usage.edge].as_ref().expect("active source edge");
+        let occurrence = used.entry(usage.edge).or_default();
+        *occurrence += 1;
+        let occurrence = *occurrence - 1;
+        let Some(curve) = edge.source_curve else {
+            continue;
+        };
+        let copies = match pcurves(context, curve, entity, dec) {
+            Ok(copies) => copies,
+            Err(error) if super::super::native::control(&error) => return Err(error),
+            Err(_) => continue,
+        };
+        let Some(copy) = copies.get(occurrence % copies.len().max(1)) else {
+            continue;
+        };
+        let Some(copy) = context.pcurve(*copy, dec)? else {
+            continue;
+        };
+        let Some(uv) = copy.hint(edge.points[STATIONS / 2].0.parameters[0], dec)? else {
+            continue;
+        };
+        for axis in 0..2 {
+            let Some([low, high]) = limits[axis].filter(|_| !told[axis]) else {
+                continue;
+            };
+            let width = high - low;
+            let there = rules::same_place([low, high], uv[axis], width);
+            let seam = rules::ONE_POINT * width;
+            if there - low <= seam || high - there <= seam {
+                continue;
+            }
+            told[axis] = true;
+            let away = ((there - uv[axis]) / width).round();
+            if away != 0.0 && surface.closes(axis, dec)? {
+                turns[axis] = Some((away * width, [low, high]));
+            }
+        }
+    }
+    Ok(turns)
+}
+
 fn pcurve_seed(
     surface: &NativeSurface,
     pcurve: Option<&FaceCopy>,
+    turns: Turns,
     parameter: f64,
     previous: Option<NativeLocation>,
     dec: &mut Decider,
@@ -1023,6 +1122,7 @@ fn pcurve_seed(
     else {
         return Ok(previous);
     };
+    let uv = moved(uv, turns, previous);
     let uv = surface.align_parameters(uv, previous.map(|location| location.parameters));
     Ok(surface.location(uv).ok().or(previous))
 }
@@ -1259,6 +1359,14 @@ pub(super) fn check_body(
                     sample_count += 1;
                     converged_count += usize::from(projection.converged);
                 }
+                let turns = loop_turns(
+                    context,
+                    surface_entity.zip(surface.as_deref()),
+                    &boundary.edges,
+                    &edges,
+                    repeated.clone(),
+                    dec,
+                )?;
                 for (use_index, usage) in boundary.edges.iter().enumerate() {
                     let edge = edges[usage.edge].as_ref().expect("active source edge");
                     let [start, end] = body.edges[usage.edge].vertices;
@@ -1352,7 +1460,7 @@ pub(super) fn check_body(
                                 Some(curve) => {
                                     let sampled = curve.sample(curve_location.parameters[0], dec);
                                     let uv = match sampled {
-                                        Ok(uv) => uv,
+                                        Ok(uv) => moved(uv, turns, previous),
                                         Err(error) if super::super::native::control(&error) => {
                                             return Err(error);
                                         }
@@ -1376,6 +1484,7 @@ pub(super) fn check_body(
                                 Some(surface) => pcurve_seed(
                                     surface,
                                     pcurve.as_ref(),
+                                    turns,
                                     curve_location.parameters[0],
                                     previous,
                                     dec,
@@ -1487,8 +1596,9 @@ pub(super) fn check_body(
                                         .as_ref()
                                         .expect("retained trace")
                                         .sample(curve_location.parameters[0], dec)?;
+                                    let uv = moved(uv, turns, previous);
                                     let surface = surface.as_ref().expect("source pcurve surface");
-                                    if surface.periods().into_iter().enumerate().any(
+                                    if surface.turns().into_iter().enumerate().any(
                                         |(axis, period)| {
                                             period.is_some_and(|period| {
                                                 ((projection.location.parameters[axis] - uv[axis])
@@ -1899,6 +2009,14 @@ pub(super) fn check_recorded_body(
             let mut written_uv: Vec<Vec<[f64; 2]>> = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous: Option<NativeLocation> = None;
+                let turns = loop_turns(
+                    context,
+                    surface_entity.zip(surface.as_deref()),
+                    &boundary.edges,
+                    &edges,
+                    repeated.clone(),
+                    dec,
+                )?;
                 for (use_index, usage) in boundary.edges.iter().enumerate() {
                     let edge = edges[usage.edge].as_ref().expect("active source edge");
                     let associated = match (edge.source_curve, surface_entity) {
@@ -1939,7 +2057,8 @@ pub(super) fn check_recorded_body(
                             // A plane's u and v are its own coordinates of
                             // the edge's point.
                             (Some(plane), _, _) => plane.project(target).location,
-                            (None, Some(surface), Some((written, moved))) => {
+                            (None, Some(surface), Some((as_file, moved))) => {
+                                let written = self::moved(as_file, turns, previous);
                                 if moved > 0.0 {
                                     // The end was placed on the 3D curve from
                                     // its vertex, and a vertex is held to its
@@ -1961,7 +2080,7 @@ pub(super) fn check_recorded_body(
                                         ));
                                     }
                                 }
-                                as_written.push(written);
+                                as_written.push(as_file);
                                 let aligned = surface.align_parameters(
                                     written,
                                     previous.map(|location| location.parameters),

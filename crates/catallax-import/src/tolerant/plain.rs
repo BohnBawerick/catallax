@@ -360,16 +360,13 @@ impl PlainCurve {
     }
     /// A whole turn, unless a trim leaves less of it.
     pub(super) fn period(&self) -> Option<f64> {
-        if self.run.is_some() {
-            return None;
-        }
-        self.turn()
+        self.turn().filter(|_| self.arc().is_none())
     }
     /// A whole turn of the curve a trim is of.
     fn turn(&self) -> Option<f64> {
         match &self.form {
             CurveForm::Ellipse(..) => Some(std::f64::consts::TAU / self.angle),
-            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.period(),
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.turn(),
             _ => None,
         }
     }
@@ -861,6 +858,16 @@ impl PlainSurface {
             SurfaceForm::Revolution(curve, ..) => [turn, curve.period()],
             SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.periods(),
             SurfaceForm::Plane(_) | SurfaceForm::Spline(..) | SurfaceForm::Patches(_) => [None; 2],
+        }
+    }
+    /// A whole turn of each parameter that counts angles, also where the
+    /// surface has only part of it.
+    fn turns(&self) -> [Option<f64>; 2] {
+        match &self.form {
+            SurfaceForm::Extrusion(curve, _) => [curve.turn(), None],
+            SurfaceForm::Revolution(curve, ..) => [self.periods()[0], curve.turn()],
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.turns(),
+            _ => self.periods(),
         }
     }
     /// The part of its profile's turn a swept surface has.
@@ -1755,7 +1762,7 @@ impl<'a> PlainReader<'a> {
                 };
                 // Of a curve that does not repeat, the trim says nothing its
                 // use does not.
-                if let Some(turn) = curve.period() {
+                if let Some(turn) = curve.turn() {
                     let run = match self.trimmed(&curve, &ends, preference, same_sense, dec) {
                         Ok(run) => run.map(|end| end.to_f64_nearest()),
                         Err(error) if control(&error) => return Err(error),
@@ -1764,8 +1771,17 @@ impl<'a> PlainReader<'a> {
                     // Its low end in the first turn, where readers begin.
                     let first = (run[0].min(run[1]) / turn).floor() * turn;
                     let (low, high) = (run[0].min(run[1]) - first, run[0].max(run[1]) - first);
-                    curve.run =
-                        (high - low < turn * (1.0 - rules::ONE_POINT)).then_some([low, high]);
+                    let run = (high - low < turn * (1.0 - rules::ONE_POINT)).then_some([low, high]);
+                    // A trim of an arc leaves part of the arc.
+                    curve.run = match (curve.arc(), run) {
+                        (Some(arc), Some(run)) => {
+                            let part = run.map(|end| rules::same_place(arc, end, turn));
+                            let inside =
+                                arc[0] <= part[0] && part[0] < part[1] && part[1] <= arc[1];
+                            Some(if inside { part } else { arc })
+                        }
+                        (arc, run) => arc.or(run),
+                    };
                 }
                 curve.back ^= !same_sense;
                 return Ok(Some(curve));

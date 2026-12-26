@@ -767,9 +767,13 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         // A line that ends at a pole would be a seam there: one edge used
         // twice, with two curves in the parameters that a file does not tell
         // apart, and at a pole a reader has nothing to tell them by. So the
-        // face is cut along a second line half a turn on. The two lines
-        // part it in two, each line is an edge of both parts, used once by
-        // each, and no part has a seam.
+        // face is cut along two more lines, a third of a turn on and two
+        // thirds. The lines part it in three, each line is an edge of two
+        // parts, used once by each, and no part has a seam. Three and not
+        // two: along the side of the parameters that is the pole, a part
+        // then spans less than half a turn, and a reader that has only the
+        // two ends of that side takes the shorter way between them.
+        // OpenCASCADE took the other way for one of two halves.
         let polar = !first.ring
             && first
                 .stretches
@@ -781,17 +785,19 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 Surface::Patch(patch) => patch.domain()[way][0],
                 _ => 0.0,
             };
-            for part in [0.5, 0.47, 0.53, 0.44, 0.56, 0.41, 0.59] {
-                let value = low + (value - low + part * turn).rem_euclid(turn);
-                let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
-                    continue;
-                };
-                if found.iter().any(|c| c.corner.is_some()) {
-                    continue;
-                }
-                if let Ok(Some(second)) = line(value, found) {
-                    out.push(second);
-                    break;
+            for third in [1.0 / 3.0, 2.0 / 3.0] {
+                for off in [0.0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06] {
+                    let value = low + (value - low + (third + off) * turn).rem_euclid(turn);
+                    let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
+                        continue;
+                    };
+                    if found.iter().any(|c| c.corner.is_some()) {
+                        continue;
+                    }
+                    if let Ok(Some(next)) = line(value, found) {
+                        out.push(next);
+                        break;
+                    }
                 }
             }
         }
@@ -1006,7 +1012,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
         );
     }
     // The lines cut across each face before, by their edges.
-    let mut lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut lines: BTreeMap<usize, Vec<(f64, usize)>> = BTreeMap::new();
     for plan in plans {
         let corner_of = |c: &Crossing| -> usize {
             c.corner.unwrap_or_else(|| {
@@ -1103,31 +1109,72 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 forward: false,
             });
             given.extend([back, on]);
-            // Where this line and one cut before it end at one pole, they
-            // are two halves of one line through it. A use that arrives
-            // there along the one goes on along the other, so that the two
-            // lines part the face.
-            let Some(earlier) = lines.get(&face) else {
-                continue;
-            };
-            for end in 0..2 {
-                let pole = solid.edges[*s].ends[end];
-                if shape.pole_at(solid.vertices[pole].p).is_none() {
+        }
+        // Where lines cut before and these end at one pole, a use that
+        // arrives there along one line goes on along the next line round the
+        // pole, the way a boundary goes along the side of the parameters
+        // that is the pole: with the face on its left. So the lines part
+        // the face.
+        let all: Vec<(f64, usize)> = lines
+            .get(&face)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(seams.iter().map(|s| (plan.value, *s)))
+            .collect();
+        if lines.contains_key(&face) {
+            let sign = if solid.faces[face].same { 1.0 } else { -1.0 };
+            let fixed = 1 - plan.way;
+            let mut poles: Vec<usize> = seams
+                .iter()
+                .flat_map(|s| solid.edges[*s].ends)
+                .filter(|v| shape.pole_at(solid.vertices[*v].p).is_some())
+                .collect();
+            poles.sort_unstable();
+            poles.dedup();
+            for pole in poles {
+                // Each line that ends here: its value, whether the pole is
+                // at the top of it, the use that arrives and the one that
+                // leaves.
+                let mut here: Vec<(f64, bool, usize, usize)> = Vec::new();
+                for (value, edge) in &all {
+                    let Some(end) = solid.edges[*edge].ends.iter().position(|v| *v == pole) else {
+                        continue;
+                    };
+                    let find = |forward: bool| {
+                        uses.iter()
+                            .position(|u| u.edge == *edge && u.forward == forward)
+                    };
+                    let (Some(on), Some(back)) = (find(true), find(false)) else {
+                        continue;
+                    };
+                    here.push(if end == 1 {
+                        (*value, true, on, back)
+                    } else {
+                        (*value, false, back, on)
+                    });
+                }
+                here.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let count = here.len();
+                if count < 2 {
                     continue;
                 }
-                let (arrives, leaves) = if end == 1 { (on, back) } else { (back, on) };
-                let other = |which: usize| {
-                    (0..on).find(|i| {
-                        earlier.contains(&uses[*i].edge) && solid.run(uses[*i])[which] == pole
-                    })
-                };
-                if let (Some(arrived), Some(left)) = (other(1), other(0)) {
-                    given[arrives] = left;
-                    given[arrived] = leaves;
+                for k in 0..count {
+                    let top = here[k].1;
+                    let way = sign * if (fixed == 1) == top { -1.0 } else { 1.0 };
+                    let next = if way > 0.0 {
+                        (k + 1) % count
+                    } else {
+                        (k + count - 1) % count
+                    };
+                    given[here[k].2] = here[next].3;
                 }
             }
         }
-        lines.entry(face).or_default().extend(seams.iter().copied());
+        lines
+            .entry(face)
+            .or_default()
+            .extend(seams.iter().map(|s| (plan.value, *s)));
         let loops = walks(solid, face, &uses, &given, &shape)?;
         // A corner that is now on a boundary is no boundary of its own.
         let on: Vec<usize> = loops

@@ -421,6 +421,29 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
 }
 
 #[test]
+fn a_form_builds_in_all_request_forms() {
+    let dir = std::env::temp_dir().join(format!("catallax-form-{}", std::process::id()));
+    let cage: Value = serde_json::from_str(include_str!(
+        "../../catallax-features/tests/fixtures/forms/palm-stone.json"
+    ))
+    .unwrap();
+    let recipe = json!({"format":"catallax-recipe/6","name":"palm stone","result":"stone",
+        "steps":[{"id":"stone","op":"form","cage":cage}]});
+    for problem in [
+        recipe.clone(),
+        json!({"format":"catallax-step/1","recipe":recipe}),
+        json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"0.001"}),
+    ] {
+        let response = answer_recipe(problem, &dir, 100_000_000);
+        let manifest = &response["manifest"];
+        assert_eq!(manifest["status"], "answered", "{manifest}");
+        assert_eq!(manifest["result"]["faces"], 6);
+        assert!(dir.join("answer.step").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn standalone_sweep_refuses_extra_envelope_controls() {
     let dir = std::env::temp_dir().join(format!("catallax-verify-sweep-{}", std::process::id()));
     let definition = json!({

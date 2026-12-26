@@ -2,9 +2,11 @@
 //! Peters' construction in numpy, with three refinements of every face and
 //! six Gauss points a piece.
 
-use catallax_features::form::{form_cage, form_crossing, form_surface};
-use catallax_numbers::Rational;
-use catallax_recipe::Cage;
+use catallax_features::BuildError;
+use catallax_features::form::{form_cage, form_crossing, form_solid, form_surface};
+use catallax_import::{sha256_hex, tolerant::opened};
+use catallax_numbers::{DEFAULT_WORK, Decider, Rational, with_operation_budget};
+use catallax_recipe::{Cage, Role, StepId};
 use catallax_shapes::form::FormLayout;
 
 mod form_cages;
@@ -92,16 +94,8 @@ fn drawn_faces_hold_the_worked_volumes_and_join_smoothly() {
     }
 }
 
-#[test]
-fn a_form_that_runs_through_itself_names_both_faces() {
-    let crossing = |cage: &Cage| {
-        let legal = form_cage(cage).unwrap();
-        form_crossing(&legal, &form_surface(cage).unwrap())
-    };
-    for (name, cage, _) in cages() {
-        assert_eq!(crossing(&cage), None, "{name}");
-    }
-    // The end of the box pushed in and out through its other end.
+/// A box with one end pushed in and out through the other.
+fn pushed_through() -> Cage {
     let mut through = boxed([2, 2, 6]);
     for p in &mut through.points {
         if p.0[2].value() == &60.into() {
@@ -112,11 +106,34 @@ fn a_form_that_runs_through_itself_names_both_faces() {
             p.0[2] = (-30).into();
         }
     }
+    through
+}
+
+#[test]
+fn a_form_that_runs_through_itself_names_both_faces() {
+    let crossing = |cage: &Cage| {
+        let legal = form_cage(cage).unwrap();
+        form_crossing(&legal, &form_surface(cage).unwrap())
+    };
+    for (name, cage, _) in cages() {
+        assert_eq!(crossing(&cage), None, "{name}");
+    }
+    let through = pushed_through();
     let fault = crossing(&through).unwrap();
     assert_eq!(fault.code, "form.crosses-itself");
     let [a, b] = fault.faces[..] else {
         panic!("{fault:?}")
     };
+    let Err(BuildError::Geometry { refusal, .. }) = form_solid(&through, &mut Decider::default())
+    else {
+        panic!("a form that runs through itself made a solid")
+    };
+    assert_eq!(refusal.code, "form.crosses-itself");
+    assert!(
+        refusal
+            .detail
+            .starts_with(&format!("faces {a} and {b} of the form"))
+    );
     // One of them is at the end that is pierced, the other on the way in.
     let place = |id: u64| through.face_ids.iter().position(|own| *own == id).unwrap();
     let heights =
@@ -195,6 +212,82 @@ fn the_solid_has_the_faces_that_were_drawn() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
+    for (name, cage, _) in cages()
+        .into_iter()
+        .filter(|(_, cage, _)| cage.faces.len() < 100)
+    {
+        let within = |what: &str, work: catallax_numbers::OperationWork| {
+            assert!(!work.exhausted, "{name}: {what} {work:?}");
+        };
+        let (solid, work) =
+            with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
+        within("build", work);
+        let solid = solid.unwrap();
+        // One closed ball: a vertex, an edge and a face for each of the cage's.
+        let legal = form_cage(&cage).unwrap();
+        let counts = solid.body().counts();
+        assert_eq!(
+            (
+                counts.lumps,
+                counts.shells,
+                counts.vertices,
+                counts.edges,
+                counts.faces
+            ),
+            (
+                1,
+                1,
+                cage.points.len(),
+                legal.edges().len(),
+                cage.faces.len()
+            ),
+            "{name}"
+        );
+        let mut named: Vec<u64> = solid
+            .face_origins()
+            .values()
+            .map(|origins| match &origins[..] {
+                [origin] => match origin.role {
+                    Role::Form { face } => face,
+                    _ => panic!("{name}: {origin:?}"),
+                },
+                _ => panic!("{name}: {origins:?}"),
+            })
+            .collect();
+        named.sort_unstable();
+        assert_eq!(named, cage.face_ids, "{name}");
+
+        let (file, work) = with_operation_budget(DEFAULT_WORK, || {
+            catallax_step::numerical::build(
+                solid.body(),
+                &Default::default(),
+                &mut Decider::default(),
+            )
+        });
+        within("write", work);
+        let file = file.unwrap();
+        let opened = opened::open_step(
+            file.bytes(),
+            &sha256_hex(file.bytes()),
+            &StepId::new("again").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let [body] = opened.bodies() else {
+            panic!("{name}: {} bodies", opened.bodies().len())
+        };
+        assert_ne!(
+            body.tier(),
+            opened::Tier::SurfaceBody,
+            "{name}: {:?}",
+            body.refusal()
+        );
     }
 }
 

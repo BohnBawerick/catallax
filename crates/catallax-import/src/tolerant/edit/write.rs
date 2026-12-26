@@ -12,7 +12,6 @@ use super::geom::{
 use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
 
-/// The bytes, and the ADVANCED_FACE written for each face.
 /// How the path of a use goes on from a pole, where the parameter that goes
 /// round has no value: along the shrunk side with the face on its left
 /// ([`super::outline::flat`]).
@@ -27,9 +26,13 @@ struct Round {
     whole: bool,
 }
 
+/// The bytes, and the ADVANCED_FACE written for each face. A face that lies
+/// in separate parts is written as a face for each.
 pub(crate) struct Written {
     pub bytes: Vec<u8>,
     pub faces: Vec<u64>,
+    /// The face of the solid that each face written is, or is a part of.
+    pub sources: Vec<usize>,
     /// The edges and u/v curves as they were written.
     pub known: Known,
 }
@@ -844,7 +847,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     solid.part_closed();
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
-    super::outline::close(&mut solid, dec)?;
+    let sources = super::outline::close(&mut solid, dec)?;
     let solid = in_first_turn(&solid);
     let solid = &solid;
     let shells = solid.shells();
@@ -1067,6 +1070,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     Ok(Written {
         bytes: out.text.into_bytes(),
         faces,
+        sources,
         known,
     })
 }

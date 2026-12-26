@@ -374,8 +374,8 @@ impl EditSolid {
         let origins = written
             .faces
             .iter()
-            .zip(&self.solid.faces)
-            .map(|(id, face)| (format!("#{id}"), face.origins.clone()))
+            .zip(&written.sources)
+            .map(|(id, face)| (format!("#{id}"), self.solid.faces[*face].origins.clone()))
             .collect();
         Ok(Published {
             opened,

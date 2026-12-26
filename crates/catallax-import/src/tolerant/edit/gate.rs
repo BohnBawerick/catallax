@@ -675,11 +675,11 @@ pub(super) fn judge(
             let carried = carried(&written.bytes, inputs, dec)?;
             let (back, names, opened) = read_back(&written.bytes, &written.known, &carried, dec)?;
             kept = Some(opened);
-            if back.faces.len() != result.faces.len() {
+            if back.faces.len() != written.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
                     back.faces.len(),
-                    result.faces.len()
+                    written.faces.len()
                 )));
             }
             // Which of the faces read are an input's own. Where the faces

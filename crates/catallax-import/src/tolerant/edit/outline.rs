@@ -22,7 +22,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::geom::{Patch, Surface, Uv, V, dist, mul, on_axis};
+use super::geom::{Patch, Surface, Uv, V, dist, mul, norm, on_axis, sub};
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// How a surface's parameters close: the period of each that comes back to
@@ -761,47 +761,171 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
     Ok(out)
 }
 
-/// The pass of a face's boundaries through a corner that a line leaving the
-/// corner along "way" goes between: the place of the use that arrives.
-fn pass(solid: &Solid, face: usize, corner: usize, way: V) -> Option<(f64, (usize, usize))> {
-    let f = &solid.faces[face];
-    let at = solid.vertices[corner].p;
-    let n = {
-        let n = f.surface.foot(at, None).normal;
-        if f.same { n } else { mul(n, -1.0) }
-    };
-    let leaving = |u: Use, arrives: bool| -> Option<V> {
-        let e = &solid.edges[u.edge];
-        // The end of the edge that is at the corner on this use.
-        let end = if u.forward == arrives { 1 } else { 0 };
-        let t = e.range[end];
-        let d = e.curve.tangent(t)?;
-        // Away from the corner along the edge.
-        Some(tangential(mul(d, if end == 1 { -1.0 } else { 1.0 }), n))
-    };
-    let full = std::f64::consts::TAU;
-    let mut best: Option<(f64, (usize, usize))> = None;
-    for (r, row) in f.loops.iter().enumerate() {
-        for (k, u) in row.iter().enumerate() {
-            if solid.run(*u)[1] != corner {
-                continue;
-            }
-            let next = row[(k + 1) % row.len()];
-            let (Some(back), Some(on)) = (leaving(*u, true), leaving(next, false)) else {
-                continue;
-            };
-            // The face lies from the way on, anticlockwise, to the way back.
-            let wide = {
-                let a = turn(n, on, back).rem_euclid(full);
-                if a <= 1e-12 { full } else { a }
-            };
-            let own = turn(n, on, tangential(way, n)).rem_euclid(full);
-            if own < wide && best.is_none_or(|b| own < b.0) {
-                best = Some((own, (r, k)));
+/// The way a use sets off from a corner, or the way back along one that
+/// arrives there: from the edge's end to the first point of the edge that is
+/// "reach" from it, in the plane the face touches at the corner. Edges that
+/// leave a corner along one direction, as two circles that touch do, are told
+/// apart at that distance, where they have parted.
+fn heading(solid: &Solid, n: V, u: Use, arrives: bool, reach: f64) -> Option<V> {
+    let e = &solid.edges[u.edge];
+    // The end of the edge that is at the corner on this use.
+    let end = usize::from(u.forward == arrives);
+    let (at, far) = (e.range[end], e.range[1 - end]);
+    let from = e.curve.point(at);
+    let (mut low, mut high) = (at, at + 0.25 * (far - at));
+    if dist(e.curve.point(high), from) > reach {
+        for _ in 0..48 {
+            let middle = 0.5 * (low + high);
+            if dist(e.curve.point(middle), from) > reach {
+                high = middle;
+            } else {
+                low = middle;
             }
         }
     }
-    best
+    let d = tangential(sub(e.curve.point(high), from), n);
+    (norm(d) > 0.0).then_some(d)
+}
+
+/// Whether two uses are of one line travelled both ways: one edge, or two
+/// edges with one curve between the same two corners, as a face has where
+/// another touches it along a line.
+fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
+    if a.edge == b.edge {
+        return a.forward != b.forward;
+    }
+    let (e, o) = (&solid.edges[a.edge], &solid.edges[b.edge]);
+    let same = |v: usize, w: usize| {
+        let (v, w) = (&solid.vertices[v], &solid.vertices[w]);
+        dist(v.p, w.p) <= v.tol + w.tol + JOIN
+    };
+    let (from, to) = (solid.run(a), solid.run(b));
+    *e.curve == *o.curve && same(from[0], to[1]) && same(from[1], to[0])
+}
+
+/// The boundaries of a face from its uses alone.
+///
+/// After a use that arrives at a corner comes the use that leaves the corner
+/// next clockwise from the way back, seen with the face's normal up. Nothing
+/// of the boundary then lies between the two, and the face is on the left of
+/// both. This is the order of the edges round a vertex that Hoffmann gives
+/// ("Geometric and Solid Modeling", 1989, chapter 4) and the rule of
+/// OpenCASCADE's "BOPAlgo_WireSplitter". Each corner pairs its arrivals with
+/// its departures by itself, so a boundary is what the corners make it and not
+/// what a step before happened to trace.
+///
+/// At a pole the angle round the corner has no value on the surface, and a
+/// use is followed by the one "given" for it: a seam turns back there.
+fn walks(
+    solid: &Solid,
+    face: usize,
+    uses: &[Use],
+    given: &[usize],
+    shape: &Shape,
+) -> Result<Vec<Vec<Use>>, Refusal> {
+    let f = &solid.faces[face];
+    let full = std::f64::consts::TAU;
+    let mut next: Vec<Option<usize>> = vec![None; uses.len()];
+    let mut corners: Vec<usize> = uses.iter().map(|u| solid.run(*u)[1]).collect();
+    corners.sort_unstable();
+    corners.dedup();
+    for corner in corners {
+        let at = solid.vertices[corner].p;
+        let arrive: Vec<usize> = (0..uses.len())
+            .filter(|i| solid.run(uses[*i])[1] == corner)
+            .collect();
+        let leave: Vec<usize> = (0..uses.len())
+            .filter(|i| solid.run(uses[*i])[0] == corner)
+            .collect();
+        if arrive.len() != leave.len() {
+            return Err(untraced("the boundaries of a face do not close", at));
+        }
+        if let [a] = arrive[..] {
+            next[a] = Some(leave[0]);
+            continue;
+        }
+        if shape.pole_at(at).is_some() {
+            for a in arrive {
+                next[a] = Some(given[a]);
+            }
+            continue;
+        }
+        let n = {
+            let n = f.surface.foot(at, None).normal;
+            if f.same { n } else { mul(n, -1.0) }
+        };
+        let reach = arrive
+            .iter()
+            .chain(&leave)
+            .map(|i| {
+                let e = &solid.edges[uses[*i].edge];
+                e.curve.length(e.range) / 8.0
+            })
+            .fold(f64::INFINITY, f64::min);
+        let lost = || untraced("an edge of a face has no direction at its corner", at);
+        let mut on: Vec<V> = Vec::with_capacity(leave.len());
+        for l in &leave {
+            on.push(heading(solid, n, uses[*l], false, reach).ok_or_else(lost)?);
+        }
+        let mut taken = vec![false; leave.len()];
+        for a in arrive {
+            let back = heading(solid, n, uses[a], true, reach).ok_or_else(lost)?;
+            // The face lies from the way on, anticlockwise, to the way back.
+            let mut best: Option<(f64, usize)> = None;
+            let mut second = f64::INFINITY;
+            for (k, l) in leave.iter().enumerate() {
+                let mut wide = turn(n, on[k], back).rem_euclid(full);
+                if wide <= 1e-9 || wide >= full - 1e-9 {
+                    if !both_ways(solid, uses[a], uses[*l]) {
+                        return Err(untraced(
+                            "two boundaries of a face leave a corner along each other",
+                            at,
+                        ));
+                    }
+                    // A line travelled both ways is turned back along last.
+                    wide = full;
+                }
+                match best {
+                    Some((least, _)) if wide >= least => second = second.min(wide),
+                    _ => {
+                        second = best.map_or(second, |b| b.0);
+                        best = Some((wide, k));
+                    }
+                }
+            }
+            let (least, k) = best.expect("a corner with departures");
+            if second - least <= 1e-9 || taken[k] {
+                return Err(untraced(
+                    "two boundaries of a face leave a corner along each other",
+                    at,
+                ));
+            }
+            taken[k] = true;
+            next[a] = Some(leave[k]);
+        }
+    }
+    let mut done = vec![false; uses.len()];
+    let mut loops: Vec<Vec<Use>> = Vec::new();
+    for first in 0..uses.len() {
+        if done[first] {
+            continue;
+        }
+        let mut row = Vec::new();
+        let mut at = first;
+        while !done[at] {
+            done[at] = true;
+            row.push(uses[at]);
+            at = next[at].expect("every use arrives at a corner");
+        }
+        if at != first {
+            return Err(untraced(
+                "the boundaries of a face do not close",
+                solid.vertices[solid.run(uses[first])[0]].p,
+            ));
+        }
+        loops.push(row);
+    }
+    Ok(loops)
 }
 
 /// Cuts the faces open as planned.
@@ -888,7 +1012,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 }
             }
         };
-        let mut seams: Vec<(usize, [bool; 2])> = Vec::new();
+        let mut seams: Vec<usize> = Vec::new();
         if plan.ring {
             let turn = Shape::of(&plan.surface).periods[1 - plan.way].expect("a line that closes");
             let v = corner_at(solid, None, 0.0);
@@ -915,28 +1039,19 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 ends,
                 tol: 0.0,
             });
-            seams.push((
-                solid.edges.len() - 1,
-                [stretch.ends[0].is_none(), stretch.ends[1].is_none()],
-            ));
+            seams.push(solid.edges.len() - 1);
         }
-        // The boundaries as a table of what follows each use, with each seam
-        // put in between the use that arrives at its end and the one that
-        // leaves.
+        // Every use of the face, the seams' among them, and what follows each
+        // at a pole: the next of its boundary, and a seam turns back.
         let rows = solid.faces[face].loops.clone();
         let mut uses: Vec<Use> = rows.iter().flatten().copied().collect();
-        let mut next: Vec<usize> = Vec::with_capacity(uses.len());
+        let mut given: Vec<usize> = Vec::with_capacity(uses.len() + 2 * seams.len());
         let mut start = 0;
         for row in &rows {
-            next.extend((0..row.len()).map(|k| start + (k + 1) % row.len()));
+            given.extend((0..row.len()).map(|k| start + (k + 1) % row.len()));
             start += row.len();
         }
-        let place = |r: usize, k: usize| rows[..r].iter().map(Vec::len).sum::<usize>() + k;
-        // Where each seam end goes in: after which use, at what angle from
-        // the use that leaves, and the seam's own two uses there.
-        let mut joins: Vec<(usize, f64, usize, usize)> = Vec::new();
-        for (s, at_pole) in &seams {
-            let e = solid.edges[*s].clone();
+        for s in &seams {
             let (on, back) = (uses.len(), uses.len() + 1);
             uses.push(Use {
                 edge: *s,
@@ -946,56 +1061,10 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 edge: *s,
                 forward: false,
             });
-            next.extend([back, on]);
-            for end in 0..2 {
-                // The seam's use that leaves this end, and the one that
-                // arrives at it.
-                let (leaves, arrives) = if end == 0 { (on, back) } else { (back, on) };
-                if at_pole[end] {
-                    next[arrives] = leaves;
-                    continue;
-                }
-                let d = e.curve.tangent(e.range[end]).ok_or_else(|| {
-                    untraced("a seam has no direction", e.curve.point(e.range[end]))
-                })?;
-                let way = mul(d, if end == 0 { 1.0 } else { -1.0 });
-                let Some((angle, (r, k))) = pass(solid, face, e.ends[end], way) else {
-                    return Err(untraced(
-                        "a seam ends where no boundary of its face passes",
-                        e.curve.point(e.range[end]),
-                    ));
-                };
-                joins.push((place(r, k), angle, leaves, arrives));
-            }
+            given.extend([back, on]);
         }
-        // Of two seams that end between the same two uses, the one nearer
-        // the use that leaves is travelled last.
-        joins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        for (before, _, leaves, arrives) in joins {
-            next[arrives] = next[before];
-            next[before] = leaves;
-        }
-        let mut done = vec![false; uses.len()];
-        let mut loops: Vec<Vec<Use>> = Vec::new();
-        for first in 0..uses.len() {
-            if done[first] {
-                continue;
-            }
-            let mut row = Vec::new();
-            let mut at = first;
-            while !done[at] {
-                done[at] = true;
-                row.push(uses[at]);
-                at = next[at];
-            }
-            if at != first {
-                return Err(untraced(
-                    "the boundaries of a cut face do not close",
-                    solid.vertices[solid.run(uses[first])[0]].p,
-                ));
-            }
-            loops.push(row);
-        }
+        let shape = Shape::of(&plan.surface);
+        let loops = walks(solid, face, &uses, &given, &shape)?;
         // A corner that is now on a boundary is no boundary of its own.
         let on: Vec<usize> = loops
             .iter()
@@ -1008,15 +1077,215 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Whether a point of a surface's parameters is inside a closed path of
+/// them, on any turn of a parameter that closes.
+fn within(ring: &[Uv], shape: &Shape, p: Uv) -> bool {
+    let turns = |i: usize| -> Vec<f64> {
+        match shape.periods[i] {
+            Some(turn) => vec![0.0, turn, -turn],
+            None => vec![0.0],
+        }
+    };
+    turns(0).into_iter().any(|a| {
+        turns(1).into_iter().any(|b| {
+            let p = [p[0] + a, p[1] + b];
+            let mut odd = false;
+            for m in 0..ring.len() {
+                let (x, y) = (ring[m], ring[(m + 1) % ring.len()]);
+                if (x[1] > p[1]) != (y[1] > p[1])
+                    && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
+                {
+                    odd = !odd;
+                }
+            }
+            odd
+        })
+    })
+}
+
+/// Cuts a boundary that comes back to a place it has been at into boundaries
+/// that touch there, each of which passes the place once.
+///
+/// A place is a corner at one point of the surface's parameters. The two
+/// ends of a seam are met twice a turn apart, and are two places. A part
+/// that goes out along a line and comes back along it goes round nothing,
+/// and stays in its boundary.
+fn simple(
+    solid: &Solid,
+    surface: &Surface,
+    same: bool,
+    shape: &Shape,
+    row: &[Use],
+) -> Vec<Vec<Use>> {
+    let starts: Vec<usize> = row.iter().map(|u| solid.run(*u)[0]).collect();
+    if !(0..row.len()).any(|k| starts[..k].contains(&starts[k])) {
+        return vec![row.to_vec()];
+    }
+    let path = flat(solid, surface, same, row, shape);
+    // Where each use starts, in the parameters of the surface: nowhere at
+    // a pole.
+    let places: Vec<Option<Uv>> = row
+        .iter()
+        .enumerate()
+        .map(|(k, u)| {
+            if shape.pole_at(solid.vertices[starts[k]].p).is_some() {
+                return None;
+            }
+            let e = &solid.edges[u.edge];
+            let start = if u.forward { e.range[0] } else { e.range[1] };
+            path.samples
+                .iter()
+                .find(|s| s.at == k && s.t.total_cmp(&start).is_eq())
+                .map(|s| s.uv)
+        })
+        .collect();
+    let one = |a: usize, b: usize| -> bool {
+        let (Some(p), Some(q)) = (places[a], places[b]) else {
+            return false;
+        };
+        starts[a] == starts[b]
+            && (0..2).all(|i| shape.periods[i].is_none_or(|turn| (p[i] - q[i]).abs() < 0.5 * turn))
+    };
+    let flat_part = |part: &[usize]| {
+        part.iter().all(|a| {
+            part.iter()
+                .any(|b| a != b && both_ways(solid, row[*a], row[*b]))
+        })
+    };
+    let mut out: Vec<Vec<Use>> = Vec::new();
+    let mut held: Vec<usize> = Vec::new();
+    for k in 0..row.len() {
+        if let Some(at) = held.iter().position(|h| one(*h, k)) {
+            if !flat_part(&held[at..]) {
+                let part = held.split_off(at);
+                out.push(part.into_iter().map(|i| row[i]).collect());
+            }
+        }
+        held.push(k);
+    }
+    out.push(held.into_iter().map(|i| row[i]).collect());
+    out
+}
+
+/// Gives every face boundaries that each pass a place once, and makes a face
+/// of its own of every part that a boundary goes round.
+///
+/// A face is the part of its surface on the left of its boundaries, and may
+/// be pinched to nothing at a corner or lie in separate parts. In the
+/// parameters of the surface such a face is the inside of several closed
+/// paths. A reader that works there takes one path round a face and holes in
+/// it, so each path round a part becomes a face, with the holes that lie in
+/// it: what OpenCASCADE's "BOPAlgo_BuilderFace" makes of the edges of a face.
+/// Returns the face each face of the solid was part of.
+fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
+    let count = solid.faces.len();
+    let mut sources: Vec<usize> = (0..count).collect();
+    for face in 0..count {
+        let uses: Vec<Use> = solid.faces[face].loops.iter().flatten().copied().collect();
+        let starts: Vec<usize> = uses.iter().map(|u| solid.run(*u)[0]).collect();
+        let met_again = (0..uses.len()).any(|k| starts[..k].contains(&starts[k]));
+        if !met_again && solid.faces[face].loops.len() < 2 {
+            continue;
+        }
+        dec.charge_work(8 + 4 * uses.len() as u64)?;
+        let surface = super::write::surface_of(solid, face);
+        let shape = Shape::of(&surface);
+        let same = solid.faces[face].same;
+        if met_again {
+            let mut given: Vec<usize> = Vec::with_capacity(uses.len());
+            let mut start = 0;
+            for row in &solid.faces[face].loops {
+                given.extend((0..row.len()).map(|k| start + (k + 1) % row.len()));
+                start += row.len();
+            }
+            let loops: Vec<Vec<Use>> = walks(solid, face, &uses, &given, &shape)?
+                .iter()
+                .flat_map(|row| simple(solid, &surface, same, &shape, row))
+                .collect();
+            solid.faces[face].loops = loops;
+        }
+        let rows = solid.faces[face].loops.clone();
+        if rows.len() < 2 {
+            continue;
+        }
+        let paths: Vec<Flat> = rows
+            .iter()
+            .map(|row| flat(solid, &surface, same, row, &shape))
+            .collect();
+        let open = |path: &Flat| {
+            path.samples.is_empty()
+                || (0..2)
+                    .any(|i| shape.periods[i].is_some_and(|turn| path.gap[i].abs() > 1e-6 * turn))
+        };
+        if paths.iter().any(open) {
+            continue;
+        }
+        let sign = if same { 1.0 } else { -1.0 };
+        let round: Vec<usize> = (0..rows.len())
+            .filter(|k| sign * paths[*k].area > 0.0)
+            .collect();
+        if round.len() < 2 {
+            continue;
+        }
+        let rings: Vec<Vec<Uv>> = round
+            .iter()
+            .map(|k| paths[*k].samples.iter().map(|s| s.uv).collect())
+            .collect();
+        // Each hole goes with the path round it: the one that most of its
+        // readings are inside of.
+        let mut own: Vec<Vec<usize>> = round.iter().map(|k| vec![*k]).collect();
+        for k in (0..rows.len()).filter(|k| !round.contains(k)) {
+            let inside = |ring: &Vec<Uv>| {
+                paths[k]
+                    .samples
+                    .iter()
+                    .filter(|s| within(ring, &shape, s.uv))
+                    .count()
+            };
+            let best = (0..rings.len())
+                .max_by_key(|r| inside(&rings[*r]))
+                .expect("two paths round parts");
+            own[best].push(k);
+        }
+        let points = solid.faces[face].points.clone();
+        let part_of = |p: usize| -> usize {
+            let at = solid.vertices[p].p;
+            let uv = raw(&surface, &shape, at, None, solid.vertices[p].tol);
+            (0..rings.len())
+                .find(|r| within(&rings[*r], &shape, uv))
+                .unwrap_or(0)
+        };
+        let homes: Vec<usize> = points.iter().map(|p| part_of(*p)).collect();
+        for (r, picked) in own.iter().enumerate() {
+            let mut part = solid.faces[face].clone();
+            part.loops = picked.iter().map(|k| rows[*k].clone()).collect();
+            part.points = points
+                .iter()
+                .zip(&homes)
+                .filter(|(_, home)| **home == r)
+                .map(|(p, _)| *p)
+                .collect();
+            if r == 0 {
+                solid.faces[face] = part;
+            } else {
+                solid.faces.push(part);
+                sources.push(face);
+            }
+        }
+    }
+    Ok(sources)
+}
+
 /// Cuts every face that goes round its surface open along a seam, so that its
-/// boundaries close in the surface's parameters and one of them goes round
-/// the face.
-pub(super) fn close(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// boundaries close in the surface's parameters, and makes a face of every
+/// part that a boundary goes round. Returns the face each face of the solid
+/// was part of before.
+pub(super) fn close(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
     for way in 0..2 {
         let plans = plans(solid, way, dec)?;
         if !plans.is_empty() {
             cut(solid, plans)?;
         }
     }
-    Ok(())
+    parts(solid, dec)
 }

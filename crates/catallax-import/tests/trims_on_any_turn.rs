@@ -81,23 +81,24 @@ fn trimmed(f: &mut File, curve: usize, [from, to]: [f64; 2], same: bool) -> usiz
 }
 
 /// The solid between an arc and its chord, swept along y or turned about z.
-/// `trim` is how the arc is written, and `copies` how many turns the edges'
-/// copies are written from where the arc's own ends are read. With `patch` the
+/// `trim` is how the arc is written, and `copies` how many turns each of
+/// the four copies on the arc's sweep is written from where the arc's own ends
+/// are read: the two arcs or rims, then the two sides. With `patch` the
 /// swept wall is a patch cut from the arc's sweep, so many turns away.
 fn part(
     kind: Kind,
     turned: bool,
     [a, b]: [f64; 2],
     (trim, same): ([f64; 2], bool),
-    copies: f64,
+    copies: [f64; 4],
     patch: Option<f64>,
 ) -> Vec<u8> {
     let f = &mut File::default();
     let curve = kind.write(f, 0.);
     let profile = trimmed(f, curve, trim, same);
     let low = a.rem_euclid(kind.turn());
-    let [low, high] = [low, low + b - a].map(|t| t + copies * kind.turn());
-    let shift = copies * kind.turn();
+    let high = low + b - a;
+    let shift = copies.map(|turns| turns * kind.turn());
     let ([from, to], height) = ([kind.at(a, 0.), kind.at(b, 0.)], 7.);
     let faces = if turned {
         let (at, up) = (f.point([0.; 3]), f.direction(Z));
@@ -107,19 +108,22 @@ fn part(
         let radius = format!("{:?}", from[0]);
         let inner = f.on("CYLINDRICAL_SURFACE", [[0.; 3], Z, X], &radius);
         let [start, end] = [from, to].map(|p| f.vertex(p));
-        let mut rim = |vertex: usize, p: P, v: f64| {
+        let mut rim = |vertex: usize, p: P, v: f64, turns: f64| {
             let circle = f.on("CIRCLE", [[0., 0., p[2]], Z, X], &radius);
             let copies = [
-                (round, [copies * TAU, v], [1., 0.]),
+                (round, [turns * TAU, v], [1., 0.]),
                 (inner, [0., p[2]], [1., 0.]),
             ];
             let circle = f.with_copies(circle, &copies);
             f.edge(vertex, vertex, circle)
         };
-        let rims = [rim(start, from, low), rim(end, to, high)];
-        let side = |u: f64| (round, [u + copies * TAU, shift], [0., 1.]);
+        let rims = [
+            rim(start, from, low + shift[0], copies[0]),
+            rim(end, to, high + shift[1], copies[1]),
+        ];
+        let side = |u: f64, i: usize| (round, [u + copies[i] * TAU, shift[i]], [0., 1.]);
         let arc = kind.write(f, 0.);
-        let arc = f.with_copies(arc, &[side(TAU), side(0.)]);
+        let arc = f.with_copies(arc, &[side(TAU, 2), side(0., 3)]);
         let arc = f.edge(start, end, arc);
         let line = {
             let (at, down) = (f.point(to), f.direction([0., 0., -1.]));
@@ -171,10 +175,10 @@ fn part(
         let stops = ends.map(|y| (f.vertex(kind.at(b, y)), kind.at(b, y)));
         let arcs = [0, 1].map(|i| {
             let curve = kind.write(f, ends[i]);
-            let curve = on_wall(f, curve, [shift, ends[i]], [1., 0.]);
+            let curve = on_wall(f, curve, [shift[i], ends[i]], [1., 0.]);
             f.edge(starts[i].0, stops[i].0, curve)
         });
-        let sides = [(starts, low), (stops, high)].map(|([from, to], u)| {
+        let sides = [(starts, low + shift[2]), (stops, high + shift[3])].map(|([from, to], u)| {
             let (at, along) = (f.point(from.1), f.direction(Y));
             let along = f.add(format!("VECTOR('',#{along},1.)"));
             let line = f.add(format!("LINE('',#{at},#{along})"));
@@ -241,7 +245,7 @@ fn an_arc_and_its_copies_are_read_on_any_turn() {
                 }
                 for copies in [0., -1., 2.] {
                     let what = format!("{kind:?} turned {turned} {arc:?} {trim:?} {same} {copies}");
-                    let source = part(kind, turned, arc, (trim, same), copies, None);
+                    let source = part(kind, turned, arc, (trim, same), [copies; 4], None);
                     let sha = sha256_hex(&source);
                     let dec = &mut Decider::default();
                     let (read, _) = with_operation_budget(20_000_000, || {
@@ -270,7 +274,7 @@ fn a_patch_is_cut_from_an_arc_on_any_turn() {
         for arc in [[-1.1, 1.1], [0., 1.3], [TAU - 1.3, TAU]] {
             for turns in [-1., 0., 2.] {
                 let what = format!("{kind:?} {arc:?} {turns}");
-                let source = part(kind, false, arc, (arc, true), 0., Some(turns));
+                let source = part(kind, false, arc, (arc, true), [0.; 4], Some(turns));
                 let dec = &mut Decider::default();
                 let sha = sha256_hex(&source);
                 let step = StepId::new("part").unwrap();
@@ -280,6 +284,62 @@ fn a_patch_is_cut_from_an_arc_on_any_turn() {
                 };
                 let saved = import.export_body(body, dec);
                 assert!(saved.is_ok(), "{what}: {saved:?}");
+            }
+        }
+    }
+}
+
+/// Where the arc's own parameter runs along each copy of its sweep, in a file
+/// whose copies are read as written.
+fn arc_traces(source: &[u8], turned: bool, what: &str) -> Vec<f64> {
+    let sha = sha256_hex(source);
+    let read = import_step(source, &sha, Default::default(), &mut Decider::default());
+    let read = read.unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
+    assert!(
+        read.bodies()[0].recorded_tolerance_mm().is_some(),
+        "{what}: {:?}",
+        read.evidence().warnings
+    );
+    let trims = &read.evidence().native_trims;
+    let swept = &trims[0].face;
+    let trims = trims.iter().filter(|trim| trim.face == *swept);
+    trims
+        .flat_map(|trim| &trim.samples)
+        .map(|sample| sample.surface.parameters[usize::from(turned)])
+        .collect()
+}
+
+/// Each copy says for itself where it lies, whichever edge its loop starts
+/// with. A spline starts and ends in one place, and a copy there keeps to the
+/// side its face is on, whatever number the file gives it.
+#[test]
+fn a_copy_on_a_turn_of_its_own_is_read_by_itself() {
+    let mut cases = vec![
+        (Kind::Spline, true, [1., 3.]),
+        (Kind::Circle, true, [-1.1, 1.1]),
+    ];
+    cases.extend([[1., 2.], [0., 1.], [3., 4.]].map(|arc| (Kind::Spline, false, arc)));
+    cases.extend([[1., 2.5], [0., 1.3], [TAU - 1.3, TAU]].map(|arc| (Kind::Circle, false, arc)));
+    for (kind, turned, arc) in cases {
+        for same in [true, false] {
+            let trim = if same { arc } else { [arc[1], arc[0]] };
+            let read = |copies: [f64; 4]| {
+                let what = format!("{kind:?} turned {turned} {arc:?} {same} {copies:?}");
+                let source = part(kind, turned, arc, (trim, same), copies, None);
+                (arc_traces(&source, turned, &what), what)
+            };
+            let (own, _) = read([0.; 4]);
+            for moved in 0..4 {
+                for (rest, turns) in [(0., 1.), (0., -1.), (1., 0.), (-1., 0.)] {
+                    let mut copies = [rest; 4];
+                    copies[moved] = turns;
+                    let (found, what) = read(copies);
+                    let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-9;
+                    assert!(
+                        own.len() == found.len() && std::iter::zip(&own, &found).all(near),
+                        "{what}: {found:?}, not {own:?}"
+                    );
+                }
             }
         }
     }

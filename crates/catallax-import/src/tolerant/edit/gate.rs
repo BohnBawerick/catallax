@@ -1078,32 +1078,34 @@ fn outlines(
             }
         }
         meter.charge(dec).map_err(super::from_import)?;
-        // All of it within one turn. Where the face has a seam, that is
-        // between the seam's two copies, which are a turn apart: the seam of
-        // an opened part may lean, and then no one value bounds the turn.
+        // All of a face with a seam within one turn: between the seam's two
+        // copies, which are a turn apart. The seam of an opened part may
+        // lean, and then no one value bounds the turn.
         for (axis, period) in surface.periods().into_iter().enumerate() {
             let Some(period) = period else { continue };
-            // The readings of the seams that close this parameter, and all
-            // the readings.
+            // The readings of the seams that close this parameter.
             let mut seam = [f64::INFINITY, f64::NEG_INFINITY];
-            let mut every = [f64::INFINITY, f64::NEG_INFINITY];
             for (row, flags) in seams.iter().enumerate() {
                 for (n, flag) in flags.iter().enumerate() {
+                    if *flag != Some(axis) {
+                        continue;
+                    }
                     for uv in &paths[row][n * READINGS..(n + 1) * READINGS] {
-                        every = [every[0].min(uv[axis]), every[1].max(uv[axis])];
-                        if *flag == Some(axis) {
-                            seam = [seam[0].min(uv[axis]), seam[1].max(uv[axis])];
-                        }
+                        seam = [seam[0].min(uv[axis]), seam[1].max(uv[axis])];
                     }
                 }
             }
             let slack = 1e-6 * period;
             let apart = seam[1] - seam[0] > 0.5 * period;
-            let [low, high] = if apart {
-                seam
-            } else {
-                [every[0], every[0] + period]
-            };
+            // A face with no seam here may reach over more than a turn in
+            // all and still nowhere lie over itself, as a strip that winds
+            // up a cylinder does: OpenCASCADE reads one right. What it must
+            // not do is lie over itself a turn on, and the points beside
+            // its curves ask that.
+            if !apart {
+                continue;
+            }
+            let [low, high] = seam;
             // A boundary may pass the window's side by as little as its
             // corners are off: by a length on the surface, not by a part of
             // the turn.
@@ -1228,12 +1230,22 @@ fn outlines(
                 None => vec![0.0],
             }
         };
+        // The outline by its finer readings: a curve that bends between two
+        // readings, as the end of a slot does, is farther from the straight
+        // way between them than a point beside it is put.
+        let outline: Vec<[[f64; 2]; 2]> = stretches
+            .iter()
+            .flat_map(|(row, k, ends)| {
+                let fine = finer(*row, *k, *ends);
+                fine.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()
+            })
+            .collect();
         let inside = |p: [f64; 2]| {
             turns(0).into_iter().any(|a| {
                 turns(1).into_iter().any(|b| {
                     let p = [p[0] + a, p[1] + b];
                     let mut odd = false;
-                    for (_, _, [x, y]) in &stretches {
+                    for [x, y] in &outline {
                         if (x[1] > p[1]) != (y[1] > p[1])
                             && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
                         {
@@ -1261,20 +1273,29 @@ fn outlines(
                 reach[axis].is_none_or(|[low, high]| low <= uv[axis] && uv[axis] <= high)
             })
         };
-        for (_, k, [a, b]) in &stretches {
+        for (row, k, ends) in &stretches {
             if k % READINGS != READINGS / 2 {
                 continue;
             }
-            let (p, q) = (at(*a, &mut meter), at(*b, &mut meter));
+            // Three of the finer readings in the middle of the stretch: the
+            // point is put beside the middle one, on the curve itself.
+            let fine = finer(*row, *k, *ends);
+            let [a, middle, b] = [fine[3], fine[4], fine[5]];
+            let (p, q) = (at(a, &mut meter), at(b, &mut meter));
             let flat_long = (b[0] - a[0]).hypot(b[1] - a[1]);
             let long = dist(p, q);
             if !(long.is_finite() && long > 0.0 && flat_long > 0.0) {
                 continue;
             }
-            // A quarter of the stretch to the side: farther than the curve
-            // is from the straight way between its readings.
+            // How far the curve is there from the straight way between the
+            // readings on either side.
+            let bend = ((middle[0] - a[0]) * (b[1] - a[1]) - (middle[1] - a[1]) * (b[0] - a[0]))
+                .abs()
+                / flat_long;
+            // A quarter of that span to the side, and no point where the
+            // curve bends by a quarter as much: it would not be known which
+            // side of the curve it is on.
             let side = [-(b[1] - a[1]) / flat_long, (b[0] - a[0]) / flat_long];
-            let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
             let foot = at(middle, &mut meter);
             for hand in [1.0, -1.0] {
                 let mut step = 0.25 * flat_long;
@@ -1287,6 +1308,9 @@ fn outlines(
                     if reach.is_finite() && reach > 0.0 {
                         step *= 0.25 * long / reach;
                     }
+                }
+                if step < 4.0 * bend {
+                    continue;
                 }
                 let uv = [
                     middle[0] + hand * step * side[0],

@@ -955,26 +955,37 @@ fn outlines(
             }
         }
         meter.charge(dec).map_err(super::from_import)?;
-        // All of it within one turn, but for how far a seam itself leans:
-        // the seam of an opened part need not lie along one parameter.
+        // All of it within one turn. Where the face has a seam, that is
+        // between the seam's two copies, which are a turn apart: the seam of
+        // an opened part may lean, and then no one value bounds the turn.
         for (axis, period) in surface.periods().into_iter().enumerate() {
             let Some(period) = period else { continue };
-            let all = || paths.iter().flatten().map(|uv| uv[axis]);
-            let low = all().fold(f64::INFINITY, f64::min);
-            let high = all().fold(f64::NEG_INFINITY, f64::max);
-            let mut lean: f64 = 0.0;
-            for (row, flags) in seams.iter().enumerate() {
-                for (n, _) in flags.iter().enumerate().filter(|(_, seam)| **seam) {
-                    let own = &paths[row][n * READINGS..(n + 1) * READINGS];
-                    let least = own.iter().map(|uv| uv[axis]).fold(f64::INFINITY, f64::min);
-                    let most = own
-                        .iter()
-                        .map(|uv| uv[axis])
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    lean = lean.max(most - least);
+            let span = |seam: bool| {
+                let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+                for (row, flags) in seams.iter().enumerate() {
+                    for (n, _) in flags.iter().enumerate().filter(|(_, flag)| **flag == seam) {
+                        for uv in &paths[row][n * READINGS..(n + 1) * READINGS] {
+                            range = [range[0].min(uv[axis]), range[1].max(uv[axis])];
+                        }
+                    }
                 }
-            }
-            if high - low > period * (1.0 + 1e-6) + lean {
+                range
+            };
+            let (seam, rest) = (span(true), span(false));
+            let slack = 1e-6 * period;
+            // A seam along the other parameter has both copies at one value
+            // of this one.
+            let apart = seam[1] - seam[0] > 0.5 * period;
+            let within = if apart {
+                seam[1] - seam[0] < 1.5 * period
+                    && rest[0] >= seam[0] - slack
+                    && rest[1] <= seam[1] + slack
+            } else {
+                let low = seam[0].min(rest[0]);
+                let high = seam[1].max(rest[1]);
+                high - low <= period + slack
+            };
+            if !within {
                 return Err(failed(format!(
                     "the boundaries of a face are written over more than one turn of its surface near {}",
                     near(&mut meter)

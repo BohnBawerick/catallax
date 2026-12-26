@@ -414,14 +414,17 @@ fn trace(
             // ended, and a whole turn on where the same edge comes back.
             let (i, slack) = (r.free, 1e-9 * w);
             let mut x = raw[i] + ((r.from[i] - raw[i]) / w).round() * w;
-            while r.way * (x - r.from[i]) < -slack {
-                x += r.way * w;
-            }
-            while r.way * (x - r.from[i]) >= w - slack {
-                x -= r.way * w;
-            }
-            if (x - r.from[i]).abs() <= slack && r.whole {
-                x += r.way * w;
+            if r.whole {
+                // The same edge back: one turn on from where it came in,
+                // however the angle read this near the pole is rounded.
+                x = raw[i] + ((r.from[i] + r.way * w - raw[i]) / w).round() * w;
+            } else {
+                while r.way * (x - r.from[i]) < -slack {
+                    x += r.way * w;
+                }
+                while r.way * (x - r.from[i]) >= w - slack {
+                    x -= r.way * w;
+                }
             }
             match patch {
                 // A patch has no parameters past its borders.

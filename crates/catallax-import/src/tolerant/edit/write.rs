@@ -282,7 +282,7 @@ impl Trace {
 
 /// A face's surface as it is written. A ball's poles stand away from the
 /// face's edges, where their u/v curves would turn too fast to follow, unless
-/// the face is cut along a seam from pole to pole.
+/// the face is cut along a seam, or along lines that end at its poles.
 pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
     let f = &solid.faces[face];
     let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();
@@ -290,7 +290,15 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
         .iter()
         .enumerate()
         .any(|(i, u)| uses[..i].iter().any(|v| v.edge == u.edge));
-    if seam {
+    // A face that was cut along lines through the poles has corners there,
+    // the ends of those lines, and keeps its poles where they are.
+    let shape = super::outline::Shape::of(&f.surface);
+    let polar = uses.iter().any(|u| {
+        let ends = solid.edges[u.edge].ends;
+        ends.iter()
+            .any(|v| shape.pole_at(solid.vertices[*v].p).is_some())
+    });
+    if seam || polar {
         return as_written(&f.surface);
     }
     let points: Vec<V> = uses

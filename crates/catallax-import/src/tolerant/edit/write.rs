@@ -1098,12 +1098,13 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                     // ("gate::takes_first").
                     let mut copies = curves[i].clone();
                     if seam && let [a, b] = copies[..] {
-                        // The use that is listed last, and whether the
-                        // reader has its copy for it with the two written
-                        // in this order.
-                        let late = solid.faces[read.users[i][0].0].same;
+                        // The use the reader's choice is for: the one that
+                        // goes the seam's way, or against it in a face that
+                        // looks against its surface. Whether the reader has
+                        // that use's copy for it with the two in this order.
+                        let chosen = solid.faces[read.users[i][0].0].same;
                         let right = |x: &(bool, u64, [Uv; 2]), y: &(bool, u64, [Uv; 2])| {
-                            super::gate::takes_first(x.2[0], x.2[1], y.2[0]) == Some(x.0 == late)
+                            super::gate::takes_first(x.2[0], x.2[1], y.2[0]) == Some(x.0 == chosen)
                         };
                         let ahead_first = if a.0 { [a, b] } else { [b, a] };
                         let [x, y] = ahead_first;
@@ -1220,14 +1221,19 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 ///
 /// A seam is used twice by its face, and the file has two curves for it in
 /// the surface's parameters. OpenCASCADE's reader
-/// ("StepToTopoDS_TranslateEdgeLoop") tells from the two lines which is on
-/// the left of a boundary that goes the seam's own way, gives each use its
-/// curve when it comes to the use, and turns the answer round at a use that
-/// goes against the seam. The later use overwrites the earlier, so the two
-/// are right as read only where the use that goes the seam's own way, in a
-/// face that looks against its surface the other one, is listed last. Its
-/// repairs put some of the others right and leave some wrong: a ball's face
-/// was read as the rest of the ball with a part of it twice.
+/// ("StepToTopoDS_TranslateEdgeLoop") tells from the two curves which is on
+/// the left of a boundary that goes the seam's own way, and sets the two
+/// again at each use of the seam as it comes to it, one way at a use that
+/// goes the seam's way and the other way at one that goes against it. What
+/// the later use sets is what stands. Read with that reader, a face is right
+/// with no repair only where the use that goes against the seam is listed
+/// last, or in a face that looks against its surface the use that goes the
+/// seam's way: of one turned face's four listings the two with that order
+/// read valid and the other two do not, and of the eight of a ball's face
+/// with two seams, the one that has it for both reads right, and of the six
+/// that have it for one, four read as the rest of the ball with a part of it
+/// twice. That reader's own union of a block and a ball at an edge, written
+/// by it and read by it, comes back so.
 ///
 /// So each boundary is listed from a use that leaves every seam of it in
 /// that order, and of two boundaries that share a seam the one with that use
@@ -1248,7 +1254,7 @@ fn listed(face: &super::solid::Face) -> Vec<(usize, Vec<Use>)> {
         seen.into_values()
             .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    let (late, early) = if a.2 == face.same { (a, b) } else { (b, a) };
+                    let (late, early) = if a.2 == face.same { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }
                 _ => None,

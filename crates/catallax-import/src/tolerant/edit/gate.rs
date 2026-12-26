@@ -710,14 +710,13 @@ const READINGS: usize = 13;
 /// puts it, on the turn the file puts it on, and a seam's two curves go to
 /// its two uses as OpenCASCADE's reader gives them
 /// ("StepToTopoDS_TranslateEdgeLoop" and "ShapeAnalysis_Curve::
-/// SelectForwardSeam"). That reader tells from the two lines which is on the
-/// left of a boundary going the seam's way, and turns the answer round at a
-/// use that goes against the seam. The later use overwrites the earlier, so
-/// the answer stands only where the use that goes the seam's way is listed
-/// last, counting a boundary or a face that is turned round. Any other
-/// listing it repairs or does not, and such a file is refused. So is a seam
-/// whose lines are not written exactly along one parameter: the reader goes
-/// by the sign of the part that should be nothing.
+/// SelectForwardSeam"). That reader tells from the two curves which is on
+/// the left of a boundary going the seam's way, and sets the two again at
+/// each use of the seam, so what the use listed last sets is what stands.
+/// Its reading is right with no repair only where that use goes against the
+/// seam, counting a boundary or a face that is turned round
+/// ("write::listed" has what was measured). Any other listing it repairs or
+/// does not, and such a file is refused.
 ///
 /// The outline must be one that such a reader can only read one way
 /// ("BRepCheck_Wire::Closed2d", "SelfIntersect" and "BRepCheck_Face::
@@ -869,7 +868,7 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             };
-                            if closing.get(&usage.edge) != Some(&true) {
+                            if closing.get(&usage.edge) != Some(&false) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)

@@ -736,7 +736,7 @@ impl Slack {
             loose: BTreeMap::new(),
             what: String::new(),
         };
-        let mut say = |what: String, slack: &mut Self| {
+        let say = |what: String, slack: &mut Self| {
             if !slack.what.is_empty() {
                 slack.what.push_str("; ");
             }

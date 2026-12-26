@@ -1,6 +1,7 @@
 //! Ordered-wire connection and reorder, following ShapeFix_Wire's separation
 //! between topology order and measured endpoint connection.
 use super::*;
+use crate::geometry_source::Reach;
 
 struct VertexJoin {
     source: usize,
@@ -247,11 +248,119 @@ pub(super) fn fix(
             }
         }
     }
-    remove_small_lines(body_index, source, body, plan, dec)?;
+    remove_edges_of_no_length(body_index, source, body, plan, dec)?;
     Ok(())
 }
 
-fn remove_small_lines(
+/// What a source declaration says, or `None` where it cannot be read. Only the
+/// end of the request's allowance stops the caller.
+fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if super::super::native::control(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The square of the length an edge can have on a curve other than a plain
+/// line, where that is no more than `limit_squared`: how far the curve gets from
+/// where it starts, or on one that passes no point twice the distance of the
+/// edge's own ends.
+fn curve_length(
+    [a, b]: [&Vec3; 2],
+    curve: &Curve,
+    limit_squared: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Error> {
+    let mut greatest = distance_squared(a, b, dec)?;
+    if compare(&greatest, limit_squared, dec)?.is_gt() {
+        return Ok(None);
+    }
+    let around = |radius: &Rational, dec: &mut Decider| {
+        let across = arithmetic(radius, &Rational::from_i64(2), '*', dec)?;
+        arithmetic(&across, &across, '*', dec)
+    };
+    let mut first: Option<Vec3> = None;
+    // Whether the hull of the points so far is still small enough.
+    let mut holds = |point: Vec3, dec: &mut Decider| -> Result<bool, Error> {
+        let Some(first) = &first else {
+            first = Some(point);
+            return Ok(true);
+        };
+        let squared = distance_squared(first, &point, dec)?;
+        if compare(&squared, &greatest, dec)?.is_gt() {
+            greatest = squared;
+        }
+        Ok(compare(&greatest, limit_squared, dec)?.is_le())
+    };
+    match curve {
+        Curve::Line(..) | Curve::Hyperbola(..) => {}
+        Curve::Circle(_, radius) => greatest = around(radius, dec)?,
+        Curve::Ellipse(_, a, b) => greatest = around(a.max(b), dec)?,
+        Curve::BSpline(spline) => {
+            for point in spline.geometry.controls() {
+                if !holds(point.clone(), dec)? {
+                    return Ok(None);
+                }
+            }
+        }
+        // What is wrong with a curve is for the pass that needs it to say.
+        Curve::Retained(source) => match readable(source.reach(dec).map_err(Error::from))? {
+            Some(Reach::Open) => {}
+            Some(Reach::Radius(radius)) => greatest = around(&radius, dec)?,
+            Some(Reach::Hull(points)) => {
+                for point in points {
+                    let point = source.point_mm(point, dec);
+                    let Some(point) = readable(point.map_err(super::super::native::mapped))? else {
+                        return Ok(None);
+                    };
+                    if !holds(point, dec)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            None => return Ok(None),
+        },
+    }
+    Ok(compare(&greatest, limit_squared, dec)?
+        .is_le()
+        .then_some(greatest))
+}
+
+/// The square of a finite line's length, where neither it nor the distance of
+/// its two vertices is more than `limit_squared`.
+fn line_length(
+    [a, b]: [&Vec3; 2],
+    origin: &Vec3,
+    direction: &Vec3,
+    limit_squared: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Error> {
+    let source_chord = distance_squared(a, b, dec)?;
+    if compare(&source_chord, limit_squared, dec)?.is_gt() {
+        return Ok(None);
+    }
+    // Smallness uses the immutable finite source interval, not a chord
+    // accidentally collapsed by an earlier wire or sewing repair.
+    let p = checks::project_line(a, origin, direction, dec)?;
+    let q = checks::project_line(b, origin, direction, dec)?;
+    let length = distance_squared(&p, &q, dec)?;
+    Ok(compare(&length, limit_squared, dec)?
+        .is_le()
+        .then_some(length))
+}
+
+/// Takes the edges out of their loops that are no longer than the initial
+/// uncertainty, and makes one vertex of the two such an edge may have.
+///
+/// The extent of an edge is above zero (ISO 10303-42, `edge` and
+/// `edge_curve`). One without bounds nothing: the edges beside it meet in its
+/// vertex. A system that keeps its faces in u and v has such edges where a
+/// surface closes in a point, and may write them, used once. A shell that
+/// counts two uses of every edge would then call the body open. The passes that
+/// follow find a surface's poles themselves, whether the file had an edge there
+/// or not. A loop of nothing else is that one point.
+fn remove_edges_of_no_length(
     body_index: usize,
     source: &TolerantBody,
     body: &mut TolerantBody,
@@ -267,23 +376,31 @@ fn remove_small_lines(
         }
         let name = body.edges[index].name.clone();
         let original = &source.edges[source.edge_indices[&name]];
-        let Curve::Line(origin, direction) = &original.curve else {
+        let ends = original
+            .vertices
+            .map(|vertex| &source.vertices[vertex].source.point);
+        let length = match &original.curve {
+            Curve::Line(origin, direction) => {
+                line_length(ends, origin, direction, &minimum_squared, dec)?
+            }
+            curve => {
+                // Most edges are longer by far, which needs no exact distance.
+                dec.charge_work(1)?;
+                let far = 2.0 * minimum.to_f64_nearest();
+                let apart = |(a, b): (&Rational, &Rational)| {
+                    (a.to_f64_nearest() - b.to_f64_nearest()).abs() > far
+                };
+                if original.vertices[0] != original.vertices[1]
+                    && std::iter::zip(ends[0], ends[1]).any(apart)
+                {
+                    continue;
+                }
+                curve_length(ends, curve, &minimum_squared, dec)?
+            }
+        };
+        let Some(length) = length else {
             continue;
         };
-        let a = &source.vertices[original.vertices[0]].source.point;
-        let b = &source.vertices[original.vertices[1]].source.point;
-        let source_chord = distance_squared(a, b, dec)?;
-        if compare(&source_chord, &minimum_squared, dec)?.is_gt() {
-            continue;
-        }
-        // Smallness uses the immutable finite source interval, not a chord
-        // accidentally collapsed by an earlier wire or sewing repair.
-        let p = checks::project_line(a, origin, direction, dec)?;
-        let q = checks::project_line(b, origin, direction, dec)?;
-        let length = distance_squared(&p, &q, dec)?;
-        if compare(&length, &minimum_squared, dec)?.is_gt() {
-            continue;
-        }
         let mut safe = true;
         for shell in &body.shells {
             for face in &shell.faces {
@@ -292,8 +409,8 @@ fn remove_small_lines(
                     if !boundary.edges.iter().any(|u| u.edge == index) {
                         continue;
                     }
-                    safe &= matches!(face.surface, Surface::Plane(_))
-                        && boundary.edges.iter().any(|u| u.edge != index);
+                    // Two faces that meet in nothing else would come apart.
+                    safe &= incidence.len() == 1 || boundary.edges.iter().any(|u| u.edge != index);
                 }
             }
         }
@@ -329,7 +446,11 @@ fn remove_small_lines(
             for face in &mut shell.faces {
                 for boundary in &mut face.loops {
                     dec.charge_work(1 + boundary.edges.len() as u64)?;
+                    let before = boundary.edges.len();
                     boundary.edges.retain(|u| u.edge != index);
+                    if boundary.edges.is_empty() && before > 0 {
+                        boundary.vertex = Some(retained);
+                    }
                 }
             }
         }
@@ -337,7 +458,10 @@ fn remove_small_lines(
         plan.measured(
             body,
             &name,
-            "complete-original-finite-line-length-before-removal",
+            match original.curve {
+                Curve::Line(..) => "complete-original-finite-line-length-before-removal",
+                _ => "complete-original-curve-extent-before-removal",
+            },
             &upper,
         );
         plan.changes.push(HealingChange::SmallLineRemoved {

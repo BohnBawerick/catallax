@@ -53,6 +53,28 @@ pub(super) fn collapsed(
     Ok(Some(maximum))
 }
 
+/// Where the copy of the next edge starts, if the loop goes over a pole there.
+///
+/// A loop is placed on the turn of its first copy, which can be off the one the
+/// file wrote it on by `turned`. Elsewhere the edge before says on which turn a
+/// copy lies. At a pole any angle is the same point, and only the file says how
+/// far the loop turns there, so the next copy is moved as the one before was.
+pub(super) fn turned_over(
+    surface: &NativeSurface,
+    previous: [f64; 2],
+    turned: [f64; 2],
+    next: [f64; 2],
+    target: NativeSample,
+    precision: f64,
+    dec: &mut Decider,
+) -> Result<Option<[f64; 2]>, Error> {
+    let periods = surface.periods();
+    let next = std::array::from_fn(|axis| {
+        next[axis] + periods[axis].map_or(0.0, |period| (turned[axis] / period).round() * period)
+    });
+    Ok(collapsed(surface, [previous, next], target, precision, dec)?.map(|_| next))
+}
+
 pub(super) fn align_endpoints(
     surface: &NativeSurface,
     samples: &mut [UvSample],

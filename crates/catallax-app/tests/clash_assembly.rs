@@ -258,8 +258,8 @@ fn assembly() -> Assembly {
 /// What a B-rep answer looks like, exactly, for comparison across runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answered {
-    Clash(Option<Enclosure>, Vec<&'static str>),
-    Clear(Option<Enclosure>, Rational, Vec<&'static str>),
+    Clash(Enclosure, Vec<&'static str>),
+    Clear(Enclosure, Vec<&'static str>),
     Contact(Vec<&'static str>),
     Unresolved(&'static str),
 }
@@ -272,9 +272,7 @@ fn answered(
             let marks = a.marks.iter().map(|m| m.code).collect();
             match &a.value {
                 BodyRelation::Clash { overlap } => Answered::Clash(overlap.clone(), marks),
-                BodyRelation::Clear { gap, at_least } => {
-                    Answered::Clear(gap.clone(), at_least.clone(), marks)
-                }
+                BodyRelation::Clear { gap } => Answered::Clear(gap.clone(), marks),
                 BodyRelation::Contact => Answered::Contact(marks),
             }
         }
@@ -325,21 +323,17 @@ fn expect(answer: &Answered) -> Expect<String> {
     let marked = |marks: &Vec<&str>| marks.contains(&"measure.accuracy-not-reached");
     match answer {
         Answered::Clash(overlap, marks) => {
-            assert!(
-                overlap.as_ref().is_none_or(|x| x.lo > q("0")),
-                "{overlap:?}"
-            );
+            assert!(overlap.lo > q("0"), "{overlap:?}");
             Clash {
                 marked: marked(marks),
             }
         }
-        Answered::Clear(None, least, marks) => {
-            assert!(marked(marks) && *least > q("0"), "{least:?}");
-            Apart(least.to_decimal_bounds(6).0)
-        }
-        Answered::Clear(Some(gap), least, marks) => {
-            assert_eq!(gap.lo, *least);
+        Answered::Clear(gap, marks) => {
             assert!(gap.lo > q("0"), "{gap:?}");
+            if (BodyRelation::Clear { gap: gap.clone() }).size().is_none() {
+                assert!(marked(marks));
+                return Apart(gap.lo.to_decimal_bounds(6).0);
+            }
             if gap.lo == gap.hi {
                 Exact(gap.lo.to_string())
             } else if marked(marks) {
@@ -701,7 +695,7 @@ fn the_field_agrees_wherever_both_kernels_answer() {
         // A sixteenth of the B-rep's gap tells the faces at the minimum
         // from any other pair of faces, without a fine search.
         let gap_width = match &answer {
-            Answered::Clear(Some(gap), ..) => gap.lo.mul_pow2(-4),
+            Answered::Clear(gap, _) => gap.lo.mul_pow2(-4),
             _ => q("1/2"),
         };
         let (relation, _) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
@@ -720,15 +714,14 @@ fn the_field_agrees_wherever_both_kernels_answer() {
             assembly.instances[i].label, assembly.instances[j].label
         );
         match (&answer, &relation) {
-            (Answered::Clear(Some(x), ..), Relation::Clear { gap: y }) => {
+            (Answered::Clear(x, _), Relation::Clear { gap: y }) => {
                 assert!(
                     x.lo <= y.hi && y.lo <= x.hi,
                     "{label}: B-rep {x:?}, field {y:?}"
                 );
                 agreed.push(label);
             }
-            (Answered::Clear(None, ..), Relation::Clear { .. })
-            | (Answered::Clash(..), Relation::Clash { .. }) => agreed.push(label),
+            (Answered::Clash(..), Relation::Clash { .. }) => agreed.push(label),
             (Answered::Clear(..), Relation::Clash { .. })
             | (Answered::Clash(..), Relation::Clear { .. }) => {
                 panic!("{label}: B-rep {answer:?}, field {relation:?}")
@@ -787,7 +780,7 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
     .unwrap()
     .value
     {
-        BodyRelation::Clear { gap: Some(gap), .. } => gap,
+        BodyRelation::Clear { gap } => gap,
         other => panic!("{other:?}"),
     };
     assert!(envelope.lo >= q("0.0464466094") && envelope.hi <= q("0.0464466095"));
@@ -831,14 +824,16 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
         &mut Decider::default(),
     )
     .unwrap();
-    let BodyRelation::Clear {
-        gap: None,
-        at_least,
-    } = &answer.value
-    else {
+    assert!(answer.value.size().is_none());
+    let BodyRelation::Clear { gap: bracket } = answer.value else {
         panic!("{answer:?}");
     };
-    assert!(*at_least >= q("0.0464466094") && *at_least <= q("0.0464466095"));
+    assert!(bracket.lo >= q("0.0464466094") && bracket.lo <= q("0.0464466095"));
+    assert!(bracket.hi >= q("0.4210053") && bracket.hi <= q("0.4210054"));
+    assert!(
+        bracket.lo <= gap.hi && gap.lo <= bracket.hi,
+        "{bracket:?} {gap:?}"
+    );
     assert!(
         answer
             .marks

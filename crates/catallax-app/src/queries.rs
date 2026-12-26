@@ -157,21 +157,19 @@ pub struct ContactFaces {
 /// return a [`QueryRefusal`], never an inferred clear answer.
 #[derive(Clone, Debug)]
 pub enum BodyRelation {
-    /// The solids overlap: the overlap volume is proven positive.
+    /// Strictly positive overlap volume, in cubic millimetres.
     Clash {
-        /// The overlap volume in cubic millimetres, or `None` where its size is
-        /// not known. The lower endpoint is strictly positive.
-        overlap: Option<Enclosure>,
+        /// Enclosure with a strictly positive lower endpoint. It may be too wide
+        /// to show as a volume; see [`Self::size`].
+        overlap: Enclosure,
     },
-    /// The solids are disjoint: the minimum distance is proven positive.
+    /// Global minimum distance between disjoint solids, in millimetres.
+    /// The lower endpoint is strictly positive.
     Clear {
-        /// Enclosure of the minimum over both complete solids in millimetres, or
-        /// `None` where its size is not known. The lower endpoint is strictly
-        /// positive.
-        gap: Option<Enclosure>,
-        /// A distance in millimetres the solids are proven to keep at least. It
-        /// is positive, and no measure of the gap where that is `None`.
-        at_least: Rational,
+        /// Enclosure of the minimum over both complete solids. It may be too
+        /// wide to show as a gap; see [`Self::size`]. The solids keep its lower
+        /// endpoint for certain.
+        gap: Enclosure,
     },
     /// The boundaries meet and the interiors are disjoint: the overlap
     /// volume and the minimum gap are both proven zero, as for a part
@@ -179,17 +177,18 @@ pub enum BodyRelation {
     Contact,
 }
 
-/// A positive range as a size, or `None` where it leaves more open than it
-/// proves: it then shows that there is something, and not how much.
-fn size(range: Enclosure) -> Option<Enclosure> {
-    (range.width() <= range.lo).then_some(range)
-}
-
-/// Clear by a gap inside a positive range.
-fn clear(range: Enclosure) -> BodyRelation {
-    BodyRelation::Clear {
-        at_least: range.lo.clone(),
-        gap: size(range),
+impl BodyRelation {
+    /// The overlap volume or the gap as a number to show, or `None` where its
+    /// size is not known, and for a contact. A range is a size where it leaves
+    /// no more open than it proves. A wider one shows that the solids overlap,
+    /// or are apart, and not by how much.
+    pub fn size(&self) -> Option<&Enclosure> {
+        match self {
+            Self::Clash { overlap: range } | Self::Clear { gap: range } => {
+                (range.width() <= range.lo).then_some(range)
+            }
+            Self::Contact => None,
+        }
     }
 }
 
@@ -586,7 +585,7 @@ pub fn body_relation(
         if overlap.value.lo > Rational::zero() {
             return Ok(Answer::with_marks(
                 BodyRelation::Clash {
-                    overlap: size(overlap.value),
+                    overlap: overlap.value,
                 },
                 overlap.marks,
             ));
@@ -732,7 +731,7 @@ fn gap_relation(
         accuracy,
         "minimum gap width exceeds the requested accuracy",
     );
-    Ok(Answer::with_marks(clear(gap), marks))
+    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
 }
 
 /// Adds the `measure.accuracy-not-reached` mark once when a positive

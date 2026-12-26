@@ -248,8 +248,7 @@ fn turn_through(places: usize, steps: &[usize]) {
             let (bodies, moves) = gears.placed(angle, slip, bits);
             let expected = gears.common_area(moves);
             match gears.relation(&name, bodies) {
-                BodyRelation::Clear { gap: found, .. } => {
-                    let found = found.unwrap_or_else(|| panic!("{name}: no size"));
+                BodyRelation::Clear { gap: found } => {
                     assert!(slip < 1e-9, "{name}: the planted clash is missed");
                     assert!(expected < 1e-9, "{name}: {expected} mm2 in common");
                     let real = gap(gears.outlines.each_ref().map(Vec::as_slice), moves);
@@ -262,7 +261,6 @@ fn turn_through(places: usize, steps: &[usize]) {
                     close(&name, found.hi.to_f64_nearest(), real, 1e-6);
                 }
                 BodyRelation::Clash { overlap } => {
-                    let overlap = overlap.unwrap_or_else(|| panic!("{name}: no size"));
                     assert!(expected > 1e-3, "{name}: nothing is in common");
                     close(&name, overlap.lo.to_f64_nearest(), 20.0 * expected, 1e-4);
                 }
@@ -437,7 +435,7 @@ fn gap_is(name: &str, steps: Vec<Value>, by: [&str; 3], expected: f64) {
     let value = answer
         .unwrap_or_else(|error| panic!("{name}: {error:?}"))
         .value;
-    let BodyRelation::Clear { gap: Some(gap), .. } = value else {
+    let BodyRelation::Clear { gap } = value else {
         panic!("{name}: {value:?}");
     };
     close(name, gap.lo.to_f64_nearest(), expected, 1e-6);

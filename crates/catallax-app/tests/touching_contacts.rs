@@ -87,13 +87,15 @@ enum Want {
 use Want::{Apart, Overlap, Touch};
 
 type Pair = Box<dyn Fn(&mut Model) -> [BodyId; 2]>;
+type Place = ([&'static str; 3], Want);
+type Arrangement = (&'static str, Pair, Vec<Place>);
 
 /// Two solids, then places of the second one and what they come to there.
-fn arrangements() -> Vec<(&'static str, Pair, Vec<([&'static str; 3], Want)>)> {
+fn arrangements() -> Vec<Arrangement> {
     let up = ["0", "0", "1/1000"];
     let down = ["0", "0", "-1/1000"];
     let rest = ["0", "0", "0"];
-    let mut all: Vec<(&'static str, Pair, Vec<([&'static str; 3], Want)>)> = Vec::new();
+    let mut all: Vec<Arrangement> = Vec::new();
     all.push((
         "a headed pin in a hole of its size",
         Box::new(|m| [bored(m, "10", "20"), headed(m, "10", "30")]),

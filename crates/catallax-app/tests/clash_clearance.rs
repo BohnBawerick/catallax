@@ -52,7 +52,7 @@ fn relation(model: &Model, a: BodyId, b: BodyId) -> Answer<BodyRelation> {
 }
 fn clear(model: &Model, a: BodyId, b: BodyId) -> Enclosure {
     match relation(model, a, b).value {
-        BodyRelation::Clear { gap } => gap,
+        BodyRelation::Clear { gap: Some(gap), .. } => gap,
         other => panic!("{other:?}"),
     }
 }
@@ -100,10 +100,10 @@ fn a_pin_in_the_collar_bore_and_the_collar_in_the_tray_are_nested() {
         let pin = cylinder(model, q(radius), q("22"), &at("0", "0", "-5")).unwrap();
         let pin = turned(model, pin, ["1", "0", "0"], "-90", ["0", "0", "0"]);
         match (relation(model, collar, pin).value, expected) {
-            (BodyRelation::Clear { gap }, Some(value)) => {
+            (BodyRelation::Clear { gap: Some(gap), .. }, Some(value)) => {
                 assert_eq!((gap.lo, gap.hi), (q(value), q(value)));
             }
-            (BodyRelation::Clash { overlap }, None) => assert!(overlap.lo > q("0")),
+            (BodyRelation::Clash { overlap }, None) => assert!(overlap.unwrap().lo > q("0")),
             (other, _) => panic!("radius {radius}: {other:?}"),
         }
     }
@@ -142,7 +142,7 @@ fn answers_and_work_are_the_same_at_every_thread_count() {
             });
             let answer = answer.unwrap_or_else(|e| panic!("{e}"));
             let gap = match answer.value {
-                BodyRelation::Clear { gap } => gap,
+                BodyRelation::Clear { gap: Some(gap), .. } => gap,
                 other => panic!("{other:?}"),
             };
             (gap, answer.marks.len(), work.used)
@@ -160,7 +160,7 @@ fn answers_and_work_are_the_same_at_every_thread_count() {
     assert_eq!(records[0][1].0.lo, q("24"));
 }
 
-fn clash(model: &Model, a: BodyId, b: BodyId) -> (Enclosure, Vec<&'static str>) {
+fn clash(model: &Model, a: BodyId, b: BodyId) -> (Option<Enclosure>, Vec<&'static str>) {
     let answer = relation(model, a, b);
     match answer.value {
         BodyRelation::Clash { overlap } => (overlap, answer.marks.iter().map(|m| m.code).collect()),
@@ -172,17 +172,14 @@ fn clash(model: &Model, a: BodyId, b: BodyId) -> (Enclosure, Vec<&'static str>) 
 fn copies_overlapping_by_half_clash_where_the_boolean_refuses() {
     // The Boolean refuses both: P2's chamfer cones meet the copy's cylinders
     // at non-perpendicular axes, P3's torus fillets make non-coaxial pairs.
-    // The overlap lies between a ball inside both and the boxes' overlap.
+    // A ball inside both proves the overlap, and does not tell its size.
     for (text, shift) in [(P2, "12"), (P3, "20")] {
         let mut built = part(text);
         let a = built.result;
         let model = &mut built.model;
         let half = shifted(model, a, [shift, "0", "0"]);
         let (overlap, marks) = clash(model, a, half);
-        assert!(
-            overlap.lo > q("0") && overlap.lo < overlap.hi,
-            "{overlap:?}"
-        );
+        assert_eq!(overlap, None);
         assert_eq!(marks, ["measure.accuracy-not-reached"]);
     }
 }
@@ -197,6 +194,7 @@ fn a_torus_inside_a_torus_tube_overlaps_by_its_own_volume() {
     let small = torus(&mut model, q("1"), q("1/4"), &at("0", "0", "0")).unwrap();
     let inner = turned(&mut model, small, ["1", "0", "0"], "30", ["10", "0", "0"]);
     let (overlap, marks) = clash(&model, ring, inner);
+    let overlap = overlap.unwrap();
     assert!(overlap.lo <= q("1.23370055013617") && overlap.hi >= q("1.23370055013616"));
     assert!(overlap.width() < q("1e-9"), "{overlap:?}");
     assert!(marks.is_empty(), "{marks:?}");
@@ -216,9 +214,9 @@ fn a_turned_pin_across_or_beside_a_cone_wall() {
     let across = turned(&mut model, pin, ["1", "0", "0"], "30", ["0", "7", "10"]);
     let beside = turned(&mut model, pin, ["1", "0", "0"], "30", ["0", "9", "17"]);
     let (overlap, _) = clash(&model, wall, across);
-    assert!(overlap.lo > q("0"), "{overlap:?}");
+    assert_eq!(overlap, None);
     let answer = relation(&model, wall, beside);
-    let BodyRelation::Clear { gap } = answer.value else {
+    let BodyRelation::Clear { gap: Some(gap), .. } = answer.value else {
         panic!("{:?}", answer.value);
     };
     assert!(gap.lo > q("0"), "{gap:?}");

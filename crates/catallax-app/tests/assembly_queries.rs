@@ -47,7 +47,7 @@ fn brep_relation_proves_global_gap_clash_containment_and_contact() {
         for (a, b) in [(a, b), (b, a)] {
             let answer =
                 body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default()).unwrap();
-            let BodyRelation::Clear { gap } = answer.value else {
+            let BodyRelation::Clear { gap: Some(gap), .. } = answer.value else {
                 panic!("{answer:?}")
             };
             assert!(gap.is_exact());
@@ -57,7 +57,7 @@ fn brep_relation_proves_global_gap_clash_containment_and_contact() {
     for xyz in [[1, 0, 0], [0, 0, 0]] {
         let b = cube(&mut model, xyz, 2);
         assert!(
-            matches!(body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default()).unwrap().value, BodyRelation::Clash { overlap } if overlap.lo > q("0"))
+            matches!(body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default()).unwrap().value, BodyRelation::Clash { overlap: Some(overlap) } if overlap.lo > q("0"))
         );
     }
     let outer = cube(&mut model, [-1, -1, -1], 4);
@@ -91,7 +91,7 @@ fn spheres_and_irrational_clearance_keep_certified_enclosures() {
     let mut model = Model::new();
     let a = sphere(&mut model, 1.into(), &pose([0, 0, 0])).unwrap();
     let b = sphere(&mut model, 1.into(), &pose([3, 0, 0])).unwrap();
-    let BodyRelation::Clear { gap } =
+    let BodyRelation::Clear { gap: Some(gap), .. } =
         body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default())
             .unwrap()
             .value
@@ -101,7 +101,7 @@ fn spheres_and_irrational_clearance_keep_certified_enclosures() {
     assert_eq!(gap, exact("1"));
     let a = cube(&mut model, [0, 0, 0], 1);
     let b = cube(&mut model, [2, 2, 0], 1);
-    let BodyRelation::Clear { gap } =
+    let BodyRelation::Clear { gap: Some(gap), .. } =
         body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default())
             .unwrap()
             .value
@@ -137,7 +137,7 @@ fn independent_recipe_queries_report_one_mass_and_one_gap() {
     );
     let agreed = assembly::relation_agreement(&brep, &field, &Accuracy::default()).unwrap();
     assert!(
-        matches!(agreed.value, BodyRelation::Clear { gap } if gap.is_exact() && gap.lo == q("5"))
+        matches!(agreed.value, BodyRelation::Clear { gap: Some(gap), .. } if gap.is_exact() && gap.lo == q("5"))
     );
     let density = q("0.00785");
     let accuracy = mass::Accuracy::default();
@@ -211,7 +211,10 @@ fn agreement_uses_a_hull_and_refuses_mismatch_wide_bounds_and_missing_centres() 
             .code,
         "assembly.density"
     );
-    let brep = Answer::exact(BodyRelation::Clear { gap: exact("1") });
+    let brep = Answer::exact(BodyRelation::Clear {
+        gap: Some(exact("1")),
+        at_least: q("1"),
+    });
     assert_eq!(
         assembly::relation_agreement(
             &brep,
@@ -267,7 +270,7 @@ fn cavity_gap_tiny_positive_gap_empty_and_invalid_requests() {
     .unwrap()
     .body;
     let inside = cube(&mut model, [3, 3, 3], 1);
-    let BodyRelation::Clear { gap } = body_relation(
+    let BodyRelation::Clear { gap: Some(gap), .. } = body_relation(
         &model,
         shell,
         inside,
@@ -290,7 +293,7 @@ fn cavity_gap_tiny_positive_gap_empty_and_invalid_requests() {
         ),
     )
     .unwrap();
-    let BodyRelation::Clear { gap } =
+    let BodyRelation::Clear { gap: Some(gap), .. } =
         body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default())
             .unwrap()
             .value
@@ -377,7 +380,7 @@ fn construction_distance_bound_widens_a_separated_gap_and_refuses_closer() {
         &mut Decider::default(),
     )
     .unwrap();
-    let BodyRelation::Clear { gap } = answer.value else {
+    let BodyRelation::Clear { gap: Some(gap), .. } = answer.value else {
         panic!("{answer:?}")
     };
     assert_eq!(

@@ -212,6 +212,8 @@ fn pair(
         let mut germs = Vec::new();
         for &index in list {
             let face = &faces[uses[index].face];
+            // The edge lies in the face's surface, and the point on the edge.
+            record_incident(model, GeomKey::Point(point), GeomKey::Surface(face.surface));
             let normal = oriented(&model.geom().normal(face.surface, point, dec)?, face.sense);
             let inward = normal.cross(&oriented(&tangent, uses[index].sense));
             germs.push(crate::germ::surface_germ(

@@ -2101,6 +2101,38 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         window: [[17.5, 22.5], [0.5, 5.5]],
         refused: Some("its walls do not go on straight to the strip"),
     });
+    out.push(UnderStrip {
+        name: "a boss near the end of the edge",
+        body: join(&plate, &up(2.0, 3.0, "1", [29.0, 35.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).max(post(p, [2.0, 3.0], 1.0, [0.0, 35.0]))
+        }),
+        around: [[-1.0, -1.0, 24.0], [5.0, 7.0, 36.0]],
+        along: 2,
+        window: [[0.2, 4.0], [1.0, 5.0]],
+        refused: None,
+    });
+    // A pocket that the strip takes whole, with a post in it that stands out
+    // above the face: the post is no part of the wedge.
+    let pocket = cut(
+        &plate,
+        &tool_solid(&cube(["17", "1", "29"], ["6", "2", "2"])),
+    );
+    out.push(UnderStrip {
+        name: "a post in a pocket that the strip takes",
+        body: join(&pocket, &up(20.0, 2.0, "0.4", [28.5, 33.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).max(post(p, [20.0, 2.0], 0.4, [0.0, 33.0]))
+        }),
+        around: near,
+        along: 2,
+        window,
+        refused: Some("takes away a face"),
+    });
     // All four edges of the top: two strips meet over each corner.
     let ring = edges_of(&plate, 5, &[0, 1, 2, 3]);
     out.push(UnderStrip {
@@ -2132,7 +2164,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
     out.push(UnderStrip {
         name: "a boss beside a corner of three rounds",
         body: join(&plate, &up(3.0, 3.0, "1", [29.0, 35.0])),
-        edges: corner,
+        edges: corner.clone(),
         blends: vec![Blend::Round(5.0)],
         inside: Box::new(move |_, p| {
             // As far as 5 mm from the box set back by 5 mm on three sides.
@@ -2148,6 +2180,25 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         along: 2,
         window: [[1.0, 5.0], [1.0, 5.0]],
         refused: None,
+    });
+    out.push(UnderStrip {
+        name: "a boss under one strip and on the border of the next",
+        body: join(&plate, &up(3.0, 5.5, "1", [29.0, 35.0])),
+        edges: corner.clone(),
+        blends: vec![Blend::Round(5.0)],
+        inside: Box::new(move |_, p| {
+            let off = [5.0 - p[0], 5.0 - p[1], p[2] - 25.0].map(|x: f64| x.max(0.0));
+            let out = off.iter().map(|x| x * x).sum::<f64>().sqrt();
+            (5.0 - out)
+                .min(40.0 - p[0])
+                .min(40.0 - p[1])
+                .min(p[2])
+                .max(post(p, [3.0, 5.5], 1.0, [0.0, 35.0]))
+        }),
+        around: [[-1.0, 1.0, 24.0], [7.0, 9.0, 36.0]],
+        along: 2,
+        window: [[1.0, 5.0], [3.5, 7.5]],
+        refused: Some("runs on past the strip"),
     });
     // An L along z: the floor is y = 10 from x = 10 on, the wall x = 10 above it.
     let outline = [
@@ -2222,6 +2273,39 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         window: over,
         refused: None,
     });
+    // A hole that leans 20 degrees from the floor's normal towards x.
+    let (lean_s, lean_c) = 20.0f64.to_radians().sin_cos();
+    let lean = [lean_s, lean_c, 0.0];
+    let deep = [13.5 - 5.0 * lean_s, 10.0 - 5.0 * lean_c, 15.0];
+    let leaning = rod_at(
+        "1.2",
+        "12",
+        [
+            [lean_c, 0.0, lean_s],
+            [-lean_s, 0.0, lean_c],
+            [0.0, -1.0, 0.0],
+        ],
+        deep,
+    );
+    out.push(UnderStrip {
+        name: "a leaning hole under a hollow round",
+        body: cut(&angle, &leaning),
+        edges: inner.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            let from: [f64; 3] = std::array::from_fn(|k| p[k] - deep[k]);
+            let on: f64 = (0..3).map(|k| from[k] * lean[k]).sum();
+            let off = (0..3)
+                .map(|k| (from[k] - on * lean[k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            filled(blend, p).min(-(1.2 - off).min(on))
+        }),
+        around: [[10.5, 3.0, 12.0], [19.0, 21.0, 18.0]],
+        along: 1,
+        window: [[13.0, 17.0], [11.0, 18.0]],
+        refused: None,
+    });
     out.push(UnderStrip {
         name: "a boss taller than a hollow round",
         body: join(&angle, &laid("1.5", [9.0, 18.0])),
@@ -2251,7 +2335,9 @@ fn under_strip_cases() -> Vec<UnderStrip> {
 /// is: a boss, a rib or a hole, two of them, under one strip or where two or
 /// three meet, on a face the strip takes away or under one it fills. Its walls
 /// go on to the strip. Walls that do not go on straight refuse, and so does a
-/// strip that would have to end on a round wall. Nothing is dropped.
+/// strip that would have to end on a round wall, a boss that one strip goes
+/// round and the next one covers, and a post in a pocket that the strip takes.
+/// Nothing is dropped.
 #[test]
 fn what_stands_under_a_strip_stays() {
     let mut wrong = Vec::new();

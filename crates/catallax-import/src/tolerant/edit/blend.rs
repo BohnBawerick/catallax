@@ -619,11 +619,7 @@ fn carry(
                 p[0], p[1], p[2]
             ))
         };
-        let Some(column) = column(&lump, foot, kind.reach(), dec)? else {
-            return Err(refusal(
-                "its walls do not go on straight to the strip".into(),
-            ));
-        };
+        let column = column(&lump, foot, kind.reach(), dec)?.map_err(|why| refusal(why.into()))?;
         let how = if foot.adds {
             Kind::Subtract
         } else {
@@ -711,20 +707,20 @@ impl Column {
 
 /// The column under a foot: the piece of the face moved along the one
 /// direction that all the walls of the foot go on in, as far as the body's
-/// boundary next along it and a little more. `None` where there is no such
-/// direction, or where no depth clears what lies beyond the strip.
+/// boundary next along it and a little more. Where there is none, it says why.
 fn column(
     lump: &Solid,
     foot: &Stand,
     reach: f64,
     dec: &mut Decider,
-) -> Result<Option<Column>, Refusal> {
+) -> Result<Result<Column, &'static str>, Refusal> {
+    const LOST: &str = "a later strip changed the face under it";
     let Some(disc) = under(lump, foot) else {
-        return Ok(None);
+        return Ok(Err(LOST));
     };
     let face = &lump.faces[disc];
     let [row] = &face.loops[..] else {
-        return Ok(None);
+        return Ok(Err(LOST));
     };
     let read = Read::new(lump, dec)?;
     // Each border of the piece with its wall, and points along it.
@@ -732,10 +728,10 @@ fn column(
     let mut points: Vec<Vec<V>> = Vec::new();
     for u in row {
         let [(a, _), (b, _)] = read.users[u.edge][..] else {
-            return Ok(None);
+            return Ok(Err(LOST));
         };
         if a == b || row.iter().filter(|w| w.edge == u.edge).count() > 1 {
-            return Ok(None);
+            return Ok(Err(LOST));
         }
         walls.push(if a == disc { b } else { a });
         let e = &lump.edges[u.edge];
@@ -764,6 +760,26 @@ fn column(
         }
     }
     let after = 1e-6 * (1.0 + reach);
+    // The walls carried on, where each keeps its surface along a way so far.
+    let straight = |way: V, far: f64| -> Option<Vec<Arc<Surface>>> {
+        let long: Vec<Arc<Surface>> = walls
+            .iter()
+            .map(|wall| match &*lump.faces[*wall].surface {
+                Surface::Patch(patch) => Arc::new(Surface::Patch(patch.carried_on(2.0 * far))),
+                _ => Arc::clone(&lump.faces[*wall].surface),
+            })
+            .collect();
+        let keeps = long.iter().zip(&points).all(|(surface, points)| {
+            points.iter().all(|p| {
+                (1..=3).all(|k| {
+                    let q = along(*p, way, far * f64::from(k) / 3.0);
+                    surface.foot(q, None).signed.abs() <= 1e-7 * (1.0 + far)
+                })
+            })
+        });
+        keeps.then_some(long)
+    };
+    let mut why = "its walls do not go on straight to the strip";
     for way in ways {
         let Some(way) = unit(way) else { continue };
         let way = if dot(way, base) < 0.0 {
@@ -771,9 +787,10 @@ fn column(
         } else {
             way
         };
-        if dot(way, base) < 0.2 {
+        if dot(way, base) < 0.2 || straight(way, reach).is_none() {
             continue;
         }
+        why = "too little of the body lies past the strip to carry its walls on";
         // Where the body's boundary is next along the way, and after that.
         let mut next: Vec<[f64; 2]> = Vec::new();
         for p in points.iter().flatten() {
@@ -795,25 +812,9 @@ fn column(
         else {
             continue;
         };
-        // Every wall keeps its surface along the way.
-        let long: Vec<Arc<Surface>> = walls
-            .iter()
-            .map(|wall| match &*lump.faces[*wall].surface {
-                Surface::Patch(patch) => Arc::new(Surface::Patch(patch.carried_on(2.0 * depth))),
-                _ => Arc::clone(&lump.faces[*wall].surface),
-            })
-            .collect();
-        let straight = long.iter().zip(&points).all(|(surface, points)| {
-            points.iter().all(|p| {
-                (1..=3).all(|k| {
-                    let q = along(*p, way, depth * f64::from(k) / 3.0);
-                    surface.foot(q, None).signed.abs() <= 1e-7 * (1.0 + depth)
-                })
-            })
-        });
-        if !straight {
+        let Some(long) = straight(way, depth) else {
             continue;
-        }
+        };
         let shift = super::geom::Map {
             rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             shift: mul(way, depth),
@@ -921,7 +922,7 @@ fn column(
         }
         let floor = Arc::clone(&face.surface);
         let side = if face.same { 1.0 } else { -1.0 };
-        return Ok(Some(Column {
+        return Ok(Ok(Column {
             solid,
             walls: walls
                 .iter()
@@ -932,7 +933,7 @@ fn column(
             way: if foot.adds { -side } else { side },
         }));
     }
-    Ok(None)
+    Ok(Err(why))
 }
 
 /// The wedge of each chosen edge, in stretches by the faces its strip rests on.

@@ -586,25 +586,44 @@ fn trace(
 fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) {
     for (axis, period) in surface.periods().into_iter().enumerate() {
         let Some(period) = period else { continue };
-        let mut start: Option<f64> = None;
-        for row in traces.iter_mut() {
-            let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-            for (edge, path) in row.iter() {
-                let [a, b] = solid.edges[*edge].range;
-                for k in 0..=8 {
-                    let x = path.at(a + (b - a) * f64::from(k) / 8.0)[axis];
-                    range = [range[0].min(x), range[1].max(x)];
+        let slack = 1e-6 * period;
+        let ranges: Vec<[f64; 2]> = traces
+            .iter()
+            .map(|row| {
+                let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+                for (edge, path) in row {
+                    let [a, b] = solid.edges[*edge].range;
+                    for k in 0..=8 {
+                        let x = path.at(a + (b - a) * f64::from(k) / 8.0)[axis];
+                        range = [range[0].min(x), range[1].max(x)];
+                    }
                 }
-            }
-            let floor = start.unwrap_or(0.0);
-            let slack = 1e-6 * period;
+                range
+            })
+            .collect();
+        // The window is that of a loop that goes all the way round, where
+        // there is one, and of the first loop where there is none: whichever
+        // loop is listed first, the others lie inside the one that bounds
+        // them all.
+        let whole = |range: &[f64; 2]| range[1] - range[0] > period - slack;
+        let Some(first) = ranges
+            .iter()
+            .position(whole)
+            .or((!ranges.is_empty()).then_some(0))
+        else {
+            continue;
+        };
+        let start = (ranges[first][0] + slack).rem_euclid(period) - slack;
+        for (k, row) in traces.iter_mut().enumerate() {
+            let range = ranges[k];
             // A loop that goes all the way round keeps to the window whole;
             // any other goes where its middle falls.
-            let at = if range[1] - range[0] > period - slack || start.is_none() {
+            let at = if whole(&range) || k == first {
                 range[0] + slack
             } else {
                 0.5 * (range[0] + range[1])
             };
+            let floor = start;
             let turns = ((at - floor) / period).floor();
             if turns != 0.0 {
                 for (_, path) in row.iter_mut() {
@@ -617,9 +636,6 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
                         }
                     }
                 }
-            }
-            if start.is_none() {
-                start = Some(range[0] - turns * period);
             }
         }
     }
@@ -958,6 +974,22 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             traces.push(own);
         }
         window(&written, solid, &mut traces);
+        // A line along one parameter is written exactly along it. What a
+        // trace leaves in the other part of its direction is rounding, and a
+        // reader takes it for the way the line goes: OpenCASCADE's
+        // "ShapeAnalysis_Curve::SelectForwardSeam" asks whether the first
+        // part is above or below nothing before it looks at the second, and
+        // then takes the wrong one of a seam's two sides.
+        for (_, path) in traces.iter_mut().flatten() {
+            if let Trace::Line { d, .. } = path {
+                let size = d[0].abs().max(d[1].abs());
+                for x in d.iter_mut() {
+                    if x.abs() <= 1e-9 * size {
+                        *x = 0.0;
+                    }
+                }
+            }
+        }
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {
@@ -986,12 +1018,10 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 _ => {
                     let seam = read.users[i].len() == 2 && read.users[i][0].0 == read.users[i][1].0;
                     // A seam has two copies in one face, and nothing in the
-                    // file says which use each is for. A reader takes the
-                    // first for the use that goes the edge's own way
-                    // (OpenCASCADE's "StepToTopoDS_TranslateEdgeLoop"), so
-                    // that one is written first, whichever use the boundary
-                    // comes to first. Written the other way round, the reader
-                    // has the face's outline mirrored about its seam.
+                    // file says which use each is for. The copy of the use
+                    // that goes the edge's own way is written first, as
+                    // OpenCASCADE writes them. Its reader does not go by the
+                    // order: see "listed".
                     let mut copies = curves[i].clone();
                     if seam {
                         copies.sort_by_key(|(forward, _)| !forward);
@@ -1017,7 +1047,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     for (i, face) in solid.faces.iter().enumerate() {
         let mut bounds = Vec::new();
         let outer = outer_loop(solid, i);
-        for (k, row) in face.loops.iter().enumerate() {
+        for (k, row) in listed(face) {
             let uses: Vec<u64> = row
                 .iter()
                 .map(|u| {
@@ -1098,6 +1128,73 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 }
 
 /// Whether a point is where a surface's angle has no value.
+/// The boundaries of a face in the order they are listed in the file, each
+/// with its place among the face's boundaries.
+///
+/// A seam is used twice by its face, and the file has two curves for it in
+/// the surface's parameters. OpenCASCADE's reader
+/// ("StepToTopoDS_TranslateEdgeLoop") tells from the two lines which is on
+/// the left of a boundary that goes the seam's own way, gives each use its
+/// curve when it comes to the use, and turns the answer round at a use that
+/// goes against the seam. The later use overwrites the earlier, so the two
+/// are right as read only where the use that goes the seam's own way, in a
+/// face that looks against its surface the other one, is listed last. Its
+/// repairs put some of the others right and leave some wrong: a ball's face
+/// was read as the rest of the ball with a part of it twice.
+///
+/// So each boundary is listed from a use that leaves every seam of it in
+/// that order, and of two boundaries that share a seam the one with that use
+/// comes later. Where no start does it for all seams the boundary is listed
+/// as it is, and the judgement of the written file refuses it.
+fn listed(face: &super::solid::Face) -> Vec<(usize, Vec<Use>)> {
+    let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
+    // Each edge used twice: where its use that must come later is, and where
+    // the other is.
+    let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
+        let mut seen: std::collections::BTreeMap<usize, Vec<(usize, usize, bool)>> =
+            std::collections::BTreeMap::new();
+        for (r, (_, row)) in rows.iter().enumerate() {
+            for (k, u) in row.iter().enumerate() {
+                seen.entry(u.edge).or_default().push((r, k, u.forward));
+            }
+        }
+        seen.into_values()
+            .filter_map(|uses| match uses[..] {
+                [a, b] if a.2 != b.2 => {
+                    let (late, early) = if a.2 == face.same { (a, b) } else { (b, a) };
+                    Some([(early.0, early.1), (late.0, late.1)])
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // Of two boundaries that share a seam, the one with the later use last.
+    for [early, late] in places(&rows) {
+        if early.0 > late.0 {
+            let row = rows.remove(late.0);
+            rows.insert(early.0, row);
+        }
+    }
+    let seams = places(&rows);
+    for (r, (_, row)) in rows.iter_mut().enumerate() {
+        let own: Vec<[usize; 2]> = seams
+            .iter()
+            .filter(|[early, late]| early.0 == r && late.0 == r)
+            .map(|[early, late]| [early.1, late.1])
+            .collect();
+        let count = row.len();
+        let start = (0..count).find(|start| {
+            own.iter().all(|[early, late]| {
+                (early + count - start) % count < (late + count - start) % count
+            })
+        });
+        if let Some(start) = start {
+            row.rotate_left(start);
+        }
+    }
+    rows
+}
+
 fn pole_at(s: &Surface, p: V) -> bool {
     match s {
         Surface::Sphere { f, .. }

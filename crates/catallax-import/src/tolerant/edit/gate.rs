@@ -683,9 +683,18 @@ const READINGS: usize = 13;
 /// parameters of the face's surface. This kernel reads the edges, and a
 /// reader such as OpenCASCADE the curves. The first view is judged by the
 /// shape rules and the lines. Here the second is read as such a reader takes
-/// it, with nothing of the writer's own outline: of a seam's two curves the
-/// first is for the use that goes the edge's own way, and each curve is where
-/// the file puts it, on the turn the file puts it on.
+/// it, with nothing of the writer's own outline: each curve is where the file
+/// puts it, on the turn the file puts it on, and a seam's two curves go to
+/// its two uses as OpenCASCADE's reader gives them
+/// ("StepToTopoDS_TranslateEdgeLoop" and "ShapeAnalysis_Curve::
+/// SelectForwardSeam"). That reader tells from the two lines which is on the
+/// left of a boundary going the seam's way, and turns the answer round at a
+/// use that goes against the seam. The later use overwrites the earlier, so
+/// the answer stands only where the use that goes the seam's way is listed
+/// last, counting a boundary or a face that is turned round. Any other
+/// listing it repairs or does not, and such a file is refused. So is a seam
+/// whose lines are not written exactly along one parameter: the reader goes
+/// by the sign of the part that should be nothing.
 ///
 /// The outline must be one that such a reader can only read one way
 /// ("BRepCheck_Wire::Closed2d", "SelfIntersect" and "BRepCheck_Face::
@@ -738,20 +747,34 @@ fn outlines(
         // to read: the boundary goes along a side of the parameters there.
         let mut rows: Vec<Vec<(Flat, [f64; 2], bool)>> = Vec::new();
         let mut whole = true;
+        // Whether a use as the file lists it goes its edge's curve's way,
+        // counting a boundary and a face that are turned round.
+        let ahead = |boundary: &crate::tolerant::TolerantLoop,
+                     listed: &crate::tolerant::TolerantUse| {
+            let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
+            (along == boundary.orientation) == face.same_sense
+        };
+        // What the last listed use of each edge is.
+        let mut last: BTreeMap<usize, bool> = BTreeMap::new();
+        for boundary in &face.loops {
+            for listed in &boundary.edges {
+                last.insert(listed.edge, ahead(boundary, listed));
+            }
+        }
         'rows: for boundary in &face.loops {
             let mut row = Vec::new();
             let count = boundary.edges.len();
             for n in 0..count {
                 // A boundary the file turns round is travelled from its last
                 // use to its first, each the other way.
-                let usage = if boundary.orientation {
-                    boundary.edges[n].clone()
+                let listed = &boundary.edges[if boundary.orientation {
+                    n
                 } else {
-                    let turned = &boundary.edges[count - 1 - n];
-                    crate::tolerant::TolerantUse {
-                        edge: turned.edge,
-                        forward: !turned.forward,
-                    }
+                    count - 1 - n
+                }];
+                let usage = crate::tolerant::TolerantUse {
+                    edge: listed.edge,
+                    forward: listed.forward == boundary.orientation,
                 };
                 let e = &body.edges()[usage.edge];
                 if e.degenerate {
@@ -786,11 +809,54 @@ fn outlines(
                         curve = parent;
                     }
                 }
-                // Of a seam's two curves the first is for the use that goes
-                // the edge's own way.
                 let copy = match found[..] {
                     [one] => Some(one),
-                    [first, second] => Some(if usage.forward { first } else { second }),
+                    [first, second] => {
+                        let lines = (
+                            Flat::read(parsed, first, dec),
+                            Flat::read(parsed, second, dec),
+                        );
+                        match lines {
+                            (Some(Flat::Line { o: p, d }), Some(Flat::Line { o: q, d: other }))
+                                if p != q || d != other =>
+                            {
+                                // Which of the two the reader has for a use
+                                // that goes the seam's way: by the way the
+                                // first goes, the one that has the other on
+                                // its left.
+                                let is_first = if d[0] > 0.0 && d[1] == 0.0 {
+                                    p[1] < q[1]
+                                } else if d[0] < 0.0 && d[1] == 0.0 {
+                                    p[1] >= q[1]
+                                } else if d[1] > 0.0 && d[0] == 0.0 {
+                                    p[0] > q[0]
+                                } else if d[1] < 0.0 && d[0] == 0.0 {
+                                    p[0] <= q[0]
+                                } else {
+                                    let at = surface.point(p, &mut meter);
+                                    return Err(failed(format!(
+                                        "a seam of a face is not written along one parameter of its surface near {}",
+                                        place(at)
+                                    )));
+                                };
+                                if last.get(&usage.edge) != Some(&true) {
+                                    let at = surface.point(p, &mut meter);
+                                    return Err(failed(format!(
+                                        "a seam of a face is listed so that a reader may take its two sides for each other near {}",
+                                        place(at)
+                                    )));
+                                }
+                                Some(if ahead(boundary, listed) == is_first {
+                                    first
+                                } else {
+                                    second
+                                })
+                            }
+                            // Two curves that are one, or no lines: the
+                            // first is for the use that goes the edge's way.
+                            _ => Some(if usage.forward { first } else { second }),
+                        }
+                    }
                     _ => None,
                 };
                 let (Some(copy), Some(space)) = (copy, space) else {
@@ -937,16 +1003,47 @@ fn outlines(
         // A point on either hand of the middle of each curve, and whether
         // these curves have it inside the face: an odd count of crossings on
         // the way out along one parameter.
-        let inside = |p: [f64; 2]| {
-            let mut odd = false;
-            for (_, _, [x, y]) in &stretches {
-                if (x[1] > p[1]) != (y[1] > p[1])
-                    && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
-                {
-                    odd = !odd;
-                }
+        // A point beside a seam is on the far side of the window, a turn
+        // away, so every turn of the point is asked.
+        let periods = surface.periods();
+        let turns = |axis: usize| -> Vec<f64> {
+            match periods[axis] {
+                Some(turn) => vec![0.0, turn, -turn],
+                None => vec![0.0],
             }
-            odd
+        };
+        let inside = |p: [f64; 2]| {
+            turns(0).into_iter().any(|a| {
+                turns(1).into_iter().any(|b| {
+                    let p = [p[0] + a, p[1] + b];
+                    let mut odd = false;
+                    for (_, _, [x, y]) in &stretches {
+                        if (x[1] > p[1]) != (y[1] > p[1])
+                            && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
+                        {
+                            odd = !odd;
+                        }
+                    }
+                    odd
+                })
+            })
+        };
+        // In a parameter that does not close, the surface may end where the
+        // boundaries do, as at a pole. Past it the parameters name other
+        // points, and such a place is not asked.
+        let reach: [Option<[f64; 2]>; 2] = std::array::from_fn(|axis| {
+            periods[axis].is_none().then(|| {
+                let all = || paths.iter().flatten().map(|uv| uv[axis]);
+                [
+                    all().fold(f64::INFINITY, f64::min),
+                    all().fold(f64::NEG_INFINITY, f64::max),
+                ]
+            })
+        });
+        let reached = |uv: [f64; 2]| {
+            (0..2).all(|axis| {
+                reach[axis].is_none_or(|[low, high]| low <= uv[axis] && uv[axis] <= high)
+            })
         };
         for (_, k, [a, b]) in &stretches {
             if k % READINGS != READINGS / 2 {
@@ -981,7 +1078,7 @@ fn outlines(
                 ];
                 let point = at(uv, &mut meter);
                 let off = dist(point, foot);
-                if point.iter().all(|x| x.is_finite()) && off > 4.0 * allow {
+                if point.iter().all(|x| x.is_finite()) && off > 4.0 * allow && reached(uv) {
                     probes.push(Probe {
                         face: id,
                         at: point,
@@ -1180,7 +1277,6 @@ pub(super) fn shape(
     let read = Read::new(solid, dec)?;
     for face in (0..solid.faces.len()).filter(|face| !own[*face]) {
         simple(solid, &read, face)?;
-        one_reading(solid, &read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
             let f = &solid.faces[face];
             let p = match f.loops.iter().flatten().next() {
@@ -1242,41 +1338,6 @@ fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
                 )));
             }
             seen.push(v);
-        }
-    }
-    Ok(())
-}
-
-/// A boundary of a face reaches at most one pole of its surface, unless it
-/// is the seam from pole to pole and nothing else.
-///
-/// A boundary that does not go round its surface and reaches a pole goes
-/// along the side of the parameters that is the pole, a whole turn one way.
-/// It closes only where it reaches the other pole too and goes a whole turn
-/// back. Such an outline closes with either of a seam's two copies on either
-/// hand, and the two ways bound different parts of the surface: this kernel
-/// reads the one it wrote, and OpenCASCADE was seen to read the other, valid
-/// and with a ball's face taken for the rest of the ball. So a file with
-/// such a boundary has no one reading, and is refused.
-fn one_reading(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
-    let f = &solid.faces[face];
-    let shape = super::outline::Shape::of(&f.surface);
-    if shape.poles.len() < 2 {
-        return Ok(());
-    }
-    for row in &f.loops {
-        let mut poles: Vec<V> = Vec::new();
-        for u in row {
-            let p = solid.vertices[solid.run(*u)[0]].p;
-            if shape.pole_at(p).is_some() && poles.iter().all(|q| dist(*q, p) > 1e-6) {
-                poles.push(p);
-            }
-        }
-        if poles.len() > 1 && row.iter().any(|u| !read.is_seam(face, u.edge)) {
-            return Err(failed(format!(
-                "a boundary of a face reaches both poles of its surface near {}",
-                place(poles[0])
-            )));
         }
     }
     Ok(())

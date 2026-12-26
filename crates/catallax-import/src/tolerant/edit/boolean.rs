@@ -2877,14 +2877,22 @@ fn classify(
         let Some(others) = partners.get(&(region.side, region.face)) else {
             continue;
         };
-        if !darts[i].is_empty() {
+        if let Some((piece, _)) = darts[i].first() {
             let back: BTreeSet<(usize, bool)> = darts[i].iter().map(|(p, f)| (*p, !*f)).collect();
+            // On a surface that closes, the rest of the surface has the same
+            // boundary. The two are one part where they go the same way and
+            // look the same way, or go opposite ways and look opposite ways.
+            let at = work.pieces[*piece].middle();
+            let n = work.reads[region.side].normal(region.face, at);
             classes[i] = all.iter().zip(&darts).find_map(|(other, theirs)| {
                 if other.side == region.side || !others.contains(&other.face) {
-                    None
-                } else if *theirs == darts[i] {
+                    return None;
+                }
+                let m = work.reads[other.side].normal(other.face, at);
+                let agree = dot(n, m) > 0.0;
+                if *theirs == darts[i] && agree {
                     Some(Class::Along)
-                } else if *theirs == back {
+                } else if *theirs == back && !agree {
                     Some(Class::Against)
                 } else {
                     None

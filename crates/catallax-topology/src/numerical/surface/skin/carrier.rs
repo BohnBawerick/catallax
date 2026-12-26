@@ -1,0 +1,533 @@
+//! A spline surface in binary64 as a grid of Bezier pieces, with its normal
+//! and the point of it nearest to a given one.
+
+use super::net::{Bezier, Net, Pole, V, add, cross, dot, mul, norm, sub, unit, vector};
+use super::{SkinCurve, SkinSurface, malformed};
+use catallax_numbers::Refusal;
+
+pub(super) type Uv = [f64; 2];
+
+/// The place and the size of a knot inside the domain.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Break {
+    pub at: f64,
+    pub count: usize,
+}
+
+/// The value at `args` of the polar form of one span of a spline: with the
+/// span's ends as arguments it gives the span's Bezier points. Equal
+/// controls give exactly their own value.
+fn polar(degree: usize, knots: &[f64], span: usize, controls: &mut [f64], args: &[f64]) -> f64 {
+    for round in 1..=degree {
+        for i in (round..=degree).rev() {
+            let low = knots[span + i - degree];
+            let high = knots[span + 1 + i - round];
+            let share = (args[round - 1] - low) / (high - low);
+            controls[i] = controls[i - 1] + share * (controls[i] - controls[i - 1]);
+        }
+    }
+    controls[degree]
+}
+
+/// The breaks of a knot row over its domain, both ends included, and the
+/// index of the span that starts at each break but the last.
+pub(super) fn breaks(
+    degree: usize,
+    knots: &[f64],
+    count: usize,
+) -> Result<(Vec<Break>, Vec<usize>), Refusal> {
+    if degree == 0
+        || count <= degree
+        || knots.len() != count + degree + 1
+        || knots.iter().any(|k| !k.is_finite())
+        || knots.windows(2).any(|k| k[0] > k[1])
+        || knots[degree] >= knots[count]
+    {
+        return Err(malformed("a spline's knots do not fit its controls"));
+    }
+    let mut rows: Vec<Break> = Vec::new();
+    let mut spans = Vec::new();
+    for i in degree..=count {
+        match rows.last_mut() {
+            Some(last) if knots[i] <= last.at => last.count += 1,
+            _ => rows.push(Break {
+                at: knots[i],
+                count: 1,
+            }),
+        }
+        if i < count && knots[i] < knots[i + 1] {
+            spans.push(i);
+        }
+    }
+    Ok((rows, spans))
+}
+
+/// A curve as Bezier rows of homogeneous points.
+#[derive(Clone, Debug)]
+pub(super) struct Rail {
+    pub degree: usize,
+    pub breaks: Vec<Break>,
+    pieces: Vec<Vec<[f64; 4]>>,
+}
+
+fn find(breaks: &[Break], t: f64) -> usize {
+    breaks[1..breaks.len() - 1].partition_point(|b| b.at <= t)
+}
+
+impl Rail {
+    pub fn new(curve: &SkinCurve) -> Result<Self, Refusal> {
+        let count = curve.controls.len();
+        let (rows, spans) = breaks(curve.degree, &curve.knots, count)?;
+        let weight = |i: usize| curve.weights.as_ref().map_or(1.0, |w| w[i]);
+        if curve.weights.as_ref().is_some_and(|w| w.len() != count) {
+            return Err(malformed("a curve's weights do not fit its controls"));
+        }
+        let degree = curve.degree;
+        let mut pieces = Vec::new();
+        for &span in &spans {
+            let [a, b] = [curve.knots[span], curve.knots[span + 1]];
+            let row = (0..=degree).map(|k| {
+                let args: Vec<f64> = (0..degree).map(|i| if i < k { b } else { a }).collect();
+                std::array::from_fn(|d| {
+                    let mut local: Vec<f64> = (span - degree..=span)
+                        .map(|i| match d {
+                            3 => weight(i),
+                            _ => curve.controls[i][d] * weight(i),
+                        })
+                        .collect();
+                    polar(degree, &curve.knots, span, &mut local, &args)
+                })
+            });
+            pieces.push(row.collect());
+        }
+        Ok(Self {
+            degree,
+            breaks: rows,
+            pieces,
+        })
+    }
+    pub fn at(&self, t: f64) -> V {
+        let k = find(&self.breaks, t);
+        let [a, b] = [self.breaks[k].at, self.breaks[k + 1].at];
+        let s = (t - a) / (b - a);
+        let mut row = self.pieces[k].clone();
+        for round in 1..row.len() {
+            for i in 0..row.len() - round {
+                row[i] = std::array::from_fn(|d| row[i][d] + s * (row[i + 1][d] - row[i][d]));
+            }
+        }
+        std::array::from_fn(|d| row[0][d] / row[0][3])
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Piece {
+    pub net: Bezier,
+    pub poles: Vec<Pole>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Carrier {
+    pub degree: [usize; 2],
+    pub breaks: [Vec<Break>; 2],
+    pub pieces: Vec<Piece>,
+    seeds: Vec<(Uv, V)>,
+    /// Whether the two sides across each parameter are one curve.
+    pub closed: [bool; 2],
+}
+
+fn basis(degree: usize, t: f64) -> [Vec<f64>; 2] {
+    let mut low = vec![1.0];
+    let mut slopes = vec![0.0];
+    for n in 1..=degree {
+        let mut row = vec![0.0; n + 1];
+        for (i, x) in low.iter().enumerate() {
+            row[i] += (1.0 - t) * x;
+            row[i + 1] += t * x;
+        }
+        if n == degree {
+            slopes = (0..=n)
+                .map(|i| {
+                    let before = if i > 0 { low[i - 1] } else { 0.0 };
+                    let after = if i < n { low[i] } else { 0.0 };
+                    n as f64 * (before - after)
+                })
+                .collect();
+        }
+        low = row;
+    }
+    [low, slopes]
+}
+
+/// A point of a piece and its derivatives, in the piece's own square.
+fn slopes(net: &Bezier, s: Uv) -> (V, [V; 2]) {
+    let [p, q] = net.x[0].deg;
+    let (bu, bv) = (basis(p, s[0]), basis(q, s[1]));
+    let mut sums = [[0.0; 4]; 3];
+    for i in 0..=p {
+        for j in 0..=q {
+            let k = i * (q + 1) + j;
+            let factors = [
+                bu[0][i] * bv[0][j],
+                bu[1][i] * bv[0][j],
+                bu[0][i] * bv[1][j],
+            ];
+            for (sum, factor) in sums.iter_mut().zip(factors) {
+                for d in 0..3 {
+                    sum[d] += factor * net.x[d].c[k];
+                }
+            }
+        }
+    }
+    let w = &net.w;
+    let (w, slope) = (w.at(s), [w.derivative(0).at(s), w.derivative(1).at(s)]);
+    let at: V = std::array::from_fn(|d| sums[0][d] / w);
+    let first =
+        std::array::from_fn(|k| std::array::from_fn(|d| (sums[k + 1][d] - at[d] * slope[k]) / w));
+    (at, first)
+}
+
+impl Piece {
+    /// The unit normal at a point of the piece's own square.
+    fn normal(&self, s: Uv) -> Option<V> {
+        let way = |pole: &Pole| {
+            let h = s[pole.axis];
+            if pole.end == 0 { h } else { 1.0 - h }
+        };
+        let near = self.poles.iter().min_by(|a, b| way(a).total_cmp(&way(b)));
+        let [a, b] = match near {
+            // The derivative along the side goes to zero with the way from it,
+            // and is divided by that.
+            Some(pole) => {
+                let (q, first) = slopes(&pole.rest, s);
+                let sign = if pole.end == 0 { 1.0 } else { -1.0 };
+                let mut out = first;
+                out[pole.axis] = add(mul(q, sign), mul(first[pole.axis], way(pole)));
+                out
+            }
+            None => slopes(&self.net, s).1,
+        };
+        let n = cross(a, b);
+        if norm(n) > 1e-10 * norm(a) * norm(b) {
+            unit(n)
+        } else {
+            None
+        }
+    }
+}
+
+impl Carrier {
+    pub fn new(surface: &SkinSurface) -> Result<Self, Refusal> {
+        let degree = surface.degrees;
+        let count = [
+            surface.controls.len(),
+            surface.controls.first().map_or(0, Vec::len),
+        ];
+        let fits = |rows: usize, wide: &dyn Fn(usize) -> usize| {
+            rows == count[0] && (0..rows).all(|i| wide(i) == count[1])
+        };
+        if !fits(surface.controls.len(), &|i| surface.controls[i].len())
+            || surface
+                .weights
+                .as_ref()
+                .is_some_and(|w| !fits(w.len(), &|i| w[i].len()))
+        {
+            return Err(malformed("a surface's controls are not a full grid"));
+        }
+        let numbers = surface.controls.iter().flatten().flatten();
+        if !numbers.clone().all(|x| x.is_finite())
+            || surface
+                .weights
+                .as_ref()
+                .is_some_and(|w| w.iter().flatten().any(|w| !(w.is_finite() && *w > 0.0)))
+        {
+            return Err(malformed(
+                "a surface has a control or a weight that is no good",
+            ));
+        }
+        let (rows, spans) = breaks(degree[0], &surface.knots[0], count[0])?;
+        let (columns, across) = breaks(degree[1], &surface.knots[1], count[1])?;
+        let mut pieces = Vec::with_capacity(spans.len() * across.len());
+        for &su in &spans {
+            for &sv in &across {
+                pieces.push(Self::piece(surface, [su, sv]));
+            }
+        }
+        let mut out = Self {
+            degree,
+            breaks: [rows, columns],
+            pieces,
+            seeds: Vec::new(),
+            closed: [false; 2],
+        };
+        for i in 0..spans.len() {
+            for j in 0..across.len() {
+                let part = out.span([i, j]);
+                for a in 0..4 {
+                    for b in 0..4 {
+                        let uv = std::array::from_fn(|k| {
+                            let s = [a, b][k] as f64 / 3.0;
+                            part[k][0] + s * (part[k][1] - part[k][0])
+                        });
+                        out.seeds.push((uv, out.at(uv)));
+                    }
+                }
+            }
+        }
+        let domain = out.domain();
+        let size = out
+            .seeds
+            .iter()
+            .fold(0.0f64, |m, (_, p)| m.max(norm(sub(*p, out.seeds[0].1))));
+        out.closed = std::array::from_fn(|axis| {
+            let side = |end: usize, k: usize| {
+                let mut uv = [0.0; 2];
+                uv[axis] = domain[axis][end];
+                let [a, b] = domain[1 - axis];
+                uv[1 - axis] = a + (b - a) * k as f64 / 12.0;
+                out.at(uv)
+            };
+            (0..=12).all(|k| norm(sub(side(0, k), side(1, k))) <= 1e-7 * size)
+                && (0..=12).any(|k| norm(sub(side(0, k), side(0, 0))) > 1e-6 * size)
+        });
+        Ok(out)
+    }
+
+    fn piece(surface: &SkinSurface, spans: [usize; 2]) -> Piece {
+        let [p, q] = surface.degrees;
+        let ends: [[f64; 2]; 2] =
+            std::array::from_fn(|k| [surface.knots[k][spans[k]], surface.knots[k][spans[k] + 1]]);
+        let args = |k: usize, degree: usize, axis: usize| -> Vec<f64> {
+            (0..degree)
+                .map(|i| ends[axis][usize::from(i < k)])
+                .collect()
+        };
+        let rational = surface.weights.is_some();
+        let net = |d: usize| -> Net {
+            let value = |i: usize, j: usize| {
+                let w = surface.weights.as_ref().map_or(1.0, |w| w[i][j]);
+                if d == 3 {
+                    w
+                } else {
+                    surface.controls[i][j][d] * w
+                }
+            };
+            // Along the second parameter first, then along the first.
+            let mut rows = Vec::with_capacity((p + 1) * (q + 1));
+            for i in spans[0] - p..=spans[0] {
+                for k in 0..=q {
+                    let mut local: Vec<f64> =
+                        (spans[1] - q..=spans[1]).map(|j| value(i, j)).collect();
+                    rows.push(polar(
+                        q,
+                        &surface.knots[1],
+                        spans[1],
+                        &mut local,
+                        &args(k, q, 1),
+                    ));
+                }
+            }
+            let mut c = Vec::with_capacity(rows.len());
+            for k in 0..=p {
+                for j in 0..=q {
+                    let mut local: Vec<f64> = (0..=p).map(|i| rows[i * (q + 1) + j]).collect();
+                    c.push(polar(
+                        p,
+                        &surface.knots[0],
+                        spans[0],
+                        &mut local,
+                        &args(k, p, 0),
+                    ));
+                }
+            }
+            Net { deg: [p, q], c }
+        };
+        let net = Bezier {
+            x: vector(net),
+            w: if rational { net(3) } else { Net::constant(1.0) },
+        };
+        Piece {
+            poles: net.poles(),
+            net,
+        }
+    }
+
+    pub fn domain(&self) -> [[f64; 2]; 2] {
+        self.breaks
+            .each_ref()
+            .map(|row| [row[0].at, row[row.len() - 1].at])
+    }
+    pub fn counts(&self) -> [usize; 2] {
+        self.breaks.each_ref().map(|row| row.len() - 1)
+    }
+    pub fn span(&self, [i, j]: [usize; 2]) -> [[f64; 2]; 2] {
+        [
+            [self.breaks[0][i].at, self.breaks[0][i + 1].at],
+            [self.breaks[1][j].at, self.breaks[1][j + 1].at],
+        ]
+    }
+    /// The piece that holds a point, and the point in the piece's own square.
+    fn local(&self, uv: Uv) -> (&Piece, Uv, Uv) {
+        let at: [usize; 2] = std::array::from_fn(|k| find(&self.breaks[k], uv[k]));
+        let part = self.span(at);
+        let wide = part.map(|[a, b]| b - a);
+        let s = std::array::from_fn(|k| (uv[k] - part[k][0]) / wide[k]);
+        (&self.pieces[at[0] * self.counts()[1] + at[1]], s, wide)
+    }
+    pub fn at(&self, uv: Uv) -> V {
+        self.first(uv).0
+    }
+    /// The point and its two derivatives.
+    pub fn first(&self, uv: Uv) -> (V, [V; 2]) {
+        let (piece, s, wide) = self.local(uv);
+        let (at, first) = slopes(&piece.net, s);
+        (
+            at,
+            [mul(first[0], 1.0 / wide[0]), mul(first[1], 1.0 / wide[1])],
+        )
+    }
+    /// The surface's own unit normal, at a pole its limit.
+    pub fn normal(&self, uv: Uv) -> Option<V> {
+        let (piece, s, _) = self.local(uv);
+        piece.normal(s)
+    }
+    /// Where the surface may have more than one normal: along knots that keep
+    /// no derivative, and at sides that are one point. For each place its
+    /// parameters and the normals read there.
+    pub fn doubtful(&self) -> Vec<(Uv, Vec<V>)> {
+        let counts = self.counts();
+        let steps = [0.05, 0.3, 0.5, 0.7, 0.95];
+        let piece = |axis: usize, k: usize, other: usize| {
+            let at = if axis == 0 { [k, other] } else { [other, k] };
+            (&self.pieces[at[0] * counts[1] + at[1]], self.span(at))
+        };
+        let on = |axis: usize, end: f64, s: f64| {
+            let mut uv = [s; 2];
+            uv[axis] = end;
+            uv
+        };
+        let place = |span: [[f64; 2]; 2], s: Uv| -> Uv {
+            std::array::from_fn(|k| span[k][0] + s[k] * (span[k][1] - span[k][0]))
+        };
+        let mut out: Vec<(Uv, Vec<V>)> = Vec::new();
+        for axis in 0..2 {
+            for other in 0..counts[1 - axis] {
+                for k in 1..counts[axis] {
+                    if self.breaks[axis][k].count < self.degree[axis] {
+                        continue;
+                    }
+                    let (before, span) = piece(axis, k - 1, other);
+                    let (after, _) = piece(axis, k, other);
+                    for s in steps {
+                        let normals = [(before, 1.0), (after, 0.0)]
+                            .into_iter()
+                            .filter_map(|(p, end)| p.normal(on(axis, end, s)));
+                        out.push((place(span, on(axis, 1.0, s)), normals.collect()));
+                    }
+                }
+                for k in [0, counts[axis] - 1] {
+                    let (own, span) = piece(axis, k, other);
+                    for pole in own.poles.iter().filter(|p| p.axis == axis) {
+                        let end = pole.end as f64;
+                        let normals = steps.iter().filter_map(|s| own.normal(on(axis, end, *s)));
+                        out.push((place(span, on(axis, end, 0.5)), normals.collect()));
+                    }
+                }
+            }
+        }
+        out.retain(|(_, normals)| normals.len() > 1);
+        out
+    }
+    /// The nearest point of the surface to `p`, from a start or from the
+    /// nearest of the points kept for it.
+    pub fn foot(&self, p: V, start: Option<Uv>) -> (Uv, f64) {
+        if let Some(start) = start {
+            return self.descend(p, start);
+        }
+        let mut order: Vec<(f64, Uv)> = self
+            .seeds
+            .iter()
+            .map(|(uv, q)| (norm(sub(*q, p)), *uv))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        order.truncate(4);
+        order
+            .into_iter()
+            .map(|(_, uv)| self.descend(p, uv))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("a surface has points")
+    }
+    fn descend(&self, p: V, start: Uv) -> (Uv, f64) {
+        let domain = self.domain();
+        let clamp = |uv: Uv| std::array::from_fn(|k| uv[k].clamp(domain[k][0], domain[k][1]));
+        let mut uv: Uv = clamp(start);
+        let (mut at, mut slopes) = self.first(uv);
+        let mut gap = norm(sub(p, at));
+        for _ in 0..40 {
+            let off = sub(p, at);
+            let g = [dot(slopes[0], off), dot(slopes[1], off)];
+            let (e, f, h) = (
+                dot(slopes[0], slopes[0]),
+                dot(slopes[0], slopes[1]),
+                dot(slopes[1], slopes[1]),
+            );
+            // A parameter that is held at its end, or that moves nothing, is
+            // left out of the step.
+            let held = |k: usize, own: f64| {
+                own <= 1e-24 * (e + h)
+                    || (uv[k] <= domain[k][0] && g[k] < 0.0)
+                    || (uv[k] >= domain[k][1] && g[k] > 0.0)
+            };
+            let step = match (held(0, e), held(1, h)) {
+                (true, true) => break,
+                (true, false) => [0.0, g[1] / h],
+                (false, true) => [g[0] / e, 0.0],
+                (false, false) => {
+                    let det = e * h - f * f;
+                    if det <= 1e-14 * e * h {
+                        [0.5 * g[0] / e, 0.5 * g[1] / h]
+                    } else {
+                        [(g[0] * h - g[1] * f) / det, (g[1] * e - g[0] * f) / det]
+                    }
+                }
+            };
+            let mut share = 1.0;
+            let mut moved = false;
+            for _ in 0..12 {
+                let next = clamp([uv[0] + share * step[0], uv[1] + share * step[1]]);
+                let (q, s) = self.first(next);
+                let far = norm(sub(p, q));
+                if far < gap {
+                    moved = gap - far > 1e-15 * (1.0 + gap);
+                    (uv, at, slopes, gap) = (next, q, s, far);
+                    break;
+                }
+                share *= 0.5;
+            }
+            if !moved {
+                break;
+            }
+        }
+        (uv, gap)
+    }
+}
+
+/// The frame at a point of a surface: its unit normal and two directions
+/// square to it, the first along the first parameter where that moves.
+pub(super) fn frame(normal: V, along: V) -> [V; 3] {
+    let flat = sub(along, mul(normal, dot(along, normal)));
+    let first = unit(flat).unwrap_or_else(|| {
+        let least = (0..3)
+            .min_by(|a, b| normal[*a].abs().total_cmp(&normal[*b].abs()))
+            .expect("three axes");
+        let mut axis = [0.0; 3];
+        axis[least] = 1.0;
+        unit(cross(normal, axis)).expect("an axis off the normal")
+    });
+    [first, cross(normal, first), normal]
+}
+
+pub(super) fn middle(points: &[V]) -> V {
+    let sum = points.iter().fold([0.0; 3], |a, b| add(a, *b));
+    mul(sum, 1.0 / points.len() as f64)
+}

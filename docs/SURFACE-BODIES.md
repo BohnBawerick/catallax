@@ -27,6 +27,7 @@ Numerical export writes a surface body with its own kind and records its toleran
 | Trim | `SplineSurfaceBody::trim` | Exact rational extraction of a nonempty parameter rectangle inside the current domain; rebuilds boundary topology and retains history. This is parameter trimming, not surface/surface intersection trimming. |
 | Extend | `SplineSurfaceBody::extend` | Extends one chart side to an external parameter value with a ruled strip, built in exact rational arithmetic. The old knots and controls stay, so the extended sheet equals the old patch exactly on its domain, and the strip joins it C1. When the exact strip or its sheet refuses, for example on a weight that is not positive, the earlier binary64 candidate is used, and an independent 9-by-9 sample grid checks the old patch within the caller's tolerance (`surface.extension-retained-source-samples`). |
 | Certified spline offset | `SplineSurfaceBody::certified_offset` | [Fits and certifies a single spline sheet](#certified-spline-offset). |
+| Move a skin | `numerical::surface::skin::move_skin` | [Moves all faces of a tangent skin](#moving-a-whole-skin) by one distance and keeps their shared edges, or names the place that stops it and the largest distance that works. |
 | Thicken | `SplineSurfaceBody::thicken` | Retains the original rational cap unchanged. The signed unit-normal offset uses cubic interpolation with simple knots on every source-span subdivision and Greville nodes. Independent 7-by-7 checks per subdivision include both one-sided source-knot limits. Two caps and exact common-basis ruled rims share their vertices and edges explicitly. Both signs retain the source-face key and history. |
 | Sew constructed faces | `catallax_import::numerical::sew_constructed_surfaces` | Takes native analytic face definitions, not STEP bytes. Reuses the import sewer, source checks and finite-parameter mapper; returns a separately checked numerical solid and the complete sewing/source-pair evidence. |
 | Ruled patch | `RationalSplineSurface::ruled` | Exact Euclidean-linear ruling between continuous clamped rational profiles with the same active domain. A common homogeneous product basis retains continuity multiplicities rather than introducing redundant C0 joins. |
@@ -61,6 +62,37 @@ With the first and second fundamental forms `I` and `II`, the offset is regular 
 
 `OffsetRegularity::fold_radius_mm` encloses the fold radius, the smallest radius of curvature towards the offset side. The proof places it strictly above `|d|`. Its upper end is the radius at the knot-span centre that curves most towards that side. The test is local: two distant parts of a face can still offset onto each other. Numerical admission does not check that either, so a caller that builds a solid from an offset proves the separation itself.
 
+### Moving a whole skin
+
+`numerical::surface::skin::move_skin` moves every face of a `Skin` by one signed distance along its outward normal: positive outwards, negative into the material. It returns a `Skin` with the same vertices, edges, loops and faces. The input is plain binary64: spline surfaces, rational or not, with loops of shared 3D edges. The faces may be trimmed, closed on themselves, or have a side that is one point. The skin may be closed or open. Nothing in the input says where a face came from.
+
+**One condition.** The skin can move by every distance up to `d`, without a fold and without two parts meeting, exactly when no ball of radius `d` that touches it from that side at a point `p` holds another point `q` of it:
+
+`|q - p|^2 - 2 d (q - p).m(p) > 0`, with `m` the unit normal to that side.
+
+The largest such `d` is the reach to that side (Federer, "Curvature measures", 1959, section 4). It ends at the tightest radius of curvature or at two points that face each other (Aamari and others, "Estimating the reach of a manifold", 2019). So the fold test and the test for parts that meet are one test.
+
+**Proof.** The skin is cut into cells that hold their points and normals as polynomials of order two with a bound on the rest, from Bernstein coefficients (Taylor models: Makino and Berz, 2003). A cell is measured from its own middle and in the frame there, so the bounds do not depend on where the skin lies or how it is turned.
+
+- For two cells the condition is put together from those polynomials first and bounded after, so what cancels does so. It is a quadratic in the four parameters. Its bound is its tangent plane near the least point, less what Gershgorin's theorem leaves open of the square form.
+- Cells that touch cannot be decided that way, because both terms go to zero. Take the part of the skin that goes on from a cell over a rectangle square to the cell's normal. If its normals stay near that normal, and its curvature `k` to the side keeps `d k` below the cosine of the angle between them, it is one graph over the rectangle. A plane section of it has curvature below `1/d` (Meusnier) and cannot come back into a circle of radius `d` that touches it (Blaschke's rolling theorem in the plane).
+- A side that is one point has a curvature bound too. With `h` the way from that point the surface there is `at + h R`, and `h` divides out of both forms where the directions `R` at the point lie in one plane.
+- A cell that is not decided is halved along the parameter that costs the bound most, or along which the two derivatives of the surface change most. A cell waits for a neighbour that has to be halved first.
+
+**Answers.** `SkinRefusal::TooFar` holds a `WallLimit`: what stops the skin, the faces and points there, and `largest_mm`. That distance is not an estimate: the same proof was run at it. It is about a twentieth below the true limit. It is `None` where the work ran out before a distance was proved; the place is still named. `SkinRefusal::Crease` names an edge, or a line inside a face, where the skin is not tangent. Both turn into a `Refusal` with the codes `surface-body.skin-too-far` and `surface-body.skin-crease`.
+
+**Moved faces and edges.** A moved face is a bicubic spline through the true moved points at Greville nodes. A normal keeps one derivative fewer than its surface, so the knot multiplicities follow the source's; `certified_offset` uses simple knots and suits a face that is smooth throughout. With `V` the way from a point to its image, `|V|^2 - d^2` and `V x n` are polynomials that bound the error over the whole face (`MovedSkin::error_mm`, at most `SkinOptions::fit_mm`). An edge is one curve in the source edge's parameter, fitted to the mean of its moved faces, with its largest gap to them as its tolerance.
+
+**Limits.**
+
+- The proof is in binary64 with a margin for rounding, not in exact arithmetic.
+- The condition is proved for the true moved skin. The fitted faces are within `fit_mm` of it.
+- Edge gaps are read at stations and stored with a tenth on top.
+- Faces that meet at a small angle part by the distance times that angle. More than `SkinOptions::join_mm` is a crease.
+- Folds smaller than `fit_mm`, which a pole of an imported face can have, are not excluded. Nor are folds nearer to a pole than a millionth of the distance.
+- The two sides of a narrow notch in a free border count as one sheet.
+- The condition is asked of the skin alone. A caller that hollows a body checks the moved skin against the faces it left out.
+
 ## Algorithm choices
 
 The donor pin remains SMLib `c9c5979f04cea8c38213004d4f04df0dcfb40d05`; existing port attribution stays in [THIRD-PARTY.md](THIRD-PARTY.md).
@@ -71,6 +103,7 @@ The donor pin remains SMLib `c9c5979f04cea8c38213004d4f04df0dcfb40d05`; existing
 | Rectangular trim | SMLib homogeneous knot splitting; [OCCT rectangular trimmed surface](https://occt3d.com/dev/doc/refman/html/class_geom___rectangular_trimmed_surface.html) | Existing exact tensor extraction, not a fitted replacement or an intersection solver. |
 | Extension | SMLib `N_SrfExtendByParamDist`, `NL_G1R`, in [NL_SrfAdv.cpp](https://github.com/NVIDIA-Omniverse/usd-brep/blob/c9c5979f04cea8c38213004d4f04df0dcfb40d05/source/SMLib/src/NL_SrfAdv.cpp); [OCCT ExtendSurfByLength](https://occt3d.com/dev/doc/refman/html/class_geom_lib.html); solidcore's homogeneous tangent extension, as an idea | SMLib's G1 ruled strip of one span, with each row's last control leg continued in homogeneous coordinates rather than in Euclidean space. The strip then joins the old patch C1, so SMLib's removal of one copy of the old end knot always succeeds, exactly, and no sample check is needed. With equal weights on each end leg the strip is SMLib's. When a new weight of the exact strip is not positive, the existing `catallax-trace::surface_extend` candidate with its parameter remapping and retained-source samples is used instead. No donor, solidcore or OCCT code is copied. |
 | Normal offset for thickening | SMLib `SmOffsetSurface` unit-normal law and tensor interpolation; [OCCT OffsetSurface](https://occt3d.com/dev/doc/refman/html/class_geom___offset_surface.html) and [BSplSLib prescribed-knot interpolation](https://occt3d.com/dev/doc/refman/html/class_b_spl_s_lib.html) | Keep the original cap. Evaluate the signed normal law and use OCCT's prescribed-knot approach with the existing exact rational tensor solver. Source-span knots prevent a narrow source feature from falling between global nodes; simple cubic knots retain C2 joins. Independent per-span checks remain sampled. |
+| Moving a skin | SMLib `SmOffsetSurface` and [OCCT BRepOffset](https://occt3d.com/dev/doc/refman/html/class_b_rep_offset___make_offset.html), which move each face and then intersect or extend neighbours; Maekawa, "An overview of offset curves and surfaces", 1999 | Prove the reach of the whole skin first, then move the faces on their own parameters. Tangent neighbours keep their edge, so nothing is intersected. |
 | Ruled rims | SMLib `N_CreateRuledSrf` blends in [NL_SrfAdv.cpp](https://github.com/NVIDIA-Omniverse/usd-brep/blob/c9c5979f04cea8c38213004d4f04df0dcfb40d05/source/SMLib/src/NL_SrfAdv.cpp); [OCCT two-curve BSpline filling](https://occt3d.com/dev/doc/refman/html/class_geom_fill___b_spline_curves.html) | Use a common spline basis, not a four-boundary Coons sum. Exact homogeneous products give Euclidean-linear rulings even when profile weights differ. Knot multiplicities retain input continuity so STEP decimal rounding does not depend on redundant C0-join constraints. No numerical admission rule changes. |
 | Constructed-face sewing | SMLib stitch-then-solid validation; [OCCT Sewing](https://occt3d.com/dev/doc/refman/html/class_b_rep_builder_a_p_i___sewing.html) | The existing import lane's mutually unique boundary matcher and subsequent checks. Its private algorithms and byte-import entry paths are unchanged. |
 

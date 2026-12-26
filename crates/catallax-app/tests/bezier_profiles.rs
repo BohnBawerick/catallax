@@ -37,19 +37,20 @@ fn quadratic_and_cubic_profiles_reach_display_and_exact_volume() {
         );
         assert!(mass.value.volume.width() < Rational::parse("1e-8").unwrap());
         let mut step = Vec::new();
-        let error = catallax_step::write_step(
+        let report = catallax_step::write_step(
             &app.built.model,
             &[app.built.result],
             &Default::default(),
             &mut Decider::default(),
             &mut step,
         )
-        .unwrap_err();
-        assert_eq!(error.code, "step.unsupported-geometry");
-        assert!(
-            step.is_empty(),
-            "a refused export must not publish STEP bytes"
-        );
+        .unwrap();
+        // The controls are whole numbers, so the file is the part itself.
+        assert!(report.marks.is_empty());
+        assert!(report.value.max_deviation.is_zero());
+        assert_eq!(report.value.faces, 4);
+        let step = String::from_utf8(step).unwrap();
+        assert_eq!(step.matches("B_SPLINE_SURFACE_WITH_KNOTS").count(), 1);
     }
 }
 

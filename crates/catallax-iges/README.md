@@ -22,15 +22,17 @@ agrees with this separation. No existing crate API needed modification.
 | Whole rational patch faces with B-spline or straight boundary rows | Exact type 128 supports and type 126 edges, with the patch's knots, weights and controls |
 | Face colours and layers (`write_iges_styled` with `IgesAppearance::faces`) | Directory colour (standard 1 to 8, or a type 314 definition in percent) and level; a layer name must be a positive whole number |
 | Body names (`IgesAppearance::bodies`) | A NAME property (type 406 form 15) on each of the body's 186 entities, or each shell of a surface body; a name must be ASCII without commas or semicolons |
-| Planar faces with finite line/circular-arc wires, including holes | Exact type 190 supports and shared trims |
+| Extruded polynomial spans, whole or cut along or across the sweep | Type 128 supports; an edge across the sweep is a type 126 curve over its own part of the span |
+| Planar faces with finite line, circular-arc and spline wires, including holes | Exact type 190 supports and shared trims |
 | Cylindrical/conical bands between two full vertexless circular edges | Exact type 192/194 supports, one added seam per band |
-| Finite axial cylinder/cone sectors with two circular arcs and two generators | One unwrapped four-edge wire; cardinal endpoints in the retained surface frame, including 90/180/270-degree spans and seam crossings |
+| Trimmed cylinder and cone faces with one loop of circular arcs and generators, in any number | One unwrapped wire; arcs may end at any angle and cross the seam |
 | Whole spheres and ring tori | Analytic type 196/198 supports, with circular seams and two degenerate pole uses on spheres |
 | Box, bored plate, public P2 collar | Independently tested with 6, 7, 6 faces |
 | Rational placements and dimensions whose circle frames have terminating decimal unit coordinates | Exact definitions, followed by the certified common scale |
 | A cone half-angle with a proved finite decimal degree encoding | Exact type 194 angle; rational slope 1 has angle 45 degrees |
 | Other surface/curve kinds | Typed `UnsupportedSurface` / `UnsupportedCurve` |
-| General algebraic coordinates, nonterminating circle frames, uncovered cone angles, other periodic trims, apex caps, nonaligned ring seams | Typed `UnrepresentableDefinition`, or a shared decision refusal |
+| General algebraic coordinates, radii and directions; nonterminating circle frames | Rounded to 25 digits, with the bound in the report |
+| Uncovered cone angles, other periodic trims, apex caps, nonaligned ring seams | `UnrepresentableDefinition` inside `OnFace`, which names the face |
 | Marked input without a retained whole-definition certificate | `UncertifiedModel` |
 
 These are coverage limits, not claims that the refused geometry is impossible.
@@ -48,14 +50,16 @@ No input edge or face is merged, and the source model is immutable. Faces use
 126 curves), and topology uses 502/504/508/510/514/186.
 There is no tessellated or fitted surface fallback.
 
-Finite sectors require one alternating four-edge loop. Exact rational projection
-proves coaxial, constant-height circular rails, nonzero generator heights and
-cardinal rays. Cone vertices must lie strictly on the positive nappe, away from
+A trimmed face needs one loop of arcs square to the axis and generators.
+Projection shows coaxial, constant-height circular rails and nonzero generator
+heights. Each vertex has one angle in degrees, exact on a quarter turn and
+otherwise rounded with its bound. Cone vertices must lie strictly on the positive nappe, away from
 the apex. Directed circle normals, edge senses, coedge senses and face senses
 select the signed angular span; accumulating that span keeps one continuous
-degree chart through the seam. Opposing spans must close one rectangle. No
+degree chart through the seam. The spans must sum to zero exactly, so the loop does not
+wind round the axis. No
 extra seam, face, edge or vertex is introduced for these sectors. Finite type-100
-arcs use an exact orthonormal placement whose start angle is zero, so their
+arcs use an orthonormal placement whose start angle is zero, so their
 native ranges match bounded pcurves even when a retained circle has a different
 reference ray. This reparameterizes the same exact circle without fitting it.
 
@@ -64,7 +68,10 @@ reference ray. This reparameterizes the same exact circle without fitting it.
 The target is the retained exact model boundary, not an imported numeric shape.
 All accepted rational recoveries from `Real` expressions require exact equality
 from the shared decider; interval midpoints and continued fractions only propose
-candidates. Non-rational candidates are never accepted as exact.
+candidates. Non-rational candidates are never accepted as exact. A value with no
+recovered rational, or with a long fraction, is rounded to 25 significant digits
+of an outward ball. So is every fraction of a body whose common scale would
+make a number longer than a record's 64 columns. The [rounding bound](#rounded-values) then joins the report.
 
 Let `D` be the least common multiple of the denominators of **all** metric file
 parameters, including rounded conical pcurve coordinates. Select the nearest
@@ -114,7 +121,21 @@ sector; the cone generator is unit speed in slant. Angular interpolation covers
 the whole directed arc, including a span longer than 180 degrees. Common scaling
 then applies to all metric pcurve levels and all shared 3D geometry together.
 
-Writing `E` for that sum, the report declares the rational bound
+## Rounded values
+
+Let `d` be the largest rounding of a coordinate or radius, `t` the largest rounding
+of a unit direction's component, and `L` the coordinate bound plus the farthest
+surface origin. A vertex, line or spline moves by at most `3d`. A circle moves by
+at most `18d + 12 t r`, and its ends slide along it by at most three times that. A
+plane or cylinder moves by at most `4d + 12 t L`. A face lies between its surface
+and its edges, so `100 (d + t L)` bounds them together. Every vertex off its
+rounded circle or cylinder, and every seam off its rounded reference, adds its own
+residual; a residual over 1e-18 is no rounding and refuses. A trimmed spline adds
+its speed times the rounding of its end parameters. All of this is zero for a body
+whose values are short rationals, and its bytes do not change.
+
+Writing `E` for the sum of the parameter and rounding errors, the report declares the
+rational bound
 
 ```
 max_deviation = abs(s - 1) * B + s * E
@@ -161,7 +182,8 @@ failing-before/passing-after boundary. The native fixtures add cylinder/cone
 reversed edges and circle reference rays, and a nonzero common-scale cone.
 The checker also checks finite domains, matching curve/pcurve ranges and sampled
 3D/pcurve compatibility. Those numerical checks do not establish the bound above.
-General angle encoding, apex caps and other periodic trim shapes remain refused.
+Apex caps and other periodic trim shapes remain refused. Spline walls and arcs at
+general angles are read back by `tools/step-regressions/test_spline_walls.py`.
 
 ## Primary references
 

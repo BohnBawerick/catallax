@@ -332,7 +332,10 @@ pub(super) fn tolerant_relation(
             };
         };
         let gap = if contact.touching {
-            Ok(Answer::exact(Enclosure::exact(Rational::zero())))
+            Ok(Answer::exact(Enclosure {
+                lo: Rational::zero(),
+                hi: Rational::zero(),
+            }))
         } else {
             catallax_measure::solid_gap(model, first, second, accuracy, dec)
         };

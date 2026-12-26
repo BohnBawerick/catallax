@@ -1224,6 +1224,12 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
         let round: Vec<usize> = (0..rows.len())
             .filter(|k| sign * paths[*k].area > 0.0)
             .collect();
+        if let [one] = round[..] {
+            // The boundary round the face comes first, however the
+            // boundaries were traced.
+            let row = solid.faces[face].loops.remove(one);
+            solid.faces[face].loops.insert(0, row);
+        }
         if round.len() < 2 {
             continue;
         }

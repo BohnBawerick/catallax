@@ -561,8 +561,7 @@ The returned `StepReport` counts what the file holds: `solids` (items of `#16` o
 | Code | When |
 | --- | --- |
 | `step.not-solid` | a body's kind is neither `Solid` nor `Empty` (piece 3 has no such kind yet, so no test reaches it) |
-| `step.unsupported-geometry` | a surface or curve form this piece cannot write; the detail names the face and the step that made it |
-| `step.spline-wall-unproven` | an edge of an extruded spline wall is neither along the sweep nor the wall's own span moved along it |
+| `step.unsupported-geometry` | a surface or curve form this piece cannot write; the detail names the face and the step that made it. An edge of an extruded spline wall that is neither along the sweep nor the wall's own span moved along it is one |
 | `step.io-error` | writing to `out` failed |
 | `step.sub-tolerance-edge` | a straight edge at or below the 1e-7 mm reader floor remains after certified export repairs, or a subdivision collapse fails the topology check |
 | `step.budget-exhausted` | the budget allowed no proven bound on a value or spline fit the file needs, or no enclosure narrow enough to write a number within one unit in its last written place |

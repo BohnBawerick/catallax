@@ -164,34 +164,34 @@ fn exchange(name: &str, built: &ApplicationBody) {
         )
     });
     let opened = opened.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let lumps = &model.body(id).lumps;
+    assert_eq!(opened.bodies().len(), lumps.len(), "{name}");
+    let mut reopened = 0;
     for index in 0..opened.bodies().len() {
         use catallax_import::tolerant::opened::{BodyView, Tier};
-        assert_ne!(opened.bodies()[index].tier(), Tier::SurfaceBody, "{name}");
-        let Some(BodyView::Certified { model, body }) = opened.body(index) else {
-            continue;
-        };
-        let reopened =
-            catallax_measure::volume(model, body, &Default::default(), &mut Decider::default());
-        close(
-            name,
-            reopened.unwrap().value.lo.to_f64_nearest(),
-            volume(name, built),
-            1e-6,
+        let outcome = &opened.bodies()[index];
+        eprintln!("{name}: reopened as {:?}, {work:?}", outcome.tier());
+        assert_ne!(outcome.tier(), Tier::SurfaceBody, "{name}");
+        assert!(
+            outcome.refusal().is_none(),
+            "{name}: {:?}",
+            outcome.refusal()
         );
+        reopened += match opened.body(index).unwrap() {
+            BodyView::Certified { model, body } => model.faces_of_body(body).len(),
+            BodyView::Numerical(body) => body.counts().faces,
+            BodyView::Tolerant { import, body } => import.bodies()[body].counts().faces,
+            BodyView::Surfaces { .. } => panic!("{name}: no solid"),
+        };
     }
-    let outcomes: Vec<_> = opened
-        .bodies()
-        .iter()
-        .map(|body| {
-            (
-                body.tier(),
-                body.refusal().map(|error| format!("{error:?}")),
-            )
-        })
-        .collect();
-    eprintln!("{name}: reopened as {outcomes:?}, {work:?}");
+    assert!(
+        (faces..=written).contains(&reopened),
+        "{name}: {reopened} faces"
+    );
+    let expected = volume(name, built);
+    let read = catallax_import::read_step(&files[0].1).unwrap();
+    close(name, read_volume(&read), expected, 1e-7 * expected);
     // The reader has no hollow IGES solids yet.
-    let lumps = &model.body(id).lumps;
     if lumps.iter().any(|lump| model.lump(*lump).shells.len() > 1) {
         return;
     }
@@ -200,6 +200,115 @@ fn exchange(name: &str, built: &ApplicationBody) {
     assert_eq!(read.solids.len(), lumps.len(), "{name}");
     let count: usize = read.solids.iter().map(|solid| solid.faces.len()).sum();
     assert_eq!(count, faces, "{name}");
+    close(name, read_volume(&read), expected, 1e-7 * expected);
+}
+
+type V = [f64; 3];
+fn dot(a: V, b: V) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+fn cross(a: V, b: V) -> V {
+    [0, 1, 2].map(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
+}
+fn unit(a: &[Rational; 3]) -> V {
+    let a = a.each_ref().map(Rational::to_f64_nearest);
+    a.map(|value| value / dot(a, a).sqrt())
+}
+
+/// The volume of a prism's faces as a file gives them: over the caps, the
+/// height times the area its edges sweep. The walls along the axis add nothing.
+fn read_volume(file: &catallax_import::StepFile) -> f64 {
+    use catallax_import::{Curve, Surface};
+    let faces: Vec<_> = file.solids.iter().flat_map(|solid| &solid.faces).collect();
+    let axes = |face: &&catallax_import::Face| match &face.surface {
+        Surface::Plane(place) => (Some(unit(&place.axis)), None),
+        Surface::Cylinder(place, _) => (None, Some(unit(&place.axis))),
+        _ => (None, None),
+    };
+    let along = |a: V, b: V| (dot(a, b).abs() - 1.0).abs() < 1e-9;
+    let fits = |axis: V| {
+        faces.iter().map(axes).all(|(plane, round)| {
+            plane.is_none_or(|n| along(n, axis) || dot(n, axis).abs() < 1e-9)
+                && round.is_none_or(|n| along(n, axis))
+        })
+    };
+    let axis = faces
+        .iter()
+        .filter_map(|face| axes(face).0)
+        .find(|n| fits(*n));
+    let axis = axis.expect("a prism has a cap");
+    let from = faces[0].loops[0].edges[0].start.point.clone();
+    let place = |p: &[Rational; 3]| [0, 1, 2].map(|i| (&p[i] - &from[i]).to_f64_nearest());
+    let swept = |edge: &catallax_import::OrientedEdge| -> V {
+        let (a, b) = (place(&edge.start.point), place(&edge.end.point));
+        let way = if edge.curve_same_sense { 1.0 } else { -1.0 };
+        let sum = match &edge.curve {
+            Curve::Line(..) => cross(a, b),
+            Curve::Circle(circle, radius) => {
+                let (centre, normal) = (place(&circle.origin), unit(&circle.axis));
+                let [p, r] = [a, b].map(|end| [0, 1, 2].map(|i| end[i] - centre[i]));
+                let turn = if edge.start.name == edge.end.name {
+                    2.0 * PI
+                } else {
+                    (way * dot(cross(p, r), normal))
+                        .atan2(dot(p, r))
+                        .rem_euclid(2.0 * PI)
+                };
+                let radius = radius.to_f64_nearest();
+                let chord = cross(centre, [0, 1, 2].map(|i| b[i] - a[i]));
+                [0, 1, 2].map(|i| chord[i] + way * radius * radius * turn * normal[i])
+            }
+            Curve::BSpline(spline) => {
+                let row: Vec<V> = spline.geometry.controls().iter().map(place).collect();
+                assert_eq!(row.len(), spline.geometry.degree() + 1, "one span");
+                let at = |t: f64| {
+                    let mut row = row.clone();
+                    let mut slope = [0.0; 3];
+                    while row.len() > 1 {
+                        if row.len() == 2 {
+                            let degree = spline.geometry.degree() as f64;
+                            slope = [0, 1, 2].map(|i| degree * (row[1][i] - row[0][i]));
+                        }
+                        row = row
+                            .windows(2)
+                            .map(|p| [0, 1, 2].map(|i| p[0][i] * (1.0 - t) + p[1][i] * t))
+                            .collect();
+                    }
+                    cross(row[0], slope)
+                };
+                const N: usize = 16;
+                let mut sum = [0.0; 3];
+                for i in 0..=N {
+                    let weight = match i {
+                        0 | N => 1.0,
+                        i if i % 2 == 1 => 4.0,
+                        _ => 2.0,
+                    } / (3 * N) as f64;
+                    let part = at(i as f64 / N as f64);
+                    sum = [0, 1, 2].map(|k| sum[k] + way * weight * part[k]);
+                }
+                sum
+            }
+            other => panic!("no such edge here: {other:?}"),
+        };
+        sum.map(|value| if edge.forward { value } else { -value })
+    };
+    let caps = faces
+        .iter()
+        .filter(|face| axes(face).0.is_some_and(|n| along(n, axis)));
+    caps.map(|face| {
+        let height = dot(place(&face.loops[0].edges[0].start.point), axis);
+        let twice: f64 = face
+            .loops
+            .iter()
+            .map(|bound| {
+                let sum: f64 = bound.edges.iter().map(|edge| dot(swept(edge), axis)).sum();
+                if bound.orientation { sum } else { -sum }
+            })
+            .sum();
+        height * twice / 2.0
+    })
+    .sum()
 }
 
 fn close(name: &str, actual: f64, expected: f64, tolerance: f64) {
@@ -991,7 +1100,10 @@ fn a_mixed_outline_takes_a_fillet_and_its_full_turn_is_a_checked_solid() {
     let refusal =
         catallax_iges::write_iges(model, &body, &Default::default(), dec, &mut out).unwrap_err();
     assert!(
-        matches!(&refusal, catallax_iges::IgesError::OnFace { face, .. } if face.contains("`turned`")),
+        matches!(&refusal, catallax_iges::IgesError::Decision(refusal)
+            if refusal.code == "iges.unsupported-surface"
+                && refusal.detail.starts_with("face ")
+                && refusal.detail.contains("`turned`")),
         "{refusal:?}"
     );
     assert!(out.is_empty());

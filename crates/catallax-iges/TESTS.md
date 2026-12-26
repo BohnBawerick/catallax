@@ -20,8 +20,12 @@
   exercise inclusive acceptance and refusal below the reported bound.
 - Refusals: sphere/torus surfaces, uncovered cone angle, zero proof allowance,
   invalid options. No partial bytes on any geometric refusal.
-  Uncovered sector cone slopes and apex sectors keep `UnrepresentableDefinition`,
-  inside `OnFace`, and preserve a prefilled sink.
+  Uncovered sector cone slopes and apex sectors refuse with the face named
+  in the detail, and preserve a prefilled sink.
+- Readable numbers: blocks, cylinders, cones, spheres and tori on planes with no
+  simple direction write no number longer than a reader's buffer, and
+  `tools/step-regressions/test_iges_planes.py` judges arcs and spheres there by
+  volume in OpenCASCADE.
 - Rounded values: a 45-degree sector and an irrational translation are written
   with a nonzero stated bound, and a zero tolerance refuses them. Gears, a belt,
   cams and random outlines are exchanged in

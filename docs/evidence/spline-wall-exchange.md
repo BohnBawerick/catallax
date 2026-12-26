@@ -34,12 +34,18 @@ with holes, hollows and several lumps, at any pose.
   wall's parameters.
 - An edge along the sweep stays a line. The wall's second parameter runs over
   the sweep's length, so the line has one parameter in space and on the wall.
-- IGES keeps the common scale where the values are short fractions, and those
-  bytes do not change. Any other value is rounded to 25 digits and the report's
-  bound grows by what that can move
-  ([README](../../crates/catallax-iges/README.md#rounded-values)).
+- IGES keeps the common scale where the values are short fractions. Any other
+  value is rounded to 25 digits, and the report's bound grows by what that can
+  move ([README](../../crates/catallax-iges/README.md#rounded-values)).
+- One function gives every number its IGES text, in at most 40 significant
+  digits, and its rounding joins the bound. A reader copies a number into a short
+  buffer. OpenCASCADE's cuts off after about fifty characters, and what is lost is
+  the exponent: `7.84…E-33` in 49 digits reads as 7.84. Slots, rounded
+  rectangles and spheres on planes with no simple direction then lost up to a
+  sixth of their volume and still read as valid. The finished file is read back
+  and refused if a longer number is in it.
 
-A wall edge that is neither kind refuses `step.spline-wall-unproven`, and both
+A wall edge that is neither kind refuses `step.unsupported-geometry`, and both
 writers name the face and the step that made it.
 
 ## What it replaces
@@ -86,8 +92,11 @@ holes. [test_spline_walls.py](../../tools/step-regressions/test_spline_walls.py)
 keeps an OpenCASCADE check of both formats on a toothed part with a keyed bore,
 web holes and a leaning plane. That part found a case the others missed: many
 short fractions with one very long common denominator, which IGES now rounds.
+[test_iges_planes.py](../../tools/step-regressions/test_iges_planes.py) keeps slots,
+rounded rectangles, quarter and half discs and spheres on four planes with no
+simple direction, judged by their volume in OpenCASCADE.
 
-On the work PC (WSL2, release build, one run) the 100 tooth gear was written to
+On one Linux PC (release build, one run) the 100 tooth gear was written to
 STEP in 3.3 s and to IGES in 0.7 s. Its proven STEP bound is 1.5e-13 mm.
 
 ## Recorded answers

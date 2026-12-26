@@ -95,13 +95,6 @@ pub enum IgesError {
     UnsupportedCurve(CurveKind),
     /// A numeric definition cannot yet be encoded with a proved exact similarity.
     UnrepresentableDefinition(&'static str),
-    /// The named face cannot be written, for the reason given.
-    OnFace {
-        /// The face, with the step and the part of it that made the face.
-        face: String,
-        /// Why it cannot be written.
-        reason: Box<IgesError>,
-    },
     /// The proven bound exceeds the requested inclusive tolerance.
     ToleranceExceeded {
         /// Proven upper bound in millimetres.
@@ -109,7 +102,10 @@ pub enum IgesError {
         /// Requested maximum in millimetres.
         requested: Box<Rational>,
     },
-    /// A shared exact-number decision refused.
+    /// A shared exact-number decision refused, or one face cannot be written.
+    /// The refusal then has the code of the failure and its detail names the
+    /// face: `iges.unsupported-surface`, `iges.unsupported-curve` or
+    /// `iges.unrepresentable-definition`.
     Decision(Refusal),
     /// Output failed after preparation; the sink may have accepted a prefix.
     Io(std::io::Error),

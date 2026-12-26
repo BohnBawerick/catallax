@@ -9,7 +9,8 @@ const STATIONS: usize = 16;
 type Samples = [NativeSample; STATIONS + 1];
 type Curves = BTreeMap<u64, Arc<NativeCurve>>;
 
-pub(super) struct Source<'a> {
+/// A file, and how to read its lengths and angles.
+pub(crate) struct Source<'a> {
     pub parsed: &'a ParsedStep,
     pub scale: &'a Rational,
     pub angles: &'a AngleUnit,

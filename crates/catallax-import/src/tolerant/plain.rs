@@ -160,26 +160,27 @@ impl Knots {
             },
             Ok(_) => return Ok(None),
         };
+        Ok(Self::full(degree, &knots, kept.len()).map(|knots| (knots, kept)))
+    }
+    /// A full knot vector, each knot as often as it is repeated.
+    fn full(degree: usize, knots: &[Rational], count: usize) -> Option<Self> {
         let knots: Vec<f64> = knots.iter().map(Rational::to_f64_nearest).collect();
-        let count = kept.len();
-        if knots.len() != count + degree + 1
+        if degree > DEGREE
+            || knots.len() != count + degree + 1
             || knots.iter().any(|knot| !knot.is_finite())
             || knots.windows(2).any(|pair| pair[1] < pair[0])
         {
-            return Ok(None);
+            return None;
         }
         let spans: Vec<usize> = (degree..count)
             .filter(|&index| knots[index] < knots[index + 1])
             .collect();
-        Ok((!spans.is_empty()).then_some((
-            Self {
-                degree,
-                knots,
-                count,
-                spans,
-            },
-            kept,
-        )))
+        (!spans.is_empty()).then_some(Self {
+            degree,
+            knots,
+            count,
+            spans,
+        })
     }
     fn domain(&self) -> [f64; 2] {
         [self.knots[self.degree], self.knots[self.count]]
@@ -329,6 +330,54 @@ impl PlainCurve {
     pub(super) fn line(origin: V3, direction: V3) -> Option<Self> {
         (dot(direction, direction) > 0.0 && norm(direction).is_finite())
             .then(|| Self::new(CurveForm::Line(origin, direction), 1.0, norm(origin)))
+    }
+    /// A curve that was recognised, and is no longer an entity of a file.
+    pub(super) fn recognized(curve: &crate::Curve) -> Option<Self> {
+        let triple = |v: &crate::Vec3| v.each_ref().map(Rational::to_f64_nearest);
+        let conic = |placement: &crate::Placement, a: &Rational, b: &Rational| {
+            let (a, b) = (a.to_f64_nearest(), b.to_f64_nearest());
+            let origin = triple(&placement.origin);
+            let frame = frame(
+                origin,
+                triple(&placement.axis),
+                Some(triple(&placement.ref_dir)),
+            )?;
+            let size = norm(origin) + a.abs().max(b.abs());
+            Some((size, [origin, scale(frame.x, a), scale(frame.y, b)]))
+        };
+        let (size, form) = match curve {
+            crate::Curve::Line(origin, direction) => {
+                return Self::line(triple(origin), triple(direction));
+            }
+            crate::Curve::Circle(placement, radius) => {
+                let (size, [centre, a, b]) = conic(placement, radius, radius)?;
+                (size, CurveForm::Ellipse(centre, a, b))
+            }
+            crate::Curve::Ellipse(placement, a, b) => {
+                let (size, [centre, a, b]) = conic(placement, a, b)?;
+                (size, CurveForm::Ellipse(centre, a, b))
+            }
+            crate::Curve::Hyperbola(placement, a, b) => {
+                let (size, [centre, a, b]) = conic(placement, a, b)?;
+                (size, CurveForm::Hyperbola(centre, a, b))
+            }
+            crate::Curve::BSpline(spline) => {
+                let spline = &spline.geometry;
+                let points = spline.controls();
+                let knots = Knots::full(spline.degree(), spline.knots(), points.len())?;
+                let mut size: f64 = 0.0;
+                let controls = std::iter::zip(points, spline.weights())
+                    .map(|(point, weight)| {
+                        let ([x, y, z], weight) = (triple(point), weight.to_f64_nearest());
+                        size = size.max(norm([x, y, z]));
+                        [x * weight, y * weight, z * weight, weight]
+                    })
+                    .collect();
+                (size, CurveForm::Spline(knots, controls))
+            }
+            crate::Curve::Retained(_) => return None,
+        };
+        Some(Self::new(form, 1.0, size))
     }
     /// The curve as an edge has it, whose vertices say where it ends.
     fn whole(mut self) -> Self {

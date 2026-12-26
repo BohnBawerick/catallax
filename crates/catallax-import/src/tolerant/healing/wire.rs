@@ -1,7 +1,10 @@
 //! Ordered-wire connection and reorder, following ShapeFix_Wire's separation
 //! between topology order and measured endpoint connection.
+use std::sync::Arc;
+
+use super::super::TolerantEdge;
+use super::super::plain::{Meter, PlainCurve, PlainReader};
 use super::*;
-use crate::geometry_source::Reach;
 
 struct VertexJoin {
     source: usize,
@@ -175,6 +178,7 @@ pub(super) fn fix(
     source: &TolerantBody,
     body: &mut TolerantBody,
     plan: &mut Plan,
+    reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     for s in 0..body.shells.len() {
@@ -248,7 +252,7 @@ pub(super) fn fix(
             }
         }
     }
-    remove_edges_of_no_length(body_index, source, body, plan, dec)?;
+    remove_edges_of_no_length(body_index, source, body, plan, reader, dec)?;
     Ok(())
 }
 
@@ -262,69 +266,49 @@ fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
     }
 }
 
-/// The square of the length an edge can have on a curve other than a plain
-/// line, where that is no more than `limit_squared`: how far the curve gets from
-/// where it starts, or on one that passes no point twice the distance of the
-/// edge's own ends.
+/// The square of how far an edge gets from where it starts on its curve, where
+/// that is no more than `limit`. The edge runs over the part of the curve between
+/// its vertices that the passes after this one check. `closed` is whether its ends
+/// are one vertex, which on a closed curve is a whole turn.
 fn curve_length(
-    [a, b]: [&Vec3; 2],
-    curve: &Curve,
-    limit_squared: &Rational,
+    edge: &TolerantEdge,
+    ends: [&Vec3; 2],
+    closed: bool,
+    limit: &Rational,
+    reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Error> {
-    let mut greatest = distance_squared(a, b, dec)?;
-    if compare(&greatest, limit_squared, dec)?.is_gt() {
+    let curve = match (&edge.curve, reader) {
+        (Curve::Retained(source), Some(reader)) => readable(reader.curve(source.entity(), dec))?,
+        (Curve::Retained(source), None) => {
+            let Some(angles) = readable(source.angles().map_err(Error::from))? else {
+                return Ok(None);
+            };
+            let mut reader = PlainReader::new(source.source(), source.length_mm(), &angles);
+            readable(reader.curve(source.entity(), dec))?
+        }
+        (curve, _) => Some(PlainCurve::recognized(curve).map(Arc::new)),
+    };
+    // What is wrong with a curve is for the pass that needs it to say.
+    let Some(curve) = curve.flatten() else {
         return Ok(None);
-    }
-    let around = |radius: &Rational, dec: &mut Decider| {
-        let across = arithmetic(radius, &Rational::from_i64(2), '*', dec)?;
-        arithmetic(&across, &across, '*', dec)
     };
-    let mut first: Option<Vec3> = None;
-    // Whether the hull of the points so far is still small enough.
-    let mut holds = |point: Vec3, dec: &mut Decider| -> Result<bool, Error> {
-        let Some(first) = &first else {
-            first = Some(point);
-            return Ok(true);
-        };
-        let squared = distance_squared(first, &point, dec)?;
-        if compare(&squared, &greatest, dec)?.is_gt() {
-            greatest = squared;
+    let mut meter = Meter::default();
+    let range = match &edge.source_range {
+        Some(range) => range.each_ref().map(Rational::to_f64_nearest),
+        None => {
+            let ends = ends
+                .map(|end| curve.project(end.each_ref().map(Rational::to_f64_nearest), &mut meter));
+            curve.finite_range(ends, edge.curve_same_sense, closed, &mut meter)
         }
-        Ok(compare(&greatest, limit_squared, dec)?.is_le())
     };
-    match curve {
-        Curve::Line(..) | Curve::Hyperbola(..) => {}
-        Curve::Circle(_, radius) => greatest = around(radius, dec)?,
-        Curve::Ellipse(_, a, b) => greatest = around(a.max(b), dec)?,
-        Curve::BSpline(spline) => {
-            for point in spline.geometry.controls() {
-                if !holds(point.clone(), dec)? {
-                    return Ok(None);
-                }
-            }
-        }
-        // What is wrong with a curve is for the pass that needs it to say.
-        Curve::Retained(source) => match readable(source.reach(dec).map_err(Error::from))? {
-            Some(Reach::Open) => {}
-            Some(Reach::Radius(radius)) => greatest = around(&radius, dec)?,
-            Some(Reach::Hull(points)) => {
-                for point in points {
-                    let point = source.point_mm(point, dec);
-                    let Some(point) = readable(point.map_err(super::super::native::mapped))? else {
-                        return Ok(None);
-                    };
-                    if !holds(point, dec)? {
-                        return Ok(None);
-                    }
-                }
-            }
-            None => return Ok(None),
-        },
-    }
-    Ok(compare(&greatest, limit_squared, dec)?
-        .is_le()
-        .then_some(greatest))
+    let extent = curve.extent(range, limit.to_f64_nearest(), &mut meter);
+    meter.charge(dec)?;
+    let Some(extent) = extent.and_then(Rational::from_f64_exact) else {
+        return Ok(None);
+    };
+    let extent = extent.min(limit.clone());
+    Ok(Some(arithmetic(&extent, &extent, '*', dec)?))
 }
 
 /// The square of a finite line's length, where neither it nor the distance of
@@ -365,6 +349,7 @@ fn remove_edges_of_no_length(
     source: &TolerantBody,
     body: &mut TolerantBody,
     plan: &mut Plan,
+    mut reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     let uses = usage(body, dec)?;
@@ -383,8 +368,8 @@ fn remove_edges_of_no_length(
             Curve::Line(origin, direction) => {
                 line_length(ends, origin, direction, &minimum_squared, dec)?
             }
-            curve => {
-                // Most edges are longer by far, which needs no exact distance.
+            _ => {
+                // Most edges are longer by far, which needs no curve.
                 dec.charge_work(1)?;
                 let far = 2.0 * minimum.to_f64_nearest();
                 let apart = |(a, b): (&Rational, &Rational)| {
@@ -395,7 +380,16 @@ fn remove_edges_of_no_length(
                 {
                     continue;
                 }
-                curve_length(ends, curve, &minimum_squared, dec)?
+                // Two ends that were joined by now can be those of a rim, written
+                // apart, which is a whole turn. A rim has a face on either side.
+                let one = |edge: &TolerantEdge| edge.vertices[0] == edge.vertices[1];
+                let closed = one(original) || one(&body.edges[index]) && incidence.len() > 1;
+                let squared = distance_squared(ends[0], ends[1], dec)?;
+                if compare(&squared, &minimum_squared, dec)?.is_gt() {
+                    continue;
+                }
+                let reader = reader.as_deref_mut();
+                curve_length(original, ends, closed, &minimum, reader, dec)?
             }
         };
         let Some(length) = length else {

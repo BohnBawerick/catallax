@@ -1,10 +1,11 @@
 //! Balls cut by a flat whose rim passes through a pole of the ball or beside
 //! it, drawn by both ways an approximate part is, and again from the file each is
-//! saved as.
+//! saved as. Wedges of a ball, whose edges end at both poles.
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
+use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::opened::{self, BodyView};
 use catallax_mesh::{PreviewMesh, PreviewOptions, preview_step, preview_tolerant_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -242,4 +243,149 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The part of the ball between two meridians `angle` apart. The further one is
+/// in two edges. `turns` says of each edge's copy on the ball, the further lower
+/// and upper one and the nearer one, how many turns off the angle it is written,
+/// or that there is none.
+fn wedge(angle: f64, turns: [Option<f64>; 3]) -> (Vec<u8>, f64) {
+    let mut f = File::default();
+    let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.");
+    let (sin, cos) = angle.sin_cos();
+    let [south, middle, north] = [
+        [0., 0., -RADIUS],
+        [RADIUS * cos, RADIUS * sin, 0.],
+        [0., 0., RADIUS],
+    ];
+    let ends = [south, middle, north].map(|p| f.vertex(p));
+    let mut meridian = |at: f64, turns: Option<f64>, from: usize, to: usize| {
+        let (sin, cos) = at.sin_cos();
+        let circle = [[0.; 3], [sin, -cos, 0.], [cos, sin, 0.]];
+        let mut curve = f.on("CIRCLE", circle, "10.");
+        if let Some(turns) = turns {
+            // An edge from the southern half starts late in the circle's turn.
+            let latitude = if from == 1 { 0. } else { -2. * PI };
+            let start = [at + 2. * PI * turns, latitude];
+            curve = f.with_copies(curve, &[(ball, start, [0., 1.])]);
+        }
+        f.edge(ends[from], ends[to], curve)
+    };
+    let low = meridian(angle, turns[0], 0, 1);
+    let high = meridian(angle, turns[1], 1, 2);
+    let near = meridian(0., turns[2], 0, 2);
+    let axis = f.segment((ends[0], south), (ends[2], north));
+    let flats = [[0., -1., 0.], [-sin, cos, 0.]].map(|out| f.on("PLANE", [[0.; 3], out, Z], ""));
+    let faces = [
+        f.face(
+            ball,
+            &[vec![(low, true), (high, true), (near, false)]],
+            true,
+        ),
+        f.face(flats[0], &[vec![(near, true), (axis, false)]], true),
+        f.face(
+            flats[1],
+            &[vec![(high, false), (low, false), (axis, true)]],
+            true,
+        ),
+    ];
+    (f.solid(&faces), 2. * angle * RADIUS.powi(3) / 3.)
+}
+
+/// At a pole the copies do not say how far the loop turns: each may be written on
+/// a turn of its own, or not at all. The pass that measures a file and the one
+/// that takes it at the tolerance it records both ask the face. The edge at each
+/// pole then spans the wedge's own angle, once there and once back.
+#[test]
+fn a_wedge_of_a_ball_turns_at_its_poles_by_its_own_angle() {
+    let mut wrong = Vec::new();
+    for angle in [PI / 2., PI, 3. * PI / 2.] {
+        for turns in [
+            [Some(0.), Some(0.), Some(0.)],
+            [None, None, None],
+            [Some(0.), Some(0.), None],
+            [Some(-1.), Some(-1.), None],
+            [None, None, Some(-1.)],
+            [Some(-1.), Some(-1.), Some(-1.)],
+            [Some(0.), Some(-1.), Some(0.)],
+            [Some(1.), Some(0.), Some(0.)],
+            [Some(0.), Some(0.), Some(1.)],
+        ] {
+            let (source, truth) = wedge(angle, turns);
+            let source = String::from_utf8(source).unwrap();
+            let recorded = source.replace(
+                "FILE_DESCRIPTION((''),",
+                "FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;\
+                 rounding_error_mm=0.0000001;recorded_tolerance_mm=0.00001'),",
+            );
+            for (source, is_recorded) in [(source, false), (recorded, true)] {
+                if is_recorded && turns.contains(&None) {
+                    continue;
+                }
+                let dec = &mut Decider::default();
+                let found = with_operation_budget(20_000_000, || {
+                    let bytes = source.as_bytes();
+                    import_step(bytes, &sha256_hex(bytes), Default::default(), dec)
+                })
+                .0
+                .unwrap();
+                let record = found.bodies()[0].recorded_tolerance_mm();
+                assert_eq!(record.is_some(), is_recorded);
+                let drawn = preview_tolerant_body(&found, 0, &options(), dec).unwrap();
+                let volume = volume(&drawn);
+                let traces = found.evidence().native_trims.iter();
+                let mut spans: Vec<f64> = traces
+                    .filter(|trace| trace.edge.contains("/pole/"))
+                    .map(|trace| {
+                        let [from, to] = [0, trace.samples.len() - 1]
+                            .map(|at| trace.samples[at].surface.parameters[0]);
+                        to - from
+                    })
+                    .collect();
+                spans.sort_by(f64::total_cmp);
+                let turned = std::iter::zip(&spans, [-angle, angle])
+                    .all(|(span, angle)| (span - angle).abs() < 1e-6);
+                if spans.len() != 2
+                    || !turned
+                    || (volume / truth - 1.).abs() > 0.012
+                    || !drawn.omitted.is_empty()
+                {
+                    wrong.push(format!(
+                        "{angle} {turns:?} recorded {is_recorded}: turns {spans:?}, volume {volume}, not {truth}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The two ends of a rim may be written a little apart, either way round. The
+/// rim is still the whole circle, and no edge of no length.
+#[test]
+fn a_rim_whose_ends_are_written_apart_goes_all_the_way_round() {
+    for off in [1e-9, -1e-9] {
+        let mut f = File::default();
+        let tube = f.on("CYLINDRICAL_SURFACE", [[0.; 3], Z, X], "10.");
+        let mut rim = |z: f64| {
+            let ends = [0., off].map(|y| f.vertex([RADIUS, y, z]));
+            let circle = f.on("CIRCLE", [[0., 0., z], Z, X], "10.");
+            f.edge(ends[0], ends[1], circle)
+        };
+        let (low, high) = (rim(0.), rim(HEIGHT));
+        let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+        let top = f.on("PLANE", [[0., 0., HEIGHT], Z, X], "");
+        let faces = [
+            f.face(tube, &[vec![(low, true)], vec![(high, false)]], true),
+            f.face(bottom, &[vec![(low, false)]], true),
+            f.face(top, &[vec![(high, true)]], true),
+        ];
+        let source = f.solid(&faces);
+        let dec = &mut Decider::default();
+        let found = import_step(&source, &sha256_hex(&source), Default::default(), dec).unwrap();
+        let drawn = preview_tolerant_body(&found, 0, &options(), dec).unwrap();
+        let truth = PI * RADIUS * RADIUS * HEIGHT;
+        assert!((volume(&drawn) / truth - 1.).abs() < 0.012, "{off}");
+        assert!(drawn.omitted.is_empty(), "{off}");
+    }
 }

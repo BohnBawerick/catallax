@@ -1,6 +1,10 @@
 use super::super::super::{TolerantEdge, TolerantUse};
 use super::*;
 
+/// Two angles at a pole this near, as a share of the whole turn, are one. A file
+/// may write its angles to six digits.
+const ONE_ANGLE: f64 = 1e-6;
+
 pub(super) fn collapsed(
     surface: &NativeSurface,
     ends: [[f64; 2]; 2],
@@ -21,7 +25,7 @@ pub(super) fn collapsed(
             Some(high - low)
         });
         substantial |= span.is_some_and(|span| {
-            span > 0.0 && (ends[1][axis] - ends[0][axis]).abs() >= span * 0.000001
+            span > 0.0 && (ends[1][axis] - ends[0][axis]).abs() >= span * ONE_ANGLE
         });
     }
     if !substantial {
@@ -53,26 +57,81 @@ pub(super) fn collapsed(
     Ok(Some(maximum))
 }
 
-/// Where the copy of the next edge starts, if the loop goes over a pole there.
+/// How many whole turns to add to `start`, the angle a loop leaves a pole by, when
+/// it arrived there at `end`.
 ///
-/// A loop is placed on the turn of its first copy, which can be off the one the
-/// file wrote it on by `turned`. Elsewhere the edge before says on which turn a
-/// copy lies. At a pole any angle is the same point, and only the file says how
-/// far the loop turns there, so the next copy is moved as the one before was.
+/// At a pole any angle is the same point, so the edges beside it do not say how
+/// far the loop turns, and neither do the numbers of a file's u/v curves, which
+/// may each be on a turn of their own. The face says it. It lies on one side of
+/// its loop, and the loop goes along a side of the parameter rectangle: one way
+/// (`forwards`), by more than `least` of a turn and by no more than one.
+pub(super) fn turns(end: f64, start: f64, period: f64, forwards: bool, least: f64) -> f64 {
+    let turns = rules::whole_turns([end, start], forwards, period, least);
+    if forwards { turns } else { -turns }
+}
+
+/// Where a trace starts that leaves a pole at `next`, on the turn the face asks
+/// for ([`turns`]), or `None` where the loop turns at no pole there. `arriving`
+/// is the end of the trace before: the place beside the pole, and the pole. The
+/// face is to the left of the loop, or to the right where `leftwards` is false.
 pub(super) fn turned_over(
     surface: &NativeSurface,
-    previous: [f64; 2],
-    turned: [f64; 2],
+    arriving: [[f64; 2]; 2],
     next: [f64; 2],
+    leftwards: bool,
     target: NativeSample,
     precision: f64,
     dec: &mut Decider,
 ) -> Result<Option<[f64; 2]>, Error> {
+    let [beside, previous] = arriving;
+    let aligned = surface.align_parameters(next, Some(previous));
+    for (axis, period) in surface.periods().into_iter().enumerate() {
+        let mut turned = aligned;
+        let across = beside[1 - axis].total_cmp(&previous[1 - axis]);
+        if let Some(period) = period.filter(|_| across.is_ne()) {
+            // Along the lower side of u the face is to the left going forwards,
+            // along the lower side of v going back.
+            let forwards = (across.is_gt() == leftwards) == (axis == 0);
+            turned[axis] +=
+                turns(previous[axis], aligned[axis], period, forwards, ONE_ANGLE) * period;
+        }
+        if collapsed(surface, [previous, turned], target, precision, dec)?.is_some() {
+            return Ok(Some(turned));
+        }
+    }
+    Ok(None)
+}
+
+/// Moves a trace that leaves a pole onto the turn the face asks for
+/// ([`turned_over`]).
+pub(super) fn turn_trace(
+    surface: &NativeSurface,
+    arriving: [[f64; 2]; 2],
+    samples: &mut [UvSample],
+    leftwards: bool,
+    target: NativeSample,
+    precision: f64,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    let start = samples[0].surface.parameters;
+    let Some(turned) = turned_over(surface, arriving, start, leftwards, target, precision, dec)?
+    else {
+        return Ok(());
+    };
     let periods = surface.periods();
-    let next = std::array::from_fn(|axis| {
-        next[axis] + periods[axis].map_or(0.0, |period| (turned[axis] / period).round() * period)
+    let moved: [f64; 2] = std::array::from_fn(|axis| {
+        periods[axis].map_or(0.0, |period| {
+            ((turned[axis] - start[axis]) / period).round() * period
+        })
     });
-    Ok(collapsed(surface, [previous, next], target, precision, dec)?.map(|_| next))
+    if moved.iter().any(|by| by.abs() > 0.0) {
+        for sample in samples {
+            let uv = sample.surface.parameters;
+            sample.surface =
+                surface.location(std::array::from_fn(|axis| uv[axis] + moved[axis]))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn align_endpoints(

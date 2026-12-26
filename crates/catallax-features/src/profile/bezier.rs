@@ -2,13 +2,12 @@
 //!
 //! A span meets a line or a circle where one rational polynomial in the span's
 //! parameter vanishes, so those contacts, tangencies among them, are decided
-//! exactly. Two spans are kept apart by their control hulls.
+//! exactly. Two spans meet where [`catallax_intersect::plane_spans`] says.
 
 use super::*;
+use catallax_intersect::plane_spans::spans_meet;
 use catallax_numbers::UPoly;
-use catallax_shapes::{BezierExtrusion, Point3};
-
-mod separation;
+use catallax_shapes::{BezierExtrusion, Point3, restricted_controls};
 
 fn carrier(controls: &[P], dec: &mut Decider) -> Result<BezierExtrusion, Refusal> {
     BezierExtrusion::new(
@@ -61,25 +60,6 @@ fn runs_one_way(controls: &[P]) -> bool {
     }
 }
 
-/// The controls of the same curve between two of its parameters: its blossom
-/// at each mix of the two (Piegl and Tiller, "The NURBS Book", section 5.3).
-fn between(controls: &[P], [from, to]: [&Rational; 2]) -> Vec<P> {
-    let degree = controls.len() - 1;
-    (0..=degree)
-        .map(|high| {
-            let mut row = controls.to_vec();
-            for step in 0..degree {
-                let t = if step < high { to } else { from };
-                row = row
-                    .windows(2)
-                    .map(|p| std::array::from_fn(|i| &p[0][i] + &(&(&p[1][i] - &p[0][i]) * t)))
-                    .collect();
-            }
-            row.remove(0)
-        })
-        .collect()
-}
-
 /// A span that needs a cut closer to a turn than this has a cusp there.
 const HALVINGS: usize = 24;
 
@@ -87,7 +67,7 @@ const HALVINGS: usize = 24;
 /// own chord. The halves of a regular curve come to do so, since their controls
 /// close in on their tangents. Then each piece takes in all the halves it can.
 fn cuts(controls: &[P]) -> Option<Vec<Rational>> {
-    let whole = |ends: [&Rational; 2]| advances(&between(controls, ends));
+    let whole = |ends: [&Rational; 2]| advances(&restricted_controls(controls, ends[0], ends[1]));
     let mut ends = vec![Rational::zero()];
     let mut pending = vec![(Rational::one(), 0)];
     while let Some((to, depth)) = pending.pop() {
@@ -149,7 +129,7 @@ pub(super) fn spans(
     let pieces = match cuts(&controls) {
         Some(ends) if ends.len() > 2 => ends
             .windows(2)
-            .map(|at| between(&controls, [&at[0], &at[1]]))
+            .map(|at| restricted_controls(&controls, &at[0], &at[1]))
             .collect(),
         _ => vec![controls],
     };
@@ -249,7 +229,7 @@ pub(super) fn meet(
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     match (&first.bezier, &second.bezier) {
-        (Some(a), Some(b)) => separation::prove(a, b, shared, dec).map(|()| false),
+        (Some(a), Some(b)) => spans_meet(a, b, shared, dec),
         (Some(a), None) => meets_carrier(a, second, shared, dec),
         (None, Some(b)) => meets_carrier(b, first, shared, dec),
         (None, None) => unreachable!("lines and arcs meet without a span"),

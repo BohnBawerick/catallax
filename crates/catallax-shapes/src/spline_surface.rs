@@ -5,7 +5,7 @@ use crate::{
     Pose, RollingEnvelope, RollingPipe, RollingSaddle, RollingSphere, SplineBoundary,
     SplineCurveParameter, Vector3, math,
 };
-use catallax_numbers::{Ball, Decider, EvidenceBound, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, EvidenceBound, Interval, Rational, Real, Refusal, Sign};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     sync::Arc,
@@ -308,6 +308,32 @@ impl SplineSupport {
         }
     }
 
+    // The question of `hulls_miss` for the whole net in hardware intervals. It
+    // costs no work, and only a miss is an answer.
+    fn plainly_missed(&self, origin: &Point3, direction: Option<&Vector3>) -> bool {
+        let read = |x: &Real, y: &Real, z: &Real| [x.approx(), y.approx(), z.approx()];
+        let origin = read(&origin.x, &origin.y, &origin.z);
+        let direction = direction.map(|d| read(&d.x, &d.y, &d.z));
+        let dot = |a: &[Interval; 3], b: &[Interval; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut hull: Option<[Interval; 3]> = None;
+        for control in self.carrier().controls() {
+            let control = read(&control.x, &control.y, &control.z);
+            let offset: [Interval; 3] = std::array::from_fn(|i| control[i] - origin[i]);
+            let flat = match &direction {
+                None => offset,
+                Some(d) => {
+                    let (length, along) = (dot(d, d), dot(&offset, d));
+                    std::array::from_fn(|i| length * offset[i] - along * d[i])
+                }
+            };
+            hull = Some(match hull {
+                None => flat,
+                Some(old) => std::array::from_fn(|i| old[i].hull(&flat[i])),
+            });
+        }
+        hull.is_some_and(|hull| hull.iter().any(|side| side.sign().is_some()))
+    }
+
     // Every tensor span of the represented carrier lies in the hull of its own
     // controls, so this proves a miss of the actual patch, not of a target law.
     // Controls are taken relative to the origin; a line's component along its
@@ -320,6 +346,9 @@ impl SplineSupport {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         dec.check_deadline()?;
+        if self.plainly_missed(origin, direction) {
+            return Ok(true);
+        }
         let controls = self.query_controls(dec)?;
         let bits = controls[0][0].precision();
         let origin = math::budgeted_point(origin, bits, dec)?;

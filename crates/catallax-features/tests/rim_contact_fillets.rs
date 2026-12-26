@@ -1835,11 +1835,25 @@ fn fresh_query_enclosures_stay_under_the_caller_ceiling() {
             max_precision_bits: bits,
         })
     };
+    // A far point or line misses the support's own box, which asks nothing. The
+    // corner of that box, off the rounded patch, needs its enclosures.
+    let corner = {
+        let controls = supports[0].1.carrier().controls();
+        let low = |read: fn(&Point3) -> &Real| {
+            let least = controls
+                .iter()
+                .map(|control| read(control).approx().lo())
+                .fold(f64::INFINITY, f64::min);
+            Real::from_rational(Rational::parse(&least.to_string()).unwrap())
+                + root() * Real::from_rational(Rational::parse("1e-6").unwrap())
+        };
+        Point3::new(low(|p| &p.x), low(|p| &p.y), low(|p| &p.z))
+    };
     // Three query coordinates and twelve frame coordinates.
     const FRESH: u64 = 15;
     let mut dec = limited(64);
     let (answer, work) = with_operation_budget(APPLICATION_ALLOWANCE, || {
-        face_contains(&mut built.model, supports[0].0, &far(), &mut dec)
+        face_contains(&mut built.model, supports[0].0, &corner, &mut dec)
     });
     assert!(!work.exhausted);
     assert!(matches!(answer, Ok(false)), "{answer:?}");
@@ -1859,12 +1873,11 @@ fn fresh_query_enclosures_stay_under_the_caller_ceiling() {
             intersect_curve_surface(built.model.geom_mut(), line, surface, &mut dec).unwrap();
         assert!(matches!(answer.value, CurveSurface::Disjoint));
         assert!(answer.marks.is_empty());
-        assert!(dec.stats().refined >= FRESH + 3, "{:?}", dec.stats());
         assert!(dec.stats().max_bits <= 64, "{:?}", dec.stats());
     }
     let answer = face_contains(&mut built.model, supports[0].0, &far(), &mut limited(1));
     assert!(matches!(answer, Ok(false)), "{answer:?}");
-    let answer = face_contains(&mut built.model, supports[0].0, &far(), &mut limited(0));
+    let answer = face_contains(&mut built.model, supports[0].0, &corner, &mut limited(0));
     assert_eq!(answer.unwrap_err().code, "numbers.precision-limit");
 }
 

@@ -64,7 +64,7 @@ pub fn definition_from_model(
                     dec,
                 )?,
                 Curve::BSpline(curve) => {
-                    let at = curve.unique_parameter_of(p, dec)?.ok_or_else(|| {
+                    let at = curve.parameter_on(p, dec)?.ok_or_else(|| {
                         bad("definition", "source vertex has no finite spline parameter")
                     })?;
                     let [lo, hi] = curve.domain();

@@ -6,13 +6,15 @@
 //! counts. Queries spend the caller's active allowance, or the application
 //! 100M default when called alone. They never publish a partial answer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_boolean::{BoolOp, FaceClass, boolean, classify, imprint, intersect};
+use catallax_boolean::{
+    BoolOp, FaceClass, boolean, boundaries_meet, classify, imprint, intersect, share_no_interior,
+};
 use catallax_features::Built;
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_numbers::{
-    Answer, Answered, Decider, Outcome, Rational, Real, Refusal, StrictSign,
+    Answer, Answered, Decider, MarkLog, Outcome, Rational, Real, Refusal, StrictSign,
     operation_budget_active, with_operation_budget,
 };
 use catallax_recipe::StepId;
@@ -191,6 +193,10 @@ impl BodyRelation {
         }
     }
 }
+
+/// Code of the mark on a contact between faces that are not all exact. Its
+/// bound is how far apart, or how deep in each other, the parts may be there.
+pub const CONTACT_WITHIN: &str = "app.contact-within";
 
 pub(crate) fn query<T>(
     model: &Model,
@@ -476,6 +482,11 @@ pub fn overlap_volume(
 /// `measure.accuracy-not-reached` mark, the bounded answer kind. Zero
 /// overlap with a proven zero gap is [`BodyRelation::Contact`].
 ///
+/// Solids that may touch are first told apart where their boundaries come
+/// together ([`share_no_interior`]): a face on a face, a pin in its bore, a
+/// line or a corner on a face. A proof there needs no Boolean, whatever the
+/// rest of the parts looks like.
+///
 /// Where the overlap Boolean refuses or leaves the overlap unresolved, the
 /// pair is decided from boundary samples instead: a boundary point strictly
 /// inside the other solid proves a clash, boundaries proven apart with every
@@ -497,8 +508,13 @@ pub fn overlap_volume(
 /// rolling-ball fillet, answers for its definition, which lies within that
 /// bound of the built faces: clear only when the solids are proven apart by
 /// more than the two bodies' bounds together, with the gap widened by them on
-/// both sides. Its overlap and any closer pair refuse
-/// `app.relation-construction-bound`.
+/// both sides. The bound belongs to the faces that have it, so solids that
+/// touch where every face is exact are in contact as any others are. Where a
+/// face with a bound is among those that meet, contact holds to within that
+/// bound and carries the [`CONTACT_WITHIN`] mark. A clash needs a ball inside
+/// both solids larger than the bounds. Any other pair refuses
+/// `app.relation-construction-bound`. A tolerance a part's faces, edges or
+/// corners store counts as such a bound.
 pub fn body_relation(
     model: &Model,
     first: BodyId,
@@ -521,8 +537,8 @@ pub fn body_relation(
                 "empty operand has no minimum gap",
             ));
         }
-        if let Some((slack, what)) = construction_slack(model, [first, second])? {
-            return bounds::tolerant_relation(model, first, second, &slack, &what, accuracy, dec);
+        if let Some(slack) = Slack::new(model, [first, second])? {
+            return bounds::tolerant_relation(model, first, second, &slack, accuracy, dec);
         }
         // Solids whose proven boxes are strictly apart share no point, so their
         // overlap is zero without a Boolean. Where the boxes in the model axes
@@ -542,6 +558,26 @@ pub fn body_relation(
             });
             found.ok()
         };
+        // Solids that only touch, or that fit into each other without
+        // meeting, are told apart where their boundaries come together. A
+        // pair this leaves open gives its work back.
+        if !apart && floor.is_none() {
+            let exact = |_: FaceId| Rational::zero();
+            let found = catallax_numbers::refund_on_refusal(|| {
+                share_no_interior(model, first, second, &exact, dec)
+                    .ok()
+                    .flatten()
+                    .ok_or(())
+            });
+            if let Ok(contact) = found {
+                let mut marks = model.body(first).marks.clone();
+                marks.extend(&model.body(second).marks);
+                if contact.touching {
+                    return Ok(Answer::with_marks(BodyRelation::Contact, marks));
+                }
+                return disjoint_relation(model, first, second, marks, None, accuracy, dec);
+            }
+        }
         let overlap = if apart || floor.is_some() {
             let mut marks = model.body(first).marks.clone();
             marks.extend(&model.body(second).marks);
@@ -597,7 +633,7 @@ pub fn body_relation(
             );
             return arrangement_relation(model, first, second, accuracy, refused, dec);
         }
-        gap_relation(
+        disjoint_relation(
             model,
             first,
             second,
@@ -607,6 +643,35 @@ pub fn body_relation(
             dec,
         )
     })
+}
+
+/// Clear or contact for two exact solids proven to share no interior. No
+/// search of distances can prove a gap of zero in general, so where it leaves
+/// the gap open the places where the two boundaries meet decide.
+fn disjoint_relation(
+    model: &Model,
+    first: BodyId,
+    second: BodyId,
+    marks: MarkLog,
+    floor: Option<&Rational>,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<BodyRelation> {
+    let open = match gap_relation(model, first, second, marks.clone(), floor, accuracy, dec) {
+        Err(open) if floor.is_none() => open,
+        answered => return answered,
+    };
+    dec.check_deadline()?;
+    let mut scratch = model.clone();
+    if let Some(floor) = separation::passage(model, &mut scratch, first, second, dec)
+        && floor > Rational::zero()
+    {
+        return gap_relation(model, first, second, marks, Some(&floor), accuracy, dec);
+    }
+    match boundaries_meet(&mut scratch, first, second, dec) {
+        Ok(meet) if meet.value => Ok(Answer::with_marks(BodyRelation::Contact, marks)),
+        _ => dec.check_deadline().and(Err(open)),
+    }
 }
 
 /// Runs `run` with every charge kept, as if inline, unless it spends the
@@ -650,43 +715,123 @@ fn arrangement_relation(
     }
 }
 
-/// The two bodies' construction bounds together, when either has one: the
-/// sum of every distance bound their marks carry, other than the value
-/// bounds of their answers. A nonzero angle bound refuses, as before.
-fn construction_slack(
-    model: &Model,
-    bodies: [BodyId; 2],
-) -> Result<Option<(Rational, String)>, Refusal> {
-    let mut slack: Option<(Rational, String)> = None;
-    for body in bodies {
-        for mark in model.body(body).marks.iter() {
-            if mark.kind == catallax_numbers::BoundKind::Value || mark.bound.is_zero() {
-                continue;
+/// How far two solids may lie from the solids they stand for.
+///
+/// A body's marks and the tolerances its entities store say how far off it
+/// may be somewhere. A fitted face carries its own share, so the other faces
+/// of its body are as exact as those of any other.
+struct Slack {
+    /// Both bodies' bounds together.
+    total: Rational,
+    /// The part of each body's bounds that no face accounts for.
+    loose: BTreeMap<BodyId, Rational>,
+    what: String,
+}
+
+impl Slack {
+    /// `None` for two exact solids. A nonzero angle bound refuses.
+    fn new(model: &Model, bodies: [BodyId; 2]) -> Result<Option<Self>, Refusal> {
+        let mut slack = Self {
+            total: Rational::zero(),
+            loose: BTreeMap::new(),
+            what: String::new(),
+        };
+        let mut say = |what: String, slack: &mut Self| {
+            if !slack.what.is_empty() {
+                slack.what.push_str("; ");
             }
-            if mark.kind != catallax_numbers::BoundKind::Distance {
-                return Err(Refusal::new(
-                    "app.relation-construction-bound",
-                    format!(
-                        "{} has {:?} bound {}; relation to the original definition is not certified",
-                        mark.code,
-                        mark.kind,
-                        mark.bound.to_decimal_bounds(10).1
-                    ),
-                ));
+            slack.what.push_str(&what);
+        };
+        for body in bodies {
+            let faces = model.faces_of_body(body);
+            let mut loose = Rational::zero();
+            for mark in model.body(body).marks.iter() {
+                if mark.kind == catallax_numbers::BoundKind::Value || mark.bound.is_zero() {
+                    continue;
+                }
+                let what = format!(
+                    "{} has {:?} bound {}",
+                    mark.code,
+                    mark.kind,
+                    mark.bound.to_decimal_bounds(10).1
+                );
+                if mark.kind != catallax_numbers::BoundKind::Distance {
+                    return Err(Refusal::new(
+                        "app.relation-construction-bound",
+                        format!("{what}; relation to the original definition is not certified"),
+                    ));
+                }
+                slack.total = &slack.total + &mark.bound;
+                if !faces
+                    .iter()
+                    .any(|&face| carrier_bound(model, face).is_some_and(|b| *b >= mark.bound))
+                {
+                    loose = &loose + &mark.bound;
+                }
+                say(what, &mut slack);
             }
-            let what = format!(
-                "{} has {:?} bound {}",
-                mark.code,
-                mark.kind,
-                mark.bound.to_decimal_bounds(10).1
-            );
-            slack = Some(match slack {
-                None => (mark.bound.clone(), what),
-                Some((s, w)) => (&s + &mark.bound, format!("{w}; {what}")),
-            });
+            let stored = faces
+                .iter()
+                .map(|&face| stored_tolerance(model, face))
+                .fold(Rational::zero(), Rational::max);
+            if !stored.is_zero() {
+                slack.total = &slack.total + &stored;
+                let bound = stored.to_decimal_bounds(10).1;
+                say(format!("a part has a tolerance of {bound} mm"), &mut slack);
+            }
+            slack.loose.insert(body, loose);
+        }
+        Ok((!slack.total.is_zero()).then_some(slack))
+    }
+
+    /// How far each face of the two solids may lie from the one it stands for.
+    fn faces(&self, model: &Model) -> BTreeMap<FaceId, Rational> {
+        let mut bounds = BTreeMap::new();
+        for (&body, loose) in &self.loose {
+            for face in model.faces_of_body(body) {
+                let own = carrier_bound(model, face)
+                    .cloned()
+                    .unwrap_or_else(Rational::zero);
+                bounds.insert(face, &(&own + &stored_tolerance(model, face)) + loose);
+            }
+        }
+        bounds
+    }
+}
+
+/// The measured distance of a fitted carrier from its definition.
+fn carrier_bound(model: &Model, face: FaceId) -> Option<&Rational> {
+    match model.geom().surface(model.face(face).surface) {
+        Surface::BSpline(catallax_shapes::SplineSupport::EllipticOffset(fit)) => {
+            Some(&fit.bound().upper)
+        }
+        _ => catallax_topology::fitted_bound(model, face),
+    }
+}
+
+/// The largest tolerance a face stores, on itself, its edges or its corners.
+fn stored_tolerance(model: &Model, face: FaceId) -> Rational {
+    let stored = model.face(face);
+    let mut found = vec![&stored.tolerance];
+    for &lp in &stored.loops {
+        match model.loop_(lp) {
+            Loop::Vertex(v) => found.push(&model.vertex(*v).tolerance),
+            Loop::Coedges(coedges) => {
+                for &coedge in coedges {
+                    let edge = model.edge(model.coedge(coedge).edge);
+                    found.push(&edge.tolerance);
+                    for v in [edge.start, edge.end].into_iter().flatten() {
+                        found.push(&model.vertex(v).tolerance);
+                    }
+                }
+            }
         }
     }
-    Ok(slack)
+    found
+        .into_iter()
+        .flatten()
+        .map(|t| t.mm().clone())
+        .fold(Rational::zero(), Rational::max)
 }
 
 /// Clear by the minimum gap between two solids proven not to overlap, contact
@@ -697,7 +842,7 @@ fn gap_relation(
     model: &Model,
     first: BodyId,
     second: BodyId,
-    mut marks: catallax_numbers::MarkLog,
+    mut marks: MarkLog,
     floor: Option<&Rational>,
     accuracy: &Accuracy,
     dec: &mut Decider,
@@ -736,12 +881,7 @@ fn gap_relation(
 
 /// Adds the `measure.accuracy-not-reached` mark once when a positive
 /// enclosure is wider than the caller's accuracy allows at its lower end.
-fn mark_width(
-    marks: &mut catallax_numbers::MarkLog,
-    value: &Enclosure,
-    accuracy: &Accuracy,
-    detail: &str,
-) {
+fn mark_width(marks: &mut MarkLog, value: &Enclosure, accuracy: &Accuracy, detail: &str) {
     let allowed = accuracy
         .absolute
         .clone()
@@ -821,7 +961,7 @@ pub fn contact_faces(
         marks.extend(&graph.marks);
         marks.extend(&split.marks);
         marks.extend(&classes.marks);
-        let patches = |faces: Vec<FaceId>| {
+        let patches = |faces: Vec<FaceId>| -> Vec<ContactPatch> {
             faces
                 .into_iter()
                 .filter_map(|face| {
@@ -833,6 +973,28 @@ pub fn contact_faces(
         };
         let first = patches(split.value.pieces_of_first());
         let second = patches(split.value.pieces_of_second());
+        // A fit bound belongs to the fitted faces, and to a patch only where
+        // it is one or ends at one.
+        let edges = |faces: &[FaceId]| -> BTreeSet<EdgeId> {
+            let loops = faces.iter().flat_map(|&face| &scratch.face(face).loops);
+            loops
+                .filter_map(|&lp| match scratch.loop_(lp) {
+                    Loop::Coedges(coedges) => Some(coedges),
+                    Loop::Vertex(_) => None,
+                })
+                .flatten()
+                .map(|&coedge| scratch.coedge(coedge).edge)
+                .collect()
+        };
+        let mut fitted = split.value.pieces_of_first();
+        fitted.extend(split.value.pieces_of_second());
+        fitted.retain(|&face| catallax_topology::fitted_bound(&scratch, face).is_some());
+        let shared: Vec<FaceId> = first.iter().chain(&second).map(|p| p.face).collect();
+        if edges(&fitted).is_disjoint(&edges(&shared))
+            && !shared.iter().any(|face| fitted.contains(face))
+        {
+            marks = catallax_topology::without_fit_mark(&marks);
+        }
         Ok(Answer::with_marks(
             ContactFaces {
                 model: scratch,

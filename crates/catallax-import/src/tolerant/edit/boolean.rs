@@ -2861,10 +2861,38 @@ fn classify(
     dec: &mut Decider,
 ) -> Result<Vec<Class>, Refusal> {
     let mut classes: Vec<Option<Class>> = vec![None; all.len()];
+    // A part of a face that lies in a face of the other body is cut out of
+    // both faces along the same pieces, so the two parts are told to be one
+    // by their pieces, and no point of them is read. Each keeps its face on
+    // its left: the two look the same way where they go the same way along
+    // their pieces, and against each other where they go opposite ways.
+    let darts: Vec<BTreeSet<(usize, bool)>> = all
+        .iter()
+        .map(|region| {
+            let all = region.loops.iter().flatten();
+            all.map(|d| (d.piece, d.forward)).collect()
+        })
+        .collect();
     for (i, region) in all.iter().enumerate() {
         let Some(others) = partners.get(&(region.side, region.face)) else {
             continue;
         };
+        if !darts[i].is_empty() {
+            let back: BTreeSet<(usize, bool)> = darts[i].iter().map(|(p, f)| (*p, !*f)).collect();
+            classes[i] = all.iter().zip(&darts).find_map(|(other, theirs)| {
+                if other.side == region.side || !others.contains(&other.face) {
+                    None
+                } else if *theirs == darts[i] {
+                    Some(Class::Along)
+                } else if *theirs == back {
+                    Some(Class::Against)
+                } else {
+                    None
+                }
+            });
+            continue;
+        }
+        // A face with no boundary, as a whole ball, has no piece to tell by.
         let read = &work.reads[region.side];
         let inside = points_in(read, region);
         if inside.is_empty() {

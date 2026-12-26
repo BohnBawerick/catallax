@@ -11,5 +11,5 @@ Change: Recipe format 6 adds `form` ([RECIPE.md section 4.28](../RECIPE.md#428-f
 
 New refusals: `form.cage`, `form.not-closed`, `form.face-sides`, `form.point-faces`, `form.mirror`, `form.crosses-itself` and `form.requires-numerical-evaluation`.
 
-Why: ROADMAP 8.9 builds organic parts from a control cage.
+Why: ROADMAP 8.9 builds organic parts from a control cage. See [the evidence](../evidence/cage-forms.md).
 Migration: none for saved recipes. `Operation` and `Role` gain a variant each; code that matches them without a wildcard names it.

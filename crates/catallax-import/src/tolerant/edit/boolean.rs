@@ -994,11 +994,22 @@ fn regions(
             leave.entry(v).or_default().push(d);
         }
     }
-    for v in &crossed {
-        let out = &leave[v];
+    // The pieces round a corner follow each other in their order round it,
+    // at every corner that more than one leaves: one that a curve across the
+    // face ends at, and one where two boundaries of the face touch. There the
+    // face lies between a boundary and the other, and not along each of them
+    // as it was traced before it was cut (Hoffmann, "Geometric and Solid
+    // Modeling", 1989, chapter 4).
+    let one_line = |a: Dart, b: Dart| {
+        a.piece == b.piece || runs_with(&pieces[a.piece], &pieces[b.piece], 0.0).is_some()
+    };
+    for (v, out) in &leave {
         let p = vertices[*v].p;
         if out.len() < 2 {
-            return Err(stops_at(p));
+            if crossed.contains(v) {
+                return Err(stops_at(p));
+            }
+            continue;
         }
         let n = read.normal(face, p);
         // Read every direction the same small way out from the vertex, and
@@ -1033,14 +1044,16 @@ fn regions(
             _ => 1e-12,
         };
         let parted = |share: f64| {
-            let ways: Vec<(V, f64)> = all.iter().map(|d| (way(*d, share), stray(d))).collect();
-            ways.iter().enumerate().all(|(i, (a, x))| {
-                ways[i + 1..].iter().all(|(b, y)| {
+            let ways: Vec<(Dart, V, f64)> =
+                all.iter().map(|d| (*d, way(*d, share), stray(d))).collect();
+            ways.iter().enumerate().all(|(i, (d, a, x))| {
+                ways[i + 1..].iter().all(|(e, b, y)| {
                     let angle = turn(n, *a, *b).abs();
                     // How far apart they are, and not how far along each was
                     // read.
                     let gap = angle.sin().abs() * norm(*a).min(norm(*b));
-                    angle > 1e-3 || gap > x + y
+                    // A line travelled both ways is one way out and back.
+                    angle > 1e-3 || gap > x + y || one_line(*d, *e)
                 })
             })
         };
@@ -1071,7 +1084,7 @@ fn regions(
             for (d, w) in out.iter().zip(&ways) {
                 // Clockwise from the way back.
                 let mut angle = -turn(n, back, *w);
-                if *d == twin {
+                if *d == twin || one_line(*d, twin) && angle.abs() <= 1e-3 {
                     angle = std::f64::consts::TAU;
                 } else if angle <= 1e-9 {
                     angle += std::f64::consts::TAU;

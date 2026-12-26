@@ -276,7 +276,7 @@ fn read_volume(file: &catallax_import::StepFile) -> f64 {
                     }
                     cross(row[0], slope)
                 };
-                const N: usize = 16;
+                const N: usize = 256;
                 let mut sum = [0.0; 3];
                 for i in 0..=N {
                     let weight = match i {

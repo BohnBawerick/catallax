@@ -637,7 +637,7 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 break;
             }
         }
-        let Some((value, mut found)) = chosen else {
+        let Some((value, found)) = chosen else {
             return Err(untraced(
                 "no line across a closed face is clear of its boundaries",
                 anywhere(),

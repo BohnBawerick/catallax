@@ -541,6 +541,45 @@ fn smooth<T: Scalar>(nets: &mut [Controls<T>], fan: &[[usize; 2]], limit: P<T>) 
     }
 }
 
+impl FormSurface {
+    /// The volume inside, in cubic millimetres, by the divergence theorem.
+    pub fn volume(&self) -> f64 {
+        // The integrand has degree eight along each direction of a piece, so
+        // five Gauss points give it exactly.
+        const GAUSS: [(f64, f64); 5] = [
+            (0.046910077030668, 0.11846344252809454),
+            (0.23076534494715845, 0.23931433524968324),
+            (0.5, 0.28444444444444444),
+            (0.7692346550528415, 0.23931433524968324),
+            (0.9530899229693319, 0.11846344252809454),
+        ];
+        let of = |face: &FormFace| -> f64 {
+            let row: Vec<(usize, [[f64; 4]; 2], f64)> = face
+                .spans()
+                .flat_map(|(first, [low, high])| {
+                    GAUSS.map(|(t, weight)| {
+                        let width = high - low;
+                        (first, face.weights(first, low + t * width), weight * width)
+                    })
+                })
+                .collect();
+            let mut sum = 0.0;
+            for (i, u, wide) in &row {
+                for (j, v, long) in &row {
+                    let [p, a, b] = face.blend((*i, u), (*j, v));
+                    sum += wide
+                        * long
+                        * (p[0] * (a[1] * b[2] - a[2] * b[1])
+                            + p[1] * (a[2] * b[0] - a[0] * b[2])
+                            + p[2] * (a[0] * b[1] - a[1] * b[0]));
+                }
+            }
+            sum / 3.0
+        };
+        self.faces.iter().map(of).sum()
+    }
+}
+
 impl FormFace {
     /// The cubic pieces along one direction: the least and greatest
     /// parameter, and the first of the four control points.
@@ -548,6 +587,42 @@ impl FormFace {
         (3..self.count)
             .map(|k| (k - 3, [self.knots[k], self.knots[k + 1]]))
             .filter(|(_, [low, high])| low < high)
+    }
+
+    /// How many cubic pieces lie along each direction.
+    pub fn cells(&self) -> usize {
+        self.spans().count()
+    }
+
+    /// The Bezier control points of one piece, rows along v, counted from the
+    /// start of each direction.
+    pub fn bezier(&self, piece: [usize; 2]) -> [[f64; 3]; 16] {
+        let [(i, u), (j, v)] = piece.map(|k| self.spans().nth(k).expect("a piece of the face"));
+        // The polar form of a row of four at three parameters.
+        let polar = |row: [[f64; 3]; 4], first: usize, at: [f64; 3]| {
+            let mut row = row;
+            for (round, t) in at.into_iter().enumerate() {
+                for k in 0..3 - round {
+                    let low = self.knots[first + k + round + 1];
+                    let up = (t - low) / (self.knots[first + k + 4] - low);
+                    row[k] = std::array::from_fn(|x| row[k][x] + up * (row[k + 1][x] - row[k][x]));
+                }
+            }
+            row[0]
+        };
+        let split = |row: [[f64; 3]; 4], first: usize, [a, b]: [f64; 2]| {
+            [[a, a, a], [a, a, b], [a, b, b], [b, b, b]].map(|at| polar(row, first, at))
+        };
+        let rows: [[[f64; 3]; 4]; 4] = std::array::from_fn(|k| {
+            split(
+                std::array::from_fn(|l| self.controls[(i + k) * self.count + j + l]),
+                j,
+                v,
+            )
+        });
+        let columns: [[[f64; 3]; 4]; 4] =
+            std::array::from_fn(|l| split(std::array::from_fn(|k| rows[k][l]), i, u));
+        std::array::from_fn(|n| columns[n % 4][n / 4])
     }
 
     /// The four functions of a piece at `t`, and their first derivatives.
@@ -585,6 +660,12 @@ impl FormFace {
         };
         let (i, j) = (find(u), find(v));
         self.blend((i, &self.weights(i, u)), (j, &self.weights(j, v)))
+    }
+
+    /// The point at (u, v) and the unit normal there, which points out of the
+    /// body.
+    pub fn at(&self, u: f64, v: f64) -> ([f64; 3], [f64; 3]) {
+        Self::with_normal(self.jet(u, v))
     }
 
     fn blend(

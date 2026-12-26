@@ -2,9 +2,9 @@
 //! Peters' construction in numpy, with three refinements of every face and
 //! six Gauss points a piece.
 
-use catallax_features::form::{form_cage, form_surface};
+use catallax_features::form::{form_cage, form_crossing, form_surface};
 use catallax_recipe::Cage;
-use catallax_shapes::form::{FormFace, FormLayout, FormSurface};
+use catallax_shapes::form::FormLayout;
 
 mod form_cages;
 use form_cages::{boxed, cage, fixture, inches, spikes, spindle};
@@ -50,41 +50,12 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// The volume by the divergence theorem. The integrand has degree eight in
-/// each direction of a piece, so five Gauss points are exact.
-fn volume(surface: &FormSurface) -> f64 {
-    const GAUSS: [(f64, f64); 5] = [
-        (0.046910077030668, 0.118463442528095),
-        (0.230765344947158, 0.239314335249683),
-        (0.5, 0.284444444444444),
-        (0.769234655052842, 0.239314335249683),
-        (0.953089922969332, 0.118463442528095),
-    ];
-    let of = |face: &FormFace| {
-        let nodes: Vec<(f64, f64)> = face
-            .spans()
-            .flat_map(|(_, [low, high])| {
-                GAUSS.map(|(t, w)| (low + t * (high - low), w * (high - low)))
-            })
-            .collect();
-        let mut sum = 0.0;
-        for (u, wu) in &nodes {
-            for (v, wv) in &nodes {
-                let [p, du, dv] = face.jet(*u, *v);
-                sum += wu * wv * dot(p, cross(du, dv));
-            }
-        }
-        sum / 3.0
-    };
-    surface.faces.iter().map(of).sum()
-}
-
 #[test]
 fn drawn_faces_hold_the_worked_volumes_and_join_smoothly() {
     for (name, cage, expected) in cages() {
         let surface = form_surface(&cage).unwrap();
         assert_eq!(surface.faces.len(), cage.faces.len(), "{name}");
-        let found = volume(&surface);
+        let found = surface.volume();
         assert!(
             (found / expected - 1.0).abs() < 1e-9,
             "{name}: {found} for {expected}"
@@ -118,6 +89,43 @@ fn drawn_faces_hold_the_worked_volumes_and_join_smoothly() {
             "{name}: gap and turn at the edges {worst:?}"
         );
     }
+}
+
+#[test]
+fn a_form_that_runs_through_itself_names_both_faces() {
+    let crossing = |cage: &Cage| {
+        let legal = form_cage(cage).unwrap();
+        form_crossing(&legal, &form_surface(cage).unwrap())
+    };
+    for (name, cage, _) in cages() {
+        assert_eq!(crossing(&cage), None, "{name}");
+    }
+    // The end of the box pushed in and out through its other end.
+    let mut through = boxed([2, 2, 6]);
+    for p in &mut through.points {
+        if p.0[2].value() == &60.into() {
+            for (x, scale) in [(0, "0.3"), (1, "0.3")] {
+                let middle = &(p.0[x].value() - &10.into()) * &scale.parse().unwrap();
+                p.0[x] = (middle + 10.into()).into();
+            }
+            p.0[2] = (-30).into();
+        }
+    }
+    let fault = crossing(&through).unwrap();
+    assert_eq!(fault.code, "form.crosses-itself");
+    let [a, b] = fault.faces[..] else {
+        panic!("{fault:?}")
+    };
+    // One of them is at the end that is pierced, the other on the way in.
+    let place = |id: u64| through.face_ids.iter().position(|own| *own == id).unwrap();
+    let heights =
+        |id: u64| through.faces[place(id)].map(|p| through.points[p].0[2].value().to_f64_nearest());
+    assert!(
+        [a, b]
+            .iter()
+            .any(|id| heights(*id).iter().all(|z| *z == 0.0))
+    );
+    assert!([a, b].iter().any(|id| heights(*id).contains(&-30.0)));
 }
 
 #[test]

@@ -573,6 +573,10 @@ fn build(
     }
     Ok(Value::Body(match &step.op {
         Operation::Sketch { .. } => return Ok(Value::Nothing),
+        Operation::Form { cage } => {
+            let (body, radius) = crate::form::build(model, cage, &step.id, dec)?;
+            BodyValue { body, radius }
+        }
         Operation::ImportStep {
             source_solid,
             file,

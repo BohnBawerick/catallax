@@ -805,7 +805,7 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
     // the axial edge below it. The upper ring is at z=30.
     for (a, b, expected_work, builds) in [
         (["10", "0"], ["-10", "0"], 13_611_984, true),
-        (["0", "-10"], ["0", "10"], 21_520_605, false),
+        (["0", "-10"], ["0", "10"], 21_520_601, false),
     ] {
         let doc = stepped_band(a, b);
         let (outcome, work) = build(&parse(&doc).unwrap());

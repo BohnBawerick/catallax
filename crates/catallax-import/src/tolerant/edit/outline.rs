@@ -1155,11 +1155,11 @@ fn simple(
     let mut out: Vec<Vec<Use>> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
     for k in 0..row.len() {
-        if let Some(at) = held.iter().position(|h| one(*h, k)) {
-            if !flat_part(&held[at..]) {
-                let part = held.split_off(at);
-                out.push(part.into_iter().map(|i| row[i]).collect());
-            }
+        if let Some(at) = held.iter().position(|h| one(*h, k))
+            && !flat_part(&held[at..])
+        {
+            let part = held.split_off(at);
+            out.push(part.into_iter().map(|i| row[i]).collect());
         }
         held.push(k);
     }

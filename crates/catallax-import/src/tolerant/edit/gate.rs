@@ -870,7 +870,9 @@ fn outlines(
                             break 'rows;
                         };
                         let ([p, way], [q, back]) = (chord(&one), chord(&other));
-                        if p == q && way == back {
+                        let one_place =
+                            |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| (a[i] - b[i]).abs() <= 0.0);
+                        if one_place(p, q) && one_place(way, back) {
                             // One curve travelled both ways.
                             Some(first)
                         } else {
@@ -1029,7 +1031,7 @@ fn outlines(
             let mut within = !apart || seam[1] - seam[0] < 1.5 * period;
             for uv in paths.iter().flatten() {
                 let kept = uv[axis].clamp(low - slack, high + slack);
-                if kept != uv[axis] {
+                if (kept - uv[axis]).abs() > 0.0 {
                     let mut on = *uv;
                     on[axis] = kept;
                     within &= dist(at(*uv, &mut meter), at(on, &mut meter)) <= allow;
@@ -1450,7 +1452,6 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
         for way in WAYS {
             let Some(way) = unit(way) else { continue };
             if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
-                judged.lines += 1;
                 break;
             }
         }

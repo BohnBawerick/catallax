@@ -713,10 +713,11 @@ const READINGS: usize = 13;
 /// SelectForwardSeam"). That reader tells from the two curves which is on
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
-/// Its reading is right with no repair only where that use goes against the
-/// seam, counting a boundary or a face that is turned round ("write::listed"
-/// has what was measured). Any other listing it repairs or does not, and
-/// such a file is refused. So is a ball's seam that ends at a pole.
+/// Its reading is right with no repair only where that use goes the seam's
+/// way, counting a boundary or a face that is turned round; on a turned or a
+/// spline surface the file is held to the other order, which is the one that
+/// reader's repair leaves valid ("write::listed" has what was measured). A
+/// file listed otherwise is refused. So is a ball's seam that ends at a pole.
 ///
 /// The outline must be one that such a reader can only read one way, after
 /// its own repair by whole turns
@@ -908,7 +909,10 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             }
-                            if closing.get(&usage.edge) != Some(&false) {
+                            // The use listed last goes the seam's way on a
+                            // cylinder, a cone, a ball or a ring, and against
+                            // it on any other surface ("write::listed").
+                            if closing.get(&usage.edge) != Some(&surface.is_round()) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)

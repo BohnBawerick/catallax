@@ -1250,17 +1250,25 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// the surface's parameters. OpenCASCADE's reader
 /// ("StepToTopoDS_TranslateEdgeLoop") tells from the two curves which is on
 /// the left of a boundary that goes the seam's own way, and sets the two
-/// again at each use of the seam as it comes to it, one way at a use that
-/// goes the seam's way and the other way at one that goes against it. What
-/// the later use sets is what stands. Read with that reader, a face is right
-/// with no repair only where the use that goes against the seam is listed
-/// last, or in a face that looks against its surface the use that goes the
-/// seam's way: of one turned face's four listings the two with that order
-/// read valid and the other two do not, and of the eight of a ball's face
-/// with two seams, the one that has it for both reads right, and of the six
-/// that have it for one, four read as the rest of the ball with a part of it
-/// twice. That reader's own union of a block and a ball at an edge, written
-/// by it and read by it, comes back so.
+/// again at each use of the seam as it comes to it: rightly at the use that
+/// goes the seam's way, counting a face that looks against its surface, and
+/// the other way round at the use that goes against it. What the later use
+/// sets is what stands, so the use that goes the seam's way is listed last.
+/// Read with nothing repaired, a face on a cylinder, a cone or a ring is
+/// valid so and not the other way (16 boundaries of the review's rod, cone
+/// and ring cases, each listed from every one of its uses, faces of both
+/// senses). That reader's repair ("ShapeFix_Wire::FixSeam") asks the same
+/// question again and puts the other listing right, so with the repair both
+/// listings of those faces read valid.
+///
+/// A turned surface is another matter, and not understood. With the repair
+/// its face reads valid only where the use that goes against the seam is
+/// listed last (four turned faces, every listing: valid for that order and
+/// for no other), which is the order the plain reading has wrong on the
+/// other surfaces. So a face on a turned or a spline surface is listed that
+/// way, as measured with the reader people have, and a plain reading of such
+/// a face is not held to anything. "What is left" in
+/// docs/evidence/tolerant-parts.md has this.
 ///
 /// A ball's face has no seam that ends at a pole: there that reader has
 /// nothing to put the curve of a use that leaves the pole by, and it read
@@ -1274,6 +1282,14 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// listed as it is, and the judgement of the written file refuses it.
 fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
+    // Whether the use that goes the seam's way is the one listed last.
+    let onward = matches!(
+        surface_of(solid, at),
+        Surface::Cylinder { .. }
+            | Surface::Cone { .. }
+            | Surface::Sphere { .. }
+            | Surface::Torus { .. }
+    );
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -1288,9 +1304,8 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
         seen.into_values()
             .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    // The use that is listed last: the one that goes against
-                    // the seam.
-                    let own = a.2 == face.same;
+                    // Whether the first of the two is the one listed first.
+                    let own = (a.2 == face.same) != onward;
                     let (late, early) = if own { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }

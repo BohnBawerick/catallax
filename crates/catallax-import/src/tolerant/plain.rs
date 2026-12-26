@@ -847,6 +847,16 @@ impl PlainSurface {
     pub(super) fn is_ball(&self) -> bool {
         matches!(self.form, SurfaceForm::Sphere(..))
     }
+    /// Whether it is a cylinder, a cone, a ball or a ring.
+    pub(super) fn is_round(&self) -> bool {
+        matches!(
+            self.form,
+            SurfaceForm::Cylinder(..)
+                | SurfaceForm::Cone(..)
+                | SurfaceForm::Sphere(..)
+                | SurfaceForm::Torus(..)
+        )
+    }
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         let turn = Some(std::f64::consts::TAU / self.angle);
         match &self.form {

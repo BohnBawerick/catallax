@@ -714,9 +714,10 @@ const READINGS: usize = 13;
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes against the
-/// seam, counting a boundary or a face that is turned round
-/// ("write::listed" has what was measured). Any other listing it repairs or
-/// does not, and such a file is refused.
+/// seam, counting a boundary or a face that is turned round, and for a seam
+/// that ends at a pole where it goes the seam's way ("write::listed" has
+/// what was measured). Any other listing it repairs or does not, and such a
+/// file is refused.
 ///
 /// The outline must be one that such a reader can only read one way
 /// ("BRepCheck_Wire::Closed2d", "SelfIntersect" and "BRepCheck_Face::
@@ -878,7 +879,22 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             };
-                            if closing.get(&usage.edge) != Some(&false) {
+                            // A seam that ends at a pole: half a turn on from
+                            // an end of it is the same point.
+                            let across = usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs());
+                            let half = 0.5 * (p[across] - q[across]).abs();
+                            let mut polar = false;
+                            for v in e.vertices {
+                                let end = body.vertices()[v]
+                                    .source
+                                    .point
+                                    .each_ref()
+                                    .map(Rational::to_f64_nearest);
+                                let mut on = surface.project(end, None, &mut meter).uv;
+                                on[across] += half;
+                                polar |= dist(surface.point(on, &mut meter), end) <= allow;
+                            }
+                            if closing.get(&usage.edge) != Some(&polar) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)

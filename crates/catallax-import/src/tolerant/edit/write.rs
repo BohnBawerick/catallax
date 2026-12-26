@@ -1135,7 +1135,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     for (i, face) in solid.faces.iter().enumerate() {
         let mut bounds = Vec::new();
         let outer = outer_loop(solid, i);
-        for (k, row) in listed(face) {
+        for (k, row) in listed(solid, i) {
             let uses: Vec<u64> = row
                 .iter()
                 .map(|u| {
@@ -1235,12 +1235,31 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// twice. That reader's own union of a block and a ball at an edge, written
 /// by it and read by it, comes back so.
 ///
+/// A seam that ends at a pole is another matter. That reader then puts the
+/// boundary's curves one after another from a use that leaves a pole, and
+/// the curve that use has stands as the reader first set it. Measured, the
+/// faces of balls read right where such a seam is listed the other way
+/// round: the use that goes its way last. A ball's face from that reader's
+/// own file, with an edge along its seam's line, reads right only so. This
+/// half of the rule is measured and not derived, and "What is left" in
+/// docs/evidence/tolerant-parts.md says what would replace it: no face
+/// written with a seam at all.
+///
 /// So each boundary is listed from a use that leaves every seam of it in
-/// that order, and of two boundaries that share a seam the one with that use
-/// comes later. Where no start does it for all seams the boundary is listed
-/// as it is, and the judgement of the written file refuses it.
-fn listed(face: &super::solid::Face) -> Vec<(usize, Vec<Use>)> {
+/// its order, and of two boundaries that share a seam the one with the later
+/// use comes later. Where no start does it for all seams the boundary is
+/// listed as it is, and the judgement of the written file refuses it.
+fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
+    let face = &solid.faces[at];
+    let written = surface_of(solid, at);
+    // A seam that ends at a pole.
+    let polar = |edge: usize| {
+        let e = &solid.edges[edge];
+        e.range.iter().any(|t| pole_at(&written, e.curve.point(*t)))
+    };
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
+    let row_edge =
+        |rows: &[(usize, Vec<Use>)], used: (usize, usize, bool)| rows[used.0].1[used.1].edge;
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
     let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
@@ -1254,7 +1273,11 @@ fn listed(face: &super::solid::Face) -> Vec<(usize, Vec<Use>)> {
         seen.into_values()
             .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    let (late, early) = if a.2 == face.same { (b, a) } else { (a, b) };
+                    // The use that is listed last: the one that goes against
+                    // the seam, and the other one of a seam that ends at a
+                    // pole.
+                    let own = (a.2 == face.same) != polar(row_edge(rows, a));
+                    let (late, early) = if own { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }
                 _ => None,

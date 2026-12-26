@@ -80,7 +80,7 @@ pub(super) fn crosses(plane: &Plane, other: &Surface, dec: &mut Decider) -> Resu
         Surface::Cylinder(o) => !zero(&plane.normal.dot(&o.axis), dec)?,
         Surface::EllipticCylinder(o) => !zero(&plane.normal.dot(&o.axis), dec)?,
         Surface::BSpline(SplineSupport::BezierExtrusion(o)) => {
-            !zero(&plane.normal.dot(&o.direction()), dec)?
+            !zero(&plane.normal.dot(o.direction()), dec)?
         }
         // Every line of the cone climbs at the same rate along its axis.
         Surface::Cone(o) => parallel(&plane.normal, &o.axis, dec)?,

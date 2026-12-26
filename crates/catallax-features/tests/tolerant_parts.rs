@@ -632,16 +632,9 @@ fn a_boolean_is_one_of_intervals_along_every_line() {
             wrong.extend(why.map(|why| format!("{name} {i} {kind:?}: {why}")));
         }
     }
-    // Two unions leave a face in two parts, each with a boundary of its own
-    // round it. The judgement of the written file refuses such a face: of the
-    // cases OpenCASCADE was asked about, it takes six of nine for broken, the
-    // cone here among them, and reads the cylinder here. Until such a face
-    // is written as two, both are refused and neither is shown.
-    let (refused, wrong): (Vec<String>, Vec<String>) = wrong
-        .into_iter()
-        .partition(|why| why.contains("tolerant.gate") && why.contains("go round it"));
+    // Two of the unions leave a face in two parts. Each part is written as
+    // a face of its own, with one boundary round it.
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!(refused.len(), 2, "{refused:#?}");
 }
 
 fn random_pairs(random: &mut Random) -> Vec<(&'static str, EditSolid, EditSolid)> {
@@ -743,18 +736,104 @@ fn walls_may_touch_where_they_also_cross() {
     ] {
         judged(name, target, tool, &mut wrong);
     }
-    // Seven of these are built right by this kernel's own reading and refused
-    // by the judgement of the written file: the ball or ring meets the bore
-    // or the rod at its seam, and a boundary of the written face then passes
-    // a corner twice. OpenCASCADE takes two of the seven for broken faces (a
-    // ball against the bore and a ring across it, each cut out), and reads
-    // the other five. Until the writer gives such a face boundaries that pass
-    // each corner once, all seven are refused and none is shown.
-    let (refused, wrong): (Vec<String>, Vec<String>) = wrong
-        .into_iter()
-        .partition(|why| why.contains("tolerant.gate") && why.contains("passes twice"));
+    // In seven of these a face is pinched to nothing at a corner. It is
+    // written as the parts it lies in, each with a boundary that passes the
+    // corner once.
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!(refused.len(), 7, "{refused:#?}");
+}
+
+/// Two bores that touch along a line have no edge there. A third wall may go
+/// through the line: it parts each bore's wall there and nothing of itself,
+/// since both its hands are in a bore.
+#[test]
+fn a_wall_may_go_through_a_line_where_two_walls_touch() {
+    let dec = &mut Decider::default();
+    let block = tool_solid(&cube(["0", "0", "0"], ["60", "40", "10"]));
+    let bore = |x: &str, y: &str, radius: &str| tool_solid(&rod([x, y, "-1"], radius, "12"));
+    let mut touching = block;
+    for x in ["27", "33"] {
+        touching = touching
+            .boolean(&bore(x, "20", "3"), BooleanKind::Subtract, dec)
+            .unwrap();
+    }
+    let lines = Random(11).lines(300);
+    let mut wrong = Vec::new();
+    for (name, tool, kind) in [
+        (
+            "a bore through the line",
+            bore("30", "17", "3"),
+            BooleanKind::Subtract,
+        ),
+        (
+            "a boss on the line",
+            tool_solid(&rod(["30", "25", "6"], "5", "8")),
+            BooleanKind::Unite,
+        ),
+        (
+            "a blind bore beside the line",
+            tool_solid(&rod(["30", "23", "4"], "3", "6")),
+            BooleanKind::Subtract,
+        ),
+        (
+            "a ball through the end of the line",
+            tool_solid(&ball(["30", "22", "10"], "2")),
+            BooleanKind::Unite,
+        ),
+    ] {
+        let why = match touching.boolean(&tool, kind, dec) {
+            Ok(result) => wrong_line([&touching, &tool, &result], kind, &lines),
+            Err(refusal) => Some(format!("{refusal:?}")),
+        };
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A bore may break through a wall, or into another bore, by less than a
+/// corner is wide. The search of the edges against the faces and the search
+/// of the faces for their curves may then find different places, and each
+/// place either finds is a corner before any edge is cut.
+#[test]
+fn a_bore_may_break_through_by_less_than_a_corner_is_wide() {
+    let dec = &mut Decider::default();
+    let block = tool_solid(&cube(["0", "0", "0"], ["60", "40", "10"]));
+    let bore = |x: &str, y: &str, radius: &str| tool_solid(&rod([x, y, "-1"], radius, "12"));
+    let far = bore("10", "10", "2");
+    let lines = Random(13).lines(300);
+    let mut wrong = Vec::new();
+    for (name, first, second) in [
+        (
+            "two bores a hair into each other",
+            bore("24.3", "18.1", "3"),
+            bore("28.330717562", "21.495026568", "2.27"),
+        ),
+        (
+            "a bore a hair into a larger one",
+            bore("30", "20", "5"),
+            bore("37.368487031", "23.115346349", "3"),
+        ),
+        (
+            "a bore a hair through a side",
+            bore("20", "2.9999999", "3"),
+            bore("40", "30", "2"),
+        ),
+    ] {
+        let mut body = block.clone();
+        for tool in [&first, &second, &far] {
+            match body.boolean(tool, BooleanKind::Subtract, dec) {
+                Ok(result) => {
+                    let why = wrong_line([&body, tool, &result], BooleanKind::Subtract, &lines);
+                    wrong.extend(why.map(|why| format!("{name}: {why}")));
+                    body = result;
+                }
+                Err(refusal) => {
+                    wrong.push(format!("{name}: {refusal:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The tip of a cone on a wall has no normal, and is a corner of every curve

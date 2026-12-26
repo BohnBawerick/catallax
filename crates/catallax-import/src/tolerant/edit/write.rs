@@ -847,7 +847,14 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     solid.part_closed();
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
+    let faces = solid.faces.len();
     let sources = super::outline::close(&mut solid, dec)?;
+    if sources.len() > faces {
+        // Parts of a face that touch at a corner are faces of their own now,
+        // and where nothing else joins them round the corner they are two
+        // sheets that touch there.
+        solid.part_vertices();
+    }
     let solid = in_first_turn(&solid);
     let solid = &solid;
     let shells = solid.shells();

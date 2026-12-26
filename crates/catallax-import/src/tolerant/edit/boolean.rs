@@ -109,9 +109,9 @@ struct Work<'a> {
     /// How many of the pieces are pieces of edges; the rest are of curves
     /// two faces share.
     of_edges: usize,
-    /// How many faces of the other solid go through a face along a piece of
+    /// The faces of the other solid that go through a face along a piece of
     /// a shared curve: by the face's side, the face and the piece.
-    passes: BTreeMap<[usize; 3], usize>,
+    passes: BTreeMap<[usize; 3], BTreeSet<usize>>,
 }
 
 impl<'a> Work<'a> {
@@ -1388,9 +1388,8 @@ impl Cuts<'_> {
             .iter()
             .copied()
             .filter(|piece| {
-                work.passes
-                    .get(&[side, face, *piece])
-                    .is_none_or(|n| n % 2 == 1)
+                let through = work.passes.get(&[side, face, *piece]);
+                through.is_none_or(|faces| faces.len() % 2 == 1)
             })
             .collect();
         let across = &across[..];
@@ -2824,7 +2823,7 @@ fn add_section(
     if there.is_none() {
         work.pieces.push(piece);
     }
-    for (side, face) in [(0, a), (1, b)] {
+    for (side, face, other) in [(0, a, b), (1, b, a)] {
         // A face's own boundary, a seam too, cuts it as it is.
         let bounds = work.reads[side].solid.faces[face]
             .loops
@@ -2834,7 +2833,10 @@ fn add_section(
         if !bounds {
             inner[side][face].insert(own);
             if own >= work.of_edges {
-                *work.passes.entry([side, face, own]).or_default() += 1;
+                work.passes
+                    .entry([side, face, own])
+                    .or_default()
+                    .insert(other);
             }
         }
     }

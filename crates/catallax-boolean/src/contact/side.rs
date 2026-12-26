@@ -8,11 +8,13 @@ use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Cone, Cylinder, Plane, Point3, Sphere, SplineSupport, Surface, Vector3};
 
 /// The side of `surface` its normal points to, or the other one. `give` is how
-/// far a point may lie beyond it: zero for exact entities.
+/// far a point may lie beyond it: zero for exact entities. A `strict` side is
+/// without the surface itself.
 pub(super) struct Side<'s> {
     pub(super) surface: &'s Surface,
     pub(super) positive: bool,
     pub(super) give: &'s Rational,
+    pub(super) strict: bool,
 }
 
 /// How a circle lies to a side.
@@ -89,6 +91,15 @@ pub(super) fn crosses(plane: &Plane, other: &Surface, dec: &mut Decider) -> Resu
 }
 
 impl Side<'_> {
+    /// Whether a value that is positive beyond doubt on this side allows it.
+    fn clear(&self, value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+        Ok(match sign(value, dec, CODE)? {
+            Sign::Positive => true,
+            Sign::Zero => !self.strict,
+            Sign::Negative => false,
+        })
+    }
+
     /// Whether `value`, positive on the surface's outward side, is on this
     /// one. `scale` turns the length `give` into the value's own measure.
     fn holds(
@@ -97,21 +108,18 @@ impl Side<'_> {
         scale: impl FnOnce() -> Real,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let wrong = if self.positive {
-            Sign::Negative
+        let value = if self.positive {
+            value.clone()
         } else {
-            Sign::Positive
+            -value.clone()
         };
         if self.give.is_zero() {
-            return Ok(sign(value, dec, CODE)? != wrong);
+            return self.clear(&value, dec);
         }
-        let room = &Real::from(self.give.clone()) * &scale();
-        let room = if self.positive {
-            value + &room
-        } else {
-            value - &room
-        };
-        Ok(sign(&room, dec, CODE)? != wrong)
+        self.clear(
+            &(&value + &(&Real::from(self.give.clone()) * &scale())),
+            dec,
+        )
     }
 
     pub(super) fn point(&self, p: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
@@ -147,8 +155,8 @@ impl Side<'_> {
         if ahead == Sign::Negative {
             return Ok(self.positive);
         }
-        let found = sign(&cone_square(s, p), dec, CODE)?;
-        Ok(found == Sign::Zero || (found == Sign::Positive) == self.positive)
+        let value = cone_square(s, p);
+        self.clear(&if self.positive { value } else { -value }, dec)
     }
 
     /// Squared distance from the axis or centre less the squared radius.
@@ -224,7 +232,7 @@ impl Side<'_> {
             return Ok(true);
         }
         let least = &(&(&Real::from_i64(4) * &a) * &c) - &b.square();
-        Ok(sign(&least, dec, CODE)? != Sign::Negative)
+        self.clear(&least, dec)
     }
 
     /// How the circle lies to this side; `on` is some point of it.
@@ -420,13 +428,10 @@ impl Side<'_> {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if !self.positive {
-            return Ok(
-                bounded && sign(&(&(distance + tube) - radius), dec, CODE)? != Sign::Positive
-            );
+            return Ok(bounded && self.clear(&(radius - &(distance + tube)), dec)?);
         }
         let apart = distance - tube;
-        Ok(sign(&(&apart - radius), dec, CODE)? != Sign::Negative
-            || sign(&(&apart + radius), dec, CODE)? != Sign::Positive)
+        Ok(self.clear(&(&apart - radius), dec)? || self.clear(&-(&apart + radius), dec)?)
     }
 
     fn round_cylinder(
@@ -440,7 +445,7 @@ impl Side<'_> {
             Surface::Plane(o) if self.positive && zero(&o.normal.dot(&s.axis), dec)? => {
                 let d = o.normal.dot(&s.origin.minus(&o.origin));
                 let far = &d.square() - &(&s.radius_sq * &o.normal.norm_squared());
-                Ok(sign(&far, dec, CODE)? != Sign::Negative)
+                self.clear(&far, dec)
             }
             Surface::Cylinder(o) => {
                 let w = o.origin.minus(&s.origin);
@@ -456,7 +461,7 @@ impl Side<'_> {
                 }
                 let distance = (&w.dot(&common).square() / &turned).sqrt();
                 let far = &(&distance - &tube) - &radius;
-                Ok(sign(&far, dec, CODE)? != Sign::Negative)
+                self.clear(&far, dec)
             }
             Surface::Sphere(o) => {
                 let distance = across(&o.center.minus(&s.origin), &s.axis)
@@ -467,7 +472,7 @@ impl Side<'_> {
                 } else {
                     &radius - &(&distance + &o.radius)
                 };
-                Ok(sign(&far, dec, CODE)? != Sign::Negative)
+                self.clear(&far, dec)
             }
             _ => {
                 let Some((center, axis, major, minor, _)) = ring(other) else {
@@ -481,7 +486,7 @@ impl Side<'_> {
                 } else {
                     &radius - &(major + minor)
                 };
-                Ok(sign(&far, dec, CODE)? != Sign::Negative)
+                self.clear(&far, dec)
             }
         }
     }
@@ -503,7 +508,7 @@ impl Side<'_> {
         if core.is_none() && self.positive {
             // A ball round the axis is outside only where it is all behind
             // the apex.
-            return Ok(sign(&(&ahead + tube), dec, CODE)? != Sign::Positive);
+            return self.clear(&-(&ahead + tube), dec);
         }
         let middle = &core.cloned().unwrap_or_else(Real::zero) - &(&s.slope * &ahead);
         let reach = tube * &(&Real::one() + &s.slope.square()).sqrt();
@@ -525,7 +530,7 @@ impl Side<'_> {
                 let d = o.normal.dot(&center.minus(&o.origin));
                 let reach = &(major * &across(&o.normal, axis).norm_squared().sqrt())
                     + &(minor * &length(&o.normal));
-                return Ok(sign(&(&d.square() - &reach.square()), dec, CODE)? != Sign::Negative);
+                return self.clear(&(&d.square() - &reach.square()), dec);
             }
             Surface::Cylinder(o)
                 if self.positive
@@ -548,7 +553,7 @@ impl Side<'_> {
                     // A ball round one point of the core circle still meets
                     // the tube elsewhere, so only a ball beside it is outside.
                     let far = &(&distance - &o.radius) - minor;
-                    return Ok(sign(&far, dec, CODE)? != Sign::Negative);
+                    return self.clear(&far, dec);
                 }
                 (distance, o.radius.clone())
             }

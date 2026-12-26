@@ -162,7 +162,7 @@ fn arrangements() -> Vec<Arrangement> {
                 torus(m, q("10"), q("2"), &at(["0", "0", "0"])).unwrap(),
             ]
         }),
-        vec![(rest, Touch), (["1", "0", "0"], Overlap)],
+        vec![(rest, Touch), (up, Touch)],
     ));
     all.push((
         "a ring on a plate",

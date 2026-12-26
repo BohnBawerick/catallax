@@ -191,7 +191,7 @@ struct Check<'m> {
     edges: BTreeMap<EdgeId, Vec<FaceId>>,
     /// How far each face may lie from the face it stands for.
     give: BTreeMap<FaceId, Rational>,
-    sides: BTreeMap<(SurfaceId, FaceId, bool), bool>,
+    sides: BTreeMap<(SurfaceId, Place, bool, bool), bool>,
     same: BTreeMap<(SurfaceId, SurfaceId), bool>,
 }
 
@@ -318,14 +318,15 @@ impl<'m> Check<'m> {
         if !give.is_zero() {
             return Ok(false);
         }
-        // A place lies on the surface of every face round it, so a box that
-        // misses one of those surfaces misses the place.
-        for (bounds, faces) in [(&boxes[0], other), (&boxes[1], round)] {
-            let Some(bounds) = bounds else { continue };
+        // A place lies on the surface of every face round it, so another
+        // strictly to one side of such a surface does not meet it.
+        for (place, faces) in [(p, other), (q, round)] {
             for &face in faces {
-                let value = crate::bounds::support_box(self.surface(face), bounds, dec);
-                if settled(value, dec)?.is_some_and(|value| !value.contains_zero()) {
-                    return Ok(true);
+                let surface = self.model.face(face).surface;
+                for positive in [true, false] {
+                    if self.place_keeps(surface, place, positive, true, dec)? {
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -522,7 +523,14 @@ impl<'m> Check<'m> {
             for (faces, positive) in [(one, true), (two, false)] {
                 between = between && settled(self.fills(faces, &normal, positive, dec), dec)?;
                 for &face in faces {
-                    between = between && self.keeps_of(None, &plane, face, positive, dec)?;
+                    let give = self.give[&face].clone();
+                    let side = Side {
+                        surface: &plane,
+                        positive,
+                        give: &give,
+                        strict: false,
+                    };
+                    between = between && self.face_keeps(None, &side, face, dec)?;
                 }
             }
             if between {
@@ -573,36 +581,57 @@ impl<'m> Check<'m> {
         positive: bool,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let key = (surface, face, positive);
+        self.place_keeps(surface, Place::Face(face), positive, false, dec)
+    }
+
+    /// The same for any place, also strictly, without the surface itself.
+    fn place_keeps(
+        &mut self,
+        surface: SurfaceId,
+        place: Place,
+        positive: bool,
+        strict: bool,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let key = (surface, place, positive, strict);
         if let Some(&kept) = self.sides.get(&key) {
             return Ok(kept);
         }
-        let carrier = self.model.geom().surface(surface).clone();
-        let kept = self.keeps_of(Some(surface), &carrier, face, positive, dec)?;
+        let give = match place {
+            Place::Face(face) => self.give[&face].clone(),
+            _ => Rational::zero(),
+        };
+        let side = Side {
+            surface: self.model.geom().surface(surface),
+            positive,
+            give: &give,
+            strict,
+        };
+        let kept = match place {
+            Place::Face(face) => self.face_keeps(Some(surface), &side, face, dec)?,
+            Place::Edge(edge) => self.edge_keeps(Some(surface), &side, edge, dec)?,
+            Place::Vertex(v) => {
+                let p = self.model.geom().position(self.model.vertex(v).point);
+                settled(side.point(&p, dec), dec)?
+            }
+        };
         self.sides.insert(key, kept);
         Ok(kept)
     }
 
-    fn keeps_of(
+    fn face_keeps(
         &mut self,
         id: Option<SurfaceId>,
-        surface: &Surface,
+        side: &Side<'_>,
         face: FaceId,
-        positive: bool,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let own = self.model.face(face).surface;
         if let Some(id) = id
             && self.same(id, own, dec)?
         {
-            return Ok(true);
+            return Ok(!side.strict);
         }
-        let give = self.give[&face].clone();
-        let side = Side {
-            surface,
-            positive,
-            give: &give,
-        };
         if settled(side.carrier(self.model.geom().surface(own), dec), dec)? {
             return Ok(true);
         }
@@ -633,7 +662,7 @@ impl<'m> Check<'m> {
         edges.sort_unstable();
         edges.dedup();
         for edge in edges {
-            if !self.edge_keeps(id, &side, edge, dec)? {
+            if !self.edge_keeps(id, side, edge, dec)? {
                 return Ok(false);
             }
         }
@@ -667,7 +696,7 @@ impl<'m> Check<'m> {
             if let Some(id) = id
                 && self.same(id, own, dec)?
             {
-                return Ok(true);
+                return Ok(!side.strict);
             }
             if settled(side.carrier(self.model.geom().surface(own), dec), dec)? {
                 return Ok(true);

@@ -418,7 +418,7 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (4, 12, Near("45.72163382")), // pin of radius 7 in the housing bore / ball in the lattice bracket's bore
     (5, 6, Clash { marked: true }), // boss P3 turned beside the tray / boss P3 turned into the tray corner
     (5, 7, Exact("30")),            // boss P3 turned beside the tray / bracket P1
-    (5, 8, Wide("42.3379")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
+    (5, 8, Wide("41.5752")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
     (5, 9, Wide("55.536")), // boss P3 turned beside the tray / bolt of radius 5/2 through a bracket hole
     (5, 10, Wide("44.9444")), // boss P3 turned beside the tray / block resting on the bracket plate
     (5, 11, Wide("63.4182")), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
@@ -508,13 +508,11 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// clash of the two turned bosses keeps main's work, because the comparison of
 /// their boxes in turned frames gives its work back when it finds no gap.
 /// Five rows and one shared row moved when a plane came to order a conic's hits
-/// by itself (docs/evidence/step-write-work.md). Four of the five and the
-/// shared row fell. The turned boss beside the bracket's pin spends the same
-/// allowance on a closer bound: its gap is `sqrt(2925) - 7/2`, about 50.58.
+/// by itself (docs/evidence/step-write-work.md).
 /// Nineteen rows and one shared row fell once more when face pairs, edges and carriers proved apart
 /// stopped being asked about, by up to two thirds. Settling may spend what the
-/// search before it spent, so three wide answers keep a slightly lower proved
-/// bound: (5, 11), (6, 8) and (6, 11).
+/// search before it spent, so four wide answers keep a slightly lower proved
+/// bound: (5, 8), (5, 11), (6, 8) and (6, 11).
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 0, 4, Exact("24"), 390_414),
@@ -534,7 +532,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 4, 9, Near("155.7150114"), 221_889),
     (3_000_000, 4, 10, Near("141.3374531"), 105_301),
     (3_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (3_000_000, 5, 6, Clash { marked: true }, 2_254_253),
+    (3_000_000, 5, 6, Clash { marked: true }, 2_253_629),
     (3_000_000, 5, 12, Wide("35.5964"), 1_226_705),
     (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
     (3_000_000, 7, 8, Exact("1/2"), 558_830),
@@ -546,7 +544,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 1_426_619),
+    (10_000_000, 0, 1, Exact("1"), 1_351_176),
     (10_000_000, 0, 4, Exact("24"), 390_414),
     (10_000_000, 0, 7, Exact("75"), 788_648),
     (10_000_000, 0, 8, Exact("173/2"), 390_414),
@@ -566,8 +564,8 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 4, 9, Near("155.7150114"), 221_889),
     (10_000_000, 4, 10, Near("141.3374531"), 105_301),
     (10_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (10_000_000, 5, 6, Clash { marked: true }, 2_254_253),
-    (10_000_000, 5, 7, Exact("30"), 2_410_626),
+    (10_000_000, 5, 6, Clash { marked: true }, 2_253_629),
+    (10_000_000, 5, 7, Exact("30"), 2_397_432),
     (10_000_000, 5, 8, Wide("41.5752"), 2_131_821),
     (10_000_000, 5, 9, Wide("55.536"), 1_925_343),
     (10_000_000, 5, 12, Wide("35.5964"), 1_226_705),
@@ -589,7 +587,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 1_426_619), (0, 4, Exact("24"), 390_414)];
+    [(0, 1, Exact("1"), 1_351_176), (0, 4, Exact("24"), 390_414)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {

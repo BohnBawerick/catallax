@@ -101,16 +101,17 @@ fn gap(outlines: [&[Value]; 2], moves: [(f64, P); 2]) -> f64 {
     };
     let (first, second) = (places(0), places(1));
     let mut near = Vec::new();
+    let mut least = f64::MAX;
     for (a, p) in &first {
         for (b, q) in &second {
             let way = (p[0] - q[0]).hypot(p[1] - q[1]);
-            if way < 1.0 {
+            least = least.min(way);
+            if way < least + 1.0 {
                 near.push((way, *a, *b));
             }
         }
     }
     near.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let mut least = f64::MAX;
     for (mut way, mut a, mut b) in near.into_iter().take(200) {
         let mut step = 1.0 / COARSE as f64;
         while step > 1e-9 {
@@ -248,6 +249,7 @@ fn turn_through(places: usize, steps: &[usize]) {
             let expected = gears.common_area(moves);
             match gears.relation(&name, bodies) {
                 BodyRelation::Clear { gap: found } => {
+                    let found = found.unwrap_or_else(|| panic!("{name}: no size"));
                     assert_eq!(slip, 0.0, "{name}: the planted clash is missed");
                     assert!(expected < 1e-9, "{name}: {expected} mm2 in common");
                     let real = gap(gears.outlines.each_ref().map(Vec::as_slice), moves);
@@ -260,6 +262,7 @@ fn turn_through(places: usize, steps: &[usize]) {
                     close(&name, found.hi.to_f64_nearest(), real, 1e-6);
                 }
                 BodyRelation::Clash { overlap } => {
+                    let overlap = overlap.unwrap_or_else(|| panic!("{name}: no size"));
                     assert!(expected > 1e-3, "{name}: nothing is in common");
                     close(&name, overlap.lo.to_f64_nearest(), 20.0 * expected, 1e-4);
                 }
@@ -405,6 +408,112 @@ fn walls_that_share_a_curve_join_and_cut() {
 #[test]
 fn a_gear_pair_turns_clear_and_a_planted_clash_is_measured() {
     turn_through(24, &[2, 7]);
+}
+
+/// Relates parts `a` and `b` of a recipe, the second moved, and checks the gap.
+fn gap_is(name: &str, steps: Vec<Value>, by: [&str; 3], expected: f64) {
+    let recipe = catallax_app::soliddraft::convert(&part(steps, "b"))
+        .unwrap()
+        .recipe;
+    let mut built = evaluate(&recipe, &mut Decider::default()).unwrap();
+    let [a, b] = ["a", "b"].map(|name| built.bodies[&StepId::new(name.to_string()).unwrap()]);
+    let [x, y, z] = by.map(|v| Rational::parse(v).unwrap());
+    let map = Isometry::from(&Pose::from_rational(
+        Rotation::identity(),
+        RVector3::new(x, y, z),
+    ));
+    let b = transformed_body(&mut built.model, b, &map, Clone::clone);
+    let start = std::time::Instant::now();
+    let (answer, work) = with_operation_budget(WORK, || {
+        body_relation(
+            &built.model,
+            a,
+            b,
+            &Accuracy::default(),
+            &mut Decider::default(),
+        )
+    });
+    eprintln!("{name}: answered in {:?}, {work:?}", start.elapsed());
+    let value = answer
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+        .value;
+    let BodyRelation::Clear { gap: Some(gap) } = value else {
+        panic!("{name}: {value:?}");
+    };
+    close(name, gap.lo.to_f64_nearest(), expected, 1e-6);
+    close(name, gap.hi.to_f64_nearest(), expected, 1e-6);
+}
+
+/// Gaps whose nearest place lies inside an arc, gears far apart and at two
+/// heights, and a boss with sloped and with rounded rims beside a gear.
+#[test]
+fn a_gap_is_tight_on_arcs_and_beside_other_faces() {
+    let round = |id: &str, height: f64, center: P, radius: f64| {
+        let profile = format!("{id}_profile");
+        vec![
+            json!({"id":profile,"op":"profile","plane":"XY",
+                "circle":{"center":center,"radius":radius}}),
+            json!({"id":id,"op":"extrude","profile":profile,"distance":height}),
+        ]
+    };
+    let still = ["0", "0", "0"];
+    let corner = [
+        line([15.0, 15.0], [20.0, 15.0]),
+        line([20.0, 15.0], [20.0, 20.0]),
+        spline([[20.0, 20.0], [18.0, 21.0], [17.0, 21.0], [15.0, 20.0]]),
+        line([15.0, 20.0], [15.0, 15.0]),
+    ];
+    let mut steps = round("a", 6.0, [0.0; 2], 20.0);
+    steps.extend(prism("b", 6.0, &corner, &[]));
+    gap_is("corner by a disc", steps, still, 450.0_f64.sqrt() - 20.0);
+
+    let plate = [
+        line([-10.0, -10.0], [10.0, -10.0]),
+        spline([[10.0, -10.0], [13.0, -4.0], [13.0, 4.0], [10.0, 10.0]]),
+        line([10.0, 10.0], [-10.0, 10.0]),
+        line([-10.0, 10.0], [-10.0, -10.0]),
+    ];
+    let bore = vec![
+        arc([0.0; 2], [6.0, 0.0], [-6.0, 0.0], false),
+        arc([0.0; 2], [-6.0, 0.0], [6.0, 0.0], false),
+    ];
+    let mut steps = prism("a", 6.0, &plate, &[bore]).to_vec();
+    steps.extend(round("b", 6.0, [0.0; 2], 5.9));
+    gap_is("pin in a bore", steps, ["0.03", "0.04", "0"], 0.05);
+
+    let teeth = gear(2.0, 20, 0.05);
+    for (far, rise) in [
+        ("44.001", "0"),
+        ("50", "0"),
+        ("60", "0"),
+        ("60", "20.001"),
+        ("60", "25"),
+    ] {
+        let mut steps = prism("a", 20.0, &teeth, &[]).to_vec();
+        steps.extend(prism("b", 20.0, &teeth, &[]));
+        let to = [far.parse().unwrap(), 0.0];
+        let flat = gap([&teeth, &teeth], [(0.0, [0.0; 2]), (0.0, to)]);
+        let up = (rise.parse::<f64>().unwrap() - 20.0).max(0.0);
+        let name = format!("gears {far} apart, {rise} up");
+        gap_is(&name, steps, [far, "0", rise], flat.hypot(up));
+    }
+
+    let (centre, radius) = ([21.0, 21.0], 4.0);
+    let rim = [
+        arc(centre, [25.0, 21.0], [17.0, 21.0], false),
+        arc(centre, [17.0, 21.0], [25.0, 21.0], false),
+    ];
+    let flat = gap([&teeth, &rim], [(0.0, [0.0; 2]); 2]);
+    for rims in [
+        json!({"id":"b","op":"chamfer","body":"boss","edges":"all","distance":1.0}),
+        json!({"id":"b","op":"fillet","body":"boss","edges":"all","radius":1.0}),
+    ] {
+        let name = format!("boss with a {}", rims["op"]);
+        let mut steps = prism("a", 20.0, &teeth, &[]).to_vec();
+        steps.extend(round("boss", 20.0, centre, radius));
+        steps.push(rims);
+        gap_is(&name, steps, still, flat);
+    }
 }
 
 /// Bows that meet at one line: outside each other, and one inside the other.

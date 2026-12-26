@@ -15,10 +15,14 @@
 //! digit (Sederberg and Nishita, "Curve intersection using Bezier clipping",
 //! 1990, for the same bound on crossings). Everything runs in hardware
 //! intervals rounded outward and makes no decision.
+//!
+//! A face of another kind, such as a chamfer, a round or a sloped wall, is
+//! bounded by its outline where the direction meets it in one place at most.
+//! Any other face is no nearer than its box.
 
 use super::zero;
 use crate::{Accuracy, Enclosure};
-use catallax_numbers::{Answer, Decider, Interval, MarkLog, Rational, Refusal};
+use catallax_numbers::{Answer, Decider, Interval, MarkLog, Rational, Refusal, Sign};
 use catallax_shapes::{Curve, Point3, SplineSupport, Surface, Vector3};
 use catallax_topology::{BezierExtrusionWall, BodyId, Coedge, EdgeId, FaceId, Loop, Model, Sense};
 use std::{cmp::Ordering, collections::BTreeSet, collections::BinaryHeap};
@@ -52,8 +56,8 @@ fn root(value: Interval) -> Interval {
 #[derive(Clone)]
 struct Piece {
     hull: Vec<Plan>,
-    /// The centre and the squared radius of an arc of at most a quarter turn. A
-    /// line and a polynomial span are their own controls.
+    /// The centre and the squared radius of a counter-clockwise arc of at most a
+    /// quarter turn. A line and a polynomial span are their own controls.
     circle: Option<(Plan, Interval)>,
 }
 
@@ -78,14 +82,20 @@ impl Piece {
         [self.hull[0], self.hull[self.hull.len() - 1]]
     }
 
-    fn halves(&self) -> [Self; 2] {
+    /// The two halves, or `None` for an arc too short to split for sure.
+    fn halves(&self) -> Option<[Self; 2]> {
         if let Some(circle) = self.circle {
             let [a, b] = self.ends();
-            let (centre, square) = circle;
-            let (u, v) = (between(centre, a), between(centre, b));
-            let sum = [u[0] + v[0], u[1] + v[1]];
-            let middle = along(centre, sum, root(square / dot(sum, sum)));
-            return [Self::arc(a, middle, circle), Self::arc(middle, b, circle)];
+            let (u, v) = (between(circle.0, a), between(circle.0, b));
+            // The way to the middle is a plain number, so the middle is as wide
+            // as the circle's own numbers make it, however short the arc.
+            let way = [0, 1].map(|k| point(u[k].mid() + v[k].mid()));
+            let turns = |p: Plan, q: Plan| (p[0] * q[1] - p[1] * q[0]).lo() > 0.0;
+            if !turns(u, way) || !turns(way, v) {
+                return None;
+            }
+            let middle = on_circle(circle, way);
+            return Some([Self::arc(a, middle, circle), Self::arc(middle, b, circle)]);
         }
         let half = point(0.5);
         let mut row = self.hull.clone();
@@ -98,7 +108,7 @@ impl Piece {
             high.push(row[count - 1]);
         }
         high.reverse();
-        [Self::span(low), Self::span(high)]
+        Some([Self::span(low), Self::span(high)])
     }
 
     fn bounds(&self) -> [[f64; 2]; 2] {
@@ -118,7 +128,7 @@ impl Piece {
 
     /// A number no greater than the distance to another piece: the gap between
     /// the two hulls across a line, for the lines along either chord and the
-    /// one square to the way between the middles.
+    /// one square to the way between the middles, or between two whole circles.
     fn apart(&self, other: &Self) -> f64 {
         let middle = |p: &Self| {
             let [a, b] = p.ends();
@@ -135,6 +145,13 @@ impl Piece {
             [to[0] - from[0], to[1] - from[1]],
         ];
         let mut best = 0.0_f64;
+        if let (Some((c, r)), Some((d, s))) = (self.circle, other.circle) {
+            let way = between(c, d);
+            let (way, r, s) = (root(dot(way, way)), root(r), root(s));
+            for gap in [way - r - s, r - way - s, s - way - r] {
+                best = best.max(gap.lo());
+            }
+        }
         for way in ways {
             let way = way.map(point);
             let length = root(dot(way, way));
@@ -161,7 +178,13 @@ impl Piece {
     }
 }
 
-/// A side face, or an edge of a cap, seen along the direction.
+/// The point of a circle in a direction.
+fn on_circle((centre, square): (Plan, Interval), way: Plan) -> Plan {
+    along(centre, way, root(square / dot(way, way)))
+}
+
+/// A side face, an edge of a cap, or the outline of another face, seen along
+/// the direction.
 struct Band {
     pieces: Vec<Piece>,
     heights: [Interval; 2],
@@ -244,12 +267,8 @@ fn turned(centre: Plan, square: Interval, ends: Option<[Plan; 2]>) -> Vec<Piece>
         let way = between(centre, p);
         way[1].mid().atan2(way[0].mid())
     };
-    let radius = root(square);
     // A direction chosen in machine numbers gives a true point of the circle.
-    let at = |angle: f64| {
-        let way = [point(angle.cos()), point(angle.sin())];
-        along(centre, way, radius / root(dot(way, way)))
-    };
+    let at = |angle: f64| on_circle((centre, square), [point(angle.cos()), point(angle.sin())]);
     let full = std::f64::consts::TAU;
     let (from, sweep) = match ends {
         None => (0.0, full),
@@ -277,8 +296,9 @@ fn turned(centre: Plan, square: Interval, ends: Option<[Plan; 2]>) -> Vec<Piece>
 struct Sorted {
     bands: Vec<Band>,
     caps: Vec<FaceId>,
-    /// Faces that neither hold the direction nor are square to it.
-    others: Vec<FaceId>,
+    /// Faces that neither hold the direction nor are square to it, each with its
+    /// outline in plan where that is the edge of all it covers.
+    others: Vec<(FaceId, Option<Band>)>,
 }
 
 struct Sorter<'a> {
@@ -431,6 +451,118 @@ impl Sorter<'_> {
         }))
     }
 
+    /// The outline in plan of a face that the direction meets in one place at
+    /// most: a plane, a cone about the direction, or a round face all above or
+    /// all below the height where it turns over. `None` for any other face.
+    fn outline(&self, face: FaceId, dec: &mut Decider) -> Result<Option<Band>, Refusal> {
+        let up = self.direction;
+        let flat = |axis: &Vector3, dec: &mut Decider| zero(&axis.dot(up), dec);
+        let upright = |axis: &Vector3, dec: &mut Decider| zero(&axis.cross(up).norm_squared(), dec);
+        // Where a round face turns over: a point at that height, the radius it
+        // rises by, and how far out its lowest and highest places lie.
+        let turn = match self.model.geom().surface(self.model.face(face).surface) {
+            Surface::Plane(_) => None,
+            Surface::Cone(cone) if upright(&cone.axis, dec)? => None,
+            Surface::Cylinder(c) if flat(&c.axis, dec)? => {
+                Some((&c.origin, root(c.radius_sq.approx()), None))
+            }
+            Surface::Torus(t) if upright(&t.axis, dec)? => {
+                Some((&t.center, t.minor.approx(), Some(t.major.approx())))
+            }
+            Surface::Sphere(s) => Some((&s.center, s.radius.approx(), Some(point(0.0)))),
+            _ => return Ok(None),
+        };
+        // The upright circles of a tube turn over where it does. The part of one
+        // in either half lies over the line between its ends.
+        let tube = matches!(
+            self.model.geom().surface(self.model.face(face).surface),
+            Surface::Cylinder(_) | Surface::Torus(_)
+        );
+        let (mut pieces, mut places, mut tubes) = (Vec::new(), Vec::new(), Vec::new());
+        for lp in &self.model.face(face).loops {
+            if let Loop::Vertex(tip) = self.model.loop_(*lp) {
+                places.push(self.position(*tip));
+            }
+        }
+        for edge in self.edges(face) {
+            let e = self.model.edge(edge);
+            let ends = [e.start, e.end].map(|v| v.map(|v| self.position(v)));
+            match (self.model.geom().curve(e.curve), &ends) {
+                (Curve::Line(_), [Some(a), Some(b)]) => {
+                    pieces.push(Piece::span(vec![self.frame.plan(a), self.frame.plan(b)]));
+                }
+                (Curve::Circle(circle), [Some(a), Some(b)])
+                    if tube && e.start != e.end && flat(&circle.normal, dec)? =>
+                {
+                    pieces.push(Piece::span(vec![self.frame.plan(a), self.frame.plan(b)]));
+                    tubes.push(box3([&circle.center.x, &circle.center.y, &circle.center.z]));
+                }
+                (Curve::Circle(circle), _) => {
+                    let Some(level) = self.level(edge, dec)? else {
+                        return Ok(None);
+                    };
+                    pieces.extend(level);
+                    places.push(circle.center.clone());
+                }
+                _ => return Ok(None),
+            }
+            places.extend(ends.into_iter().flatten());
+        }
+        let Some(first) = places.first() else {
+            return Ok(None);
+        };
+        let first = self.frame.height(first);
+        let mut heights = places.iter().fold([first; 2], |[low, high], p| {
+            let h = self.frame.height(p);
+            [
+                if h.mid() < low.mid() { h } else { low },
+                if h.mid() > high.mid() { h } else { high },
+            ]
+        });
+        if let Some((centre, radius, out)) = turn {
+            let mut signs = Vec::with_capacity(places.len());
+            for p in &places {
+                signs.push(super::sign(&p.minus(centre).dot(up), dec)?);
+            }
+            let middle = self.frame.height(centre);
+            let away = if signs.iter().all(|s| *s != Sign::Negative) {
+                heights[1] = middle + radius;
+                -radius
+            } else if signs.iter().all(|s| *s != Sign::Positive) {
+                heights[0] = middle - radius;
+                radius
+            } else {
+                return Ok(None);
+            };
+            // An arc may run through the other half, and a closed face may hold
+            // all of it. Then it holds that half's farthest place there, and so
+            // does its box.
+            if let Some(out) = out {
+                let from = box3([&centre.x, &centre.y, &centre.z]);
+                tubes.push(std::array::from_fn(|k| {
+                    from[k] + self.frame.across[0][k] * out
+                }));
+            }
+            let bounds = crate::face_bounding_box(self.model, face, &coarse(), dec)?;
+            let beyond = |from: &[Interval; 3]| {
+                (0..3).any(|k| {
+                    let at = from[k] + self.frame.up[k] * away;
+                    at.hi() < Interval::from_rational(&bounds.value.min[k]).lo()
+                        || at.lo() > Interval::from_rational(&bounds.value.max[k]).hi()
+                })
+            };
+            if !bounds.marks.is_empty() || !tubes.iter().all(beyond) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Band {
+            pieces,
+            heights,
+            full: false,
+            stretch: None,
+        }))
+    }
+
     fn sort(&self, body: BodyId, dec: &mut Decider) -> Result<Option<Sorted>, Refusal> {
         let mut sorted = Sorted::default();
         let mut covered = BTreeSet::new();
@@ -465,7 +597,7 @@ impl Sorter<'_> {
                     sorted.bands.push(band);
                     covered.extend(self.edges(face));
                 }
-                None => sorted.others.push(face),
+                None => sorted.others.push((face, self.outline(face, dec)?)),
             }
         }
         // A cap's edge on no side face, such as a chamfer's, stands by itself.
@@ -507,12 +639,12 @@ impl Sorter<'_> {
             .collect()
     }
 
-    /// Whether an outline of the first body's caps lies in a cap of the second,
+    /// Whether an outline of one of a body's faces lies in a cap of another body,
     /// seen along the direction, for outlines that nowhere meet in plan.
     fn inside(
         &self,
         scratch: &mut Model,
-        (from, into): (&Sorted, &Sorted),
+        (from, into): (&[FaceId], &Sorted),
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let reach = into.bands.iter().flat_map(|band| &band.pieces).fold(
@@ -522,10 +654,11 @@ impl Sorter<'_> {
                 [0, 1].map(|k| [r[k][0].min(b[k][0]), r[k][1].max(b[k][1])])
             },
         );
-        for &cap in &from.caps {
-            for lp in &self.model.face(cap).loops {
+        for &face in from {
+            for lp in &self.model.face(face).loops {
+                // A tip lies in the outline round it.
                 let Loop::Coedges(coedges) = self.model.loop_(*lp) else {
-                    return Ok(true);
+                    continue;
                 };
                 let corners: Vec<Point3> = coedges
                     .iter()
@@ -571,6 +704,66 @@ impl Sorter<'_> {
         }
         Ok(false)
     }
+
+    /// A number no greater than the distance from a face to the bands and
+    /// outlines of another body, for a face apart from them in plan. A distance
+    /// from `high` on is not looked at.
+    fn past(
+        &self,
+        scratch: &mut Model,
+        (face, outline): (FaceId, &Band),
+        other: &Sorted,
+        (high, accuracy): (f64, &Accuracy),
+        dec: &mut Decider,
+    ) -> Result<Option<f64>, Refusal> {
+        let outlines = || other.others.iter().filter_map(|(_, o)| o.as_ref());
+        let curves: Vec<&Band> = other.bands.iter().chain(outlines()).collect();
+        let clear = |x: &Band, y: &Band| {
+            let mut starts = y.pieces.iter().map(|piece| piece.ends()[0]);
+            starts.all(|at| covers(&x.pieces, at) == Some(false))
+        };
+        if least(&[outline], &curves, true, f64::INFINITY, accuracy, dec)?[0] <= 0.0
+            || !curves.iter().all(|curve| clear(outline, curve))
+            || !outlines().all(|region| clear(region, outline))
+            || self.inside(scratch, (&[face], other), dec)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(
+            least(&[outline], &curves, false, high, accuracy, dec)?[0],
+        ))
+    }
+}
+
+/// Whether closed outlines in plan go round a place, by the crossings of a ray
+/// from it. `None` for a place not proved off them. A piece whose hull is clear
+/// of the place passes it on the same side as its chord.
+fn covers(outline: &[Piece], at: Plan) -> Option<bool> {
+    let spot = Piece::span(vec![at, at]);
+    let at = at.map(|x| point(x.mid()));
+    let mut open = outline.to_vec();
+    let (mut odd, mut cells) = (false, 0);
+    while let Some(piece) = open.pop() {
+        if piece.apart(&spot) <= 0.0 {
+            cells += 1;
+            if cells > CELLS {
+                return None;
+            }
+            open.extend(piece.halves()?);
+            continue;
+        }
+        let [a, b] = piece.ends().map(|p| p.map(|x| point(x.mid())));
+        let over = |p: Plan| p[1].mid() > at[1].mid();
+        if over(a) != over(b) {
+            let (u, v) = (between(a, b), between(a, at));
+            let side = u[0] * v[1] - u[1] * v[0];
+            if side.lo() <= 0.0 && side.hi() >= 0.0 {
+                return None;
+            }
+            odd ^= (side.lo() > 0.0) == over(b);
+        }
+    }
+    Some(odd)
 }
 
 struct Node {
@@ -599,12 +792,14 @@ impl Ord for Node {
     }
 }
 
-/// Bounds of the least distance between two sets of bands. In plan alone the
-/// heights count for nothing and the search ends once the sets are apart.
+/// Bounds of the least distance between two sets of bands, or of `high` where
+/// that is less. In plan alone the heights count for nothing and the search ends
+/// once the sets are apart.
 fn least(
-    a: &[Band],
-    b: &[Band],
+    a: &[&Band],
+    b: &[&Band],
     plan: bool,
+    high: f64,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Result<[f64; 2], Refusal> {
@@ -620,7 +815,7 @@ fn least(
         )
         .unwrap_or_else(Interval::entire)
     };
-    let boxes = |bands: &[Band]| -> Vec<[[f64; 2]; 2]> {
+    let boxes = |bands: &[&Band]| -> Vec<[[f64; 2]; 2]> {
         bands
             .iter()
             .map(|band| {
@@ -648,7 +843,7 @@ fn least(
             };
             let (u, v) = (point(side(0)), point(side(1)));
             let flat = root(u * u + v * v).lo().max(0.0);
-            starts.push((whole(flat, rise(&a[i], &b[j])), i, j));
+            starts.push((whole(flat, rise(a[i], b[j])), i, j));
         }
     }
     starts.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
@@ -659,13 +854,13 @@ fn least(
         .flatten()
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let relative = accuracy.relative.to_f64_nearest().max(1e-12);
-    let mut upper = f64::INFINITY;
+    let mut upper = high;
     let mut open: BinaryHeap<Node> = BinaryHeap::new();
     let mut starts = starts.into_iter().peekable();
     let mut cells = 0;
     let visit =
         |bands: [usize; 2], pieces: [Piece; 2], open: &mut BinaryHeap<Node>, upper: &mut f64| {
-            let (x, y) = (&a[bands[0]], &b[bands[1]]);
+            let (x, y) = (a[bands[0]], b[bands[1]]);
             if !x.reaches(&pieces[0]) || !y.reaches(&pieces[1]) {
                 return;
             }
@@ -713,14 +908,17 @@ fn least(
         }
         let Node { bands, pieces, .. } = open.pop().expect("peeked");
         let [p, q] = pieces;
-        if p.size() >= q.size() {
-            for p in p.halves() {
-                visit(bands, [p, q.clone()], &mut open, &mut upper);
-            }
-        } else {
-            for q in q.halves() {
-                visit(bands, [p.clone(), q], &mut open, &mut upper);
-            }
+        let first = p.size() >= q.size();
+        let Some(halves) = (if first { &p } else { &q }).halves() else {
+            return Ok([next, upper]);
+        };
+        for half in halves {
+            let pair = if first {
+                [half, q.clone()]
+            } else {
+                [p.clone(), half]
+            };
+            visit(bands, pair, &mut open, &mut upper);
         }
     }
 }
@@ -758,20 +956,33 @@ pub(super) fn gap(
     let (Some(a), Some(b)) = (sorter.sort(bodies[0], dec)?, sorter.sort(bodies[1], dec)?) else {
         return Ok(None);
     };
-    if least(&a.bands, &b.bands, true, accuracy, dec)?[0] <= 0.0 {
+    let bands = [&a, &b].map(|sorted| sorted.bands.iter().collect::<Vec<_>>());
+    let all =
+        |plan, dec: &mut Decider| least(&bands[0], &bands[1], plan, f64::INFINITY, accuracy, dec);
+    if all(true, dec)?[0] <= 0.0 {
         return Ok(None);
     }
     let mut scratch = model.clone();
-    if sorter.inside(&mut scratch, (&a, &b), dec)? || sorter.inside(&mut scratch, (&b, &a), dec)? {
+    if sorter.inside(&mut scratch, (&a.caps, &b), dec)?
+        || sorter.inside(&mut scratch, (&b.caps, &a), dec)?
+    {
         return Ok(None);
     }
-    let [mut low, high] = least(&a.bands, &b.bands, false, accuracy, dec)?;
-    // A face of any other kind is no nearer than its box.
-    for (own, other) in [(&a, bodies[1]), (&b, bodies[0])] {
-        for &face in &own.others {
-            let near = crate::face_bounding_box(model, face, &coarse(), dec)?;
-            for other in model.faces_of_body(other) {
-                let far = crate::face_bounding_box(model, other, &coarse(), dec)?;
+    let [mut low, high] = all(false, dec)?;
+    for (own, other, body) in [(&a, &b, bodies[1]), (&b, &a, bodies[0])] {
+        for (face, outline) in &own.others {
+            if let Some(outline) = outline {
+                let search = (high, accuracy);
+                let past = sorter.past(&mut scratch, (*face, outline), other, search, dec)?;
+                if let Some(past) = past {
+                    low = low.min(past);
+                    continue;
+                }
+            }
+            // A face of any other kind is no nearer than its box.
+            let near = crate::face_bounding_box(model, *face, &coarse(), dec)?;
+            for far in model.faces_of_body(body) {
+                let far = crate::face_bounding_box(model, far, &coarse(), dec)?;
                 if !near.marks.is_empty() || !far.marks.is_empty() {
                     return Ok(None);
                 }

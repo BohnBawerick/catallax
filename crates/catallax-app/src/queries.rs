@@ -157,21 +157,29 @@ pub struct ContactFaces {
 /// return a [`QueryRefusal`], never an inferred clear answer.
 #[derive(Clone, Debug)]
 pub enum BodyRelation {
-    /// Strictly positive overlap volume, in cubic millimetres.
+    /// The solids overlap: the overlap volume is proven positive.
     Clash {
-        /// Enclosure with a strictly positive lower endpoint.
-        overlap: Enclosure,
+        /// The overlap volume in cubic millimetres, or `None` where its size is
+        /// not known. The lower endpoint is strictly positive.
+        overlap: Option<Enclosure>,
     },
-    /// Global minimum distance between disjoint solids, in millimetres.
-    /// The lower endpoint is strictly positive.
+    /// The solids are disjoint: the minimum distance is proven positive.
     Clear {
-        /// Enclosure of the minimum over both complete solids.
-        gap: Enclosure,
+        /// Enclosure of the minimum over both complete solids in millimetres, or
+        /// `None` where its size is not known. The lower endpoint is strictly
+        /// positive.
+        gap: Option<Enclosure>,
     },
     /// The boundaries meet and the interiors are disjoint: the overlap
     /// volume and the minimum gap are both proven zero, as for a part
     /// resting flush on another.
     Contact,
+}
+
+/// A positive range as a size, or `None` where it leaves more open than it
+/// proves: it then shows that there is something, and not how much.
+fn size(range: Enclosure) -> Option<Enclosure> {
+    (range.width() <= range.lo).then_some(range)
 }
 
 pub(crate) fn query<T>(
@@ -567,7 +575,7 @@ pub fn body_relation(
         if overlap.value.lo > Rational::zero() {
             return Ok(Answer::with_marks(
                 BodyRelation::Clash {
-                    overlap: overlap.value,
+                    overlap: size(overlap.value),
                 },
                 overlap.marks,
             ));
@@ -713,7 +721,10 @@ fn gap_relation(
         accuracy,
         "minimum gap width exceeds the requested accuracy",
     );
-    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
+    Ok(Answer::with_marks(
+        BodyRelation::Clear { gap: size(gap) },
+        marks,
+    ))
 }
 
 /// Adds the `measure.accuracy-not-reached` mark once when a positive

@@ -295,15 +295,21 @@ pub fn relation_agreement(
     let value = match (&brep.value, field) {
         (_, Relation::Unresolved(r)) => return Err(r.clone()),
         (BodyRelation::Clash { overlap }, Relation::Clash { .. })
-            if overlap.lo > Rational::zero() =>
+            if overlap.as_ref().is_none_or(|x| x.lo > Rational::zero()) =>
         {
             brep.value.clone()
         }
-        (BodyRelation::Clear { gap: a }, Relation::Clear { gap: b })
+        // A gap of unknown size says nothing against the field's.
+        (BodyRelation::Clear { gap: None }, Relation::Clear { gap })
+            if gap.lo > Rational::zero() =>
+        {
+            brep.value.clone()
+        }
+        (BodyRelation::Clear { gap: Some(a) }, Relation::Clear { gap: b })
             if a.lo > Rational::zero() && b.lo > Rational::zero() =>
         {
             BodyRelation::Clear {
-                gap: agreed(a, b, accuracy, "minimum gap in mm")?,
+                gap: Some(agreed(a, b, accuracy, "minimum gap in mm")?),
             }
         }
         _ => {

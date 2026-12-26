@@ -947,6 +947,7 @@ impl Arrangement<'_> {
             accuracy,
             "overlap volume is enclosed by an inscribed ball and the boxes' overlap",
         );
+        let overlap = super::size(overlap);
         Some(Answer::with_marks(BodyRelation::Clash { overlap }, marks))
     }
 }
@@ -1022,7 +1023,7 @@ pub(super) fn relation(
                             marks.extend(&volume.marks);
                             return Ok(Answer::with_marks(
                                 BodyRelation::Clash {
-                                    overlap: volume.value,
+                                    overlap: super::size(volume.value),
                                 },
                                 marks,
                             ));

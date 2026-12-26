@@ -258,8 +258,8 @@ fn assembly() -> Assembly {
 /// What a B-rep answer looks like, exactly, for comparison across runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answered {
-    Clash(Enclosure, Vec<&'static str>),
-    Clear(Enclosure, Vec<&'static str>),
+    Clash(Option<Enclosure>, Vec<&'static str>),
+    Clear(Option<Enclosure>, Vec<&'static str>),
     Contact(Vec<&'static str>),
     Unresolved(&'static str),
 }
@@ -306,6 +306,8 @@ enum Expect<S = &'static str> {
     /// Clear by a proven gap wider than the requested accuracy, marked: its
     /// lower end to six significant digits.
     Wide(S),
+    /// Clear by a proven gap whose size is not known.
+    Apart,
     /// A proven positive overlap; marked when a ball and the boxes bound it.
     Clash { marked: bool },
     /// Boundaries that meet with no overlap.
@@ -314,18 +316,25 @@ enum Expect<S = &'static str> {
     Unresolved(&'static str),
 }
 
-use Expect::{Clash, Contact, Exact, Near, Unresolved, Wide};
+use Expect::{Apart, Clash, Contact, Exact, Near, Unresolved, Wide};
 
 fn expect(answer: &Answered) -> Expect<String> {
     let marked = |marks: &Vec<&str>| marks.contains(&"measure.accuracy-not-reached");
     match answer {
         Answered::Clash(overlap, marks) => {
-            assert!(overlap.lo > q("0"), "{overlap:?}");
+            assert!(
+                overlap.as_ref().is_none_or(|x| x.lo > q("0")),
+                "{overlap:?}"
+            );
             Clash {
                 marked: marked(marks),
             }
         }
-        Answered::Clear(gap, marks) => {
+        Answered::Clear(None, marks) => {
+            assert!(marked(marks));
+            Apart
+        }
+        Answered::Clear(Some(gap), marks) => {
             assert!(gap.lo > q("0"), "{gap:?}");
             if gap.lo == gap.hi {
                 Exact(gap.lo.to_string())
@@ -385,7 +394,7 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (2, 9, Near("118.6486689")), // lattice bracket P6 beside the tray / bolt of radius 5/2 through a bracket hole
     (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
     (2, 11, Near("41.24144933")), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
-    (2, 12, Wide("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
+    (2, 12, Apart), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
     (3, 4, Wide("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
     (3, 5, Wide("33.9999")),  // housing P5 upright beyond the tray / boss P3 turned beside the tray
     (3, 6, Wide("23.9999")), // housing P5 upright beyond the tray / boss P3 turned into the tray corner
@@ -686,7 +695,7 @@ fn the_field_agrees_wherever_both_kernels_answer() {
         // A sixteenth of the B-rep's gap tells the faces at the minimum
         // from any other pair of faces, without a fine search.
         let gap_width = match &answer {
-            Answered::Clear(gap, _) => gap.lo.mul_pow2(-4),
+            Answered::Clear(Some(gap), _) => gap.lo.mul_pow2(-4),
             _ => q("1/2"),
         };
         let (relation, _) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
@@ -705,14 +714,15 @@ fn the_field_agrees_wherever_both_kernels_answer() {
             assembly.instances[i].label, assembly.instances[j].label
         );
         match (&answer, &relation) {
-            (Answered::Clear(x, _), Relation::Clear { gap: y }) => {
+            (Answered::Clear(Some(x), _), Relation::Clear { gap: y }) => {
                 assert!(
                     x.lo <= y.hi && y.lo <= x.hi,
                     "{label}: B-rep {x:?}, field {y:?}"
                 );
                 agreed.push(label);
             }
-            (Answered::Clash(..), Relation::Clash { .. }) => agreed.push(label),
+            (Answered::Clear(None, _), Relation::Clear { .. })
+            | (Answered::Clash(..), Relation::Clash { .. }) => agreed.push(label),
             (Answered::Clear(..), Relation::Clash { .. })
             | (Answered::Clash(..), Relation::Clear { .. }) => {
                 panic!("{label}: B-rep {answer:?}, field {relation:?}")
@@ -771,7 +781,7 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
     .unwrap()
     .value
     {
-        BodyRelation::Clear { gap } => gap,
+        BodyRelation::Clear { gap: Some(gap) } => gap,
         other => panic!("{other:?}"),
     };
     assert!(envelope.lo >= q("0.0464466094") && envelope.hi <= q("0.0464466095"));
@@ -802,7 +812,8 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
     // A relation bounds the part between the envelope and the shell
     // without the lattice instead: the ball is 2/5 - sqrt(2)/4 from the
     // envelope and sqrt((1/2 - sqrt(2)/4)^2 + 1/4) - 1/10 = 0.4210... from
-    // the bore's rim in the shell's floor, and the field's gap lies between.
+    // the bore's rim in the shell's floor. The gap lies between, which does not
+    // tell its size.
     let bounds = material_bounds(&mut built, &results[0], &mut Decider::default()).unwrap();
     assert_eq!(bounds.envelope, lattice);
     assert!(bounds.core.is_some_and(|core| core != lattice));
@@ -814,14 +825,9 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
         &mut Decider::default(),
     )
     .unwrap();
-    let BodyRelation::Clear { gap: bracket } = answer.value else {
-        panic!("{answer:?}");
-    };
-    assert!(bracket.lo >= q("0.0464466094") && bracket.lo <= q("0.0464466095"));
-    assert!(bracket.hi >= q("0.4210053") && bracket.hi <= q("0.4210054"));
     assert!(
-        bracket.lo <= gap.hi && gap.lo <= bracket.hi,
-        "{bracket:?} {gap:?}"
+        matches!(answer.value, BodyRelation::Clear { gap: None }),
+        "{answer:?}"
     );
     assert!(
         answer

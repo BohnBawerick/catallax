@@ -1344,6 +1344,74 @@ pub(super) fn judge(
     Ok((judged, kept))
 }
 
+/// Writes a body and judges the written file against the body itself: for a
+/// body that no judged operation made as it stands, such as a copy that was
+/// moved or turned over, bodies set side by side, or an opened part given a
+/// pose. Nothing of it is taken as read before: every face of the file is
+/// held to the shape rules and read a second time from its curves in the
+/// parameters, and lines through every shell and through faces all over it
+/// must find the file where the body is.
+pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal> {
+    let mut judged = Judged::default();
+    let file = super::write::step(solid, dec)?;
+    let (back, names, probes, kept) = read_back(&file.bytes, &file.known, &BTreeSet::new(), dec)?;
+    if back.faces.len() != file.faces.len() {
+        return Err(failed(format!(
+            "the written file reads back with {} faces for {}",
+            back.faces.len(),
+            file.faces.len()
+        )));
+    }
+    let stated = crate::recorded::recorded_tolerance(&kept.bytes)
+        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+    shape(
+        &back,
+        &vec![false; back.faces.len()],
+        stated,
+        &mut judged,
+        dec,
+    )?;
+    let read = Read::new(&back, dec)?;
+    agree(&read, &names, &probes, stated, dec)?;
+    let own = Read::new(solid, dec)?;
+    let all: Vec<usize> = (0..back.faces.len()).collect();
+    let none = [BTreeMap::new()];
+    let result = Back {
+        read: &read,
+        of: &none,
+        fresh: &all,
+    };
+    // A face of every shell, and of the rest as many as a part of middling
+    // size has, spread over the body.
+    let mut faces: Vec<usize> = back
+        .shells()
+        .into_iter()
+        .filter_map(|shell| shell.first().copied())
+        .collect();
+    let step = back.faces.len().div_ceil(FACES_READ).max(1);
+    faces.extend((0..back.faces.len()).step_by(step));
+    faces.sort_unstable();
+    faces.dedup();
+    for face in faces {
+        let Some(p) = face_point(&read, face) else {
+            continue;
+        };
+        dec.charge_work(4)?;
+        for way in WAYS {
+            let Some(way) = unit(way) else { continue };
+            if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
+                judged.lines += 1;
+                break;
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// How many faces of a body that is judged against itself a line is put
+/// through, besides one of every shell.
+const FACES_READ: usize = 64;
+
 /// The shape rules of a body as it was read. The faces marked in `own` are
 /// an input's, and are not read one by one.
 pub(super) fn shape(
@@ -1964,6 +2032,89 @@ fn through(bodies: [&Read<'_>; 2], count: usize) -> Vec<[V; 2]> {
         .collect()
 }
 
+/// A point of a face clear of its edges: a little to the left of the middle
+/// of one of its edges, where the face is.
+fn face_point(read: &Read<'_>, face: usize) -> Option<V> {
+    let f = &read.solid.faces[face];
+    for u in f.loops.iter().flatten() {
+        if read.is_seam(face, u.edge) {
+            continue;
+        }
+        let e = &read.solid.edges[u.edge];
+        let p = e.curve.point(e.middle());
+        let Some(way) = e.curve.tangent(e.middle()) else {
+            continue;
+        };
+        let way = if u.forward { way } else { mul(way, -1.0) };
+        let Some(left) = unit(cross(read.normal(face, p), way)) else {
+            continue;
+        };
+        let long = dist(p, e.curve.point(e.range[0])).max(dist(p, e.curve.point(e.range[1])));
+        for part in [0.25, 0.05, 0.01] {
+            let foot = f.surface.foot(along(p, left, part * long), None);
+            if foot.border {
+                continue;
+            }
+            let q = f.surface.point(foot.uv);
+            if dist(q, p) > 16.0 * JOIN && clear(read, face, q) {
+                return Some(q);
+            }
+        }
+    }
+    None
+}
+
+/// Lines through what the pairs of faces that come near each other do not
+/// place a line through: every face of the result that is no input's, every
+/// face of an input that the result does not hold as it was, and one face of
+/// every shell of the result and of the inputs, so that every body and every
+/// hollow is read, however far from where the bodies meet. A hollow lost or
+/// made, or a body left out or put in, away from the tool, has such a face.
+fn cover(
+    inputs: &[&Read<'_>],
+    kind: Kind,
+    back: Back<'_, '_>,
+    judged: &mut Judged,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let mut points: Vec<V> = Vec::new();
+    let mut take = |read: &Read<'_>, faces: &mut dyn Iterator<Item = usize>, most: usize| {
+        let mut found = 0;
+        for face in faces {
+            if found == most {
+                break;
+            }
+            if let Some(p) = face_point(read, face) {
+                points.push(p);
+                found += 1;
+            }
+        }
+    };
+    take(back.read, &mut back.fresh.iter().copied(), usize::MAX);
+    for (i, read) in inputs.iter().enumerate() {
+        let kept = back.of.get(i);
+        let mut lost = (0..read.solid.faces.len())
+            .filter(|face| kept.is_none_or(|kept| !kept.contains_key(face)));
+        take(read, &mut lost, usize::MAX);
+    }
+    for read in std::iter::once(back.read).chain(inputs.iter().copied()) {
+        for shell in read.solid.shells() {
+            take(read, &mut shell.into_iter(), 1);
+        }
+    }
+    for p in points {
+        dec.charge_work(4)?;
+        for way in WAYS {
+            let Some(way) = unit(way) else { continue };
+            if along_line(inputs, kind, Some(back), p, way, dec)?.is_some() {
+                judged.lines += 1;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks the body read back along lines placed from the inputs, two at a
 /// time: every two of them whose boxes meet.
 pub(super) fn membership(
@@ -2001,13 +2152,11 @@ pub(super) fn membership(
         }
         return Ok(());
     }
-    // Bodies apart: one line through each is all there is to ask.
-    if pairs.is_empty() {
-        return Ok(());
-    }
     // As many lines through shared boxes, in all, as judging a row one union
     // at a time would put.
-    let lines = (24 * (inputs.len() - 1)).div_ceil(pairs.len()).clamp(4, 24);
+    let lines = (24 * (inputs.len() - 1))
+        .div_ceil(pairs.len().max(1))
+        .clamp(4, 24);
     for [i, j] in pairs {
         membership_of_two(
             inputs,
@@ -2018,6 +2167,11 @@ pub(super) fn membership(
             judged,
             dec,
         )?;
+    }
+    // Bodies apart place no line between them, and what is far from where
+    // two meet has none either.
+    if let Some(back) = result {
+        cover(inputs, kind, back, judged, dec)?;
     }
     Ok(())
 }

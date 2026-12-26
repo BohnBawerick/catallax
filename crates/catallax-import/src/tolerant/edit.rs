@@ -346,31 +346,21 @@ impl EditSolid {
     /// body still writes to those bytes that opening is given out.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
         let written = write::step(&self.solid, dec)?;
-        let (opened, tolerance_mm) = match &self.kept {
-            Some(kept) if kept.bytes == written.bytes => (
-                std::sync::Arc::clone(&kept.opened),
-                kept.tolerance_mm.clone(),
-            ),
+        // Every file given out was judged. Where no judged operation made
+        // the body as it stands, it is judged here as it is written: this is
+        // the one way out, so no step can leave it out.
+        let judged;
+        let kept = match &self.kept {
+            Some(kept) if kept.bytes == written.bytes => kept,
             _ => {
-                let sha256 = crate::sha256_hex(&written.bytes);
-                let native =
-                    admission::import_written(&written.bytes, &sha256, &written.known, dec)
-                        .map_err(from_import)?;
-                if let Some((_, failure)) = native.body_failures().next() {
-                    return Err(from_import(failure.error.clone()));
-                }
-                let tolerance_mm = native
-                    .bodies()
-                    .iter()
-                    .map(|body| body.definition().maximum_tolerance_mm().clone())
-                    .max()
-                    .unwrap_or_else(Rational::zero);
-                (
-                    std::sync::Arc::new(OpenedStep::of_native(native)),
-                    tolerance_mm,
-                )
+                judged = gate::written(&self.solid, dec)?;
+                &judged
             }
         };
+        let (opened, tolerance_mm) = (
+            std::sync::Arc::clone(&kept.opened),
+            kept.tolerance_mm.clone(),
+        );
         let origins = written
             .faces
             .iter()

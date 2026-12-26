@@ -54,6 +54,10 @@ fn writer_refusal(error: &IgesError) -> Refusal {
         IgesError::UnrepresentableDefinition(detail) => {
             Refusal::new("iges.unrepresentable-definition", *detail)
         }
+        IgesError::OnFace { face, reason } => {
+            let reason = writer_refusal(reason);
+            Refusal::new(reason.code, format!("{face}: {}", reason.detail))
+        }
         IgesError::ToleranceExceeded { proven, requested } => Refusal::new(
             "iges.tolerance-exceeded",
             format!("proven bound {proven} mm exceeds the requested {requested} mm"),

@@ -1,7 +1,7 @@
 //! Exact rational recovery and decimal encodings. Candidates are never evidence:
 //! the shared decider must prove equality against the retained Real definition.
 use crate::IgesError;
-use catallax_numbers::{Decider, Integer, Outcome, Rational, Real};
+use catallax_numbers::{Ball, Decider, Integer, Outcome, Rational, Real, Sign};
 use catallax_shapes::{Point3, Vector3};
 
 pub(crate) fn rational(x: &Real, dec: &mut Decider) -> Result<Rational, IgesError> {
@@ -59,6 +59,84 @@ pub(crate) fn rational(x: &Real, dec: &mut Decider) -> Result<Rational, IgesErro
         "non-rational numeric definition",
     ))
 }
+/// Significant decimal digits of a rounded value.
+const DIGITS: u32 = 25;
+
+/// The nearest written value to a number with no recovered rational form, and
+/// a bound on the difference.
+fn nearest(ball: &Ball) -> Result<(Rational, Rational), IgesError> {
+    let (lower, upper) = ball.mid().to_decimal_bounds(DIGITS);
+    let parse = |text: &str| {
+        Rational::parse(text).map_err(|_| {
+            IgesError::UnrepresentableDefinition("a rounded value exceeds the parser's range")
+        })
+    };
+    let away = |q: &Rational| (q - &ball.lo()).abs().max((q - &ball.hi()).abs());
+    let (lower, upper) = (parse(&lower)?, parse(&upper)?);
+    let (a, b) = (away(&lower), away(&upper));
+    Ok(if a <= b { (lower, a) } else { (upper, b) })
+}
+/// A value and the bound on its rounding, zero for a recovered rational. The
+/// file's common scale is a multiple of every denominator, so a fraction that
+/// is no short decimal is rounded too when it is long, or unless `fractions`.
+pub(crate) fn number(
+    x: &Real,
+    fractions: bool,
+    dec: &mut Decider,
+) -> Result<(Rational, Rational), IgesError> {
+    match rational(x, dec) {
+        Err(IgesError::UnrepresentableDefinition(_)) => nearest(&dec.enclose_at(x, 192)?),
+        Ok(q) if !fractions || q.denominator().bit_length() > 64 => terminating(&q),
+        exact => Ok((exact?, Rational::zero())),
+    }
+}
+/// A value with a decimal that fits a record, and the bound on its rounding
+/// to one.
+pub(crate) fn terminating(q: &Rational) -> Result<(Rational, Rational), IgesError> {
+    let (lower, upper) = q.to_decimal_bounds(50);
+    if lower == upper {
+        return Ok((q.clone(), Rational::zero()));
+    }
+    nearest(&Ball::from_rational(q, 192))
+}
+/// The angle of `(x, y)` in degrees from 0 to 360, and the bound on its
+/// rounding. A quarter turn is exact.
+pub(crate) fn degrees(
+    x: &Rational,
+    y: &Rational,
+    dec: &Decider,
+) -> Result<(Rational, Rational), IgesError> {
+    let quarter = |turns: i64| Ok((Rational::from_i64(90 * turns), Rational::zero()));
+    match (x.sign(), y.sign()) {
+        (Sign::Zero, Sign::Zero) => {
+            return Err(IgesError::UnrepresentableDefinition(
+                "a point on an axis has no angle about it",
+            ));
+        }
+        (Sign::Positive, Sign::Zero) => return quarter(0),
+        (Sign::Zero, Sign::Positive) => return quarter(1),
+        (Sign::Negative, Sign::Zero) => return quarter(2),
+        (Sign::Zero, Sign::Negative) => return quarter(3),
+        _ => {}
+    }
+    // The arc tangent of the smaller over the larger, from the nearest axis.
+    let (ratio, base) = if y.abs() <= x.abs() {
+        (y / x, if x.sign() == Sign::Positive { 0 } else { 180 })
+    } else {
+        (-(x / y), if y.sign() == Sign::Positive { 90 } else { 270 })
+    };
+    let base = if base == 0 && ratio.sign() == Sign::Negative {
+        360
+    } else {
+        base
+    };
+    let turn = Ball::from_rational(&ratio, 192).atan_checked(dec)?
+        * Ball::from_rational(&Rational::from_i64(180), 192);
+    let turn = turn
+        .checked_div(&Ball::pi_checked(192, dec)?)
+        .expect("pi is not zero");
+    nearest(&(&turn + &Ball::from_rational(&Rational::from_i64(base), 192)))
+}
 pub(crate) fn point(p: &Point3, dec: &mut Decider) -> Result<[Rational; 3], IgesError> {
     Ok([
         rational(&p.x, dec)?,
@@ -74,6 +152,17 @@ pub(crate) fn unit(p: &Vector3, dec: &mut Decider) -> Result<[Rational; 3], Iges
 }
 pub(crate) fn lcm(a: &Integer, b: &Integer) -> Integer {
     &a.div_rem_floor(&a.gcd(b)).unwrap().0 * b
+}
+/// An integer without its factors of two and five.
+pub(crate) fn without_tens(d: &Integer) -> Integer {
+    let mut rest = d.clone();
+    loop {
+        let common = rest.gcd(&Integer::from_i64(10));
+        if common == Integer::one() {
+            return rest;
+        }
+        rest = rest.div_rem_floor(&common).expect("nonzero").0;
+    }
 }
 pub(crate) fn denominator(values: impl IntoIterator<Item = Rational>) -> Integer {
     values

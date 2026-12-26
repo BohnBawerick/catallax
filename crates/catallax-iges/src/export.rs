@@ -3,7 +3,10 @@ use crate::{
     format::{Graph, Value, lengths, text},
 };
 use catallax_numbers::{Decider, Outcome, Rational, Real, sin_cos_degrees};
-use catallax_shapes::{Circle, Curve, Point3, SplineSupport, Surface, SurfaceId, Vector3};
+use catallax_shapes::{
+    BSplineCurve, BSplineSurface, Circle, Curve, Point3, SplineSupport, Surface, SurfaceId,
+    Vector3, restricted_controls,
+};
 use catallax_topology::{
     BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Loop, Model, Sense, ShellId, VertexId,
 };
@@ -26,6 +29,14 @@ struct Exporter<'a> {
     bound: Rational,
     trim_error: Rational,
     parameter_error: Rational,
+    /// Whether a short fraction with no finite decimal is kept as it is.
+    fractions: bool,
+    /// The largest rounding of a coordinate or a radius.
+    rounding: Rational,
+    /// The largest rounding of a unit direction's component.
+    turning: Rational,
+    /// The farthest a surface's own origin lies from the file's.
+    reach: Rational,
     added: usize,
     seams: usize,
     faces: usize,
@@ -62,9 +73,15 @@ pub(crate) fn prepare(
                     | Surface::Cone(_)
                     | Surface::Sphere(_)
                     | Surface::Torus(_)
-                    | Surface::BSpline(SplineSupport::RationalPatch(_))
+                    | Surface::BSpline(
+                        SplineSupport::RationalPatch(_) | SplineSupport::BezierExtrusion(_)
+                    )
             ) {
-                return Err(IgesError::UnsupportedSurface(surface.kind()));
+                return Err(on_face(
+                    model,
+                    f,
+                    IgesError::UnsupportedSurface(surface.kind()),
+                ));
             }
         }
         for e in model.edges_of_body(*body) {
@@ -74,6 +91,30 @@ pub(crate) fn prepare(
             }
         }
     }
+    // One scale turns every fraction into a finite decimal, so its length is
+    // that of their common denominator. A body whose fractions share too little
+    // is written in rounded decimals, and its report states the difference.
+    let exact = encode(model, bodies, options, appearance, true, dec)?;
+    match exact {
+        Some(done) => Ok(done),
+        None => encode(model, bodies, options, appearance, false, dec)?.ok_or(
+            IgesError::UnrepresentableDefinition(
+                "the body's values have no common decimal scale of a record's length",
+            ),
+        ),
+    }
+}
+
+/// Writes checked bodies, or `None` where the common scale makes a number
+/// longer than a record. With `fractions`, a short fraction is kept exactly.
+fn encode(
+    model: &Model,
+    bodies: &[BodyId],
+    options: &IgesOptions,
+    appearance: &IgesAppearance,
+    fractions: bool,
+    dec: &mut Decider,
+) -> Result<Option<(String, IgesReport)>, IgesError> {
     let mut graph = Graph::default();
     let vertex_list = graph.add(502, 1, vec![]);
     let edge_list = graph.add(504, 1, vec![]);
@@ -91,6 +132,10 @@ pub(crate) fn prepare(
         bound: Rational::zero(),
         trim_error: Rational::zero(),
         parameter_error: Rational::zero(),
+        fractions,
+        rounding: Rational::zero(),
+        turning: Rational::zero(),
+        reach: Rational::zero(),
         added: 0,
         seams: 0,
         faces: 0,
@@ -144,8 +189,13 @@ pub(crate) fn prepare(
     // All metric parameters share one rational scale. Their denominators divide D,
     // so every q * D * decimal(1/D) is an exactly representable finite decimal.
     let denominator = ex::denominator(e.graph.lengths().map(|q| q / options.units.millimetres()));
+    // Tens only move the point. The rest of the denominator lengthens the
+    // scaled values, and past a record's 64 digits no file can hold them.
+    if ex::without_tens(&denominator).bit_length() > 213 {
+        return Ok(None);
+    }
     let scale = ex::scale(denominator, options.scale_digits)?;
-    let trim_deviation = &e.trim_error + &e.parameter_error;
+    let trim_deviation = &(&e.trim_error + &e.parameter_error) + &e.rounded();
     let deviation = &(&(&scale - &Rational::one()).abs() * &e.bound) + &(&scale * &trim_deviation);
     if deviation > options.tolerance {
         return Err(IgesError::ToleranceExceeded {
@@ -153,7 +203,9 @@ pub(crate) fn prepare(
             requested: Box::new(options.tolerance.clone()),
         });
     }
-    let file = e.graph.file(&scale, options.units)?;
+    let Some(file) = e.graph.file(&scale, options.units)? else {
+        return Ok(None);
+    };
     let report = IgesReport {
         max_deviation: deviation,
         trim_deviation,
@@ -168,10 +220,100 @@ pub(crate) fn prepare(
         vertices: e.points.len(),
         added_vertices: e.added,
     };
-    Ok((file, report))
+    Ok(Some((file, report)))
+}
+
+/// Names the face a definition cannot be written for. Other failures are not
+/// about one face.
+fn on_face(model: &Model, face: FaceId, error: IgesError) -> IgesError {
+    match error {
+        IgesError::UnsupportedSurface(_)
+        | IgesError::UnsupportedCurve(_)
+        | IgesError::UnrepresentableDefinition(_) => {
+            let made = model
+                .face_origins(face)
+                .first()
+                .map_or_else(String::new, |origin| {
+                    format!(" ({} of `{}`)", origin.role.name(), origin.step)
+                });
+            IgesError::OnFace {
+                face: format!("face {}{made}", face.index()),
+                reason: Box::new(error),
+            }
+        }
+        error => error,
+    }
+}
+
+/// How far a rounded point may lie off the definition it was rounded from. A
+/// larger gap is no rounding, so the definition is refused.
+fn snap() -> Rational {
+    Rational::from_ratio(1, 1_000_000_000_000_000_000).expect("nonzero denominator")
 }
 
 impl Exporter<'_> {
+    /// The bound on what rounding moves, over every written entity.
+    ///
+    /// Let `d` bound each coordinate's and radius's rounding and `t` each
+    /// component's of a unit direction. A vertex, a line and a spline move by
+    /// at most `3d`. A circle's first axis is the way from its rounded centre
+    /// to its rounded start, so it turns by at most `7d / r + 3t`, its normal by
+    /// `3t` and its second axis by both. With its centre and radius the circle
+    /// moves by at most `18d + 12 t r`, and its end slides along it by no more
+    /// than three times that. A plane or a cylinder moves by at most
+    /// `4d + 12 t l` at a distance `l` from its own origin. Every point of the
+    /// boundary is within `bound + reach` of that origin, which `r` also is.
+    /// A face lies between its surface and its edges, so the two are added.
+    fn rounded(&self) -> Rational {
+        let far = &self.bound + &self.reach;
+        &Rational::from_i64(100) * &(&self.rounding + &(&self.turning * &far))
+    }
+    fn number(&mut self, x: &Real) -> Result<Rational, IgesError> {
+        let (value, error) = ex::number(x, self.fractions, self.dec)?;
+        self.rounding = self.rounding.clone().max(error);
+        Ok(value)
+    }
+    fn position(&mut self, p: &Point3) -> Result<[Rational; 3], IgesError> {
+        Ok([self.number(&p.x)?, self.number(&p.y)?, self.number(&p.z)?])
+    }
+    /// A surface's own origin.
+    fn origin(&mut self, p: &Point3) -> Result<[Rational; 3], IgesError> {
+        let p = self.position(p)?;
+        self.reach = self.reach.clone().max(ex::bound(&p));
+        Ok(p)
+    }
+    fn unit(&mut self, v: &Vector3) -> Result<[Rational; 3], IgesError> {
+        let v = v.scaled(&(Real::one() / v.norm_squared().sqrt()));
+        let mut unit = [Rational::zero(), Rational::zero(), Rational::zero()];
+        for (out, value) in unit.iter_mut().zip([&v.x, &v.y, &v.z]) {
+            let (value, error) = ex::number(value, true, self.dec)?;
+            self.turning = self.turning.clone().max(error);
+            *out = value;
+        }
+        Ok(unit)
+    }
+    /// A length computed from rounded values, itself rounded to a finite
+    /// decimal. One computed from exact values stays as it is.
+    fn shortened(&mut self, length: Rational) -> Result<Rational, IgesError> {
+        if self.rounding.is_zero() && self.turning.is_zero() {
+            return Ok(length);
+        }
+        let (length, error) = ex::terminating(&length)?;
+        self.rounding = self.rounding.clone().max(error);
+        Ok(length)
+    }
+    /// Admits a residual that rounding leaves, and adds it to the bound.
+    fn settles(&mut self, residual: Rational) -> bool {
+        let residual = residual.abs();
+        if residual.is_zero() {
+            return true;
+        }
+        if residual > snap() {
+            return false;
+        }
+        self.trim_error = self.trim_error.clone().max(residual);
+        true
+    }
     fn include(&mut self, p: &[Rational; 3]) {
         self.bound = self.bound.clone().max(ex::bound(p));
     }
@@ -184,24 +326,45 @@ impl Exporter<'_> {
         if let Some(i) = self.vertices.get(&v) {
             return Ok(*i);
         }
-        let p = ex::point(
-            &self.model.geom().position(self.model.vertex(v).point),
-            self.dec,
-        )?;
+        let p = self.position(&self.model.geom().position(self.model.vertex(v).point))?;
         let index = self.add_vertex(p);
         self.vertices.insert(v, index);
         Ok(index)
     }
     fn point(&mut self, p: &Point3) -> Result<usize, IgesError> {
-        let p = ex::point(p, self.dec)?;
+        let p = self.origin(p)?;
         let mut values = lengths(p);
         values.push(0usize.into());
         Ok(self.graph.add(116, 0, values))
     }
     fn direction(&mut self, v: &Vector3) -> Result<usize, IgesError> {
-        let v = ex::integer_vector(ex::vector(v, self.dec)?);
+        let v = match ex::vector(v, self.dec) {
+            Err(IgesError::UnrepresentableDefinition(_)) => self.unit(v)?,
+            exact => exact?,
+        };
+        let mut v = ex::integer_vector(v);
         if ex::dot(&v, &v).is_zero() {
             return Err(IgesError::UnrepresentableDefinition("zero direction"));
+        }
+        // Only the ratio counts. A reader takes a number without a point for a
+        // machine integer, so a long one is moved below ten, by a power of ten.
+        let largest = v
+            .iter()
+            .map(Rational::abs)
+            .fold(Rational::zero(), Rational::max);
+        let mut unit = Rational::one();
+        while (&unit * &Rational::from_i64(1_000_000_000)) < largest {
+            unit = &unit * &Rational::from_i64(10);
+        }
+        if unit != Rational::one() {
+            while (&unit * &Rational::from_i64(10)) <= largest {
+                unit = &unit * &Rational::from_i64(10);
+            }
+            for value in &mut v {
+                let (rounded, error) = ex::terminating(&(&*value / &unit))?;
+                self.turning = self.turning.clone().max(error);
+                *value = rounded;
+            }
         }
         let values = v
             .iter()
@@ -226,7 +389,7 @@ impl Exporter<'_> {
             Surface::Cylinder(s) => {
                 let p = self.point(&s.origin)?;
                 let n = self.direction(&s.axis)?;
-                let r = ex::rational(&s.radius(), self.dec)?;
+                let r = self.number(&s.radius())?;
                 let x = self.direction(&s.ref_dir)?;
                 self.graph
                     .add(192, 1, vec![p.into(), n.into(), Value::Length(r), x.into()])
@@ -288,7 +451,7 @@ impl Exporter<'_> {
                 let center = self.point(&s.center)?;
                 let axis = self.direction(&s.axis)?;
                 let reference = self.direction(&s.ref_dir)?;
-                let radius = ex::rational(&s.radius, self.dec)?;
+                let radius = self.number(&s.radius)?;
                 self.graph.add(
                     196,
                     1,
@@ -304,8 +467,8 @@ impl Exporter<'_> {
                 let center = self.point(&s.center)?;
                 let axis = self.direction(&s.axis)?;
                 let reference = self.direction(&s.ref_dir)?;
-                let major = ex::rational(&s.major, self.dec)?;
-                let minor = ex::rational(&s.minor, self.dec)?;
+                let major = self.number(&s.major)?;
+                let minor = self.number(&s.minor)?;
                 self.graph.add(
                     198,
                     1,
@@ -327,51 +490,148 @@ impl Exporter<'_> {
                         "a rational patch narrower than its carrier",
                     ));
                 }
-                let [nu, nv] = g.control_count();
-                let [du, dv] = g.degrees();
-                let weights = g
-                    .weights()
-                    .iter()
-                    .map(|w| ex::rational(w, self.dec))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let polynomial = weights.iter().all(|w| *w == weights[0]);
-                let mut values = vec![
-                    text(nu - 1),
-                    text(nv - 1),
-                    text(du),
-                    text(dv),
-                    text(0),
-                    text(0),
-                    text(usize::from(polynomial)),
-                    text(0),
-                    text(0),
-                ];
-                for knot in g.knots().into_iter().flatten() {
-                    values.push(text(ex::decimal(knot)?));
-                }
-                // IGES lists weights and controls with the first index fastest.
-                for v in 0..nv {
-                    for u in 0..nu {
-                        values.push(text(ex::decimal(&weights[u * nv + v])?));
-                    }
-                }
-                for v in 0..nv {
-                    for u in 0..nu {
-                        // Positive weights keep the patch in its control hull.
-                        let p = ex::point(&g.controls()[u * nv + v], self.dec)?;
-                        self.include(&p);
-                        values.extend(lengths(p));
-                    }
-                }
-                for end in [u0, u1, v0, v1] {
-                    values.push(text(ex::decimal(end)?));
-                }
-                self.graph.add(128, 0, values)
+                self.spline_surface(g)?
+            }
+            Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
+                self.spline_surface(wall.carrier())?
             }
             s => return Err(IgesError::UnsupportedSurface(s.kind())),
         };
         self.surfaces.insert(id, entity);
         Ok(entity)
+    }
+    /// A whole B-spline surface, with its own knots, weights and controls.
+    fn spline_surface(&mut self, g: &BSplineSurface) -> Result<usize, IgesError> {
+        let [nu, nv] = g.control_count();
+        let [du, dv] = g.degrees();
+        let weights = g
+            .weights()
+            .iter()
+            .map(|w| ex::rational(w, self.dec))
+            .collect::<Result<Vec<_>, _>>()?;
+        let polynomial = weights.iter().all(|w| *w == weights[0]);
+        let mut values = vec![
+            text(nu - 1),
+            text(nv - 1),
+            text(du),
+            text(dv),
+            text(0),
+            text(0),
+            text(usize::from(polynomial)),
+            text(0),
+            text(0),
+        ];
+        for knot in g.knots().into_iter().flatten() {
+            values.push(text(ex::decimal(knot)?));
+        }
+        // IGES lists weights and controls with the first index fastest.
+        for v in 0..nv {
+            for u in 0..nu {
+                values.push(text(ex::decimal(&weights[u * nv + v])?));
+            }
+        }
+        for v in 0..nv {
+            for u in 0..nu {
+                // Positive weights keep the patch in its control hull.
+                let p = self.position(&g.controls()[u * nv + v])?;
+                self.include(&p);
+                values.extend(lengths(p));
+            }
+        }
+        for end in g.domain().into_iter().flatten() {
+            values.push(text(ex::decimal(end)?));
+        }
+        Ok(self.graph.add(128, 0, values))
+    }
+    /// The part of a polynomial span between two vertices, from the first to
+    /// the second. The vertices' parameters are rounded, and the end controls
+    /// are the vertices themselves. The span's speed bounds the first and the
+    /// ends' gaps bound the second.
+    fn trimmed_span(
+        &mut self,
+        c: &BSplineCurve,
+        ends: [VertexId; 2],
+        [a, b]: [usize; 2],
+    ) -> Result<usize, IgesError> {
+        let refused = || IgesError::UnrepresentableDefinition("a trimmed curve of several spans");
+        let degree = c.degree();
+        let one = Rational::one();
+        if c.control_count() != degree + 1 || !c.weights().all(|w| w.rational_ref() == Some(&one)) {
+            return Err(refused());
+        }
+        let [low, high] = c.domain().map(Rational::clone);
+        let width = &high - &low;
+        let mut at = Vec::with_capacity(2);
+        let mut slip = Rational::zero();
+        for vertex in ends {
+            let point = self.model.geom().position(self.model.vertex(vertex).point);
+            let value = c
+                .parameter_on(&point, self.dec)?
+                .ok_or(IgesError::UnrepresentableDefinition(
+                    "a spline edge's vertex is not on its curve",
+                ))?
+                .value()
+                .clone();
+            let (value, error) = ex::number(&value, false, self.dec)?;
+            slip = slip.max(&error / &width);
+            at.push(
+                (&(&value - &low) / &width)
+                    .max(Rational::zero())
+                    .min(one.clone()),
+            );
+        }
+        let mut controls = Vec::with_capacity(degree + 1);
+        for control in c.controls() {
+            controls.push(self.position(control)?);
+        }
+        let speed = (0..degree)
+            .map(|i| ex::bound(&ex::sub(&controls[i + 1], &controls[i])))
+            .fold(Rational::zero(), Rational::max)
+            * Rational::from_i64(degree as i64);
+        let mut part = restricted_controls(&controls, &at[0], &at[1]);
+        let mut moved = Rational::zero();
+        for (index, control) in part.iter_mut().enumerate() {
+            let written = if index == 0 {
+                self.points[a - 1].clone()
+            } else if index == degree {
+                self.points[b - 1].clone()
+            } else {
+                let mut written = control.clone();
+                for value in &mut written {
+                    *value = ex::terminating(value)?.0;
+                }
+                written
+            };
+            moved = moved.max(ex::bound(&ex::sub(control, &written)));
+            *control = written;
+        }
+        if moved > snap() {
+            return Err(IgesError::UnrepresentableDefinition(
+                "a spline edge does not end at its vertices",
+            ));
+        }
+        self.trim_error = self
+            .trim_error
+            .clone()
+            .max(&(&speed * &(&slip * &Rational::from_i64(2))) + &moved);
+        let mut values = vec![
+            text(degree),
+            text(degree),
+            text(0),
+            text(0),
+            text(1),
+            text(0),
+        ];
+        for knot in 0..2 {
+            values.extend((0..=degree).map(|_| text(knot)));
+        }
+        values.extend((0..=degree).map(|_| text(1)));
+        for control in part {
+            self.include(&control);
+            values.extend(lengths(control));
+        }
+        values.extend([text(0), text(1), text(0), text(0), text(0)]);
+        Ok(self.graph.add(126, 0, values))
     }
     fn edge(&mut self, id: EdgeId) -> Result<(usize, bool), IgesError> {
         if let Some(x) = self.edges.get(&id) {
@@ -385,10 +645,8 @@ impl Exporter<'_> {
                 let Curve::Circle(ref c) = curve else {
                     return Err(IgesError::UnrepresentableDefinition("unbounded line trim"));
                 };
-                let p = ex::point(
-                    &Curve::Circle(c.clone()).parameter_origin(self.model.geom()),
-                    self.dec,
-                )?;
+                let p =
+                    self.position(&Curve::Circle(c.clone()).parameter_origin(self.model.geom()))?;
                 let i = self.add_vertex(p);
                 self.added += 1;
                 (i, i)
@@ -408,6 +666,10 @@ impl Exporter<'_> {
                 self.circle(&c, a, b, edge.sense == Sense::Same)?,
                 edge.sense == Sense::Same,
             ),
+            Curve::BSpline(c) if self.trims(&c, &edge, a, b)? => {
+                let ends = [edge.start, edge.end].map(|v| v.expect("a trimmed edge has ends"));
+                (self.trimmed_span(&c, ends, [a, b])?, true)
+            }
             Curve::BSpline(c) => {
                 let weights = c
                     .weights()
@@ -430,7 +692,7 @@ impl Exporter<'_> {
                 }
                 for control in c.controls() {
                     // Positive weights keep the curve in its control hull.
-                    let p = ex::point(control, self.dec)?;
+                    let p = self.position(control)?;
                     self.include(&p);
                     values.extend(lengths(p));
                 }
@@ -455,11 +717,37 @@ impl Exporter<'_> {
         self.edges.insert(id, (index, same));
         Ok((index, same))
     }
+    /// Whether an edge covers only part of its spline.
+    fn trims(
+        &mut self,
+        c: &BSplineCurve,
+        edge: &catallax_topology::Edge,
+        a: usize,
+        b: usize,
+    ) -> Result<bool, IgesError> {
+        if edge.start.is_none() {
+            return Ok(false);
+        }
+        let ends = [c.control(0), c.control(c.control_count() - 1)];
+        let (a, b) = if edge.sense == Sense::Same {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        for (end, vertex) in ends.into_iter().zip([a, b]) {
+            let end = self.position(end)?;
+            let gap = ex::bound(&ex::sub(&end, &self.points[vertex - 1]));
+            if !self.settles(gap) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     fn circle(&mut self, c: &Circle, a: usize, b: usize, same: bool) -> Result<usize, IgesError> {
-        let center = ex::point(&c.center, self.dec)?;
-        let mut x = ex::unit(&c.ref_dir, self.dec)?;
-        let z = ex::unit(&c.normal, self.dec)?;
-        let radius = ex::rational(&c.radius_sq.sqrt(), self.dec)?;
+        let center = self.position(&c.center)?;
+        let mut x = self.unit(&c.ref_dir)?;
+        let mut z = self.unit(&c.normal)?;
+        let radius = self.number(&c.radius_sq.sqrt())?;
         if radius <= Rational::zero() {
             return Err(IgesError::UnrepresentableDefinition(
                 "nonpositive circle radius",
@@ -471,19 +759,27 @@ impl Exporter<'_> {
             // range even when the retained circle uses another reference ray.
             let start = if same { a } else { b };
             x = ex::sub(&self.points[start - 1], &center).map(|v| &v / &radius);
-            if ex::dot(&x, &x) != Rational::one() || !ex::dot(&x, &z).is_zero() {
+            let off = &(&ex::dot(&x, &x) - &Rational::one()) * &radius;
+            let tilt = &ex::dot(&x, &z) * &radius;
+            if !self.settles(off) || !self.settles(tilt) {
                 return Err(IgesError::UnrepresentableDefinition(
                     "arc start is not on its circle",
                 ));
             }
+        }
+        // A direction with no finite decimal is rounded to one.
+        for value in x.iter_mut().chain(&mut z) {
+            let (rounded, error) = ex::terminating(value)?;
+            self.turning = self.turning.clone().max(error);
+            *value = rounded;
         }
         let y = ex::cross(&z, &x);
         self.bound = self
             .bound
             .clone()
             .max(ex::bound(&center) + &Rational::from_i64(3) * &radius);
-        // Keep the matrix orthonormal. Some independent readers discard scale
-        // on circular-arc placements; a nonterminating frame fails closed.
+        // Keep the matrix orthonormal, to its last digits where it is rounded.
+        // Some independent readers discard scale on circular-arc placements.
         let mut matrix = Vec::new();
         for i in 0..3 {
             matrix.extend([
@@ -495,12 +791,20 @@ impl Exporter<'_> {
         }
         let matrix = self.graph.add(124, 0, matrix);
         let (a, b) = if same { (a, b) } else { (b, a) };
-        let local = |v: usize| {
+        let mut local = |v: usize| -> Result<[Rational; 2], IgesError> {
             let d = ex::sub(&self.points[v - 1], &center);
-            [ex::dot(&d, &x), ex::dot(&d, &y)]
+            let along = self.shortened(ex::dot(&d, &x))?;
+            let across = ex::dot(&d, &y);
+            // A start a rounding below the axis would read as a whole turn.
+            let across = if along > Rational::zero() && self.settles(across.clone()) {
+                Rational::zero()
+            } else {
+                self.shortened(across)?
+            };
+            Ok([along, across])
         };
-        let from = local(a);
-        let to = local(b);
+        let from = local(a)?;
+        let to = local(b)?;
         let id = self.graph.add(
             100,
             0,
@@ -517,12 +821,14 @@ impl Exporter<'_> {
         self.graph.entities[(id - 1) / 2].transform = matrix;
         Ok(id)
     }
-    /// A finite axial band has one rectangular, unwrapped parameter wire.
-    /// Recover its branch from the retained directed arcs, never from a fit.
+    /// The parameter wire of a face on a cylinder or a cone that does not close
+    /// round the axis. Its edges are arcs square to the axis and generators, in
+    /// any number. The branch of each angle comes from the directed arcs, never
+    /// from a fit: a vertex keeps one angle, and an arc adds whole turns.
     fn axial_sector(&mut self, f: &catallax_topology::Face) -> Result<usize, IgesError> {
         let bad = || {
             IgesError::UnrepresentableDefinition(
-                "axial sector requires two circular arcs and two generators with cardinal endpoints",
+                "a trimmed cylinder or cone face needs one loop of circular arcs square to its axis and straight generators",
             )
         };
         if f.loops.len() != 1 {
@@ -531,33 +837,32 @@ impl Exporter<'_> {
         let Loop::Coedges(mut cs) = self.model.loop_(f.loops[0]).clone() else {
             return Err(bad());
         };
-        if cs.len() != 4 {
-            return Err(bad());
-        }
         if f.sense == Sense::Reversed {
             cs.reverse();
         }
-        let (origin, axis, reference, radius, slope) = match self.model.geom().surface(f.surface) {
+        let surface = self.model.geom().surface(f.surface).clone();
+        let (origin, axis, reference, radius, slope) = match &surface {
             Surface::Cylinder(c) => (
-                ex::point(&c.origin, self.dec)?,
-                ex::unit(&c.axis, self.dec)?,
-                ex::unit(&c.ref_dir, self.dec)?,
-                Some(ex::rational(&c.radius(), self.dec)?),
+                self.origin(&c.origin)?,
+                self.unit(&c.axis)?,
+                self.unit(&c.ref_dir)?,
+                Some(self.number(&c.radius())?),
                 None,
             ),
             Surface::Cone(c) => (
-                ex::point(&c.apex, self.dec)?,
-                ex::unit(&c.axis, self.dec)?,
-                ex::unit(&c.ref_dir, self.dec)?,
+                self.origin(&c.apex)?,
+                self.unit(&c.axis)?,
+                self.unit(&c.ref_dir)?,
                 None,
                 Some(ex::rational(&c.slope, self.dec)?),
             ),
             _ => unreachable!(),
         };
-        if !ex::dot(&axis, &reference).is_zero() {
+        if !self.settles(ex::dot(&axis, &reference)) {
             return Err(bad());
         }
         let transverse = ex::cross(&axis, &reference);
+        let turn = Rational::from_i64(360);
         let mut uses = Vec::new();
         let mut levels = BTreeMap::new();
         for coedge in cs {
@@ -586,22 +891,29 @@ impl Exporter<'_> {
                 } else {
                     radius.clone().unwrap()
                 };
-                if r <= Rational::zero() || ex::dot(&radial, &radial) != &r * &r {
+                if r <= Rational::zero() {
+                    return Err(bad());
+                }
+                // A vertex off the radius by `e` has `d.d - r r` near `2 r e`.
+                let off = &(&ex::dot(&radial, &radial) - &(&r * &r)) / &r;
+                if !self.settles(off) {
                     return Err(bad());
                 }
                 let x = ex::dot(&radial, &reference);
                 let y = ex::dot(&radial, &transverse);
-                let u = if x == r && y.is_zero() {
-                    0i64
-                } else if x.is_zero() && y == r {
-                    90
-                } else if x == -r.clone() && y.is_zero() {
-                    180
-                } else if x.is_zero() && y == -r {
-                    270
-                } else {
-                    return Err(bad());
-                };
+                let (mut u, mut angle_error) = ex::degrees(&x, &y, self.dec)?;
+                // Rounding can leave a vertex just short of the whole turn and
+                // the next one along its generator at zero.
+                let short = &turn - &u;
+                if short <= snap() {
+                    angle_error = &angle_error + &short;
+                    u = Rational::zero();
+                }
+                // A degree is less than a fiftieth of a radian.
+                self.trim_error = self
+                    .trim_error
+                    .clone()
+                    .max(&(&r * &angle_error) / &Rational::from_i64(50));
                 let level = if slope.is_some() {
                     let root = Real::from(ex::dot(&d, &d)).sqrt();
                     let ball = self.dec.enclose_at(&root, 160)?;
@@ -616,36 +928,37 @@ impl Exporter<'_> {
                     self.trim_error = self.trim_error.clone().max(error);
                     q
                 } else {
-                    height.clone()
+                    self.shortened(height.clone())?
                 };
                 levels.insert(v, (u, level, height));
             }
-            let (ua, va, ha) = &levels[&a];
-            let (ub, vb, hb) = &levels[&b];
-            let (delta, end) = match self.model.geom().curve(edge.curve) {
+            let (ua, va, ha) = levels[&a].clone();
+            let (ub, vb, hb) = levels[&b].clone();
+            let (delta, end) = match self.model.geom().curve(edge.curve).clone() {
                 Curve::Circle(circle) => {
-                    let center = ex::point(&circle.center, self.dec)?;
-                    let normal = ex::vector(&circle.normal, self.dec)?;
-                    let expected = std::array::from_fn(|i| &origin[i] + &(ha * &axis[i]));
-                    if ha != hb
-                        || center != expected
-                        || !ex::cross(&normal, &axis).iter().all(Rational::is_zero)
+                    let center = self.position(&circle.center)?;
+                    let normal = self.unit(&circle.normal)?;
+                    let expected = std::array::from_fn(|i| &origin[i] + &(&ha * &axis[i]));
+                    let lean = ex::bound(&ex::cross(&normal, &axis));
+                    if !self.settles(&ha - &hb)
+                        || !self.settles(ex::bound(&ex::sub(&center, &expected)))
+                        || !self.settles(lean)
                     {
                         return Err(bad());
                     }
                     let increasing = (ex::dot(&normal, &axis) > Rational::zero()) == orientation;
-                    let delta = if increasing {
-                        (ub - ua).rem_euclid(360)
-                    } else {
-                        -((ua - ub).rem_euclid(360))
-                    };
-                    if delta == 0 {
+                    let mut delta = &ub - &ua;
+                    if increasing && delta < Rational::zero() {
+                        delta = &delta + &turn;
+                    } else if !increasing && delta > Rational::zero() {
+                        delta = &delta - &turn;
+                    }
+                    if delta.abs() <= snap() {
                         return Err(bad());
                     }
-                    let pi = catallax_numbers::Ball::pi_checked(160, self.dec)?;
-                    let exact = pi
+                    let exact = catallax_numbers::Ball::pi_checked(160, self.dec)?
                         * catallax_numbers::Ball::from_rational(
-                            &Rational::from_ratio(delta.abs(), 180).unwrap(),
+                            &(&delta.abs() / &Rational::from_i64(180)),
                             160,
                         );
                     let (t, _) = exact.mid().to_decimal_bounds(17);
@@ -655,7 +968,10 @@ impl Exporter<'_> {
                     (delta, t)
                 }
                 Curve::Line(_) => {
-                    if ua != ub || va == vb || ha == hb {
+                    if !self.settles(&(&ua - &ub) * &(&self.bound + &self.reach))
+                        || va == vb
+                        || (&ha - &hb).abs() <= snap()
+                    {
                         return Err(bad());
                     }
                     // Use the same bounded [0,1] range for the shared 3D
@@ -685,23 +1001,26 @@ impl Exporter<'_> {
                         entity.kind = 126;
                         entity.values = segment;
                     }
-                    (0, Rational::one())
+                    (&ub - &ua, Rational::one())
                 }
                 _ => return Err(bad()),
             };
             uses.push((index, orientation, a, b, delta, end));
         }
-        // Two opposing arcs and two generators must close one finite rectangle.
-        if (0..4).any(|i| {
-            (uses[i].4 == 0) == (uses[(i + 1) % 4].4 == 0) || uses[i].3 != uses[(i + 1) % 4].2
-        }) || uses.iter().map(|x| x.4).sum::<i64>() != 0
+        // The edges must meet end to end and come back without a turn round the
+        // axis. Each vertex has one angle, so the sum is then exactly zero.
+        if (0..uses.len()).any(|i| uses[i].3 != uses[(i + 1) % uses.len()].2)
+            || !uses
+                .iter()
+                .fold(Rational::zero(), |sum, x| &sum + &x.4)
+                .is_zero()
         {
             return Err(bad());
         }
-        let mut u = levels[&uses[0].2].0;
-        let mut values = vec![4usize.into()];
+        let mut u = levels[&uses[0].2].0.clone();
+        let mut values = vec![uses.len().into()];
         for (index, orientation, a, b, delta, end) in uses {
-            let next = u + delta;
+            let next = &u + &delta;
             let pc = self.graph.add(
                 126,
                 0,
@@ -718,10 +1037,10 @@ impl Exporter<'_> {
                     text(ex::decimal(&end)?),
                     text(1),
                     text(1),
-                    text(u),
+                    text(ex::decimal(&u)?),
                     Value::Length(levels[&a].1.clone()),
                     text(0),
-                    text(next),
+                    text(ex::decimal(&next)?),
                     Value::Length(levels[&b].1.clone()),
                     text(0),
                     text(0),
@@ -744,7 +1063,12 @@ impl Exporter<'_> {
         }
         Ok(self.graph.add(508, 1, values))
     }
+    /// Writes a face. A definition that cannot be written names it.
     fn face(&mut self, id: FaceId) -> Result<usize, IgesError> {
+        self.face_entity(id)
+            .map_err(|error| on_face(self.model, id, error))
+    }
+    fn face_entity(&mut self, id: FaceId) -> Result<usize, IgesError> {
         let f = self.model.face(id).clone();
         let mut loops = Vec::new();
         if matches!(
@@ -793,19 +1117,17 @@ impl Exporter<'_> {
                 uses.push((index, orient));
             }
             let [a, b] = [vertices[0], vertices[1]];
-            let pa = &self.points[a - 1];
-            let pb = &self.points[b - 1];
-            let residual = match self.model.geom().surface(f.surface) {
-                Surface::Cylinder(c) => {
-                    ex::cross(&ex::sub(pa, pb), &ex::vector(&c.axis, self.dec)?)
-                }
+            let pa = self.points[a - 1].clone();
+            let pb = self.points[b - 1].clone();
+            let residual = match self.model.geom().surface(f.surface).clone() {
+                Surface::Cylinder(c) => ex::cross(&ex::sub(&pa, &pb), &self.unit(&c.axis)?),
                 Surface::Cone(c) => {
-                    let p = ex::point(&c.apex, self.dec)?;
-                    ex::cross(&ex::sub(pa, &p), &ex::sub(pb, &p))
+                    let p = self.origin(&c.apex)?;
+                    ex::cross(&ex::sub(&pa, &p), &ex::sub(&pb, &p))
                 }
                 _ => unreachable!(),
             };
-            if residual.iter().any(|x| !x.is_zero()) {
+            if !self.settles(ex::bound(&residual)) {
                 return Err(IgesError::UnrepresentableDefinition(
                     "ring vertices do not share a proved generatrix",
                 ));
@@ -841,28 +1163,27 @@ impl Exporter<'_> {
             // IGES 192/194 use degrees for U. Integer 0 and 360 encode a
             // full period exactly, without a rounded value of pi.
             let mut levels = Vec::new();
-            let (origin, axis, reference) = match self.model.geom().surface(f.surface) {
-                Surface::Cylinder(c) => (&c.origin, &c.axis, &c.ref_dir),
-                Surface::Cone(c) => (&c.apex, &c.axis, &c.ref_dir),
+            let (origin, axis, reference) = match self.model.geom().surface(f.surface).clone() {
+                Surface::Cylinder(c) => (c.origin, c.axis, c.ref_dir),
+                Surface::Cone(c) => (c.apex, c.axis, c.ref_dir),
                 _ => unreachable!(),
             };
-            let origin = ex::point(origin, self.dec)?;
-            let axis = ex::unit(axis, self.dec)?;
-            let reference = ex::unit(reference, self.dec)?;
+            let origin = self.origin(&origin)?;
+            let axis = self.unit(&axis)?;
+            let reference = self.unit(&reference)?;
             for v in [a, b] {
                 let d = ex::sub(&self.points[v - 1], &origin);
                 let height = ex::dot(&d, &axis);
                 let radial = std::array::from_fn(|i| &d[i] - &(&height * &axis[i]));
-                if ex::cross(&radial, &reference).iter().any(|v| !v.is_zero())
-                    || ex::dot(&radial, &reference) <= Rational::zero()
-                {
+                let off = ex::bound(&ex::cross(&radial, &reference));
+                if !self.settles(off) || ex::dot(&radial, &reference) <= Rational::zero() {
                     return Err(IgesError::UnrepresentableDefinition(
                         "periodic seam differs from the retained reference ray",
                     ));
                 }
                 let level = if matches!(self.model.geom().surface(f.surface), Surface::Cylinder(_))
                 {
-                    height
+                    self.shortened(height)?
                 } else {
                     let squared = ex::dot(&d, &d);
                     let root = Real::from(squared).sqrt();
@@ -895,7 +1216,8 @@ impl Exporter<'_> {
             else {
                 unreachable!()
             };
-            let circle_normal = ex::vector(&first_circle.normal, self.dec)?;
+            let circle_normal = first_circle.normal.clone();
+            let circle_normal = self.unit(&circle_normal)?;
             let agrees = ex::dot(&circle_normal, &axis) > Rational::zero();
             let ua = if uses[0].1 == agrees { 0 } else { 360 };
             let ub = 360 - ua;

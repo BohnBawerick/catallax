@@ -50,7 +50,8 @@ impl Graph {
                 _ => None,
             })
     }
-    pub fn file(&self, scale: &Rational, units: Units) -> Result<String, IgesError> {
+    /// The file, or `None` where a number is longer than a record.
+    pub fn file(&self, scale: &Rational, units: Units) -> Result<Option<String>, IgesError> {
         let mut file = String::new();
         record(&mut file, "Catallax exact-surface B-rep", 'S', 1);
         let (flag, name) = match units {
@@ -60,10 +61,11 @@ impl Graph {
         let global = format!(
             "1H,,1H;,8HCatallax,8Hgeometry,8HCatallax,8HCatallax,32,38,6,308,15,8HCatallax,1.0,{flag},{name},1,1.0,15H19700101.000000,1.0E-9,1.0E99,0H,0H,11,0,15H19700101.000000,0H;"
         );
-        let gcount = chunks(&global, 72)?.len();
-        for (i, c) in chunks(&global, 72)?.into_iter().enumerate() {
-            record(&mut file, &c, 'G', i + 1);
+        let global = chunks(&global, 72).expect("short global fields");
+        for (i, c) in global.iter().enumerate() {
+            record(&mut file, c, 'G', i + 1);
         }
+        let gcount = global.len();
         let mut pdata = Vec::new();
         let mut pline = 1;
         let unit = units.millimetres();
@@ -77,7 +79,9 @@ impl Graph {
                 });
             }
             let parameters = fields.join(",") + ";";
-            let lines = chunks(&parameters, 64)?;
+            let Some(lines) = chunks(&parameters, 64) else {
+                return Ok(None);
+            };
             // Status: visible, physically dependent except MSBO roots, geometry,
             // hierarchy top-down. Entity sequence values occupy columns 74..80.
             let status = if e.root { "00000000" } else { "00010000" };
@@ -119,15 +123,16 @@ impl Graph {
             'T',
             1,
         );
-        Ok(file)
+        Ok(Some(file))
     }
 }
 fn record(file: &mut String, body: &str, section: char, sequence: usize) {
     file.push_str(&format!("{body:<72}{section}{sequence:>7}\n"));
 }
 /// Splits record text after a delimiter, or inside a Hollerith string that
-/// is longer than a record; IGES text may continue into the next record.
-fn chunks(mut s: &str, width: usize) -> Result<Vec<String>, IgesError> {
+/// is longer than a record; IGES text may continue into the next record. A
+/// number may not, so a longer one gives `None`.
+fn chunks(mut s: &str, width: usize) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut in_text = false;
     while s.len() > width {
@@ -140,11 +145,7 @@ fn chunks(mut s: &str, width: usize) -> Result<Vec<String>, IgesError> {
                 in_text = true;
                 width
             }
-            None => {
-                return Err(IgesError::UnrepresentableDefinition(
-                    "numeric field exceeds IGES record width",
-                ));
-            }
+            None => return None,
         };
         out.push(s[..split].to_owned());
         s = &s[split..];
@@ -152,7 +153,7 @@ fn chunks(mut s: &str, width: usize) -> Result<Vec<String>, IgesError> {
     if !s.is_empty() {
         out.push(s.to_owned());
     }
-    Ok(out)
+    Some(out)
 }
 /// Whether `s` starts with a Hollerith string, such as `4HName`.
 fn is_text(s: &str) -> bool {

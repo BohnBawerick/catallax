@@ -63,6 +63,46 @@ No step that was right is refused. Volumes say little where OpenCASCADE is wrong
 
 The other steps were run again as well, since the Boolean is the same: 2,520 cuts, slots, bosses, mirrored copies and rows. 11 more are built and 14 more are drawn whole. One is lost: the mirrored copy of aut-001 used 19.9 of its 20 million units of work and now runs over.
 
+## What stands under a strip
+
+A review found that a round or bevel dropped a boss, or filled a hole, that stands closer to the edge than the strip is wide, and reported the step as built. OpenCASCADE's own fillet makes the same two bodies, so nothing here is judged by it. Each case has the right body as a formula. The result is read along 400 lines through the place, and its volume in a window around it along 1,600 more.
+
+**Root cause.** [`glue`](../../crates/catallax-import/src/tolerant/edit/boolean.rs) finds what a sheet takes away by walking the body's boundary from the edges that go, and it stopped only at curves of the sheet. The wedge between a strip and the two faces beside its edge has those faces as sides too. The foot of a boss on one of them is no curve of the sheet, so the walk went up the wall and over the top, and the boss went with the wedge. Under a hollow round the same walk went down a hole and took its faces, which filled it. Nothing compared a round with what it may change.
+
+**Class.** Whatever stands on the part of the two faces that a strip takes and reaches out of the wedge: a boss, a rib, a blind or through hole, several of them, under one strip or where two or three meet, beside an edge that stands out or a hollow one.
+
+**Method.** A rolling ball's strip is defined by the two faces it rests on (Vida, Martin and Varady 1994, section 4), so the wedge is what lies between the strip and those faces. Keeping what stands there is what SolidWorks calls "Keep features" in its fillet.
+
+- The part of the two faces that goes is the floor: the parts beside the edges that go, and those they run on into without a crease. The walk never crosses a border of the floor where the next face leaves it on the far side from the wedge. Where such borders close round a foot, what is beyond stays, and the piece of the floor inside closes the body there for the time being. Where they do not close, the step refuses and names the place.
+- Once every strip of the step is in, that piece is moved towards the strip as a column, between the walls carried on, as deep as the body's boundary next along the way. The [Boolean](tolerant-parts.md) joins the column to the body, or cuts it out under a hollow round. So the walls end on whatever strips, joints and corner balls lie under the foot, with no case for any of them.
+- [`wedge::judge`](../../crates/catallax-import/src/tolerant/edit/wedge.rs) then compares the result with the body before the step by the boundary alone. A point of an old face that the result lacks, and a point of a new face, must lie in the wedge of a chosen edge, read from the edge's own sections and not from the walk. Two valid bodies whose boundaries agree outside a region agree outside it.
+
+**What it replaces.** The walk had no rule for the faces' own sides, so there is no older method beside this one. The strips that go round a wall across their border are as they were.
+
+| Part | Sizes | Before | Now |
+|---|---|---|---|
+| A boss closer to the edge than the strip is wide | rounds 10, 7, 5, bevel 10 | boss gone | right |
+| Two bosses; a boss and a blind hole | round and bevel 10 | bosses gone | right |
+| A rib along the edge | round and bevel 5 | rib gone | right |
+| A boss near the end of the edge | round and bevel 10 | boss gone | right |
+| A boss where two strips meet | round and bevel 5 | boss gone | right |
+| A boss beside a corner of three rounds | round 5 | boss gone | right |
+| A blind hole under a hollow round | rounds 10, 6, bevel 10 | hole filled | right |
+| A hole that leans 20 degrees, under a hollow round | round and bevel 10 | hole filled | right |
+| A through hole under a hollow round | round and bevel 10 | refused | right |
+| A boss with sloped walls | round and bevel 10 | boss gone | refused: its walls do not go on straight |
+| A post in a pocket that the strip takes | round and bevel 10 | post gone | refused: the round takes away a face outside the wedge |
+| A boss that one strip covers and the next goes round | round 5 | boss gone | refused: the wall runs on past the strip |
+| A boss across the edge | round and bevel 5 | refused | refused: the strip does not reach the wall at its end |
+| A boss on the strip's border; a hole through the strip; a blind hole deeper than the strip; a boss taller than a hollow round | 5, 6, 10 | right | right |
+| A dent, or a bump, that lies wholly in the wedge | round and bevel 10 | right: it goes with the wedge | the same |
+
+Of 41 runs, 25 were wrong, 12 right and 4 refused. Now 34 are right, 7 are refused and none is wrong. The cases are `what_stands_under_a_strip_stays` in [`tolerant_parts.rs`](../../crates/catallax-features/tests/tolerant_parts.rs).
+
+**The comparison fails on the fault it is for.** `a_round_changes_nothing_outside_its_wedge` gives it the rounded plate without its boss as the round of the plate with it, an angle with its hole filled, and a right result with a lump added far from the edge. It refuses all three and passes the right results.
+
+**The 422 public files.** Every one of the 4,598 steps has the state it had: 4,112 right, 1,791 of them rounds and bevels, and the 98 rounds and bevels refused before are the ones refused now. No step meets the new rule there. The first form of the comparison refused 32 rounds and bevels on ten files, 30 of them right: an edge of an opened part may lie 0.00008 mm off its face, so its middle was not found on the face, and a strip may run on past the end of its edge by more than the four sizes first allowed. Both are fixed, and those files build as before. The charged work of a round or bevel rises by 0.6 percent. By the clock it takes about 8 percent longer against the other steps of the same run on a loaded station: opening the two bodies for the comparison is not charged.
+
 ## Shapes that did not lead to it
 
 Prisms with sharp, shallow and hollow corners, solids of six or seven planes with one to all edges chosen, and plates with a slot, hole, step, boss or post beside the edge, each turned at random and written with one loose corner. The right answer is a formula, and no other kernel is asked. Of 3,600 steps from two seeds, 3,575 are right or exact, 20 are refused, 4 are right but have a face left out of the picture, and one has a single point of 1,500 on the wrong side by 0.003 mm, which is how far its corner was moved. 5.3 million points were tested.
@@ -79,3 +119,7 @@ Base and result were timed one after the other on 15 of the files, with the stat
 - **Five that could not be fitted, and five pairs of faces too close to tell apart.** The other 29 have causes of their own.
 - **Display.** Where two strips meet at a slant they may leave an edge of a few hundredths beside a long curve, and the display leaves such faces out: 2 results on the public files and 4 of the 3,600.
 - **A round wider than both faces of its edge is refused.** One wider than one of them takes that face away.
+- **Walls that do not go on straight.** A boss with sloped walls under a strip is refused. Carrying such a wall on needs the curve where it meets the strip's far side, which nothing makes yet.
+- **What stands on a face that is not one of the edge's two.** A post in a pocket that the strip takes is dropped by the walk, and the comparison refuses the step. The floor is only the two faces and what they run on into.
+- **A boss that one strip covers and the next goes round** is refused, because the strips of a step are put in one after another.
+- **The comparison reads points.** Up to four inside each changed face and the middle of each of its edges, so it proves nothing between them.

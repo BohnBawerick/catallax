@@ -306,6 +306,9 @@ enum Expect<S = &'static str> {
     /// Clear by a proven gap wider than the requested accuracy, marked: its
     /// lower end to six significant digits.
     Wide(S),
+    /// Clear, by a gap whose size is not known, marked: the distance proven at
+    /// least, to six significant digits.
+    Apart(S),
     /// A proven positive overlap; marked when a ball and the boxes bound it.
     Clash { marked: bool },
     /// Boundaries that meet with no overlap.
@@ -314,7 +317,7 @@ enum Expect<S = &'static str> {
     Unresolved(&'static str),
 }
 
-use Expect::{Clash, Contact, Exact, Near, Unresolved, Wide};
+use Expect::{Apart, Clash, Contact, Exact, Near, Unresolved, Wide};
 
 fn expect(answer: &Answered) -> Expect<String> {
     let marked = |marks: &Vec<&str>| marks.contains(&"measure.accuracy-not-reached");
@@ -327,6 +330,10 @@ fn expect(answer: &Answered) -> Expect<String> {
         }
         Answered::Clear(gap, marks) => {
             assert!(gap.lo > q("0"), "{gap:?}");
+            if (BodyRelation::Clear { gap: gap.clone() }).size().is_none() {
+                assert!(marked(marks));
+                return Apart(gap.lo.to_decimal_bounds(6).0);
+            }
             if gap.lo == gap.hi {
                 Exact(gap.lo.to_string())
             } else if marked(marks) {
@@ -355,7 +362,7 @@ fn pairs(n: usize) -> Vec<(usize, usize)> {
 const EXPECTED: [(usize, usize, Expect); 78] = [
     (0, 1, Exact("1")),              // tray P4 / collar P2 standing in the tray
     (0, 2, Exact("1")),              // tray P4 / lattice bracket P6 beside the tray
-    (0, 3, Wide("8.99999")),         // tray P4 / housing P5 upright beyond the tray
+    (0, 3, Apart("8.99999")),        // tray P4 / housing P5 upright beyond the tray
     (0, 4, Exact("24")),             // tray P4 / pin of radius 7 in the housing bore
     (0, 5, Wide("3.53864")),         // tray P4 / boss P3 turned beside the tray
     (0, 6, Clash { marked: true }),  // tray P4 / boss P3 turned into the tray corner
@@ -366,9 +373,9 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (0, 11, Near("33.44942829")),    // tray P4 / lattice bracket P6 tumbled beside the housing
     (0, 12, Exact("143/20")),        // tray P4 / ball in the lattice bracket's bore
     (1, 2, Near("9.023796041")), // collar P2 standing in the tray / lattice bracket P6 beside the tray
-    (1, 3, Wide("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
-    (1, 4, Exact("27")),     // collar P2 standing in the tray / pin of radius 7 in the housing bore
-    (1, 5, Exact("14")),     // collar P2 standing in the tray / boss P3 turned beside the tray
+    (1, 3, Apart("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
+    (1, 4, Exact("27")), // collar P2 standing in the tray / pin of radius 7 in the housing bore
+    (1, 5, Exact("14")), // collar P2 standing in the tray / boss P3 turned beside the tray
     (1, 6, Clash { marked: true }), // collar P2 standing in the tray / boss P3 turned into the tray corner
     (1, 7, Exact("78")),            // collar P2 standing in the tray / bracket P1
     (1, 8, Exact("179/2")), // collar P2 standing in the tray / pin of radius 7/2 in the bracket bore
@@ -379,21 +386,21 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (2, 3, Wide("19.9999")), // lattice bracket P6 beside the tray / housing P5 upright beyond the tray
     (2, 4, Near("39.95742752")), // lattice bracket P6 beside the tray / pin of radius 7 in the housing bore
     (2, 5, Wide("27.6767")), // lattice bracket P6 beside the tray / boss P3 turned beside the tray
-    (2, 6, Wide("7.07106")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
-    (2, 7, Exact("86")),     // lattice bracket P6 beside the tray / bracket P1
+    (2, 6, Apart("7.07106")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
+    (2, 7, Exact("86")),      // lattice bracket P6 beside the tray / bracket P1
     (2, 8, Near("99.66006979")), // lattice bracket P6 beside the tray / pin of radius 7/2 in the bracket bore
     (2, 9, Near("118.6486689")), // lattice bracket P6 beside the tray / bolt of radius 5/2 through a bracket hole
     (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
     (2, 11, Near("41.24144933")), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
-    (2, 12, Wide("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
-    (3, 4, Wide("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
-    (3, 5, Wide("33.9999")),  // housing P5 upright beyond the tray / boss P3 turned beside the tray
+    (2, 12, Apart("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
+    (3, 4, Apart("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
+    (3, 5, Wide("33.9999")), // housing P5 upright beyond the tray / boss P3 turned beside the tray
     (3, 6, Wide("23.9999")), // housing P5 upright beyond the tray / boss P3 turned into the tray corner
     (3, 7, Wide("113.999")), // housing P5 upright beyond the tray / bracket P1
     (3, 8, Wide("125.499")), // housing P5 upright beyond the tray / pin of radius 7/2 in the bracket bore
     (3, 9, Wide("139.499")), // housing P5 upright beyond the tray / bolt of radius 5/2 through a bracket hole
     (3, 10, Wide("125.999")), // housing P5 upright beyond the tray / block resting on the bracket plate
-    (3, 11, Wide("5.71428")), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
+    (3, 11, Apart("5.71428")), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
     (3, 12, Wide("23.1499")), // housing P5 upright beyond the tray / ball in the lattice bracket's bore
     (4, 5, Wide("48.9999")), // pin of radius 7 in the housing bore / boss P3 turned beside the tray
     (4, 6, Wide("38.9999")), // pin of radius 7 in the housing bore / boss P3 turned into the tray corner
@@ -405,16 +412,16 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (4, 12, Near("45.72163382")), // pin of radius 7 in the housing bore / ball in the lattice bracket's bore
     (5, 6, Clash { marked: true }), // boss P3 turned beside the tray / boss P3 turned into the tray corner
     (5, 7, Exact("30")),            // boss P3 turned beside the tray / bracket P1
-    (5, 8, Wide("42.3379")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
+    (5, 8, Wide("41.5752")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
     (5, 9, Wide("55.536")), // boss P3 turned beside the tray / bolt of radius 5/2 through a bracket hole
     (5, 10, Wide("44.9444")), // boss P3 turned beside the tray / block resting on the bracket plate
-    (5, 11, Wide("64.6623")), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
+    (5, 11, Wide("63.4182")), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
     (5, 12, Wide("35.5964")), // boss P3 turned beside the tray / ball in the lattice bracket's bore
     (6, 7, Exact("40")),      // boss P3 turned into the tray corner / bracket P1
-    (6, 8, Wide("51.9085")), // boss P3 turned into the tray corner / pin of radius 7/2 in the bracket bore
+    (6, 8, Wide("51.4999")), // boss P3 turned into the tray corner / pin of radius 7/2 in the bracket bore
     (6, 9, Wide("65.5305")), // boss P3 turned into the tray corner / bolt of radius 5/2 through a bracket hole
     (6, 10, Wide("51.9999")), // boss P3 turned into the tray corner / block resting on the bracket plate
-    (6, 11, Wide("46.5503")), // boss P3 turned into the tray corner / lattice bracket P6 tumbled beside the housing
+    (6, 11, Wide("45.815")), // boss P3 turned into the tray corner / lattice bracket P6 tumbled beside the housing
     (6, 12, Wide("15.1031")), // boss P3 turned into the tray corner / ball in the lattice bracket's bore
     (7, 8, Exact("1/2")),     // bracket P1 / pin of radius 7/2 in the bracket bore
     (7, 9, Clash { marked: false }), // bracket P1 / bolt of radius 5/2 through a bracket hole
@@ -495,9 +502,11 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// clash of the two turned bosses keeps main's work, because the comparison of
 /// their boxes in turned frames gives its work back when it finds no gap.
 /// Five rows and one shared row moved when a plane came to order a conic's hits
-/// by itself (docs/evidence/step-write-work.md). Four of the five and the
-/// shared row fell. The turned boss beside the bracket's pin spends the same
-/// allowance on a closer bound: its gap is `sqrt(2925) - 7/2`, about 50.58.
+/// by itself (docs/evidence/step-write-work.md).
+/// Nineteen rows and one shared row fell once more when face pairs, edges and carriers proved apart
+/// stopped being asked about, by up to two thirds. Settling may spend what the
+/// search before it spent, so four wide answers keep a slightly lower proved
+/// bound: (5, 8), (5, 11), (6, 8) and (6, 11).
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 0, 4, Exact("24"), 390_414),
@@ -511,17 +520,17 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 1, 9, Near("105.1829144"), 999_649),
     (3_000_000, 1, 10, Near("90.4890238"), 547_609),
     (3_000_000, 1, 12, Near("15.36374277"), 180_821),
-    (3_000_000, 4, 6, Wide("38.9999"), 2_903_232),
+    (3_000_000, 4, 6, Wide("38.9999"), 1_515_072),
     (3_000_000, 4, 7, Exact("129"), 509_290),
     (3_000_000, 4, 8, Exact("281/2"), 148_798),
     (3_000_000, 4, 9, Near("155.7150114"), 221_889),
     (3_000_000, 4, 10, Near("141.3374531"), 105_301),
     (3_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (3_000_000, 5, 6, Clash { marked: true }, 2_391_020),
-    (3_000_000, 5, 12, Wide("35.5964"), 1_500_785),
+    (3_000_000, 5, 6, Clash { marked: true }, 2_253_629),
+    (3_000_000, 5, 12, Wide("35.5964"), 1_226_705),
     (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (3_000_000, 7, 8, Exact("1/2"), 636_501),
-    (3_000_000, 7, 9, Clash { marked: false }, 283_978),
+    (3_000_000, 7, 8, Exact("1/2"), 558_830),
+    (3_000_000, 7, 9, Clash { marked: false }, 214_858),
     (3_000_000, 7, 12, Exact("1813/20"), 451_563),
     (3_000_000, 8, 9, Near("17.85372088"), 183_296),
     (3_000_000, 8, 10, Exact("13/2"), 61_814),
@@ -529,11 +538,11 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 1_643_212),
+    (10_000_000, 0, 1, Exact("1"), 1_351_176),
     (10_000_000, 0, 4, Exact("24"), 390_414),
     (10_000_000, 0, 7, Exact("75"), 788_648),
     (10_000_000, 0, 8, Exact("173/2"), 390_414),
-    (10_000_000, 0, 9, Near("100.5319182"), 5_414_780),
+    (10_000_000, 0, 9, Near("100.5319182"), 2_155_580),
     (10_000_000, 0, 10, Exact("87"), 340_960),
     (10_000_000, 0, 12, Exact("143/20"), 332_509),
     (10_000_000, 1, 4, Exact("27"), 227_210),
@@ -542,24 +551,24 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 1, 9, Near("105.1829144"), 999_649),
     (10_000_000, 1, 10, Near("90.4890238"), 547_609),
     (10_000_000, 1, 12, Near("15.36374277"), 180_821),
-    (10_000_000, 4, 5, Wide("48.9999"), 4_942_063),
-    (10_000_000, 4, 6, Wide("38.9999"), 2_903_232),
+    (10_000_000, 4, 5, Wide("48.9999"), 1_873_903),
+    (10_000_000, 4, 6, Wide("38.9999"), 1_515_072),
     (10_000_000, 4, 7, Exact("129"), 509_290),
     (10_000_000, 4, 8, Exact("281/2"), 148_798),
     (10_000_000, 4, 9, Near("155.7150114"), 221_889),
     (10_000_000, 4, 10, Near("141.3374531"), 105_301),
     (10_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (10_000_000, 5, 6, Clash { marked: true }, 2_391_020),
-    (10_000_000, 5, 7, Exact("30"), 5_704_152),
-    (10_000_000, 5, 8, Wide("42.3379"), 6_552_621),
-    (10_000_000, 5, 9, Wide("55.536"), 6_089_823),
-    (10_000_000, 5, 12, Wide("35.5964"), 1_500_785),
-    (10_000_000, 6, 7, Exact("40"), 4_715_675),
-    (10_000_000, 6, 8, Wide("51.9085"), 5_694_586),
-    (10_000_000, 6, 9, Wide("65.5305"), 6_083_854),
+    (10_000_000, 5, 6, Clash { marked: true }, 2_253_629),
+    (10_000_000, 5, 7, Exact("30"), 2_397_432),
+    (10_000_000, 5, 8, Wide("41.5752"), 2_131_821),
+    (10_000_000, 5, 9, Wide("55.536"), 1_925_343),
+    (10_000_000, 5, 12, Wide("35.5964"), 1_226_705),
+    (10_000_000, 6, 7, Exact("40"), 2_248_955),
+    (10_000_000, 6, 8, Wide("51.4999"), 1_786_426),
+    (10_000_000, 6, 9, Wide("65.5305"), 1_919_374),
     (10_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (10_000_000, 7, 8, Exact("1/2"), 636_501),
-    (10_000_000, 7, 9, Clash { marked: false }, 283_978),
+    (10_000_000, 7, 8, Exact("1/2"), 558_830),
+    (10_000_000, 7, 9, Clash { marked: false }, 214_858),
     (10_000_000, 7, 12, Exact("1813/20"), 451_563),
     (10_000_000, 8, 9, Near("17.85372088"), 183_296),
     (10_000_000, 8, 10, Exact("13/2"), 61_814),
@@ -572,7 +581,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 1_643_212), (0, 4, Exact("24"), 390_414)];
+    [(0, 1, Exact("1"), 1_351_176), (0, 4, Exact("24"), 390_414)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
@@ -802,7 +811,8 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
     // A relation bounds the part between the envelope and the shell
     // without the lattice instead: the ball is 2/5 - sqrt(2)/4 from the
     // envelope and sqrt((1/2 - sqrt(2)/4)^2 + 1/4) - 1/10 = 0.4210... from
-    // the bore's rim in the shell's floor, and the field's gap lies between.
+    // the bore's rim in the shell's floor. The gap lies between, which does not
+    // tell its size.
     let bounds = material_bounds(&mut built, &results[0], &mut Decider::default()).unwrap();
     assert_eq!(bounds.envelope, lattice);
     assert!(bounds.core.is_some_and(|core| core != lattice));
@@ -814,6 +824,7 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
         &mut Decider::default(),
     )
     .unwrap();
+    assert!(answer.value.size().is_none());
     let BodyRelation::Clear { gap: bracket } = answer.value else {
         panic!("{answer:?}");
     };

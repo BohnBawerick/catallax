@@ -34,7 +34,10 @@ pub(super) fn edge(
                 "a spline rail does not hold its own vertex",
             )
         })?;
-        ends.push(dec.enclose_budgeted_at(at.value(), budget.bits)?);
+        ends.push(match at.value().rational_ref() {
+            Some(value) => Ball::from_rational(value, budget.bits),
+            None => dec.enclose_budgeted_at(at.value(), budget.bits)?,
+        });
     }
     ends.sort_by_key(Ball::lo);
     let [whole_lo, whole_hi] = curve.domain();

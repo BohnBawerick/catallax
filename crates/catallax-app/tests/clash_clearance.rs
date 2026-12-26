@@ -184,6 +184,8 @@ fn copies_overlapping_by_half_clash_where_the_boolean_refuses() {
             "{overlap:?}"
         );
         assert_eq!(marks, ["measure.accuracy-not-reached"]);
+        // The ball proves the overlap, and does not tell its size.
+        assert_eq!(BodyRelation::Clash { overlap }.size(), None);
     }
 }
 
@@ -199,6 +201,7 @@ fn a_torus_inside_a_torus_tube_overlaps_by_its_own_volume() {
     let (overlap, marks) = clash(&model, ring, inner);
     assert!(overlap.lo <= q("1.23370055013617") && overlap.hi >= q("1.23370055013616"));
     assert!(overlap.width() < q("1e-9"), "{overlap:?}");
+    assert!(BodyRelation::Clash { overlap }.size().is_some());
     assert!(marks.is_empty(), "{marks:?}");
 }
 

@@ -761,6 +761,15 @@ fn outlines(
         let Some(surface) = carriers.surface(carrier, dec).map_err(super::from_import)? else {
             continue;
         };
+        // A surface that goes round: a cylinder, a cone, a ball, a ring, a
+        // turned or a drawn one. These are the faces a reader may take for
+        // another part of their surface. A face on a spline surface, also
+        // one that closes, is not read here yet: where its curves in the
+        // parameters start on the closed curve of a border is not told as
+        // such a reader tells it.
+        if surface.periods().iter().all(Option::is_none) {
+            continue;
+        }
         // The curves of each boundary in the order it is travelled, each
         // with the stretch of it that is the edge and whether the boundary
         // goes along it. A face with an edge that has no curve in the
@@ -975,15 +984,24 @@ fn outlines(
             // A seam along the other parameter has both copies at one value
             // of this one.
             let apart = seam[1] - seam[0] > 0.5 * period;
-            let within = if apart {
-                seam[1] - seam[0] < 1.5 * period
-                    && rest[0] >= seam[0] - slack
-                    && rest[1] <= seam[1] + slack
+            let [low, high] = if apart {
+                seam
             } else {
                 let low = seam[0].min(rest[0]);
-                let high = seam[1].max(rest[1]);
-                high - low <= period + slack
+                [low, low + period]
             };
+            // A boundary may pass the window's side by as little as its
+            // corners are off: by a length on the surface, not by a part of
+            // the turn.
+            let mut within = !apart || seam[1] - seam[0] < 1.5 * period;
+            for uv in paths.iter().flatten() {
+                let kept = uv[axis].clamp(low - slack, high + slack);
+                if kept != uv[axis] {
+                    let mut on = *uv;
+                    on[axis] = kept;
+                    within &= dist(at(*uv, &mut meter), at(on, &mut meter)) <= allow;
+                }
+            }
             if !within {
                 return Err(failed(format!(
                     "the boundaries of a face are written over more than one turn of its surface near {}",

@@ -56,7 +56,7 @@ mod validation;
 mod tests;
 
 pub use arrangement::{PatchSelection, arrange, trim_patch};
-pub use contact::{Contact, share_no_interior};
+pub use contact::{Contact, Interiors, share_no_interior};
 pub use glue::glue;
 pub use stages::{
     Classification, FaceClass, Imprinted, IntersectionGraph, SectionEdge, Selection, classify,

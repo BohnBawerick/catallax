@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_boolean::{BoolOp, boolean, face_point, share_no_interior};
+use catallax_boolean::{BoolOp, Interiors, boolean, face_point, share_no_interior};
 use catallax_features::Built;
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_numbers::{
@@ -325,13 +325,21 @@ pub(super) fn tolerant_relation(
         let bounds = slack.faces(model);
         let bound = |face: FaceId| bounds[&face].clone();
         let contact = share_no_interior(model, first, second, &bound, dec)?;
-        let Some(contact) = contact else {
+        let Interiors::Disjoint(contact) = contact else {
             return match arrangement::deeper_than(model, [first, second], total, accuracy, dec)? {
                 Some(clash) => Ok(clash),
                 None => refuse("the solids are not proven apart by more than that"),
             };
         };
-        if contact.touching {
+        let gap = if contact.touching {
+            Ok(Answer::exact(Enclosure::exact(Rational::zero())))
+        } else {
+            catallax_measure::solid_gap(model, first, second, accuracy, dec)
+        };
+        dec.check_deadline()?;
+        // Nearer than the faces that meet are known, the parts touch as far as
+        // anyone can say.
+        if gap.as_ref().is_ok_and(|gap| gap.value.hi <= contact.within) {
             if !contact.within.is_zero() {
                 marks.push(Mark::new(
                     CONTACT_WITHIN,
@@ -342,8 +350,6 @@ pub(super) fn tolerant_relation(
             }
             return Ok(Answer::with_marks(BodyRelation::Contact, marks));
         }
-        let gap = catallax_measure::solid_gap(model, first, second, accuracy, dec);
-        dec.check_deadline()?;
         return match gap {
             Ok(gap) if gap.value.lo > *total => {
                 let gap = Enclosure {

@@ -72,6 +72,22 @@ fn ruled(surface: &Surface) -> bool {
     )
 }
 
+/// Whether a carrier crosses the plane at every point where it reaches it.
+pub(super) fn crosses(plane: &Plane, other: &Surface, dec: &mut Decider) -> Result<bool, Refusal> {
+    Ok(match other {
+        Surface::Plane(o) => !parallel(&plane.normal, &o.normal, dec)?,
+        // Its lines would have to lie in the plane where they only touch it.
+        Surface::Cylinder(o) => !zero(&plane.normal.dot(&o.axis), dec)?,
+        Surface::EllipticCylinder(o) => !zero(&plane.normal.dot(&o.axis), dec)?,
+        Surface::BSpline(SplineSupport::BezierExtrusion(o)) => {
+            !zero(&plane.normal.dot(&o.direction()), dec)?
+        }
+        // Every line of the cone climbs at the same rate along its axis.
+        Surface::Cone(o) => parallel(&plane.normal, &o.axis, dec)?,
+        _ => false,
+    })
+}
+
 impl Side<'_> {
     /// Whether `value`, positive on the surface's outward side, is on this
     /// one. `scale` turns the length `give` into the value's own measure.
@@ -299,6 +315,31 @@ impl Side<'_> {
 
     /// Whether a whole carrier keeps to this side.
     pub(super) fn carrier(&self, other: &Surface, dec: &mut Decider) -> Result<bool, Refusal> {
+        // These lie in the hull of their control points, and so do they in
+        // any convex set that holds the points.
+        if let Surface::BSpline(
+            support @ (SplineSupport::RollingEnvelope(_)
+            | SplineSupport::RollingSaddle(_)
+            | SplineSupport::RollingSphere(_)
+            | SplineSupport::RationalPatch(_)),
+        ) = other
+        {
+            let convex = matches!(self.surface, Surface::Plane(_))
+                || (!self.positive
+                    && matches!(
+                        self.surface,
+                        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+                    ));
+            if !convex {
+                return Ok(false);
+            }
+            for control in support.carrier().controls() {
+                if !self.point(control, dec)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         match self.surface {
             Surface::Plane(s) => self.beside_plane(s, other, dec),
             Surface::Sphere(s) => self.round_sphere(s, other, dec),
@@ -315,20 +356,6 @@ impl Side<'_> {
                 (&o.origin, (&o.radius_sq * &s.normal.norm_squared()).sqrt())
             }
             Surface::Sphere(o) => (&o.center, &o.radius * &length(&s.normal)),
-            // These lie in the hull of their control points.
-            Surface::BSpline(
-                support @ (SplineSupport::RollingEnvelope(_)
-                | SplineSupport::RollingSaddle(_)
-                | SplineSupport::RollingSphere(_)
-                | SplineSupport::RationalPatch(_)),
-            ) => {
-                for control in support.carrier().controls() {
-                    if !self.point(control, dec)? {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
             _ => match ring(other) {
                 Some((center, axis, major, minor, _)) => (
                     center,

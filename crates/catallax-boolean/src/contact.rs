@@ -35,7 +35,7 @@
 //! boundary keeps to one side, every piece of the face on the other side
 //! would hold such a point.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_intersect::{CurveForm, curve_form};
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign};
@@ -60,6 +60,16 @@ pub struct Contact {
     /// How far the faces that decide this may lie from the faces they stand
     /// for. Zero where every such face is exact.
     pub within: Rational,
+}
+
+/// What the places where two solids meet say about them.
+#[derive(Clone, Debug)]
+pub enum Interiors {
+    /// They share none.
+    Disjoint(Contact),
+    /// These faces, one of each solid, are not told apart. The solids may
+    /// overlap, or lie in a way this does not settle.
+    Open(FaceId, FaceId),
 }
 
 /// A piece of a solid's boundary without its own boundary.
@@ -119,19 +129,20 @@ impl Solid {
         }
     }
 
-    /// Faces that share an edge with `face`.
-    fn neighbours(&self, face: FaceId) -> Vec<FaceId> {
+    /// Faces that share an edge or a corner with `face`.
+    fn neighbours(&self, face: FaceId) -> BTreeSet<FaceId> {
         self.places
-            .iter()
-            .filter(|(place, round)| matches!(place, Place::Edge(_)) && round.contains(&face))
-            .flat_map(|(_, round)| round.iter().copied())
+            .values()
+            .filter(|round| round.contains(&face))
+            .flatten()
+            .copied()
             .filter(|&f| f != face)
             .collect()
     }
 }
 
 /// Whether `a` and `b` share no interior, by the places where their
-/// boundaries meet, or `None` where these do not settle it. `bound` gives how
+/// boundaries meet. `bound` gives how
 /// far a face may lie from the face it stands for: zero for an exact one.
 pub fn share_no_interior(
     model: &Model,
@@ -139,13 +150,16 @@ pub fn share_no_interior(
     b: BodyId,
     bound: &dyn Fn(FaceId) -> Rational,
     dec: &mut Decider,
-) -> Result<Option<Contact>, Refusal> {
-    if a == b {
-        return Ok(None);
-    }
+) -> Result<Interiors, Refusal> {
     let solids = [Solid::new(model, a), Solid::new(model, b)];
-    if solids.iter().any(|s| s.faces.is_empty()) {
-        return Ok(None);
+    let [Some(&f), Some(&g)] = [&solids[0], &solids[1]].map(|s| s.faces.first()) else {
+        return Err(Refusal::new(
+            "boolean.contact-empty",
+            "an empty solid has no boundary to compare",
+        ));
+    };
+    if a == b {
+        return Ok(Interiors::Open(f, g));
     }
     let mut edges: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut give = BTreeMap::new();
@@ -200,15 +214,15 @@ fn gap(a: &Box3, b: &Box3) -> Rational {
 }
 
 impl<'m> Check<'m> {
-    fn run(&mut self, solids: &[Solid; 2], dec: &mut Decider) -> Result<Option<Contact>, Refusal> {
+    fn run(&mut self, solids: &[Solid; 2], dec: &mut Decider) -> Result<Interiors, Refusal> {
         // Two places can meet only where all the faces round them do.
-        let mut near = std::collections::BTreeSet::new();
+        let mut near = BTreeSet::new();
         for &f in &solids[0].faces {
             for &g in &solids[1].faces {
                 dec.check_deadline()?;
                 if !self.apart(Place::Face(f), &[f], Place::Face(g), &[g], dec)? {
                     if !self.no_common_patch(solids, f, g, dec)? {
-                        return Ok(None);
+                        return Ok(Interiors::Open(f, g));
                     }
                     near.insert((f, g));
                 }
@@ -232,7 +246,12 @@ impl<'m> Check<'m> {
                     continue;
                 }
                 if !self.told_apart(p, round, q, other, dec)? {
-                    return Ok(None);
+                    if let (Place::Face(f), Place::Face(g)) = (p, q)
+                        && self.end_between(solids, f, g, dec)?
+                    {
+                        continue;
+                    }
+                    return Ok(Interiors::Open(round[0], other[0]));
                 }
                 within = within.max(&self.most(round) + &self.most(other));
                 meetings.push((p, q));
@@ -243,12 +262,17 @@ impl<'m> Check<'m> {
             let give = &self.most(&solids[0].faces) + &self.most(&solids[1].faces);
             for shell in &solids[i].shells {
                 if !self.reaches_outside(shell, &solids[1 - i].faces, all.as_ref(), &give, dec)? {
-                    return Ok(None);
+                    let (own, far) = (shell[0], solids[1 - i].faces[0]);
+                    return Ok(if i == 0 {
+                        Interiors::Open(own, far)
+                    } else {
+                        Interiors::Open(far, own)
+                    });
                 }
             }
         }
         let touching = self.touching(&meetings, dec)?;
-        Ok(Some(Contact { touching, within }))
+        Ok(Interiors::Disjoint(Contact { touching, within }))
     }
 
     fn most(&self, faces: &[FaceId]) -> Rational {
@@ -349,17 +373,62 @@ impl<'m> Check<'m> {
         if !agree {
             return Ok(true);
         }
-        let mut dividers = solids[0].neighbours(f);
-        dividers.extend(solids[1].neighbours(g));
-        for divider in dividers {
-            let surface = self.model.face(divider).surface;
-            if self.same(surface, x.surface, dec)? {
-                continue;
+        for surface in self.dividers(solids, f, g) {
+            if !self.same(surface, x.surface, dec)? && self.divides(surface, f, g, dec)? {
+                return Ok(true);
             }
-            for (one, two) in [(f, g), (g, f)] {
-                if self.keeps(surface, one, true, dec)? && self.keeps(surface, two, false, dec)? {
-                    return Ok(true);
-                }
+        }
+        Ok(false)
+    }
+
+    /// The surfaces of the faces next to two faces.
+    fn dividers(&self, solids: &[Solid; 2], f: FaceId, g: FaceId) -> BTreeSet<SurfaceId> {
+        let mut round = solids[0].neighbours(f);
+        round.extend(solids[1].neighbours(g));
+        round
+            .into_iter()
+            .map(|face| self.model.face(face).surface)
+            .collect()
+    }
+
+    /// Whether `surface` has one of two faces on each side.
+    fn divides(
+        &mut self,
+        surface: SurfaceId,
+        f: FaceId,
+        g: FaceId,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        for (one, two) in [(f, g), (g, f)] {
+            if self.keeps(surface, one, true, dec)? && self.keeps(surface, two, false, dec)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether two faces can meet only at the edges of one of them: a plane
+    /// next to them has one on each side, and one of the two carriers crosses
+    /// that plane wherever it reaches it. The insides of the faces then share
+    /// no point, and the places at the edges are told apart on their own.
+    fn end_between(
+        &mut self,
+        solids: &[Solid; 2],
+        f: FaceId,
+        g: FaceId,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        for surface in self.dividers(solids, f, g) {
+            let Surface::Plane(plane) = self.model.geom().surface(surface) else {
+                continue;
+            };
+            let mut crosses = false;
+            for face in [f, g] {
+                let found = side::crosses(plane, self.surface(face), dec);
+                crosses = crosses || settled(found, dec)?;
+            }
+            if crosses && self.divides(surface, f, g, dec)? {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -671,7 +740,7 @@ impl<'m> Check<'m> {
         give: &Rational,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let mut vertices = std::collections::BTreeSet::new();
+        let mut vertices = BTreeSet::new();
         for &face in shell {
             for &lp in &self.model.face(face).loops {
                 match self.model.loop_(lp) {

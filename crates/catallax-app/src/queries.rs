@@ -9,7 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_boolean::{
-    BoolOp, FaceClass, boolean, boundaries_meet, classify, imprint, intersect, share_no_interior,
+    BoolOp, FaceClass, Interiors, boolean, boundaries_meet, classify, imprint, intersect,
+    share_no_interior,
 };
 use catallax_features::Built;
 use catallax_measure::{Accuracy, Enclosure};
@@ -564,10 +565,10 @@ pub fn body_relation(
         if !apart && floor.is_none() {
             let exact = |_: FaceId| Rational::zero();
             let found = catallax_numbers::refund_on_refusal(|| {
-                share_no_interior(model, first, second, &exact, dec)
-                    .ok()
-                    .flatten()
-                    .ok_or(())
+                match share_no_interior(model, first, second, &exact, dec) {
+                    Ok(Interiors::Disjoint(contact)) => Ok(contact),
+                    _ => Err(()),
+                }
             });
             if let Ok(contact) = found {
                 let mut marks = model.body(first).marks.clone();

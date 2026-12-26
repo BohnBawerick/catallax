@@ -317,7 +317,10 @@ impl<'m> Check<'m> {
                 if self.apart(p, round, q, other, dec)? {
                     continue;
                 }
-                if !self.told_apart(solids, p, round, q, other, dec)? {
+                if !self.told_apart(p, round, q, other, dec)? {
+                    if self.beside(solids, p, round, q, other, dec)? {
+                        continue;
+                    }
                     if let (Place::Face(f), Place::Face(g)) = (p, q)
                         && self.end_between(solids, f, g, dec)?
                     {
@@ -512,7 +515,6 @@ impl<'m> Check<'m> {
     /// The faces round two places that may meet lie on opposite sides there.
     fn told_apart(
         &mut self,
-        solids: &[Solid; 2],
         p: Place,
         round: &[FaceId],
         q: Place,
@@ -547,7 +549,7 @@ impl<'m> Check<'m> {
         {
             return Ok(true);
         }
-        self.beside(solids, p, round, q, other, dec)
+        Ok(false)
     }
 
     /// Whether two places do not meet because a surface next to them has them on

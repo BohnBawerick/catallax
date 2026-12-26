@@ -1200,6 +1200,39 @@ fn outlines(
                 }
             }
         }
+        // Two curves that leave one corner do not come together again beside
+        // it: within the corner the crossings above are forgiven, and that
+        // reader's corner is far smaller ("meet_again").
+        for (r, row) in rows.iter().enumerate() {
+            let count = row.len();
+            for c in 0..count {
+                let next = (c + 1) % count;
+                if next == c {
+                    continue;
+                }
+                dec.charge_work(1)?;
+                let (before, after) = ((&row[c], moves[r][c]), (&row[next], moves[r][next]));
+                let leaving = |s: f64| {
+                    let uv = reading(after.0, s);
+                    [uv[0] + after.1[0], uv[1] + after.1[1]]
+                };
+                let arriving = |s: f64| {
+                    let uv = reading(before.0, 1.0 - s);
+                    [uv[0] + before.1[0], uv[1] + before.1[1]]
+                };
+                let (followed, found) =
+                    meet_again(&leaving, &arriving, &mut |uv: [f64; 2]| at(uv, &mut meter));
+                if followed {
+                    dec.charge_work(32)?;
+                }
+                if let Some(p) = found {
+                    return Err(failed(format!(
+                        "two boundaries of a face that leave one corner come together again near {}",
+                        place(p)
+                    )));
+                }
+            }
+        }
         // The face is on the left of its boundaries.
         let area: f64 = paths
             .iter()
@@ -1733,6 +1766,7 @@ pub(super) fn shape(
             failed(format!("{why} near {}", place(p)))
         })?;
         apart(solid, &read, face, stated, judged, dec)?;
+        leave_apart(solid, face, dec)?;
     }
     Ok(())
 }
@@ -1893,6 +1927,193 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
         }
     }
     Some(out)
+}
+
+/// Whether two curves of a boundary that leave one corner come together again
+/// beside it, as OpenCASCADE's check of a boundary finds it
+/// ("BRepCheck_Wire::SelfIntersect", read in its source). That check takes two
+/// curves to lie on each other where they are within 1e-10 in the parameters.
+/// A stretch where they do is accepted where it starts at the corner, within
+/// 1.1 times the corner's tolerance, which is 1e-7 mm or more, and nowhere
+/// else. A place where they cross is accepted where both run straight from the
+/// corner to it, within twice an edge's tolerance.
+///
+/// Two files it called invalid with every point of the body right showed the
+/// two ways this happens. Two bores that touch, their circles 1e-9 mm into
+/// each other, meet 0.00004 mm either side of the one corner written for
+/// them. Two fitted curves that touch to the fourth order lie on each other
+/// for 0.05 mm, part by what the fit leaves, and lie on each other again.
+/// Nothing this kernel states of an edge tells the two apart there, so its
+/// other rules cannot see it.
+///
+/// Each curve is given from the corner (0) to its other end (1) in the
+/// parameters, and `space` gives the point of a place in them. Only two that
+/// leave the corner within about 17 degrees of each other are followed, each
+/// over its nearer half: others are 0.001 mm apart before they could meet
+/// again, and from there the rules for crossings see them. Returns whether
+/// the two were followed, and a point where they come together again.
+fn meet_again(
+    a: &dyn Fn(f64) -> [f64; 2],
+    b: &dyn Fn(f64) -> [f64; 2],
+    space: &mut dyn FnMut([f64; 2]) -> V,
+) -> (bool, Option<V>) {
+    /// How near two curves are on each other for that check.
+    const ON: f64 = 1e-10;
+    /// How far its corner reaches: 1.1 times the least tolerance it gives one.
+    const CORNER: f64 = 1.1e-7;
+    /// How far off the straight way a curve may be up to a crossing it
+    /// forgives: twice the least tolerance it gives an edge.
+    const STRAIGHT: f64 = 2e-7;
+    /// How far apart the rules for crossings tell two boundaries.
+    const TOLD: f64 = 1e-3;
+    /// Each place read is this much farther from the corner than the last.
+    const STEP: f64 = 1.03;
+    let flat = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let start = a(0.0);
+    // One place in the parameters: at a pole, or a turn apart, the two do
+    // not leave one corner there.
+    let open = flat(start, b(0.0));
+    if open.is_nan() || open >= 1e-7 {
+        return (false, None);
+    }
+    let corner = space(start);
+    // How far a part of each goes in space, beside the corner.
+    let reach_a = dist(space(a(1e-3)), corner) / 1e-3;
+    let reach_b = dist(space(b(1e-3)), corner) / 1e-3;
+    if !(reach_a.is_finite() && reach_b.is_finite() && reach_a > 0.0 && reach_b > 0.0) {
+        return (false, None);
+    }
+    // The place of the second curve nearest a place, from a first guess, and
+    // how far the place is to its left.
+    let nearest = |p: [f64; 2], guess: f64| -> (f64, f64) {
+        let way = |t: f64| {
+            let h = (1e-3 * t).clamp(1e-6, 0.25);
+            let (low, high) = ((t - h).max(0.0), (t + h).min(1.0));
+            let (q, r) = (b(low), b(high));
+            [(r[0] - q[0]) / (high - low), (r[1] - q[1]) / (high - low)]
+        };
+        let mut t = guess.clamp(0.0, 1.0);
+        for _ in 0..4 {
+            let (q, d) = (b(t), way(t));
+            let size = d[0] * d[0] + d[1] * d[1];
+            if size.is_nan() || size <= 0.0 {
+                break;
+            }
+            let on = (p[0] - q[0]) * d[0] + (p[1] - q[1]) * d[1];
+            t = (t + on / size).clamp(0.0, 1.0);
+        }
+        let (q, d) = (b(t), way(t));
+        let off = [p[0] - q[0], p[1] - q[1]];
+        let side = d[0] * off[1] - d[1] * off[0];
+        let long = d[0].hypot(d[1]);
+        let gap = if t > 0.0 && t < 1.0 && long > 0.0 {
+            side / long
+        } else {
+            off[0].hypot(off[1]).copysign(side)
+        };
+        (t, gap)
+    };
+    // Whether they leave the corner nearly along one line: where the first
+    // is 0.001 mm from the corner, the second is much nearer to it.
+    let first = (TOLD / reach_a).min(0.5);
+    let p = a(first);
+    let (t, _) = nearest(p, (first * reach_a / reach_b).min(0.5));
+    let (p, q) = (space(p), space(b(t)));
+    let (gap, far) = (dist(p, q), dist(p, corner));
+    if gap.is_nan() || far.is_nan() || gap >= 0.3 * far {
+        return (false, None);
+    }
+    // How far a place is from the straight way from the corner to another.
+    let bow = |place: V, end: V| match unit(sub(end, corner)) {
+        Some(way) => {
+            let off = cross(sub(place, corner), way);
+            dot(off, off).sqrt()
+        }
+        None => 0.0,
+    };
+    let mut s = CORNER / reach_a;
+    let mut guess = s * reach_a / reach_b;
+    // Whether they have been off each other past the corner, and on which
+    // hand of the second the first was then.
+    let mut parted: Option<bool> = None;
+    while s <= 0.5 {
+        let uv = a(s);
+        let (t, gap) = nearest(uv, guess);
+        if t >= 0.5 {
+            break;
+        }
+        guess = STEP * t;
+        let p = space(uv);
+        if dist(p, corner) > CORNER {
+            if gap.abs() <= ON {
+                if parted.is_some() {
+                    return (true, Some(p));
+                }
+            } else {
+                let left = gap > 0.0;
+                let q = space(b(t));
+                if parted.is_some_and(|was| was != left) {
+                    let straight = bow(space(a(0.5 * s)), p) <= STRAIGHT
+                        && bow(space(b(0.5 * t)), q) <= STRAIGHT;
+                    if !straight {
+                        return (true, Some(p));
+                    }
+                }
+                parted = Some(left);
+                if dist(p, q) > TOLD {
+                    break;
+                }
+            }
+        }
+        s *= STEP;
+    }
+    (true, None)
+}
+
+/// On a plane a reader makes the curves in the parameters from the edges
+/// themselves, so there the edges are asked whether two that leave one corner
+/// come together again ("meet_again"). On a surface that goes round the
+/// file's own curves are asked, with the rest of the second view.
+fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refusal> {
+    let f = &solid.faces[face];
+    let Some(frame) = f.surface.plane_frame() else {
+        return Ok(());
+    };
+    for uses in &f.loops {
+        let count = uses.len();
+        for n in 0..count {
+            let (before, after) = (uses[n], uses[(n + 1) % count]);
+            if before.edge == after.edge {
+                continue;
+            }
+            dec.charge_work(1)?;
+            // Each edge from the corner the boundary passes between the two.
+            let from = |edge: usize, starts: bool| {
+                let e = &solid.edges[edge];
+                let [low, high] = e.range;
+                let (near, far) = if starts { (low, high) } else { (high, low) };
+                move |s: f64| {
+                    let p = frame.local(e.curve.point(near + (far - near) * s));
+                    [p[0], p[1]]
+                }
+            };
+            let leaving = from(after.edge, after.forward);
+            let arriving = from(before.edge, !before.forward);
+            let (followed, found) = meet_again(&leaving, &arriving, &mut |uv: [f64; 2]| {
+                frame.point([uv[0], uv[1], 0.0])
+            });
+            if followed {
+                dec.charge_work(32)?;
+            }
+            if let Some(p) = found {
+                return Err(failed(format!(
+                    "two boundaries of a face that leave one corner come together again near {}",
+                    place(p)
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Two boundary edges of a face come nearer than corners are joined at only
@@ -2648,6 +2869,41 @@ mod tests {
 
     /// The judgement passes what the Boolean builds on plain cases, and
     /// refuses each of them broken in every way above.
+    /// Two circles of radius 2 that leave one corner upwards, the second's
+    /// centre `apart` from the first's: what "meet_again" finds of them.
+    fn circles_from_one_corner(apart: f64) -> (bool, bool) {
+        let first = |s: f64| [2.0 * (0.5 * s).cos(), 2.0 * (0.5 * s).sin()];
+        let second = |s: f64| {
+            let angle = std::f64::consts::PI - 0.5 * s;
+            [apart + 2.0 * angle.cos(), 2.0 * angle.sin()]
+        };
+        let (followed, found) =
+            super::meet_again(&first, &second, &mut |uv: [f64; 2]| [uv[0], uv[1], 0.0]);
+        (followed, found.is_some())
+    }
+
+    #[test]
+    fn curves_that_meet_again_beside_their_corner_are_found() {
+        // Two circles that touch at the corner part once and stay apart.
+        assert_eq!(circles_from_one_corner(4.0), (true, false));
+        // A millionth of a micron into each other they cross 0.00004 mm up,
+        // far outside a reader's corner and far inside this kernel's.
+        assert_eq!(circles_from_one_corner(4.0 - 1e-9), (true, true));
+        // Two lines at a right angle, and two at five degrees: neither comes
+        // back, and only the second pair is followed.
+        let along = |s: f64| [s, 0.0];
+        let up = |s: f64| [0.0, s];
+        let slant = |s: f64| [s * 5f64.to_radians().cos(), s * 5f64.to_radians().sin()];
+        let mut space = |uv: [f64; 2]| [uv[0], uv[1], 0.0];
+        assert_eq!(super::meet_again(&along, &up, &mut space), (false, None));
+        assert_eq!(super::meet_again(&along, &slant, &mut space), (true, None));
+        // A curve that winds round a line by a millionth of a micron crosses
+        // it again and again.
+        let wound = |s: f64| [s, 1e-9 * (2000.0 * s).sin()];
+        let (followed, found) = super::meet_again(&along, &wound, &mut space);
+        assert!(followed && found.is_some());
+    }
+
     #[test]
     fn a_result_broken_in_any_way_is_refused() {
         let mut wrong = Vec::new();

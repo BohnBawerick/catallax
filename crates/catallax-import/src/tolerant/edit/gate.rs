@@ -2433,6 +2433,64 @@ mod tests {
         assert!(judge(&[&disc, &bore], Kind::Subtract, Some(&disc), dec).is_err());
     }
 
+    /// A file that lists a seam's uses the other way round is refused. A
+    /// reader such as OpenCASCADE has the seam's two sides for each other
+    /// then, and reads the face right only where its repairs happen to put
+    /// it so. Each boundary with a seam, of a disc with a bore through it, is
+    /// listed again from just after the use it should end with.
+    #[test]
+    fn a_seam_listed_the_other_way_round_is_refused() {
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let disc = rod([0.0; 3], up, 30.0, 10.0, 0.0);
+        let bore = rod([5.0, 2.0, -10.0], up, 3.0, 30.0, 0.0);
+        let cut = boolean(&disc, &bore, Kind::Subtract, dec).expect("a bore");
+        let written = super::super::write::step(&cut, dec).expect("a file");
+        let text = String::from_utf8(written.bytes.clone()).expect("text");
+        let read = |text: &str, dec: &mut Decider| {
+            read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec).map(|_| ())
+        };
+        read(&text, dec).expect("the file as written");
+        let name = |line: &str| line.split('=').next().expect("an entity").to_owned();
+        let mut turned = 0;
+        for seam in text.lines().filter(|line| line.contains("=SEAM_CURVE(")) {
+            let edge = text
+                .lines()
+                .find(|line| {
+                    line.contains("=EDGE_CURVE(") && line.contains(&format!(",{},.", name(seam)))
+                })
+                .map(name)
+                .expect("the seam's edge");
+            let uses: Vec<String> = text
+                .lines()
+                .filter(|line| {
+                    line.contains("=ORIENTED_EDGE(") && line.contains(&format!(",{edge},."))
+                })
+                .map(name)
+                .collect();
+            for row in text.lines().filter(|line| line.contains("=EDGE_LOOP(")) {
+                let inside =
+                    &row[row.rfind('(').expect("a list") + 1..row.find(')').expect("a list")];
+                let mut list: Vec<&str> = inside.split(',').collect();
+                let at: Vec<usize> = (0..list.len())
+                    .filter(|k| uses.iter().any(|used| used == list[*k]))
+                    .collect();
+                let [first, _] = at[..] else { continue };
+                // The use that came first now comes last.
+                list.rotate_left(first + 1);
+                let listed = format!("{}=EDGE_LOOP('',({}));", name(row), list.join(","));
+                let refusal =
+                    read(&text.replace(row, &listed), dec).expect_err("a seam turned round");
+                assert!(
+                    refusal.detail.contains("two sides for each other"),
+                    "{refusal:?}"
+                );
+                turned += 1;
+            }
+        }
+        assert!(turned >= 2, "{turned} seams");
+    }
+
     /// A row of bodies joined one after another is judged once, against all
     /// of them. The whole row passes. The row with its last body left out, or
     /// with one body left in whole beside the rest, is refused.

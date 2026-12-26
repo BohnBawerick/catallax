@@ -789,6 +789,168 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What a written file lists wrongly for a seam, for a reader such as
+/// OpenCASCADE. Its reader sets a seam's two curves in the surface's
+/// parameters again at each use of the seam, and reads the face right with
+/// no repair only where the use listed last goes against the seam, or goes
+/// its way in a face that looks against its surface. And it tells the two
+/// curves apart by the sign of the first part of their direction before the
+/// second, so a line along one parameter must be written with nothing in the
+/// other.
+fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let entities: std::collections::BTreeMap<&str, &str> = text
+        .lines()
+        .filter_map(|line| line.strip_suffix(';')?.split_once('='))
+        .collect();
+    let ids = |body: &str| -> Vec<String> {
+        body.split(|c: char| !(c == '#' || c.is_ascii_digit()))
+            .filter(|token| token.starts_with('#') && token.len() > 1)
+            .map(str::to_owned)
+            .collect()
+    };
+    let of = |id: &str| entities[id];
+    let mut faults = Vec::new();
+    for (face, body) in &entities {
+        if !body.starts_with("ADVANCED_FACE(") {
+            continue;
+        }
+        let same = body.ends_with(".T.)");
+        // The uses of the face's boundaries as listed: each edge, and
+        // whether the use goes its way.
+        let mut listed: Vec<(String, bool)> = Vec::new();
+        for bound in ids(body) {
+            if !of(&bound).starts_with("FACE_") {
+                continue;
+            }
+            let row = &ids(of(&bound))[0];
+            if !of(row).starts_with("EDGE_LOOP(") {
+                continue;
+            }
+            for used in ids(of(row)) {
+                listed.push((ids(of(&used))[0].clone(), of(&used).ends_with(".T.)")));
+            }
+        }
+        for (k, (edge, forward)) in listed.iter().enumerate() {
+            let curve = &ids(of(edge))[2];
+            if !of(curve).starts_with("SEAM_CURVE(")
+                || listed[k + 1..].iter().any(|(e, _)| e == edge)
+            {
+                continue;
+            }
+            if *forward == same {
+                faults.push(format!(
+                    "{face}: the seam {edge} is listed last where it goes its own way"
+                ));
+            }
+            for copy in &ids(of(curve))[1..] {
+                let shape = &ids(of(copy))[1];
+                let line = of(&ids(of(shape))[0]);
+                if !line.starts_with("LINE(") {
+                    continue;
+                }
+                let way = of(&ids(of(&ids(line)[1]))[0]);
+                let parts: Vec<f64> = way[way.rfind('(').unwrap() + 1..way.len() - 2]
+                    .split(',')
+                    .map(|x| x.trim().parse().unwrap())
+                    .collect();
+                if parts.iter().all(|x| *x != 0.0) {
+                    faults.push(format!(
+                        "{face}: a line of the seam {edge} leans by {parts:?}"
+                    ));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// A ball on an edge of a block, through a side of it, on another ball and
+/// out of one: the cases an independent review found written so that
+/// OpenCASCADE read another solid, by as much as a negative volume, and
+/// called it valid. The cause was in the file's listing of the seams of a
+/// ball's face, not in the solid: that reader's own union of a block and a
+/// ball at an edge comes back from its own file as 3997.38 mm3 for 4030.89.
+/// Each result is right along lines, and every file it is given out in, as
+/// built, laid over, mirrored and beside a copy of itself, lists every seam
+/// as that reader takes it. No reader is run here: the files were read with
+/// OpenCASCADE 8.0.1 when this was written.
+#[test]
+fn a_seam_is_listed_as_its_reader_takes_it() {
+    let dec = &mut Decider::default();
+    let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
+    let large = tool_solid(&ball(["0", "0", "0"], "6"));
+    let on = |at: [&str; 3], radius: &str| tool_solid(&ball(at, radius));
+    let lines = Random(17).lines(300);
+    let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut faults = Vec::new();
+    for (name, target, tool, kind) in [
+        (
+            "a ball boss on an edge",
+            &block,
+            on(["10", "0", "11"], "2"),
+            BooleanKind::Unite,
+        ),
+        (
+            "a ball about a point of an edge",
+            &block,
+            on(["10", "0", "10"], "3"),
+            BooleanKind::Unite,
+        ),
+        (
+            "a ball about a corner",
+            &block,
+            on(["0", "0", "10"], "4"),
+            BooleanKind::Unite,
+        ),
+        (
+            "a ball through a side",
+            &block,
+            on(["11.63095", "0.710758", "5.095204"], "6.41547"),
+            BooleanKind::Unite,
+        ),
+        (
+            "a ball on a ball",
+            &large,
+            on(["2.093367", "5.785953", "4.399314"], "3.336681"),
+            BooleanKind::Unite,
+        ),
+        (
+            "a ball out of a ball",
+            &large,
+            on(["2.093367", "5.785953", "4.399314"], "3.336681"),
+            BooleanKind::Subtract,
+        ),
+    ] {
+        let result = match target.boolean(&tool, kind, dec) {
+            Ok(result) => result,
+            Err(refusal) => {
+                faults.push(format!("{name}: {refusal:?}"));
+                continue;
+            }
+        };
+        let why = wrong_line([target, &tool, &result], kind, &lines);
+        faults.extend(why.map(|why| format!("{name}: {why}")));
+        let beside = result.joined(&turn(&result, STILL, [60.0, 0.0, 0.0]), dec);
+        for (how, body) in [
+            ("as built", Ok(result.clone())),
+            ("laid over", Ok(turn(&result, LAID, [0.0; 3]))),
+            ("mirrored", Ok(turn(&result, mirror, [0.0; 3]))),
+            ("beside a copy", beside),
+        ] {
+            match body.and_then(|body| body.publish(dec)) {
+                Ok(file) => faults.extend(
+                    seams_listed_wrongly(&file.bytes)
+                        .into_iter()
+                        .map(|fault| format!("{name}, {how}: {fault}")),
+                ),
+                Err(refusal) => faults.push(format!("{name}, {how}: {refusal:?}")),
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 /// A bore may break through a wall, or into another bore, by less than a
 /// corner is wide. The search of the edges against the faces and the search
 /// of the faces for their curves may then find different places, and each

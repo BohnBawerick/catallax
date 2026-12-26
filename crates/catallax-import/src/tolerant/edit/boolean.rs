@@ -2877,27 +2877,14 @@ fn classify(
         let Some(others) = partners.get(&(region.side, region.face)) else {
             continue;
         };
-        if let Some((piece, _)) = darts[i].first() {
+        if !darts[i].is_empty() {
             let back: BTreeSet<(usize, bool)> = darts[i].iter().map(|(p, f)| (*p, !*f)).collect();
-            // On a surface that closes, the rest of the surface has the same
-            // boundary. The two are one part where they go the same way and
-            // look the same way, or go opposite ways and look opposite ways.
-            let at = work.pieces[*piece].middle();
-            let n = work.reads[region.side].normal(region.face, at);
             classes[i] = all.iter().zip(&darts).find_map(|(other, theirs)| {
                 if other.side == region.side || !others.contains(&other.face) {
-                    return None;
-                }
-                let m = work.reads[other.side].normal(other.face, at);
-                // Two parts in each other have one normal there or opposite
-                // ones. Where the two read tell neither, as at a point where
-                // a surface has none, the pieces alone decide.
-                let cosine = dot(n, m) / (dot(n, n) * dot(m, m)).sqrt();
-                let told = cosine.abs() > 0.5;
-                let agree = cosine > 0.0;
-                if *theirs == darts[i] && (agree || !told) {
+                    None
+                } else if *theirs == darts[i] {
                     Some(Class::Along)
-                } else if *theirs == back && (!agree || !told) {
+                } else if *theirs == back {
                     Some(Class::Against)
                 } else {
                     None

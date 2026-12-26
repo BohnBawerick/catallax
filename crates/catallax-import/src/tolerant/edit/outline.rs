@@ -1611,6 +1611,14 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
                 !(twice && own)
             })
             .collect();
+        // The corners the lines ended at.
+        let mut ends: Vec<usize> = all
+            .iter()
+            .filter(|u| !kept.contains(u))
+            .flat_map(|u| solid.edges[u.edge].ends)
+            .collect();
+        ends.sort_unstable();
+        ends.dedup();
         let given: Vec<usize> = (0..kept.len()).map(|k| (k + 1) % kept.len()).collect();
         let surface = Arc::clone(&solid.faces[a].surface);
         let shape = Shape::of(&surface);
@@ -1636,6 +1644,56 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
         face.points.sort_unstable();
         face.points.dedup();
         face.loops = loops;
+        // Where a line ended on a boundary it cut an edge in two. With the
+        // line gone the two are one edge again.
+        for corner in ends {
+            mend(solid, corner);
+        }
+    }
+}
+
+/// Makes one edge of the two that meet at a corner, where they are the only
+/// edges there and lie on one curve, one after the other.
+fn mend(solid: &mut Solid, corner: usize) {
+    let mut at: Vec<usize> = solid
+        .faces
+        .iter()
+        .flat_map(|face| face.loops.iter().flatten())
+        .map(|u| u.edge)
+        .filter(|edge| solid.edges[*edge].ends.contains(&corner))
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    let [one, other] = at[..] else {
+        return;
+    };
+    // The one that ends at the corner comes first, the one that starts
+    // there second.
+    let (first, second) = if solid.edges[one].ends[1] == corner {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    let (e, o) = (&solid.edges[first], &solid.edges[second]);
+    let span = (e.range[1] - e.range[0]).abs() + (o.range[1] - o.range[0]).abs();
+    if e.ends[1] != corner
+        || o.ends[0] != corner
+        || e.ends[0] == corner
+        || o.ends[1] == corner
+        || *e.curve != *o.curve
+        || (e.range[1] - o.range[0]).abs() > 1e-9 * span
+    {
+        return;
+    }
+    let (end, to, tol) = (o.range[1], o.ends[1], o.tol);
+    let whole = &mut solid.edges[first];
+    whole.range[1] = end;
+    whole.ends[1] = to;
+    whole.tol = whole.tol.max(tol);
+    for face in &mut solid.faces {
+        for row in &mut face.loops {
+            row.retain(|u| u.edge != second);
+        }
     }
 }
 

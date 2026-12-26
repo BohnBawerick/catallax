@@ -1596,10 +1596,13 @@ pub(super) fn moved(
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
         dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
-        // Only the corners that edges end at: a solid may hold others that
-        // nothing uses.
+        // Only the corners that edges of its faces end at: a solid may hold
+        // others that nothing uses.
         let mut used = vec![false; source.vertices.len()];
-        for e in &source.edges {
+        for (edge, e) in source.edges.iter().enumerate() {
+            if from.users[edge].is_empty() {
+                continue;
+            }
             for end in e.ends {
                 used[end] = true;
             }
@@ -1615,6 +1618,10 @@ pub(super) fn moved(
             }
         }
         for (edge, e) in source.edges.iter().enumerate() {
+            // An edge no face uses is none of the body's.
+            if from.users[edge].is_empty() {
+                continue;
+            }
             for part in [0.25, 0.5, 0.75] {
                 let at = e.curve.point(e.range[0] + part * (e.range[1] - e.range[0]));
                 let p = map.point(at);

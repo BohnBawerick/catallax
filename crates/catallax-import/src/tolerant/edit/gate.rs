@@ -719,7 +719,8 @@ const READINGS: usize = 13;
 /// what was measured). Any other listing it repairs or does not, and such a
 /// file is refused.
 ///
-/// The outline must be one that such a reader can only read one way
+/// The outline of a face with a seam that ends at a pole must be one that
+/// such a reader can only read one way
 /// ("BRepCheck_Wire::Closed2d", "SelfIntersect" and "BRepCheck_Face::
 /// ClassifyWires" make the same demands): every boundary goes on unbroken,
 /// or along a side of the parameters that is one point; all of them lie
@@ -778,6 +779,8 @@ fn outlines(
         // give, has no second view. An edge that is one point has no curve
         // to read: the boundary goes along a side of the parameters there.
         let mut rows: Vec<Vec<(Flat, [f64; 2], bool)>> = Vec::new();
+        // Whether a seam of the face ends at a pole.
+        let mut at_pole = false;
         // For each curve that is a seam's, the parameter its two copies are
         // apart in, in the rows' order.
         let mut seams: Vec<Vec<Option<usize>>> = Vec::new();
@@ -894,6 +897,7 @@ fn outlines(
                                 on[across] += half;
                                 polar |= dist(surface.point(on, &mut meter), end) <= allow;
                             }
+                            at_pole |= polar;
                             if closing.get(&usage.edge) != Some(&polar) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
@@ -943,6 +947,19 @@ fn outlines(
             }
         }
         if !whole || rows.is_empty() {
+            continue;
+        }
+        // The rest is held to where that reader's repair cannot decide. It
+        // puts each curve of a boundary after the one before it, a whole
+        // turn on or back where the file has it so, and that changes nothing
+        // of which part of the surface a face is. At a pole it does nothing:
+        // the curve of a use that leaves a pole stands where the file has
+        // it. So a face with a seam that ends at a pole must be right as
+        // written, and is read here in full. Of any other face the seams
+        // above are held to the rule and no more: its outline as written
+        // may still need that repair, and what the repair makes of it is not
+        // read here yet.
+        if !at_pole {
             continue;
         }
         // A curve's place at a part of the way along the boundary's stretch

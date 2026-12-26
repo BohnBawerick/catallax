@@ -108,7 +108,7 @@ fn check_hulls(
                     for (slot, control) in controls.into_iter().enumerate() {
                         let endpoint = slot == 0 || slot == last;
                         dec.charge_work(1)?;
-                        let weight = dec.enclose_at(&control[3], BITS)?;
+                        let weight = dec.ball_at(&control[3], BITS)?;
                         if weight.lo().sign() != Sign::Positive {
                             return Err(Refusal::new(
                                 "numerical.native-domain-weight-unverified",
@@ -132,7 +132,7 @@ fn check_hulls(
                         }
                         for axis in 0..2 {
                             let value = dec
-                            .enclose_at(&control[axis], BITS)?
+                            .ball_at(&control[axis], BITS)?
                             .checked_div(&weight)
                             .ok_or_else(|| {
                                 Refusal::new(

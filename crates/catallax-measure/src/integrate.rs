@@ -13,7 +13,7 @@ pub(crate) mod disk;
 mod gauss;
 mod gauss_nodes;
 pub(crate) mod section;
-pub(crate) use analytic::Analytic;
+pub(crate) use analytic::{Analytic, Reduced};
 pub(crate) use gauss::{BoundaryJets, NativeArea, Rule as GaussRule};
 
 const ORDER: usize = 20;

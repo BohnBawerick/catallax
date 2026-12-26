@@ -547,7 +547,19 @@ pub(super) fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Whether every homogeneous weight is one number, so the weights cancel.
+fn one_weight(weights: impl IntoIterator<Item = f64>) -> bool {
+    let mut weights = weights.into_iter();
+    let first = weights.next();
+    weights.all(|weight| Some(weight.to_bits()) == first.map(f64::to_bits))
+}
+
 impl<const D: usize> Spline<D> {
+    /// Whether the curve is a polynomial between its knots.
+    pub(super) fn even(&self) -> bool {
+        one_weight(self.controls.iter().map(|control| control[D - 1]))
+    }
+
     /// The Cartesian point at `t`. Past either end the end span's polynomial
     /// continues.
     /// Source: Piegl and Tiller, algorithms A3.1 and A4.1.
@@ -585,6 +597,11 @@ impl<const D: usize> Spline<D> {
 }
 
 impl Net {
+    /// Whether the surface is a polynomial between its knots.
+    pub(super) fn even(&self) -> bool {
+        one_weight(self.controls.iter().map(|control| control[3]))
+    }
+
     /// The surface point at `(u, v)`, continuing the end spans past the border.
     /// Source: Piegl and Tiller, algorithms A3.5 and A4.3.
     fn point(&self, u: f64, v: f64, scratch: &mut Scratch) -> Bounded<[f64; 3]> {

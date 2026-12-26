@@ -665,11 +665,12 @@ pub(crate) fn panel_2d(
 }
 
 /// The integral of a section-piece program over the whole piece at a
-/// level of [`tolerance`]. Panels halve wherever the model or the disk
-/// bound does not settle the panel.
+/// level of [`tolerance`], or for `None` of a program over its own parameter
+/// in `[0, 1]`. Panels halve wherever the model or the disk bound does not
+/// settle the panel.
 pub(crate) fn arc(
     program: &Program,
-    piece: &SectionTracePiece,
+    piece: Option<&SectionTracePiece>,
     level: u32,
     work: &mut Work,
 ) -> Checked<Vec<Ball>> {
@@ -678,7 +679,7 @@ pub(crate) fn arc(
 
 fn arc_at(
     program: &Program,
-    piece: &SectionTracePiece,
+    piece: Option<&SectionTracePiece>,
     level: u32,
     work: &mut Work,
 ) -> Checked<Vec<Ball>> {
@@ -688,7 +689,7 @@ fn arc_at(
     let mut pending = vec![([Rational::zero(), Rational::one()], 0u32)];
     while let Some((t, split)) = pending.pop() {
         work.dec.check_deadline()?;
-        let found = match Along::new(Some(piece), &t, &rule, work)? {
+        let found = match Along::new(piece, &t, &rule, work)? {
             Some(mut along) => panel(program, &mut along, level, &rule, work)?,
             None => None,
         };

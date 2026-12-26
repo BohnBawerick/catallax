@@ -19,7 +19,7 @@ use catallax_numbers::{
 use catallax_shapes::{
     Curve, CurveId, GeomKey, Meet, MeetOf, PointDef, PointId, Position, SurfaceId,
 };
-use catallax_topology::{BodyId, BodyKind, FaceId, Loop, Model, VertexId};
+use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Loop, Model, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn sort_points(
@@ -237,7 +237,7 @@ fn carrier_hits(
     curve: CurveId,
     surfaces: &[SurfaceId],
     points: &mut Vec<PointId>,
-    exclusions: bool,
+    asked: Asked<'_>,
     trimmed: &mut crate::trim_bounds::TrimBounds,
     dec: &mut Decider,
 ) -> Result<(Vec<PointId>, MarkLog, Complete), Refusal> {
@@ -249,7 +249,8 @@ fn carrier_hits(
     let mut found = Vec::new();
     let mut marks = MarkLog::new();
     let mut complete = Complete::new();
-    let enclosure = exclusions
+    let enclosure = asked
+        .exclusions
         .then(|| trimmed.carrier_box(model, curve))
         .flatten();
     let mut validated = false;
@@ -362,6 +363,7 @@ fn carrier_hits(
             complete.insert(surface, Vec::new());
         }
         if let CurveSurface::Meets(hits) = answer.value {
+            let all: Vec<PointId> = hits.iter().map(|hit| hit.point).collect();
             for hit in hits {
                 if !model.geom().facts().holds(
                     FactKind::Incident,
@@ -373,8 +375,26 @@ fn carrier_hits(
                         "intersection branch membership lacks an incidence proof",
                     ));
                 }
-                let canonical =
-                    canonical_point(model, points, hit.point, dec, "boolean.imprint-ambiguous")?;
+                let known =
+                    known_meeting(model, (curve, surface, &all), hit.point, points, asked, dec)?;
+                let canonical = match known {
+                    Some(known) => {
+                        crate::geometry::record_same_point(model, known, hit.point);
+                        known
+                    }
+                    None => {
+                        canonical_point(model, points, hit.point, dec, "boolean.imprint-ambiguous")?
+                    }
+                };
+                // The solver kept its own point's parameter on a spline. The
+                // point that stands for it has the same one.
+                if canonical != hit.point
+                    && let Curve::BSpline(spline) = model.geom().curve(curve)
+                    && let Some(at) =
+                        spline.kept_parameter(&model.geom().position(hit.point), dec)?
+                {
+                    spline.keep_unique_point(&model.geom().position(canonical), &at, dec);
+                }
                 complete.get_mut(&surface).unwrap().push(canonical);
                 found.push(hit.point);
             }
@@ -382,6 +402,203 @@ fn carrier_hits(
         marks.extend(&answer.marks);
     }
     Ok((found, marks, complete))
+}
+
+/// The known point that is the meeting `point` of a carrier and a surface, where
+/// that is not a rational point. `all` is every meeting of the two.
+///
+/// A known point recorded on this carrier and surface is one of `all`. This
+/// point, recorded on an earlier carrier and on a surface that one was asked
+/// about, is one of the meetings found there. Either way it is the one it is not
+/// proved apart from. Their coordinates can be roots of different polynomials,
+/// whose equality costs far more than this.
+fn known_meeting(
+    model: &Model,
+    (curve, surface, all): (CurveId, SurfaceId, &[PointId]),
+    point: PointId,
+    points: &[PointId],
+    asked: Asked<'_>,
+    dec: &mut Decider,
+) -> Result<Option<PointId>, Refusal> {
+    let geom = model.geom();
+    if geom.position(point).as_rational().is_some() {
+        return Ok(None);
+    }
+    let apart = |a: &[Interval; 3], b: &[Interval; 3]| {
+        (0..3).any(|k| a[k].hi() < b[k].lo() || b[k].hi() < a[k].lo())
+    };
+    let hardware = |id: PointId| {
+        let at = geom.position(id);
+        [at.x.approx(), at.y.approx(), at.z.approx()]
+    };
+    let place = hardware(point);
+    // Hardware boxes tell most points apart. Only the rest take narrow ones.
+    let differ = |a: PointId, b: PointId, dec: &mut Decider| -> Result<bool, Refusal> {
+        if apart(&hardware(a), &hardware(b)) {
+            return Ok(true);
+        }
+        let (p, q) = (geom.position(a), geom.position(b));
+        if p.x.same_definition(&q.x) && p.y.same_definition(&q.y) && p.z.same_definition(&q.z) {
+            return Ok(false);
+        }
+        let (a, b) = (enclosed(geom, a, dec)?, enclosed(geom, b, dec)?);
+        Ok((0..3).any(|k| a[k].hi() < b[k].lo() || b[k].hi() < a[k].lo()))
+    };
+    let mut supports = None;
+    for &known in points {
+        if known == point || apart(&place, &hardware(known)) {
+            continue;
+        }
+        let on = |key: GeomKey| {
+            geom.facts()
+                .holds(FactKind::Incident, GeomKey::Point(known), key)
+        };
+        if !on(GeomKey::Surface(surface)) {
+            continue;
+        }
+        if !on(GeomKey::Curve(curve)) {
+            if supports.is_none() {
+                supports = Some(sole_supports(model, curve, dec)?);
+            }
+            let both = supports.as_ref().expect("just set");
+            if !both
+                .iter()
+                .any(|pair| pair.iter().all(|&side| on(GeomKey::Surface(side))))
+            {
+                continue;
+            }
+        }
+        let mut only = true;
+        for &other in all {
+            only = only && (other == point || differ(known, other, dec)?);
+        }
+        if only {
+            return Ok(Some(known));
+        }
+    }
+    let on = |key: GeomKey| {
+        geom.facts()
+            .holds(FactKind::Incident, GeomKey::Point(point), key)
+    };
+    for (&carrier, meetings) in asked.pool.iter().zip(asked.complete) {
+        let near = |known: &PointId| !apart(&place, &hardware(*known));
+        if carrier == curve || !meetings.values().flatten().any(near) {
+            continue;
+        }
+        if !on(GeomKey::Curve(carrier))
+            && !sole_supports(model, carrier, dec)?
+                .iter()
+                .any(|pair| pair.iter().all(|&side| on(GeomKey::Surface(side))))
+        {
+            continue;
+        }
+        for (&surface, known) in meetings {
+            let close: Vec<PointId> = known.iter().copied().filter(near).collect();
+            if close.is_empty() || !on(GeomKey::Surface(surface)) {
+                continue;
+            }
+            let mut held = Vec::new();
+            if let [known] = close[..] {
+                held.push(known);
+            } else {
+                for known in close {
+                    if !differ(point, known, dec)? {
+                        held.push(known);
+                    }
+                }
+            }
+            if let [known] = held[..] {
+                return Ok(Some(known));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// What a pass brings to one carrier's questions.
+#[derive(Clone, Copy, Default)]
+struct Asked<'a> {
+    /// Whether bounds of the complete carrier may prove a question empty.
+    exclusions: bool,
+    /// The carriers asked before about every surface, with what each met.
+    pool: &'a [CurveId],
+    complete: &'a [Complete],
+}
+
+/// A narrow box of a point, for telling meetings apart.
+fn enclosed(
+    geom: &catallax_shapes::GeomStore,
+    point: PointId,
+    dec: &mut Decider,
+) -> Result<[Ball; 3], Refusal> {
+    let bits = 96.min(dec.policy().max_precision_bits);
+    let at = geom.position(point);
+    Ok([
+        dec.enclose_budgeted_at(&at.x, bits)?,
+        dec.enclose_budgeted_at(&at.y, bits)?,
+        dec.enclose_budgeted_at(&at.z, bits)?,
+    ])
+}
+
+/// The surfaces a curve is recorded on, each once.
+fn recorded_supports(model: &Model, curve: CurveId) -> Vec<SurfaceId> {
+    let mut on: Vec<SurfaceId> = model
+        .geom()
+        .facts()
+        .facts_about(GeomKey::Curve(curve))
+        .into_iter()
+        .filter_map(|fact| match (fact.kind, fact.a, fact.b) {
+            (FactKind::Incident, GeomKey::Curve(c), GeomKey::Surface(s)) if c == curve => Some(s),
+            _ => None,
+        })
+        .collect();
+    on.sort_unstable();
+    on.dedup();
+    on
+}
+
+/// Pairs of surfaces whose complete meeting is this one curve: two planes in a
+/// line, a plane and a quadric in a circle or an ellipse, and a plane and a
+/// spline wall in a complete section.
+fn sole_supports(
+    model: &Model,
+    curve: CurveId,
+    dec: &mut Decider,
+) -> Result<Vec<[SurfaceId; 2]>, Refusal> {
+    use catallax_shapes::{SplineSupport, Surface};
+    let geom = model.geom();
+    let kind = match geom.curve(curve) {
+        Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) => geom.curve(curve),
+        Curve::BSpline(_) if catallax_intersect::is_bezier_extrusion_section(geom, curve, dec)? => {
+            geom.curve(curve)
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let on = recorded_supports(model, curve);
+    let mut pairs = Vec::new();
+    for &plane in &on {
+        if !matches!(geom.surface(plane), Surface::Plane(_)) {
+            continue;
+        }
+        for &other in &on {
+            let sole = match (kind, geom.surface(other)) {
+                (Curve::Line(_), Surface::Plane(_)) => plane < other,
+                (
+                    Curve::Circle(_) | Curve::Ellipse(_),
+                    Surface::Cylinder(_)
+                    | Surface::EllipticCylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_),
+                )
+                | (Curve::BSpline(_), Surface::BSpline(SplineSupport::BezierExtrusion(_))) => true,
+                _ => false,
+            };
+            if sole {
+                pairs.push([plane, other]);
+            }
+        }
+    }
+    Ok(pairs)
 }
 
 /// A refused surface pair, named by the two support kinds it needs.
@@ -449,6 +666,8 @@ struct Context<'a> {
     mandatory: &'a BTreeSet<PointId>,
     point_faces: &'a BTreeMap<PointId, SharedFaces>,
     window: SectionWindow,
+    /// Whether the faces of each operand close up, with no free edge.
+    solids: bool,
 }
 
 /// The section pieces of `curve` between consecutive sorted `cuts`.
@@ -490,6 +709,9 @@ fn carrier_pieces(
         else {
             continue;
         };
+        if context.solids && inside_overlap(model, &faces_of_first, &faces_of_second) {
+            continue;
+        }
         let edge = SectionEdge {
             curve,
             start,
@@ -543,6 +765,40 @@ fn carrier_pieces(
     Ok(pieces)
 }
 
+/// Whether a place in both solids is strictly inside two coincident faces. No
+/// edge of either solid and no crossing of their faces passes there: a carrier
+/// that does only extends one from elsewhere. An edge of a solid has a face on
+/// each side, so a place that only one face holds is inside that face. A
+/// sheet's free edge has one face too, so sheets are not asked.
+fn inside_overlap(model: &Model, first: &[FaceId], second: &[FaceId]) -> bool {
+    let (&[a], &[b]) = (first, second) else {
+        return false;
+    };
+    let surface = |face: FaceId| GeomKey::Surface(model.face(face).surface);
+    surface(a) == surface(b)
+        || model
+            .geom()
+            .facts()
+            .holds(FactKind::Coincident, surface(a), surface(b))
+}
+
+/// The edges that only one stretch of one face bounds. A solid has none.
+fn free_edges(model: &Model, faces: &[FaceId]) -> Vec<EdgeId> {
+    let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for &face in faces {
+        for &lp in &model.face(face).loops {
+            if let Loop::Coedges(coedges) = model.loop_(lp) {
+                for &coedge in coedges {
+                    *uses.entry(model.coedge(coedge).edge).or_default() += 1;
+                }
+            }
+        }
+    }
+    uses.into_iter()
+        .filter_map(|(edge, count)| (count == 1).then_some(edge))
+        .collect()
+}
+
 /// Discovery order of the complete curve/surface pass, recovered after
 /// skipping inactive carriers. The skipped carriers are queried only when
 /// their hits could come first.
@@ -579,7 +835,10 @@ impl Order {
                     pool[skipped],
                     surfaces,
                     &mut Vec::new(),
-                    self.carrier_exclusions,
+                    Asked {
+                        exclusions: self.carrier_exclusions,
+                        ..Asked::default()
+                    },
                     &mut self.trimmed,
                     dec,
                 )?;
@@ -888,7 +1147,7 @@ fn misses_line(bounds: &HardwareBox, origin: &HardwareBox, direction: &HardwareB
 /// cylinder or sphere: a conic, through its ends and its natural tangents
 /// there. A section's tangent is the cross product of its surfaces'
 /// gradients, as for its natural direction.
-fn conic_arc_box(model: &Model, edge: catallax_topology::EdgeId) -> Option<HardwareBox> {
+fn conic_arc_box(model: &Model, edge: EdgeId) -> Option<HardwareBox> {
     use catallax_shapes::Surface;
     let (Some(from), Some(to)) = crate::geometry::natural_ends(model, edge) else {
         return None;
@@ -1173,7 +1432,7 @@ pub(crate) fn curve_arcs(
             curve,
             &surfaces,
             &mut points,
-            false,
+            Asked::default(),
             &mut trimmed,
             dec,
         )?;
@@ -1361,20 +1620,7 @@ pub(crate) fn sheet_free_edges(
     dec: &mut Decider,
 ) -> Result<FreeEdges, Refusal> {
     const CODE: &str = "boolean.imprint-ambiguous";
-    let mut uses: BTreeMap<catallax_topology::EdgeId, usize> = BTreeMap::new();
-    for face in model.faces_of_body(sheet) {
-        for lp in &model.face(face).loops {
-            if let Loop::Coedges(coedges) = model.loop_(*lp) {
-                for coedge in coedges {
-                    *uses.entry(model.coedge(*coedge).edge).or_default() += 1;
-                }
-            }
-        }
-    }
-    let free: Vec<catallax_topology::EdgeId> = uses
-        .into_iter()
-        .filter_map(|(edge, count)| (count == 1).then_some(edge))
-        .collect();
+    let free = free_edges(model, &model.faces_of_body(sheet));
     let mut found = FreeEdges::default();
     if free.is_empty() {
         return Ok(found);
@@ -1414,7 +1660,7 @@ pub(crate) fn sheet_free_edges(
             curve,
             &surfaces,
             &mut points,
-            false,
+            Asked::default(),
             &mut trimmed,
             dec,
         )?;
@@ -1744,11 +1990,22 @@ fn section_inputs(
     if !section_ends.carriers.is_empty() {
         trimmed.carriers = Some(std::sync::Arc::new(section_ends.carriers));
     }
-    // Two faces that meet along a curve share a carrier of their own pair, and
-    // two overlapping faces on one support split along each other's edges,
-    // which their pair adds. So every section piece the imprint needs lies on
-    // a carrier of a potentially meeting pair. A skipped carrier can cross such
-    // an overlap, but a piece there would only split both faces alike.
+    let solids = [first, second]
+        .iter()
+        .all(|faces| free_edges(model, faces).is_empty());
+    // Every section piece lies in both operands, on a carrier of a potentially
+    // meeting pair: on an edge of one solid, or where two faces cross. So a
+    // carrier of no such pair, or one clear of either solid's box, is skipped: it
+    // keeps no piece, and a point found only on skipped carriers is neither a
+    // kept cut nor an isolated point.
+    let window = bounds.map(|bounds| bounds.map(|bounds| bounds.each_ref().map(Ball::to_interval)));
+    for (active, &curve) in active.iter_mut().zip(&pool) {
+        *active = *active
+            && !window
+                .iter()
+                .flatten()
+                .any(|solid| crate::carrier_bounds::carrier_misses(model.geom(), curve, solid));
+    }
     let mut covered = BTreeMap::new();
     if has_native_spline {
         let mut lines = Vec::new();
@@ -1833,13 +2090,14 @@ fn section_inputs(
             continue;
         }
         ahead.at(index, || {
-            let (model, pool, active, surfaces, points, trimmed) = (
+            let (model, pool, active, surfaces, points, trimmed, complete) = (
                 model.clone(),
                 pool.clone(),
                 active.clone(),
                 surfaces.clone(),
                 points.clone(),
                 trimmed.clone(),
+                complete[..index].to_vec(),
             );
             move |index: usize, dec: &mut Decider| {
                 if active[index] {
@@ -1848,7 +2106,11 @@ fn section_inputs(
                         pool[index],
                         &surfaces,
                         &mut points.clone(),
-                        carrier_exclusions,
+                        Asked {
+                            exclusions: carrier_exclusions,
+                            pool: &pool,
+                            complete: &complete,
+                        },
                         &mut trimmed.clone(),
                         dec,
                     );
@@ -1861,7 +2123,11 @@ fn section_inputs(
             curve,
             &surfaces,
             &mut points,
-            carrier_exclusions,
+            Asked {
+                exclusions: carrier_exclusions,
+                pool: &pool,
+                complete: &complete[..index],
+            },
             &mut trimmed,
             dec,
         )?;
@@ -1929,7 +2195,6 @@ fn section_inputs(
     drop(span_tasks);
     // Keep outlying cuts in carrier order: one can anchor a closed curve
     // even though it will not belong to both operands.
-    let window = bounds.map(|bounds| bounds.map(|bounds| bounds.each_ref().map(Ball::to_interval)));
     order.index = points.iter().enumerate().map(|(i, &p)| (p, i)).collect();
     let mut point_faces = BTreeMap::new();
     // The faces that hold each point are found for each point on its own.
@@ -2022,6 +2287,7 @@ fn section_inputs(
                         mandatory: &mandatory,
                         point_faces: &point_faces,
                         window,
+                        solids,
                     };
                     let mut order = order.clone();
                     let asked = order.hits.len();
@@ -2048,6 +2314,7 @@ fn section_inputs(
             mandatory: &mandatory,
             point_faces: &point_faces,
             window,
+            solids,
         };
         edges.extend(match found {
             Some((ahead, _)) => ahead.commit(model),
@@ -2074,7 +2341,10 @@ fn section_inputs(
     for (index, &point) in points.iter().enumerate() {
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
-        if !point_faces.contains_key(&point) {
+        let Some((first, second)) = point_faces.get(&point) else {
+            continue;
+        };
+        if solids && inside_overlap(model, first, second) {
             continue;
         }
         let adopted = ahead.take(index, dec, || {
@@ -2206,7 +2476,7 @@ fn face_pair(
     if corner
         && (algebraic || !plane)
         && !pass.pairs.contains_key(&(sa, sb))
-        && pass.trimmed.boxes_miss(model, fa, fb, dec)
+        && pass.trimmed.separated(model, fa, fb, dec)
     {
         return Ok(());
     }
@@ -2229,13 +2499,14 @@ fn face_pair(
                     // cache it as a statement about the whole supports.
                     return Ok(());
                 }
-                // Only a refused pair next to a fitted band reaches
-                // this wider box proof, so every other pair keeps its
-                // path and its work.
-                if matches!(
-                    refusal.code,
-                    "intersect.traced-pair-required" | "intersect.unsupported-pair"
-                ) && pass.trimmed.separated(model, fa, fb, dec)
+                // Supports with no known section still have none where the
+                // finite faces are apart. A pair the traced pass may answer
+                // takes this wider box proof only next to a fitted band, so
+                // it keeps its path and its work.
+                if (refusal.code == "intersect.unsupported-pair"
+                    || refusal.code == "intersect.traced-pair-required"
+                        && pass.trimmed.has_fitted_band())
+                    && pass.trimmed.separated(model, fa, fb, dec)
                 {
                     return Ok(());
                 }

@@ -154,6 +154,28 @@ impl Surface64 {
         self.jet(uv)[0]
     }
 
+    /// The first corner of `region` nearest to `target`, where one is within
+    /// `reach` of it. A vertex of a band mostly is one.
+    pub fn corner_at(
+        &self,
+        target: [f64; 3],
+        region: [[f64; 2]; 2],
+        reach: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<[f64; 2]>, Refusal> {
+        dec.charge_work(4)?;
+        let mut best = (reach, None);
+        for u in region[0] {
+            for v in region[1] {
+                let d = distance(self.point([u, v]), target);
+                if d < best.0 {
+                    best = (d, Some([u, v]));
+                }
+            }
+        }
+        Ok(best.1)
+    }
+
     /// Closest location in `region`, refined by Gauss-Newton from `seed`, or
     /// from the best location of a coarse grid when no seed is given.
     pub fn invert(

@@ -434,7 +434,22 @@ fn finite_patch_equality_proves_reversed_boundaries_and_uses_miss_witnesses() {
     altered[2] = point(4, 5, 0);
     let altered = BezierExtrusion::new(altered, vector(2), &mut dec).unwrap();
     let d = geom.add_surface(Surface::BSpline(altered.into()));
-    assert!(
-        matches!(geom.same_surface(a,d,&mut dec),Outcome::Refused(error) if error.code == "shapes.bezier-extrusion-equality")
-    );
+    // The same four corners with another curve between them.
+    assert!(matches!(
+        geom.same_surface(a, d, &mut dec),
+        Outcome::Proven(Apart)
+    ));
+    // One parabola as a quadratic and as a cubic run backwards.
+    let quadratic = vec![point(0, 0, 0), point(3, 6, 0), point(6, 0, 0)];
+    let raised = vec![
+        point(6, 0, 0),
+        point(4, 4, 0),
+        point(2, 4, 0),
+        point(0, 0, 0),
+    ];
+    let [e, f] = [quadratic, raised].map(|controls| {
+        let wall = BezierExtrusion::new(controls, vector(2), &mut dec).unwrap();
+        geom.add_surface(Surface::BSpline(wall.into()))
+    });
+    assert!(geom.same_surface(e, f, &mut dec).is_coincident());
 }

@@ -98,18 +98,20 @@ pub(crate) fn compile(
             let axis = unit(&b, &c.axis);
             let z = dot(q, axis);
             let radial = std::array::from_fn::<_, 3, _>(|i| q[i] - z * axis[i]);
-            let radius = b.exact(&c.radius());
-            let er = radial.map(|x| x / radius);
-            let du = dot(axis, cross(q, derivative)) / radius.square();
+            // The radius itself scales only the area: the outward element
+            // `radius er` is the radial offset, so volume and moments read
+            // the radius's square, which a rational arc always has.
+            let radius_sq = b.exact(&c.radius_sq);
+            let du = dot(axis, cross(q, derivative)) / radius_sq;
             let origin = offset(&b, &c.origin, anchor);
-            let area = -radius * z * du;
-            let volume = -radius * (radius + dot(origin, er)) * z * du / b.k(3);
+            let area = b.exact(&c.radius()) * -(z * du);
+            let volume = -(radius_sq + dot(origin, radial)) * z * du / b.k(3);
             let moments = std::array::from_fn::<_, 3, _>(|i| {
-                let base = origin[i] + radius * er[i];
+                let base = origin[i] + radial[i];
                 let primitive = base.square() * z
                     + base * axis[i] * z.square()
                     + axis[i].square() * z.square() * z / b.k(3);
-                -radius * er[i] * primitive * du / b.k(2)
+                -radial[i] * primitive * du / b.k(2)
             });
             [area, volume, moments[0], moments[1], moments[2]]
         }
@@ -277,12 +279,12 @@ fn second_moment<'a>(
             let q = displacement(b, &c.origin);
             let axis = unit(b, &c.axis);
             let z = dot(q, axis);
-            let radius = b.exact(&c.radius());
-            let er = std::array::from_fn(|k| (q[k] - z * axis[k]) / radius);
-            let du = dot(axis, cross(q, dq)) / radius.square();
+            let radius_sq = b.exact(&c.radius_sq);
+            let radial = std::array::from_fn(|k| q[k] - z * axis[k]);
+            let du = dot(axis, cross(q, dq)) / radius_sq;
             let origin = offset(b, &c.origin, anchor);
-            let base = std::array::from_fn(|k| origin[k] + radius * er[k]);
-            -radius * (radius + dot(origin, er)) * primitive(base, axis, z) * du / b.k(5)
+            let base = std::array::from_fn(|k| origin[k] + radial[k]);
+            -(radius_sq + dot(origin, radial)) * primitive(base, axis, z) * du / b.k(5)
         }
         Surface::EllipticCylinder(c) => {
             let q = displacement(b, &c.origin);
@@ -442,11 +444,11 @@ fn face_centroid(
             let z = dot(q, axis);
             let radius = b.exact(&c.radius());
             let radial = std::array::from_fn::<_, 3, _>(|i| q[i] - z * axis[i]);
-            let du = dot(axis, cross(q, dq)) / radius.square();
+            let du = dot(axis, cross(q, dq)) / b.exact(&c.radius_sq);
             let origin = offset(b, &c.origin, anchor);
-            let area = -radius * z * du;
+            let area = radius * -(z * du);
             let moments = std::array::from_fn::<_, 3, _>(|i| {
-                -radius * ((origin[i] + radial[i]) * z + axis[i] * z.square() / b.k(2)) * du
+                radius * -(((origin[i] + radial[i]) * z + axis[i] * z.square() / b.k(2)) * du)
             });
             [area, area, moments[0], moments[1], moments[2]]
         }

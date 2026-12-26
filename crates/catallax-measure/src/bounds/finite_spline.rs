@@ -1,10 +1,10 @@
 //! Bounded spline extrema and checked planar-cap boundary ownership.
 
 use super::{Accuracy, Budget, Extrema, spline};
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Ball, Decider, Refusal};
 use catallax_shapes::{Curve, SplineSupport, Surface};
 use catallax_topology::{
-    BezierExtrusionBand, BodyId, EdgeId, FaceId, Loop, Model, RationalPatchFace,
+    BezierExtrusionWall, BodyId, EdgeId, FaceId, Loop, Model, RationalPatchFace,
 };
 use std::collections::BTreeSet;
 
@@ -13,7 +13,7 @@ pub(super) fn edge(
     id: EdgeId,
     accuracy: &Accuracy,
     budget: &mut Budget,
-    dec: &Decider,
+    dec: &mut Decider,
 ) -> Result<Extrema, Refusal> {
     let Curve::BSpline(curve) = model.geom().curve(model.edge(id).curve) else {
         return Err(Refusal::new(
@@ -21,7 +21,38 @@ pub(super) fn edge(
             "a checked Bezier rail lost its polynomial curve",
         ));
     };
-    spline::curve_extrema(curve, curve.domain(), accuracy, budget, dec)
+    // A cut can stop the edge partway along its curve.
+    let mut ends = Vec::with_capacity(2);
+    for vertex in [model.edge(id).start, model.edge(id).end] {
+        let Some(vertex) = vertex else {
+            return spline::curve_extrema(curve, curve.domain(), accuracy, budget, dec);
+        };
+        let point = model.geom().position(model.vertex(vertex).point);
+        let at = curve.parameter_on(&point, dec)?.ok_or_else(|| {
+            Refusal::new(
+                "measure.unsupported-surface",
+                "a spline rail does not hold its own vertex",
+            )
+        })?;
+        ends.push(dec.enclose_budgeted_at(at.value(), budget.bits)?);
+    }
+    ends.sort_by_key(Ball::lo);
+    let [whole_lo, whole_hi] = curve.domain();
+    let outer = [
+        ends[0].lo().max(whole_lo.clone()),
+        ends[1].hi().min(whole_hi.clone()),
+    ];
+    let mut extrema = spline::curve_extrema(curve, outer.each_ref(), accuracy, budget, dec)?;
+    let inner = [ends[0].hi(), ends[1].lo()];
+    if inner != outer {
+        // The edge holds the inner range and lies in the outer one.
+        let held = spline::curve_extrema(curve, inner.each_ref(), accuracy, budget, dec)?;
+        for axis in 0..3 {
+            extrema.min[axis].hi = held.min[axis].hi.clone();
+            extrema.max[axis].lo = held.max[axis].lo.clone();
+        }
+    }
+    Ok(extrema)
 }
 
 pub(super) fn band(
@@ -31,15 +62,20 @@ pub(super) fn band(
     budget: &mut Budget,
     dec: &mut Decider,
 ) -> Result<Option<Extrema>, Refusal> {
-    let Some(band) = BezierExtrusionBand::of_face(model, face, dec)? else {
+    let Some(wall) = BezierExtrusionWall::of_face(model, face, dec)? else {
         return Ok(None);
     };
-    // Every coordinate is affine along a generator. Its minimum and maximum
-    // on the complete rectangular patch are attained on one of these rails.
-    let [a, b] = band.rails();
-    let mut extrema = edge(model, a, accuracy, budget, dec)?;
-    extrema.merge(&edge(model, b, accuracy, budget, dec)?);
-    Ok(Some(extrema))
+    // Every coordinate is affine along a generator, so its minimum and maximum
+    // on the wall are attained on its rails.
+    let mut extrema: Option<Extrema> = None;
+    for step in wall.loops().iter().flatten().filter(|step| step.along == 0) {
+        let rail = edge(model, step.edge, accuracy, budget, dec)?;
+        match &mut extrema {
+            Some(extrema) => extrema.merge(&rail),
+            None => extrema = Some(rail),
+        }
+    }
+    Ok(extrema)
 }
 
 pub(super) fn rims(
@@ -69,13 +105,14 @@ pub(super) fn rims(
     for face in faces {
         match model.geom().surface(model.face(face).surface) {
             Surface::BSpline(SplineSupport::BezierExtrusion(_)) => {
-                let band = BezierExtrusionBand::of_face(model, face, dec)?.ok_or_else(|| {
+                let wall = BezierExtrusionWall::of_face(model, face, dec)?.ok_or_else(|| {
                     Refusal::new(
                         "measure.unsupported-surface",
-                        "a Bezier rim has no checked band",
+                        "a Bezier rim's wall is not bounded by rails and generators",
                     )
                 })?;
-                result.extend(band.rails());
+                let rails = wall.loops().iter().flatten().filter(|step| step.along == 0);
+                result.extend(rails.map(|step| step.edge));
             }
             Surface::BSpline(SplineSupport::RationalPatch(_)) => {
                 let checked = RationalPatchFace::of_face(model, face, dec)?.ok_or_else(|| {

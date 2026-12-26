@@ -670,12 +670,16 @@ impl Surface {
         let precision = u.precision().max(v.precision());
         let (origin, axis, reference) = self.definition_frame().ok_or_else(no_global_equation)?;
         let frame = math::frame(axis, reference, precision, dec)?;
-        let r = |x: &Real| dec.enclose_at(x, precision);
+        let r = |x: &Real| dec.ball_at(x, precision);
         let zero = || math::ball(&Rational::zero(), precision);
         let coefficients = match self {
             Self::Plane(_) => [u.clone(), v.clone(), zero()],
             Self::Cylinder(s) => {
-                let radius = r(&s.radius())?;
+                let radius = s.radius();
+                let radius = match radius.rational_ref() {
+                    Some(radius) => math::ball(radius, precision),
+                    None => r(&s.radius_sq)?.sqrt().expect("positive squared radius"),
+                };
                 [&radius * &u.cos(), &radius * &u.sin(), v.clone()]
             }
             Self::Cone(s) => {
@@ -706,7 +710,10 @@ impl Surface {
             ),
             &math::scale(&frame[2], &coefficients[2]),
         );
-        Ok(math::add(&math::point(origin, precision, dec)?, &offset))
+        Ok(math::add(
+            &math::read_point(origin, precision, dec)?,
+            &offset,
+        ))
     }
 
     /// Certified chart derivatives `[dS/du, dS/dv]`.

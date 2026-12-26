@@ -117,7 +117,7 @@ fn bend_recipe_builds_through_catallax_verify() {
         ("explicit", wrapper("1/100000"), 100_000_000),
         ("tight", wrapper("1/10000000"), 100_000_000),
         ("outside", outside, 100_000_000),
-        ("budget", problem, 300_000),
+        ("budget", problem, 60_000),
         ("lattice", lattice, 100_000_000),
     ];
     let mut child = bin_command!("catallax-verify")
@@ -968,7 +968,7 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
         json!({"format":"catallax-step/1","recipe":recipe}),
         json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"0.01"}),
     ] {
-        let response = answer_recipe(problem, &dir, 1_000_000);
+        let response = answer_recipe(problem, &dir, 250_000);
         assert_eq!(response["work"]["exhausted"], true, "{response}");
         assert_eq!(
             response["manifest"]["format"],
@@ -990,7 +990,7 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
         "fillet.unsupported-topology"
     );
     assert_eq!(strict["manifest"]["refusal"]["step"], "rim");
-    assert_eq!(strict["work"]["used"], 196_826);
+    assert_eq!(strict["work"]["used"], 161_182);
     assert!(strict["work"]["refunded"].as_u64().unwrap() > 0);
     assert!(
         strict["operation_log"]["operations"]
@@ -1654,11 +1654,11 @@ fn numerical_hole_fallback_reuses_the_prefix() {
         json!({"format":"catallax-numerical-step/1","tolerance_mm":"1e-7",
             "recipe":{"format":"catallax-import-recipe/1","recipe":recipe,"files":{(hash):source}}}),
         &attached_dir,
-        23_058,
+        10_695,
     );
     assert_eq!(attached["manifest"]["status"], "answered", "{attached}");
     assert_eq!(attached["manifest"]["result"]["faces"], 6);
-    assert_eq!(attached["work"]["used"], 23_058);
+    assert_eq!(attached["work"]["used"], 10_695);
     assert!(
         catallax_step::check_seams(&fs::read(attached_dir.join("answer.step")).unwrap()).is_ok()
     );

@@ -30,7 +30,7 @@ mod style;
 mod transform;
 mod wire;
 
-pub use bezier_extrusion::BezierExtrusionBand;
+pub use bezier_extrusion::{BezierExtrusionBand, BezierExtrusionWall, WallStep};
 pub use build::{block, block_in_frame, cone, cylinder, empty, sphere, torus};
 pub use entity::{
     Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Loop, LoopId, Lump,

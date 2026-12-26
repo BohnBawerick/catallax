@@ -11,13 +11,13 @@
 //!
 //! Everything runs in hardware intervals rounded outward: it charges no work,
 //! makes no decision and writes nothing. A point on or too near the boundary,
-//! or an edge on a curve other than a line or a B-spline, is left to the
-//! exact tests.
+//! or an edge on a curve that is no chain of rational arcs, is left to the exact
+//! tests.
 
 use super::{Box3, cross, dot, point, vector};
 use crate::region::Location;
-use catallax_numbers::{Interval, Rational};
-use catallax_shapes::{BSplineCurve, Curve, Point3, PointId, Surface};
+use catallax_numbers::{Interval, Rational, Real};
+use catallax_shapes::{BSplineCurve, Curve, Point3, PointId, Surface, Vector3};
 use catallax_topology::{FaceId, Loop, Model};
 
 /// Halvings of one Bezier span before the location is given up.
@@ -217,137 +217,201 @@ fn homogeneous(at: &Point3) -> [Interval; 4] {
 /// The first and last of the arcs that a point is not proved off, and
 /// whether every arc between them is one of those; `None` when the point is
 /// proved off them all.
-fn run(arcs: &[Facing], target: &Box3) -> Option<((usize, usize), bool)> {
+fn run(arcs: &[Arc], target: &Box3) -> Option<((usize, usize), bool)> {
     let held: Vec<usize> = (0..arcs.len())
-        .filter(|&i| !clear_of(&arcs[i].arc, target))
+        .filter(|&i| !clear_of(&arcs[i], target))
         .collect();
     let (&first, &last) = (held.first()?, held.last()?);
     Some(((first, last), last - first + 1 == held.len()))
 }
 
-/// Halves every arc in `range` that still faces `from`; `None` past the
-/// limits.
-fn split(arcs: &mut Vec<Facing>, (first, last): (usize, usize), from: &Box3) -> Option<()> {
-    let mut finer = Vec::with_capacity(arcs.len() + last - first + 1);
-    for (i, facing) in arcs.drain(..).enumerate() {
-        if i < first || i > last {
-            finer.push(facing);
-            continue;
-        }
-        if facing.arc.depth >= DEPTH {
-            return None;
-        }
-        cut_halves(facing.arc, from, &mut finer)?;
+/// Halves every arc in `range`; `None` past the limits.
+fn split(arcs: &mut Vec<Arc>, (first, last): (usize, usize)) -> Option<()> {
+    let halves: Vec<Arc> = arcs[first..=last].iter().flat_map(Arc::halves).collect();
+    if halves.iter().any(|arc| arc.depth > DEPTH) {
+        return None;
     }
-    *arcs = finer;
+    arcs.splice(first..=last, halves);
     (arcs.len() <= ARCS).then_some(())
 }
 
-fn cut_halves(arc: Arc, from: &Box3, out: &mut Vec<Facing>) -> Option<()> {
-    let [low, high] = arc.halves();
-    cut(low, from, out)?;
-    cut(high, from, out)
+/// The two runs of arcs that hold an edge's two ends, and whether every arc
+/// that is not between them has been left out.
+type Runs = ((usize, usize), (usize, usize), bool);
+
+/// Leaves out the arcs of a curve that lie past an edge's ends, where each end
+/// is in one run of arcs and the two runs are apart. `None` when every arc is
+/// proved off an end: it is not on this curve.
+fn keep(arcs: &mut Vec<Arc>, closed: &mut bool, [start, end]: [&Box3; 2]) -> Option<Runs> {
+    // A closed curve can start at any arc: one clear of both ends, so that
+    // no run of arcs goes over the seam.
+    if *closed
+        && let Some(first) = arcs
+            .iter()
+            .position(|arc| clear_of(arc, start) && clear_of(arc, end))
+    {
+        arcs.rotate_left(first);
+    }
+    let (first, whole_first) = run(arcs, start)?;
+    let (last, whole_last) = run(arcs, end)?;
+    if !(whole_first && whole_last && (first.1 < last.0 || (*closed && last.1 < first.0))) {
+        return Some((first, last, false));
+    }
+    let count = arcs.len();
+    arcs.rotate_left(first.0);
+    let last = (
+        (last.0 + count - first.0) % count,
+        (last.1 + count - first.0) % count,
+    );
+    arcs.truncate(last.1 + 1);
+    *closed = false;
+    Some(((0, first.1 - first.0), last, true))
 }
 
-/// The pieces of one B-spline edge from `from` to `to` along the curve's
-/// own direction, cut to face the query point.
-fn spline_pieces(
+/// Halves both runs, the later first so the earlier keeps its place; runs that
+/// overlap are halved once as one.
+fn halve(arcs: &mut Vec<Arc>, first: (usize, usize), last: (usize, usize)) -> Option<()> {
+    let (low, high) = if first.0 <= last.0 {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    if high.0 <= low.1 {
+        split(arcs, (low.0, low.1.max(high.1)))
+    } else {
+        split(arcs, high)?;
+        split(arcs, low)
+    }
+}
+
+/// A whole circle or ellipse as four rational quadratic arcs, a quarter turn
+/// each, in its own direction from its seam (Piegl and Tiller, "The NURBS
+/// Book", section 7.3: the middle weight is the cosine of half the turn).
+fn quarters(
+    center: &Point3,
+    normal: &Vector3,
+    major: (&Vector3, &Real),
+    minor: &Real,
+) -> Option<Vec<Arc>> {
+    let (center, normal, along) = (point(center), vector(normal), vector(major.0));
+    let across = cross(normal, along);
+    let axis = |way: Box3, length_sq: &Real| -> Option<Box3> {
+        let square = dot(way, way);
+        (square.lo() > 0.0).then_some(())?;
+        let length = length_sq.approx().sqrt()?;
+        let norm = square.sqrt()?;
+        // The reciprocal of a positive interval, rounded outward.
+        let unit = Interval::new((1.0 / norm.hi()).next_down(), (1.0 / norm.lo()).next_up())?;
+        Some(way.map(|value| value * unit * length))
+    };
+    let (u, v) = (axis(along, major.1)?, axis(across, minor)?);
+    let half = Interval::point(0.5).expect("finite").sqrt()?;
+    let ways = [u, v, u.map(|x| -x), v.map(|x| -x)];
+    let ends = ways.map(|way| -> [Interval; 4] {
+        [
+            center[0] + way[0],
+            center[1] + way[1],
+            center[2] + way[2],
+            one(),
+        ]
+    });
+    (0..4)
+        .map(|turn| {
+            let next = (turn + 1) % 4;
+            let corner: Box3 = std::array::from_fn(|k| center[k] + ways[turn][k] + ways[next][k]);
+            Arc::new(vec![
+                ends[turn],
+                [corner[0] * half, corner[1] * half, corner[2] * half, half],
+                ends[next],
+            ])
+        })
+        .collect()
+}
+
+/// The rational arcs of a finite curve in its own direction, and whether it
+/// closes on itself. `None` for a curve that is no chain of them.
+fn chain(curve: &Curve) -> Option<(Vec<Arc>, bool)> {
+    Some(match curve {
+        Curve::BSpline(curve) => (spans(curve)?, curve.is_closed() == Some(true)),
+        Curve::Circle(c) => (
+            quarters(
+                &c.center,
+                &c.normal,
+                (&c.ref_dir, &c.radius_sq),
+                &c.radius_sq,
+            )?,
+            true,
+        ),
+        Curve::Ellipse(e) => (
+            quarters(
+                &e.center,
+                &e.normal,
+                (&e.major_dir, &e.major_sq),
+                &e.minor_sq,
+            )?,
+            true,
+        ),
+        _ => return None,
+    })
+}
+
+/// The pieces of one curved edge from `from` to `to` along the curve's
+/// own direction, cut to face the query point. The rest of the curve is left
+/// out first, so the query may lie on it.
+fn curved_pieces(
     model: &Model,
-    curve: &BSplineCurve,
+    (mut arcs, mut closed): (Vec<Arc>, bool),
     ends: (Option<PointId>, Option<PointId>),
     query: &Box3,
     pieces: &mut Vec<Piece>,
 ) -> Option<()> {
-    let mut arcs = Vec::new();
-    for arc in spans(curve)? {
-        cut(arc, query, &mut arcs)?;
-    }
-    let whole = |arcs: &[Facing], pieces: &mut Vec<Piece>| {
-        for facing in arcs {
-            pieces.push(Piece {
-                toward: facing.toward,
-                ends: [facing.arc.start(), facing.arc.end()],
-            });
+    let mut whole = |arcs: &[Arc]| -> Option<()> {
+        let mut cuts = Vec::new();
+        for arc in arcs {
+            cut(arc.clone(), query, &mut cuts)?;
         }
+        pieces.extend(cuts.iter().map(|facing| Piece {
+            toward: facing.toward,
+            ends: [facing.arc.start(), facing.arc.end()],
+        }));
+        Some(())
     };
     let (from, to) = match ends {
-        (None, None) => {
-            // A ring walks its whole closed curve.
-            whole(&arcs, pieces);
-            return Some(());
-        }
+        // A ring walks its whole closed curve.
+        (None, None) => return whole(&arcs),
         (Some(from), Some(to)) => (from, to),
         _ => return None,
     };
-    let closed = curve.is_closed() == Some(true);
     if from == to {
-        if !closed {
-            return None;
-        }
-        whole(&arcs, pieces);
-        return Some(());
+        return if closed { whole(&arcs) } else { None };
     }
     let start = homogeneous(&model.geom().position(from));
     let end = homogeneous(&model.geom().position(to));
     let boxed = |at: &[Interval; 4]| -> Box3 { [at[0], at[1], at[2]] };
     // Halve the arcs near each end until each end lies in one run of arcs
     // that faces the query point as a whole, and the two runs are apart.
-    let mut placed = None;
     for _ in 0..PLACING {
-        // An end that every arc is proved off is not on this curve.
-        let (first, whole_first) = run(&arcs, &boxed(&start))?;
-        let (last, whole_last) = run(&arcs, &boxed(&end))?;
-        let union = |range: (usize, usize)| -> Vec<&Arc> {
-            arcs[range.0..=range.1]
-                .iter()
-                .map(|facing| &facing.arc)
-                .collect()
-        };
-        let apart = first.1 < last.0 || (closed && last.1 < first.0);
-        if whole_first
-            && whole_last
-            && apart
-            && let (Some(head), Some(tail)) =
-                (facing(&union(first), query), facing(&union(last), query))
-        {
-            placed = Some((first, last, head, tail));
-            break;
+        let (first, last, kept) = keep(&mut arcs, &mut closed, [&boxed(&start), &boxed(&end)])?;
+        if kept {
+            let facing = |range: (usize, usize)| {
+                facing(&arcs[range.0..=range.1].iter().collect::<Vec<_>>(), query)
+            };
+            if let (Some(head), Some(tail)) = (facing(first), facing(last)) {
+                whole(&arcs[first.1 + 1..last.0])?;
+                pieces.push(Piece {
+                    toward: head,
+                    ends: [start, arcs[first.1].end()],
+                });
+                pieces.push(Piece {
+                    toward: tail,
+                    ends: [arcs[last.0].start(), end],
+                });
+                return Some(());
+            }
         }
-        // Halve both runs, the later first so the earlier keeps its place;
-        // runs that overlap are halved once as one.
-        let (low, high) = if first.0 <= last.0 {
-            (first, last)
-        } else {
-            (last, first)
-        };
-        if high.0 <= low.1 {
-            split(&mut arcs, (low.0, low.1.max(high.1)), query)?;
-        } else {
-            split(&mut arcs, high, query)?;
-            split(&mut arcs, low, query)?;
-        }
+        halve(&mut arcs, first, last)?;
     }
-    let (first, last, head, tail) = placed?;
-    pieces.push(Piece {
-        toward: head,
-        ends: [start, arcs[first.1].arc.end()],
-    });
-    let middle: Vec<usize> = if first.1 < last.0 {
-        (first.1 + 1..last.0).collect()
-    } else {
-        (first.1 + 1..arcs.len()).chain(0..last.0).collect()
-    };
-    for i in middle {
-        pieces.push(Piece {
-            toward: arcs[i].toward,
-            ends: [arcs[i].arc.start(), arcs[i].arc.end()],
-        });
-    }
-    pieces.push(Piece {
-        toward: tail,
-        ends: [arcs[last.0].arc.start(), end],
-    });
-    Some(())
+    None
 }
 
 /// Whether a homogeneous point lies to the left of the line through `from`
@@ -392,8 +456,8 @@ fn parity(pieces: &[Piece], from: &Box3, along: &Box3, normal: &Box3) -> Option<
 }
 
 /// The location of `at` in a planar face that has at least one B-spline
-/// edge and only line and B-spline edges, from control hulls alone. `None`
-/// leaves the point to the exact tests.
+/// edge, from control hulls alone. A circle and an ellipse are chains of
+/// rational arcs like any other. `None` leaves the point to the exact tests.
 pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Option<Location> {
     let f = model.face(face);
     let Surface::Plane(plane) = model.geom().surface(f.surface) else {
@@ -440,14 +504,18 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
                         });
                     }
                 }
-                Curve::BSpline(curve) => {
-                    if curve.controls().any(|control| off(&point(control))) {
+                curve => {
+                    let (arcs, closed) = chain(curve)?;
+                    let leaves = |at: &[Interval; 4]| {
+                        let offset = std::array::from_fn(|k| at[k] - origin[k] * at[3]);
+                        !dot(offset, normal).contains_zero()
+                    };
+                    if arcs.iter().flat_map(|arc| &arc.controls).any(leaves) {
                         return None;
                     }
-                    spline = true;
-                    spline_pieces(model, curve, ends, &query, &mut pieces)?;
+                    spline |= matches!(curve, Curve::BSpline(_));
+                    curved_pieces(model, (arcs, closed), ends, &query, &mut pieces)?;
                 }
-                _ => return None,
             }
         }
     }
@@ -471,6 +539,11 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
         for j in i + 1..axes.len() {
             directions.push(std::array::from_fn(|k| axes[i][k] + axes[j][k]));
             directions.push(std::array::from_fn(|k| axes[i][k] - axes[j][k]));
+            // Two skew ways, for a point on an outline's line of symmetry.
+            for skew in [0.3125, -0.6875] {
+                let skew = Interval::point(skew).expect("finite");
+                directions.push(std::array::from_fn(|k| axes[i][k] + axes[j][k] * skew));
+            }
         }
     }
     for along in directions {
@@ -485,7 +558,8 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
     None
 }
 
-/// Whether a planar B-spline curve is proved to meet the straight path from
+/// Whether a planar curve of rational arcs, or the stretch of it between `ends`
+/// in its own direction, is proved to meet the straight path from
 /// `p` to `q` nowhere, or, when `own` holds, only at `p`, which the path
 /// starts on and the curve crosses there.
 ///
@@ -497,16 +571,28 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
 /// its own curve the path's start lies in the one run of arcs that are not
 /// clear; when that run is monotone one way, the start is all it shares with
 /// the line.
-pub(crate) fn spline_clears_path(
-    curve: &BSplineCurve,
+pub(crate) fn clears_path(
+    curve: &Curve,
     p: &Point3,
     q: &Point3,
-    normal: &catallax_shapes::Vector3,
+    normal: &Vector3,
+    ends: Option<[&Point3; 2]>,
     own: bool,
 ) -> bool {
-    let Some(arcs) = spans(curve) else {
+    let Some((mut arcs, mut closed)) = chain(curve) else {
         return false;
     };
+    // The path may well cross the rest of the curve. Whatever is not left out
+    // here only has to be cleared as well.
+    if let Some(ends) = ends {
+        let ends = ends.map(point);
+        for _ in 0..PLACING {
+            match keep(&mut arcs, &mut closed, ends.each_ref()) {
+                Some((first, last, false)) if halve(&mut arcs, first, last).is_some() => {}
+                _ => break,
+            }
+        }
+    }
     let from = point(p);
     let to = point(q);
     let normal = vector(normal);
@@ -571,8 +657,9 @@ pub(crate) fn spline_clears_path(
     if !own {
         return held.is_empty();
     }
+    // The path starts on another edge of this curve, and this one is clear.
     let Some(&(first, rising)) = held.first() else {
-        return false;
+        return true;
     };
     held.iter()
         .enumerate()
@@ -582,8 +669,8 @@ pub(crate) fn spline_clears_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_numbers::{Decider, Real};
-    use catallax_shapes::{Line, Plane, PointDef, Vector3};
+    use catallax_numbers::Decider;
+    use catallax_shapes::{Line, Plane, PointDef};
     use catallax_topology::{Coedge, Edge, Face, Sense, Vertex};
 
     fn point(x: &str, y: &str) -> Point3 {
@@ -607,8 +694,19 @@ mod tests {
         .unwrap()
     }
 
-    /// The quarter disc bounded by that arc and the two axes.
-    fn quarter_disc(model: &mut Model, dec: &mut Decider) -> FaceId {
+    /// The circle that arc is on, from its start.
+    fn round() -> Curve {
+        Curve::Circle(catallax_shapes::Circle {
+            center: point("0", "0"),
+            normal: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+            radius_sq: Real::from_i64(16),
+            ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+        })
+    }
+
+    /// The quarter disc bounded by that arc and the two axes. With `circular`
+    /// the arc is the circle's, and the axis after it is the spline.
+    fn quarter_disc(circular: bool, model: &mut Model, dec: &mut Decider) -> FaceId {
         let surface = model.geom_mut().add_surface(Surface::Plane(
             Plane::new(
                 point("0", "0"),
@@ -629,12 +727,25 @@ mod tests {
                 })
             })
             .collect();
+        let after = Line {
+            origin: corners[1].clone(),
+            dir: corners[2].minus(&corners[1]),
+        };
+        let [arc, after] = if circular {
+            let after = BSplineCurve::new(
+                1,
+                [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+                corners[1..].to_vec(),
+                vec![Real::one(); 2],
+                dec,
+            );
+            [round(), Curve::BSpline(after.unwrap())]
+        } else {
+            [Curve::BSpline(quarter(dec)), Curve::Line(after)]
+        };
         let curves = [
-            Curve::BSpline(quarter(dec)),
-            Curve::Line(Line {
-                origin: corners[1].clone(),
-                dir: corners[2].minus(&corners[1]),
-            }),
+            arc,
+            after,
             Curve::Line(Line {
                 origin: corners[2].clone(),
                 dir: corners[0].minus(&corners[2]),
@@ -666,92 +777,112 @@ mod tests {
 
     #[test]
     fn hulls_place_points_as_the_exact_test_does_and_leave_the_boundary() {
-        let mut model = Model::new();
-        let mut dec = Decider::default();
-        let face = quarter_disc(&mut model, &mut dec);
-        for (x, y) in [
-            ("1", "1"),
-            ("2", "2"),
-            ("3", "3"),
-            ("5", "1"),
-            ("-1", "2"),
-            ("27/10", "29/10"),
-            ("28/10", "29/10"),
-        ] {
-            let at = point(x, y);
-            let found = planar_location(&model, face, &at)
-                .unwrap_or_else(|| panic!("({x}, {y}) was not placed"));
-            let id = model.geom_mut().add_point(PointDef::Explicit(at));
-            let exact = crate::fast_region::locate(&model, face, id, &mut dec);
-            if let Ok(Some(exact)) = exact {
-                assert_eq!(found, exact, "({x}, {y})");
+        for circular in [false, true] {
+            let mut model = Model::new();
+            let mut dec = Decider::default();
+            let face = quarter_disc(circular, &mut model, &mut dec);
+            for (x, y) in [
+                ("1", "1"),
+                ("2", "2"),
+                ("3", "3"),
+                ("5", "1"),
+                ("-1", "2"),
+                ("27/10", "29/10"),
+                ("28/10", "29/10"),
+            ] {
+                let at = point(x, y);
+                let found = planar_location(&model, face, &at)
+                    .unwrap_or_else(|| panic!("({x}, {y}) was not placed"));
+                let id = model.geom_mut().add_point(PointDef::Explicit(at));
+                let exact = crate::fast_region::locate(&model, face, id, &mut dec);
+                if let Ok(Some(exact)) = exact {
+                    assert_eq!(found, exact, "({x}, {y})");
+                }
+                let inside = {
+                    let [x, y] = [x, y].map(|v| Rational::parse(v).unwrap().to_f64_nearest());
+                    x > 0.0 && y > 0.0 && x * x + y * y < 16.0
+                };
+                let expected = if inside {
+                    Location::Inside
+                } else {
+                    Location::Outside
+                };
+                assert_eq!(found, expected, "({x}, {y})");
             }
-            let inside = {
-                let [x, y] = [x, y].map(|v| Rational::parse(v).unwrap().to_f64_nearest());
-                x > 0.0 && y > 0.0 && x * x + y * y < 16.0
-            };
-            let expected = if inside {
-                Location::Inside
-            } else {
-                Location::Outside
-            };
-            assert_eq!(found, expected, "({x}, {y})");
-        }
-        // A vertex, a point of the arc and a point of a line are left to the
-        // exact tests.
-        for (x, y) in [("4", "0"), ("12/5", "16/5"), ("0", "2")] {
-            assert_eq!(
-                planar_location(&model, face, &point(x, y)),
-                None,
-                "({x}, {y})"
-            );
+            // A vertex, a point of the arc and a point of a line are left to the
+            // exact tests.
+            for (x, y) in [("4", "0"), ("12/5", "16/5"), ("0", "2")] {
+                assert_eq!(
+                    planar_location(&model, face, &point(x, y)),
+                    None,
+                    "({x}, {y})"
+                );
+            }
         }
     }
 
     #[test]
     fn a_path_from_its_own_arc_clears_it_and_a_path_across_does_not() {
         let mut dec = Decider::default();
-        let arc = quarter(&mut dec);
-        let normal = Vector3::new(Real::zero(), Real::zero(), Real::one());
-        // From the arc's middle (12/5, 16/5) a short step toward the origin.
-        let start = point("12/5", "16/5");
-        assert!(spline_clears_path(
-            &arc,
-            &start,
-            &point("2", "3"),
-            &normal,
-            true
-        ));
-        // The same path does not clear a curve that merely passes its start.
-        assert!(!spline_clears_path(
-            &arc,
-            &start,
-            &point("2", "3"),
-            &normal,
-            false
-        ));
-        // A path across the arc meets it.
-        assert!(!spline_clears_path(
-            &arc,
-            &point("1", "1"),
-            &point("5", "5"),
-            &normal,
-            false
-        ));
-        // Paths wholly inside or wholly outside clear it.
-        assert!(spline_clears_path(
-            &arc,
-            &point("1", "1"),
-            &point("2", "1"),
-            &normal,
-            false
-        ));
-        assert!(spline_clears_path(
-            &arc,
-            &point("5", "5"),
-            &point("6", "5"),
-            &normal,
-            false
-        ));
+        for arc in [Curve::BSpline(quarter(&mut dec)), round()] {
+            let normal = Vector3::new(Real::zero(), Real::zero(), Real::one());
+            // From the arc's middle (12/5, 16/5) a short step toward the origin.
+            let start = point("12/5", "16/5");
+            assert!(clears_path(
+                &arc,
+                &start,
+                &point("2", "3"),
+                &normal,
+                None,
+                true
+            ));
+            // The same path does not clear a curve that merely passes its start.
+            assert!(!clears_path(
+                &arc,
+                &start,
+                &point("2", "3"),
+                &normal,
+                None,
+                false
+            ));
+            // A path across the arc meets it.
+            assert!(!clears_path(
+                &arc,
+                &point("1", "1"),
+                &point("5", "5"),
+                &normal,
+                None,
+                false
+            ));
+            // The same path clears a stretch of the curve that it goes past.
+            let ends = [&point("4", "0"), &point("3.2", "2.4")];
+            let past = [point("1", "1"), point("1", "6")];
+            assert!(!clears_path(&arc, &past[0], &past[1], &normal, None, false));
+            assert!(clears_path(
+                &arc,
+                &past[0],
+                &past[1],
+                &normal,
+                Some(ends),
+                false
+            ));
+            // Paths wholly inside or wholly outside clear it.
+            assert!(clears_path(
+                &arc,
+                &point("1", "1"),
+                &point("2", "1"),
+                &normal,
+                None,
+                false
+            ));
+            assert!(clears_path(
+                &arc,
+                &point("5", "5"),
+                &point("6", "5"),
+                &normal,
+                None,
+                false
+            ));
+        }
     }
 }

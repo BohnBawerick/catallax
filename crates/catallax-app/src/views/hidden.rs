@@ -62,7 +62,7 @@
 use std::f64::consts::{PI, TAU};
 
 use catallax_intersect::{
-    CurveForm, Cyclic, arc_point, curve_is_closed, cyclic_order, order_on_curve,
+    CurveForm, Cyclic, arc_point, curve_form, curve_is_closed, cyclic_order, order_on_curve,
 };
 use catallax_numbers::{
     Answer, BoundKind, Decider, Mark, MarkLog, Outcome, Rational, Real, Refusal, StrictOrder,
@@ -355,7 +355,7 @@ fn carrier(
     marks: &mut MarkLog,
     dec: &mut Decider,
 ) -> Result<Carrier, Refusal> {
-    match super::drawing::drawing_form(scratch, curve, dec)? {
+    match curve_form(scratch.geom(), curve, dec)? {
         CurveForm::Line { origin, dir } => {
             let geo = Geo::Line {
                 o: point64(&origin, floor, dec)?,

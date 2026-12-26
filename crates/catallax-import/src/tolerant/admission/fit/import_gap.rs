@@ -388,6 +388,7 @@ pub(super) struct SampledUse {
     /// The extent of the surface's charts in u and in v. A new copy of the
     /// use that leaves it is not kept.
     pub extent: [[Option<f64>; 2]; 2],
+    carrier: Arc<Binary64Carrier>,
 }
 
 /// The two copies of one edge use in the forms the checker reads, or why it
@@ -479,7 +480,7 @@ pub(super) fn sampled_use(
         }
         for control in spline.controls() {
             let uv = [rounded(&control.x, dec)?, rounded(&control.y, dec)?];
-            if !inside(&extent, uv) {
+            if !inside(&extent, surface64.placed(uv)) {
                 return Ok(Err("its u/v curve leaves the charts of its surface"));
             }
         }
@@ -523,9 +524,10 @@ pub(super) fn sampled_use(
         }
     }
     if let FileCopy::Straight(ends) = &file
-        && !ends
-            .iter()
-            .all(|uv| inside(&extent, uv.each_ref().map(Rational::to_f64_nearest)))
+        && !ends.iter().all(|uv| {
+            let uv = uv.each_ref().map(Rational::to_f64_nearest);
+            inside(&extent, surface64.placed(uv))
+        })
     {
         return Ok(Err("its u/v curve leaves the charts of its surface"));
     }
@@ -535,6 +537,7 @@ pub(super) fn sampled_use(
         file,
         parameters: [exact(range[0])?, exact(range[1])?],
         extent,
+        carrier: surface64,
     }))
 }
 
@@ -581,7 +584,7 @@ impl SampledUse {
                 let mut controls = Vec::with_capacity(next.curve.control_count());
                 for control in next.curve.controls() {
                     let uv = [rounded(&control.x, dec)?, rounded(&control.y, dec)?];
-                    if !inside(&self.extent, uv) {
+                    if !inside(&self.extent, self.carrier.placed(uv)) {
                         // The rule finished and counted its work before
                         // this copy was found unusable.
                         return Ok(Err(Unread {

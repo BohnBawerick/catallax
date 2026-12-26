@@ -330,28 +330,46 @@ pub(crate) fn turned(mut run: [f64; 2], forward: bool, turn: f64, least: f64) ->
 pub(crate) fn held(t: f64, [low, high]: [f64; 2]) -> f64 {
     t.max(low).min(high)
 }
+/// Two parameters of a curve that closes name one place where they are whole
+/// turns apart, however the file counts its turns. This gives the one inside
+/// `limits` that names the same place as `t`, or `t` itself where none does.
+/// One inside already stays as it is, and one that only rounding put past an
+/// end is that end.
+pub(crate) fn same_place([low, high]: [f64; 2], t: f64, turn: f64) -> f64 {
+    let point = ONE_POINT * turn;
+    if t >= low - point && t <= high + point {
+        return held(t, [low, high]);
+    }
+    let on = low + (t - low).rem_euclid(turn);
+    if on <= high + point {
+        on.min(high)
+    } else if low + turn - on <= point {
+        low
+    } else {
+        t
+    }
+}
 /// The parameter of a run that names the same place as `t`, or the run's
 /// nearer end.
 pub(crate) fn on_run([low, high]: [f64; 2], t: f64, turn: Option<f64>) -> f64 {
     let Some(turn) = turn else {
         return held(t, [low, high]);
     };
-    let t = low + (t - low).rem_euclid(turn);
-    if t - high > low + turn - t {
+    let on = same_place([low, high], t, turn);
+    if (low..=high).contains(&on) {
+        return on;
+    }
+    let past = low + (t - low).rem_euclid(turn);
+    if past - high > low + turn - past {
         low
     } else {
-        t.min(high)
+        high
     }
 }
 /// A parameter past an end of a closed curve's limits, as the one inside that
-/// names the same place. One that only rounding put past an end is that end.
+/// names the same place.
 pub(crate) fn over_the_start([low, high]: [f64; 2], t: f64) -> f64 {
-    let width = high - low;
-    if t < low - ONE_POINT * width || t > high + ONE_POINT * width {
-        low + (t - low).rem_euclid(width)
-    } else {
-        held(t, [low, high])
-    }
+    same_place([low, high], t, high - low)
 }
 
 /// What a curve's own parameter says of an edge on it.
@@ -455,6 +473,28 @@ mod tests {
             ] {
                 assert!(((run[1] - run[0]).abs() - TAU).abs() < 1e-9, "{run:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_parameter_is_found_on_whatever_turn_it_is_written() {
+        // An arc over zero, as a trim from below zero is read, and arcs that
+        // start and end exactly there.
+        for arc in [[TAU - 1.77, TAU + 1.77], [0.0, 1.3], [TAU - 1.3, TAU]] {
+            for part in 0..=8 {
+                let t = arc[0] + (arc[1] - arc[0]) * f64::from(part) / 8.0;
+                assert_eq!(same_place(arc, t, TAU), t);
+                for turns in [-3.0, -1.0, 1.0, 4.0] {
+                    let found = same_place(arc, t + turns * TAU, TAU);
+                    assert!((found - t).abs() < 1e-14, "{arc:?} {t} {turns}: {found}");
+                }
+            }
+            // A place the arc does not have stays as it is written, and a run
+            // is nearest to it at one of its ends.
+            let off = arc[1] + 0.25;
+            assert_eq!(same_place(arc, off, TAU), off);
+            assert_eq!(on_run(arc, off - TAU, Some(TAU)), arc[1]);
+            assert_eq!(on_run(arc, arc[0] - 0.25, Some(TAU)), arc[0]);
         }
     }
 

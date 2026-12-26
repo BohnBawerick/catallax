@@ -151,6 +151,9 @@ struct Carrier {
     limits: Vec<Limits>,
     dimension: usize,
     period: f64,
+    /// What each parameter runs over, over all the charts, where it ends.
+    spans: [Option<[f64; 2]>; 2],
+    arcs: Arcs,
     /// Each chart's display form, made for the first sample taken on it: a
     /// spline has a chart for every patch, and a face may lie on few of them.
     display: Option<Vec<OnceLock<Box<DisplayChart>>>>,
@@ -258,6 +261,19 @@ pub(crate) fn sample_station([start, end]: [f64; 2], station: usize, stations: u
     rules::held(parameter, [start.min(end), start.max(end)])
 }
 
+/// The part of a whole turn each parameter has, where a trim leaves less of it.
+type Arcs = [Option<[f64; 2]>; 2];
+
+/// Parameters on the turn the arcs are read on ([`rules::same_place`]).
+fn on_arcs(mut parameters: [f64; 2], arcs: &Arcs, turn: f64) -> [f64; 2] {
+    for (parameter, arc) in parameters.iter_mut().zip(arcs) {
+        if let Some(arc) = arc {
+            *parameter = rules::same_place(*arc, *parameter, turn);
+        }
+    }
+    parameters
+}
+
 impl Carrier {
     fn new(
         source: EntityId,
@@ -285,16 +301,29 @@ impl Carrier {
         if !period.is_finite() || period <= 0.0 {
             return Err(broken("source angle unit is not finite and positive"));
         }
+        let limits: Vec<Limits> = charts.iter().map(Limits::of).collect();
         Ok(Self {
             source,
             filters: Filters {
                 charts: charts.iter().map(|_| OnceLock::new()).collect(),
                 ..Filters::default()
             },
-            limits: charts.iter().map(Limits::of).collect(),
+            spans: std::array::from_fn(|axis| {
+                limits
+                    .iter()
+                    .try_fold(
+                        [f64::INFINITY, f64::NEG_INFINITY],
+                        |[low, high], limits| match limits.bounds[axis] {
+                            [Some(from), Some(to)] => Some([low.min(from), high.max(to)]),
+                            _ => None,
+                        },
+                    )
+            }),
+            limits,
             charts,
             dimension,
             period,
+            arcs: [None; 2],
             display: None,
         })
     }
@@ -353,6 +382,8 @@ impl Carrier {
             limits: self.limits.clone(),
             dimension: self.dimension,
             period: self.period,
+            spans: self.spans,
+            arcs: self.arcs,
             filters: Filters::default(),
         })
     }
@@ -364,6 +395,7 @@ impl Carrier {
         {
             return Err(broken("native parameters are not finite"));
         }
+        let parameters = on_arcs(parameters, &self.arcs, self.period);
         let chart = self
             .limits
             .iter()
@@ -386,6 +418,7 @@ impl Carrier {
         if let Ok(location) = self.location(parameters) {
             return Ok(location);
         }
+        let parameters = on_arcs(parameters, &self.arcs, self.period);
         let canonical = std::array::from_fn(|axis| {
             periods[axis].map_or(parameters[axis], |period| {
                 parameters[axis].rem_euclid(period)
@@ -1348,15 +1381,12 @@ impl NativeSurface {
         let charts = source
             .surface_charts(entity, length_mm, angles.clone(), dec)
             .map_err(mapped)?;
-        let carrier = Carrier::new(entity, charts, 2, CoordinateSpace::Millimetres, &angles)?;
+        let mut carrier = Carrier::new(entity, charts, 2, CoordinateSpace::Millimetres, &angles)?;
         let (periodic, back) = surface_periodic_axes(source, entity, dec)?;
         // An arc's sweep turns no further than the arc.
-        let unlimited = |axis: usize| {
-            let mut charts = carrier.charts.iter();
-            charts.all(|chart| chart.domain()[axis].iter().all(Option::is_none))
-        };
+        carrier.arcs = std::array::from_fn(|axis| carrier.spans[axis].filter(|_| periodic[axis]));
         let periods = std::array::from_fn(|axis| {
-            (periodic[axis] && unlimited(axis)).then_some(carrier.period)
+            (periodic[axis] && carrier.arcs[axis].is_none()).then_some(carrier.period)
         });
         let family =
             FamilySeeds::from_source(source, entity, length_mm, &angles, dec).map_err(mapped)?;
@@ -1403,13 +1433,48 @@ impl NativeSurface {
     pub fn periods(&self) -> [Option<f64>; 2] {
         self.1
     }
+    /// A whole turn of each parameter that counts angles, also where the
+    /// surface has only part of it.
+    pub(crate) fn turns(&self) -> [Option<f64>; 2] {
+        std::array::from_fn(|axis| self.1[axis].or(self.0.arcs[axis].map(|_| self.0.period)))
+    }
+    /// The limits of each parameter that counts no angles, if it ends.
+    pub(crate) fn unturned_limits(&self) -> [Option<[f64; 2]>; 2] {
+        let turns = self.turns();
+        std::array::from_fn(|axis| self.0.spans[axis].filter(|_| turns[axis].is_none()))
+    }
+    /// Whether the surface ends where it starts along a parameter with limits.
+    pub(crate) fn closes(&self, axis: usize, dec: &mut Decider) -> Result<bool, Error> {
+        let Some(ends) = self.0.spans[axis] else {
+            return Ok(false);
+        };
+        let across = self.0.spans[1 - axis].unwrap_or([0.0, 1.0]);
+        for part in 0..=4 {
+            let mut at = [sample_station(across, part, 4); 2];
+            let mut points = Vec::with_capacity(2);
+            for end in ends {
+                at[axis] = end;
+                points.push(self.sample(self.location(at)?, dec)?);
+            }
+            let slack = points[0].uncertainty_mm + points[1].uncertainty_mm;
+            if distance(points[0].point_mm, points[1].point_mm) > CLOSES_MM + slack {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     /// Keep equivalent periodic UV on one sheet. The first location uses the
-    /// native carrier's nonnegative angular branch.
-    pub fn align_parameters(
-        &self,
-        mut parameters: [f64; 2],
-        reference: Option<[f64; 2]>,
-    ) -> [f64; 2] {
+    /// native carrier's nonnegative angular branch. An arc has one sheet, and a
+    /// parameter that only rounding put past a limit is that limit.
+    pub fn align_parameters(&self, parameters: [f64; 2], reference: Option<[f64; 2]>) -> [f64; 2] {
+        let mut parameters = on_arcs(parameters, &self.0.arcs, self.0.period);
+        for (parameter, limits) in parameters.iter_mut().zip(self.unturned_limits()) {
+            let Some(limits) = limits else { continue };
+            let inside = rules::held(*parameter, limits);
+            if (inside - *parameter).abs() <= rules::ONE_POINT * (limits[1] - limits[0]) {
+                *parameter = inside;
+            }
+        }
         for axis in 0..2 {
             if let Some(period) = self.1[axis] {
                 parameters[axis] = match reference {
@@ -1765,16 +1830,7 @@ impl NativeCurve {
     }
     /// The parameters the curve has, over all its charts, if it ends.
     fn limits(&self) -> Option<[f64; 2]> {
-        self.0
-            .limits
-            .iter()
-            .try_fold(
-                [f64::INFINITY, f64::NEG_INFINITY],
-                |[low, high], limits| match limits.bounds[0] {
-                    [Some(from), Some(to)] => Some([low.min(from), high.max(to)]),
-                    _ => None,
-                },
-            )
+        self.0.spans[0]
     }
     /// A parameter past the limits as [`Self::finite_range`] gives one for an
     /// edge over the start of a curve that closes.
@@ -1976,6 +2032,8 @@ pub(crate) struct Binary64Carrier {
     domains: Vec<[[Option<f64>; 2]; 2]>,
     dimension: usize,
     periods: [Option<f64>; 2],
+    arcs: Arcs,
+    turn: f64,
 }
 
 impl Binary64Carrier {
@@ -2001,6 +2059,8 @@ impl Binary64Carrier {
             domains,
             dimension: carrier.dimension,
             periods,
+            arcs: carrier.arcs,
+            turn: carrier.period,
         })
     }
 
@@ -2012,6 +2072,11 @@ impl Binary64Carrier {
                     && domain[axis][1].is_none_or(|high| parameters[axis] <= high)
             })
         })
+    }
+
+    /// Parameters on the turn the surface's arcs are read on.
+    pub(crate) fn placed(&self, parameters: [f64; 2]) -> [f64; 2] {
+        on_arcs(parameters, &self.arcs, self.turn)
     }
 
     /// `parameters` moved inside one chart, and how far they moved.
@@ -2042,8 +2107,13 @@ impl Binary64Carrier {
         {
             return unplaced;
         }
-        let mut at = parameters;
+        let mut at = self.placed(parameters);
         let mut radii = [0.0; 2];
+        for (axis, radius) in radii.iter_mut().enumerate() {
+            if at[axis].to_bits() != parameters[axis].to_bits() {
+                *radius = 16.0 * f64::EPSILON * (parameters[axis].abs() + self.turn);
+            }
+        }
         let mut chart = self.holding(at);
         if chart.is_none() {
             for axis in 0..self.dimension {

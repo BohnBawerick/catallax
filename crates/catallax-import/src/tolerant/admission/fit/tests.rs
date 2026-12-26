@@ -31,7 +31,7 @@ fn pcurve_chart_and_unusable_hints_preserve_native_continuation_and_budget() {
     ));
     let continuation = surface.location([0.75, 0.0]).unwrap();
     let previous = Some(continuation);
-    let later = pcurve_seed(&surface, Some(&curve), 1.5, previous, &mut dec)
+    let later = pcurve_seed(&surface, Some(&curve), [None; 2], 1.5, previous, &mut dec)
         .unwrap()
         .unwrap();
     let point = surface.sample(later, &mut dec).unwrap().point_mm;
@@ -40,7 +40,15 @@ fn pcurve_chart_and_unusable_hints_preserve_native_continuation_and_budget() {
         "later spline span must not clamp to the first span endpoint"
     );
     for (curve, parameter) in [(&outside, 1.5), (&curve, 3.0)] {
-        let seed = pcurve_seed(&surface, Some(curve), parameter, previous, &mut dec).unwrap();
+        let seed = pcurve_seed(
+            &surface,
+            Some(curve),
+            [None; 2],
+            parameter,
+            previous,
+            &mut dec,
+        )
+        .unwrap();
         assert_eq!(
             seed.unwrap().parameters.map(f64::to_bits),
             continuation.parameters.map(f64::to_bits)
@@ -52,7 +60,7 @@ fn pcurve_chart_and_unusable_hints_preserve_native_continuation_and_budget() {
         );
     }
     let (result, work) = with_operation_budget(0, || {
-        pcurve_seed(&surface, Some(&curve), 1.5, previous, &mut dec)
+        pcurve_seed(&surface, Some(&curve), [None; 2], 1.5, previous, &mut dec)
     });
     assert!(crate::tolerant::native::control(&result.unwrap_err()));
     assert!(
@@ -70,7 +78,15 @@ fn optional_pcurve_compilation_preserves_fitting_and_control_refusals() {
     let surface = context.surface(14, &mut dec).unwrap();
     let continuation = surface.location([0.75, 0.0]).unwrap();
     let hint = context.pcurve(43, &mut dec).unwrap().map(FaceCopy::File);
-    let seed = pcurve_seed(&surface, hint.as_ref(), 1.5, Some(continuation), &mut dec).unwrap();
+    let seed = pcurve_seed(
+        &surface,
+        hint.as_ref(),
+        [None; 2],
+        1.5,
+        Some(continuation),
+        &mut dec,
+    )
+    .unwrap();
     assert_eq!(
         seed.unwrap().parameters.map(f64::to_bits),
         continuation.parameters.map(f64::to_bits)

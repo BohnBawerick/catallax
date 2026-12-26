@@ -1504,12 +1504,21 @@ Every file given out is judged. A body that no judged step made as it stands, su
 | Three rounded edges meet, all hollow or none | They end on the ball that touches all three faces. A bevelled corner ends in the curves the bevels share. |
 | A face is narrower than the strip | The strip goes over it, and the face is gone. |
 | A wall stands closer than the strip is wide | The strip goes round it, and the wall goes on down to the strip. |
+| A boss, a rib or a hole stands wholly within the strip's width | It stays, and its walls go on to the strip. |
 | The run ends at open air | The strip runs out over the end. |
 | The run ends at a wall | The strip ends on the wall. |
 | Neither, such as where the faces go on past the edge | The strip ends square to the edge, on a flat piece. |
 | A hollow lies behind the faces | The strip opens it. |
 
 The strips replace the part of the boundary that holds the edges, from contact curve to contact curve. Which part that is follows from the curves alone, however many faces it runs over. Where they do not close round one, no body comes out and the step refuses. Nothing looks for crossings of a strip with the faces it touches along its border, so each such pair is proved clear: away from the border the two do not meet, and beside it, within a quarter of the strip's size, the strip goes no deeper through the face than 0.0001 mm and the tolerance of its own edges. What is not proved is refused.
+
+**What a strip may change.** A strip takes away, or fills, only the wedge between itself and the two faces beside its edge. What lies wholly in the wedge goes with it: a dent shallower than the round cuts, or a bump lower than a hollow round fills. What stands on those faces and reaches out of the wedge stays: a boss on the face beside a rounded edge, a hole in the floor under a hollow round. SolidWorks calls this keeping features.
+
+The part of the two faces that goes is the floor of the wedge. The walk over the boundary that finds what goes never crosses a border of the floor where the next face leaves it on the far side from the wedge. Where such borders close round a foot, the body is closed under it for the time being by the piece of the floor inside. Once every strip of the step is in, a column from that piece towards the strip, between the walls carried on, is joined to the body, or cut out of it under a hollow round, as a Boolean. So the walls end on whatever strips, joints and corner balls lie under the foot.
+
+A wall is carried on straight only: along one direction in which every wall of the foot keeps its surface, as the walls of a drilled hole and of an extruded boss do. The step refuses with `fillet.radius-too-large` or `chamfer.tolerant-clearance`, and names the place, where the walls do not go on straight, as a cone's do not, where too little of the body lies past the strip, and where a later strip of the same step changes the face under the foot. It refuses with `tolerant.section` and the place where a wall on the floor runs on past the strip and the strip did not go round it, such as a boss that one strip goes round and the next covers.
+
+The result is then compared with the body before the step, by the boundary alone. A point of an old face that the result lacks, and a point of a new face, must lie in the wedge of a chosen edge: in the section of the edge nearest the point, no farther from the edge than the strip's contacts and a tenth more, on the wedge's side of both faces within 0.005 mm, and beyond the strip. Within one size of an end of the edge, and past it, the last is not asked: other strips, a ball or a flat piece end the strip there, and past an end the strip goes on along the edge's curve as far as it takes to leave the body. Any other change refuses with `tolerant.check` and the point. A face that both bodies have, on the same surface with the same edges, is not read. Every other face is read at up to four points inside and at the middle of each edge, taken on the face and placed with the tolerance stored on its edges, so the comparison is by points and proves nothing between them. `EditSolid::blended_within` asks the same of any body.
 
 An opened part with an exact model whose fillet or chamfer has no exact form goes on in the same way, with a stated tolerance. So do the steps after it.
 

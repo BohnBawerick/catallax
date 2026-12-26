@@ -122,6 +122,188 @@ pub(super) struct Side<'a> {
     pub ball: f64,
 }
 
+/// What the sections of an edge are made from: the edge's curve, its own two
+/// faces, the faces the contacts are on, and the size.
+#[derive(Clone, Copy)]
+pub(super) struct Bed<'a> {
+    curve: &'a Curve,
+    own: &'a [Support; 2],
+    on: &'a [Support; 2],
+    into: [f64; 2],
+    blend: Blend,
+    ball: f64,
+}
+
+/// The wedge of a stretch of an edge: what its sections are made from, kept by
+/// itself for as long as the body is judged.
+#[derive(Clone)]
+pub(super) struct Wedge {
+    curve: Arc<Curve>,
+    range: [f64; 2],
+    own: [Support; 2],
+    on: [Support; 2],
+    into: [f64; 2],
+    blend: Blend,
+    ball: f64,
+}
+
+impl Wedge {
+    pub fn of(stretch: &Stretch<'_>) -> Self {
+        let side = &stretch.side;
+        Self {
+            curve: Arc::clone(side.curve()),
+            range: stretch.range,
+            own: side.own.clone(),
+            on: side.on.clone(),
+            into: side.into,
+            blend: side.blend,
+            ball: side.ball,
+        }
+    }
+
+    fn bed(&self) -> Bed<'_> {
+        Bed {
+            curve: &self.curve,
+            own: &self.own,
+            on: &self.on,
+            into: self.into,
+            blend: self.blend,
+            ball: self.ball,
+        }
+    }
+
+    /// Whether a point is where the strip of this stretch may change the body:
+    /// between the strip and the two faces, as near as `tol`.
+    ///
+    /// The point is in the section nearest it. It is no farther from the edge
+    /// than the contacts are, and on the side of both faces that the wedge is
+    /// on: in the material under a round that takes some away, outside it
+    /// under one that adds. Away from the ends of the stretch it is also beyond
+    /// the strip. Near an end, strips of other edges, a ball or a flat piece
+    /// end this one. Past an end the strip goes on along the edge's curve
+    /// carried on, as far as it takes to leave the body or to meet the next
+    /// strip. There the strip's own section says nothing.
+    pub fn holds(&self, x: V, tol: f64) -> bool {
+        let bed = self.bed();
+        let [a, b] = self.range;
+        let speed = norm(spine(&self.curve, 0.5 * (a + b)).1).max(1e-12);
+        let size = self.blend.reach();
+        let mut best = (f64::MAX, a);
+        for k in 0..=4 {
+            let mut t = a + (b - a) * f64::from(k) / 4.0;
+            for _ in 0..30 {
+                let (o, d) = spine(&self.curve, t);
+                let step = dot(sub(x, o), d) / dot(d, d);
+                t += step;
+                if step.abs() * norm(d) < 1e-12 {
+                    break;
+                }
+            }
+            let gap = norm(sub(x, spine(&self.curve, t).0));
+            if gap < best.0 {
+                best = (gap, t);
+            }
+        }
+        let (gap, t) = best;
+        let Some(s) = bed.section(t).or_else(|| bed.section(t.clamp(a, b))) else {
+            return false;
+        };
+        let p = spine(&self.curve, t).0;
+        let wide = s.q.iter().map(|q| norm(sub(*q, p))).fold(0.0, f64::max);
+        if gap > 1.1 * wide + tol {
+            return false;
+        }
+        let side = |i: usize| {
+            [&self.own[i], &self.on[i]]
+                .iter()
+                .any(|face| self.ball * face.off(x).0 >= -tol)
+        };
+        if !side(0) || !side(1) {
+            return false;
+        }
+        let inner = size / speed;
+        if t < a + inner || t > b - inner {
+            return true;
+        }
+        match self.blend {
+            Blend::Round(r) => norm(sub(x, s.c)) >= r - tol,
+            Blend::Bevel(_) => {
+                let across = sub(s.q[1], s.q[0]);
+                let to = sub(p, s.q[0]);
+                let up = sub(to, mul(across, dot(to, across) / dot(across, across)));
+                unit(up).is_none_or(|up| dot(sub(x, s.q[0]), up) >= -tol)
+            }
+        }
+    }
+}
+
+impl Bed<'_> {
+    /// The direction from the edge into one of its faces.
+    fn inward(&self, i: usize, p: V, w: V) -> Option<V> {
+        unit(mul(cross(self.own[i].off(p).1, w), self.into[i]))
+    }
+
+    pub fn section(&self, t: f64) -> Option<Section> {
+        let (p, d) = spine(self.curve, t);
+        let w = unit(d)?;
+        match self.blend {
+            Blend::Round(r) => {
+                let n = [self.own[0].off(p).1, self.own[1].off(p).1];
+                let s = self.ball * r;
+                let mut c = along(p, add(n[0], n[1]), s / (1.0 + dot(n[0], n[1])).max(0.05));
+                for _ in 0..40 {
+                    let (a, b) = (self.on[0].off(c), self.on[1].off(c));
+                    let step = solve([a.1, b.1, w], [s - a.0, s - b.0, dot(w, sub(p, c))])?;
+                    c = add(c, step);
+                    if norm(step) < 1e-13 * (1.0 + r) {
+                        break;
+                    }
+                }
+                let (a, b) = (self.on[0].off(c), self.on[1].off(c));
+                if (a.0 - s).abs() > 1e-8 || (b.0 - s).abs() > 1e-8 {
+                    return None;
+                }
+                let q = [along(c, a.1, -s), along(c, b.1, -s)];
+                let toward = unit(sub(mid(q[0], q[1]), c))?;
+                Some(Section {
+                    q,
+                    c,
+                    m: along(c, toward, r),
+                })
+            }
+            Blend::Bevel(distances) => {
+                let mut q = [p; 2];
+                for i in 0..2 {
+                    let into = self.inward(i, p, w)?;
+                    let mut x = along(p, into, distances[i]);
+                    for _ in 0..40 {
+                        let (off, m) = self.on[i].off(x);
+                        let from = sub(x, p);
+                        let size = norm(from);
+                        let step = solve(
+                            [m, w, mul(from, 1.0 / size)],
+                            [-off, -dot(w, from), distances[i] - size],
+                        )?;
+                        x = add(x, step);
+                        if norm(step) < 1e-13 * (1.0 + distances[i]) {
+                            break;
+                        }
+                    }
+                    if self.on[i].off(x).0.abs() > 1e-8 || dot(sub(x, p), into) <= 0.0 {
+                        return None;
+                    }
+                    q[i] = x;
+                }
+                Some(Section {
+                    q,
+                    c: p,
+                    m: mid(q[0], q[1]),
+                })
+            }
+        }
+    }
+}
+
 /// A section square to the edge.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Section {
@@ -207,66 +389,22 @@ impl<'a> Side<'a> {
 
     /// The direction from the edge into one of its faces.
     fn inward(&self, i: usize, p: V, w: V) -> Option<V> {
-        unit(mul(cross(self.own[i].off(p).1, w), self.into[i]))
+        self.bed().inward(i, p, w)
     }
 
     pub fn section(&self, t: f64) -> Option<Section> {
-        let (p, d) = spine(self.curve(), t);
-        let w = unit(d)?;
-        match self.blend {
-            Blend::Round(r) => {
-                let n = [self.own[0].off(p).1, self.own[1].off(p).1];
-                let s = self.ball * r;
-                let mut c = along(p, add(n[0], n[1]), s / (1.0 + dot(n[0], n[1])).max(0.05));
-                for _ in 0..40 {
-                    let (a, b) = (self.on[0].off(c), self.on[1].off(c));
-                    let step = solve([a.1, b.1, w], [s - a.0, s - b.0, dot(w, sub(p, c))])?;
-                    c = add(c, step);
-                    if norm(step) < 1e-13 * (1.0 + r) {
-                        break;
-                    }
-                }
-                let (a, b) = (self.on[0].off(c), self.on[1].off(c));
-                if (a.0 - s).abs() > 1e-8 || (b.0 - s).abs() > 1e-8 {
-                    return None;
-                }
-                let q = [along(c, a.1, -s), along(c, b.1, -s)];
-                let toward = unit(sub(mid(q[0], q[1]), c))?;
-                Some(Section {
-                    q,
-                    c,
-                    m: along(c, toward, r),
-                })
-            }
-            Blend::Bevel(distances) => {
-                let mut q = [p; 2];
-                for i in 0..2 {
-                    let into = self.inward(i, p, w)?;
-                    let mut x = along(p, into, distances[i]);
-                    for _ in 0..40 {
-                        let (off, m) = self.on[i].off(x);
-                        let from = sub(x, p);
-                        let size = norm(from);
-                        let step = solve(
-                            [m, w, mul(from, 1.0 / size)],
-                            [-off, -dot(w, from), distances[i] - size],
-                        )?;
-                        x = add(x, step);
-                        if norm(step) < 1e-13 * (1.0 + distances[i]) {
-                            break;
-                        }
-                    }
-                    if self.on[i].off(x).0.abs() > 1e-8 || dot(sub(x, p), into) <= 0.0 {
-                        return None;
-                    }
-                    q[i] = x;
-                }
-                Some(Section {
-                    q,
-                    c: p,
-                    m: mid(q[0], q[1]),
-                })
-            }
+        self.bed().section(t)
+    }
+
+    /// What the sections of the edge are made from.
+    pub fn bed(&self) -> Bed<'_> {
+        Bed {
+            curve: self.curve(),
+            own: &self.own,
+            on: &self.on,
+            into: self.into,
+            blend: self.blend,
+            ball: self.ball,
         }
     }
 

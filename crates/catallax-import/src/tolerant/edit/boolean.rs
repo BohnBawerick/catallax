@@ -15,7 +15,7 @@ use catallax_numbers::{Decider, Refusal};
 use super::apart::{Border, meeting};
 use super::chart::{Chart, Side};
 use super::check;
-use super::geom::{Bounds, Curve, Surface, V, along, dist, dot, norm, sub};
+use super::geom::{Bounds, Curve, Surface, V, along, cross, dist, dot, mul, norm, sub, unit};
 use super::read::seams;
 use super::roots;
 use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
@@ -1900,8 +1900,9 @@ impl Sheet {
 
 /// What a sheet makes of a body.
 pub(super) enum Glued {
-    /// The body, and which of its faces are parts of the sheet's faces.
-    Done(Solid, Vec<(usize, usize)>),
+    /// The body, which of its faces are parts of the sheet's faces, and what
+    /// stands where the sheet took a face away.
+    Done(Solid, Vec<(usize, usize)>, Vec<Stand>),
     /// A border of the sheet stops inside the body, near a point.
     Short(V),
     /// The sheet meets a face beside it off their common border, or no proof
@@ -1913,6 +1914,21 @@ pub(super) enum Glued {
     Lost,
 }
 
+/// Something that stands on a face where a sheet took the face away from under
+/// it: a boss on the face beside a rounded edge, or a hole in the floor under a
+/// hollow round. The body is closed there by the piece of the face under its
+/// foot, until its walls are carried on to the sheet.
+pub(super) struct Stand {
+    /// The surface of the face it stands on.
+    pub surface: Arc<Surface>,
+    /// A curve of its foot, and a parameter of the foot on it.
+    pub curve: Arc<Curve>,
+    pub at: f64,
+    /// Whether the sheet added material over the face, and took none from
+    /// under it.
+    pub adds: bool,
+}
+
 /// Puts a sheet into a body's boundary in place of the part it cuts off.
 ///
 /// The sheet and the boundary are cut along each other as two bodies are. The
@@ -1921,6 +1937,14 @@ pub(super) enum Glued {
 /// tells by the way the sheet goes along it which side of it is dropped. So
 /// nothing depends on how many faces or corners the sheet runs over, and where
 /// the curves do not close round the dropped part, no solid comes out.
+///
+/// What is dropped is the wedge between the sheet and the faces beside the
+/// edges that go, and those faces are its other sides. The curves of the sheet
+/// do not say so: the foot of a boss on such a face is no curve of the sheet.
+/// So the part of those faces that goes is the floor, and a border of the
+/// floor where the next face leaves it on the far side from the wedge is never
+/// crossed. What stands beyond a boundary of such borders stays, and is
+/// returned. Such a border in a boundary of other borders too refuses.
 pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glued, Refusal> {
     let mut near = Vec::new();
     let Some(mut cuts) = cuts(body, &sheet.solid, Some(sheet), &mut near, dec)? else {
@@ -2042,13 +2066,48 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
             ),
         )
     };
+    // The part beyond a border that is no cut, how it leaves the part before
+    // it, above 0 where it rises on the side that part faces, and whether the
+    // two go on into each other without a crease.
+    let rise = |i: usize, d: Dart| -> Option<(usize, f64, bool)> {
+        if cut.contains(&d.piece) {
+            return None;
+        }
+        let j = *of_old.get(&back(d))?;
+        let piece = &cuts.work.pieces[d.piece];
+        let (p, way) = piece.curve.at(0.5 * (piece.range[0] + piece.range[1]));
+        let way = unit(if d.forward { way } else { mul(way, -1.0) })?;
+        let [a, b] = [i, j].map(|r| cuts.work.reads[0].normal(old[r].face, p));
+        let rise = dot(cross(way, b), a);
+        Some((j, rise, dot(a, b) > 0.0 && rise.abs() < 2e-3))
+    };
+    // The floor: the parts beside the edges that go, and those they go on into.
+    let mut floor = vec![false; old.len()];
+    let mut next = stack.clone();
+    while let Some(i) = next.pop() {
+        if std::mem::replace(&mut floor[i], true) {
+            continue;
+        }
+        for d in old[i].loops.iter().flatten() {
+            if let Some((j, _, true)) = rise(i, *d) {
+                next.push(j);
+            }
+        }
+    }
+    let wedge = if sheet.adds { 1.0 } else { -1.0 };
+    let stands = |i: usize, d: Dart| {
+        floor[i]
+            && rise(i, d).is_some_and(|(j, rise, level)| !floor[j] && !level && rise * wedge < 0.0)
+    };
     while let Some(i) = stack.pop() {
         if std::mem::replace(&mut gone[i], true) {
             continue;
         }
         for d in old[i].loops.iter().flatten() {
             if !cut.contains(&d.piece) {
-                stack.extend(of_old.get(&back(*d)));
+                if !stands(i, *d) {
+                    stack.extend(of_old.get(&back(*d)));
+                }
                 continue;
             }
             // The sheet takes over the dropped part's side of the curve.
@@ -2085,6 +2144,51 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     if let Some(i) = (0..old.len()).find(|i| gone[*i] && kept[*i]) {
         let d = old[i].loops[0][0];
         return Err(clash(cuts.work.pieces[d.piece].middle()));
+    }
+    // What stands on the floor. A boundary of the floor that is its foot all
+    // round is closed by the piece of the floor's surface inside it.
+    let mut feet: Vec<Stand> = Vec::new();
+    let mut discs: Vec<Face> = Vec::new();
+    for i in (0..old.len()).filter(|i| gone[*i] && floor[*i]) {
+        for row in &old[i].loops {
+            let Some(first) = row.iter().find(|d| stands(i, **d)) else {
+                continue;
+            };
+            let whole = row
+                .iter()
+                .all(|d| stands(i, *d) && of_old.get(&back(*d)).is_some_and(|j| !gone[*j]));
+            if !whole {
+                let p = cuts.work.pieces[first.piece].middle();
+                return Err(refuse(
+                    "tolerant.section",
+                    format!(
+                        "a wall that stands where the strip goes, near ({:.4}, {:.4}, {:.4}), \
+                         runs on past the strip or into another wall",
+                        p[0], p[1], p[2]
+                    ),
+                ));
+            }
+            let face = &body.faces[old[i].face];
+            for row in simple_loops(row, &cuts.work.pieces) {
+                let piece = &cuts.work.pieces[row[0].piece];
+                feet.push(Stand {
+                    surface: Arc::clone(&face.surface),
+                    curve: Arc::clone(&piece.curve),
+                    at: 0.5 * (piece.range[0] + piece.range[1]),
+                    adds: sheet.adds,
+                });
+                let uses = row.iter().map(|d| Use {
+                    edge: d.piece,
+                    forward: d.forward,
+                });
+                discs.push(Face {
+                    same: !face.same,
+                    loops: vec![uses.collect()],
+                    points: Vec::new(),
+                    ..face.clone()
+                });
+            }
+        }
     }
     // A strip wider than one face of its edge takes that face away. One that
     // rests on neither is a cut and no round.
@@ -2150,6 +2254,11 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
             face.turn_over();
             part.faces.push(face);
         }
+        for disc in &discs {
+            let mut face = disc.clone();
+            face.turn_over();
+            part.faces.push(face);
+        }
         part.compact();
         let part = Read::new(&part, dec)?;
         for faces in &shells {
@@ -2181,8 +2290,10 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
         });
     }
     debug_assert_eq!(first + made.len(), out.faces.len());
+    out.faces
+        .extend(discs.into_iter().map(|disc| Face { body: own, ..disc }));
     finish(&mut out, dec)?;
-    Ok(Glued::Done(out, made))
+    Ok(Glued::Done(out, made, feet))
 }
 
 /// How far a curve two faces share may be from a corner on it. Off the

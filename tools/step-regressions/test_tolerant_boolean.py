@@ -165,6 +165,145 @@ def reference(source, kind, shapes):
     return total
 
 
+def describe(name, shape):
+    """Scratch only: the faces, wires and edges of a solid that are not valid, with the reasons."""
+    import sys
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE
+    from OCP.TopoDS import TopoDS
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Surface, BRepAdaptor_Curve2d
+    from OCP.BRepTools import BRepTools
+    an = BRepCheck_Analyzer(shape)
+
+    def cast(kind, sub):
+        for name in (kind + '_s', kind):
+            fn = getattr(TopoDS, name, None)
+            if fn is not None:
+                try:
+                    return fn(sub)
+                except Exception:
+                    pass
+        return sub
+
+    def why(sub, on=None):
+        try:
+            res = an.Result(sub)
+            if on is None:
+                return [str(s).split('.')[-1] for s in res.Status()]
+            res.InitContextIterator()
+            while res.MoreShapeInContext():
+                if res.ContextualShape().IsSame(on):
+                    return [str(s).split('.')[-1] for s in res.StatusOnShape()]
+                res.NextShapeInContext()
+        except Exception as x:
+            return ['?' + type(x).__name__ + ' ' + str(x)[:60]]
+        return []
+    print('RAWBAD', name, 'solid', why(shape), file=sys.stderr)
+    from OCP.TopAbs import TopAbs_SHELL, TopAbs_VERTEX, TopAbs_SOLID
+    from OCP.BRepCheck import BRepCheck_Shell, BRepCheck_Solid
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    sx = TopExp_Explorer(shape, TopAbs_SHELL)
+    n = 0
+    while sx.More():
+        sh = cast('Shell', sx.Current())
+        n += 1
+        chk = BRepCheck_Shell(sh)
+        try:
+            print('RAWBAD  shell', n, 'valid', an.IsValid(sh), 'closed', str(chk.Closed(False)).split('.')[-1],
+                  'orientation', str(chk.Orientation(False)).split('.')[-1], 'unorientable', chk.IsUnorientable(),
+                  'sets', chk.NbConnectedSet(), file=sys.stderr)
+        except Exception as x:
+            print('RAWBAD  shell', n, 'valid', an.IsValid(sh), 'check failed', type(x).__name__, str(x)[:80], file=sys.stderr)
+        sx.Next()
+    try:
+        so = TopExp_Explorer(shape, TopAbs_SOLID)
+        while so.More():
+            print('RAWBAD  solid valid', an.IsValid(so.Current()), file=sys.stderr)
+            so.Next()
+    except Exception as x:
+        print('RAWBAD  solid check failed', type(x).__name__, file=sys.stderr)
+    # Every edge with the faces that use it, and which way.
+    seen = []
+    fx = TopExp_Explorer(shape, TopAbs_FACE)
+    fk = 0
+    while fx.More():
+        fk += 1
+        ex2 = TopExp_Explorer(fx.Current(), TopAbs_EDGE)
+        while ex2.More():
+            cur = ex2.Current()
+            way = (fk, int(cur.Orientation()) ^ int(fx.Current().Orientation()))
+            for item in seen:
+                if item[0].IsSame(cur):
+                    item[1].append(way)
+                    break
+            else:
+                seen.append((cur, [way]))
+            ex2.Next()
+        fx.Next()
+    odd = 0
+    for i, (cur, ways) in enumerate(seen):
+        ed = cast('Edge', cur)
+        plus = sum(1 for _, w in ways if w == 0)
+        if len(ways) != 2 or plus != 1 or not an.IsValid(ed):
+            odd += 1
+            g = GProp_GProps()
+            BRepGProp.LinearProperties_s(ed, g)
+            c = g.CentreOfMass()
+            print('RAWBAD  edge', i, 'uses', ways, 'degenerate', BRep_Tool.Degenerated_s(ed), 'valid', an.IsValid(ed),
+                  'length %.5f centre (%.4f, %.4f, %.4f)' % (g.Mass(), c.X(), c.Y(), c.Z()), file=sys.stderr)
+    print('RAWBAD  edges', len(seen), 'odd', odd, file=sys.stderr)
+    vx = TopExp_Explorer(shape, TopAbs_VERTEX)
+    badv = 0
+    while vx.More():
+        if not an.IsValid(vx.Current()):
+            badv += 1
+            p = BRep_Tool.Pnt_s(cast('Vertex', vx.Current()))
+            if badv <= 12:
+                print('RAWBAD  vertex not valid (%.4f, %.4f, %.4f)' % (p.X(), p.Y(), p.Z()), file=sys.stderr)
+        vx.Next()
+    print('RAWBAD  vertices not valid', badv, file=sys.stderr)
+    ex = TopExp_Explorer(shape, TopAbs_FACE)
+    k = 0
+    while ex.More():
+        f = cast('Face', ex.Current())
+        k += 1
+        bad = not an.IsValid(f)
+        wires = []
+        wx = TopExp_Explorer(f, TopAbs_WIRE)
+        while wx.More():
+            w = wx.Current()
+            wbad = not an.IsValid(w)
+            rows = []
+            e = TopExp_Explorer(w, TopAbs_EDGE)
+            while e.More():
+                ed = cast('Edge', e.Current())
+                ebad = not an.IsValid(ed)
+                try:
+                    c2 = BRepAdaptor_Curve2d(ed, f)
+                    a, b = c2.FirstParameter(), c2.LastParameter()
+                    p, q = c2.Value(a), c2.Value(b)
+                    rows.append('%s%s%s (%.5f,%.5f)->(%.5f,%.5f) tol %.2e%s' % (
+                        'BAD ' if ebad else '', 'deg ' if BRep_Tool.Degenerated_s(ed) else '',
+                        'R' if int(ed.Orientation()) == 1 else 'F', p.X(), p.Y(), q.X(), q.Y(),
+                        BRep_Tool.Tolerance_s(ed), (' ' + ','.join(why(ed, f))) if ebad else ''))
+                except Exception as x:
+                    rows.append('no pcurve ' + type(x).__name__)
+                bad = bad or ebad
+                e.Next()
+            bad = bad or wbad
+            wires.append('RAWBAD     wire %s%s: %s' % ('BAD' if wbad else 'ok', (' ' + ','.join(why(w, f))) if wbad else '', ' | '.join(rows)))
+            wx.Next()
+        if bad:
+            u0, u1, v0, v1 = BRepTools.UVBounds_s(f)
+            print('RAWBAD  face', k, 'type', int(BRepAdaptor_Surface(f).GetType()), 'orientation', int(f.Orientation()),
+                  'uv [%.5f %.5f] x [%.5f %.5f]' % (u0, u1, v0, v1), ','.join(why(f)), file=sys.stderr)
+            for row in wires:
+                print(row, file=sys.stderr)
+        ex.Next()
+
+
 class TolerantBooleanTests(unittest.TestCase):
     def test_every_edit_of_the_rounded_pocket_reads_raw_as_the_expected_solid(self):
         with tempfile.TemporaryDirectory(prefix='catallax-tolerant-boolean-') as temporary:
@@ -181,6 +320,13 @@ class TolerantBooleanTests(unittest.TestCase):
             with self.subTest(case=name):
                 solid = raw_solid(directory / f'{name}.step')
                 solids[name] = solid
+                if not BRepCheck_Analyzer(solid).IsValid():
+                    try:
+                        describe(name, solid)
+                    except Exception:
+                        import traceback
+                        import sys
+                        print('RAWBAD describe failed', traceback.format_exc()[-600:], file=sys.stderr)
                 self.assertTrue(BRepCheck_Analyzer(solid).IsValid())
                 if source is not None:
                     expected = reference(solids[source], kind, shapes)

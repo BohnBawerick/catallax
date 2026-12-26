@@ -124,6 +124,10 @@ impl EditSolid {
         if solid.faces.is_empty() {
             return Err(refuse("tolerant.open", "the file holds no solid"));
         }
+        // A face with a pole is written in two, along lines through its
+        // poles that bound nothing. Opened, it is one face again, with the
+        // names of both.
+        outline::rejoin(&mut solid, true)?;
         // What a file holds is given, and a copy of it that is only moved
         // is judged by its motion.
         let copies = Some(vec![(std::sync::Arc::new(solid.clone()), STILL)]);

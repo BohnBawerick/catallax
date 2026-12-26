@@ -17,7 +17,6 @@
 //! to boundary or to a pole. This is the form OpenCASCADE's own Booleans
 //! write, and it needs nothing added by the reader.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
@@ -498,6 +497,16 @@ fn crossings(
                     }
                     let u = solid.faces_use(*row, x.at);
                     let e = &solid.edges[u.edge];
+                    // A step from a pole or to one is along the side of the
+                    // parameters that is the pole. The line ends at the pole
+                    // there, and crosses no boundary.
+                    if [x.t, y.t]
+                        .iter()
+                        .any(|t| shape.pole_at(e.curve.point(*t)).is_some())
+                    {
+                        i = j;
+                        continue;
+                    }
                     let read = |t: f64| {
                         let mut uv = raw(surface, shape, e.curve.point(t), Some(x.uv), e.tol);
                         for c in 0..2 {
@@ -564,6 +573,190 @@ impl Solid {
     }
 }
 
+/// The same surface turned about its axis, so that its first line, where
+/// the parameter that goes round is nothing, is where that parameter was
+/// "by". A patch has its first line where it is.
+fn turned_by(surface: &Surface, by: f64) -> Surface {
+    let (s, c) = libm::sincos(by);
+    let turn = |f: &super::geom::Frame| super::geom::Frame {
+        o: f.o,
+        x: super::geom::add(mul(f.x, c), mul(f.y, s)),
+        y: super::geom::add(mul(f.y, c), mul(f.x, -s)),
+        z: f.z,
+    };
+    match surface {
+        Surface::Sphere { f, r } => Surface::Sphere { f: turn(f), r: *r },
+        Surface::Cone { f, r, slope } => Surface::Cone {
+            f: turn(f),
+            r: *r,
+            slope: *slope,
+        },
+        // The angle of a turned curve is counted from the curve, so the
+        // curve is turned.
+        Surface::Revolution { curve, f, range } => {
+            let about = |v: V| {
+                let along = super::geom::dot(f.z, v);
+                super::geom::add(
+                    super::geom::add(mul(v, c), mul(super::geom::cross(f.z, v), s)),
+                    mul(f.z, along * (1.0 - c)),
+                )
+            };
+            let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(about);
+            let rows: [V; 3] = std::array::from_fn(|i| std::array::from_fn(|j| columns[j][i]));
+            let map = super::geom::Map {
+                rows,
+                shift: sub(f.o, about(f.o)),
+            };
+            Surface::Revolution {
+                curve: Box::new(map.curve(curve)),
+                f: turn(f),
+                range: *range,
+            }
+        }
+        _ => surface.clone(),
+    }
+}
+
+/// The line where parameter "way" of a face's surface is "value", as a plan:
+/// where it lies in the face, between which crossings and poles. "None" for
+/// a line that closes and lies outside the face.
+fn planned(
+    solid: &Solid,
+    read: &Read<'_>,
+    face: usize,
+    surface: &Arc<Surface>,
+    way: usize,
+    value: f64,
+    mut found: Vec<Crossing>,
+) -> Result<Option<Plan>, Refusal> {
+    let f = &solid.faces[face];
+    let shape = Shape::of(surface);
+    let other_turn = shape.periods[1 - way];
+    let anywhere = || {
+        let e = f
+            .loops
+            .iter()
+            .flatten()
+            .next()
+            .map(|u| &solid.edges[u.edge]);
+        e.map_or_else(|| surface.point([0.0, 0.0]), |e| e.curve.point(e.middle()))
+    };
+    // Along the line: from a pole or from nowhere, over the crossings, to
+    // a pole or to nowhere. Where the line closes, round to its start.
+    let at = |along: f64| {
+        let uv = if way == 0 {
+            [value, along]
+        } else {
+            [along, value]
+        };
+        surface.point(uv)
+    };
+    let base = found.iter().map(|c| c.along).fold(f64::INFINITY, f64::min);
+    if let Some(turn) = other_turn {
+        for c in &mut found {
+            c.along = base + (c.along - base).rem_euclid(turn);
+        }
+    }
+    let mut order: Vec<usize> = (0..found.len()).collect();
+    order.sort_by(|a, b| found[*a].along.total_cmp(&found[*b].along));
+    let poles: Vec<f64> = shape
+        .poles
+        .iter()
+        .filter(|(_, j, _)| *j == 1 - way)
+        .map(|(.., value)| *value)
+        .collect();
+    let mut stops: Vec<(f64, Option<usize>)> = Vec::new();
+    let least = order.first().map(|i| found[*i].along);
+    let most = order.last().map(|i| found[*i].along);
+    // The pole next below the lowest crossing and the one next above the
+    // highest. A line that meets no boundary runs from pole to pole.
+    let (below, above) = match (least, most) {
+        (Some(least), Some(most)) => (
+            poles
+                .iter()
+                .copied()
+                .filter(|p| *p < least)
+                .fold(f64::NEG_INFINITY, f64::max),
+            poles
+                .iter()
+                .copied()
+                .filter(|p| *p > most)
+                .fold(f64::INFINITY, f64::min),
+        ),
+        _ if poles.len() > 1 => (
+            poles.iter().copied().fold(f64::INFINITY, f64::min),
+            poles.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    };
+    if below.is_finite() {
+        stops.push((below, None));
+    }
+    stops.extend(order.iter().map(|i| (found[*i].along, Some(*i))));
+    if above.is_finite() {
+        stops.push((above, None));
+    }
+    let mut ring = false;
+    if let Some(turn) = other_turn {
+        match stops.first().copied() {
+            Some(first) => stops.push((first.0 + turn, first.1)),
+            None => ring = true,
+        }
+    }
+    let inside = |along: f64| -> Result<bool, Refusal> {
+        let p = at(along);
+        match read.place(face, p, JOIN) {
+            Place::In => Ok(true),
+            Place::Out => Ok(false),
+            Place::On(_) => Err(untraced(
+                "a line across a closed face runs along a boundary of it",
+                p,
+            )),
+        }
+    };
+    let mut stretches = Vec::new();
+    if ring {
+        if !inside(0.0)? {
+            return Ok(None);
+        }
+    } else if stops.len() < 2 {
+        // The line meets no boundary and ends nowhere: it is in the face
+        // or out of it for all its length, and a face it is out of is
+        // cut by another.
+        return Err(untraced(
+            "a line across a closed face meets none of its boundaries",
+            anywhere(),
+        ));
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b.0 - a.0 <= 1e-12 * (1.0 + a.0.abs()) {
+            continue;
+        }
+        if inside(0.5 * (a.0 + b.0))? {
+            stretches.push(Stretch {
+                range: [a.0, b.0],
+                ends: [a.1, b.1],
+            });
+        }
+    }
+    if stretches.is_empty() && !ring {
+        return Err(untraced(
+            "a line across a closed face lies outside it",
+            anywhere(),
+        ));
+    }
+    Ok(Some(Plan {
+        face,
+        surface: Arc::clone(surface),
+        way,
+        value,
+        crossings: found,
+        stretches,
+        ring,
+    }))
+}
+
 /// The lines to cut the faces of a solid open along, one way of the
 /// parameters.
 fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refusal> {
@@ -615,7 +808,6 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         if !round && f.loops.is_empty() && !f.points.is_empty() && shape.poles.is_empty() {
             continue;
         }
-        let other_turn = shape.periods[1 - way];
         // A patch is cut along its own border, which no edge crosses. Any
         // other surface along a line that is clear of its corners.
         let values: Vec<f64> = match &*surface {
@@ -625,7 +817,7 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 .collect(),
         };
         let mut chosen: Option<(f64, Vec<Crossing>)> = None;
-        for value in values {
+        for value in values.iter().copied() {
             let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
                 continue;
             };
@@ -643,164 +835,73 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 anywhere(),
             ));
         };
-        // The line as a plan: where it lies in the face, between which
-        // crossings and poles.
-        let line = |value: f64, mut found: Vec<Crossing>| -> Result<Option<Plan>, Refusal> {
-            // Along the line: from a pole or from nowhere, over the crossings, to
-            // a pole or to nowhere. Where the line closes, round to its start.
-            let at = |along: f64| {
-                let uv = if way == 0 {
-                    [value, along]
-                } else {
-                    [along, value]
-                };
-                surface.point(uv)
-            };
-            let base = found.iter().map(|c| c.along).fold(f64::INFINITY, f64::min);
-            if let Some(turn) = other_turn {
-                for c in &mut found {
-                    c.along = base + (c.along - base).rem_euclid(turn);
-                }
-            }
-            let mut order: Vec<usize> = (0..found.len()).collect();
-            order.sort_by(|a, b| found[*a].along.total_cmp(&found[*b].along));
-            let poles: Vec<f64> = shape
-                .poles
-                .iter()
-                .filter(|(_, j, _)| *j == 1 - way)
-                .map(|(.., value)| *value)
-                .collect();
-            let mut stops: Vec<(f64, Option<usize>)> = Vec::new();
-            let least = order.first().map(|i| found[*i].along);
-            let most = order.last().map(|i| found[*i].along);
-            // The pole next below the lowest crossing and the one next above the
-            // highest. A line that meets no boundary runs from pole to pole.
-            let (below, above) = match (least, most) {
-                (Some(least), Some(most)) => (
-                    poles
-                        .iter()
-                        .copied()
-                        .filter(|p| *p < least)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    poles
-                        .iter()
-                        .copied()
-                        .filter(|p| *p > most)
-                        .fold(f64::INFINITY, f64::min),
-                ),
-                _ if poles.len() > 1 => (
-                    poles.iter().copied().fold(f64::INFINITY, f64::min),
-                    poles.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                ),
-                _ => (f64::NEG_INFINITY, f64::INFINITY),
-            };
-            if below.is_finite() {
-                stops.push((below, None));
-            }
-            stops.extend(order.iter().map(|i| (found[*i].along, Some(*i))));
-            if above.is_finite() {
-                stops.push((above, None));
-            }
-            let mut ring = false;
-            if let Some(turn) = other_turn {
-                match stops.first().copied() {
-                    Some(first) => stops.push((first.0 + turn, first.1)),
-                    None => ring = true,
-                }
-            }
-            let inside = |along: f64| -> Result<bool, Refusal> {
-                let p = at(along);
-                match read.place(face, p, JOIN) {
-                    Place::In => Ok(true),
-                    Place::Out => Ok(false),
-                    Place::On(_) => Err(untraced(
-                        "a line across a closed face runs along a boundary of it",
-                        p,
-                    )),
-                }
-            };
-            let mut stretches = Vec::new();
-            if ring {
-                if !inside(0.0)? {
-                    return Ok(None);
-                }
-            } else if stops.len() < 2 {
-                // The line meets no boundary and ends nowhere: it is in the face
-                // or out of it for all its length, and a face it is out of is
-                // cut by another.
-                return Err(untraced(
-                    "a line across a closed face meets none of its boundaries",
-                    anywhere(),
-                ));
-            }
-            for pair in stops.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                if b.0 - a.0 <= 1e-12 * (1.0 + a.0.abs()) {
-                    continue;
-                }
-                if inside(0.5 * (a.0 + b.0))? {
-                    stretches.push(Stretch {
-                        range: [a.0, b.0],
-                        ends: [a.1, b.1],
-                    });
-                }
-            }
-            if stretches.is_empty() && !ring {
-                return Err(untraced(
-                    "a line across a closed face lies outside it",
-                    anywhere(),
-                ));
-            }
-            Ok(Some(Plan {
-                face,
-                surface: Arc::clone(&surface),
-                way,
-                value,
-                crossings: found,
-                stretches,
-                ring,
-            }))
-        };
-        let Some(first) = line(value, found)? else {
+        let Some(first) = planned(solid, &read, face, &surface, way, value, found)? else {
             continue;
         };
         // A line that ends at a pole would be a seam there: one edge used
         // twice, with two curves in the parameters that a file does not tell
-        // apart, and at a pole a reader has nothing to tell them by. So the
-        // face is cut along two more lines, a third of a turn on and two
-        // thirds. The lines part it in three, each line is an edge of two
-        // parts, used once by each, and no part has a seam. Three and not
-        // two: along the side of the parameters that is the pole, a part
-        // then spans less than half a turn, and a reader that has only the
-        // two ends of that side takes the shorter way between them.
-        // OpenCASCADE took the other way for one of two halves.
+        // apart. Where a boundary leaves a pole a reader has nothing to put
+        // its curve by but the numbers of the file: OpenCASCADE moves a curve
+        // that lies outside the surface's own turn into it, and puts the
+        // next after it only where the two meet at a corner that is one
+        // place of the parameters. So a face with a pole is cut in two, along
+        // the surface's own first line and one about half a turn on. Each
+        // line is an edge of both parts, used once by each, no part has a
+        // seam, and each lies inside the surface's own turn. The surface is
+        // written turned about its axis, so that its first line is one that
+        // is clear of the face's corners.
         let polar = !first.ring
             && first
                 .stretches
                 .iter()
                 .any(|stretch| stretch.ends.iter().any(Option::is_none));
-        out.push(first);
-        if polar {
-            let low = match &*surface {
+        if !polar {
+            out.push(first);
+            continue;
+        }
+        let mut halves: Option<[Plan; 2]> = None;
+        for by in std::iter::once(value).chain(values.iter().copied()) {
+            let turned = Arc::new(turned_by(&surface, by));
+            let shape = Shape::of(&turned);
+            let paths: Vec<(usize, Flat)> = rows
+                .clone()
+                .zip(&f.loops)
+                .map(|(row, uses)| (row, flat(solid, &turned, f.same, uses, &shape)))
+                .collect();
+            let start = match &*turned {
                 Surface::Patch(patch) => patch.domain()[way][0],
                 _ => 0.0,
             };
-            for third in [1.0 / 3.0, 2.0 / 3.0] {
-                for off in [0.0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06] {
-                    let value = low + (value - low + (third + off) * turn).rem_euclid(turn);
-                    let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
-                        continue;
-                    };
+            let Some(found) = crossings(solid, &turned, &paths, &shape, way, start) else {
+                continue;
+            };
+            let Ok(Some(one)) = planned(solid, &read, face, &turned, way, start, found) else {
+                continue;
+            };
+            let other = [0.5, 0.45, 0.55, 0.4, 0.6, 0.35, 0.65, 0.3, 0.7]
+                .into_iter()
+                .find_map(|part| {
+                    let value = start + part * turn;
+                    let found = crossings(solid, &turned, &paths, &shape, way, value)?;
                     if found.iter().any(|c| c.corner.is_some()) {
-                        continue;
+                        return None;
                     }
-                    if let Ok(Some(next)) = line(value, found) {
-                        out.push(next);
-                        break;
-                    }
-                }
+                    planned(solid, &read, face, &turned, way, value, found)
+                        .ok()
+                        .flatten()
+                });
+            if let Some(other) = other {
+                halves = Some([one, other]);
+                break;
             }
         }
+        let Some(halves) = halves else {
+            return Err(untraced(
+                "no two lines across a face with a pole are clear of its boundaries",
+                anywhere(),
+            ));
+        };
+        out.extend(halves);
     }
     Ok(out)
 }
@@ -811,6 +912,14 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
 /// leave a corner along one direction, as two circles that touch do, are told
 /// apart at that distance, where they have parted.
 fn heading(solid: &Solid, n: V, u: Use, arrives: bool, reach: f64) -> Option<V> {
+    let (from, to) = beside(solid, u, arrives, reach);
+    let d = tangential(sub(to, from), n);
+    (norm(d) > 0.0).then_some(d)
+}
+
+/// The corner a use leaves, or the one it arrives at, and the first point of
+/// its edge that is "reach" from there.
+fn beside(solid: &Solid, u: Use, arrives: bool, reach: f64) -> (V, V) {
     let e = &solid.edges[u.edge];
     // The end of the edge that is at the corner on this use.
     let end = usize::from(u.forward == arrives);
@@ -827,8 +936,7 @@ fn heading(solid: &Solid, n: V, u: Use, arrives: bool, reach: f64) -> Option<V> 
             }
         }
     }
-    let d = tangential(sub(e.curve.point(high), from), n);
-    (norm(d) > 0.0).then_some(d)
+    (from, e.curve.point(high))
 }
 
 /// Whether two uses are of one line travelled both ways: one edge, or two
@@ -858,13 +966,20 @@ fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
 /// its departures by itself, so a boundary is what the corners make it and not
 /// what a step before happened to trace.
 ///
-/// At a pole the angle round the corner has no value on the surface, and a
-/// use is followed by the one "given" for it: a seam turns back there.
+/// At a pole the angle round the corner is the parameter that goes round:
+/// every use comes to the pole or leaves it at a value of that parameter,
+/// read a little way along its edge. A boundary goes along the side of the
+/// parameters that is the pole with the face on its left ("flat"), so after a
+/// use that arrives comes the use that leaves next that way. A line through
+/// the pole travelled both ways is turned back along last, as at any corner.
+/// Where the parameter does not close, a use is followed by the one "given"
+/// for it.
 fn walks(
     solid: &Solid,
     face: usize,
     uses: &[Use],
     given: &[usize],
+    surface: &Surface,
     shape: &Shape,
 ) -> Result<Vec<Vec<Use>>, Refusal> {
     let f = &solid.faces[face];
@@ -888,16 +1003,6 @@ fn walks(
             next[a] = Some(leave[0]);
             continue;
         }
-        if shape.pole_at(at).is_some() {
-            for a in arrive {
-                next[a] = Some(given[a]);
-            }
-            continue;
-        }
-        let n = {
-            let n = f.surface.foot(at, None).normal;
-            if f.same { n } else { mul(n, -1.0) }
-        };
         let reach = arrive
             .iter()
             .chain(&leave)
@@ -906,6 +1011,63 @@ fn walks(
                 e.curve.length(e.range) / 8.0
             })
             .fold(f64::INFINITY, f64::min);
+        if let Some((fixed, value)) = shape.pole_at(at) {
+            let Some(turn) = shape.periods[1 - fixed] else {
+                for a in arrive {
+                    next[a] = Some(given[a]);
+                }
+                continue;
+            };
+            let sign = if f.same { 1.0 } else { -1.0 };
+            let read = |i: usize, arrives: bool| -> Uv {
+                let (_, p) = beside(solid, uses[i], arrives, reach);
+                raw(surface, shape, p, None, solid.edges[uses[i].edge].tol)
+            };
+            let on: Vec<f64> = leave.iter().map(|l| read(*l, false)[1 - fixed]).collect();
+            let mut taken = vec![false; leave.len()];
+            for a in arrive {
+                let back = read(a, true);
+                // The side of the parameters the pole is: their top or
+                // their bottom.
+                let top = back[fixed] < value;
+                let way = sign * if (fixed == 1) == top { -1.0 } else { 1.0 };
+                let mut wide: Vec<f64> = Vec::with_capacity(leave.len());
+                for (k, l) in leave.iter().enumerate() {
+                    let gap = (way * (on[k] - back[1 - fixed])).rem_euclid(turn);
+                    wide.push(if gap <= 1e-9 * turn || gap >= turn * (1.0 - 1e-9) {
+                        if !both_ways(solid, uses[a], uses[*l]) {
+                            return Err(untraced(
+                                "two boundaries of a face leave a pole along each other",
+                                at,
+                            ));
+                        }
+                        turn
+                    } else {
+                        gap
+                    });
+                }
+                let mut order: Vec<usize> = (0..leave.len()).collect();
+                order.sort_by(|x, y| wide[*x].total_cmp(&wide[*y]));
+                let k = order[0];
+                if taken[k]
+                    || order
+                        .get(1)
+                        .is_some_and(|l| wide[*l] - wide[k] <= 1e-9 * turn)
+                {
+                    return Err(untraced(
+                        "two boundaries of a face leave a pole along each other",
+                        at,
+                    ));
+                }
+                taken[k] = true;
+                next[a] = Some(leave[k]);
+            }
+            continue;
+        }
+        let n = {
+            let n = f.surface.foot(at, None).normal;
+            if f.same { n } else { mul(n, -1.0) }
+        };
         let lost = || untraced("an edge of a face has no direction at its corner", at);
         let mut on: Vec<V> = Vec::with_capacity(leave.len());
         for l in &leave {
@@ -1011,8 +1173,6 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 .map(|(k, t)| (edge, *t, first + k)),
         );
     }
-    // The lines cut across each face before, by their edges.
-    let mut lines: BTreeMap<usize, Vec<(f64, usize)>> = BTreeMap::new();
     for plan in plans {
         let corner_of = |c: &Crossing| -> usize {
             c.corner.unwrap_or_else(|| {
@@ -1110,72 +1270,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
             });
             given.extend([back, on]);
         }
-        // Where lines cut before and these end at one pole, a use that
-        // arrives there along one line goes on along the next line round the
-        // pole, the way a boundary goes along the side of the parameters
-        // that is the pole: with the face on its left. So the lines part
-        // the face.
-        let all: Vec<(f64, usize)> = lines
-            .get(&face)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .chain(seams.iter().map(|s| (plan.value, *s)))
-            .collect();
-        if lines.contains_key(&face) {
-            let sign = if solid.faces[face].same { 1.0 } else { -1.0 };
-            let fixed = 1 - plan.way;
-            let mut poles: Vec<usize> = seams
-                .iter()
-                .flat_map(|s| solid.edges[*s].ends)
-                .filter(|v| shape.pole_at(solid.vertices[*v].p).is_some())
-                .collect();
-            poles.sort_unstable();
-            poles.dedup();
-            for pole in poles {
-                // Each line that ends here: its value, whether the pole is
-                // at the top of it, the use that arrives and the one that
-                // leaves.
-                let mut here: Vec<(f64, bool, usize, usize)> = Vec::new();
-                for (value, edge) in &all {
-                    let Some(end) = solid.edges[*edge].ends.iter().position(|v| *v == pole) else {
-                        continue;
-                    };
-                    let find = |forward: bool| {
-                        uses.iter()
-                            .position(|u| u.edge == *edge && u.forward == forward)
-                    };
-                    let (Some(on), Some(back)) = (find(true), find(false)) else {
-                        continue;
-                    };
-                    here.push(if end == 1 {
-                        (*value, true, on, back)
-                    } else {
-                        (*value, false, back, on)
-                    });
-                }
-                here.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let count = here.len();
-                if count < 2 {
-                    continue;
-                }
-                for k in 0..count {
-                    let top = here[k].1;
-                    let way = sign * if (fixed == 1) == top { -1.0 } else { 1.0 };
-                    let next = if way > 0.0 {
-                        (k + 1) % count
-                    } else {
-                        (k + count - 1) % count
-                    };
-                    given[here[k].2] = here[next].3;
-                }
-            }
-        }
-        lines
-            .entry(face)
-            .or_default()
-            .extend(seams.iter().map(|s| (plan.value, *s)));
-        let loops = walks(solid, face, &uses, &given, &shape)?;
+        let loops = walks(solid, face, &uses, &given, &plan.surface, &shape)?;
         // A corner that is now on a boundary is no boundary of its own.
         let on: Vec<usize> = loops
             .iter()
@@ -1309,7 +1404,7 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
                 given.extend((0..row.len()).map(|k| start + (k + 1) % row.len()));
                 start += row.len();
             }
-            let loops: Vec<Vec<Use>> = walks(solid, face, &uses, &given, &shape)?
+            let loops: Vec<Vec<Use>> = walks(solid, face, &uses, &given, &surface, &shape)?
                 .iter()
                 .flat_map(|row| simple(solid, &surface, same, &shape, row))
                 .collect();
@@ -1393,11 +1488,92 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
     Ok(sources)
 }
 
+/// Takes away the lines through a pole that part a face from itself or, with
+/// "across", from another face of the same surface: a seam that ends at a
+/// pole, or the lines a face with a pole is cut along when it is written.
+/// Nothing of the body is on either hand of such a line but one surface,
+/// looking one way, so it bounds nothing, and the faces it parts are one. The
+/// one face has the origins of all of them.
+pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
+    loop {
+        let mut users: Vec<Vec<usize>> = vec![Vec::new(); solid.edges.len()];
+        for (i, face) in solid.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push(i);
+            }
+        }
+        // An edge that ends at a pole of the one surface on both its hands.
+        let found = (0..solid.edges.len()).find_map(|edge| {
+            let [a, b] = users[edge][..] else {
+                return None;
+            };
+            if a != b && !across {
+                return None;
+            }
+            let (one, other) = (&solid.faces[a], &solid.faces[b]);
+            if one.same != other.same || one.body != other.body {
+                return None;
+            }
+            if !Arc::ptr_eq(&one.surface, &other.surface) && *one.surface != *other.surface {
+                return None;
+            }
+            let shape = Shape::of(&one.surface);
+            solid.edges[edge]
+                .ends
+                .iter()
+                .any(|v| shape.pole_at(solid.vertices[*v].p).is_some())
+                .then_some((a.min(b), a.max(b)))
+        });
+        let Some((a, b)) = found else {
+            return Ok(());
+        };
+        // Every edge the two have on both hands goes with it: a line through
+        // a pole may lie in pieces, between the boundaries it crosses.
+        let all: Vec<Use> = [a, b][..if a == b { 1 } else { 2 }]
+            .iter()
+            .flat_map(|face| solid.faces[*face].loops.iter().flatten().copied())
+            .collect();
+        let kept: Vec<Use> = all
+            .iter()
+            .copied()
+            .filter(|u| all.iter().filter(|v| v.edge == u.edge).count() < 2)
+            .collect();
+        let given: Vec<usize> = (0..kept.len()).map(|k| (k + 1) % kept.len()).collect();
+        let surface = Arc::clone(&solid.faces[a].surface);
+        let shape = Shape::of(&surface);
+        let loops = walks(solid, a, &kept, &given, &surface, &shape)?;
+        let on: Vec<usize> = loops
+            .iter()
+            .flatten()
+            .flat_map(|u| solid.edges[u.edge].ends)
+            .collect();
+        if a != b {
+            let gone = solid.faces.remove(b);
+            let face = &mut solid.faces[a];
+            for origin in gone.origins {
+                if !face.origins.contains(&origin) {
+                    face.origins.push(origin);
+                }
+            }
+            face.points.extend(gone.points);
+            face.tol = face.tol.max(gone.tol);
+        }
+        let face = &mut solid.faces[a];
+        face.points.retain(|p| !on.contains(p));
+        face.points.sort_unstable();
+        face.points.dedup();
+        face.loops = loops;
+    }
+}
+
 /// Cuts every face that goes round its surface open along a seam, so that its
 /// boundaries close in the surface's parameters, and makes a face of every
 /// part that a boundary goes round. Returns the face each face of the solid
 /// was part of before.
 pub(super) fn close(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
+    // A seam that ends at a pole is taken away first: the face is cut again,
+    // in two.
+    rejoin(solid, false)?;
     for way in 0..2 {
         let plans = plans(solid, way, dec)?;
         if !plans.is_empty() {

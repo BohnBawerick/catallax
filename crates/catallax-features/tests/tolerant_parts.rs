@@ -809,11 +809,11 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
 /// OpenCASCADE. Its reader sets a seam's two curves in the surface's
 /// parameters again at each use of the seam, and reads the face right with
 /// no repair only where the use listed last goes against the seam, or goes
-/// its way in a face that looks against its surface. A seam that ends at a
-/// pole of a ball is listed the other way round: that is how that reader was
-/// measured to read a ball's face right. And it tells the two curves apart
-/// by the sign of the first part of their direction before the second, so a
-/// line along one parameter must be written with nothing in the other.
+/// its way in a face that looks against its surface. No seam ends at a pole
+/// of a ball: there that reader has nothing to tell the two curves by, and
+/// a ball's face with a pole is written in two. And it tells the two curves
+/// apart by the sign of the first part of their direction before the second,
+/// so a line along one parameter must be written with nothing in the other.
 fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     let text = std::str::from_utf8(bytes).unwrap();
     let entities: std::collections::BTreeMap<&str, &str> = text
@@ -888,7 +888,10 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             {
                 continue;
             }
-            if (*forward == same) != polar(edge) {
+            if polar(edge) {
+                faults.push(format!("{face}: the seam {edge} ends at a pole"));
+            }
+            if *forward == same {
                 faults.push(format!(
                     "{face}: the seam {edge} is listed with the wrong use last"
                 ));
@@ -923,8 +926,9 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
 /// ball at an edge comes back from its own file as 3997.38 mm3 for 4030.89.
 /// Each result is right along lines, and every file it is given out in, as
 /// built, laid over, mirrored and beside a copy of itself, lists every seam
-/// as that reader takes it. No reader is run here: the files were read with
-/// OpenCASCADE 8.0.1 when this was written.
+/// as that reader takes it and has no seam that ends at a pole. No reader is
+/// run here: the files were read with OpenCASCADE 8.0.1 when this was
+/// written.
 #[test]
 fn a_seam_is_listed_as_its_reader_takes_it() {
     let dec = &mut Decider::default();
@@ -1782,16 +1786,17 @@ fn features_go_on_from_each_other() {
         ],
     );
     assert_eq!(result.opened().bodies().len(), 3);
+    // A face with a pole, as a drill's tip has, is written in two, and both
+    // have the face's name: the names are counted, not the written faces.
     let named = |role: &str| {
         result
             .face_origins()
             .values()
             .flatten()
-            .filter(|origin| {
-                let copied = serde_json::to_value(origin).unwrap();
-                copied.to_string().contains(role)
-            })
-            .count()
+            .map(|origin| serde_json::to_value(origin).unwrap().to_string())
+            .filter(|copied| copied.contains(role))
+            .collect::<std::collections::BTreeSet<String>>()
+            .len()
     };
     assert_eq!(
         (named("\"blend\""), named("\"wall\""), named("\"tip\"")),

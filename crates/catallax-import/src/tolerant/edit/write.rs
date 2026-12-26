@@ -1014,12 +1014,27 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         // "ShapeAnalysis_Curve::SelectForwardSeam" asks whether the first
         // part is above or below nothing before it looks at the second, and
         // then takes the wrong one of a seam's two sides.
+        let turns = written.periods();
         for (_, path) in traces.iter_mut().flatten() {
-            if let Trace::Line { d, .. } = path {
+            if let Trace::Line { o, d } = path {
                 let size = d[0].abs().max(d[1].abs());
                 for x in d.iter_mut() {
                     if x.abs() <= 1e-9 * size {
                         *x = 0.0;
+                    }
+                }
+                // A line along the surface's own first line, or a whole turn
+                // on from it, is written exactly there: a reader keeps what
+                // lies inside the surface's own turn where it is, and a last
+                // digit below nothing is outside.
+                for axis in 0..2 {
+                    if let Some(turn) = turns[axis]
+                        && d[axis].abs() <= 0.0
+                    {
+                        let whole = (o[axis] / turn).round() * turn;
+                        if (o[axis] - whole).abs() <= 1e-9 * turn {
+                            o[axis] = whole;
+                        }
                     }
                 }
             }
@@ -1243,18 +1258,9 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// twice. That reader's own union of a block and a ball at an edge, written
 /// by it and read by it, comes back so.
 ///
-/// A seam that ends at a pole of a ball is another matter. That reader has
-/// repairs of its own for a ball's poles, puts the boundary's curves one
-/// after another, and leaves the curve of a use that leaves a pole as it
-/// first set it. Measured, a ball's face reads right where such a seam is
-/// listed the other way round, the use that goes its way last: 194 faces
-/// of this kernel's own balls read right either way, a ball's face opened
-/// from that reader's own file and written again reads right only so, and
-/// a turned dome, whose seam ends at a pole that is no ball's, reads
-/// invalid so and valid the first way. This half of the rule is measured
-/// and not derived, and it is a rule for one kind of surface because that
-/// reader has one. "What is left" in docs/evidence/tolerant-parts.md says
-/// what would replace it: no face written with a seam at all.
+/// A seam that ends at a pole is not written: there that reader has nothing
+/// to put the curve of a use that leaves the pole by, and a face with a pole
+/// is cut in two along lines through it ([`super::outline::close`]).
 ///
 /// So each boundary is listed from a use that leaves every seam of it in
 /// its order, and of two boundaries that share a seam the one with the later
@@ -1262,16 +1268,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// listed as it is, and the judgement of the written file refuses it.
 fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
-    let written = surface_of(solid, at);
-    // A seam that ends at a pole of a ball.
-    let polar = |edge: usize| {
-        let e = &solid.edges[edge];
-        matches!(written, Surface::Sphere { .. })
-            && e.range.iter().any(|t| pole_at(&written, e.curve.point(*t)))
-    };
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
-    let row_edge =
-        |rows: &[(usize, Vec<Use>)], used: (usize, usize, bool)| rows[used.0].1[used.1].edge;
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
     let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
@@ -1286,9 +1283,8 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
             .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
                     // The use that is listed last: the one that goes against
-                    // the seam, and the other one of a seam that ends at a
-                    // pole of a ball.
-                    let own = (a.2 == face.same) != polar(row_edge(rows, a));
+                    // the seam.
+                    let own = a.2 == face.same;
                     let (late, early) = if own { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }

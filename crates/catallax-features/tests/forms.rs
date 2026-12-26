@@ -3,6 +3,7 @@
 //! six Gauss points a piece.
 
 use catallax_features::form::{form_cage, form_crossing, form_surface};
+use catallax_numbers::Rational;
 use catallax_recipe::Cage;
 use catallax_shapes::form::FormLayout;
 
@@ -126,6 +127,57 @@ fn a_form_that_runs_through_itself_names_both_faces() {
             .any(|id| heights(*id).iter().all(|z| *z == 0.0))
     );
     assert!([a, b].iter().any(|id| heights(*id).contains(&-30.0)));
+}
+
+/// The point of a cubic spline at `t`, in rational numbers.
+fn exactly(knots: &[Rational], row: &[[Rational; 3]], t: &Rational) -> [Rational; 3] {
+    let last = (3..row.len()).rev().find(|k| &knots[*k] < t).unwrap_or(3);
+    let mut d: Vec<[Rational; 3]> = row[last - 3..=last].to_vec();
+    for round in 1..=3 {
+        for i in 0..=3 - round {
+            let low = &knots[last - 3 + i + round];
+            let high = &knots[last + 1 + i];
+            let up = (t - low).checked_div(&(high - low)).unwrap();
+            d[i] = std::array::from_fn(|x| &d[i][x] + &(&up * &(&d[i + 1][x] - &d[i][x])));
+        }
+    }
+    d.swap_remove(0)
+}
+
+#[test]
+fn the_two_faces_of_an_edge_have_one_curve_exactly() {
+    let mut unlike = 0;
+    for (_, cage, _) in cages()
+        .into_iter()
+        .filter(|(_, cage, _)| cage.faces.len() < 100)
+    {
+        let legal = form_cage(&cage).unwrap();
+        let faces = FormLayout::new(&legal).exact(&legal);
+        let row = |face: usize, side: usize| -> Vec<[Rational; 3]> {
+            let (n, all) = (faces[face].count, &faces[face].controls);
+            (0..n)
+                .map(|i| match side {
+                    0 => i * n,
+                    1 => (n - 1) * n + i,
+                    2 => (n - 1 - i) * n + n - 1,
+                    _ => n - 1 - i,
+                })
+                .map(|i| all[i].clone())
+                .collect()
+        };
+        for edge in legal.edges() {
+            let [a, b] = [0, 1].map(|k| row(edge.faces[k], edge.sides[k]));
+            let [ka, kb] = edge.faces.map(|f| &faces[f].knots);
+            unlike += usize::from(a.len() != b.len());
+            // Four points settle each of the eight cubic pieces.
+            for i in 0..=24 {
+                let t = Rational::from_ratio(i, 24).unwrap();
+                let back = &Rational::one() - &t;
+                assert_eq!(exactly(ka, &a, &t), exactly(kb, &b, &back));
+            }
+        }
+    }
+    assert!(unlike > 0);
 }
 
 #[test]

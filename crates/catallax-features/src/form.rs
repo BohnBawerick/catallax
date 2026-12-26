@@ -1,20 +1,32 @@
 //! A smooth closed body from a cage of flat faces.
 //!
-//! [`form_surface`] gives the spline faces in binary64 for drawing and
-//! picking. A caller that moves points of one cage again and again keeps the
-//! [`FormLayout`] and asks it for each picture.
+//! - [`form_surface`] gives the spline faces in binary64 for drawing and
+//!   picking. A caller that moves points of one cage again and again keeps the
+//!   [`FormLayout`] and asks it for each picture.
+//! - [`form_solid`] gives the checked solid, as the recipe step `form` does
+//!   (RECIPE.md section 4.28).
 
-use crate::extrude;
-use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
-use catallax_recipe::{Cage, Origin, Role, StepId};
+use crate::{
+    BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation,
+    evaluate_incremental_outcome,
+};
+use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_recipe::{Cage, Operation, Origin, Recipe, Role, Step, StepId};
 use catallax_shapes::form::{
     CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, skin_crossing,
 };
 use catallax_shapes::{
-    BSplineCurve, BSplineSurface, Curve, Point3, PointDef, RationalAtlas, SplineBoundary,
-    SplineSupport, Surface,
+    BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineBoundary, SplineSupport,
+    Surface,
 };
-use catallax_topology::{Body, BodyId, BodyKind, Edge, EdgeId, Lump, Model, Sense, Shell, Vertex};
+use catallax_topology::Sense;
+use catallax_topology::numerical::{
+    CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
+    NumericalFace, NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex,
+    build_with_sampled_carriers, tolerance,
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Reads a cage and checks that it is legal.
 pub fn form_cage(cage: &Cage) -> Result<FormCage, CageFault> {
@@ -126,113 +138,182 @@ fn support(face: &ExactFace, dec: &mut Decider) -> Result<RationalAtlas, Refusal
     Ok(atlas)
 }
 
-/// Builds the solid of a cage. Every face is the exact spline of its cage
-/// face, and every edge is a boundary of one of its two faces, which both have
-/// exactly.
-pub(crate) fn build(
-    model: &mut Model,
+/// The solid of a cage, checked as every body that is not exact is, with the
+/// origins of each face by its key.
+///
+/// The faces are the splines [`FormLayout::exact`] gives, with rational
+/// control points. An edge is the boundary of one of its two faces, which the
+/// other has exactly too: both come from the same points of the refined cage,
+/// where one of them may only be cut into more pieces. So no gap is measured.
+pub(crate) fn admit(
     cage: &Cage,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<(BodyId, Rational), Refusal> {
+) -> Result<(NumericalBody, BTreeMap<String, Vec<Origin>>), Refusal> {
     let cage = form_cage(cage)?;
     let layout = FormLayout::new(&cage);
     if let Some(fault) = form_crossing(&cage, &drawn(&cage, &layout)) {
         return Err(fault.into());
     }
-    let faces = layout.exact(&cage);
-    let atlases = faces
+    let exact = layout.exact(&cage);
+    let atlases = exact
         .iter()
         .map(|face| support(face, dec))
         .collect::<Result<Vec<_>, _>>()?;
-    // A spline stays among its control points.
-    let radius = faces
-        .iter()
-        .flat_map(|face| &face.controls)
-        .map(|p| p[0].abs() + p[1].abs() + p[2].abs())
-        .max()
-        .expect("a cage has faces");
-    let vertices: Vec<_> = cage
+    let vertices: Vec<NumericalVertex> = cage
         .fans()
         .iter()
-        .map(|fan| {
-            let [f, c] = fan[0];
-            let (n, controls) = (faces[f].count, &faces[f].controls);
-            let [x, y, z] = controls[[0, n * (n - 1), n * n - 1, n - 1][c]]
-                .clone()
-                .map(Real::from);
-            let point = model
-                .geom_mut()
-                .add_point(PointDef::Explicit(Point3::new(x, y, z)));
-            model.add_vertex(Vertex {
-                point,
-                tolerance: None,
-            })
+        .zip(cage.point_ids())
+        .map(|(fan, id)| {
+            let [f, corner] = fan[0];
+            let (n, controls) = (exact[f].count, &exact[f].controls);
+            NumericalVertex {
+                key: format!("{step}/point/{id}"),
+                position: controls[[0, n * (n - 1), n * n - 1, n - 1][corner]].clone(),
+            }
         })
         .collect();
-    let mut paths = vec![[None; 4]; faces.len()];
-    for edge in cage.edges() {
-        // The curve is the first face's own boundary. Two sides of a face run
-        // against its parameters.
-        let [side, other] = edge.sides;
+    let keys: Vec<String> = exact
+        .iter()
+        .map(|face| format!("{step}/face/{}", face.id))
+        .collect();
+    let mut edges = Vec::with_capacity(cage.edges().len());
+    let mut uses = vec![[None; 4]; exact.len()];
+    for (index, edge) in cage.edges().iter().enumerate() {
+        // The face cut into more pieces gives the curve. Sides two and three
+        // of a face run against its parameters.
+        let owner = usize::from(exact[edge.faces[1]].count > exact[edge.faces[0]].count);
+        let (face, side) = (edge.faces[owner], edge.sides[owner]);
         let (boundary, forward) = [
             (SplineBoundary::VMin, true),
             (SplineBoundary::UMax, true),
             (SplineBoundary::VMax, false),
             (SplineBoundary::UMin, false),
         ][side];
-        let curve = BSplineCurve::boundary(atlases[edge.faces[0]].source(), boundary);
-        let curve = model.geom_mut().add_curve(Curve::BSpline(curve));
-        let [from, to] = if forward {
-            edge.ends
+        let [a, b] = edge.ends;
+        let along_owner = if owner == 0 { [a, b] } else { [b, a] };
+        let ends = if forward {
+            along_owner
         } else {
-            [edge.ends[1], edge.ends[0]]
+            [along_owner[1], along_owner[0]]
         };
-        let id: EdgeId = model.add_edge(Edge {
-            curve,
-            sense: Sense::Same,
-            start: Some(vertices[from]),
-            end: Some(vertices[to]),
-            tolerance: None,
+        edges.push(NumericalEdge {
+            key: format!(
+                "{step}/edge/{}/{}",
+                exact[edge.faces[0]].id, exact[edge.faces[1]].id
+            ),
+            curve: Curve::BSpline(BSplineCurve::boundary(atlases[face].source(), boundary)),
+            vertices: ends,
+            parameters: [Rational::zero(), Rational::one()],
         });
-        let own = if forward {
-            Sense::Same
-        } else {
-            Sense::Reversed
-        };
-        paths[edge.faces[0]][side] = Some((id, own));
-        paths[edge.faces[1]][other] = Some((id, extrude::reverse(own)));
+        for k in 0..2 {
+            uses[edge.faces[k]][edge.sides[k]] = Some((index, (k == owner) == forward, k == owner));
+        }
     }
-    let faces = faces
-        .iter()
-        .zip(atlases)
-        .zip(paths)
-        .map(|((face, atlas), path)| {
-            extrude::face(
-                model,
-                Surface::BSpline(SplineSupport::RationalAtlas(atlas)),
-                Sense::Same,
-                vec![
-                    path.map(|side| side.expect("every side is an edge"))
-                        .to_vec(),
-                ],
-                None,
-                vec![Origin {
-                    step: step.clone(),
-                    role: Role::Form { face: face.id },
-                }],
-            )
-        })
-        .collect();
-    let shell = model.add_shell(Shell { faces });
-    let lump = model.add_lump(Lump {
-        shells: vec![shell],
-    });
-    let body = model.add_body(Body {
-        kind: BodyKind::Solid,
-        lumps: vec![lump],
-        wires: Vec::new(),
-        marks: MarkLog::new(),
-    });
-    Ok((body, radius))
+    let corner = |k: usize| {
+        let at = |x: bool| if x { Rational::one() } else { Rational::zero() };
+        [at(k == 1 || k == 2), at(k >= 2)]
+    };
+    let mut faces = Vec::with_capacity(exact.len());
+    let mut native = Vec::with_capacity(4 * exact.len());
+    let mut origins = BTreeMap::new();
+    for ((face, atlas), (key, uses)) in exact.iter().zip(atlases).zip(keys.iter().zip(uses)) {
+        let mut row = Vec::with_capacity(4);
+        for (side, used) in uses.into_iter().enumerate() {
+            let (edge, same, own) = used.expect("every side of a legal cage is an edge");
+            let uv = [corner(side), corner((side + 1) % 4)];
+            let tag = CopyTag::Derived {
+                from: CopySource::Carrier,
+                rule: if own {
+                    CopyRule::BlendRow
+                } else {
+                    CopyRule::ExactComposition
+                },
+                bound: Rational::zero(),
+            };
+            let [start, end] = if same {
+                [&uv[0], &uv[1]]
+            } else {
+                [&uv[1], &uv[0]]
+            };
+            let place = |uv: &[Rational; 2]| {
+                let [u, v] = uv.clone().map(Real::from);
+                Point3::new(u, v, Real::zero())
+            };
+            native.push(NumericalNativeTrim {
+                face: key.clone(),
+                boundary: 0,
+                use_index: side,
+                edge: edges[edge].key.clone(),
+                curve: BSplineCurve::new(
+                    1,
+                    [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+                    vec![place(start), place(end)],
+                    vec![Real::one(); 2],
+                    dec,
+                )?,
+                tag: tag.clone(),
+            });
+            row.push(NumericalTrim {
+                edge,
+                sense: if same { Sense::Same } else { Sense::Reversed },
+                uv,
+                tag,
+            });
+        }
+        origins.insert(
+            key.clone(),
+            vec![Origin {
+                step: step.clone(),
+                role: Role::Form { face: face.id },
+            }],
+        );
+        faces.push(NumericalFace {
+            key: key.clone(),
+            surface: Surface::BSpline(SplineSupport::RationalAtlas(atlas)),
+            sense: Sense::Same,
+            loops: vec![row],
+        });
+    }
+    let positions: Vec<[Rational; 3]> = vertices.iter().map(|v| v.position.clone()).collect();
+    let floor = tolerance::BodyFrame::of_points(&positions).floor_mm();
+    let body = build_with_sampled_carriers(
+        NumericalDefinition {
+            name: step.to_string(),
+            vertices,
+            edges,
+            faces,
+        },
+        native,
+        keys.into_iter().collect(),
+        NumericalOptions {
+            tolerance_mm: tolerance::own_fitted(&floor, None).cap_mm,
+            vertex_tolerance_mm: None,
+        },
+        dec,
+    )?;
+    Ok((body, origins))
+}
+
+/// The checked solid of a cage: the result of a recipe with this one step.
+pub fn form_solid(
+    cage: &Cage,
+    dec: &mut Decider,
+) -> Result<Arc<NumericalFilletEvaluation>, BuildError> {
+    let id = StepId::new("form").expect("a plain step name");
+    let recipe = Recipe {
+        format: catallax_recipe::FORMAT_V6.into(),
+        name: "form".into(),
+        description: String::new(),
+        steps: vec![Step {
+            id: id.clone(),
+            op: Operation::Form { cage: cage.clone() },
+        }],
+        result: id,
+        materials: Vec::new(),
+    };
+    match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
+        EvaluationOutcome::Numerical(form) => Ok(form),
+        EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
+    }
 }

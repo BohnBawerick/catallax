@@ -236,7 +236,7 @@ pub(super) fn read_back(
     known: &admission::Written,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
-) -> Result<(Solid, Vec<EntityId>, Kept), Refusal> {
+) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
     // What the file says its edges and corners are off by at the most.
     let stated = crate::recorded::recorded_tolerance(bytes)
         .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
@@ -253,7 +253,7 @@ pub(super) fn read_back(
         .max()
         .unwrap_or_else(Rational::zero);
     let opened = Arc::new(OpenedStep::of_native(native));
-    let (solid, names) = catallax_numbers::Ball::with_series_reciprocals(|| {
+    let (solid, names, probes) = catallax_numbers::Ball::with_series_reciprocals(|| {
         read_bodies(&opened, stated, carried, dec)
     })?;
     for e in &solid.edges {
@@ -294,7 +294,7 @@ pub(super) fn read_back(
         bytes: bytes.to_vec(),
         tolerance_mm,
     };
-    Ok((solid, names, kept))
+    Ok((solid, names, probes, kept))
 }
 
 /// A boundary in a surface's parameters, as the file writes it: a line, or a
@@ -646,6 +646,393 @@ fn copies(
     Ok(())
 }
 
+/// A point of a face's surface beside one of the face's boundaries as the
+/// file writes them in the surface's parameters, and whether it is inside the
+/// face by them.
+pub(super) struct Probe {
+    face: EntityId,
+    at: V,
+    inside: bool,
+    /// How far from the boundary it was put.
+    off: f64,
+}
+
+/// Whether two stretches of a path in a surface's parameters cross: each has
+/// its ends clearly on either hand of the other.
+fn crossing(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
+    let hand = |from: [f64; 2], to: [f64; 2], p: [f64; 2]| {
+        let way = [to[0] - from[0], to[1] - from[1]];
+        let off = [p[0] - from[0], p[1] - from[1]];
+        let area = way[0] * off[1] - way[1] * off[0];
+        let size = way[0].hypot(way[1]) * off[0].hypot(off[1]);
+        if area.abs() <= 1e-9 * size { 0.0 } else { area }
+    };
+    let (p, q) = (hand(b[0], b[1], a[0]), hand(b[0], b[1], a[1]));
+    let (r, s) = (hand(a[0], a[1], b[0]), hand(a[0], a[1], b[1]));
+    p * q < 0.0 && r * s < 0.0
+}
+
+/// How many readings are taken of each curve of an outline, both ends
+/// counted.
+const READINGS: usize = 13;
+
+/// The second view of a written face: its outline in the parameters of its
+/// surface, from the file's own curves there.
+///
+/// A file gives every boundary twice, as edges in space and as curves in the
+/// parameters of the face's surface. This kernel reads the edges, and a
+/// reader such as OpenCASCADE the curves. The first view is judged by the
+/// shape rules and the lines. Here the second is read as such a reader takes
+/// it, with nothing of the writer's own outline: of a seam's two curves the
+/// first is for the use that goes the edge's own way, and each curve is where
+/// the file puts it, on the turn the file puts it on.
+///
+/// The outline must be one that such a reader can only read one way
+/// ("BRepCheck_Wire::Closed2d", "SelfIntersect" and "BRepCheck_Face::
+/// ClassifyWires" make the same demands): every boundary goes on unbroken,
+/// or along a side of the parameters that is one point; all of them lie
+/// within one turn of each parameter that closes; none crosses itself or
+/// another; and the face is on their left. What is then inside by these
+/// curves must be what is inside by the edges: the points returned are asked
+/// of the body read from the edges.
+fn outlines(
+    body: &crate::tolerant::TolerantBody,
+    parsed: &ParsedStep,
+    scale: &Rational,
+    angles: &AngleUnit,
+    stated: f64,
+    carried: &BTreeSet<EntityId>,
+    dec: &mut Decider,
+) -> Result<Vec<Probe>, Refusal> {
+    let mut probes = Vec::new();
+    if !matches!(angles, AngleUnit::Radians) {
+        return Ok(probes);
+    }
+    let source =
+        |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
+    let allow = 1.5 * stated + 1e-3;
+    let mut carriers = PlainReader::new(parsed, scale, angles);
+    let mut meter = Meter::default();
+    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+        let Some(id) = entity(&face.name) else {
+            continue;
+        };
+        if carried.contains(&id) {
+            continue;
+        }
+        let Topology::Face {
+            surface: Some(carrier),
+            ..
+        } = parsed.topology(id, dec).map_err(source)?
+        else {
+            continue;
+        };
+        let Some(surface) = carriers.surface(carrier, dec).map_err(super::from_import)? else {
+            continue;
+        };
+        // The curves of each boundary in the order it is travelled, each
+        // with the stretch of it that is the edge and whether the boundary
+        // goes along it. A face with an edge that has no curve in the
+        // parameters, as on a plane, or one in a form the writer does not
+        // give, has no second view. An edge that is one point has no curve
+        // to read: the boundary goes along a side of the parameters there.
+        let mut rows: Vec<Vec<(Flat, [f64; 2], bool)>> = Vec::new();
+        let mut whole = true;
+        'rows: for boundary in &face.loops {
+            let mut row = Vec::new();
+            let count = boundary.edges.len();
+            for n in 0..count {
+                // A boundary the file turns round is travelled from its last
+                // use to its first, each the other way.
+                let usage = if boundary.orientation {
+                    boundary.edges[n].clone()
+                } else {
+                    let turned = &boundary.edges[count - 1 - n];
+                    crate::tolerant::TolerantUse {
+                        edge: turned.edge,
+                        forward: !turned.forward,
+                    }
+                };
+                let e = &body.edges()[usage.edge];
+                if e.degenerate {
+                    continue;
+                }
+                let mut found: Vec<EntityId> = Vec::new();
+                let mut space = None;
+                if let Some(edge) = entity(&e.name)
+                    && let Topology::Edge {
+                        curve: Some(mut curve),
+                        ..
+                    } = parsed.topology(edge, dec).map_err(source)?
+                {
+                    for _ in 0..rules::NESTED {
+                        let Geometry::Curve(SourceCurve::SurfaceCurve(parent, associated, ..)) =
+                            parsed.geometry(curve, dec).map_err(source)?
+                        else {
+                            break;
+                        };
+                        for copy in associated {
+                            if let Geometry::Curve(SourceCurve::Pcurve(basis, _)) =
+                                parsed.geometry(copy, dec).map_err(source)?
+                                && basis == carrier
+                            {
+                                found.push(copy);
+                            }
+                        }
+                        if !found.is_empty() {
+                            space = Some(parent);
+                            break;
+                        }
+                        curve = parent;
+                    }
+                }
+                // Of a seam's two curves the first is for the use that goes
+                // the edge's own way.
+                let copy = match found[..] {
+                    [one] => Some(one),
+                    [first, second] => Some(if usage.forward { first } else { second }),
+                    _ => None,
+                };
+                let (Some(copy), Some(space)) = (copy, space) else {
+                    whole = false;
+                    break 'rows;
+                };
+                let (Some(flat), Some(space)) = (
+                    Flat::read(parsed, copy, dec),
+                    carriers.curve(space, dec).map_err(super::from_import)?,
+                ) else {
+                    whole = false;
+                    break 'rows;
+                };
+                dec.charge_work(2)?;
+                let ends = e.vertices.map(|v| {
+                    let p = body.vertices()[v]
+                        .source
+                        .point
+                        .each_ref()
+                        .map(Rational::to_f64_nearest);
+                    space.project(p, &mut meter)
+                });
+                let closed = e.vertices[0] == e.vertices[1];
+                let between = space.finite_range(ends, e.curve_same_sense, closed, &mut meter);
+                meter.charge(dec).map_err(super::from_import)?;
+                let [low, high] = flat.range().unwrap_or(between);
+                let along = usage.forward == e.curve_same_sense;
+                row.push((flat, [low.min(high), low.max(high)], along));
+            }
+            if !row.is_empty() {
+                rows.push(row);
+            }
+        }
+        if !whole || rows.is_empty() {
+            continue;
+        }
+        // A curve's place at a part of the way along the boundary's stretch
+        // of it.
+        let reading = |(flat, [low, high], along): &(Flat, [f64; 2], bool), s: f64| {
+            flat.at(low + (high - low) * if *along { s } else { 1.0 - s })
+        };
+        let last = (READINGS - 1) as f64;
+        let paths: Vec<Vec<[f64; 2]>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .flat_map(|curve| (0..READINGS).map(move |k| reading(curve, k as f64 / last)))
+                    .collect()
+            })
+            .collect();
+        let at = |uv: [f64; 2], meter: &mut Meter| surface.point(uv, meter);
+        let near = |meter: &mut Meter| place(at(paths[0][0], meter));
+        // Where one curve ends the next begins: at one place of the
+        // parameters, or along a side of them that is one point of space.
+        for path in &paths {
+            for k in (READINGS - 1..path.len()).step_by(READINGS) {
+                let (a, b) = (path[k], path[(k + 1) % path.len()]);
+                let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+                let [p, q, m] = [a, b, middle].map(|uv| at(uv, &mut meter));
+                if [p, q, m].iter().flatten().any(|x| !x.is_finite()) {
+                    continue;
+                }
+                if dist(p, q) > allow || dist(p, m) > allow {
+                    return Err(failed(format!(
+                        "a boundary of a face does not go on in the parameters of its surface near {}",
+                        place(p)
+                    )));
+                }
+            }
+        }
+        meter.charge(dec).map_err(super::from_import)?;
+        // All of it within one turn.
+        for (axis, period) in surface.periods().into_iter().enumerate() {
+            let Some(period) = period else { continue };
+            let all = || paths.iter().flatten().map(|uv| uv[axis]);
+            let low = all().fold(f64::INFINITY, f64::min);
+            let high = all().fold(f64::NEG_INFINITY, f64::max);
+            if high - low > period * (1.0 + 1e-6) {
+                return Err(failed(format!(
+                    "the boundaries of a face are written over more than one turn of its surface near {}",
+                    near(&mut meter)
+                )));
+            }
+        }
+        // No boundary crosses itself or another. Two stretches between
+        // readings that cross are read again more finely, since the curves
+        // they stand for may lie clear of each other.
+        let stretches: Vec<(usize, usize, [[f64; 2]; 2])> = paths
+            .iter()
+            .enumerate()
+            .flat_map(|(row, path)| {
+                (0..path.len()).map(move |k| (row, k, [path[k], path[(k + 1) % path.len()]]))
+            })
+            .collect();
+        dec.charge_work(4 + stretches.len() as u64 / 4)?;
+        let finer = |row: usize, k: usize, ends: [[f64; 2]; 2]| -> Vec<[f64; 2]> {
+            if k % READINGS == READINGS - 1 {
+                return ends.to_vec();
+            }
+            let curve = &rows[row][k / READINGS];
+            let from = (k % READINGS) as f64 / last;
+            (0..=8)
+                .map(|n| reading(curve, from + f64::from(n) / (8.0 * last)))
+                .collect()
+        };
+        for (i, (row, k, a)) in stretches.iter().enumerate() {
+            for (other, n, b) in &stretches[i + 1..] {
+                if !crossing(*a, *b) {
+                    continue;
+                }
+                let (fine, others) = (finer(*row, *k, *a), finer(*other, *n, *b));
+                let crosses = fine.windows(2).any(|x| {
+                    others
+                        .windows(2)
+                        .any(|y| crossing([x[0], x[1]], [y[0], y[1]]))
+                });
+                if crosses {
+                    let p = at(a[0], &mut meter);
+                    return Err(failed(format!(
+                        "the boundaries of a face cross in the parameters of its surface near {}",
+                        place(p)
+                    )));
+                }
+            }
+        }
+        // The face is on the left of its boundaries.
+        let area: f64 = paths
+            .iter()
+            .map(|path| {
+                (0..path.len())
+                    .map(|k| {
+                        let (a, b) = (path[k], path[(k + 1) % path.len()]);
+                        0.5 * (a[0] * b[1] - a[1] * b[0])
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        if (area > 0.0) != face.same_sense {
+            return Err(failed(format!(
+                "a face is written on the right of its boundaries in the parameters of its surface near {}",
+                near(&mut meter)
+            )));
+        }
+        // A point on either hand of the middle of each curve, and whether
+        // these curves have it inside the face: an odd count of crossings on
+        // the way out along one parameter.
+        let inside = |p: [f64; 2]| {
+            let mut odd = false;
+            for (_, _, [x, y]) in &stretches {
+                if (x[1] > p[1]) != (y[1] > p[1])
+                    && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
+                {
+                    odd = !odd;
+                }
+            }
+            odd
+        };
+        for (_, k, [a, b]) in &stretches {
+            if k % READINGS != READINGS / 2 {
+                continue;
+            }
+            let (p, q) = (at(*a, &mut meter), at(*b, &mut meter));
+            let flat_long = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let long = dist(p, q);
+            if !(long.is_finite() && long > 0.0 && flat_long > 0.0) {
+                continue;
+            }
+            // A quarter of the stretch to the side: farther than the curve
+            // is from the straight way between its readings.
+            let side = [-(b[1] - a[1]) / flat_long, (b[0] - a[0]) / flat_long];
+            let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            let foot = at(middle, &mut meter);
+            for hand in [1.0, -1.0] {
+                let mut step = 0.25 * flat_long;
+                for _ in 0..2 {
+                    let uv = [
+                        middle[0] + hand * step * side[0],
+                        middle[1] + hand * step * side[1],
+                    ];
+                    let reach = dist(at(uv, &mut meter), foot);
+                    if reach.is_finite() && reach > 0.0 {
+                        step *= 0.25 * long / reach;
+                    }
+                }
+                let uv = [
+                    middle[0] + hand * step * side[0],
+                    middle[1] + hand * step * side[1],
+                ];
+                let point = at(uv, &mut meter);
+                let off = dist(point, foot);
+                if point.iter().all(|x| x.is_finite()) && off > 4.0 * allow {
+                    probes.push(Probe {
+                        face: id,
+                        at: point,
+                        inside: inside(uv),
+                        off,
+                    });
+                }
+            }
+        }
+        meter.charge(dec).map_err(super::from_import)?;
+    }
+    Ok(probes)
+}
+
+/// The points beside a written face's boundaries are in the face by its
+/// edges where they are by its curves in the parameters, and out where they
+/// are out. A point that the edges leave on the boundary, or nearer to it
+/// than the two may be apart, tells nothing.
+fn agree(
+    read: &Read<'_>,
+    names: &[EntityId],
+    probes: &[Probe],
+    stated: f64,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    if names.len() != read.solid.faces.len() {
+        return Ok(());
+    }
+    let allow = 1.5 * stated + 1e-3;
+    let index: BTreeMap<EntityId, usize> =
+        names.iter().enumerate().map(|(k, id)| (*id, k)).collect();
+    for probe in probes {
+        let Some(face) = index.get(&probe.face) else {
+            continue;
+        };
+        dec.charge_work(2)?;
+        let by_edges = match read.beside(*face, probe.at, allow.min(0.25 * probe.off)) {
+            Place::In => true,
+            Place::Out => false,
+            Place::On(_) => continue,
+        };
+        if by_edges != probe.inside {
+            return Err(failed(format!(
+                "a face is not the part of its surface in the parameters that its edges bound near {}",
+                place(probe.at)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Every body of an opened result as one solid, each read from the file's own
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
@@ -653,9 +1040,10 @@ fn read_bodies(
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
-) -> Result<(Solid, Vec<EntityId>), Refusal> {
+) -> Result<(Solid, Vec<EntityId>, Vec<Probe>), Refusal> {
     let mut all = Solid::default();
     let mut names = Vec::new();
+    let mut probes = Vec::new();
     for index in 0..opened.source().bodies().len() {
         let Some(BodyView::Tolerant { import, body }) = opened.body(index) else {
             return Err(failed(
@@ -675,6 +1063,7 @@ fn read_bodies(
                 .map(|face| entity(&face.name).unwrap_or(0)),
         );
         copies(body, parsed, scale, angles, stated, carried, dec)?;
+        probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
         let mut solid = read::source_body(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.
@@ -687,7 +1076,7 @@ fn read_bodies(
         solid.measure(&|_| true, dec)?;
         all.append(&solid);
     }
-    Ok((all, names))
+    Ok((all, names, probes))
 }
 
 /// Writes a result, reads the bytes back and judges that body against the
@@ -707,7 +1096,8 @@ pub(super) fn judge(
             let written = super::write::step(result, dec)?;
             let whose = carried(&written.bytes, inputs, dec)?;
             let carried: BTreeSet<EntityId> = whose.keys().copied().collect();
-            let (back, names, opened) = read_back(&written.bytes, &written.known, &carried, dec)?;
+            let (back, names, probes, opened) =
+                read_back(&written.bytes, &written.known, &carried, dec)?;
             kept = Some(opened);
             if back.faces.len() != written.faces.len() {
                 return Err(failed(format!(
@@ -733,18 +1123,19 @@ pub(super) fn judge(
             } else {
                 vec![None; back.faces.len()]
             };
-            Some((back, own, whose))
+            Some((back, own, whose, names, probes))
         }
         None => None,
     };
-    if let (Some((back, own, _)), Some(kept)) = (&back, &kept) {
+    if let (Some((back, own, _, names, probes)), Some(kept)) = (&back, &kept) {
         // What the file says its edges and corners are off by at the most.
         let stated = crate::recorded::recorded_tolerance(&kept.bytes)
             .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
         shape(back, own, stated, &mut judged, dec)?;
+        agree(&Read::new(back, dec)?, names, probes, stated, dec)?;
     }
     let (back, whose) = match back {
-        Some((back, _, whose)) => (Some(back), whose),
+        Some((back, _, whose, ..)) => (Some(back), whose),
         None => (None, Vec::new()),
     };
     let mut reads = Vec::with_capacity(inputs.len());

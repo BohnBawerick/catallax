@@ -285,6 +285,21 @@ impl Trace {
 /// off the face where it leaves two opposite points free, unless the face is
 /// cut along a seam.
 pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
+    framed_at(solid, face, CLEAR)
+}
+
+/// The surface of a face that is cut no more, as it is written: as
+/// [`surface_of`], and where a part of a ball has no two opposite points
+/// that far from its edges, with its poles as far off as they can be.
+pub(crate) fn surface_written(solid: &Solid, face: usize) -> Surface {
+    framed_at(solid, face, 0.05)
+}
+
+/// The least sine of the angle between a ball's pole and the edges of a face
+/// written on it: 17 degrees.
+const CLEAR: f64 = 0.3;
+
+fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     let f = &solid.faces[face];
     let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();
     let seam = uses
@@ -311,9 +326,15 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
     if matches!(away, Surface::Sphere { .. })
         && !uses.is_empty()
         && !super::outline::clear_of_poles(solid, face, &away)
-        && let Some(framed) = super::outline::framed(solid, face, &points)
     {
-        return framed;
+        let framed = super::outline::framed(solid, face, &points, CLEAR).or_else(|| {
+            (least < CLEAR)
+                .then(|| super::outline::framed(solid, face, &points, least))
+                .flatten()
+        });
+        if let Some(framed) = framed {
+            return framed;
+        }
     }
     as_written(&away)
 }
@@ -928,7 +949,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let mut curves: Vec<Vec<(bool, u64, [Uv; 2])>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
-        let written = surface_of(solid, i);
+        let written = surface_written(solid, i);
         let surface = out.surface(&written);
         surfaces.push(surface);
         if matches!(written, Surface::Plane(_)) {
@@ -1284,7 +1305,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
     // Whether the use that goes the seam's way is the one listed last.
     let onward = matches!(
-        surface_of(solid, at),
+        surface_written(solid, at),
         Surface::Cylinder { .. }
             | Surface::Cone { .. }
             | Surface::Sphere { .. }

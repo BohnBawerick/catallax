@@ -608,8 +608,11 @@ fn frames(solid: &Solid, face: usize, surface: &Surface) -> Option<f64> {
 /// passes a pole or winds round one, and the face lies inside the surface's
 /// own turn, clear of its first line. "None" where the surface is no ball,
 /// or the face has one of any two opposite points on it, as a face over more
-/// than half the ball does. "points" are points of the face's edges.
-pub(super) fn framed(solid: &Solid, face: usize, points: &[V]) -> Option<Surface> {
+/// than half the ball does. "points" are points of the face's edges, and no
+/// pole comes nearer to one of them than the angle whose sine is "least":
+/// a curve that passes close by a pole turns fast in the parameters, and a
+/// reader follows it less well than it is written.
+pub(super) fn framed(solid: &Solid, face: usize, points: &[V], least: f64) -> Option<Surface> {
     let Surface::Sphere { f, r } = &*solid.faces[face].surface else {
         return None;
     };
@@ -625,7 +628,7 @@ pub(super) fn framed(solid: &Solid, face: usize, points: &[V]) -> Option<Surface
             for k in 0..=3 {
                 if let Some(z) = unit([f64::from(i), f64::from(j), f64::from(k)]) {
                     let gap = clear(z);
-                    if gap > 0.05 && !axes.iter().any(|(_, other)| dist(*other, z) < 1e-9) {
+                    if gap > least && !axes.iter().any(|(_, other)| dist(*other, z) < 1e-9) {
                         axes.push((gap, z));
                     }
                 }
@@ -941,18 +944,16 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         if matches!(*surface, Surface::Sphere { .. }) {
             let mut lines = vec![first];
             for third in [1.0 / 3.0, 2.0 / 3.0] {
-                let next = [0.0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06]
-                    .into_iter()
-                    .find_map(|off| {
-                        let value = (value + (third + off) * turn).rem_euclid(turn);
-                        let found = crossings(solid, &surface, &paths, &shape, way, value)?;
-                        if found.iter().any(|c| c.corner.is_some()) {
-                            return None;
-                        }
-                        planned(solid, &read, face, &surface, way, value, found)
-                            .ok()
-                            .flatten()
-                    });
+                let next = [0.0, 0.02, -0.02, 0.04, -0.04].into_iter().find_map(|off| {
+                    let value = (value + (third + off) * turn).rem_euclid(turn);
+                    let found = crossings(solid, &surface, &paths, &shape, way, value)?;
+                    if found.iter().any(|c| c.corner.is_some()) {
+                        return None;
+                    }
+                    planned(solid, &read, face, &surface, way, value, found)
+                        .ok()
+                        .flatten()
+                });
                 let Some(next) = next else {
                     return Err(untraced(
                         "no three lines across a ball's face are clear of its boundaries",

@@ -1306,6 +1306,8 @@ pub(super) fn check_body(
             let mut repeated = BTreeMap::<usize, usize>::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous = None;
+                // How far the last copy read is from where the file wrote it.
+                let mut turned = [0.0; 2];
                 if let Some(vertex) = boundary.vertex {
                     let target = vertices[vertex];
                     let projection = if let Some(plane) = &plane {
@@ -1483,27 +1485,30 @@ pub(super) fn check_body(
                         let mut pole_seed = false;
                         let seed = match (&surface, seed) {
                             (Some(surface), Some(seed)) => {
-                                pole_seed = station == 0
-                                    && previous.is_some()
-                                    && poles::collapsed(
+                                let over_a_pole = match previous {
+                                    Some(previous) if station == 0 => poles::turned_over(
                                         surface,
-                                        [
-                                            previous.expect("previous trace").parameters,
-                                            seed.parameters,
-                                        ],
+                                        previous.parameters,
+                                        turned,
+                                        seed.parameters,
                                         target,
                                         body.options.initial_mm.to_f64_nearest(),
                                         dec,
-                                    )?
-                                    .is_some();
-                                let parameters = if pole_seed {
-                                    seed.parameters
-                                } else {
+                                    )?,
+                                    _ => None,
+                                };
+                                pole_seed = over_a_pole.is_some();
+                                let parameters = over_a_pole.unwrap_or_else(|| {
                                     surface.align_parameters(
                                         seed.parameters,
                                         previous.map(|value| value.parameters),
                                     )
-                                };
+                                });
+                                if station == 0 && pcurve.is_some() {
+                                    turned = std::array::from_fn(|axis| {
+                                        parameters[axis] - seed.parameters[axis]
+                                    });
+                                }
                                 Some(match surface.location(parameters) {
                                     Ok(location) => location,
                                     Err(error) if super::super::native::control(&error) => {
@@ -1922,7 +1927,7 @@ pub(super) fn check_recorded_body(
     dec: &mut Decider,
 ) -> Result<TolerantCounts, Error> {
     context.stage = super::NativeStage::ManifoldIncidence;
-    let counts = manifold(body, dec)?;
+    let mut counts = manifold(body, dec)?;
     context.stage = super::NativeStage::CurveFit;
     let vertices = body
         .vertices
@@ -1991,6 +1996,8 @@ pub(super) fn check_recorded_body(
             let mut repeated = BTreeMap::<usize, usize>::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous: Option<NativeLocation> = None;
+                // How far the last copy is from where the file wrote it.
+                let mut turned = [0.0; 2];
                 let leftwards = surface.as_ref().is_some_and(|surface| {
                     boundary.orientation == (face.same_sense != surface.faces_back())
                 });
@@ -2055,10 +2062,28 @@ pub(super) fn check_recorded_body(
                                         ));
                                     }
                                 }
-                                let aligned = surface.align_parameters(
-                                    written,
-                                    previous.map(|location| location.parameters),
-                                );
+                                let over_a_pole = match previous {
+                                    Some(previous) if station == 0 => poles::turned_over(
+                                        surface,
+                                        previous.parameters,
+                                        turned,
+                                        written,
+                                        target,
+                                        body.options.initial_mm.to_f64_nearest(),
+                                        dec,
+                                    )?,
+                                    _ => None,
+                                };
+                                let aligned = over_a_pole.unwrap_or_else(|| {
+                                    surface.align_parameters(
+                                        written,
+                                        previous.map(|location| location.parameters),
+                                    )
+                                });
+                                if station == 0 {
+                                    turned =
+                                        std::array::from_fn(|axis| aligned[axis] - written[axis]);
+                                }
                                 match surface.location(aligned) {
                                     Ok(location) => location,
                                     Err(error) if super::super::native::control(&error) => {
@@ -2167,6 +2192,7 @@ pub(super) fn check_recorded_body(
         ),
     });
     context.stage = super::NativeStage::PoleBoundary;
+    counts.edges += poles::insert(context, body, evidence, None, dec)?;
     body.maximum_attained_mm = tolerance_mm.clone();
     body.options.maximum_mm = body.options.maximum_mm.clone().max(tolerance_mm);
     Ok(counts)

@@ -91,15 +91,17 @@ pub enum HealingChange {
         /// Shell consistency or whole-solid outward orientation.
         cause: String,
     },
-    /// A finite source line segment below the initial uncertainty was removed.
+    /// A source edge no longer than the initial uncertainty was removed: a
+    /// finite line, or a curve that gets no farther from its start.
     SmallLineRemoved {
         /// Source body.
         body: String,
         /// Removed source edge; it is not rebound to a different edge.
         edge: String,
-        /// Retained endpoint representing the collapsed segment.
+        /// Retained endpoint representing the removed edge.
         retained_vertex: String,
-        /// Measured source segment length enclosure, in millimetres.
+        /// Upper bound of the line's length, or of how far the curve gets from
+        /// its start, in millimetres.
         source_length_upper_mm: String,
     },
     /// Source surface shells joined by sampled finite-edge correspondences.

@@ -387,6 +387,17 @@ pub struct RetainedGeometry {
     /// The model this geometry belongs to; its context sets the plane-angle unit.
     body: Option<EntityId>,
 }
+
+/// What holds a source curve.
+pub(crate) enum Reach {
+    /// Nothing holds it, and it passes no point twice.
+    Open,
+    /// A ball of this radius, in millimetres.
+    Radius(catallax_numbers::Rational),
+    /// The hull of these points.
+    Hull(Vec<EntityId>),
+}
+
 impl RetainedGeometry {
     pub(crate) fn identity(&self) -> String {
         let mut identity = format!(
@@ -574,6 +585,44 @@ impl RetainedGeometry {
             &distance * &self.length_mm,
         )))
     }
+    /// What holds the curve, read through the wrappers that keep its shape.
+    /// Any other kind of curve is refused.
+    pub(crate) fn reach(&self, dec: &mut Decider) -> Result<Reach, ImportRefusal> {
+        let mut entity = self.entity;
+        for _ in 0..=rules::NESTED {
+            entity = match self.source.geometry(entity, dec)? {
+                Geometry::Curve(Curve::SurfaceCurve(parent, ..) | Curve::Trimmed(parent, ..)) => {
+                    parent
+                }
+                Geometry::Curve(Curve::Line(..) | Curve::Parabola(..) | Curve::Hyperbola(..)) => {
+                    return Ok(Reach::Open);
+                }
+                Geometry::Curve(Curve::Circle(_, radius)) => {
+                    return Ok(Reach::Radius(&radius * &self.length_mm));
+                }
+                Geometry::Curve(Curve::Ellipse(_, a, b)) => {
+                    return Ok(Reach::Radius(&a.max(b) * &self.length_mm));
+                }
+                Geometry::Curve(Curve::BSpline(spline)) => {
+                    return Ok(Reach::Hull(spline.controls));
+                }
+                Geometry::Curve(Curve::Polyline(points)) => return Ok(Reach::Hull(points)),
+                _ => return Err(malformed(entity, "nothing bounds this kind of curve")),
+            };
+        }
+        Err(malformed(self.entity, "cyclic source curve wrappers"))
+    }
+
+    /// A point the curve names, in millimetres.
+    pub(crate) fn point_mm(
+        &self,
+        point: EntityId,
+        dec: &mut Decider,
+    ) -> Result<crate::Vec3, MappingError> {
+        let scales = std::array::from_fn(|_| self.length_mm.clone());
+        self.source.cartesian_point(point, &scales, dec)
+    }
+
     pub(crate) fn recognized_line(
         &self,
         dec: &mut Decider,

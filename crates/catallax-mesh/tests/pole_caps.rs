@@ -1,5 +1,6 @@
 //! Balls cut by a flat whose rim passes through a pole of the ball or beside
-//! it, drawn by both ways an approximate part is.
+//! it, drawn by both ways an approximate part is, and again from the file each is
+//! saved as.
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
@@ -162,8 +163,9 @@ fn options() -> PreviewOptions {
     }
 }
 
-/// The volume of the solid as it opens, drawn. An exact one is not asked.
-fn opened(source: &[u8]) -> Result<Option<f64>, String> {
+/// The volume of the solid as it opens, drawn, and the bytes it is saved as. An
+/// exact one is not asked.
+fn opened(source: &[u8]) -> Result<Option<(f64, Vec<u8>)>, String> {
     let dec = &mut Decider::default();
     let step = StepId::new("cap").unwrap();
     let opened = with_operation_budget(20_000_000, || {
@@ -176,11 +178,13 @@ fn opened(source: &[u8]) -> Result<Option<f64>, String> {
         Some(BodyView::Tolerant { import, body }) => {
             let drawn = preview_tolerant_body(import, body, &options(), dec)
                 .map_err(|refusal| format!("{refusal:?}"))?;
-            if drawn.omitted.is_empty() {
-                Ok(Some(volume(&drawn)))
-            } else {
-                Err(format!("{:?}", drawn.omitted))
+            if !drawn.omitted.is_empty() {
+                return Err(format!("{:?}", drawn.omitted));
             }
+            let saved = import
+                .export_body(body, dec)
+                .map_err(|refusal| format!("{refusal:?}"))?;
+            Ok(Some((volume(&drawn), saved.into_bytes())))
         }
         _ => Err(format!("{:?}", opened.first_refusal())),
     }
@@ -215,7 +219,17 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
                         ));
                     }
                 };
-                check("opened", opened(&source));
+                let mut file = Some(source.clone());
+                for way in ["opened", "opened from its own saved file"] {
+                    let Some(bytes) = file.take() else { break };
+                    let found = opened(&bytes).map(|found| {
+                        found.map(|(volume, saved)| {
+                            file = Some(saved);
+                            volume
+                        })
+                    });
+                    check(way, found);
+                }
                 if matches!(ball, Ball::Sphere | Ball::Closed) {
                     let drawn = preview_step(&source, &options(), &mut Decider::default());
                     let drawn = drawn.map(|step| Some(volume(&step.mesh)));

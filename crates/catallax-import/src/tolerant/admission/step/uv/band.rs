@@ -550,7 +550,6 @@ impl Writer<'_> {
         let mult = (0..=spans)
             .map(|i| Param::Number(if i == 0 || i == spans { "4" } else { "3" }.into()))
             .collect();
-        let anchors = [points[0], *points.last().expect("cut endpoint")];
         let basis = builder.add(
             "B_SPLINE_CURVE_WITH_KNOTS",
             vec![
@@ -597,36 +596,9 @@ impl Writer<'_> {
             if i == 1 {
                 second = uses.len();
             }
-            if rim.is_empty() {
-                let point = [start, end][i];
-                let basis = builder.collapsed_curve(text(""), anchors[i])?;
-                let a = band.sides[1 - i][i];
-                let b = band.sides[i][i];
-                let trace = self.spline(builder, surface, [(a, 0.), (b, 1.)].into_iter())?;
-                let curve = builder.add(
-                    "SURFACE_CURVE",
-                    vec![
-                        text(""),
-                        reference_to(basis),
-                        references([trace]),
-                        Param::Enum("CURVE_3D".into()),
-                    ],
-                )?;
-                let pole = builder.add(
-                    "EDGE_CURVE",
-                    vec![
-                        text(""),
-                        reference_to(point),
-                        reference_to(point),
-                        reference_to(curve),
-                        boolean(true),
-                    ],
-                )?;
-                uses.push(builder.oriented(pole, true)?);
-            } else {
-                for (index, forward) in rim {
-                    uses.push(builder.oriented(edges[index].expect("active rim"), forward)?);
-                }
+            // A rim that is a pole has no edge: the cut turns back there.
+            for (index, forward) in rim {
+                uses.push(builder.oriented(edges[index].expect("active rim"), forward)?);
             }
             uses.push(builder.oriented(edge, i == 0)?);
         }

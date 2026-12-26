@@ -632,8 +632,10 @@ pub(super) fn framed(solid: &Solid, face: usize, points: &[V]) -> Option<Surface
             }
         }
     }
+    // The clearest axis is often one through the face itself, so every one
+    // is tried, the clearest first.
     axes.sort_by(|a, b| b.0.total_cmp(&a.0));
-    axes.into_iter().take(24).find_map(|(_, z)| {
+    axes.into_iter().find_map(|(_, z)| {
         let surface = Surface::Sphere {
             f: super::geom::Frame::new(f.o, z, None)?,
             r: *r,

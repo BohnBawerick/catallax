@@ -261,7 +261,8 @@ fn prepare_charts(
                 SplineSupport::RollingPipe(_)
                 | SplineSupport::RollingSaddle(_)
                 | SplineSupport::RollingMitre(_)
-                | SplineSupport::RollingSphere(_),
+                | SplineSupport::RollingSphere(_)
+                | SplineSupport::BezierExtrusion(_),
             ) => {}
             Surface::Cylinder(_) | Surface::Sphere(_)
                 if definition

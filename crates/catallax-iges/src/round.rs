@@ -147,7 +147,7 @@ impl Exporter<'_> {
     }
 
     fn round_vertex(&mut self, p: &catallax_shapes::Point3) -> Result<usize, IgesError> {
-        let point = ex::point(p, self.dec)?;
+        let point = self.position(p)?;
         self.added += 1;
         Ok(self.add_vertex(point))
     }

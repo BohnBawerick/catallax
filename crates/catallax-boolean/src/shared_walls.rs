@@ -6,7 +6,7 @@
 //! each such group is therefore written on one wall that holds them all. Only
 //! the carriers change: a face keeps its corners, its sides and its names.
 
-use catallax_intersect::{WallChange, plane_spans::between, wall_change};
+use catallax_intersect::{WallChange, wall_change};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
     BSplineCurve, BezierExtrusion, Curve, CurveId, RPoint3, SplineSupport, Surface, SurfaceId,
@@ -92,7 +92,7 @@ fn common(
         .iter()
         .map(|p| p.as_rational().map(|p| [p.x, p.y, p.z]))
         .collect::<Option<_>>()?;
-    let profile = between(&controls, along.each_ref());
+    let profile = catallax_shapes::restricted_controls(&controls, &along[0], &along[1]);
     let rise = direction.scaled(&(&up[1] - &up[0]));
     let mut wall = |level: &Rational, rise| {
         let controls = profile

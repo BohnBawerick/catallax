@@ -355,6 +355,164 @@ fn gears_of_seventeen_and_a_hundred_teeth_are_ordinary_parts() {
     gear_case(100, 624_167.621);
 }
 
+/// A keyed bore and six round holes in the web, as one drawing.
+#[test]
+fn a_gear_with_a_keyway_and_web_holes_is_exchanged() {
+    let outline = gear(2.0, 48, 0.05);
+    let mut holes = vec![cam().1];
+    for i in 0..6 {
+        let centre = turned([28.0, 0.0], PI / 3.0 * f64::from(i));
+        let [left, right] = [-7.0, 7.0].map(|x| [centre[0] + x, centre[1]]);
+        holes.push(vec![
+            arc(centre, left, right, false),
+            arc(centre, right, left, false),
+        ]);
+    }
+    let body = build(
+        "webbed gear",
+        &part(prism("gear", 20.0, &outline, &holes).to_vec(), "gear"),
+    );
+    let section = area(&outline) - holes.iter().map(|hole| area(hole)).sum::<f64>();
+    close(
+        "webbed gear",
+        volume("webbed gear", &body),
+        20.0 * section,
+        1e-4,
+    );
+    exchange("webbed gear", &body, true);
+}
+
+/// A belt round two pulleys: spline teeth inside, a plain back outside.
+#[test]
+fn a_toothed_belt_is_exchanged() {
+    let (pitch, straight, round) = (5.0, 12_usize, 8_usize);
+    let reach = pitch * straight as f64 / 2.0;
+    let radius = pitch * round as f64 / PI;
+    // The place and the outward way at a length along the belt.
+    let at = |s: f64| -> (P, P) {
+        let (run, turn) = (2.0 * reach, PI * radius);
+        if s <= run {
+            ([reach - s, radius], [0.0, 1.0])
+        } else if s <= run + turn {
+            let way = turned([0.0, 1.0], (s - run) / radius);
+            ([radius * way[0] - reach, radius * way[1]], way)
+        } else if s <= 2.0 * run + turn {
+            ([s - run - turn - reach, -radius], [0.0, -1.0])
+        } else {
+            let way = turned([0.0, -1.0], (s - 2.0 * run - turn) / radius);
+            ([radius * way[0] + reach, radius * way[1]], way)
+        }
+    };
+    let teeth = 2 * (straight + round);
+    let mut inner = Vec::new();
+    for tooth in 0..teeth {
+        let from = pitch * tooth as f64;
+        let [a, b, c] = [0.0, 0.4, 1.0].map(|share| at(from + pitch * share));
+        let last = if tooth + 1 == teeth { at(0.0) } else { c };
+        let lobe = tooth % (straight + round);
+        inner.push(if lobe < straight {
+            line(a.0, b.0)
+        } else {
+            let side = if tooth < straight + round {
+                -reach
+            } else {
+                reach
+            };
+            arc([side, 0.0], a.0, b.0, false)
+        });
+        let down = |(p, way): (P, P)| [p[0] - 2.5 * way[0], p[1] - 2.5 * way[1]];
+        inner.push(spline([b.0, down(b), down(last), last.0]));
+    }
+    let back = radius + 1.5;
+    let outer = [
+        line([reach, back], [-reach, back]),
+        arc([-reach, 0.0], [-reach, back], [-reach, -back], false),
+        line([-reach, -back], [reach, -back]),
+        arc([reach, 0.0], [reach, -back], [reach, back], false),
+    ];
+    let body = build(
+        "belt",
+        &part(
+            prism("belt", 10.0, &outer, std::slice::from_ref(&inner)).to_vec(),
+            "belt",
+        ),
+    );
+    close(
+        "belt",
+        volume("belt", &body),
+        10.0 * (area(&outer) - area(&inner)),
+        1e-4,
+    );
+    exchange("belt", &body, true);
+}
+
+/// Spline walls round a closed hollow, and a part cut in two through its
+/// spline walls.
+#[test]
+fn hollow_and_parted_spline_solids_are_exchanged() {
+    let eye = |grow: f64| {
+        let side = |sign: f64| {
+            spline([
+                [20.0 * grow * sign, 0.0],
+                [8.0 * grow * sign, 18.0 * grow * sign],
+                [-9.0 * grow * sign, 15.0 * grow * sign],
+                [-20.0 * grow * sign, 0.0],
+            ])
+        };
+        [side(1.0), side(-1.0)]
+    };
+    let whole = area(&eye(1.0));
+    let mut core = prism("core", 6.0, &eye(1.0), &[]).to_vec();
+    core[0]["plane"] = json!({"base":"XY","origin":[0,0,2]});
+    core.extend([
+        json!({"id":"stock_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[0,0],"width":50,"height":40}}),
+        json!({"id":"stock","op":"extrude","profile":"stock_profile","distance":10}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"stock","tool":"core"}),
+    ]);
+    let body = build("hollow", &part(core, "cut"));
+    let expected = 20_000.0 - 6.0 * whole;
+    close("hollow", volume("hollow", &body), expected, 1e-5);
+    exchange("hollow", &body, true);
+    let mut steps = prism("eye", 6.0, &eye(1.0), &[]).to_vec();
+    steps.extend([
+        json!({"id":"gap_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[1,0],"width":2,"height":60}}),
+        json!({"id":"gap","op":"extrude","profile":"gap_profile","distance":6}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"eye","tool":"gap"}),
+    ]);
+    let body = build("parted", &part(steps, "cut"));
+    assert_eq!(body.built.model.body(body.built.result).lumps.len(), 2);
+    let expected = 6.0 * (whole - strip(&eye(1.0), [0.0, 2.0]));
+    close("parted", volume("parted", &body), expected, 1e-4);
+    exchange("parted", &body, true);
+}
+
+/// A sketch on a plane with no simple direction, and its mirror image.
+#[test]
+fn a_leaning_spline_part_and_its_mirror_image_are_exchanged() {
+    let outline = [
+        line([0.0, 0.0], [30.0, 0.0]),
+        arc([30.0, 10.0], [30.0, 0.0], [30.0, 20.0], false),
+        spline([[30.0, 20.0], [20.0, 20.0], [5.0, 12.0], [0.0, 0.0]]),
+    ];
+    let source = part(prism("lean", 5.0, &outline, &[]).to_vec(), "lean");
+    let source = catallax_app::soliddraft::convert(&source).unwrap();
+    let mut recipe = serde_json::to_value(&source.recipe).unwrap();
+    recipe["steps"][0]["plane"] =
+        json!({"rotation":["3","1","2","-1"],"translation":["7","-2","1/3"]});
+    let expected = 5.0 * area(&outline);
+    for name in ["leaning", "leaning mirror"] {
+        let body = build_recipe(name, &Recipe::parse(&recipe.to_string()).unwrap());
+        close(name, volume(name, &body), expected, 1e-6);
+        exchange(name, &body, true);
+        recipe["steps"].as_array_mut().unwrap().push(json!({
+            "id":"image","op":"mirror","body":"lean",
+            "plane":{"point":["0","0","0"],"normal":["1","2","0"]},"keep_original":false}));
+        recipe["result"] = json!("image");
+    }
+}
+
 /// A camshaft lobe: a base arc and a nose arc joined by tangent spline flanks,
 /// on a keyed bore of one arc and three lines.
 fn cam() -> (Vec<Value>, Vec<Value>) {
@@ -455,6 +613,21 @@ fn a_mixed_outline_takes_a_fillet_and_its_full_turn_is_a_checked_solid() {
     eprintln!("turned: {work:?}");
     assert!(turned.model.check(turned.result).is_empty());
     assert_eq!(turned.model.faces_of_body(turned.result).len(), 5);
+    // Neither format has a form for the turned spline. Each refusal names the
+    // face and the step that made it, and nothing is written.
+    let (model, body, mut out) = (&turned.model, [turned.result], Vec::new());
+    let dec = &mut Decider::default();
+    let refusal =
+        catallax_step::write_step(model, &body, &Default::default(), dec, &mut out).unwrap_err();
+    assert_eq!(refusal.code, "step.unsupported-geometry");
+    assert!(refusal.detail.starts_with("face ") && refusal.detail.contains("`turned`"));
+    let refusal =
+        catallax_iges::write_iges(model, &body, &Default::default(), dec, &mut out).unwrap_err();
+    assert!(
+        matches!(&refusal, catallax_iges::IgesError::OnFace { face, .. } if face.contains("`turned`")),
+        "{refusal:?}"
+    );
+    assert!(out.is_empty());
 }
 
 #[test]

@@ -5,9 +5,9 @@
 //! exactly. Two spans meet where [`catallax_intersect::plane_spans`] says.
 
 use super::*;
-use catallax_intersect::plane_spans::{between, spans_meet};
+use catallax_intersect::plane_spans::spans_meet;
 use catallax_numbers::UPoly;
-use catallax_shapes::{BezierExtrusion, Point3};
+use catallax_shapes::{BezierExtrusion, Point3, restricted_controls};
 
 fn carrier(controls: &[P], dec: &mut Decider) -> Result<BezierExtrusion, Refusal> {
     BezierExtrusion::new(
@@ -67,7 +67,7 @@ const HALVINGS: usize = 24;
 /// own chord. The halves of a regular curve come to do so, since their controls
 /// close in on their tangents. Then each piece takes in all the halves it can.
 fn cuts(controls: &[P]) -> Option<Vec<Rational>> {
-    let whole = |ends: [&Rational; 2]| advances(&between(controls, ends));
+    let whole = |ends: [&Rational; 2]| advances(&restricted_controls(controls, ends[0], ends[1]));
     let mut ends = vec![Rational::zero()];
     let mut pending = vec![(Rational::one(), 0)];
     while let Some((to, depth)) = pending.pop() {
@@ -129,7 +129,7 @@ pub(super) fn spans(
     let pieces = match cuts(&controls) {
         Some(ends) if ends.len() > 2 => ends
             .windows(2)
-            .map(|at| between(&controls, [&at[0], &at[1]]))
+            .map(|at| restricted_controls(&controls, &at[0], &at[1]))
             .collect(),
         _ => vec![controls],
     };

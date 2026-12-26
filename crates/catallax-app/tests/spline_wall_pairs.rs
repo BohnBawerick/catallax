@@ -316,7 +316,7 @@ fn all_three(name: &str, (a, high): (&[Value], f64), (b, low): (&[Value], f64)) 
         let name = format!("{name} {kind}");
         let body = build(&name, &part(steps, "made"));
         close(&name, volume(&name, &body), expected, 1e-4);
-        export(&name, &body);
+        export_step(&name, &body);
     }
 }
 
@@ -335,7 +335,7 @@ fn a_gear_is_cut_out_of_a_block_and_a_gear_out_of_a_gear() {
     let body = build("pocket", &part(steps, "made"));
     let expected = 12.0 * 60.0 * 56.0 - 8.0 * area(&small);
     close("pocket", volume("pocket", &body), expected, 1e-4);
-    export("pocket", &body);
+    export_step("pocket", &body);
     // So deep that tips reach past roots: flanks, root arcs and tip arcs cross.
     let other = moved(&small, PI / 47.0, [0.7, 37.0]);
     let common = common_area(&chords(&small, 192), &chords(&other, 192));
@@ -345,7 +345,7 @@ fn a_gear_is_cut_out_of_a_block_and_a_gear_out_of_a_gear() {
     let body = build("bitten", &part(steps, "made"));
     let expected = 8.0 * area(&small) - 5.0 * common;
     close("bitten", volume("bitten", &body), expected, 1e-3);
-    export("bitten", &body);
+    export_step("bitten", &body);
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn a_gear_is_joined_to_a_shaft_with_a_keyway() {
     let body = build("keyed gear", &part(steps, "made"));
     let expected = 20.0 * area(&small) + 30.0 * area(&shaft);
     close("keyed gear", volume("keyed gear", &body), expected, 1e-4);
-    export("keyed gear", &body);
+    export_step("keyed gear", &body);
 }
 
 /// Walls over one curve: the same outline at two heights, and an outline that
@@ -435,6 +435,7 @@ fn walls_that_touch_do_not_cross() {
         expected,
         1e-4,
     );
+    exchange("outside union", &both, false);
     let inner = build("inside intersect", &made("intersect", &tight));
     let expected = 4.0 * area(&tight);
     close(

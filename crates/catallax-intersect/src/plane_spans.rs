@@ -501,29 +501,6 @@ pub fn change_of_parameter(first: &[PlanePoint], second: &[PlanePoint]) -> Optio
     Powers::new(first).change_to(&Powers::new(second))
 }
 
-/// The controls of the same curve between two of its parameters, inside the
-/// unit interval or beyond it: its blossom at each mix of the two (Piegl and
-/// Tiller, "The NURBS Book", section 5.3).
-pub fn between<const N: usize>(
-    controls: &[[Rational; N]],
-    [from, to]: [&Rational; 2],
-) -> Vec<[Rational; N]> {
-    let degree = controls.len() - 1;
-    (0..=degree)
-        .map(|high| {
-            let mut row = controls.to_vec();
-            for step in 0..degree {
-                let t = if step < high { to } else { from };
-                row = row
-                    .windows(2)
-                    .map(|p| std::array::from_fn(|i| &p[0][i] + &(&(&p[1][i] - &p[0][i]) * t)))
-                    .collect();
-            }
-            row.remove(0)
-        })
-        .collect()
-}
-
 /// Whether two spans have a point in common other than the points `known`,
 /// which are ends of both.
 pub fn spans_meet(

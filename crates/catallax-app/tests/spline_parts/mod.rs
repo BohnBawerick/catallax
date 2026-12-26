@@ -33,6 +33,9 @@ pub fn part(steps: Vec<Value>, result: &str) -> String {
 /// Every step's allowance in the application.
 pub const WORK: u64 = 20_000_000;
 
+/// The application's fixed allowance for writing a file.
+pub const EXPORT_WORK: u64 = 100_000_000;
+
 pub fn build(name: &str, source: &str) -> ApplicationBody {
     build_recipe(
         name,
@@ -66,6 +69,18 @@ pub fn volume(name: &str, body: &ApplicationBody) -> f64 {
 }
 
 pub fn export(name: &str, body: &ApplicationBody) {
+    export_fitted(name, body);
+    exchange(name, body, true);
+}
+
+/// As [`export`] for STEP alone. IGES has no form yet for an edge that a cut
+/// keeps as the meeting of two surfaces.
+pub fn export_step(name: &str, body: &ApplicationBody) {
+    export_fitted(name, body);
+    exchange(name, body, false);
+}
+
+fn export_fitted(name: &str, body: &ApplicationBody) {
     let start = std::time::Instant::now();
     let tolerance = Rational::parse("1e-4").unwrap();
     let (written, work) = with_operation_budget(WORK, || {
@@ -93,6 +108,114 @@ pub fn export(name: &str, body: &ApplicationBody) {
     });
     eprintln!("{name}: exported in {:?}, {work:?}", start.elapsed());
     assert!(written.unwrap_or_else(|error| panic!("{name}: {error:?}")) > 0);
+}
+
+/// Writes the body to STEP, and to IGES when asked, and reads each file back. Each writer
+/// states a proven bound within its own default of a tenth of a nanometre. A
+/// folder in `CATALLAX_EXCHANGE_OUT` keeps the files for another reader, with
+/// the volume and the counts it should find.
+pub fn exchange(name: &str, built: &ApplicationBody, iges: bool) {
+    let (model, id) = (&built.built.model, built.built.result);
+    let faces = model.faces_of_body(id).len();
+    let tolerance = Rational::parse("1e-7").unwrap();
+    let mut files = Vec::new();
+    let mut written = 0;
+    let start = std::time::Instant::now();
+    let ((), work) = with_operation_budget(EXPORT_WORK, || {
+        let mut bytes = Vec::new();
+        let options = catallax_step::StepOptions {
+            seams: catallax_step::Seams::Required,
+            ..Default::default()
+        };
+        let dec = &mut Decider::default();
+        let report = catallax_step::write_step(model, &[id], &options, dec, &mut bytes)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert!(report.marks.is_empty(), "{name}: {:?}", report.marks);
+        assert!(report.value.max_deviation <= tolerance);
+        eprintln!(
+            "{name}: within {} mm",
+            report.value.max_deviation.to_f64_nearest()
+        );
+        // A round face across its cylinder's own seam is written in two.
+        written = report.value.faces;
+        assert!(written >= faces, "{name}");
+        files.push(("step", bytes));
+    });
+    eprintln!("{name}: STEP in {:?}, {work:?}", start.elapsed());
+    if iges {
+        let start = std::time::Instant::now();
+        let ((), work) = with_operation_budget(WORK, || {
+            let mut bytes = Vec::new();
+            let dec = &mut Decider::default();
+            let report =
+                catallax_iges::write_iges(model, &[id], &Default::default(), dec, &mut bytes)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert!(report.max_deviation <= tolerance);
+            assert_eq!(report.faces, faces, "{name}");
+            files.push(("igs", bytes));
+        });
+        eprintln!("{name}: IGES in {:?}, {work:?}", start.elapsed());
+    }
+    for (kind, bytes) in &files {
+        eprintln!("{name}: {} bytes of {kind}", bytes.len());
+    }
+    if let Some(folder) = std::env::var_os("CATALLAX_EXCHANGE_OUT") {
+        let folder = std::path::Path::new(&folder);
+        let stem = name.replace(' ', "-").replace(',', "");
+        for (kind, bytes) in &files {
+            std::fs::write(folder.join(format!("{stem}.{kind}")), bytes).unwrap();
+        }
+        let expected = json!({"volume": volume(name, built), "faces": faces,
+            "step_faces": written, "solids": model.body(id).lumps.len()});
+        std::fs::write(folder.join(format!("{stem}.json")), expected.to_string()).unwrap();
+    }
+    let sha = catallax_import::sha256_hex;
+    let (opened, work) = with_operation_budget(WORK, || {
+        catallax_import::tolerant::opened::open_step(
+            &files[0].1,
+            &sha(&files[0].1),
+            &catallax_recipe::StepId::new("part").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    let opened = opened.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let mut certified = Vec::new();
+    for index in 0..opened.bodies().len() {
+        use catallax_import::tolerant::opened::{BodyView, Tier};
+        assert_ne!(opened.bodies()[index].tier(), Tier::SurfaceBody, "{name}");
+        let Some(BodyView::Certified { model, body }) = opened.body(index) else {
+            continue;
+        };
+        let reopened =
+            catallax_measure::volume(model, body, &Default::default(), &mut Decider::default());
+        certified.push(reopened.unwrap().value.lo.to_f64_nearest());
+    }
+    // Each solid of a part opens as a body of its own.
+    if !certified.is_empty() && certified.len() == opened.bodies().len() {
+        close(name, certified.iter().sum(), volume(name, built), 1e-6);
+    }
+    let outcomes: Vec<_> = opened
+        .bodies()
+        .iter()
+        .map(|body| {
+            (
+                body.tier(),
+                body.refusal().map(|error| format!("{error:?}")),
+            )
+        })
+        .collect();
+    eprintln!("{name}: reopened as {outcomes:?}, {work:?}");
+    // The reader has no hollow IGES solids yet.
+    let lumps = &model.body(id).lumps;
+    if !iges || lumps.iter().any(|lump| model.lump(*lump).shells.len() > 1) {
+        return;
+    }
+    let read = catallax_import::read_iges(&files[1].1);
+    let read = read.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    assert_eq!(read.solids.len(), lumps.len(), "{name}");
+    let count: usize = read.solids.iter().map(|solid| solid.faces.len()).sum();
+    assert_eq!(count, faces, "{name}");
 }
 
 pub fn close(name: &str, actual: f64, expected: f64, tolerance: f64) {

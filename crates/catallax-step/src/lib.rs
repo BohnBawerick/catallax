@@ -288,6 +288,10 @@ fn build_part_styled(
     styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
     dec: &mut Decider,
 ) -> Answered<document::PartDocument> {
+    // Every face, edge and vertex reads the same frames, centres and radii.
+    // One export pays for each enclosure once, whether or not the caller's
+    // allowance also built the body.
+    catallax_numbers::reuse_operation_enclosures();
     let pmi = if let Some(pmi) = pmi {
         pmi.validate()?;
         (!pmi.is_empty()).then_some(pmi)
@@ -454,6 +458,7 @@ pub fn write_stand_in_step<W: Write>(
     dec: &mut Decider,
     out: &mut W,
 ) -> Answered<StepReport> {
+    catallax_numbers::reuse_operation_enclosures();
     let answer = export::Exporter::new(model, options, dec).build_stand_in(envelope, bodies)?;
     let report = answer
         .value

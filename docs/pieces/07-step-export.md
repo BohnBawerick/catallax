@@ -537,6 +537,10 @@ How the bounds are proven is the creator's choice. A method that fits: bound the
 
 This piece counts its `Ball` work as piece 6 does: one operation at working precision `p` costs `ceil(p / 64)^2` units, and it never uses more than the `Decider` policy's `max_precision_bits` or `max_work` on one curve or surface. Exact values it rounds (vertex positions, irrational centres and radii) are enclosed through `Decider::enclose` and `GeomStore::enclose_point`, which refuse after the deadline. So after the deadline an export refuses with `numbers.deadline` at its first such call and writes nothing, and one that needs none may finish (ARCHITECTURE.md, "The time budget").
 
+An export reuses its enclosures: a value enclosed once is charged once in that
+operation, whichever face, edge or vertex asks again. This holds for every body
+and does not depend on what the same operation did before the export.
+
 The certified spline-prism and drafted-cylinder writers also check the deadline
 after rendering and before publishing. This last check does not charge the
 operation's work allowance.

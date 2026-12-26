@@ -31,9 +31,16 @@ fn pcurve_chart_and_unusable_hints_preserve_native_continuation_and_budget() {
     ));
     let continuation = surface.location([0.75, 0.0]).unwrap();
     let previous = Some(continuation);
-    let later = pcurve_seed(&surface, Some(&curve), [None; 2], 1.5, previous, &mut dec)
-        .unwrap()
-        .unwrap();
+    let later = pcurve_seed(
+        &surface,
+        Some(&curve),
+        ([None; 2], 0),
+        1.5,
+        previous,
+        &mut dec,
+    )
+    .unwrap()
+    .unwrap();
     let point = surface.sample(later, &mut dec).unwrap().point_mm;
     assert!(
         norm(subtract(point, [1.5, 0.0, 0.0])) < 1.0e-12,
@@ -43,7 +50,7 @@ fn pcurve_chart_and_unusable_hints_preserve_native_continuation_and_budget() {
         let seed = pcurve_seed(
             &surface,
             Some(curve),
-            [None; 2],
+            ([None; 2], 0),
             parameter,
             previous,
             &mut dec,
@@ -60,7 +67,14 @@ fn pcurve_chart_and_unusable_hints_preserve_native_continuation_and_budget() {
         );
     }
     let (result, work) = with_operation_budget(0, || {
-        pcurve_seed(&surface, Some(&curve), [None; 2], 1.5, previous, &mut dec)
+        pcurve_seed(
+            &surface,
+            Some(&curve),
+            ([None; 2], 0),
+            1.5,
+            previous,
+            &mut dec,
+        )
     });
     assert!(crate::tolerant::native::control(&result.unwrap_err()));
     assert!(
@@ -81,7 +95,7 @@ fn optional_pcurve_compilation_preserves_fitting_and_control_refusals() {
     let seed = pcurve_seed(
         &surface,
         hint.as_ref(),
-        [None; 2],
+        ([None; 2], 0),
         1.5,
         Some(continuation),
         &mut dec,

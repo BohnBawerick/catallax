@@ -6,6 +6,7 @@
 # told apart by their boxes lower build work on 20 rows; their face and STEP columns
 # are unchanged.
 # Lines that meet a surface through their own parameter lower build work on 3 rows, and comparing circles by centre first on one more; the other columns are unchanged.
+# A plane that orders a conic's hits by itself lowers build work on 17 rows; the other columns are unchanged.
 # Face pairs and carriers proved apart are dropped before they are asked anything, which
 # lowers build work on 19 rows; the other columns are unchanged.
 application-next 167651 0bd5413b0e5b6559ca62981c3e7c9183184d64df8517843dc79c3d02abee95de c9120b29047e92f31e580163b76e323106d58cd0d26639cb38290210df6ffa08

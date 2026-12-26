@@ -33,6 +33,8 @@ pub(super) struct Context<'a> {
     pub(super) curves: BTreeMap<u64, Arc<NativeCurve>>,
     surfaces: BTreeMap<u64, Arc<NativeSurface>>,
     pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
+    /// Where each surface asked about closes ([`Self::closed`]).
+    closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
     /// Binary64 readings of source curves and surfaces for the gap rule.
     curves64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
     surfaces64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
@@ -62,6 +64,7 @@ impl<'a> Context<'a> {
             curves,
             surfaces: BTreeMap::new(),
             pcurves: BTreeMap::new(),
+            closed: BTreeMap::new(),
             curves64: BTreeMap::new(),
             surfaces64: BTreeMap::new(),
             repair_cap,
@@ -103,6 +106,25 @@ impl<'a> Context<'a> {
         )?);
         self.surfaces.insert(entity, Arc::clone(&surface));
         Ok(surface)
+    }
+    /// The limits of the parameters in which a spline surface closes.
+    fn closed(
+        &mut self,
+        entity: u64,
+        surface: &NativeSurface,
+        dec: &mut Decider,
+    ) -> Result<[Option<[f64; 2]>; 2], Error> {
+        if let Some(closed) = self.closed.get(&entity) {
+            return Ok(*closed);
+        }
+        let mut closed = surface.unturned_limits();
+        for (axis, limits) in closed.iter_mut().enumerate() {
+            if limits.is_some() && !surface.closes(axis, dec)? {
+                *limits = None;
+            }
+        }
+        self.closed.insert(entity, closed);
+        Ok(closed)
     }
     fn pcurve(
         &mut self,
@@ -979,106 +1001,87 @@ impl FaceCopy {
     }
 }
 
-/// For each parameter of a surface, what a loop's copies are moved by to lie
-/// between the limits given with it ([`loop_turns`]).
-type Turns = [Option<(f64, [f64; 2])>; 2];
+/// For each parameter in which a spline surface closes, its limits, and the
+/// side of the seam a copy is on where it starts and where it ends.
+type Sides = [Option<([f64; 2], [f64; 2])>; 2];
 
-/// The u/v of a copy between the surface's limits. On the seam it stays on the
-/// side the loop comes from.
-fn moved(mut uv: [f64; 2], turns: Turns, previous: Option<NativeLocation>) -> [f64; 2] {
-    for (axis, turns) in turns.into_iter().enumerate() {
-        let Some((by, [low, high])) = turns else {
-            continue;
-        };
-        let width = high - low;
-        let place = |t: f64| rules::same_place([low, high], t, width);
-        uv[axis] = match previous.map(|location| location.parameters[axis]) {
-            None => place(uv[axis] + by),
-            Some(from) => {
-                let there = place(uv[axis]);
-                let seam = rules::ONE_POINT * width;
-                if there - low > seam && high - there > seam {
-                    there
-                } else if from - low < high - from {
-                    low
-                } else {
-                    high
-                }
-            }
-        };
+/// The u/v of a copy between the surface's limits ([`rules::same_place`]), at
+/// its start or its end.
+fn placed(mut uv: [f64; 2], sides: Sides, end: usize) -> [f64; 2] {
+    for (value, side) in uv.iter_mut().zip(sides) {
+        if let Some((limits, side)) = side {
+            let there = rules::same_place(limits, *value, limits[1] - limits[0]);
+            *value = if on_seam(limits, there) {
+                side[end]
+            } else {
+                there
+            };
+        }
     }
     uv
 }
 
-/// What to add to the u/v copies of a loop on a spline that closes, where the
-/// file counts them on another turn than the spline's own
-/// ([`rules::same_place`]). The spline starts and ends in one place, so a copy
-/// along its seam does not say on which side it lies. The first copy off the
-/// seam says it for the whole loop. `used` counts the uses of each edge in the
-/// face's loops before this one.
-fn loop_turns(
-    context: &mut Context<'_>,
-    surface: Option<(u64, &NativeSurface)>,
-    uses: &[super::super::TolerantUse],
-    edges: &[Option<EdgeSamples>],
-    mut used: BTreeMap<usize, usize>,
+fn on_seam([low, high]: [f64; 2], t: f64) -> bool {
+    let seam = rules::ONE_POINT * (high - low);
+    t - low <= seam || high - t <= seam
+}
+
+/// Where a copy lies on a spline that closes. The spline starts and ends in one
+/// place, so the number a file gives a point of the seam does not say on which
+/// side of it the copy lies. A copy that leaves the seam is on the side it
+/// leaves to. One that runs along it has the face on its left, or on its right
+/// where `leftwards` is false.
+fn copy_sides(
+    closed: [Option<[f64; 2]>; 2],
+    copy: &NativeUvCurve,
+    edge: &EdgeSamples,
+    forward: bool,
+    leftwards: bool,
     dec: &mut Decider,
-) -> Result<Turns, Error> {
-    let Some((entity, surface)) = surface else {
+) -> Result<Sides, Error> {
+    if closed == [None; 2] {
         return Ok([None; 2]);
-    };
-    let limits = surface.unturned_limits();
-    let mut turns: Turns = [None; 2];
-    let mut told = limits.map(|limits| limits.is_none());
-    for usage in uses {
-        if told == [true; 2] {
-            break;
-        }
-        let edge = edges[usage.edge].as_ref().expect("active source edge");
-        let occurrence = used.entry(usage.edge).or_default();
-        *occurrence += 1;
-        let occurrence = *occurrence - 1;
-        let Some(curve) = edge.source_curve else {
-            continue;
-        };
-        let copies = match pcurves(context, curve, entity, dec) {
-            Ok(copies) => copies,
-            Err(error) if super::super::native::control(&error) => return Err(error),
-            Err(_) => continue,
-        };
-        let Some(copy) = copies.get(occurrence % copies.len().max(1)) else {
-            continue;
-        };
-        let Some(copy) = context.pcurve(*copy, dec)? else {
-            continue;
-        };
-        let Some(uv) = copy.hint(edge.points[STATIONS / 2].0.parameters[0], dec)? else {
-            continue;
-        };
-        for axis in 0..2 {
-            let Some([low, high]) = limits[axis].filter(|_| !told[axis]) else {
-                continue;
-            };
-            let width = high - low;
-            let there = rules::same_place([low, high], uv[axis], width);
-            let seam = rules::ONE_POINT * width;
-            if there - low <= seam || high - there <= seam {
-                continue;
-            }
-            told[axis] = true;
-            let away = ((there - uv[axis]) / width).round();
-            if away != 0.0 && surface.closes(axis, dec)? {
-                turns[axis] = Some((away * width, [low, high]));
-            }
-        }
     }
-    Ok(turns)
+    let mut near = [[0.0; 2]; 2];
+    for (uv, station) in near.iter_mut().zip([1, STATIONS - 1]) {
+        let station = if forward { station } else { STATIONS - station };
+        let Some(found) = copy.hint(edge.points[station].0.parameters[0], dec)? else {
+            return Ok([None; 2]);
+        };
+        *uv = found;
+    }
+    Ok(std::array::from_fn(|axis| {
+        let [low, high] = closed[axis]?;
+        let near = near.map(|uv| (uv, rules::same_place([low, high], uv[axis], high - low)));
+        let leaves = near.map(|(_, there)| {
+            let nearer = if there - low < high - there {
+                low
+            } else {
+                high
+            };
+            (!on_seam([low, high], there)).then_some(nearer)
+        });
+        let along = near[1].0[1 - axis] - near[0].0[1 - axis];
+        let upper = (along > 0.0) == ((axis == 0) == leftwards);
+        let runs = if along == 0.0 {
+            near[0].1
+        } else if upper {
+            high
+        } else {
+            low
+        };
+        let side = [
+            leaves[0].or(leaves[1]).unwrap_or(runs),
+            leaves[1].or(leaves[0]).unwrap_or(runs),
+        ];
+        Some(([low, high], side))
+    }))
 }
 
 fn pcurve_seed(
     surface: &NativeSurface,
     pcurve: Option<&FaceCopy>,
-    turns: Turns,
+    (sides, end): (Sides, usize),
     parameter: f64,
     previous: Option<NativeLocation>,
     dec: &mut Decider,
@@ -1090,7 +1093,7 @@ fn pcurve_seed(
     else {
         return Ok(previous);
     };
-    let uv = moved(uv, turns, previous);
+    let uv = placed(uv, sides, end);
     let uv = surface.align_parameters(uv, previous.map(|location| location.parameters));
     Ok(surface.location(uv).ok().or(previous))
 }
@@ -1327,14 +1330,9 @@ pub(super) fn check_body(
                     sample_count += 1;
                     converged_count += usize::from(projection.converged);
                 }
-                let turns = loop_turns(
-                    context,
-                    surface_entity.zip(surface.as_deref()),
-                    &boundary.edges,
-                    &edges,
-                    repeated.clone(),
-                    dec,
-                )?;
+                let leftwards = surface.as_ref().is_some_and(|surface| {
+                    boundary.orientation == (face.same_sense != surface.faces_back())
+                });
                 for (use_index, usage) in boundary.edges.iter().enumerate() {
                     let edge = edges[usage.edge].as_ref().expect("active source edge");
                     let [start, end] = body.edges[usage.edge].vertices;
@@ -1359,6 +1357,13 @@ pub(super) fn check_body(
                         .map(|entity| context.pcurve(entity, dec))
                         .transpose()?
                         .flatten();
+                    let sides = match (&file, &surface, surface_entity) {
+                        (Some(copy), Some(surface), Some(entity)) => {
+                            let closed = context.closed(entity, surface, dec)?;
+                            copy_sides(closed, copy, edge, usage.forward, leftwards, dec)?
+                        }
+                        _ => [None; 2],
+                    };
                     // The gap rule for imports (decision Q9): a file's u/v
                     // curve is a copy of its own, and nothing ties its
                     // parameter to the 3D curve's. The rule reads the use's
@@ -1428,7 +1433,7 @@ pub(super) fn check_body(
                                 Some(curve) => {
                                     let sampled = curve.sample(curve_location.parameters[0], dec);
                                     let uv = match sampled {
-                                        Ok(uv) => moved(uv, turns, previous),
+                                        Ok(uv) => placed(uv, sides, 0),
                                         Err(error) if super::super::native::control(&error) => {
                                             return Err(error);
                                         }
@@ -1452,7 +1457,7 @@ pub(super) fn check_body(
                                 Some(surface) => pcurve_seed(
                                     surface,
                                     pcurve.as_ref(),
-                                    turns,
+                                    (sides, usize::from(station > STATIONS / 2)),
                                     curve_location.parameters[0],
                                     previous,
                                     dec,
@@ -1564,7 +1569,19 @@ pub(super) fn check_body(
                                         .as_ref()
                                         .expect("retained trace")
                                         .sample(curve_location.parameters[0], dec)?;
-                                    let uv = moved(uv, turns, previous);
+                                    let end = usize::from(station > STATIONS / 2);
+                                    // A copy on another turn, or on the
+                                    // other side of the seam, is not kept.
+                                    let there = placed(uv, sides, end);
+                                    if std::iter::zip(sides, std::iter::zip(uv, there)).any(
+                                        |(side, (uv, there))| {
+                                            side.is_some_and(|([low, high], _)| {
+                                                (uv - there).abs() > 0.5 * (high - low)
+                                            })
+                                        },
+                                    ) {
+                                        return Ok(false);
+                                    }
                                     let surface = surface.as_ref().expect("source pcurve surface");
                                     if surface.turns().into_iter().enumerate().any(
                                         |(axis, period)| {
@@ -1974,14 +1991,9 @@ pub(super) fn check_recorded_body(
             let mut repeated = BTreeMap::<usize, usize>::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous: Option<NativeLocation> = None;
-                let turns = loop_turns(
-                    context,
-                    surface_entity.zip(surface.as_deref()),
-                    &boundary.edges,
-                    &edges,
-                    repeated.clone(),
-                    dec,
-                )?;
+                let leftwards = surface.as_ref().is_some_and(|surface| {
+                    boundary.orientation == (face.same_sense != surface.faces_back())
+                });
                 for (use_index, usage) in boundary.edges.iter().enumerate() {
                     let edge = edges[usage.edge].as_ref().expect("active source edge");
                     let associated = match (edge.source_curve, surface_entity) {
@@ -1997,6 +2009,13 @@ pub(super) fn check_recorded_body(
                         .map(|entity| context.pcurve(entity, dec))
                         .transpose()?
                         .flatten();
+                    let sides = match (&pcurve, &surface, surface_entity) {
+                        (Some(copy), Some(surface), Some(entity)) if plane.is_none() => {
+                            let closed = context.closed(entity, surface, dec)?;
+                            copy_sides(closed, copy, edge, usage.forward, leftwards, dec)?
+                        }
+                        _ => [None; 2],
+                    };
                     let mut samples = Vec::with_capacity(STATIONS + 1);
                     for station in 0..=STATIONS {
                         dec.charge_work(1)?;
@@ -2013,7 +2032,8 @@ pub(super) fn check_recorded_body(
                             (None, Some(surface), Some(pcurve)) => {
                                 let (written, moved) =
                                     pcurve.sample_nearest(curve_location.parameters[0], dec)?;
-                                let written = self::moved(written, turns, previous);
+                                let end = usize::from(station > STATIONS / 2);
+                                let written = placed(written, sides, end);
                                 if moved > 0.0 {
                                     // The end was placed on the 3D curve from
                                     // its vertex, and a vertex is held to its

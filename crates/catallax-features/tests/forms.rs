@@ -5,9 +5,10 @@
 use catallax_features::BuildError;
 use catallax_features::form::{form_cage, form_crossing, form_solid, form_surface};
 use catallax_import::{sha256_hex, tolerant::opened};
-use catallax_numbers::{DEFAULT_WORK, Decider, Rational, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Cage, Role, StepId};
 use catallax_shapes::form::FormLayout;
+use catallax_topology::numerical::DEFAULT_WORK;
 
 mod form_cages;
 use form_cages::{boxed, cage, fixture, inches, spikes, spindle};

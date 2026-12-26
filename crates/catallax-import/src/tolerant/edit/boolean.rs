@@ -1444,6 +1444,120 @@ fn cuts<'a>(
     work.touch_vertices(dec)?;
     work.cross_edges(dec)?;
     work.cross_faces(sheet, dec)?;
+    // The vertices on each face: on its boundary and inside it.
+    let mut on: [Vec<BTreeSet<usize>>; 2] = std::array::from_fn(|side| {
+        (0..work.reads[side].solid.faces.len())
+            .map(|face| {
+                let mut all: BTreeSet<usize> = work.held[side][face]
+                    .iter()
+                    .map(|v| work.stand(*v))
+                    .collect();
+                let f = &work.reads[side].solid.faces[face];
+                for u in f.loops.iter().flatten() {
+                    all.extend(work.paves[side][u.edge].iter().map(|(_, v)| work.stand(*v)));
+                }
+                let shift = if side == 0 { 0 } else { work.starts[0] };
+                all.extend(f.points.iter().map(|p| work.stand(p + shift)));
+                all
+            })
+            .collect()
+    });
+    let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    // The curves that pairs of faces share, each with the corners on both.
+    let mut found: Vec<([usize; 2], Section, Vec<usize>)> = Vec::new();
+    let [size, other] = work.reads.each_ref().map(|read| read.bounds.size());
+    let widest = widest_corner(size.max(other));
+    for a in 0..target.faces.len() {
+        for b in 0..tool.faces.len() {
+            if !work.reads[0].boxes[a]
+                .grown(JOIN)
+                .meets(&work.reads[1].boxes[b])
+                || sheet.is_some_and(|sheet| sheet.settles(target, a, b))
+            {
+                continue;
+            }
+            dec.charge_work(10)?;
+            let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
+            if sheet.is_some_and(|sheet| sheet.continues(target, a, b))
+                || one_surface(
+                    [&work.reads[0], &work.reads[1]],
+                    a,
+                    b,
+                    &common.grown(JOIN),
+                    dec,
+                )?
+            {
+                partners.entry((0, a)).or_default().push(b);
+                partners.entry((1, b)).or_default().push(a);
+                continue;
+            }
+            let mut both: Vec<usize> = on[0][a].intersection(&on[1][b]).copied().collect();
+            let known: Vec<V> = both.iter().map(|v| work.vertices[*v].p).collect();
+            let bounds = common.grown(1e-3 + 1e-3 * work.reads[1].bounds.size());
+            let surfaces = [&*target.faces[a].surface, &*tool.faces[b].surface];
+            let Shared {
+                curves,
+                corners,
+                touch,
+            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)?;
+            let on_both = |p: &V| {
+                work.reads[0].place(a, *p, JOIN) != Place::Out
+                    && work.reads[1].place(b, *p, JOIN) != Place::Out
+            };
+            let touch: Vec<V> = touch.into_iter().filter(on_both).collect();
+            if !touch.is_empty() {
+                near.push(touch);
+            }
+            let corners: Vec<V> = corners.into_iter().filter(on_both).collect();
+            for p in corners {
+                // The surfaces keep within a touch of each other round such a
+                // point, and a corner already found there is the same one. A
+                // straight line that both contain is no touch: they go through
+                // each other along it. Faces that agree over an area do so from
+                // one end of it to the other, so what is farther than a corner
+                // can be is another place.
+                let far = |v: &usize| dist(work.vertices[*v].p, p);
+                let held = on[0][a]
+                    .union(&on[1][b])
+                    .copied()
+                    .filter(|v| {
+                        let q = work.vertices[*v].p;
+                        far(v) <= JOIN
+                            || far(v) <= widest
+                                && (0..=4).all(|k| {
+                                    let p = along(p, sub(q, p), f64::from(k) / 4.0);
+                                    let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
+                                    let [m, n] = feet.map(|foot| foot.normal);
+                                    feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
+                                        && norm(super::geom::cross(m, n)) <= 0.1
+                                })
+                    })
+                    .min_by(|v, w| far(v).total_cmp(&far(w)));
+                let v = match held {
+                    Some(v) => {
+                        let v = work.stand(v);
+                        let gap = dist(work.vertices[v].p, p);
+                        work.vertices[v].tol = work.vertices[v].tol.max(gap);
+                        v
+                    }
+                    None => work.vertex_at(p, 0.0),
+                };
+                if !both.contains(&v) {
+                    both.push(v);
+                }
+            }
+            // A curve is compared with the edges of its two faces before any
+            // edge is cut, and where it crosses one at no corner, that is one.
+            for curve in &curves {
+                stake(&mut work, &mut on, [a, b], curve, &mut both, dec)?;
+            }
+            found.extend(
+                curves
+                    .into_iter()
+                    .map(|curve| ([a, b], curve, both.clone())),
+            );
+        }
+    }
     // The pieces of every edge, then of every curve two faces share.
     let mut parts: [Vec<Vec<usize>>; 2] = [Vec::new(), Vec::new()];
     for side in 0..2 {
@@ -1548,110 +1662,15 @@ fn cuts<'a>(
             .iter()
             .map(|piece| vec![work.pieces[*piece].middle()]),
     );
-    // The vertices on each face: on its boundary and inside it.
-    let on: [Vec<BTreeSet<usize>>; 2] = std::array::from_fn(|side| {
-        (0..work.reads[side].solid.faces.len())
-            .map(|face| {
-                let mut all: BTreeSet<usize> = work.held[side][face]
-                    .iter()
-                    .map(|v| work.stand(*v))
-                    .collect();
-                let f = &work.reads[side].solid.faces[face];
-                for u in f.loops.iter().flatten() {
-                    all.extend(work.paves[side][u.edge].iter().map(|(_, v)| work.stand(*v)));
-                }
-                let shift = if side == 0 { 0 } else { work.starts[0] };
-                all.extend(f.points.iter().map(|p| work.stand(p + shift)));
-                all
-            })
-            .collect()
-    });
-    let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-    let [size, other] = work.reads.each_ref().map(|read| read.bounds.size());
-    let widest = widest_corner(size.max(other));
-    for a in 0..target.faces.len() {
-        for b in 0..tool.faces.len() {
-            if !work.reads[0].boxes[a]
-                .grown(JOIN)
-                .meets(&work.reads[1].boxes[b])
-                || sheet.is_some_and(|sheet| sheet.settles(target, a, b))
-            {
-                continue;
-            }
-            dec.charge_work(10)?;
-            let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
-            if sheet.is_some_and(|sheet| sheet.continues(target, a, b))
-                || one_surface(
-                    [&work.reads[0], &work.reads[1]],
-                    a,
-                    b,
-                    &common.grown(JOIN),
-                    dec,
-                )?
-            {
-                partners.entry((0, a)).or_default().push(b);
-                partners.entry((1, b)).or_default().push(a);
-                continue;
-            }
-            let mut both: Vec<usize> = on[0][a].intersection(&on[1][b]).copied().collect();
-            let known: Vec<V> = both.iter().map(|v| work.vertices[*v].p).collect();
-            let bounds = common.grown(1e-3 + 1e-3 * work.reads[1].bounds.size());
-            let surfaces = [&*target.faces[a].surface, &*tool.faces[b].surface];
-            let Shared {
-                curves,
-                corners,
-                touch,
-            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)?;
-            let on_both = |p: &V| {
-                work.reads[0].place(a, *p, JOIN) != Place::Out
-                    && work.reads[1].place(b, *p, JOIN) != Place::Out
-            };
-            let touch: Vec<V> = touch.into_iter().filter(on_both).collect();
-            if !touch.is_empty() {
-                near.push(touch);
-            }
-            let corners: Vec<V> = corners.into_iter().filter(on_both).collect();
-            for p in corners {
-                // The surfaces keep within a touch of each other round such a
-                // point, and a corner already found there is the same one. A
-                // straight line that both contain is no touch: they go through
-                // each other along it. Faces that agree over an area do so from
-                // one end of it to the other, so what is farther than a corner
-                // can be is another place.
-                let far = |v: &usize| dist(work.vertices[*v].p, p);
-                let held = on[0][a]
-                    .union(&on[1][b])
-                    .copied()
-                    .filter(|v| {
-                        let q = work.vertices[*v].p;
-                        far(v) <= JOIN
-                            || far(v) <= widest
-                                && (0..=4).all(|k| {
-                                    let p = along(p, sub(q, p), f64::from(k) / 4.0);
-                                    let feet = [0, 1].map(|s: usize| surfaces[s].foot(p, None));
-                                    let [m, n] = feet.map(|foot| foot.normal);
-                                    feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
-                                        && norm(super::geom::cross(m, n)) <= 0.1
-                                })
-                    })
-                    .min_by(|v, w| far(v).total_cmp(&far(w)));
-                let v = match held {
-                    Some(v) => {
-                        let v = work.stand(v);
-                        let gap = dist(work.vertices[v].p, p);
-                        work.vertices[v].tol = work.vertices[v].tol.max(gap);
-                        v
-                    }
-                    None => work.vertex_at(p, 0.0),
-                };
-                if !both.contains(&v) {
-                    both.push(v);
-                }
-            }
-            for curve in curves {
-                add_curve(&mut work, &parts, &mut inner, [a, b], curve, &both, dec)?;
+    // Every corner is on its edges by now. The curves are cut at them.
+    for ([a, b], curve, mut both) in found {
+        for v in on[0][a].intersection(&on[1][b]) {
+            let v = work.stand(*v);
+            if !both.contains(&v) {
+                both.push(v);
             }
         }
+        add_curve(&mut work, &parts, &mut inner, [a, b], curve, &both, dec)?;
     }
     stands.extend((stands.len()..work.pieces.len()).map(|i| (i, true)));
     Ok(Some(Cuts {
@@ -2134,46 +2153,30 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     Ok(Glued::Done(out, made))
 }
 
-/// Adds the parts of a curve two faces share that are inside both.
-///
-/// Every place where the curve crosses a boundary of either face is a corner
-/// found before. So between two corners it is inside a face or outside it from
-/// end to end, and one point clear of the boundary tells which. A part is added,
-/// or is outside one face, or runs along an edge that lies in the other face.
-/// Any other is refused: no part of a curve that was found is dropped.
-fn add_curve(
-    work: &mut Work<'_>,
-    parts: &[Vec<Vec<usize>>; 2],
-    inner: &mut [Vec<BTreeSet<usize>>; 2],
-    faces: [usize; 2],
-    section: Section,
+/// How far a curve two faces share may be from a corner on it. Off the
+/// surfaces by the error of its fit, it is off to the side by that over the
+/// sine of their angle. A line or a circle that the two surfaces share is not
+/// fitted, and is where it is: two of them a hair apart each keep their corners.
+fn aside(curve: &Curve, surfaces: &[Arc<Surface>; 2], p: V) -> f64 {
+    if !matches!(curve, Curve::Spline(_)) {
+        return 0.0;
+    }
+    let [m, n] = [0, 1].map(|side| surfaces[side].foot(p, None).normal);
+    2.0 * FIT / norm(super::geom::cross(m, n)).max(1e-3)
+}
+
+/// The corners among `both` that a curve two faces share passes, in the order
+/// of its parameter.
+fn corners_on(
+    work: &Work<'_>,
+    curve: &Curve,
+    range: [f64; 2],
+    closed: bool,
     both: &[usize],
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let Section {
-        curve,
-        range,
-        closed,
-    } = section;
-    let curve = Arc::new(curve);
+    reach_of: &dyn Fn(&Vertex) -> f64,
+) -> Vec<(f64, usize)> {
     let period = curve.period();
-    let span = range[1] - range[0];
     let speed = |t: f64| norm(curve.at(t).1);
-    let surfaces: [Arc<Surface>; 2] =
-        std::array::from_fn(|side| Arc::clone(&work.reads[side].solid.faces[faces[side]].surface));
-    // How far the curve may be from a corner on it. Off the surfaces by the
-    // error of its fit, it is off to the side by that over the sine of their
-    // angle. A line or a circle that the two surfaces share is not fitted,
-    // and is where it is: two of them a hair apart each keep their corners.
-    let fitted = matches!(&*curve, Curve::Spline(_));
-    let aside = |p: V| {
-        if !fitted {
-            return 0.0;
-        }
-        let [m, n] = [0, 1].map(|side| surfaces[side].foot(p, None).normal);
-        2.0 * FIT / norm(super::geom::cross(m, n)).max(1e-3)
-    };
-    let reach_of = |v: &Vertex| 10.0 * JOIN + 2.0 * v.tol + aside(v.p);
     let mut at: Vec<(f64, usize)> = Vec::new();
     for &v in both {
         let p = work.vertices[v].p;
@@ -2201,8 +2204,93 @@ fn add_curve(
         let reach = reach_of(&work.vertices[a.1]);
         a.1 == b.1 && (b.0 - a.0) * speed(a.0) <= 4.0 * reach
     });
+    at
+}
+
+/// Makes a corner wherever a curve two faces share crosses an edge of one of
+/// them inside the other and the search of edges against faces left none.
+///
+/// The search of an edge against a face and the search of two faces for
+/// their curve read the same place by different means, and within a few
+/// tolerances of a contact one may find what the other does not. A crossing
+/// that only the curve shows is still a contact of the edge and the face. It
+/// is recorded on the edge, in the face and on the curve before anything is
+/// cut, so that every later step reads the one record (Jackson, "Boundary
+/// representation modelling with local tolerances", 1995, section 5: new
+/// edges are compared again; OpenCASCADE's "BOPAlgo_PaveFiller::PostTreatFF").
+fn stake(
+    work: &mut Work<'_>,
+    on: &mut [Vec<BTreeSet<usize>>; 2],
+    faces: [usize; 2],
+    section: &Section,
+    both: &mut Vec<usize>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let curve = Arc::new(section.curve.clone());
+    let surfaces: [Arc<Surface>; 2] =
+        std::array::from_fn(|side| Arc::clone(&work.reads[side].solid.faces[faces[side]].surface));
+    let reach_of = |v: &Vertex| 10.0 * JOIN + 2.0 * v.tol + aside(&curve, &surfaces, v.p);
+    // Each corner made may be the one another crossing was missing.
+    for _ in 0..64 {
+        let at = corners_on(work, &curve, section.range, section.closed, both, &reach_of);
+        let all = missed(work, faces, &curve, section.range, &at, &reach_of, dec)?;
+        let Some(&(side, edge, t, p)) = all.first() else {
+            return Ok(());
+        };
+        dec.charge_work(4)?;
+        let v = work.vertex_at(p, 0.0);
+        work.pave(side, edge, t, v);
+        // The edge may be this far off the curve the faces share.
+        work.vertices[v].tol = work.vertices[v].tol.max(work.edge_tol(side, edge));
+        let other = faces[1 - side];
+        work.through.insert(([side, edge, other], v));
+        work.held[1 - side][other].insert(v);
+        on[1 - side][other].insert(v);
+        for (face, _) in &work.reads[side].users[edge] {
+            on[side][*face].insert(v);
+        }
+        if both.contains(&v) {
+            // The corner was known and the curve still misses it: no
+            // further corner brings the two together.
+            return Ok(());
+        }
+        both.push(v);
+    }
+    Ok(())
+}
+
+/// Adds the parts of a curve two faces share that are inside both.
+///
+/// Every place where the curve crosses a boundary of either face is a corner
+/// found before. So between two corners it is inside a face or outside it from
+/// end to end, and one point clear of the boundary tells which. A part is added,
+/// or is outside one face, or runs along an edge that lies in the other face.
+/// Any other is refused: no part of a curve that was found is dropped.
+fn add_curve(
+    work: &mut Work<'_>,
+    parts: &[Vec<Vec<usize>>; 2],
+    inner: &mut [Vec<BTreeSet<usize>>; 2],
+    faces: [usize; 2],
+    section: Section,
+    both: &[usize],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let Section {
+        curve,
+        range,
+        closed,
+    } = section;
+    let curve = Arc::new(curve);
+    let period = curve.period();
+    let span = range[1] - range[0];
+    let surfaces: [Arc<Surface>; 2] =
+        std::array::from_fn(|side| Arc::clone(&work.reads[side].solid.faces[faces[side]].surface));
+    let aside = |p: V| aside(&curve, &surfaces, p);
+    let reach_of = |v: &Vertex| 10.0 * JOIN + 2.0 * v.tol + aside(v.p);
+    let at = corners_on(work, &curve, range, closed, both, &reach_of);
     dec.charge_work(4)?;
-    if let Some(p) = crossed(work, faces, &curve, range, &at, &reach_of, dec)? {
+    // Every such place was made a corner before the edges were cut.
+    if let Some(&(_, _, _, p)) = missed(work, faces, &curve, range, &at, &reach_of, dec)?.first() {
         return Err(refuse(
             "tolerant.section",
             format!(
@@ -2468,8 +2556,9 @@ fn meetings(
 }
 
 /// Where a curve two faces share crosses an edge of one of them inside the
-/// other, away from every corner on the curve.
-fn crossed(
+/// other, away from every corner on the curve: the edge's side, the edge, the
+/// place on it and the point.
+fn missed(
     work: &Work<'_>,
     faces: [usize; 2],
     curve: &Arc<Curve>,
@@ -2477,7 +2566,8 @@ fn crossed(
     at: &[(f64, usize)],
     reach_of: &dyn Fn(&Vertex) -> f64,
     dec: &mut Decider,
-) -> Result<Option<V>, Refusal> {
+) -> Result<Vec<(usize, usize, f64, V)>, Refusal> {
+    let mut out = Vec::new();
     let turn = Some(range[1] - range[0]);
     for side in 0..2 {
         let read = &work.reads[side];
@@ -2528,11 +2618,11 @@ fn crossed(
                 }
             }
             if !same {
-                return Ok(Some(p));
+                out.push((side, edge, on, p));
             }
         }
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// A point at which two faces of one solid go through each other, if they do.

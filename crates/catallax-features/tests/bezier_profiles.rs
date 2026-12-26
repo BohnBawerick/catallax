@@ -86,10 +86,7 @@ fn crossing_or_touching_loops_never_pass_from_sampled_chords() {
             },
         ]);
         let error = validate(&[arch(false), crossing]).unwrap_err();
-        assert!(matches!(
-            error.code,
-            "sketch.loop-intersection" | "sketch.bezier-proof"
-        ));
+        assert_eq!(error.code, "sketch.loop-intersection");
     }
 }
 

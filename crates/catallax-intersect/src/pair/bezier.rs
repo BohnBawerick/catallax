@@ -1,8 +1,13 @@
 //! Exact sections of finite polynomial extrusion carriers by planes normal
-//! to their generators, and by planes that hold the generator direction.
+//! to their generators, by planes that hold the generator direction, and by
+//! each other where their generators are parallel.
 
 use super::{Contact, CurveForm, Plan, Spec};
-use catallax_numbers::{Decider, Outcome, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof};
+use crate::bezier_curve::pair::seen_along;
+use crate::plane_spans::span_meetings;
+use catallax_numbers::{
+    Decider, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof,
+};
 use catallax_shapes::{BSplineCurve, BezierExtrusion, Plane, Surface};
 
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
@@ -242,6 +247,92 @@ fn generators(
         });
     }
     Ok(if plan.curves.is_empty() {
+        Plan::disjoint()
+    } else {
+        plan
+    })
+}
+
+/// Two walls with parallel generators: the generators through the common
+/// points of their profiles, seen along the generators. A pair whose profiles
+/// run along part of one curve shares a patch of surface, which neither carrier
+/// is; a caller gives such walls one carrier first.
+pub(super) fn walls(
+    a: &BezierExtrusion,
+    b: &BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let (along, other) = (a.direction(), b.direction());
+    if sign(&along.cross(other).norm_squared(), dec)? != Sign::Zero {
+        return Err(super::refused_pair());
+    }
+    let square = along.norm_squared();
+    let base = &b.controls()[0].minus(&a.controls()[0]).dot(along) / &square;
+    let rise = &other.dot(along) / &square;
+    let top = &base + &rise;
+    let same_way = sign(&rise, dec)? == Sign::Positive;
+    let (low, high) = if same_way { (base, top) } else { (top, base) };
+    let gaps = [sign(&(&Real::one() - &low), dec)?, sign(&high, dec)?];
+    if gaps.contains(&Sign::Negative) {
+        return Ok(Plan::disjoint());
+    }
+    let ([first, second], about) = seen_along(along, [a.controls(), b.controls()], dec)?;
+    let meetings = span_meetings(&first, &second, dec)?;
+    if let Some(stretch) = meetings.stretch {
+        let unit = [Rational::zero(), Rational::one()];
+        let whole = stretch
+            .iter()
+            .all(|ends| unit.iter().all(|end| ends.contains(end)));
+        if whole
+            && sign(&low, dec)? == Sign::Zero
+            && sign(&(&Real::one() - &high), dec)? == Sign::Zero
+        {
+            return Ok(Plan::coincident(
+                (stretch[1][0] < stretch[1][1]) == same_way,
+            ));
+        }
+        return Err(Refusal::new(
+            "intersect.bezier-wall-overlap",
+            "two spline walls run along part of one curve and have no common carrier",
+        ));
+    }
+    let touching = gaps.contains(&Sign::Zero);
+    let level = if gaps[1] == Sign::Zero {
+        Real::zero()
+    } else {
+        Real::one()
+    };
+    let lower = a.lower_edge();
+    let mut plan = Plan::empty();
+    for meeting in meetings.points {
+        let origin = lower.point_at(&meeting.at[0], dec)?;
+        lower.keep_unique_point(&origin, &meeting.at[0], dec);
+        if touching {
+            // Only the end of one wall is at the other's.
+            plan.points.push(origin.plus(&along.scaled(&level)));
+            continue;
+        }
+        // The first normal is C'(s) x d and the second D'(t) x k d, so the first
+        // crossed with the second is k (d . (C' x D')) d.
+        let forward = match meeting.turn {
+            Sign::Zero => true,
+            turn => ((turn == Sign::Positive) == about) == same_way,
+        };
+        plan.curves.push(Spec {
+            form: CurveForm::Line {
+                origin,
+                dir: if forward {
+                    along.clone()
+                } else {
+                    along.scaled(&Real::from_i64(-1))
+                },
+            },
+            witness: None,
+            contact: meeting.contact,
+            singular: Vec::new(),
+        });
+    }
+    Ok(if plan.curves.is_empty() && plan.points.is_empty() {
         Plan::disjoint()
     } else {
         plan

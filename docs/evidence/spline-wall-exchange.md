@@ -96,6 +96,14 @@ short fractions with one very long common denominator, which IGES now rounds.
 rounded rectangles, quarter and half discs and spheres on four planes with no
 simple direction, judged by their volume in OpenCASCADE.
 
+OpenCASCADE's low-level IGES transfer, without the repair its reader does by
+default, marks 267 of 299 random tilted arc parts invalid. It works out an arc's
+end angles again from the corner points in double precision and then compares them
+exactly with the range on the cylinder. Every edge it rejects has such a gap, of at
+most 5.4e-14 radians. Files its own writer makes of the same 299 parts fail that
+check every time, so it says nothing about the file. With the default repair all
+299 are valid and have the right volume.
+
 On one Linux PC (release build, one run) the 100 tooth gear was written to
 STEP in 1.6 s and to IGES in 0.9 s. Its proven STEP bound is 1.5e-13 mm.
 

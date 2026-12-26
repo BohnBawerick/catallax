@@ -777,8 +777,9 @@ fn outlines(
         // give, has no second view. An edge that is one point has no curve
         // to read: the boundary goes along a side of the parameters there.
         let mut rows: Vec<Vec<(Flat, [f64; 2], bool)>> = Vec::new();
-        // Whether each curve is a seam's, in the rows' order.
-        let mut seams: Vec<Vec<bool>> = Vec::new();
+        // For each curve that is a seam's, the parameter its two copies are
+        // apart in, in the rows' order.
+        let mut seams: Vec<Vec<Option<usize>>> = Vec::new();
         let mut whole = true;
         // Whether a use as the file lists it goes its edge's curve's way,
         // counting a boundary and a face that are turned round.
@@ -843,7 +844,7 @@ fn outlines(
                         curve = parent;
                     }
                 }
-                let mut seam = false;
+                let mut seam = None;
                 let copy = match found[..] {
                     [one] => Some(one),
                     [first, second] => {
@@ -869,7 +870,7 @@ fn outlines(
                             // One curve travelled both ways.
                             Some(first)
                         } else {
-                            seam = true;
+                            seam = Some(usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs()));
                             let near = |meter: &mut Meter| place(surface.point(p, meter));
                             let Some(is_first) = takes_first(p, way, q) else {
                                 return Err(failed(format!(
@@ -968,27 +969,26 @@ fn outlines(
         // an opened part may lean, and then no one value bounds the turn.
         for (axis, period) in surface.periods().into_iter().enumerate() {
             let Some(period) = period else { continue };
-            let span = |seam: bool| {
-                let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-                for (row, flags) in seams.iter().enumerate() {
-                    for (n, _) in flags.iter().enumerate().filter(|(_, flag)| **flag == seam) {
-                        for uv in &paths[row][n * READINGS..(n + 1) * READINGS] {
-                            range = [range[0].min(uv[axis]), range[1].max(uv[axis])];
+            // The readings of the seams that close this parameter, and all
+            // the readings.
+            let mut seam = [f64::INFINITY, f64::NEG_INFINITY];
+            let mut every = [f64::INFINITY, f64::NEG_INFINITY];
+            for (row, flags) in seams.iter().enumerate() {
+                for (n, flag) in flags.iter().enumerate() {
+                    for uv in &paths[row][n * READINGS..(n + 1) * READINGS] {
+                        every = [every[0].min(uv[axis]), every[1].max(uv[axis])];
+                        if *flag == Some(axis) {
+                            seam = [seam[0].min(uv[axis]), seam[1].max(uv[axis])];
                         }
                     }
                 }
-                range
-            };
-            let (seam, rest) = (span(true), span(false));
+            }
             let slack = 1e-6 * period;
-            // A seam along the other parameter has both copies at one value
-            // of this one.
             let apart = seam[1] - seam[0] > 0.5 * period;
             let [low, high] = if apart {
                 seam
             } else {
-                let low = seam[0].min(rest[0]);
-                [low, low + period]
+                [every[0], every[0] + period]
             };
             // A boundary may pass the window's side by as little as its
             // corners are off: by a length on the surface, not by a part of

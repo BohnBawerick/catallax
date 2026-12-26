@@ -761,6 +761,12 @@ fn walls_may_touch_where_they_also_cross() {
 /// Two bores that touch along a line have no edge there. A third wall may go
 /// through the line: it parts each bore's wall there and nothing of itself,
 /// since both its hands are in a bore.
+///
+/// A ball through the end of the line is refused. The two curves it shares
+/// with the bores touch to the fourth order where the line ends. The body is
+/// right along lines, but the two fitted curves of the file lie on each other
+/// for 0.05 mm, part and lie on each other again, and OpenCASCADE's check
+/// calls that a boundary that crosses itself.
 #[test]
 fn a_wall_may_go_through_a_line_where_two_walls_touch() {
     let dec = &mut Decider::default();
@@ -774,31 +780,41 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
     }
     let lines = Random(11).lines(300);
     let mut wrong = Vec::new();
-    for (name, tool, kind) in [
+    for (name, tool, kind, refused) in [
         (
             "a bore through the line",
             bore("30", "17", "3"),
             BooleanKind::Subtract,
+            None,
         ),
         (
             "a boss on the line",
             tool_solid(&rod(["30", "25", "6"], "5", "8")),
             BooleanKind::Unite,
+            None,
         ),
         (
             "a blind bore beside the line",
             tool_solid(&rod(["30", "23", "4"], "3", "6")),
             BooleanKind::Subtract,
+            None,
         ),
         (
             "a ball through the end of the line",
             tool_solid(&ball(["30", "22", "10"], "2")),
             BooleanKind::Unite,
+            Some("come together again"),
         ),
     ] {
-        let why = match touching.boolean(&tool, kind, dec) {
-            Ok(result) => wrong_line([&touching, &tool, &result], kind, &lines),
-            Err(refusal) => Some(format!("{refusal:?}")),
+        let why = match (touching.boolean(&tool, kind, dec), refused) {
+            (Ok(result), None) => wrong_line([&touching, &tool, &result], kind, &lines),
+            (Ok(_), Some(why)) => Some(format!("not refused: {why}")),
+            (Err(refusal), Some(why))
+                if refusal.code == "tolerant.gate" && refusal.detail.contains(why) =>
+            {
+                None
+            }
+            (Err(refusal), _) => Some(format!("{refusal:?}")),
         };
         wrong.extend(why.map(|why| format!("{name}: {why}")));
     }

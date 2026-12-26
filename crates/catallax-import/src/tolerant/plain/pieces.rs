@@ -176,11 +176,8 @@ impl PlainReader<'_> {
                     *end = &*end * &unit;
                 }
             }
-            let limits = match (basis.period(), basis.limits()) {
-                (None, Some(limits)) => Some(limits),
-                _ => None,
-            };
-            return within(run, limits);
+            let limits = basis.limits().filter(|_| basis.period().is_none());
+            return within(on_arc(run, basis.arc(), basis.turn())?, limits);
         }
         if let Some((parent, _)) = curve.inside() {
             return self.runs(parent, depth + 1, dec);
@@ -224,7 +221,7 @@ impl PlainReader<'_> {
                 None => return Err(unbounded("a trim without ends")),
             };
         }
-        let turn = basis.period().or_else(|| {
+        let turn = basis.turn().or_else(|| {
             let [low, high] = basis.limits()?;
             basis.closes(&mut meter).then_some(high - low)
         });
@@ -306,14 +303,16 @@ impl PlainReader<'_> {
                 };
                 let mut meter = Meter::default();
                 let (periods, limits) = (surface.periods(), surface.limits());
+                let turns = surface.turns();
                 let closes = surface.closes(&mut meter);
                 meter.charge(dec)?;
                 let run = |axis: usize, written: [Rational; 2]| {
                     let width = limits[axis]
                         .filter(|_| closes[axis])
                         .map(|[low, high]| high - low);
-                    let run = turned(written, senses[axis], periods[axis].or(width))?;
-                    within(run, limits[axis].filter(|_| periods[axis].is_none()))
+                    let run = turned(written, senses[axis], turns[axis].or(width))?;
+                    let limits = limits[axis].filter(|_| periods[axis].is_none());
+                    within(on_arc(run, limits, turns[axis])?, limits)
                 };
                 Ok([run(0, [u1, u2])?, run(1, [v1, v2])?])
             }
@@ -365,6 +364,30 @@ fn turned(
         *end = &*end + &(&exact(turns)? * &exact(turn)?);
     }
     Ok(run)
+}
+
+/// A run of an arc on the turn the arc is read on ([`rules::same_place`]).
+fn on_arc(
+    run: [Rational; 2],
+    arc: Option<[f64; 2]>,
+    turn: Option<f64>,
+) -> Result<[Rational; 2], Error> {
+    let (Some(arc), Some(turn)) = (arc, turn) else {
+        return Ok(run);
+    };
+    let [low, high] = [exact(arc[0])?, exact(arc[1])?];
+    let place = |end: Rational| {
+        let near = end.to_f64_nearest();
+        let there = rules::same_place(arc, near, turn);
+        if there < arc[0] || there > arc[1] {
+            return Ok(end);
+        }
+        let turns = exact(((there - near) / turn).round())?;
+        let end = &end + &(&turns * &exact(turn)?);
+        Ok::<_, Error>(end.max(low.clone()).min(high.clone()))
+    };
+    let [from, to] = run;
+    Ok([place(from)?, place(to)?])
 }
 
 /// A run in the parameters its curve has: in two parts, the first up to the

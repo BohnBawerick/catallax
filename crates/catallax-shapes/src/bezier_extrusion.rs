@@ -476,6 +476,31 @@ impl BezierExtrusion {
     }
 }
 
+/// The Bernstein controls of the same polynomial on the part of its unit span
+/// from `from` to `to`, in that order. Each new control is the blossom of the
+/// old ones at the two ends, so the part is exact and may run either way.
+pub fn restricted_controls<const N: usize>(
+    controls: &[[Rational; N]],
+    from: &Rational,
+    to: &Rational,
+) -> Vec<[Rational; N]> {
+    let degree = controls.len() - 1;
+    (0..=degree)
+        .map(|at_end| {
+            let mut row = controls.to_vec();
+            for step in 0..degree {
+                let t = if step < degree - at_end { from } else { to };
+                for i in 0..degree - step {
+                    row[i] = std::array::from_fn(|axis| {
+                        &row[i][axis] + &(t * &(&row[i + 1][axis] - &row[i][axis]))
+                    });
+                }
+            }
+            row.swap_remove(0)
+        })
+        .collect()
+}
+
 fn exact_sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
     // A rational value shows its sign; there is nothing to decide.
     if let Some(value) = value.plain_rational() {

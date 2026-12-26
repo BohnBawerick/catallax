@@ -357,11 +357,7 @@ fn sector_angular_slant_and_scale_errors_are_added_and_enforced() {
 
 #[test]
 fn unsupported_sector_definitions_refuse_atomically() {
-    for (kind, angle) in [
-        ("cylinder", "45"),
-        ("uncovered-cone", "90"),
-        ("apex-cone", "90"),
-    ] {
+    for (kind, angle) in [("uncovered-cone", "90"), ("apex-cone", "90")] {
         let (m, b) = sector(kind, angle);
         let mut sink = b"retained artifact".to_vec();
         assert!(matches!(
@@ -372,7 +368,8 @@ fn unsupported_sector_definitions_refuse_atomically() {
                 &mut Decider::default(),
                 &mut sink
             ),
-            Err(IgesError::UnrepresentableDefinition(_))
+            Err(IgesError::Decision(refusal)) if refusal.code == "iges.unrepresentable-definition"
+                && refusal.detail.starts_with("face ")
         ));
         assert_eq!(sink, b"retained artifact");
     }
@@ -586,7 +583,8 @@ fn unavailable_numeric_encodings_and_work_refuse_without_output() {
             &mut Decider::default(),
             &mut out
         ),
-        Err(IgesError::UnrepresentableDefinition(_))
+        Err(IgesError::Decision(refusal)) if refusal.code == "iges.unrepresentable-definition"
+                && refusal.detail.starts_with("face ")
     ));
     assert!(out.is_empty());
     let (m, b) = fixture("box");
@@ -670,8 +668,15 @@ fn marked_invalid_and_duplicate_bodies_are_rejected_atomically() {
     assert_eq!(out, b"retained");
 }
 
+/// The value of a definition with no finite decimal is rounded, and the report
+/// says by how much at most.
 #[test]
-fn algebraic_positions_are_not_silently_rationalised() {
+fn a_rounded_definition_states_its_bound() {
+    let (m, b) = sector("cylinder", "45");
+    let (_, report) = export(&m, b, &IgesOptions::default());
+    assert_eq!(report.faces, 6);
+    assert!(report.trim_deviation > q("0"));
+
     use catallax_numbers::Real;
     use catallax_shapes::Vector3;
     let pose = Pose::new(
@@ -682,16 +687,49 @@ fn algebraic_positions_are_not_silently_rationalised() {
     .unwrap();
     let mut m = Model::new();
     let b = block(&mut m, [q("1"), q("2"), q("3")], &pose).unwrap();
+    let (_, report) = export(&m, b, &IgesOptions::default());
+    assert!(report.trim_deviation > q("0"));
+    assert!(report.max_deviation < q("1e-15"));
+    let exact = IgesOptions {
+        tolerance: q("0"),
+        ..Default::default()
+    };
     let mut out = vec![];
     assert!(matches!(
-        write_iges(
-            &m,
-            &[b],
-            &IgesOptions::default(),
-            &mut Decider::default(),
-            &mut out
-        ),
-        Err(IgesError::UnrepresentableDefinition(_))
+        write_iges(&m, &[b], &exact, &mut Decider::default(), &mut out),
+        Err(IgesError::ToleranceExceeded { .. })
     ));
     assert!(out.is_empty());
+}
+
+/// A reader copies a number into a short buffer and cuts off what does not fit,
+/// which is the exponent. No written number may be longer than it reads.
+#[test]
+fn numbers_stay_readable_on_any_plane() {
+    for [w, x, y, z] in [
+        ["1000000", "1", "2", "3"],
+        ["1234567", "7654321", "1111111", "3"],
+        ["8", "0.438086", "6", "-6.729280038210703"],
+    ] {
+        let mut m = Model::new();
+        let pose = Pose::new(
+            Rotation::from_quaternion(q(w), q(x), q(y), q(z)).unwrap(),
+            RVector3::new(q("-170.25236280464333"), q("0"), q("-2315/7")).into(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        for b in [
+            block(&mut m, [q("2"), q("3"), q("5")], &pose).unwrap(),
+            cylinder(&mut m, q("2/3"), q("5"), &pose).unwrap(),
+            cone(&mut m, q("3"), q("1"), q("2"), &pose).unwrap(),
+            sphere(&mut m, q("2"), &pose).unwrap(),
+            torus(&mut m, q("5"), q("2"), &pose).unwrap(),
+        ] {
+            let (bytes, report) = export(&m, b, &IgesOptions::default());
+            assert!(report.max_deviation < q("1e-9"));
+            for fields in entities(&bytes).values() {
+                assert!(fields.iter().all(|field| field.len() < 48), "{fields:?}");
+            }
+        }
+    }
 }

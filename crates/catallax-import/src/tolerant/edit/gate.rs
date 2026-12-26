@@ -715,12 +715,12 @@ const READINGS: usize = 13;
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes against the
 /// seam, counting a boundary or a face that is turned round, and for a seam
-/// that ends at a pole where it goes the seam's way ("write::listed" has
-/// what was measured). Any other listing it repairs or does not, and such a
+/// that ends at a pole of a ball where it goes the seam's way
+/// ("write::listed" has what was measured). Any other listing it repairs or does not, and such a
 /// file is refused.
 ///
-/// The outline of a face with a seam that ends at a pole must be one that
-/// such a reader can only read one way
+/// The outline of a ball's face with a seam that ends at a pole must be one
+/// that such a reader can only read one way
 /// ("BRepCheck_Wire::Closed2d", "SelfIntersect" and "BRepCheck_Face::
 /// ClassifyWires" make the same demands): every boundary goes on unbroken,
 /// or along a side of the parameters that is one point; all of them lie
@@ -887,7 +887,7 @@ fn outlines(
                             let across = usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs());
                             let half = 0.5 * (p[across] - q[across]).abs();
                             let mut polar = false;
-                            for v in e.vertices {
+                            for v in e.vertices.into_iter().filter(|_| surface.is_ball()) {
                                 let end = body.vertices()[v]
                                     .source
                                     .point
@@ -954,7 +954,7 @@ fn outlines(
         // turn on or back where the file has it so, and that changes nothing
         // of which part of the surface a face is. At a pole it does nothing:
         // the curve of a use that leaves a pole stands where the file has
-        // it. So a face with a seam that ends at a pole must be right as
+        // it. So a ball's face with a seam that ends at a pole must be right as
         // written, and is read here in full. Of any other face the seams
         // above are held to the rule and no more: its outline as written
         // may still need that repair, and what the repair makes of it is not

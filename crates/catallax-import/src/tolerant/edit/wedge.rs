@@ -10,12 +10,12 @@
 //! chosen edge ([`Wedge::holds`]). Two valid bodies whose boundaries agree
 //! outside a region agree outside it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Surface, V, dot};
+use super::geom::{Curve, Surface, V, dot};
 use super::sheet::JOINT;
 use super::solid::{Place, Read, Solid, refuse};
 use super::strip::Wedge;
@@ -39,8 +39,31 @@ fn points(read: &Read<'_>, face: usize) -> Vec<V> {
     out
 }
 
+/// A face as it is written down: its surface, the side it faces, and each of
+/// its edges with the way it is gone along.
+type Mark = (*const Surface, bool, Vec<(*const Curve, [u64; 2], bool)>);
+
+fn mark(solid: &Solid, face: usize) -> Mark {
+    let f = &solid.faces[face];
+    let mut uses: Vec<_> = f
+        .loops
+        .iter()
+        .flatten()
+        .map(|u| {
+            let e = &solid.edges[u.edge];
+            (Arc::as_ptr(&e.curve), e.range.map(f64::to_bits), u.forward)
+        })
+        .collect();
+    uses.sort_unstable();
+    (Arc::as_ptr(&f.surface), f.same, uses)
+}
+
 /// Refuses a body that differs from the one before outside the wedges of the
 /// chosen edges.
+///
+/// A face that both bodies have, on the same surface with the same edges, is
+/// not read: most faces of a part are far from the edge. Every other face is
+/// read at its points.
 pub(super) fn judge(
     before: &Solid,
     after: &Solid,
@@ -48,6 +71,9 @@ pub(super) fn judge(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
+    let marks = [before, after].map(|solid| -> BTreeSet<Mark> {
+        (0..solid.faces.len()).map(|f| mark(solid, f)).collect()
+    });
     for k in 0..2 {
         let (from, to) = (&reads[k], &reads[1 - k]);
         // The other body's faces by their surface: a face that stays keeps it.
@@ -56,8 +82,11 @@ pub(super) fn judge(
             by.entry(Arc::as_ptr(&face.surface)).or_default().push(g);
         }
         for (f, face) in from.solid.faces.iter().enumerate() {
+            if marks[1 - k].contains(&mark(from.solid, f)) {
+                continue;
+            }
             let all = points(from, f);
-            dec.charge_work(1 + all.len() as u64)?;
+            dec.charge_work(4 * (1 + all.len() as u64))?;
             for x in all {
                 let out = from.normal(f, x);
                 let on = |g: usize| {

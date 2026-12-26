@@ -809,10 +809,11 @@ fn a_wall_may_go_through_a_line_where_two_walls_touch() {
 /// OpenCASCADE. Its reader sets a seam's two curves in the surface's
 /// parameters again at each use of the seam, and reads the face right with
 /// no repair only where the use listed last goes against the seam, or goes
-/// its way in a face that looks against its surface. And it tells the two
-/// curves apart by the sign of the first part of their direction before the
-/// second, so a line along one parameter must be written with nothing in the
-/// other.
+/// its way in a face that looks against its surface. A seam that ends at a
+/// pole of a ball is listed the other way round: that is how that reader was
+/// measured to read a ball's face right. And it tells the two curves apart
+/// by the sign of the first part of their direction before the second, so a
+/// line along one parameter must be written with nothing in the other.
 fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     let text = std::str::from_utf8(bytes).unwrap();
     let entities: std::collections::BTreeMap<&str, &str> = text
@@ -826,12 +827,45 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             .collect()
     };
     let of = |id: &str| entities[id];
+    // The numbers of a point or a direction.
+    let numbers = |id: &str| -> Vec<f64> {
+        let body = of(id);
+        body[body.rfind('(').unwrap() + 1..body.len() - 2]
+            .split(',')
+            .map(|x| x.trim().parse().unwrap())
+            .collect()
+    };
     let mut faults = Vec::new();
     for (face, body) in &entities {
         if !body.starts_with("ADVANCED_FACE(") {
             continue;
         }
         let same = body.ends_with(".T.)");
+        // Whether an edge of the face ends at a pole of a ball: on the axis
+        // of the ball the face is on.
+        let surface = ids(body).last().cloned().unwrap();
+        let polar = |edge: &str| -> bool {
+            let ball = of(&surface);
+            if !ball.starts_with("SPHERICAL_SURFACE(") {
+                return false;
+            }
+            let radius: f64 = ball[ball.rfind(',').unwrap() + 1..ball.len() - 1]
+                .trim()
+                .parse()
+                .unwrap();
+            let placed = ids(of(&ids(ball)[0]));
+            let (centre, axis) = (numbers(&placed[0]), numbers(&placed[1]));
+            ids(of(edge))[..2].iter().any(|corner| {
+                let p = numbers(&ids(of(corner))[0]);
+                let from: Vec<f64> = (0..3).map(|i| p[i] - centre[i]).collect();
+                let along: f64 = (0..3).map(|i| from[i] * axis[i]).sum();
+                let off: f64 = (0..3)
+                    .map(|i| (from[i] - along * axis[i]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                off <= 1e-6 * radius.max(1.0)
+            })
+        };
         // The uses of the face's boundaries as listed: each edge, and
         // whether the use goes its way.
         let mut listed: Vec<(String, bool)> = Vec::new();
@@ -854,9 +888,9 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
             {
                 continue;
             }
-            if *forward == same {
+            if (*forward == same) != polar(edge) {
                 faults.push(format!(
-                    "{face}: the seam {edge} is listed last where it goes its own way"
+                    "{face}: the seam {edge} is listed with the wrong use last"
                 ));
             }
             for copy in &ids(of(curve))[1..] {

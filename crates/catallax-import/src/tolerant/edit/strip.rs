@@ -179,22 +179,22 @@ impl Wedge {
     /// than the contacts are, and on the side of both faces that the wedge is
     /// on: in the material under a round that takes some away, outside it
     /// under one that adds. Away from the ends of the stretch it is also beyond
-    /// the strip. Near them, as far as four sizes past them, strips of other
-    /// edges, a ball or a flat piece end this one, and the strip's own section
-    /// says nothing.
+    /// the strip. Near an end, strips of other edges, a ball or a flat piece
+    /// end this one. Past an end the strip goes on along the edge's curve
+    /// carried on, as far as it takes to leave the body or to meet the next
+    /// strip. There the strip's own section says nothing.
     pub fn holds(&self, x: V, tol: f64) -> bool {
         let bed = self.bed();
         let [a, b] = self.range;
         let speed = norm(spine(&self.curve, 0.5 * (a + b)).1).max(1e-12);
         let size = self.blend.reach();
-        let far = 4.0 * size / speed;
         let mut best = (f64::MAX, a);
         for k in 0..=4 {
             let mut t = a + (b - a) * f64::from(k) / 4.0;
             for _ in 0..30 {
                 let (o, d) = spine(&self.curve, t);
                 let step = dot(sub(x, o), d) / dot(d, d);
-                t = (t + step).clamp(a - far, b + far);
+                t += step;
                 if step.abs() * norm(d) < 1e-12 {
                     break;
                 }

@@ -24,14 +24,17 @@ use super::strip::Wedge;
 const ON: f64 = 1e-5;
 
 /// The points a face is read at: some inside it, and the middle of each edge.
+/// An edge may be as far off its face as its tolerance, so the middle is taken
+/// on the face's surface.
 fn points(read: &Read<'_>, face: usize) -> Vec<V> {
     let solid = read.solid;
+    let surface = &solid.faces[face].surface;
     let mut out = read.points_in(face);
     out.truncate(4);
     let uses = solid.faces[face].loops.iter().flatten().take(32);
     out.extend(uses.map(|u| {
         let e = &solid.edges[u.edge];
-        e.curve.point(e.middle())
+        surface.point(surface.foot(e.curve.point(e.middle()), None).uv)
     }));
     out
 }
@@ -60,7 +63,7 @@ pub(super) fn judge(
                 let on = |g: usize| {
                     to.boxes[g].grown(ON).holds(x)
                         && to.solid.faces[g].surface.foot(x, None).signed.abs() <= ON
-                        && to.place(g, x, ON) != Place::Out
+                        && to.beside(g, x, ON) != Place::Out
                         && dot(to.normal(g, x), out) > 0.5
                 };
                 let same = by.get(&Arc::as_ptr(&face.surface));

@@ -975,15 +975,20 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                     _ => None,
                 };
                 let at_pole = pole_at(&written, p);
-                let path = trace(
-                    &written,
-                    solid,
-                    *u,
-                    last.filter(|_| !at_pole),
-                    round,
-                    left,
-                    dec,
-                )?;
+                // A boundary that starts at a pole has no use before it to
+                // say which side of the surface it is on. Its middle says:
+                // the face is on its left there.
+                let told = if at_pole && round.is_none() {
+                    let middle = e.curve.point(e.middle());
+                    let way = e.curve.tangent(e.middle()).unwrap_or(t);
+                    let way = if u.forward { way } else { mul(way, -1.0) };
+                    let reach = 1e-3 * dist(p, middle).max(1e-4);
+                    unit(cross(read.normal(i, middle), way))
+                        .map(|left| written.foot(along(middle, left, reach), None).uv)
+                } else {
+                    last.filter(|_| !at_pole)
+                };
+                let path = trace(&written, solid, *u, told, round, left, dec)?;
                 let end = if u.forward { e.range[1] } else { e.range[0] };
                 last = Some(path.at(end));
                 before = Some((u.edge, path.at(e.middle())));

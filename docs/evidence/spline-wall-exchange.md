@@ -78,10 +78,10 @@ difference over the files was 1e-8 mm3.
 | Line, arc and spline | 5 | 7,886 | 12,231 |
 | Cam with a keyed bore | 10 | 20,713 | 32,076 |
 | Toothed belt, 40 teeth | 86 | 196,920 | 257,823 |
-| Gear, 17 teeth | 274 | 765,305 | 836,811 |
-| Gear, 20 teeth | 322 | 904,097 | 982,935 |
-| Gear, 48 teeth, keyed bore and six web holes | 780 | 2,229,923 | 2,401,002 |
-| Gear, 100 teeth | 1,602 | 4,615,451 | 4,919,211 |
+| Gear, 17 teeth | 274 | 765,305 | 831,384 |
+| Gear, 20 teeth | 322 | 904,097 | 976,293 |
+| Gear, 48 teeth, keyed bore and six web holes | 780 | 2,229,923 | 2,383,911 |
+| Gear, 100 teeth | 1,602 | 4,615,451 | 4,884,219 |
 | Block round a closed spline hollow | 10 | 11,782 | 20,088 |
 | Part cut in two through its spline walls | 10 | 15,030 | 19,683 |
 
@@ -97,7 +97,7 @@ rounded rectangles, quarter and half discs and spheres on four planes with no
 simple direction, judged by their volume in OpenCASCADE.
 
 On one Linux PC (release build, one run) the 100 tooth gear was written to
-STEP in 3.3 s and to IGES in 0.7 s. Its proven STEP bound is 1.5e-13 mm.
+STEP in 1.6 s and to IGES in 0.9 s. Its proven STEP bound is 1.5e-13 mm.
 
 ## Recorded answers
 
@@ -117,6 +117,6 @@ within 2e-10 of the exact volume.
   a wall that a cut trimmed. OpenCASCADE reads both.
 - A round face that crosses its cylinder's own seam is written to STEP in two,
   as before.
-- STEP work is about 600,000 units a tooth, of which four fifths decide where the
-  ends of tip and root arcs lie. A 100 tooth gear takes 60,000,000 of the
-  application's 100,000,000.
+- A 100 tooth gear takes 7,920,048 units of STEP work and 10,994,478 of IGES work,
+  of the application's 100,000,000. [Cheaper plane cuts](step-write-work.md) took
+  the STEP work down from 59,532,978.

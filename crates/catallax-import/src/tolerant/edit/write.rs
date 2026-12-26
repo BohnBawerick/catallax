@@ -281,8 +281,9 @@ impl Trace {
 }
 
 /// A face's surface as it is written. A ball's poles stand away from the
-/// face's edges, where their u/v curves would turn too fast to follow, unless
-/// the face is cut along a seam, or along lines that end at its poles.
+/// face's edges, where their u/v curves would turn too fast to follow, and
+/// off the face where it leaves two opposite points free, unless the face is
+/// cut along a seam.
 pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
     let f = &solid.faces[face];
     let uses: Vec<Use> = f.loops.iter().flatten().copied().collect();
@@ -290,15 +291,7 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
         .iter()
         .enumerate()
         .any(|(i, u)| uses[..i].iter().any(|v| v.edge == u.edge));
-    // A face that was cut along lines through the poles has corners there,
-    // the ends of those lines, and keeps its poles where they are.
-    let shape = super::outline::Shape::of(&f.surface);
-    let polar = uses.iter().any(|u| {
-        let ends = solid.edges[u.edge].ends;
-        ends.iter()
-            .any(|v| shape.pole_at(solid.vertices[*v].p).is_some())
-    });
-    if seam || polar {
+    if seam {
         return as_written(&f.surface);
     }
     let points: Vec<V> = uses
@@ -311,7 +304,18 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
             })
         })
         .collect();
-    as_written(&f.surface.away_from(&points))
+    let away = f.surface.away_from(&points);
+    // Poles that are clear of the edges may still be on the face, with a
+    // boundary that winds round one. Where there are two opposite points
+    // the face is not on, the poles go there.
+    if matches!(away, Surface::Sphere { .. })
+        && !uses.is_empty()
+        && !super::outline::clear_of_poles(solid, face, &away)
+        && let Some(framed) = super::outline::framed(solid, face, &points)
+    {
+        return framed;
+    }
+    as_written(&away)
 }
 
 /// The surface as it is written: a cone may have been turned over, and a

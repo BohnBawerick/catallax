@@ -22,7 +22,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::geom::{Patch, Surface, Uv, V, dist, mul, norm, on_axis, sub};
+use super::geom::{Patch, Surface, Uv, V, dist, mul, norm, on_axis, sub, unit};
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// How a surface's parameters close: the period of each that comes back to
@@ -573,6 +573,81 @@ impl Solid {
     }
 }
 
+/// Whether a face lies on its surface clear of the surface's poles and of
+/// any seam: every boundary closes in the parameters, and one goes round the
+/// face. Returns the middle of what that boundary spans of the parameter
+/// that goes round.
+fn frames(solid: &Solid, face: usize, surface: &Surface) -> Option<f64> {
+    let f = &solid.faces[face];
+    let shape = Shape::of(surface);
+    let turn = shape.periods[0]?;
+    let sign = if f.same { 1.0 } else { -1.0 };
+    let mut round: Option<f64> = None;
+    for row in &f.loops {
+        let path = flat(solid, surface, f.same, row, &shape);
+        if path.samples.is_empty() || path.gap[0].abs() > 1e-6 * turn {
+            return None;
+        }
+        if sign * path.area > 0.0 {
+            if round.is_some() {
+                return None;
+            }
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            for s in &path.samples {
+                (low, high) = (low.min(s.uv[0]), high.max(s.uv[0]));
+            }
+            round = Some(0.5 * (low + high));
+        }
+    }
+    round
+}
+
+/// A ball's face on the ball with its poles where the face is not, and its
+/// first line opposite the middle of the face: no boundary of the face then
+/// passes a pole or winds round one, and the face lies inside the surface's
+/// own turn, clear of its first line. "None" where the surface is no ball,
+/// or the face has one of any two opposite points on it, as a face over more
+/// than half the ball does. "points" are points of the face's edges.
+pub(super) fn framed(solid: &Solid, face: usize, points: &[V]) -> Option<Surface> {
+    let Surface::Sphere { f, r } = &*solid.faces[face].surface else {
+        return None;
+    };
+    // The least sine of the angle between an axis and the way to a point of
+    // an edge.
+    let clear = |z: V| {
+        let near = |p: &V| unit(sub(*p, f.o)).map_or(1.0, |d| norm(super::geom::cross(d, z)));
+        points.iter().map(near).fold(1.0, f64::min)
+    };
+    let mut axes: Vec<(f64, V)> = Vec::new();
+    for i in -3..=3 {
+        for j in -3..=3 {
+            for k in 0..=3 {
+                if let Some(z) = unit([f64::from(i), f64::from(j), f64::from(k)]) {
+                    let gap = clear(z);
+                    if gap > 0.05 && !axes.iter().any(|(_, other)| dist(*other, z) < 1e-9) {
+                        axes.push((gap, z));
+                    }
+                }
+            }
+        }
+    }
+    axes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    axes.into_iter().take(24).find_map(|(_, z)| {
+        let surface = Surface::Sphere {
+            f: super::geom::Frame::new(f.o, z, None)?,
+            r: *r,
+        };
+        let middle = frames(solid, face, &surface)?;
+        Some(turned_by(&surface, middle - std::f64::consts::PI))
+    })
+}
+
+/// Whether a ball's face lies clear of its poles and of any seam on the
+/// surface it is given.
+pub(super) fn clear_of_poles(solid: &Solid, face: usize, surface: &Surface) -> bool {
+    frames(solid, face, surface).is_some()
+}
+
 /// The same surface turned about its axis, so that its first line, where
 /// the parameter that goes round is nothing, is where that parameter was
 /// "by". A patch has its first line where it is.
@@ -844,12 +919,9 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         // its curve by but the numbers of the file: OpenCASCADE moves a curve
         // that lies outside the surface's own turn into it, and puts the
         // next after it only where the two meet at a corner that is one
-        // place of the parameters. So a face with a pole is cut in two, along
-        // the surface's own first line and one about half a turn on. Each
-        // line is an edge of both parts, used once by each, no part has a
-        // seam, and each lies inside the surface's own turn. The surface is
-        // written turned about its axis, so that its first line is one that
-        // is clear of the face's corners.
+        // place of the parameters. So a face with a pole is cut into parts
+        // along lines through the pole. Each line is an edge of two parts,
+        // used once by each, and no part has a seam.
         let polar = !first.ring
             && first
                 .stretches
@@ -859,6 +931,45 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
             out.push(first);
             continue;
         }
+        // A ball has no axis of its own. It is cut in three, along lines a
+        // third of a turn apart: each part then lies inside half the ball,
+        // so there are two opposite points outside it, and it is written on
+        // the ball with its poles there ("framed"), with no pole on it at
+        // all. Two parts would not do: one of them holds half the ball or
+        // more, and of any two opposite points one is on it.
+        if matches!(*surface, Surface::Sphere { .. }) {
+            let mut lines = vec![first];
+            for third in [1.0 / 3.0, 2.0 / 3.0] {
+                let next = [0.0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06]
+                    .into_iter()
+                    .find_map(|off| {
+                        let value = (value + (third + off) * turn).rem_euclid(turn);
+                        let found = crossings(solid, &surface, &paths, &shape, way, value)?;
+                        if found.iter().any(|c| c.corner.is_some()) {
+                            return None;
+                        }
+                        planned(solid, &read, face, &surface, way, value, found)
+                            .ok()
+                            .flatten()
+                    });
+                let Some(next) = next else {
+                    return Err(untraced(
+                        "no three lines across a ball's face are clear of its boundaries",
+                        anywhere(),
+                    ));
+                };
+                lines.push(next);
+            }
+            out.extend(lines);
+            continue;
+        }
+        // Any other pole is where its surface has it: the tip of a cone, a
+        // turned curve's end on its axis, a side of a patch that is one
+        // point. Such a face is cut in two, along the surface's own first
+        // line and one about half a turn on, so that each part lies inside
+        // the surface's own turn and nothing of it is moved by a reader. The
+        // surface is written turned about its axis, so that its first line
+        // is one that is clear of the face's corners.
         let mut halves: Option<[Plan; 2]> = None;
         for by in std::iter::once(value).chain(values.iter().copied()) {
             let turned = Arc::new(turned_by(&surface, by));
@@ -1488,12 +1599,12 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
     Ok(sources)
 }
 
-/// Takes away the lines through a pole that part a face from itself or, with
-/// "across", from another face of the same surface: a seam that ends at a
-/// pole, or the lines a face with a pole is cut along when it is written.
-/// Nothing of the body is on either hand of such a line but one surface,
-/// looking one way, so it bounds nothing, and the faces it parts are one. The
-/// one face has the origins of all of them.
+/// Takes away the lines that part a face from itself or, with "across", from
+/// another face of the same surface, where the surface is a ball or the line
+/// ends at a pole: a seam, or the lines a face with a pole is cut along when
+/// it is written. Nothing of the body is on either hand of such a line but
+/// one surface, looking one way, so it bounds nothing, and the faces it
+/// parts are one. The one face has the origins of all of them.
 pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
     loop {
         let mut users: Vec<Vec<usize>> = vec![Vec::new(); solid.edges.len()];
@@ -1513,6 +1624,17 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
             let (one, other) = (&solid.faces[a], &solid.faces[b]);
             if one.same != other.same || one.body != other.body {
                 return None;
+            }
+            // One ball is one surface wherever its poles are put, and no
+            // line on it is an edge of its own.
+            let ball = match (&*one.surface, &*other.surface) {
+                (Surface::Sphere { f, r }, Surface::Sphere { f: g, r: s }) => {
+                    dist(f.o, g.o) <= 1e-9 * (1.0 + r) && (r - s).abs() <= 1e-9 * (1.0 + r)
+                }
+                _ => false,
+            };
+            if ball {
+                return Some((a.min(b), a.max(b)));
             }
             if !Arc::ptr_eq(&one.surface, &other.surface) && *one.surface != *other.surface {
                 return None;

@@ -1842,6 +1842,8 @@ struct UnderStrip {
     /// The axis that the volume is measured along, and the window across it.
     along: usize,
     window: [[f64; 2]; 2],
+    /// What the refusal says, where the step is refused and not built.
+    refused: Option<&'static str>,
 }
 
 fn within(p: [f64; 3], low: [f64; 3], high: [f64; 3]) -> f64 {
@@ -1974,6 +1976,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: near,
         along: 2,
         window,
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a boss on the border of the strip",
@@ -1986,6 +1989,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[17.0, -1.0, 24.0], [23.0, 9.0, 36.0]],
         along: 2,
         window: [[18.0, 22.0], [3.0, 7.0]],
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a boss across the edge",
@@ -1998,6 +2002,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[16.0, -2.0, 24.0], [24.0, 7.0, 36.0]],
         along: 2,
         window: [[17.0, 23.0], [0.2, 5.0]],
+        refused: Some("the strip does not reach the wall at its end"),
     });
     out.push(UnderStrip {
         name: "a hole through the strip",
@@ -2010,6 +2015,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: near,
         along: 2,
         window,
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a blind hole deeper than the strip",
@@ -2022,6 +2028,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: near,
         along: 2,
         window,
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a dent that the strip takes whole",
@@ -2032,6 +2039,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: near,
         along: 2,
         window,
+        refused: None,
     });
     let two = join(&plate, &up(18.0, 3.0, "1", [29.0, 35.0]));
     out.push(UnderStrip {
@@ -2047,6 +2055,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[15.0, -1.0, 24.0], [25.0, 7.0, 36.0]],
         along: 2,
         window: [[16.0, 24.0], [1.0, 5.0]],
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a boss and a blind hole",
@@ -2061,6 +2070,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[15.0, -1.0, 24.0], [25.0, 7.0, 36.0]],
         along: 2,
         window: [[16.0, 24.0], [1.0, 5.0]],
+        refused: None,
     });
     let rib = tool_solid(&cube(["10", "1", "29"], ["20", "1", "6"]));
     out.push(UnderStrip {
@@ -2074,6 +2084,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[8.0, -1.0, 24.0], [32.0, 7.0, 36.0]],
         along: 2,
         window: [[9.0, 31.0], [0.2, 5.0]],
+        refused: None,
     });
     let taper = tool_solid(&cone(UP, ["20", "3", "29"], ["1.5", "0.9", "6"]));
     out.push(UnderStrip {
@@ -2088,6 +2099,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: near,
         along: 2,
         window: [[17.5, 22.5], [0.5, 5.5]],
+        refused: Some("its walls do not go on straight to the strip"),
     });
     // All four edges of the top: two strips meet over each corner.
     let ring = edges_of(&plate, 5, &[0, 1, 2, 3]);
@@ -2107,6 +2119,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[-1.0, -1.0, 24.0], [7.0, 7.0, 36.0]],
         along: 2,
         window: [[1.0, 5.0], [1.0, 5.0]],
+        refused: None,
     });
     // The three edges of one corner: a ball ends the strips.
     let all = names(&plate);
@@ -2134,6 +2147,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[-1.0, -1.0, 24.0], [7.0, 7.0, 36.0]],
         along: 2,
         window: [[1.0, 5.0], [1.0, 5.0]],
+        refused: None,
     });
     // An L along z: the floor is y = 10 from x = 10 on, the wall x = 10 above it.
     let outline = [
@@ -2195,6 +2209,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: floor,
         along: 1,
         window: over,
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a through hole under a hollow round",
@@ -2205,6 +2220,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: floor,
         along: 1,
         window: over,
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a boss taller than a hollow round",
@@ -2215,6 +2231,7 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: floor,
         along: 1,
         window: over,
+        refused: None,
     });
     out.push(UnderStrip {
         name: "a bump that a hollow round takes whole",
@@ -2225,21 +2242,79 @@ fn under_strip_cases() -> Vec<UnderStrip> {
         around: [[10.0, 8.0, 12.0], [15.0, 18.0, 18.0]],
         along: 1,
         window: [[13.0, 17.0], [10.2, 13.0]],
+        refused: None,
     });
     out
 }
 
-/// What each case makes now, for reading: run with --ignored --nocapture.
+/// What stands closer to an edge than its strip is wide stays, wherever it
+/// is: a boss, a rib or a hole, two of them, under one strip or where two or
+/// three meet, on a face the strip takes away or under one it fills. Its walls
+/// go on to the strip. Walls that do not go on straight refuse, and so does a
+/// strip that would have to end on a round wall. Nothing is dropped.
 #[test]
-#[ignore = "prints what each case makes"]
-fn what_stands_under_a_strip_is_listed() {
+fn what_stands_under_a_strip_stays() {
+    let mut wrong = Vec::new();
     for case in under_strip_cases() {
         for blend in &case.blends {
-            println!(
-                "UNDER {} | {blend:?} | {}",
-                case.name,
-                under_strip(&case, *blend)
-            );
+            let made = under_strip(&case, *blend);
+            let right = match case.refused {
+                None => made == "right",
+                Some(why) => made.starts_with("refused") && made.contains(why),
+            };
+            if !right {
+                wrong.push(format!("{} {blend:?}: {made}", case.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A round or bevel changes the body only between its strip and the two faces
+/// beside its edge. The check for that fails on the fault it is for: the round
+/// of a plate with its boss gone, an angle with its hole filled, and a body
+/// with a lump added far from the edge.
+#[test]
+fn a_round_changes_nothing_outside_its_wedge() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let square = |[a, b]: [[f64; 2]; 2]| [a, [b[0], a[1]], b, [a[0], b[1]]];
+    let plate = read(&prism(&square([[0.0, 0.0], [40.0, 40.0]]), [0.0, 30.0]));
+    let front = edges_of(&plate, 5, &[0]);
+    let boss = rod_at("1", "6", STILL, [20.0, 3.0, 29.0]);
+    let with = plate.boolean(&boss, BooleanKind::Unite, dec).unwrap();
+    let outline = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let angle = read(&prism(&outline, [0.0, 30.0]));
+    let inner = edges_of(&angle, 2, &[3]);
+    let hole = rod_at("1.5", "6", LAID, [13.5, 11.0, 15.0]);
+    let bored = angle.boolean(&hole, BooleanKind::Subtract, dec).unwrap();
+    for blend in [Blend::Round(10.0), Blend::Bevel([10.0, 10.0])] {
+        for (plain, part, edges) in [(&plate, &with, &front), (&angle, &bored, &inner)] {
+            let right = part.blend(edges, blend, false, &step, dec).unwrap();
+            part.blended_within(edges, blend, false, &right, dec)
+                .unwrap();
+            // The part without what stands under the strip, rounded: what the
+            // fault made of the part.
+            let bare = plain.blend(edges, blend, false, &step, dec).unwrap();
+            let refusal = part
+                .blended_within(edges, blend, false, &bare, dec)
+                .unwrap_err();
+            assert_eq!(refusal.code, "tolerant.check", "{blend:?}");
+            assert!(refusal.detail.contains("takes away a face"), "{refusal:?}");
+            // A lump far from the edge is no part of a round.
+            let lump = tool_solid(&cube(["30", "30", "29"], ["2", "2", "3"]));
+            let more = right.boolean(&lump, BooleanKind::Unite, dec).unwrap();
+            let refusal = part
+                .blended_within(edges, blend, false, &more, dec)
+                .unwrap_err();
+            assert!(refusal.detail.contains("puts a face"), "{refusal:?}");
         }
     }
 }

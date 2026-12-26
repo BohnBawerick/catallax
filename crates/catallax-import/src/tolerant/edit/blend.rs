@@ -7,18 +7,18 @@
 //! axis, is a plane, cylinder, cone or torus. Any other is a spline through
 //! sections square to the edge.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeSelection, OriginPattern, StepId};
 
 use super::apart::{Border, meeting};
-use super::boolean::{Glued, glue};
-use super::geom::{Curve, Surface, V, cross, dist, dot, mul, norm};
+use super::boolean::{Glued, Kind, Stand, boolean, glue};
+use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
-use super::solid::{Face, Read, Solid, refuse};
-use super::strip::{Side, Supports};
+use super::solid::{Edge, Face, Read, Solid, Use, Vertex, refuse};
+use super::strip::{Side, Supports, Wedge, stretches};
 
 /// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
 /// a strip on over the same.
@@ -485,9 +485,15 @@ fn replace(
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let loose = lump.tolerance();
+    let source = lump.clone();
+    // The wedges of every edge that a strip replaces, in whatever pass.
+    let mut wedges: Vec<Wedge> = Vec::new();
     let mut wants = wants.to_vec();
     let mut strips = false;
     let mut carried = Vec::new();
+    // What stands where a strip took a face away. Its walls are carried on
+    // once every strip is in, to whatever strip is under it then.
+    let mut feet: Vec<Stand> = Vec::new();
     for _ in 0..8 {
         let users = users(&lump);
         let mut chosen: Vec<Chosen> = Vec::new();
@@ -500,8 +506,10 @@ fn replace(
         }
         if chosen.is_empty() {
             if strips {
+                lump = carry(lump, &feet, kind, dec)?;
                 join_walls(&mut lump, &carried);
                 check(&lump, step, &kind, dec)?;
+                super::wedge::judge(&source, &lump, &wedges, dec)?;
             }
             return Ok(lump);
         }
@@ -519,12 +527,14 @@ fn replace(
         }
         let runs = runs(&read, &supports, &chosen, kind);
         let balls = balls(&read, &supports, &chosen, kind, step);
+        wedges.extend(wedges_of(&read, &supports, &chosen, kind, dec)?);
         for run in &runs {
             dec.charge_work(200 * run.links.len() as u64)?;
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;
             let made = match glue(&lump, &sheet, dec)? {
-                Glued::Done(solid, made) => {
+                Glued::Done(solid, made, stands) => {
                     lump = solid;
+                    feet.extend(stands);
                     made
                 }
                 Glued::Short(p) => {
@@ -565,10 +575,11 @@ fn replace(
             let made = ball
                 .sheet(&lump, kind)
                 .map(|sheet| glue(&lump, &sheet, dec));
-            let Some(Glued::Done(solid, _)) = made.transpose()? else {
+            let Some(Glued::Done(solid, _, stands)) = made.transpose()? else {
                 return Err(kind.end("the strips at a corner do not close round their ball"));
             };
             lump = solid;
+            feet.extend(stands);
         }
         carried.extend(supports.carried());
         // Strips of one run may miss each other by a joint, and a loose part
@@ -581,6 +592,388 @@ fn replace(
         }
     }
     Err(kind.end("part of a chosen edge is left"))
+}
+
+/// Carries the walls of what stands on a face on to the strip that took the
+/// face away from under it.
+///
+/// The body is closed under each foot by a piece of the face. A column from
+/// that piece towards the strip, between the walls carried on, is joined to
+/// the body where the strip took material away, and cut out of it where the
+/// strip added some. The Boolean finds where the walls meet the strips, however
+/// many strips and corners lie under the foot. The walls go on straight: every
+/// wall of the foot keeps its surface when it is moved along one direction.
+/// Walls that do not, such as a cone's, refuse.
+fn carry(
+    mut lump: Solid,
+    feet: &[Stand],
+    kind: Blend,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    for foot in feet {
+        let p = foot.curve.point(foot.at);
+        let refusal = |why: String| {
+            kind.large(format!(
+                "what stands on a face near ({:.4}, {:.4}, {:.4}) is closer to the edge than \
+                 the strip is wide, and {why}",
+                p[0], p[1], p[2]
+            ))
+        };
+        let Some(column) = column(&lump, foot, kind.reach(), dec)? else {
+            return Err(refusal(
+                "its walls do not go on straight to the strip".into(),
+            ));
+        };
+        let how = if foot.adds {
+            Kind::Subtract
+        } else {
+            Kind::Unite
+        };
+        let mut made = boolean(&lump, &column.solid, how, dec).map_err(|r| {
+            refusal(format!(
+                "its walls could not be carried on to the strip: {}",
+                r.detail
+            ))
+        })?;
+        if under(&made, foot).is_some() {
+            return Err(refusal(
+                "its walls could not be carried on to the strip".into(),
+            ));
+        }
+        // A piece of a wall between its foot and the strip is part of the wall.
+        let side = |solid: &Solid, face: usize| -> Option<f64> {
+            let uses = solid.faces[face].loops.iter().flatten();
+            let ends = uses.flat_map(|u| solid.edges[u.edge].ends);
+            let off = ends.map(|v| column.beyond(solid.vertices[v].p));
+            off.reduce(|a, b| if a.abs() > b.abs() { a } else { b })
+        };
+        let find = |solid: &Solid| {
+            (0..solid.faces.len()).find_map(|piece| {
+                let own = &solid.faces[piece];
+                let [short, long] = column
+                    .walls
+                    .iter()
+                    .find(|[_, long]| Arc::ptr_eq(long, &own.surface))?;
+                if side(solid, piece)? < 1e-6 {
+                    return None;
+                }
+                let edges: BTreeSet<usize> = own.loops.iter().flatten().map(|u| u.edge).collect();
+                let wall = (0..solid.faces.len()).find(|j| {
+                    let face = &solid.faces[*j];
+                    *j != piece
+                        && face.same == own.same
+                        && [short, long].iter().any(|s| Arc::ptr_eq(s, &face.surface))
+                        && face.loops.iter().flatten().any(|u| edges.contains(&u.edge))
+                        && side(solid, *j).is_some_and(|off| off < -1e-6)
+                })?;
+                Some((piece, wall, Arc::clone(long)))
+            })
+        };
+        while let Some((piece, wall, long)) = find(&made) {
+            made.faces[wall].surface = long;
+            unite(&mut made, piece, wall);
+        }
+        made.join_edges();
+        made.compact();
+        lump = made;
+    }
+    Ok(lump)
+}
+
+/// The piece of a face that closes the body under a foot.
+fn under(solid: &Solid, foot: &Stand) -> Option<usize> {
+    solid.faces.iter().position(|face| {
+        Arc::ptr_eq(&face.surface, &foot.surface)
+            && face.loops.iter().flatten().any(|u| {
+                let e = &solid.edges[u.edge];
+                Arc::ptr_eq(&e.curve, &foot.curve) && (e.range[0]..=e.range[1]).contains(&foot.at)
+            })
+    })
+}
+
+/// A column from the piece of a face under a foot towards the strip.
+struct Column {
+    solid: Solid,
+    /// The surface of each wall of the foot, and the same carried on.
+    walls: Vec<[Arc<Surface>; 2]>,
+    /// The surface of the face the foot is on, and the side of it the column
+    /// is on.
+    floor: Arc<Surface>,
+    way: f64,
+}
+
+impl Column {
+    /// How far a point is from the foot's face on the column's side of it.
+    fn beyond(&self, p: V) -> f64 {
+        self.way * self.floor.foot(p, None).signed
+    }
+}
+
+/// The column under a foot: the piece of the face moved along the one
+/// direction that all the walls of the foot go on in, as far as the body's
+/// boundary next along it and a little more. `None` where there is no such
+/// direction, or where no depth clears what lies beyond the strip.
+fn column(
+    lump: &Solid,
+    foot: &Stand,
+    reach: f64,
+    dec: &mut Decider,
+) -> Result<Option<Column>, Refusal> {
+    let Some(disc) = under(lump, foot) else {
+        return Ok(None);
+    };
+    let face = &lump.faces[disc];
+    let [row] = &face.loops[..] else {
+        return Ok(None);
+    };
+    let read = Read::new(lump, dec)?;
+    // Each border of the piece with its wall, and points along it.
+    let mut walls: Vec<usize> = Vec::new();
+    let mut points: Vec<Vec<V>> = Vec::new();
+    for u in row {
+        let [(a, _), (b, _)] = read.users[u.edge][..] else {
+            return Ok(None);
+        };
+        if a == b || row.iter().filter(|w| w.edge == u.edge).count() > 1 {
+            return Ok(None);
+        }
+        walls.push(if a == disc { b } else { a });
+        let e = &lump.edges[u.edge];
+        let at = |k: i32| e.range[0] + (e.range[1] - e.range[0]) * (f64::from(k) + 0.5) / 16.0;
+        points.push((0..16).map(|k| e.curve.point(at(k))).collect());
+    }
+    let start = points[0][0];
+    let out = outward(face, start);
+    // Towards the strip: out of the piece where the strip took material away.
+    let base = if foot.adds { mul(out, -1.0) } else { out };
+    let mut ways = vec![base];
+    for wall in &walls {
+        ways.extend(lump.faces[*wall].surface.axis().map(|(_, axis)| axis));
+    }
+    for u in row {
+        let v = lump.run(*u)[0];
+        for wall in &walls {
+            for w in lump.faces[*wall].loops.iter().flatten() {
+                let e = &lump.edges[w.edge];
+                if row.iter().any(|own| own.edge == w.edge) || !e.ends.contains(&v) {
+                    continue;
+                }
+                let k = usize::from(e.ends[0] != v);
+                ways.extend(e.curve.tangent(e.range[k]));
+            }
+        }
+    }
+    let after = 1e-6 * (1.0 + reach);
+    for way in ways {
+        let Some(way) = unit(way) else { continue };
+        let way = if dot(way, base) < 0.0 {
+            mul(way, -1.0)
+        } else {
+            way
+        };
+        if dot(way, base) < 0.2 {
+            continue;
+        }
+        // Where the body's boundary is next along the way, and after that.
+        let mut next: Vec<[f64; 2]> = Vec::new();
+        for p in points.iter().flatten() {
+            dec.charge_work(8)?;
+            if let Some(passes) = read.passes(*p, way, after, dec)?
+                && let Some(first) = passes.first()
+            {
+                next.push([first.t, passes.get(1).map_or(f64::MAX, |pass| pass.t)]);
+            }
+        }
+        if 2 * next.len() < points.iter().flatten().count() {
+            continue;
+        }
+        let deep = next.iter().map(|at| at[0]).fold(0.0, f64::max);
+        let Some(depth) = [0.5, 0.2, 0.05]
+            .map(|share| deep + share * reach)
+            .into_iter()
+            .find(|depth| next.iter().all(|at| at[1] > depth + 0.5 * (depth - deep)))
+        else {
+            continue;
+        };
+        // Every wall keeps its surface along the way.
+        let long: Vec<Arc<Surface>> = walls
+            .iter()
+            .map(|wall| match &*lump.faces[*wall].surface {
+                Surface::Patch(patch) => Arc::new(Surface::Patch(patch.carried_on(2.0 * depth))),
+                _ => Arc::clone(&lump.faces[*wall].surface),
+            })
+            .collect();
+        let straight = long.iter().zip(&points).all(|(surface, points)| {
+            points.iter().all(|p| {
+                (1..=3).all(|k| {
+                    let q = along(*p, way, depth * f64::from(k) / 3.0);
+                    surface.foot(q, None).signed.abs() <= 1e-7 * (1.0 + depth)
+                })
+            })
+        });
+        if !straight {
+            continue;
+        }
+        let shift = super::geom::Map {
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            shift: mul(way, depth),
+        };
+        let mut solid = Solid::default();
+        // Each corner of the foot, and the same at the column's far end.
+        let mut corners: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
+        let mut ups: BTreeMap<usize, usize> = BTreeMap::new();
+        for u in row {
+            for v in lump.edges[u.edge].ends {
+                if corners.contains_key(&v) {
+                    continue;
+                }
+                let near = lump.vertices[v];
+                let at = solid.vertices.len();
+                solid.vertices.push(near);
+                solid.vertices.push(Vertex {
+                    p: shift.point(near.p),
+                    tol: near.tol,
+                });
+                corners.insert(v, [at, at + 1]);
+                ups.insert(v, solid.edges.len());
+                solid.edges.push(Edge {
+                    curve: Arc::new(Curve::Line { o: near.p, d: way }),
+                    range: [0.0, depth],
+                    ends: [at, at + 1],
+                    tol: near.tol,
+                });
+            }
+        }
+        // The borders at the foot and at the far end, in the order that goes
+        // round the way to the left.
+        let mut turn: Vec<(Use, [usize; 2])> = Vec::new();
+        for u in row {
+            let e = &lump.edges[u.edge];
+            let at = solid.edges.len();
+            for k in 0..2 {
+                solid.edges.push(Edge {
+                    curve: if k == 0 {
+                        Arc::clone(&e.curve)
+                    } else {
+                        Arc::new(shift.curve(&e.curve))
+                    },
+                    range: e.range,
+                    ends: e.ends.map(|v| corners[&v][k]),
+                    tol: e.tol,
+                });
+            }
+            turn.push((*u, [at, at + 1]));
+        }
+        if foot.adds {
+            turn.reverse();
+            for (u, _) in &mut turn {
+                u.forward = !u.forward;
+            }
+        }
+        let one = |edge: usize, forward: bool| Use { edge, forward };
+        let far = shift.surface(&face.surface);
+        let ends = [
+            Face {
+                same: face.same == foot.adds,
+                loops: vec![
+                    turn.iter()
+                        .rev()
+                        .map(|(u, at)| one(at[0], !u.forward))
+                        .collect(),
+                ],
+                points: Vec::new(),
+                ..face.clone()
+            },
+            Face {
+                surface: Arc::new(far.0),
+                same: (face.same != foot.adds) == far.1,
+                loops: vec![turn.iter().map(|(u, at)| one(at[1], u.forward)).collect()],
+                points: Vec::new(),
+                ..face.clone()
+            },
+        ];
+        solid.faces.extend(ends);
+        for (k, (u, at)) in turn.iter().enumerate() {
+            let e = &lump.edges[u.edge];
+            let n = row.iter().position(|own| own.edge == u.edge).unwrap_or(k);
+            let wall = &lump.faces[walls[n]];
+            let [a, b] = lump.run(*u);
+            let loops = if a == b {
+                vec![vec![one(at[0], u.forward)], vec![one(at[1], !u.forward)]]
+            } else {
+                vec![vec![
+                    one(at[0], u.forward),
+                    one(ups[&b], true),
+                    one(at[1], !u.forward),
+                    one(ups[&a], false),
+                ]]
+            };
+            let (p, d) = e.curve.at(e.middle());
+            let ahead = if u.forward { d } else { mul(d, -1.0) };
+            let normal = long[n].foot(p, None).normal;
+            solid.faces.push(Face {
+                surface: Arc::clone(&long[n]),
+                same: dot(normal, cross(ahead, way)) > 0.0,
+                loops,
+                points: Vec::new(),
+                ..wall.clone()
+            });
+        }
+        let floor = Arc::clone(&face.surface);
+        let side = if face.same { 1.0 } else { -1.0 };
+        return Ok(Some(Column {
+            solid,
+            walls: walls
+                .iter()
+                .zip(&long)
+                .map(|(wall, long)| [Arc::clone(&lump.faces[*wall].surface), Arc::clone(long)])
+                .collect(),
+            floor,
+            way: if foot.adds { -side } else { side },
+        }));
+    }
+    Ok(None)
+}
+
+/// The wedge of each chosen edge, in stretches by the faces its strip rests on.
+fn wedges_of(
+    read: &Read<'_>,
+    supports: &Supports<'_>,
+    chosen: &[Chosen],
+    kind: Blend,
+    dec: &mut Decider,
+) -> Result<Vec<Wedge>, Refusal> {
+    let mut out = Vec::new();
+    for (edge, _) in chosen {
+        let [(a, _), (b, _)] = read.users[*edge][..] else {
+            continue;
+        };
+        let Some(side) = Side::new(supports, *edge, [a, b], kind) else {
+            continue;
+        };
+        if let Some(all) = stretches(&side, dec)? {
+            out.extend(all.iter().map(Wedge::of));
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses a body that is not the source with some of its edges rounded or
+/// bevelled, by what such a step may change: the wedges of the edges alone.
+pub(crate) fn within(
+    source: &Solid,
+    selection: &EdgeSelection,
+    kind: Blend,
+    ordered: bool,
+    result: &Solid,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let mut chosen = select(source, selection, &kind, ordered)?;
+    run_on(source, &mut chosen);
+    let read = Read::new(source, dec)?;
+    let supports = Supports::new(&read, &kind);
+    let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
+    super::wedge::judge(source, result, &wedges, dec)
 }
 
 /// The corners of exactly three chosen edges, where one ball ends all three

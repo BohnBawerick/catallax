@@ -48,6 +48,7 @@ mod series;
 mod sheet;
 mod solid;
 mod strip;
+mod wedge;
 mod write;
 
 pub use blend::Blend;
@@ -306,6 +307,21 @@ impl EditSolid {
         let (_, kept) = gate::judge(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
+    }
+
+    /// Refuses a body that is not this one with the chosen edges rounded or
+    /// bevelled, by what such a step may change: only the wedge between each
+    /// strip and the two faces beside its edge. [`Self::blend`] asks this of
+    /// what it makes; a body from elsewhere can be asked too.
+    pub fn blended_within(
+        &self,
+        selection: &EdgeSelection,
+        blend: Blend,
+        ordered: bool,
+        result: &Self,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        blend::within(&self.solid, selection, blend, ordered, &result.solid, dec)
     }
 
     /// Where the body touches itself, or two of its lumps touch, without a

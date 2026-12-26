@@ -1904,7 +1904,6 @@ impl<'a> Exporter<'a> {
             .flat_map(|body| self.model.faces_of_body(body))
             .any(|face| crate::trim::fillet_face(self.model, face));
         if self.fillet {
-            catallax_numbers::reuse_operation_enclosures();
             catallax_numbers::prefer_reduced_angle_series();
             if let Some(state) = &mut self.chart_state {
                 state.fillet = true;

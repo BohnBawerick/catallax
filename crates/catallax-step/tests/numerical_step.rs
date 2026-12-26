@@ -27,7 +27,7 @@ fn n03_exact_legacy_control() {
         answer.as_slice(),
         include_bytes!("../../../evidence/phase1/N03/legacy-block.step")
     );
-    assert_eq!(work.used, 2400);
+    assert_eq!(work.used, 489);
     let mut seamed = Vec::new();
     let options = catallax_step::StepOptions {
         seams: catallax_step::Seams::Required,

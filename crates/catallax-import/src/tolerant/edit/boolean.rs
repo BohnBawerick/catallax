@@ -2889,10 +2889,15 @@ fn classify(
                     return None;
                 }
                 let m = work.reads[other.side].normal(other.face, at);
-                let agree = dot(n, m) > 0.0;
-                if *theirs == darts[i] && agree {
+                // Two parts in each other have one normal there or opposite
+                // ones. Where the two read tell neither, as at a point where
+                // a surface has none, the pieces alone decide.
+                let cosine = dot(n, m) / (dot(n, n) * dot(m, m)).sqrt();
+                let told = cosine.abs() > 0.5;
+                let agree = cosine > 0.0;
+                if *theirs == darts[i] && (agree || !told) {
                     Some(Class::Along)
-                } else if *theirs == back && !agree {
+                } else if *theirs == back && (!agree || !told) {
                     Some(Class::Against)
                 } else {
                     None

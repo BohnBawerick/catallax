@@ -897,12 +897,28 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 .map(|k| (0.731 + 2.399_963 * f64::from(k)) % turn)
                 .collect(),
         };
+        // Where the line may end at a pole it is the one that crosses the
+        // fewest boundaries: a boundary between the line's start and the
+        // pole leaves a piece of seam from there to the pole, as short as
+        // the boundary comes near the pole, and OpenCASCADE read a dome with
+        // such a piece as another shape.
+        let polar = shape.poles.iter().any(|(_, fixed, _)| *fixed == 1 - way);
         let mut chosen: Option<(f64, Vec<Crossing>)> = None;
         for value in values.iter().copied() {
             let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
                 continue;
             };
             let clean = found.iter().all(|c| c.corner.is_none());
+            if polar {
+                let better = chosen.as_ref().is_none_or(|(_, least)| {
+                    let was = least.iter().all(|c| c.corner.is_none());
+                    (clean && !was) || (clean == was && found.len() < least.len())
+                });
+                if better {
+                    chosen = Some((value, found));
+                }
+                continue;
+            }
             if chosen.is_none() || clean {
                 chosen = Some((value, found));
             }

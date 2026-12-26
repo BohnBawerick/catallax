@@ -62,38 +62,40 @@ pub(crate) fn rational(x: &Real, dec: &mut Decider) -> Result<Rational, IgesErro
 /// Significant decimal digits of a rounded value.
 const DIGITS: u32 = 25;
 
-/// The nearest written value to a number with no recovered rational form, and
-/// a bound on the difference.
+/// The most significant digits of any written number. Readers copy a number
+/// into a short buffer before they parse it. OpenCASCADE's holds about fifty
+/// characters, and what it cuts off is the exponent. Forty digits with a sign,
+/// a point and an exponent fit.
+pub(crate) const READABLE: u32 = 40;
+
+fn parse(text: &str) -> Result<Rational, IgesError> {
+    Rational::parse(text).map_err(|_| {
+        IgesError::UnrepresentableDefinition("a rounded value exceeds the parser's range")
+    })
+}
+
+/// The nearest value of 25 digits to a number with no recovered rational form,
+/// and a bound on the difference.
 fn nearest(ball: &Ball) -> Result<(Rational, Rational), IgesError> {
     let (lower, upper) = ball.mid().to_decimal_bounds(DIGITS);
-    let parse = |text: &str| {
-        Rational::parse(text).map_err(|_| {
-            IgesError::UnrepresentableDefinition("a rounded value exceeds the parser's range")
-        })
-    };
     let away = |q: &Rational| (q - &ball.lo()).abs().max((q - &ball.hi()).abs());
     let (lower, upper) = (parse(&lower)?, parse(&upper)?);
     let (a, b) = (away(&lower), away(&upper));
     Ok(if a <= b { (lower, a) } else { (upper, b) })
 }
 /// A value and the bound on its rounding, zero for a recovered rational. The
-/// file's common scale is a multiple of every denominator, so a fraction that
-/// is no short decimal is rounded too when it is long, or unless `fractions`.
-pub(crate) fn number(
-    x: &Real,
-    fractions: bool,
-    dec: &mut Decider,
-) -> Result<(Rational, Rational), IgesError> {
+/// file's common scale is a multiple of every denominator, so a long fraction
+/// that is no short decimal is rounded too.
+pub(crate) fn number(x: &Real, dec: &mut Decider) -> Result<(Rational, Rational), IgesError> {
     match rational(x, dec) {
         Err(IgesError::UnrepresentableDefinition(_)) => nearest(&dec.enclose_at(x, 192)?),
-        Ok(q) if !fractions || q.denominator().bit_length() > 64 => terminating(&q),
+        Ok(q) if q.denominator().bit_length() > 64 => terminating(&q),
         exact => Ok((exact?, Rational::zero())),
     }
 }
-/// A value with a decimal that fits a record, and the bound on its rounding
-/// to one.
+/// A value with a readable decimal, and the bound on its rounding to one.
 pub(crate) fn terminating(q: &Rational) -> Result<(Rational, Rational), IgesError> {
-    let (lower, upper) = q.to_decimal_bounds(50);
+    let (lower, upper) = q.to_decimal_bounds(READABLE);
     if lower == upper {
         return Ok((q.clone(), Rational::zero()));
     }
@@ -135,7 +137,16 @@ pub(crate) fn degrees(
     let turn = turn
         .checked_div(&Ball::pi_checked(192, dec)?)
         .expect("pi is not zero");
-    nearest(&(&turn + &Ball::from_rational(&Rational::from_i64(base), 192)))
+    // Whole turns are added to an angle, so it is rounded to one place and not
+    // to a count of digits. The sums then stay readable.
+    let angle = &turn + &Ball::from_rational(&Rational::from_i64(base), 192);
+    let place = Rational::from_integer(Integer::from_i64(10).pow(22));
+    let half = Rational::from_ratio(1, 2).expect("nonzero denominator");
+    let value = &Rational::from_integer((&(&angle.mid() * &place) + &half).floor()) / &place;
+    let error = (&value - &angle.lo())
+        .abs()
+        .max((&value - &angle.hi()).abs());
+    Ok((value, error))
 }
 pub(crate) fn point(p: &Point3, dec: &mut Decider) -> Result<[Rational; 3], IgesError> {
     Ok([
@@ -191,17 +202,27 @@ pub(crate) fn sub(a: &[Rational; 3], b: &[Rational; 3]) -> [Rational; 3] {
 pub(crate) fn bound(p: &[Rational; 3]) -> Rational {
     p.iter().fold(Rational::zero(), |a, b| a + b.abs())
 }
-// Only terminating decimals reach this helper. The explicit limit fails closed.
+/// The one text form of a written number: exact where its decimal is readable,
+/// and otherwise rounded to a readable one. The second value bounds the
+/// rounding, and the caller owes it to the report.
+pub(crate) fn written(q: &Rational) -> Result<(String, Rational), IgesError> {
+    let (lower, upper) = q.to_decimal_bounds(READABLE);
+    let (text, error) = if lower == upper {
+        (lower, Rational::zero())
+    } else {
+        let [a, b] = [(q - &parse(&lower)?).abs(), (q - &parse(&upper)?).abs()];
+        if a <= b { (lower, a) } else { (upper, b) }
+    };
+    Ok((text.replace('e', "E"), error))
+}
+/// A number that must keep its exact value: a knot, a weight, a percentage.
 pub(crate) fn decimal(q: &Rational) -> Result<String, IgesError> {
-    for digits in [17, 34, 100, 512, 2048, 8192] {
-        let (lo, hi) = q.to_decimal_bounds(digits);
-        if lo == hi {
-            return Ok(lo.replace('e', "E"));
-        }
+    match written(q)? {
+        (text, error) if error.is_zero() => Ok(text),
+        _ => Err(IgesError::UnrepresentableDefinition(
+            "a number that must be exact has no readable decimal",
+        )),
     }
-    Err(IgesError::UnrepresentableDefinition(
-        "decimal field exceeds 8192 significant digits",
-    ))
 }
 pub(crate) fn scale(d: Integer, digits: u32) -> Result<Rational, IgesError> {
     let reciprocal = Rational::new(Integer::one(), d.clone()).unwrap();

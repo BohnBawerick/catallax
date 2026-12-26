@@ -32,7 +32,7 @@ agrees with this separation. No existing crate API needed modification.
 | A cone half-angle with a proved finite decimal degree encoding | Exact type 194 angle; rational slope 1 has angle 45 degrees |
 | Other surface/curve kinds | Typed `UnsupportedSurface` / `UnsupportedCurve` |
 | General algebraic coordinates, radii and directions; nonterminating circle frames | Rounded to 25 digits, with the bound in the report |
-| Uncovered cone angles, other periodic trims, apex caps, nonaligned ring seams | `UnrepresentableDefinition` inside `OnFace`, which names the face |
+| Uncovered cone angles, other periodic trims, apex caps, nonaligned ring seams | A `Decision` with the code `iges.unrepresentable-definition`, whose detail names the face |
 | Marked input without a retained whole-definition certificate | `UncertifiedModel` |
 
 These are coverage limits, not claims that the refused geometry is impossible.
@@ -70,8 +70,10 @@ All accepted rational recoveries from `Real` expressions require exact equality
 from the shared decider; interval midpoints and continued fractions only propose
 candidates. Non-rational candidates are never accepted as exact. A value with no
 recovered rational, or with a long fraction, is rounded to 25 significant digits
-of an outward ball. So is every fraction of a body whose common scale would
-make a number longer than a record's 64 columns. The [rounding bound](#rounded-values) then joins the report.
+of an outward ball. Every number
+then has at most 40 significant digits in the file: a longer one is rounded, and
+its rounding joins the bound. A reader cuts a longer number short and loses its
+exponent. The finished file is read back, and a longer number in it refuses. The [rounding bound](#rounded-values) then joins the report.
 
 Let `D` be the least common multiple of the denominators of **all** metric file
 parameters, including rounded conical pcurve coordinates. Select the nearest
@@ -130,7 +132,8 @@ at most `18d + 12 t r`, and its ends slide along it by at most three times that.
 plane or cylinder moves by at most `4d + 12 t L`. A face lies between its surface
 and its edges, so `100 (d + t L)` bounds them together. Every vertex off its
 rounded circle or cylinder, and every seam off its rounded reference, adds its own
-residual; a residual over 1e-18 is no rounding and refuses. A trimmed spline adds
+residual; a residual over 1e-18 for each millimetre of
+the part's reach is no rounding and refuses. A trimmed spline adds
 its speed times the rounding of its end parameters. All of this is zero for a body
 whose values are short rationals, and its bytes do not change.
 

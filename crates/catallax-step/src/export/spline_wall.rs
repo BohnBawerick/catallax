@@ -37,8 +37,10 @@ struct Place {
     forward: bool,
 }
 
+/// A wall this writer has no form for. The code is the one callers already
+/// answer with another writer.
 fn bad(detail: &str) -> Refusal {
-    Refusal::new("step.spline-wall-unproven", detail)
+    Refusal::new("step.unsupported-geometry", detail)
 }
 
 fn wall_of(model: &Model, surface: SurfaceId) -> Option<&BezierExtrusion> {
@@ -315,8 +317,9 @@ impl Exporter<'_> {
         )
     }
 
-    /// Writes an edge that runs across the sweep, or `None` for an edge of
-    /// another kind.
+    /// Writes an edge that runs across the sweep. `None` leaves a line, or an
+    /// edge that bounds no wall, to the ordinary writer. Any other edge of a
+    /// wall has no place on it here, and is refused.
     pub(super) fn wall_edge(
         &mut self,
         id: EdgeId,
@@ -327,26 +330,26 @@ impl Exporter<'_> {
         };
         let model = self.model;
         let source = model.edge(id);
-        let catallax_shapes::Curve::BSpline(curve) = model.geom().curve(source.curve) else {
-            return Ok(None);
+        let curve = match model.geom().curve(source.curve) {
+            catallax_shapes::Curve::Line(_) => return Ok(None),
+            catallax_shapes::Curve::BSpline(curve) => curve,
+            _ => return Err(bad("an edge of a spline wall is no part of its span")),
         };
         let (Some(from), Some(to)) = (source.start, source.end) else {
-            return Ok(None);
+            return Err(bad("an edge of a spline wall has no ends"));
         };
         let mut places = Vec::with_capacity(surfaces.len());
         for surface in surfaces {
             let support = wall_of(model, surface).ok_or_else(unsupported)?;
-            if let Some((heights, forward)) = heights(support, curve, self.dec)? {
-                places.push(Place {
-                    surface,
-                    heights,
-                    forward,
-                });
-            }
+            let (heights, forward) = heights(support, curve, self.dec)?
+                .ok_or_else(|| bad("an edge of a spline wall is not its span moved along it"))?;
+            places.push(Place {
+                surface,
+                heights,
+                forward,
+            });
         }
-        let Some(first) = places.first() else {
-            return Ok(None);
-        };
+        let first = places.first().ok_or_else(unsupported)?;
         let digits = self.digits();
         // The curve's parameters at the edge's two ends.
         let mut ends = [
@@ -480,9 +483,9 @@ impl Exporter<'_> {
         let catallax_shapes::Curve::Line(line) = model.geom().curve(source.curve) else {
             return Ok(Vec::new());
         };
-        let Some(vertex) = source.start else {
-            return Ok(Vec::new());
-        };
+        let vertex = source
+            .start
+            .ok_or_else(|| bad("a line of a spline wall has no ends"))?;
         let digits = self.digits();
         let mut pcurves = Vec::with_capacity(surfaces.len());
         for surface in surfaces {

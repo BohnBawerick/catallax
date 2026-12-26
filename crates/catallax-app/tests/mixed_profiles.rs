@@ -624,7 +624,10 @@ fn a_mixed_outline_takes_a_fillet_and_its_full_turn_is_a_checked_solid() {
     let refusal =
         catallax_iges::write_iges(model, &body, &Default::default(), dec, &mut out).unwrap_err();
     assert!(
-        matches!(&refusal, catallax_iges::IgesError::OnFace { face, .. } if face.contains("`turned`")),
+        matches!(&refusal, catallax_iges::IgesError::Decision(refusal)
+            if refusal.code == "iges.unsupported-surface"
+                && refusal.detail.starts_with("face ")
+                && refusal.detail.contains("`turned`")),
         "{refusal:?}"
     );
     assert!(out.is_empty());

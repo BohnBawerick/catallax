@@ -1645,10 +1645,7 @@ impl<'a> Exporter<'a> {
     /// Writes a face. A refusal for want of a STEP form names the face.
     fn face(&mut self, id: FaceId, reverse: bool, topology: &mut Topology) -> Result<Id, Refusal> {
         self.face_entity(id, reverse, topology).map_err(|refusal| {
-            if !matches!(
-                refusal.code,
-                "step.unsupported-geometry" | "step.spline-wall-unproven"
-            ) {
+            if refusal.code != "step.unsupported-geometry" {
                 return refusal;
             }
             let kind = self

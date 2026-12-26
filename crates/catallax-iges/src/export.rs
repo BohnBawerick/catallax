@@ -2,7 +2,7 @@ use crate::{
     IgesAppearance, IgesError, IgesOptions, IgesReport, exact as ex,
     format::{Graph, Value, lengths, text},
 };
-use catallax_numbers::{Decider, Outcome, Rational, Real, sin_cos_degrees};
+use catallax_numbers::{Decider, Integer, Outcome, Rational, Real, Refusal, sin_cos_degrees};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Curve, Point3, SplineSupport, Surface, SurfaceId,
     Vector3, restricted_controls,
@@ -29,8 +29,6 @@ struct Exporter<'a> {
     bound: Rational,
     trim_error: Rational,
     parameter_error: Rational,
-    /// Whether a short fraction with no finite decimal is kept as it is.
-    fractions: bool,
     /// The largest rounding of a coordinate or a radius.
     rounding: Rational,
     /// The largest rounding of a unit direction's component.
@@ -84,37 +82,27 @@ pub(crate) fn prepare(
                 ));
             }
         }
-        for e in model.edges_of_body(*body) {
-            let curve = model.geom().curve(model.edge(e).curve);
-            if !matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::BSpline(_)) {
-                return Err(IgesError::UnsupportedCurve(curve.kind()));
+        let unwritten = |edge: EdgeId| {
+            let curve = model.geom().curve(model.edge(edge).curve);
+            (!matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::BSpline(_)))
+                .then(|| IgesError::UnsupportedCurve(curve.kind()))
+        };
+        for f in model.faces_of_body(*body) {
+            for lp in &model.face(f).loops {
+                let Loop::Coedges(coedges) = model.loop_(*lp) else {
+                    continue;
+                };
+                for coedge in coedges {
+                    if let Some(error) = unwritten(model.coedge(*coedge).edge) {
+                        return Err(on_face(model, f, error));
+                    }
+                }
             }
         }
+        if let Some(error) = model.edges_of_body(*body).into_iter().find_map(unwritten) {
+            return Err(error);
+        }
     }
-    // One scale turns every fraction into a finite decimal, so its length is
-    // that of their common denominator. A body whose fractions share too little
-    // is written in rounded decimals, and its report states the difference.
-    let exact = encode(model, bodies, options, appearance, true, dec)?;
-    match exact {
-        Some(done) => Ok(done),
-        None => encode(model, bodies, options, appearance, false, dec)?.ok_or(
-            IgesError::UnrepresentableDefinition(
-                "the body's values have no common decimal scale of a record's length",
-            ),
-        ),
-    }
-}
-
-/// Writes checked bodies, or `None` where the common scale makes a number
-/// longer than a record. With `fractions`, a short fraction is kept exactly.
-fn encode(
-    model: &Model,
-    bodies: &[BodyId],
-    options: &IgesOptions,
-    appearance: &IgesAppearance,
-    fractions: bool,
-    dec: &mut Decider,
-) -> Result<Option<(String, IgesReport)>, IgesError> {
     let mut graph = Graph::default();
     let vertex_list = graph.add(502, 1, vec![]);
     let edge_list = graph.add(504, 1, vec![]);
@@ -132,7 +120,6 @@ fn encode(
         bound: Rational::zero(),
         trim_error: Rational::zero(),
         parameter_error: Rational::zero(),
-        fractions,
         rounding: Rational::zero(),
         turning: Rational::zero(),
         reach: Rational::zero(),
@@ -189,13 +176,19 @@ fn encode(
     // All metric parameters share one rational scale. Their denominators divide D,
     // so every q * D * decimal(1/D) is an exactly representable finite decimal.
     let denominator = ex::denominator(e.graph.lengths().map(|q| q / options.units.millimetres()));
-    // Tens only move the point. The rest of the denominator lengthens the
-    // scaled values, and past a record's 64 digits no file can hold them.
-    if ex::without_tens(&denominator).bit_length() > 213 {
-        return Ok(None);
-    }
-    let scale = ex::scale(denominator, options.scale_digits)?;
-    let trim_deviation = &(&e.trim_error + &e.parameter_error) + &e.rounded();
+    // Tens only move the point. The rest of a denominator longer than a readable
+    // number leaves no scaled value readable, so no scale would help.
+    let longest = Integer::from_i64(10).pow(ex::READABLE).bit_length();
+    let scale = if ex::without_tens(&denominator).bit_length() > longest {
+        Rational::one()
+    } else {
+        ex::scale(denominator, options.scale_digits)?
+    };
+    let (file, written) = e.graph.file(&scale, options.units)?;
+    // A length's last rounding moves the file, not the definition it was scaled
+    // from, and moves an entity as far as any other rounding does.
+    let written = &(&Rational::from_i64(ROUNDINGS) * &written) / &scale;
+    let trim_deviation = &(&(&e.trim_error + &e.parameter_error) + &e.rounded()) + &written;
     let deviation = &(&(&scale - &Rational::one()).abs() * &e.bound) + &(&scale * &trim_deviation);
     if deviation > options.tolerance {
         return Err(IgesError::ToleranceExceeded {
@@ -203,9 +196,6 @@ fn encode(
             requested: Box::new(options.tolerance.clone()),
         });
     }
-    let Some(file) = e.graph.file(&scale, options.units)? else {
-        return Ok(None);
-    };
     let report = IgesReport {
         max_deviation: deviation,
         trim_deviation,
@@ -220,33 +210,45 @@ fn encode(
         vertices: e.points.len(),
         added_vertices: e.added,
     };
-    Ok(Some((file, report)))
+    Ok((file, report))
 }
 
-/// Names the face a definition cannot be written for. Other failures are not
-/// about one face.
+/// Names the face a definition cannot be written for, in the detail of a
+/// refusal with the failure's own code. Other failures are not about one face.
 fn on_face(model: &Model, face: FaceId, error: IgesError) -> IgesError {
-    match error {
-        IgesError::UnsupportedSurface(_)
-        | IgesError::UnsupportedCurve(_)
-        | IgesError::UnrepresentableDefinition(_) => {
-            let made = model
-                .face_origins(face)
-                .first()
-                .map_or_else(String::new, |origin| {
-                    format!(" ({} of `{}`)", origin.role.name(), origin.step)
-                });
-            IgesError::OnFace {
-                face: format!("face {}{made}", face.index()),
-                reason: Box::new(error),
-            }
+    let (code, detail) = match error {
+        IgesError::UnsupportedSurface(kind) => (
+            "iges.unsupported-surface",
+            format!("surface kind {kind:?} is not written"),
+        ),
+        IgesError::UnsupportedCurve(kind) => (
+            "iges.unsupported-curve",
+            format!("curve kind {kind:?} is not written"),
+        ),
+        IgesError::UnrepresentableDefinition(detail) => {
+            ("iges.unrepresentable-definition", detail.to_owned())
         }
-        error => error,
-    }
+        error => return error,
+    };
+    let made = model
+        .face_origins(face)
+        .first()
+        .map_or_else(String::new, |origin| {
+            format!(" ({} of `{}`)", origin.role.name(), origin.step)
+        });
+    IgesError::Decision(Refusal::new(
+        code,
+        format!("face {}{made}: {detail}", face.index()),
+    ))
 }
 
-/// How far a rounded point may lie off the definition it was rounded from. A
-/// larger gap is no rounding, so the definition is refused.
+/// How many roundings of a coordinate or a direction bound what they move; see
+/// [`Exporter::rounded`].
+const ROUNDINGS: i64 = 100;
+
+/// How far a rounded point may lie off the definition it was rounded from, for
+/// each millimetre of the part's reach. Numbers are rounded to a count of digits,
+/// so what is left grows with them. A larger gap is no rounding, and refuses.
 fn snap() -> Rational {
     Rational::from_ratio(1, 1_000_000_000_000_000_000).expect("nonzero denominator")
 }
@@ -266,10 +268,10 @@ impl Exporter<'_> {
     /// A face lies between its surface and its edges, so the two are added.
     fn rounded(&self) -> Rational {
         let far = &self.bound + &self.reach;
-        &Rational::from_i64(100) * &(&self.rounding + &(&self.turning * &far))
+        &Rational::from_i64(ROUNDINGS) * &(&self.rounding + &(&self.turning * &far))
     }
     fn number(&mut self, x: &Real) -> Result<Rational, IgesError> {
-        let (value, error) = ex::number(x, self.fractions, self.dec)?;
+        let (value, error) = ex::number(x, self.dec)?;
         self.rounding = self.rounding.clone().max(error);
         Ok(value)
     }
@@ -286,11 +288,17 @@ impl Exporter<'_> {
         let v = v.scaled(&(Real::one() / v.norm_squared().sqrt()));
         let mut unit = [Rational::zero(), Rational::zero(), Rational::zero()];
         for (out, value) in unit.iter_mut().zip([&v.x, &v.y, &v.z]) {
-            let (value, error) = ex::number(value, true, self.dec)?;
+            let (value, error) = ex::number(value, self.dec)?;
             self.turning = self.turning.clone().max(error);
             *out = value;
         }
         Ok(unit)
+    }
+    /// A unit direction's component, rounded to a readable decimal.
+    fn component(&mut self, value: &Rational) -> Result<Rational, IgesError> {
+        let (value, error) = ex::terminating(value)?;
+        self.turning = self.turning.clone().max(error);
+        Ok(value)
     }
     /// A length computed from rounded values, itself rounded to a finite
     /// decimal. One computed from exact values stays as it is.
@@ -302,13 +310,17 @@ impl Exporter<'_> {
         self.rounding = self.rounding.clone().max(error);
         Ok(length)
     }
+    /// The largest gap that rounding explains in this part.
+    fn slack(&self) -> Rational {
+        &snap() * &(&(&self.bound + &self.reach) + &Rational::one())
+    }
     /// Admits a residual that rounding leaves, and adds it to the bound.
     fn settles(&mut self, residual: Rational) -> bool {
         let residual = residual.abs();
         if residual.is_zero() {
             return true;
         }
-        if residual > snap() {
+        if residual > self.slack() {
             return false;
         }
         self.trim_error = self.trim_error.clone().max(residual);
@@ -572,7 +584,7 @@ impl Exporter<'_> {
                 ))?
                 .value()
                 .clone();
-            let (value, error) = ex::number(&value, false, self.dec)?;
+            let (value, error) = ex::number(&value, self.dec)?;
             slip = slip.max(&error / &width);
             at.push(
                 (&(&value - &low) / &width)
@@ -605,7 +617,7 @@ impl Exporter<'_> {
             moved = moved.max(ex::bound(&ex::sub(control, &written)));
             *control = written;
         }
-        if moved > snap() {
+        if moved > self.slack() {
             return Err(IgesError::UnrepresentableDefinition(
                 "a spline edge does not end at its vertices",
             ));
@@ -767,13 +779,14 @@ impl Exporter<'_> {
                 ));
             }
         }
-        // A direction with no finite decimal is rounded to one.
+        // A direction with no readable decimal is rounded to one.
         for value in x.iter_mut().chain(&mut z) {
-            let (rounded, error) = ex::terminating(value)?;
-            self.turning = self.turning.clone().max(error);
-            *value = rounded;
+            *value = self.component(value)?;
         }
-        let y = ex::cross(&z, &x);
+        let mut y = ex::cross(&z, &x);
+        for value in &mut y {
+            *value = self.component(value)?;
+        }
         self.bound = self
             .bound
             .clone()
@@ -905,7 +918,7 @@ impl Exporter<'_> {
                 // Rounding can leave a vertex just short of the whole turn and
                 // the next one along its generator at zero.
                 let short = &turn - &u;
-                if short <= snap() {
+                if self.settles(&(&r * &short) / &Rational::from_i64(50)) {
                     angle_error = &angle_error + &short;
                     u = Rational::zero();
                 }
@@ -930,10 +943,12 @@ impl Exporter<'_> {
                 } else {
                     self.shortened(height.clone())?
                 };
-                levels.insert(v, (u, level, height));
+                levels.insert(v, (u, level, height, r));
             }
-            let (ua, va, ha) = levels[&a].clone();
-            let (ub, vb, hb) = levels[&b].clone();
+            let (ua, va, ha, r) = levels[&a].clone();
+            let (ub, vb, hb, _) = levels[&b].clone();
+            // The way along the circle for a turn in degrees, or a little more.
+            let along = |turn: &Rational| &(&r * turn) / &Rational::from_i64(50);
             let (delta, end) = match self.model.geom().curve(edge.curve).clone() {
                 Curve::Circle(circle) => {
                     let center = self.position(&circle.center)?;
@@ -953,7 +968,7 @@ impl Exporter<'_> {
                     } else if !increasing && delta > Rational::zero() {
                         delta = &delta - &turn;
                     }
-                    if delta.abs() <= snap() {
+                    if along(&delta.abs()) <= self.slack() {
                         return Err(bad());
                     }
                     let exact = catallax_numbers::Ball::pi_checked(160, self.dec)?
@@ -968,9 +983,9 @@ impl Exporter<'_> {
                     (delta, t)
                 }
                 Curve::Line(_) => {
-                    if !self.settles(&(&ua - &ub) * &(&self.bound + &self.reach))
+                    if !self.settles(along(&(&ua - &ub)))
                         || va == vb
-                        || (&ha - &hb).abs() <= snap()
+                        || (&ha - &hb).abs() <= self.slack()
                     {
                         return Err(bad());
                     }

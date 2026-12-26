@@ -235,7 +235,14 @@ impl Exporter<'_> {
     }
 }
 
+/// The exact unit vector, in plain numbers where it has them. Every use of it
+/// is rounded where it is written.
 fn unit(v: &Vector3, dec: &mut catallax_numbers::Decider) -> Result<Vector3, IgesError> {
-    let [x, y, z] = ex::unit(v, dec)?;
-    Ok(catallax_shapes::RVector3::new(x, y, z).to_real())
+    match ex::unit(v, dec) {
+        Ok([x, y, z]) => Ok(catallax_shapes::RVector3::new(x, y, z).to_real()),
+        Err(IgesError::UnrepresentableDefinition(_)) => {
+            Ok(v.scaled(&(Real::one() / v.norm_squared().sqrt())))
+        }
+        Err(error) => Err(error),
+    }
 }

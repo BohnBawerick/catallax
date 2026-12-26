@@ -927,8 +927,9 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
 
 /// A ball's face that leaves no two opposite points free is written in parts,
 /// each on the ball with its poles off it. Opened again, the parts are one
-/// face with the names of all of them, and the file written from that has as
-/// many parts as the first.
+/// face with the names of all of them. Written from that, the ball may be cut
+/// along other lines, since it is cut from the poles the opened surface has
+/// and a ball has none of its own, and that file opens as the same one face.
 #[test]
 fn a_ball_is_one_face_again_when_opened() {
     let dec = &mut Decider::default();
@@ -953,7 +954,15 @@ fn a_ball_is_one_face_again_when_opened() {
         .collect();
     assert_eq!(joined, [parts], "one face with the names of every part");
     let again = opened.publish(dec).unwrap();
-    assert_eq!(balls(&again.bytes), parts);
+    assert!(seams_listed_wrongly(&again.bytes).is_empty());
+    let reopened = read(&again.bytes);
+    let rejoined: Vec<usize> = reopened
+        .origins()
+        .map(<[_]>::len)
+        .filter(|names| *names > 1)
+        .collect();
+    assert_eq!(rejoined, [balls(&again.bytes)]);
+    assert_eq!(reopened.origins().count(), opened.origins().count());
     // A step on the opened part finds the one face.
     let lines = Random(23).lines(200);
     let bore = tool_solid(&rod(["10", "0", "9"], "0.5", "6"));

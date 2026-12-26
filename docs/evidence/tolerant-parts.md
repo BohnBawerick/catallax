@@ -137,13 +137,13 @@ On the review's 976 cases, judged by OpenCASCADE on the written file and by 960 
 | | Right | Refused | Flagged |
 |---|---:|---:|---:|
 | Before | 608 | 111 | 257 |
-| After, as shipped | 795 | 156 | 25 |
+| After, as shipped | 793 | 157 | 26 |
 
-Of the 25, 12 are turned parts that OpenCASCADE reads differently as they come, 8 are spline balls our own line reader reads too few lines of, 2 are dents where the reference has the same point, and 3 are open: two domes that OpenCASCADE calls invalid, and one chain of seven steps that it reads 20 mm3 short of 30814 with a valid file.
+Of the 26, 10 are turned parts that OpenCASCADE reads differently as they come, 9 are spline balls where our own line reader disagrees with itself or reads too few lines, 2 are domes drawn with a face left out, 2 are dents where the reference has the same point, and 3 are open: two domes that OpenCASCADE calls invalid, and one chain of seven steps that it reads 20 mm3 short of 30814 with a valid file.
 
 The judgement refuses 10 results on these cases that OpenCASCADE reads as right: 4 faces in two parts, 3 pairs of boundaries that touch away from a shared corner, and 3 edges that end up to 1 mm from their corner.
 
-On the 4,600 cuts, slots, bosses, mirrors, patterns, fillets and chamfers of the 422 public files, against the code before:
+On the 4,600 cuts, slots, bosses, mirrors and patterns of the 422 public files, with the judgement and before the [strips](tolerant-blends.md) came in, against the code before:
 
 | Change | Steps |
 |---|---:|
@@ -153,7 +153,9 @@ On the 4,600 cuts, slots, bosses, mirrors, patterns, fillets and chamfers of the
 | right, now refused: no seam line clear of the boundaries | 1 |
 | right, now a volume OpenCASCADE measures 0.012 to 0.30 percent short | 15 |
 
-The 26 are 18 patterns whose copies touch over whole faces, where the judgement places thousands of lines, and 8 steps on parts that used half or more of a step's work before. A step's work rises by 20 percent at the median and 27 percent at the ninetieth percentile.
+With the strips, 4,112 of the 4,600 steps are right, 20 that were right run out of work, and no rule of the judgement refuses a step that was right. Fillets and chamfers are judged too: of 2,083 the judgement refuses one, which was drawn with a face left out.
+
+The steps out of work are patterns whose copies touch over whole faces, where the judgement places thousands of lines, and steps on parts that used half or more of a step's work before. A step's work rises by 20 percent at the median and 27 percent at the ninetieth percentile from the judgement alone.
 
 The 15 are on five turned files. They are not another shape: OpenCASCADE's own volume of one such file moves by 0.2 to 13 percent with its precision setting, on the old files as on the new, and at each of 25 points where its solid classifier put the old and the new file on different sides, nine lines counted through the faces gave the same answer in both.
 

@@ -3014,18 +3014,19 @@ fn classify(
     let classes: Vec<Class> = classes.into_iter().map(|c| c.expect("a class")).collect();
     // Two faces go through each other along the curve they share, so of each
     // face one side of it is in the other body and one is out.
-    let mut sides: BTreeMap<(usize, usize), Vec<Class>> = BTreeMap::new();
+    // A piece may part two faces of one body, where they touch along it.
+    let mut sides: BTreeMap<[usize; 3], Vec<Class>> = BTreeMap::new();
     for (region, class) in all.iter().zip(&classes) {
         for d in region.loops.iter().flatten() {
             if d.piece >= work.of_edges {
                 sides
-                    .entry((region.side, d.piece))
+                    .entry([region.side, region.face, d.piece])
                     .or_default()
                     .push(*class);
             }
         }
     }
-    for ((_, piece), found) in sides {
+    for ([_, _, piece], found) in sides {
         if !matches!(found[..], [Class::In, Class::Out] | [Class::Out, Class::In]) {
             let p = work.pieces[piece].middle();
             return Err(refuse(

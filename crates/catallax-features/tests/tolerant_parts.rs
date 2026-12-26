@@ -1828,3 +1828,418 @@ fn an_exact_part_goes_on_within_a_tolerance() {
     let quarter = 1.0 - std::f64::consts::FRAC_PI_4;
     assert!((gone - quarter * long).abs() < 0.03, "{gone}");
 }
+
+/// A part with something near an edge, the edges to round or bevel, the sizes,
+/// and the right body by a formula.
+struct UnderStrip {
+    name: &'static str,
+    body: EditSolid,
+    edges: EdgeSelection,
+    blends: Vec<Blend>,
+    inside: Box<dyn Fn(Blend, [f64; 3]) -> f64>,
+    /// The box that the lines go through.
+    around: [[f64; 3]; 2],
+    /// The axis that the volume is measured along, and the window across it.
+    along: usize,
+    window: [[f64; 2]; 2],
+}
+
+fn within(p: [f64; 3], low: [f64; 3], high: [f64; 3]) -> f64 {
+    (0..3)
+        .map(|k| (p[k] - low[k]).min(high[k] - p[k]))
+        .fold(f64::MAX, f64::min)
+}
+
+/// A rod along z, by its axis, radius and ends: positive inside.
+fn post([x, y, z]: [f64; 3], [cx, cy]: [f64; 2], r: f64, [low, high]: [f64; 2]) -> f64 {
+    (r - (x - cx).hypot(y - cy)).min(high - z).min(z - low)
+}
+
+/// A rod of a tool recipe, laid along y if asked, moved to a place.
+fn rod_at(radius: &str, height: &str, rows: [[f64; 3]; 3], shift: [f64; 3]) -> EditSolid {
+    tool_solid(&rod(["0", "0", "0"], radius, height)).placed(rows, shift, &Clone::clone)
+}
+
+/// The volume of a body in a window, along lines, and that of the formula
+/// along the same lines.
+fn volumes(case: &UnderStrip, blend: Blend, made: &EditSolid) -> [f64; 2] {
+    const COUNT: i32 = 40;
+    let [u, v] = [(case.along + 1) % 3, (case.along + 2) % 3];
+    let [low, high] = case.around;
+    let step = [0, 1].map(|i: usize| (case.window[i][1] - case.window[i][0]) / f64::from(COUNT));
+    let mut lines = Vec::new();
+    for i in 0..COUNT {
+        for j in 0..COUNT {
+            let mut o = [0.0; 3];
+            o[u] = case.window[0][0] + (f64::from(i) + 0.437) * step[0];
+            o[v] = case.window[1][0] + (f64::from(j) + 0.437) * step[1];
+            o[case.along] = low[case.along] - 1.0;
+            let mut d = [0.0; 3];
+            d[case.along] = 1.0;
+            lines.push([o, d]);
+        }
+    }
+    let spans = made.spans_inside(&lines, &mut Decider::default()).unwrap();
+    let far = high[case.along] - low[case.along] + 2.0;
+    let mut found = 0.0;
+    let mut right = 0.0;
+    for ([o, d], spans) in lines.iter().zip(&spans) {
+        let Some(spans) = spans else { continue };
+        found += spans
+            .iter()
+            .map(|[a, b]| b.min(far) - a.max(0.0))
+            .filter(|long| *long > 0.0)
+            .sum::<f64>();
+        const FINE: f64 = 0.004;
+        let count = (far / FINE) as i32;
+        let inside = (0..count)
+            .filter(|k| {
+                let t = (f64::from(*k) + 0.5) * FINE;
+                (case.inside)(blend, std::array::from_fn(|i| o[i] + t * d[i])) > 0.0
+            })
+            .count();
+        right += inside as f64 * FINE;
+    }
+    [found * step[0] * step[1], right * step[0] * step[1]]
+}
+
+/// What a round or bevel makes of a case: right by points and by volume, wrong,
+/// or refused.
+fn under_strip(case: &UnderStrip, blend: Blend) -> String {
+    let step = StepId::new("strip").unwrap();
+    let dec = &mut Decider::default();
+    let made = match case.body.blend(&case.edges, blend, false, &step, dec) {
+        Ok(made) => made,
+        Err(refusal) => return format!("refused {}: {}", refusal.code, refusal.detail),
+    };
+    if let Some(wrong) = wrong_place(&made, case.around, |p| (case.inside)(blend, p)) {
+        return format!("wrong at {wrong}");
+    }
+    let [found, right] = volumes(case, blend, &made);
+    if (found - right).abs() > 0.004 * right.abs() + 0.02 {
+        return format!("wrong volume {found:.3}, right {right:.3}");
+    }
+    "right".to_string()
+}
+
+/// Parts with a boss, a hole, a rib or several of them near an edge: closer
+/// than the strip is wide, on its border, across the edge, and at corners.
+fn under_strip_cases() -> Vec<UnderStrip> {
+    let square = |[a, b]: [[f64; 2]; 2]| [a, [b[0], a[1]], b, [a[0], b[1]]];
+    let plate = read(&prism(&square([[0.0, 0.0], [40.0, 40.0]]), [0.0, 30.0]));
+    let names = |solid: &EditSolid| -> Vec<Value> {
+        solid
+            .origins()
+            .map(|all| serde_json::to_value(&all[0]).unwrap())
+            .collect()
+    };
+    // The edge of the top along y = 0.
+    let front = edges_of(&plate, 5, &[0]);
+    let rounded = |blend: Blend, p: [f64; 3]| {
+        let back = setback(blend, (30.0 - p[2]).max(0.0));
+        within(p, [0.0; 3], [40.0, 40.0, 30.0]).min(p[1] - back)
+    };
+    let sizes = |all: &[f64]| -> Vec<Blend> {
+        all.iter()
+            .flat_map(|r| [Blend::Round(*r), Blend::Bevel([*r, *r])])
+            .collect()
+    };
+    let join = |a: &EditSolid, b: &EditSolid| {
+        a.boolean(b, BooleanKind::Unite, &mut Decider::default())
+            .unwrap()
+    };
+    let cut = |a: &EditSolid, b: &EditSolid| {
+        a.boolean(b, BooleanKind::Subtract, &mut Decider::default())
+            .unwrap()
+    };
+    let up = |x: f64, y: f64, radius: &str, [low, high]: [f64; 2]| {
+        rod_at(radius, &format!("{}", high - low), STILL, [x, y, low])
+    };
+    let mut out = Vec::new();
+    let near = [[17.0, -1.0, 24.0], [23.0, 7.0, 36.0]];
+    let window = [[18.0, 22.0], [1.0, 5.0]];
+    out.push(UnderStrip {
+        name: "a boss closer than the strip is wide",
+        body: join(&plate, &up(20.0, 3.0, "1", [29.0, 35.0])),
+        edges: front.clone(),
+        blends: vec![
+            Blend::Round(10.0),
+            Blend::Round(7.0),
+            Blend::Round(5.0),
+            Blend::Bevel([10.0, 10.0]),
+        ],
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).max(post(p, [20.0, 3.0], 1.0, [0.0, 35.0]))
+        }),
+        around: near,
+        along: 2,
+        window,
+    });
+    out.push(UnderStrip {
+        name: "a boss on the border of the strip",
+        body: join(&plate, &up(20.0, 5.0, "1", [29.0, 35.0])),
+        edges: front.clone(),
+        blends: sizes(&[5.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).max(post(p, [20.0, 5.0], 1.0, [0.0, 35.0]))
+        }),
+        around: [[17.0, -1.0, 24.0], [23.0, 9.0, 36.0]],
+        along: 2,
+        window: [[18.0, 22.0], [3.0, 7.0]],
+    });
+    out.push(UnderStrip {
+        name: "a boss across the edge",
+        body: join(&plate, &up(20.0, 0.0, "1.5", [25.0, 35.0])),
+        edges: front.clone(),
+        blends: sizes(&[5.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).max(post(p, [20.0, 0.0], 1.5, [25.0, 35.0]))
+        }),
+        around: [[16.0, -2.0, 24.0], [24.0, 7.0, 36.0]],
+        along: 2,
+        window: [[17.0, 23.0], [0.2, 5.0]],
+    });
+    out.push(UnderStrip {
+        name: "a hole through the strip",
+        body: cut(&plate, &up(20.0, 3.0, "1", [-1.0, 31.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).min(-post(p, [20.0, 3.0], 1.0, [-9.0, 99.0]))
+        }),
+        around: near,
+        along: 2,
+        window,
+    });
+    out.push(UnderStrip {
+        name: "a blind hole deeper than the strip",
+        body: cut(&plate, &up(20.0, 3.0, "1", [25.0, 31.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).min(-post(p, [20.0, 3.0], 1.0, [25.0, 99.0]))
+        }),
+        around: near,
+        along: 2,
+        window,
+    });
+    out.push(UnderStrip {
+        name: "a dent that the strip takes whole",
+        body: cut(&plate, &up(20.0, 2.0, "1", [29.0, 31.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(rounded),
+        around: near,
+        along: 2,
+        window,
+    });
+    let two = join(&plate, &up(18.0, 3.0, "1", [29.0, 35.0]));
+    out.push(UnderStrip {
+        name: "two bosses",
+        body: join(&two, &up(22.0, 2.5, "1", [29.0, 33.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p)
+                .max(post(p, [18.0, 3.0], 1.0, [0.0, 35.0]))
+                .max(post(p, [22.0, 2.5], 1.0, [0.0, 33.0]))
+        }),
+        around: [[15.0, -1.0, 24.0], [25.0, 7.0, 36.0]],
+        along: 2,
+        window: [[16.0, 24.0], [1.0, 5.0]],
+    });
+    out.push(UnderStrip {
+        name: "a boss and a blind hole",
+        body: cut(&two, &up(22.0, 3.0, "1", [25.0, 31.0])),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p)
+                .max(post(p, [18.0, 3.0], 1.0, [0.0, 35.0]))
+                .min(-post(p, [22.0, 3.0], 1.0, [25.0, 99.0]))
+        }),
+        around: [[15.0, -1.0, 24.0], [25.0, 7.0, 36.0]],
+        along: 2,
+        window: [[16.0, 24.0], [1.0, 5.0]],
+    });
+    let rib = tool_solid(&cube(["10", "1", "29"], ["20", "1", "6"]));
+    out.push(UnderStrip {
+        name: "a rib along the edge",
+        body: join(&plate, &rib),
+        edges: front.clone(),
+        blends: sizes(&[5.0]),
+        inside: Box::new(move |blend, p| {
+            rounded(blend, p).max(within(p, [10.0, 1.0, 0.0], [30.0, 2.0, 35.0]))
+        }),
+        around: [[8.0, -1.0, 24.0], [32.0, 7.0, 36.0]],
+        along: 2,
+        window: [[9.0, 31.0], [0.2, 5.0]],
+    });
+    let taper = tool_solid(&cone(UP, ["20", "3", "29"], ["1.5", "0.9", "6"]));
+    out.push(UnderStrip {
+        name: "a boss with sloped walls",
+        body: join(&plate, &taper),
+        edges: front.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| {
+            let r = 1.5 - 0.1 * (p[2] - 29.0);
+            rounded(blend, p).max(post(p, [20.0, 3.0], r, [0.0, 35.0]))
+        }),
+        around: near,
+        along: 2,
+        window: [[17.5, 22.5], [0.5, 5.5]],
+    });
+    // All four edges of the top: two strips meet over each corner.
+    let ring = edges_of(&plate, 5, &[0, 1, 2, 3]);
+    out.push(UnderStrip {
+        name: "a boss where two strips meet",
+        body: join(&plate, &up(3.0, 3.0, "1", [29.0, 35.0])),
+        edges: ring,
+        blends: sizes(&[5.0]),
+        inside: Box::new(move |blend, p| {
+            let back = setback(blend, (30.0 - p[2]).max(0.0));
+            let side = p[0].min(p[1]).min(40.0 - p[0]).min(40.0 - p[1]);
+            (side - back)
+                .min(30.0 - p[2])
+                .min(p[2])
+                .max(post(p, [3.0, 3.0], 1.0, [0.0, 35.0]))
+        }),
+        around: [[-1.0, -1.0, 24.0], [7.0, 7.0, 36.0]],
+        along: 2,
+        window: [[1.0, 5.0], [1.0, 5.0]],
+    });
+    // The three edges of one corner: a ball ends the strips.
+    let all = names(&plate);
+    let corner: EdgeSelection = serde_json::from_value(json!([
+        {"between": [all[5], all[0]]},
+        {"between": [all[5], all[3]]},
+        {"between": [all[3], all[0]]},
+    ]))
+    .unwrap();
+    out.push(UnderStrip {
+        name: "a boss beside a corner of three rounds",
+        body: join(&plate, &up(3.0, 3.0, "1", [29.0, 35.0])),
+        edges: corner,
+        blends: vec![Blend::Round(5.0)],
+        inside: Box::new(move |_, p| {
+            // As far as 5 mm from the box set back by 5 mm on three sides.
+            let off = [5.0 - p[0], 5.0 - p[1], p[2] - 25.0].map(|x: f64| x.max(0.0));
+            let out = off.iter().map(|x| x * x).sum::<f64>().sqrt();
+            (5.0 - out)
+                .min(40.0 - p[0])
+                .min(40.0 - p[1])
+                .min(p[2])
+                .max(post(p, [3.0, 3.0], 1.0, [0.0, 35.0]))
+        }),
+        around: [[-1.0, -1.0, 24.0], [7.0, 7.0, 36.0]],
+        along: 2,
+        window: [[1.0, 5.0], [1.0, 5.0]],
+    });
+    // An L along z: the floor is y = 10 from x = 10 on, the wall x = 10 above it.
+    let outline = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let angle = read(&prism(&outline, [0.0, 30.0]));
+    let inner = edges_of(&angle, 2, &[3]);
+    let filled = |blend: Blend, p: [f64; 3]| {
+        let [x, y, z] = p;
+        let flat = |low: [f64; 2], high: [f64; 2]| {
+            (x - low[0])
+                .min(high[0] - x)
+                .min(y - low[1])
+                .min(high[1] - y)
+        };
+        let (dx, dy) = (x - 10.0, y - 10.0);
+        let size = match blend {
+            Blend::Round(r) => r,
+            Blend::Bevel([a, b]) => a.max(b),
+        };
+        let fill = if dx <= 0.0 || dy <= 0.0 || dx > size || dy > size {
+            -1.0
+        } else {
+            match blend {
+                Blend::Round(r) => (r - dx).hypot(r - dy) - r,
+                Blend::Bevel([a, _]) => (a - dx - dy) / std::f64::consts::SQRT_2,
+            }
+        };
+        flat([0.0, 0.0], [40.0, 10.0])
+            .max(flat([0.0, 0.0], [10.0, 30.0]))
+            .max(fill)
+            .min(z)
+            .min(30.0 - z)
+    };
+    // A rod along y from a height up, at x = 13.5 and z = 15: positive inside.
+    let lying = |[x, y, z]: [f64; 3], r: f64, [low, high]: [f64; 2]| {
+        (r - (x - 13.5).hypot(z - 15.0)).min(y - low).min(high - y)
+    };
+    let laid = |radius: &str, [low, high]: [f64; 2]| {
+        rod_at(radius, &format!("{}", high - low), LAID, [13.5, high, 15.0])
+    };
+    let floor = [[10.5, 3.0, 12.0], [17.0, 21.0, 18.0]];
+    let over = [[12.0, 18.0], [11.0, 16.0]];
+    out.push(UnderStrip {
+        name: "a blind hole under a hollow round",
+        body: cut(&angle, &laid("1.5", [5.0, 11.0])),
+        edges: inner.clone(),
+        blends: vec![
+            Blend::Round(10.0),
+            Blend::Round(6.0),
+            Blend::Bevel([10.0, 10.0]),
+        ],
+        inside: Box::new(move |blend, p| filled(blend, p).min(-lying(p, 1.5, [5.0, 99.0]))),
+        around: floor,
+        along: 1,
+        window: over,
+    });
+    out.push(UnderStrip {
+        name: "a through hole under a hollow round",
+        body: cut(&angle, &laid("1.5", [-1.0, 11.0])),
+        edges: inner.clone(),
+        blends: sizes(&[10.0]),
+        inside: Box::new(move |blend, p| filled(blend, p).min(-lying(p, 1.5, [-9.0, 99.0]))),
+        around: floor,
+        along: 1,
+        window: over,
+    });
+    out.push(UnderStrip {
+        name: "a boss taller than a hollow round",
+        body: join(&angle, &laid("1.5", [9.0, 18.0])),
+        edges: inner.clone(),
+        blends: sizes(&[6.0]),
+        inside: Box::new(move |blend, p| filled(blend, p).max(lying(p, 1.5, [0.0, 18.0]))),
+        around: floor,
+        along: 1,
+        window: over,
+    });
+    out.push(UnderStrip {
+        name: "a bump that a hollow round takes whole",
+        body: join(&angle, &rod_at("0.4", "2", LAID, [11.0, 11.0, 15.0])),
+        edges: inner,
+        blends: sizes(&[10.0]),
+        inside: Box::new(filled),
+        around: [[10.0, 8.0, 12.0], [15.0, 18.0, 18.0]],
+        along: 1,
+        window: [[13.0, 17.0], [10.2, 13.0]],
+    });
+    out
+}
+
+/// What each case makes now, for reading: run with --ignored --nocapture.
+#[test]
+#[ignore = "prints what each case makes"]
+fn what_stands_under_a_strip_is_listed() {
+    for case in under_strip_cases() {
+        for blend in &case.blends {
+            println!(
+                "UNDER {} | {blend:?} | {}",
+                case.name,
+                under_strip(&case, *blend)
+            );
+        }
+    }
+}

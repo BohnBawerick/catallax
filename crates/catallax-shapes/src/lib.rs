@@ -13,6 +13,7 @@ mod curve;
 pub mod curve_offset;
 /// Certified minimum-distance bounds on trimmed analytic carriers.
 pub mod distance;
+pub mod form;
 mod intent;
 mod isometry;
 mod linear_fillet;

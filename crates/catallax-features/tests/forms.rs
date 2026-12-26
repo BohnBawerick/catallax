@@ -1,0 +1,213 @@
+//! Smooth forms from cages, against volumes worked by an independent program:
+//! Peters' construction in numpy, with three refinements of every face and
+//! six Gauss points a piece.
+
+use catallax_features::form::{form_cage, form_surface};
+use catallax_recipe::Cage;
+use catallax_shapes::form::{FormFace, FormLayout, FormSurface};
+
+mod form_cages;
+use form_cages::{boxed, cage, fixture, inches, spikes, spindle};
+
+/// Every cage here with its volume from the independent program.
+fn cages() -> Vec<(&'static str, Cage, f64)> {
+    let mut all: Vec<_> = [
+        ("palm-stone", 225057.1671),
+        ("grip", 101007.4506),
+        ("pod", 203157.4739),
+        ("joint", 160259.7428),
+        ("mouse", 329174.6538),
+        ("bottle", 730304.5908),
+    ]
+    .map(|(name, volume)| (name, fixture(name), volume))
+    .into();
+    let joint = fixture("joint");
+    all.extend([
+        ("seven faces at a point", spindle(7, [1.0, 1.0]), 147151.35),
+        (
+            "eight faces at a point",
+            spindle(8, [1.0, 1.0]),
+            156814.5987,
+        ),
+        ("very flat", spindle(8, [1.0, 0.01]), 1568.145987),
+        ("very long", spindle(7, [100.0, 1.0]), 14715135.0),
+        ("inches", inches(&joint), 138490.3123),
+        ("two thousand faces", boxed([10, 10, 45]), 4478628.143),
+        ("no easy face", spikes([4, 8, 14]), 523935.6339),
+    ]);
+    all
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The volume by the divergence theorem. The integrand has degree eight in
+/// each direction of a piece, so five Gauss points are exact.
+fn volume(surface: &FormSurface) -> f64 {
+    const GAUSS: [(f64, f64); 5] = [
+        (0.046910077030668, 0.118463442528095),
+        (0.230765344947158, 0.239314335249683),
+        (0.5, 0.284444444444444),
+        (0.769234655052842, 0.239314335249683),
+        (0.953089922969332, 0.118463442528095),
+    ];
+    let of = |face: &FormFace| {
+        let nodes: Vec<(f64, f64)> = face
+            .spans()
+            .flat_map(|(_, [low, high])| {
+                GAUSS.map(|(t, w)| (low + t * (high - low), w * (high - low)))
+            })
+            .collect();
+        let mut sum = 0.0;
+        for (u, wu) in &nodes {
+            for (v, wv) in &nodes {
+                let [p, du, dv] = face.jet(*u, *v);
+                sum += wu * wv * dot(p, cross(du, dv));
+            }
+        }
+        sum / 3.0
+    };
+    surface.faces.iter().map(of).sum()
+}
+
+#[test]
+fn drawn_faces_hold_the_worked_volumes_and_join_smoothly() {
+    for (name, cage, expected) in cages() {
+        let surface = form_surface(&cage).unwrap();
+        assert_eq!(surface.faces.len(), cage.faces.len(), "{name}");
+        let found = volume(&surface);
+        assert!(
+            (found / expected - 1.0).abs() < 1e-9,
+            "{name}: {found} for {expected}"
+        );
+        // Along every edge the two faces have the same points and normals.
+        let legal = form_cage(&cage).unwrap();
+        let size = cage
+            .points
+            .iter()
+            .flat_map(|p| p.0.iter().map(|x| x.value().to_f64_nearest().abs()))
+            .fold(0.0, f64::max);
+        let at = |face: usize, side: usize, t: f64| {
+            let (u, v) = [(t, 0.0), (1.0, t), (1.0 - t, 1.0), (0.0, 1.0 - t)][side];
+            surface.faces[face].at(u, v)
+        };
+        let mut worst = [0.0f64; 2];
+        for edge in legal.edges() {
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                let (p, n) = at(edge.faces[0], edge.sides[0], t);
+                let (q, m) = at(edge.faces[1], edge.sides[1], 1.0 - t);
+                for x in 0..3 {
+                    worst[0] = worst[0].max((p[x] - q[x]).abs() / size);
+                }
+                worst[1] = worst[1].max(dot(cross(n, m), cross(n, m)).sqrt());
+                assert!(dot(n, m) > 0.0, "{name}");
+            }
+        }
+        assert!(
+            worst[0] < 1e-14 && worst[1] < 1e-9,
+            "{name}: gap and turn at the edges {worst:?}"
+        );
+    }
+}
+
+#[test]
+fn the_solid_has_the_faces_that_were_drawn() {
+    for (name, cage, _) in cages() {
+        let legal = form_cage(&cage).unwrap();
+        let drawn = form_surface(&cage).unwrap();
+        let exact = FormLayout::new(&legal).exact(&legal);
+        for (a, b) in drawn.faces.iter().zip(&exact) {
+            assert_eq!((a.id, a.count), (b.id, b.count), "{name}");
+            for (p, q) in a.controls.iter().zip(&b.controls) {
+                for x in 0..3 {
+                    let q = q[x].to_f64_nearest();
+                    assert!((p[x] - q).abs() <= 1e-13 * q.abs().max(5000.0), "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cage_that_is_not_legal_names_what_is_wrong() {
+    let base = || fixture("joint");
+    let refused = |cage: &Cage| {
+        let fault = form_cage(cage).unwrap_err();
+        (fault.code, fault.points, fault.faces)
+    };
+    let mut open = base();
+    let lost = open.faces.pop().unwrap();
+    let lost_id = open.face_ids.pop().unwrap();
+    let (code, points, faces) = refused(&open);
+    let mut corners: Vec<u64> = lost.iter().map(|p| open.point_ids[*p]).collect();
+    corners.sort_unstable();
+    assert_eq!((code, points), ("form.not-closed", corners));
+    assert!(faces.len() == 4 && !faces.contains(&lost_id));
+
+    let mut pinched = base();
+    pinched.faces[0][1] = pinched.faces[0][0];
+    assert_eq!(
+        refused(&pinched),
+        ("form.face-sides", vec![], vec![pinched.face_ids[0]])
+    );
+
+    let mut inside_out = base();
+    inside_out.faces.iter_mut().for_each(|face| face.reverse());
+    assert_eq!(refused(&inside_out).0, "form.face-sides");
+
+    // Nine faces at each end, and a point no face uses.
+    assert_eq!(
+        refused(&spindle(9, [1.0, 1.0])),
+        ("form.point-faces", vec![1, 2], vec![])
+    );
+    let mut spare = base();
+    spare.points.push(spare.points[0].clone());
+    spare.point_ids.push(spare.next_id);
+    spare.next_id += 1;
+    assert_eq!(
+        refused(&spare),
+        ("form.point-faces", vec![spare.next_id - 1], vec![])
+    );
+
+    let mut uneven = fixture("palm-stone");
+    uneven.points[0].0[0] = "-60".parse::<i64>().unwrap().into();
+    let (code, points, _) = refused(&uneven);
+    assert_eq!(code, "form.mirror");
+    assert!(points.contains(&uneven.point_ids[0]));
+
+    // Two bodies in one cage.
+    let mut two = base();
+    let one = base();
+    let count = one.points.len();
+    for p in &one.points {
+        let mut p = p.clone();
+        p.0[0] = (p.0[0].value() + &1000.into()).into();
+        two.points.push(p);
+    }
+    two.faces
+        .extend(one.faces.iter().map(|face| face.map(|p| p + count)));
+    two = cage(two.points, two.faces);
+    assert_eq!(refused(&two).0, "form.not-closed");
+
+    // What the format itself does not allow.
+    let mut later = base();
+    later.form = 2;
+    assert_eq!(refused(&later).0, "form.cage");
+    let mut reused = base();
+    reused.next_id = reused.face_ids[0];
+    assert_eq!(refused(&reused).0, "form.cage");
+    let text = serde_json::to_string(&base()).unwrap();
+    assert_eq!(serde_json::from_str::<Cage>(&text).unwrap(), base());
+    let creased = text.replacen('{', "{\"creases\":[],", 1);
+    assert!(serde_json::from_str::<Cage>(&creased).is_err());
+}

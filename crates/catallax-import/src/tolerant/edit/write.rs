@@ -266,6 +266,7 @@ fn knots(all: &[f64]) -> (String, String) {
 }
 
 /// A curve in a surface's parameters, at the parameters of the edge's curve.
+#[derive(Clone)]
 enum Trace {
     Line { o: Uv, d: Uv },
     Fit(Spline<2>),
@@ -908,7 +909,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let mut known = Known::default();
     // The copies of each edge in the parameters of its faces, each with the
     // way its use goes along the edge.
-    let mut curves: Vec<Vec<(bool, u64)>> = vec![Vec::new(); solid.edges.len()];
+    // With each, where it starts and the way from there to its end.
+    let mut curves: Vec<Vec<(bool, u64, [Uv; 2])>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
         let written = surface_of(solid, i);
@@ -925,8 +927,24 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             let mut last: Option<Uv> = None;
             // The edge of the use before, and its parameters at its middle.
             let mut before: Option<(usize, Uv)> = None;
-            let mut own = Vec::with_capacity(row.len());
-            for u in row {
+            // The boundary is followed from a corner that is at one place of
+            // the parameters. At a pole it is at none, and a use that leaves
+            // one has its side of the surface from the use before it.
+            let first = (0..row.len())
+                .find(|k| {
+                    let e = &solid.edges[row[*k].edge];
+                    let start = if row[*k].forward {
+                        e.range[0]
+                    } else {
+                        e.range[1]
+                    };
+                    !pole_at(&written, e.curve.point(start))
+                })
+                .unwrap_or(0);
+            let mut own: Vec<Option<(usize, Trace)>> = row.iter().map(|_| None).collect();
+            for n in 0..row.len() {
+                let at = (first + n) % row.len();
+                let u = &row[at];
                 dec.charge_work(40)?;
                 let e = &solid.edges[u.edge];
                 let start = if u.forward { e.range[0] } else { e.range[1] };
@@ -969,9 +987,9 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 let end = if u.forward { e.range[1] } else { e.range[0] };
                 last = Some(path.at(end));
                 before = Some((u.edge, path.at(e.middle())));
-                own.push((u.edge, path));
+                own[at] = Some((u.edge, path));
             }
-            traces.push(own);
+            traces.push(own.into_iter().flatten().collect());
         }
         window(&written, solid, &mut traces);
         // A line along one parameter is written exactly along it. What a
@@ -990,6 +1008,45 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 }
             }
         }
+        // The two copies of a seam are one curve a whole turn apart: the
+        // second is written as the first, moved by the turn and by nothing
+        // else. A reader tells the two apart by comparing their numbers
+        // ("listed"), and two tracings of one curve differ in their last
+        // digits.
+        {
+            let mut all: Vec<&mut (usize, Trace)> = traces.iter_mut().flatten().collect();
+            for a in 0..all.len() {
+                for b in a + 1..all.len() {
+                    if all[a].0 != all[b].0 {
+                        continue;
+                    }
+                    let middle = solid.edges[all[a].0].middle();
+                    let (one, other) = (all[a].1.at(middle), all[b].1.at(middle));
+                    let mut copy = all[a].1.clone();
+                    let mut moved = false;
+                    for axis in 0..2 {
+                        let Some(turn) = shape.periods[axis] else {
+                            continue;
+                        };
+                        let turns = ((other[axis] - one[axis]) / turn).round();
+                        if turns != 0.0 {
+                            moved = true;
+                            match &mut copy {
+                                Trace::Line { o, .. } => o[axis] += turns * turn,
+                                Trace::Fit(s) => {
+                                    for p in &mut s.controls {
+                                        p[axis] += turns * turn;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if moved {
+                        all[b].1 = copy;
+                    }
+                }
+            }
+        }
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {
@@ -1000,7 +1057,14 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
             ));
             let own = out.add(&format!("PCURVE('',#{surface},#{shape})"));
-            curves[*edge].push((u.forward, own));
+            let chord = match path {
+                Trace::Line { o, d } => [*o, *d],
+                Trace::Fit(s) => match (s.controls.first(), s.controls.last()) {
+                    (Some(a), Some(b)) => [*a, [b[0] - a[0], b[1] - a[1]]],
+                    _ => [[0.0; 2]; 2],
+                },
+            };
+            curves[*edge].push((u.forward, own, chord));
             let stations = Known::stations(solid.edges[*edge].range);
             known
                 .pcurves
@@ -1020,13 +1084,28 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                     // A seam has two copies in one face, and nothing in the
                     // file says which use each is for. The copy of the use
                     // that goes the edge's own way is written first, as
-                    // OpenCASCADE writes them. Its reader does not go by the
-                    // order: see "listed".
+                    // OpenCASCADE writes them, unless its reader then has
+                    // them the wrong way round: where a seam leans, as one
+                    // of an opened part may, that reader goes by the order
+                    // ("gate::takes_first").
                     let mut copies = curves[i].clone();
-                    if seam {
-                        copies.sort_by_key(|(forward, _)| !forward);
+                    if seam && let [a, b] = copies[..] {
+                        // The use that is listed last, and whether the
+                        // reader has its copy for it with the two written
+                        // in this order.
+                        let late = solid.faces[read.users[i][0].0].same;
+                        let right = |x: &(bool, u64, [Uv; 2]), y: &(bool, u64, [Uv; 2])| {
+                            super::gate::takes_first(x.2[0], x.2[1], y.2[0]) == Some(x.0 == late)
+                        };
+                        let ahead_first = if a.0 { [a, b] } else { [b, a] };
+                        let [x, y] = ahead_first;
+                        copies = if right(&x, &y) || !right(&y, &x) {
+                            vec![x, y]
+                        } else {
+                            vec![y, x]
+                        };
                     }
-                    let copies: Vec<u64> = copies.into_iter().map(|(_, id)| id).collect();
+                    let copies: Vec<u64> = copies.into_iter().map(|(_, id, _)| id).collect();
                     out.add(&format!(
                         "{}('',#{own},{},.CURVE_3D.)",
                         if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },

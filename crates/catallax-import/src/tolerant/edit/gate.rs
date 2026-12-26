@@ -672,6 +672,29 @@ fn crossing(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
     p * q < 0.0 && r * s < 0.0
 }
 
+/// Which of a seam's two curves in a surface's parameters OpenCASCADE's
+/// reader has for a use that goes the seam's own way in a face and a
+/// boundary that are not turned round: the first as the file lists them, or
+/// the second. It goes by where the first starts, the way from there to its
+/// end, and where the second starts ("ShapeAnalysis_Curve::
+/// SelectForwardSeam"): the one that has the other on its left, told by the
+/// first part of the way where that is not nothing, and by the second part
+/// only then. "None" where the first has no length, which that reader does
+/// not read.
+pub(super) fn takes_first(p: [f64; 2], way: [f64; 2], q: [f64; 2]) -> Option<bool> {
+    if way[0] > 0.0 {
+        Some(p[1] < q[1])
+    } else if way[0] < 0.0 {
+        Some(p[1] >= q[1])
+    } else if way[1] > 0.0 {
+        Some(p[0] > q[0])
+    } else if way[1] < 0.0 {
+        Some(p[0] <= q[0])
+    } else {
+        None
+    }
+}
+
 /// How many readings are taken of each curve of an outline, both ends
 /// counted.
 const READINGS: usize = 13;
@@ -746,6 +769,8 @@ fn outlines(
         // give, has no second view. An edge that is one point has no curve
         // to read: the boundary goes along a side of the parameters there.
         let mut rows: Vec<Vec<(Flat, [f64; 2], bool)>> = Vec::new();
+        // Whether each curve is a seam's, in the rows' order.
+        let mut seams: Vec<Vec<bool>> = Vec::new();
         let mut whole = true;
         // Whether a use as the file lists it goes its edge's curve's way,
         // counting a boundary and a face that are turned round.
@@ -755,14 +780,15 @@ fn outlines(
             (along == boundary.orientation) == face.same_sense
         };
         // What the last listed use of each edge is.
-        let mut last: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
-                last.insert(listed.edge, ahead(boundary, listed));
+                closing.insert(listed.edge, ahead(boundary, listed));
             }
         }
         'rows: for boundary in &face.loops {
             let mut row = Vec::new();
+            let mut seam_row = Vec::new();
             let count = boundary.edges.len();
             for n in 0..count {
                 // A boundary the file turns round is travelled from its last
@@ -809,52 +835,51 @@ fn outlines(
                         curve = parent;
                     }
                 }
+                let mut seam = false;
                 let copy = match found[..] {
                     [one] => Some(one),
                     [first, second] => {
-                        let lines = (
+                        // Where each starts, and the way from there to its
+                        // end.
+                        let chord = |flat: &Flat| match flat {
+                            Flat::Line { o, d } => [*o, *d],
+                            Flat::Spline { .. } => {
+                                let [low, high] = flat.range().unwrap_or([0.0, 1.0]);
+                                let (a, b) = (flat.at(low), flat.at(high));
+                                [a, [b[0] - a[0], b[1] - a[1]]]
+                            }
+                        };
+                        let (Some(one), Some(other)) = (
                             Flat::read(parsed, first, dec),
                             Flat::read(parsed, second, dec),
-                        );
-                        match lines {
-                            (Some(Flat::Line { o: p, d }), Some(Flat::Line { o: q, d: other }))
-                                if p != q || d != other =>
-                            {
-                                // Which of the two the reader has for a use
-                                // that goes the seam's way: by the way the
-                                // first goes, the one that has the other on
-                                // its left.
-                                let is_first = if d[0] > 0.0 && d[1] == 0.0 {
-                                    p[1] < q[1]
-                                } else if d[0] < 0.0 && d[1] == 0.0 {
-                                    p[1] >= q[1]
-                                } else if d[1] > 0.0 && d[0] == 0.0 {
-                                    p[0] > q[0]
-                                } else if d[1] < 0.0 && d[0] == 0.0 {
-                                    p[0] <= q[0]
-                                } else {
-                                    let at = surface.point(p, &mut meter);
-                                    return Err(failed(format!(
-                                        "a seam of a face is not written along one parameter of its surface near {}",
-                                        place(at)
-                                    )));
-                                };
-                                if last.get(&usage.edge) != Some(&true) {
-                                    let at = surface.point(p, &mut meter);
-                                    return Err(failed(format!(
-                                        "a seam of a face is listed so that a reader may take its two sides for each other near {}",
-                                        place(at)
-                                    )));
-                                }
-                                Some(if ahead(boundary, listed) == is_first {
-                                    first
-                                } else {
-                                    second
-                                })
+                        ) else {
+                            whole = false;
+                            break 'rows;
+                        };
+                        let ([p, way], [q, back]) = (chord(&one), chord(&other));
+                        if p == q && way == back {
+                            // One curve travelled both ways.
+                            Some(first)
+                        } else {
+                            seam = true;
+                            let near = |meter: &mut Meter| place(surface.point(p, meter));
+                            let Some(is_first) = takes_first(p, way, q) else {
+                                return Err(failed(format!(
+                                    "a seam of a face has no length in the parameters of its surface near {}",
+                                    near(&mut meter)
+                                )));
+                            };
+                            if closing.get(&usage.edge) != Some(&true) {
+                                return Err(failed(format!(
+                                    "a seam of a face is listed so that a reader may take its two sides for each other near {}",
+                                    near(&mut meter)
+                                )));
                             }
-                            // Two curves that are one, or no lines: the
-                            // first is for the use that goes the edge's way.
-                            _ => Some(if usage.forward { first } else { second }),
+                            Some(if ahead(boundary, listed) == is_first {
+                                first
+                            } else {
+                                second
+                            })
                         }
                     }
                     _ => None,
@@ -885,9 +910,11 @@ fn outlines(
                 let [low, high] = flat.range().unwrap_or(between);
                 let along = usage.forward == e.curve_same_sense;
                 row.push((flat, [low.min(high), low.max(high)], along));
+                seam_row.push(seam);
             }
             if !row.is_empty() {
                 rows.push(row);
+                seams.push(seam_row);
             }
         }
         if !whole || rows.is_empty() {
@@ -928,13 +955,26 @@ fn outlines(
             }
         }
         meter.charge(dec).map_err(super::from_import)?;
-        // All of it within one turn.
+        // All of it within one turn, but for how far a seam itself leans:
+        // the seam of an opened part need not lie along one parameter.
         for (axis, period) in surface.periods().into_iter().enumerate() {
             let Some(period) = period else { continue };
             let all = || paths.iter().flatten().map(|uv| uv[axis]);
             let low = all().fold(f64::INFINITY, f64::min);
             let high = all().fold(f64::NEG_INFINITY, f64::max);
-            if high - low > period * (1.0 + 1e-6) {
+            let mut lean: f64 = 0.0;
+            for (row, flags) in seams.iter().enumerate() {
+                for (n, _) in flags.iter().enumerate().filter(|(_, seam)| **seam) {
+                    let own = &paths[row][n * READINGS..(n + 1) * READINGS];
+                    let least = own.iter().map(|uv| uv[axis]).fold(f64::INFINITY, f64::min);
+                    let most = own
+                        .iter()
+                        .map(|uv| uv[axis])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    lean = lean.max(most - least);
+                }
+            }
+            if high - low > period * (1.0 + 1e-6) + lean {
                 return Err(failed(format!(
                     "the boundaries of a face are written over more than one turn of its surface near {}",
                     near(&mut meter)
@@ -962,17 +1002,48 @@ fn outlines(
                 .map(|n| reading(curve, from + f64::from(n) / (8.0 * last)))
                 .collect()
         };
+        // The ends of a stretch that are ends of a curve: corners of the
+        // outline. Two boundaries may meet at a corner, and their curves in
+        // the parameters meet there no closer than they are written, so a
+        // crossing that near a corner is the corner.
+        let corners = |k: usize, ends: [[f64; 2]; 2]| -> Vec<[f64; 2]> {
+            let at = k % READINGS;
+            let mut out = Vec::new();
+            if at == 0 || at == READINGS - 1 {
+                out.push(ends[0]);
+            }
+            if at >= READINGS - 2 {
+                out.push(ends[1]);
+            }
+            out
+        };
         for (i, (row, k, a)) in stretches.iter().enumerate() {
             for (other, n, b) in &stretches[i + 1..] {
                 if !crossing(*a, *b) {
                     continue;
                 }
                 let (fine, others) = (finer(*row, *k, *a), finer(*other, *n, *b));
-                let crosses = fine.windows(2).any(|x| {
-                    others
-                        .windows(2)
-                        .any(|y| crossing([x[0], x[1]], [y[0], y[1]]))
-                });
+                let mut crosses = false;
+                for x in fine.windows(2) {
+                    for y in others.windows(2) {
+                        if !crossing([x[0], x[1]], [y[0], y[1]]) {
+                            continue;
+                        }
+                        // Where the two cross, from the first's ends.
+                        let (d, e) = (
+                            [x[1][0] - x[0][0], x[1][1] - x[0][1]],
+                            [y[1][0] - y[0][0], y[1][1] - y[0][1]],
+                        );
+                        let from = [y[0][0] - x[0][0], y[0][1] - x[0][1]];
+                        let s = (from[0] * e[1] - from[1] * e[0]) / (d[0] * e[1] - d[1] * e[0]);
+                        let p = at([x[0][0] + s * d[0], x[0][1] + s * d[1]], &mut meter);
+                        let corner = corners(*k, *a)
+                            .into_iter()
+                            .chain(corners(*n, *b))
+                            .any(|uv| dist(at(uv, &mut meter), p) <= allow);
+                        crosses |= !corner;
+                    }
+                }
                 if crosses {
                     let p = at(a[0], &mut meter);
                     return Err(failed(format!(

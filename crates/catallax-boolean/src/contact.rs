@@ -38,7 +38,7 @@
 use std::collections::BTreeMap;
 
 use catallax_intersect::{CurveForm, curve_form};
-use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Plane, Point3, Surface, SurfaceId, Vector3};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
 

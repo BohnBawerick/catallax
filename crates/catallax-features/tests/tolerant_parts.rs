@@ -925,6 +925,43 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
     faults
 }
 
+/// A ball's face that leaves no two opposite points free is written in parts,
+/// each on the ball with its poles off it. Opened again, the parts are one
+/// face with the names of all of them, and the file written from that has as
+/// many parts as the first.
+#[test]
+fn a_ball_is_one_face_again_when_opened() {
+    let dec = &mut Decider::default();
+    let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
+    let boss = tool_solid(&ball(["10", "0", "11"], "2"));
+    let result = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
+    let balls = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .matches("=SPHERICAL_SURFACE(")
+            .count()
+    };
+    let file = result.publish(dec).unwrap();
+    let parts = balls(&file.bytes);
+    assert!(parts > 1, "the ball's face is written in {parts} part");
+    assert!(seams_listed_wrongly(&file.bytes).is_empty());
+    let opened = read(&file.bytes);
+    let joined: Vec<usize> = opened
+        .origins()
+        .map(<[_]>::len)
+        .filter(|names| *names > 1)
+        .collect();
+    assert_eq!(joined, [parts], "one face with the names of every part");
+    let again = opened.publish(dec).unwrap();
+    assert_eq!(balls(&again.bytes), parts);
+    // A step on the opened part finds the one face.
+    let lines = Random(23).lines(200);
+    let bore = tool_solid(&rod(["10", "0", "9"], "0.5", "6"));
+    let drilled = opened.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
+    let why = wrong_line([&opened, &bore, &drilled], BooleanKind::Subtract, &lines);
+    assert!(why.is_none(), "{why:?}");
+}
+
 /// A ball on an edge of a block, through a side of it, on another ball and
 /// out of one: the cases an independent review found written so that
 /// OpenCASCADE read another solid, by as much as a negative volume, and

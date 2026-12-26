@@ -762,8 +762,13 @@ pub fn bezier_section_normal_acceleration(
 
 /// The closed form of a curve's carrier.
 ///
-/// A ray returns a line form with its apex and forward direction.
+/// A ray returns a line form with its apex and forward direction. The cut of a
+/// spline fillet by a plane is a branch: [`trace`] checks its supports, its
+/// witness and both ends.
 pub fn curve_form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<CurveForm, Refusal> {
+    if fillet_cut::supports(geom, c).is_some() {
+        return Ok(CurveForm::Branch);
+    }
     query::form(geom, c, dec)
 }
 

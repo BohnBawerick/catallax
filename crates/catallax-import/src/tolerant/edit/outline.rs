@@ -623,12 +623,31 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
                 .map(|k| (0.731 + 2.399_963 * f64::from(k)) % turn)
                 .collect(),
         };
+        // Where the line may end at a pole it is put clear of the boundaries
+        // if any such line is: a line that crosses a boundary there leaves
+        // one stretch to each pole, both on that boundary, and such an
+        // outline closes two ways in the parameters. A reader that takes the
+        // other way has another face.
+        let polar = shape.poles.iter().any(|(_, j, _)| *j == 1 - way);
         let mut chosen: Option<(f64, Vec<Crossing>)> = None;
         for value in values {
             let Some(found) = crossings(solid, &surface, &paths, &shape, way, value) else {
                 continue;
             };
             let clean = found.iter().all(|c| c.corner.is_none());
+            if polar {
+                let fewer = chosen
+                    .as_ref()
+                    .is_none_or(|(_, least)| found.len() < least.len());
+                let clear = found.is_empty();
+                if fewer {
+                    chosen = Some((value, found));
+                }
+                if clear {
+                    break;
+                }
+                continue;
+            }
             if chosen.is_none() || clean {
                 chosen = Some((value, found));
             }

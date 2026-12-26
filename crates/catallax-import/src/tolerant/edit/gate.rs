@@ -789,6 +789,7 @@ pub(super) fn shape(
     let read = Read::new(solid, dec)?;
     for face in (0..solid.faces.len()).filter(|face| !own[*face]) {
         simple(solid, &read, face)?;
+        one_reading(solid, &read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
             let f = &solid.faces[face];
             let p = match f.loops.iter().flatten().next() {
@@ -850,6 +851,41 @@ fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
                 )));
             }
             seen.push(v);
+        }
+    }
+    Ok(())
+}
+
+/// A boundary of a face reaches at most one pole of its surface, unless it
+/// is the seam from pole to pole and nothing else.
+///
+/// A boundary that does not go round its surface and reaches a pole goes
+/// along the side of the parameters that is the pole, a whole turn one way.
+/// It closes only where it reaches the other pole too and goes a whole turn
+/// back. Such an outline closes with either of a seam's two copies on either
+/// hand, and the two ways bound different parts of the surface: this kernel
+/// reads the one it wrote, and OpenCASCADE was seen to read the other, valid
+/// and with a ball's face taken for the rest of the ball. So a file with
+/// such a boundary has no one reading, and is refused.
+fn one_reading(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
+    let f = &solid.faces[face];
+    let shape = super::outline::Shape::of(&f.surface);
+    if shape.poles.len() < 2 {
+        return Ok(());
+    }
+    for row in &f.loops {
+        let mut poles: Vec<V> = Vec::new();
+        for u in row {
+            let p = solid.vertices[solid.run(*u)[0]].p;
+            if shape.pole_at(p).is_some() && poles.iter().all(|q| dist(*q, p) > 1e-6) {
+                poles.push(p);
+            }
+        }
+        if poles.len() > 1 && row.iter().any(|u| !read.is_seam(face, u.edge)) {
+            return Err(failed(format!(
+                "a boundary of a face reaches both poles of its surface near {}",
+                place(poles[0])
+            )));
         }
     }
     Ok(())

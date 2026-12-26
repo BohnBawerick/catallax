@@ -90,6 +90,16 @@ short fractions with one very long common denominator, which IGES now rounds.
 On the work PC (WSL2, release build, one run) the 100 tooth gear was written to
 STEP in 3.3 s and to IGES in 0.7 s. Its proven STEP bound is 1.5e-13 mm.
 
+## Recorded answers
+
+One of the 477 earlier answers and none of the 24 rebuild answers moved. Replay
+212, two spheres joined, cut by a block and kept inside a cylinder, refused
+`numbers.operation-budget`: one vertex coordinate that is exactly zero took
+76,451,043 units in the decimal writer. It is now answered. Settling the zero
+first writes that vertex for about 2,500 units, and the whole STEP file for
+1,122,365. OpenCASCADE reads the file as valid with 10 faces and 3.5781284908 mm3,
+within 2e-10 of the exact volume.
+
 ## Limits
 
 - Our reader opens the small whole-walled parts as exact solids and the others,

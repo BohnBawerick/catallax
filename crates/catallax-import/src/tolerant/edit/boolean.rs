@@ -109,6 +109,9 @@ struct Work<'a> {
     /// How many of the pieces are pieces of edges; the rest are of curves
     /// two faces share.
     of_edges: usize,
+    /// How many faces of the other solid go through a face along a piece of
+    /// a shared curve: by the face's side, the face and the piece.
+    passes: BTreeMap<[usize; 3], usize>,
 }
 
 impl<'a> Work<'a> {
@@ -149,6 +152,7 @@ impl<'a> Work<'a> {
             starts: [start, made],
             pieces: Vec::new(),
             of_edges: 0,
+            passes: BTreeMap::new(),
             reads,
             vertices,
         })
@@ -1361,6 +1365,22 @@ impl Cuts<'_> {
             .filter(|row: &Vec<Dart>| !row.is_empty())
             .collect();
         dec.charge_work(1 + 4 * across.len() as u64)?;
+        // Each face of the other body that goes through this one along a
+        // piece has the other body's inside on one hand of the piece and its
+        // outside on the other. Where two of them do, as two walls that touch
+        // along a line and a face through that line, both hands are on one
+        // side of the other body, and the piece parts nothing of this face.
+        // It is still an edge of the faces it does part.
+        let across: Vec<usize> = across
+            .iter()
+            .copied()
+            .filter(|piece| {
+                work.passes
+                    .get(&[side, face, *piece])
+                    .is_none_or(|n| n % 2 == 1)
+            })
+            .collect();
+        let across = &across[..];
         let shift = if side == 0 { 0 } else { work.starts[0] };
         let points: Vec<usize> = f.points.iter().map(|p| work.stand(p + shift)).collect();
         regions(
@@ -2800,6 +2820,9 @@ fn add_section(
             .any(|u| parts[side][u.edge].contains(&own));
         if !bounds {
             inner[side][face].insert(own);
+            if own >= work.of_edges {
+                *work.passes.entry([side, face, own]).or_default() += 1;
+            }
         }
     }
 }

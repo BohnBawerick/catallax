@@ -1142,10 +1142,18 @@ fn outlines(
             }
             let (curve, by) = (&rows[row][k / READINGS], moves[row][k / READINGS]);
             let from = (k % READINGS) as f64 / last;
+            // The two ends are the readings themselves, to the last digit:
+            // read again they may be a digit off, and an outline whose
+            // stretches do not end on each other lets a line through at a
+            // corner.
             (0..=8)
-                .map(|n| {
-                    let uv = reading(curve, from + f64::from(n) / (8.0 * last));
-                    [uv[0] + by[0], uv[1] + by[1]]
+                .map(|n| match n {
+                    0 => ends[0],
+                    8 => ends[1],
+                    _ => {
+                        let uv = reading(curve, from + f64::from(n) / (8.0 * last));
+                        [uv[0] + by[0], uv[1] + by[1]]
+                    }
                 })
                 .collect()
         };

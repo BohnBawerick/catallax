@@ -529,7 +529,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 5, 6, Clash { marked: true }, 2_253_629),
     (3_000_000, 5, 12, Wide("35.5964"), 1_226_705),
     (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (3_000_000, 7, 8, Exact("1/2"), 523_359),
+    (3_000_000, 7, 8, Exact("1/2"), 521_236),
     (3_000_000, 7, 9, Clash { marked: false }, 214_858),
     (3_000_000, 7, 12, Exact("1813/20"), 451_563),
     (3_000_000, 8, 9, Near("17.85372088"), 183_296),
@@ -538,7 +538,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 145_189),
     (3_000_000, 9, 12, Near("125.2050272"), 63_294),
     (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 1_351_176),
+    (10_000_000, 0, 1, Exact("1"), 684_427),
     (10_000_000, 0, 4, Exact("24"), 390_414),
     (10_000_000, 0, 7, Exact("75"), 788_648),
     (10_000_000, 0, 8, Exact("173/2"), 390_414),
@@ -567,7 +567,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 6, 8, Wide("51.4999"), 1_786_426),
     (10_000_000, 6, 9, Wide("65.5305"), 1_919_374),
     (10_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (10_000_000, 7, 8, Exact("1/2"), 523_359),
+    (10_000_000, 7, 8, Exact("1/2"), 521_236),
     (10_000_000, 7, 9, Clash { marked: false }, 214_858),
     (10_000_000, 7, 12, Exact("1813/20"), 451_563),
     (10_000_000, 8, 9, Near("17.85372088"), 183_296),
@@ -581,7 +581,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 1_351_176), (0, 4, Exact("24"), 390_414)];
+    [(0, 1, Exact("1"), 684_427), (0, 4, Exact("24"), 390_414)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {

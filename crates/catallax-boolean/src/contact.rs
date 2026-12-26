@@ -183,6 +183,13 @@ pub fn share_no_interior(
         bounds.max().cloned().unwrap_or_else(Rational::zero)
     };
     let room = &most(&solids[0]) + &most(&solids[1]);
+    let mut soft: BTreeMap<SurfaceId, Rational> = BTreeMap::new();
+    for (&face, bound) in give.iter().filter(|(_, bound)| !bound.is_zero()) {
+        let known = soft
+            .entry(model.face(face).surface)
+            .or_insert_with(Rational::zero);
+        *known = known.clone().max(bound.clone());
+    }
     let mut check = Check {
         model,
         scratch: model.clone(),
@@ -190,6 +197,8 @@ pub fn share_no_interior(
         rounds,
         give,
         room,
+        soft,
+        pieces: BTreeMap::new(),
         sides: BTreeMap::new(),
         same: BTreeMap::new(),
     };
@@ -207,6 +216,10 @@ struct Check<'m> {
     give: BTreeMap<FaceId, Rational>,
     /// The most two faces, one of each solid, may lie off together.
     room: Rational,
+    /// How far a surface may lie from the one it stands for, where it may.
+    soft: BTreeMap<SurfaceId, Rational>,
+    /// Boxes that hold each spline face.
+    pieces: BTreeMap<FaceId, Vec<Box3>>,
     sides: BTreeMap<(SurfaceId, Place, bool, Reach), bool>,
     same: BTreeMap<(SurfaceId, SurfaceId), bool>,
 }
@@ -234,18 +247,12 @@ fn grown(bounds: &Box3, room: &Rational) -> Box3 {
     std::array::from_fn(|i| (&bounds[i] - &room).hull(&(&bounds[i] + &room)))
 }
 
-/// Most pieces of a spline face compared one by one. A face this does not
-/// settle stays open.
-const CELLS: usize = 256;
+/// Pieces a knot span of a spline face is cut into along each parameter before
+/// their boxes are compared. A face these do not settle stays open.
+const PIECES: i64 = 4;
 
-/// Whether a spline carrier keeps to a side of a surface everywhere, and every
-/// point within `room` of it, by the boxes of ever smaller pieces.
-fn patch_clears(
-    side: &Side<'_>,
-    carrier: &Surface,
-    room: &Rational,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
+/// Boxes that together hold a finite spline carrier, none for any other.
+fn pieces(carrier: &Surface, dec: &mut Decider) -> Result<Vec<Box3>, Refusal> {
     let Surface::BSpline(
         support @ (SplineSupport::RollingEnvelope(_)
         | SplineSupport::RollingSaddle(_)
@@ -253,36 +260,27 @@ fn patch_clears(
         | SplineSupport::RationalPatch(_)),
     ) = carrier
     else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let carrier = support.carrier();
-    let mut open: Vec<[[Rational; 2]; 2]> = Vec::new();
-    for u in carrier.spans(0) {
-        for v in carrier.spans(1) {
-            open.push([u.map(Clone::clone), v.map(Clone::clone)]);
+    let cut = |axis: usize| -> Vec<[Rational; 2]> {
+        let part = |[lo, hi]: [&Rational; 2], i: i64| {
+            let share = Rational::from_ratio(i, PIECES).expect("a positive count");
+            lo + &(&(hi - lo) * &share)
+        };
+        carrier
+            .spans(axis)
+            .flat_map(|span| (0..PIECES).map(move |i| [part(span, i), part(span, i + 1)]))
+            .collect()
+    };
+    let across = cut(1);
+    let mut boxes = Vec::new();
+    for u in cut(0) {
+        for v in &across {
+            boxes.push(carrier.evaluate_box(u.each_ref(), v.each_ref(), 128, dec)?);
         }
     }
-    let mut seen = 0;
-    while let Some(cell) = open.pop() {
-        seen += 1;
-        if seen > CELLS {
-            return Ok(false);
-        }
-        let image = carrier.evaluate_box(cell[0].each_ref(), cell[1].each_ref(), 128, dec)?;
-        if side.strictly(&grown(&image, room), dec)? {
-            continue;
-        }
-        let halves = cell.map(|[lo, hi]| {
-            let middle = (&lo + &hi).mul_pow2(-1);
-            [[lo, middle.clone()], [middle, hi]]
-        });
-        for u in &halves[0] {
-            for v in &halves[1] {
-                open.push([u.clone(), v.clone()]);
-            }
-        }
-    }
-    Ok(true)
+    Ok(boxes)
 }
 
 impl<'m> Check<'m> {
@@ -720,6 +718,10 @@ impl<'m> Check<'m> {
             Place::Face(face) => self.give[&face].clone(),
             _ => Rational::zero(),
         };
+        let give = match self.soft.get(&surface) {
+            Some(own) if reach == Reach::Closed => &give + own,
+            _ => give,
+        };
         let side = Side {
             surface: self.model.geom().surface(surface),
             positive,
@@ -755,12 +757,32 @@ impl<'m> Check<'m> {
         }
         // An edge or a corner lies on every face round it.
         for face in self.rounds[&place].clone() {
-            let carrier = self.model.geom().surface(self.model.face(face).surface);
-            if settled(patch_clears(side, carrier, &room, dec), dec)? {
+            if self.pieces_clear(side, face, &room, dec)? {
                 return Ok(true);
             }
         }
         dec.check_deadline().map(|()| false)
+    }
+
+    /// The same for a spline face by the boxes of its pieces.
+    fn pieces_clear(
+        &mut self,
+        side: &Side<'_>,
+        face: FaceId,
+        room: &Rational,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        if !self.pieces.contains_key(&face) {
+            let found = settled(pieces(self.surface(face), dec), dec)?;
+            self.pieces.insert(face, found);
+        }
+        let pieces = &self.pieces[&face];
+        for piece in pieces {
+            if !settled(side.strictly(&grown(piece, room), dec), dec)? {
+                return Ok(false);
+            }
+        }
+        Ok(!pieces.is_empty())
     }
 
     fn face_keeps(
@@ -803,12 +825,8 @@ impl<'m> Check<'m> {
         if self.model.face(face).loops.is_empty() {
             return Ok(false);
         }
-        let carrier = self.model.geom().surface(own);
-        if matches!(carrier, Surface::BSpline(_)) && !matches!(side.surface, Surface::Plane(_)) {
-            let found = patch_clears(side, carrier, &Rational::zero(), dec);
-            if settled(found, dec)? {
-                return Ok(true);
-            }
+        if self.pieces_clear(side, face, &Rational::zero(), dec)? {
+            return Ok(true);
         }
         edges.sort_unstable();
         edges.dedup();

@@ -40,9 +40,9 @@ impl Position {
     pub(crate) fn enclose(&self, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         match self {
             Self::Exact(p) => Ok([
-                dec.enclose_at(&p[0], BITS)?,
-                dec.enclose_at(&p[1], BITS)?,
-                dec.enclose_at(&p[2], BITS)?,
+                dec.ball_at(&p[0], BITS)?,
+                dec.ball_at(&p[1], BITS)?,
+                dec.ball_at(&p[2], BITS)?,
             ]),
             Self::Trace(piece, t) => piece.display_evaluate(&Ball::from_rational(t, BITS), dec),
         }
@@ -123,7 +123,7 @@ impl Boundaries {
         reserve_position(self.mesh.positions.len(), options)?;
         let point = model.geom().position(model.vertex(id).point);
         let xyz = [&point.x, &point.y, &point.z]
-            .map(|x| dec.enclose_at(x, BITS))
+            .map(|x| dec.ball_at(x, BITS))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let p = chart::position(&xyz.try_into().unwrap())?;

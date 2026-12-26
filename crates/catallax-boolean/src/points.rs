@@ -1,6 +1,6 @@
 //! Rational probes obtained from rational surface parametrisations.
 
-use catallax_intersect::{arc_point, tangent_at};
+use catallax_intersect::{arc_sample, tangent_at};
 use catallax_numbers::{
     Answer, Answered, Decider, Fact, FactKind, FactOrigin, Integer, Outcome, Rational, Real,
     Refusal, Sign,
@@ -139,7 +139,7 @@ pub(crate) fn curve_sample(
             return Ok(model.geom_mut().add_point(PointDef::Explicit(point)));
         }
     }
-    let answer = arc_point(model.geom(), curve, from, to, dec)?;
+    let answer = arc_sample(model.geom(), curve, from, to, dec)?;
     if !answer.marks.is_empty() {
         return Err(refusal(
             "boolean.imprint-ambiguous",
@@ -148,7 +148,7 @@ pub(crate) fn curve_sample(
     }
     Ok(model.geom_mut().add_point(PointDef::Meet(Meet {
         of: MeetOf::Curves(curve, curve),
-        position: Position::Closed(answer.value),
+        position: Position::Closed(answer.value.plain()),
     })))
 }
 
@@ -786,13 +786,9 @@ fn search<T>(
             return Ok(value);
         }
     }
-    // A face whose loops run along rows its atlas's charts record holds a
-    // rational parameter point that its walks put strictly inside.
-    if whole_face && let Some((charts, at)) = crate::imprinting::row_interior(model, face, dec)? {
-        let position = charts[0].point_placed(&at, dec)?;
-        for chart in &charts[1..] {
-            chart.keep_place(&position, at.clone(), dec);
-        }
+    // A face whose loops run along the lines of its chart holds a rational
+    // parameter point that its walks put strictly inside.
+    if whole_face && let Some(position) = crate::imprinting::row_interior(model, face, dec)? {
         let point = model
             .geom_mut()
             .add_point(PointDef::Explicit(position.clone()));
@@ -1170,32 +1166,8 @@ pub(crate) fn find<T>(
     model: &mut Model,
     face: FaceId,
     dec: &mut Decider,
-    mut accept: impl FnMut(&mut Model, PointId, &Point3, &mut Decider) -> Result<Option<T>, Refusal>,
+    accept: impl FnMut(&mut Model, PointId, &Point3, &mut Decider) -> Result<Option<T>, Refusal>,
 ) -> Result<T, Refusal> {
-    // A face a pair curve trims is no band; its probes find the witness.
-    let interior = if crate::geometry::trimmed_by_pair_curve(model, face) {
-        None
-    } else {
-        catallax_topology::BezierExtrusionBand::of_face(model, face, dec)?
-            .map(|band| band.interior_point(dec))
-            .transpose()?
-    };
-    if let Some(position) = interior {
-        let point = model
-            .geom_mut()
-            .add_point(PointDef::Explicit(position.clone()));
-        let surface = model.face(face).surface;
-        model.geom_mut().record_fact(Fact {
-            kind: FactKind::Incident,
-            a: GeomKey::Point(point),
-            b: GeomKey::Surface(surface),
-            at: None,
-            origin: FactOrigin::Construction("boolean.bezier-interior"),
-        });
-        if let Some(value) = accept(model, point, &position, dec)? {
-            return Ok(value);
-        }
-    }
     let mut barriers = Vec::new();
     for &loop_id in &model.face(face).loops {
         if let Loop::Coedges(coedges) = model.loop_(loop_id) {

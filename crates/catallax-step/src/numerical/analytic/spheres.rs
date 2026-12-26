@@ -39,10 +39,7 @@ pub(super) fn rounded(
         normal,
         reference,
     } = placement(w, &sphere.center, &sphere.axis, &sphere.ref_dir)?;
-    let radius = sphere
-        .radius
-        .as_rational()
-        .ok_or_else(|| bad("unsupported", "sphere export requires a rational radius"))?;
+    let radius = length(&sphere.radius, w.dec)?;
     let value = w.scalar(&radius)?;
     let entity = w.graph.add(
         "SPHERICAL_SURFACE",

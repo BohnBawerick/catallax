@@ -1273,22 +1273,18 @@ fn chart_location(
                 Sign::Positive => Location::Outside,
             }));
         }
-        Surface::BSpline(SplineSupport::BezierExtrusion(_)) => {
-            // A pair curve trims across the band's strips: the face is no
-            // band, and its winding chart locates the point.
-            let trimmed_by_pair = crate::geometry::trimmed_by_pair_curve(model, face);
-            if trimmed_by_pair {
-                return Ok(None);
+        Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
+            // An edge off the chart's lines leaves the point to the face's
+            // winding chart.
+            let known = model.geom().facts().holds(
+                catallax_numbers::FactKind::Incident,
+                catallax_shapes::GeomKey::Point(point),
+                catallax_shapes::GeomKey::Surface(surface),
+            );
+            if !known && wall.parameters_at(&position, dec)?.is_none() {
+                return Ok(Some(Location::Outside));
             }
-            let Some(band) = catallax_topology::BezierExtrusionBand::of_face(model, face, dec)?
-            else {
-                return Ok(None);
-            };
-            return Ok(Some(match band.locate(&position, dec)? {
-                Sign::Negative => Location::Inside,
-                Sign::Zero => Location::Boundary,
-                Sign::Positive => Location::Outside,
-            }));
+            return crate::imprinting::wall_location(model, face, &position, dec);
         }
         Surface::BSpline(SplineSupport::RollingEnvelope(envelope)) => {
             if !envelope_retains_chart(model, face, dec)? {
@@ -1402,10 +1398,17 @@ pub(crate) fn prism_face(
     point: PointId,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
-    if let Some(band) = catallax_topology::BezierExtrusionBand::of_face(model, face, dec)? {
-        return Ok(Some(
-            band.locate(&model.geom().position(point), dec)? != Sign::Positive,
-        ));
+    if let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) =
+        model.geom().surface(model.face(face).surface)
+    {
+        let position = model.geom().position(point);
+        if wall.parameters_at(&position, dec)?.is_none() {
+            return Ok(Some(false));
+        }
+        return Ok(
+            crate::imprinting::wall_location(model, face, &position, dec)?
+                .map(|found| found != Location::Outside),
+        );
     }
     if let Some(cell) = catallax_topology::DraftedCylinder::of_face(model, face, dec)? {
         let position = model.geom().position(point);

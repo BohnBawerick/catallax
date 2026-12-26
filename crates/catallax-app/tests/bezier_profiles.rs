@@ -65,22 +65,12 @@ fn endpoint_canonicalization_keeps_the_documented_join_tolerance() {
 }
 
 #[test]
-fn unsupported_degrees_and_mixed_curve_families_have_typed_conversion_errors() {
+fn unsupported_degrees_have_typed_conversion_errors() {
     for controls in [json!([]), json!([[0, 4], [2, 4], [4, 4]])] {
         assert!(
             matches!(convert(&source(controls).to_string()),Err(ConversionError::Invalid { detail,.. }) if detail=="a Bezier span needs one or two interior controls")
         );
     }
-    let mut mixed = source(json!([[0, 4], [4, 4]]));
-    mixed["steps"][0]["loops"]["outer"][1] =
-        json!({"type":"arc","center":[2,0],"from":[4,0],"to":[0,0],"clockwise":true});
-    assert!(matches!(
-        convert(&mixed.to_string()),
-        Err(ConversionError::NotYet {
-            code: "soliddraft.bezier-mix",
-            ..
-        })
-    ));
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{Circle, Curve, Ellipse, Line, Point3, RPoint3, RVector3, Vector3};
 
+use super::endpoints::Placed;
 use super::{Analytic, Node, Program};
 
 fn value(value: &Real, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
@@ -70,6 +71,7 @@ fn curve(curve: &Curve, dec: &mut Decider) -> Result<Option<Curve>, Refusal> {
                 radius_sq: radius_sq.into(),
             })
         }
+        Curve::BSpline(_) => curve.clone(),
         Curve::Ellipse(ellipse) => {
             let Some(center) = point(&ellipse.center, dec)? else {
                 return Ok(None);
@@ -98,17 +100,41 @@ fn curve(curve: &Curve, dec: &mut Decider) -> Result<Option<Curve>, Refusal> {
     }))
 }
 
-impl Program {
-    pub(crate) fn analytic_reduced(
-        &self,
+/// What every integral along one trimmed arc needs of it: its carrier in plain
+/// numbers, and its ends placed on that carrier. Proving where irrational ends
+/// lie is the dear part, and it is the same for each property of the body.
+#[derive(Clone)]
+pub(crate) struct Reduced {
+    curve: Option<Curve>,
+    ends: [Point3; 2],
+    rational: Option<[RPoint3; 2]>,
+    placed: Option<Option<Placed>>,
+}
+
+impl Reduced {
+    pub(crate) fn new(
         source: &Curve,
         from: &Point3,
         to: &Point3,
         dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let rational = point(from, dec)?.zip(point(to, dec)?);
+        Ok(Self {
+            curve: curve(source, dec)?,
+            ends: [from.clone(), to.clone()],
+            rational: rational.map(|(from, to)| [from, to]),
+            placed: None,
+        })
+    }
+}
+
+impl Program {
+    pub(crate) fn analytic_reduced(
+        &self,
+        arc: &mut Reduced,
+        dec: &mut Decider,
     ) -> Result<Option<Analytic>, Refusal> {
-        let rational_from = point(from, dec)?;
-        let rational_to = point(to, dec)?;
-        let Some(curve) = curve(source, dec)? else {
+        let Some(curve) = &arc.curve else {
             return Ok(None);
         };
         let mut constants = vec![None; self.exact.len()];
@@ -116,16 +142,23 @@ impl Program {
             if let Node::Exact(i) = node
                 && constants[*i].is_none()
             {
-                let Some(reduced) = value(&self.exact[*i], dec)? else {
-                    return Ok(None);
-                };
-                constants[*i] = Some(reduced);
+                constants[*i] = value(&self.exact[*i], dec)?;
             }
         }
-        if let (Some(from), Some(to)) = (rational_from, rational_to) {
-            Ok(self.analytic_rational(&curve, &from, &to, &constants))
-        } else {
-            self.algebraic_endpoints(&curve, from, to, &constants, dec)
+        if let Some([from, to]) = &arc.rational {
+            let whole = self.analytic_rational(curve, from, to, &constants);
+            // A spline cut at rational points still has inner ends.
+            if whole.is_some() || !matches!(curve, Curve::BSpline(_)) {
+                return Ok(whole);
+            }
         }
+        if arc.placed.is_none() {
+            let [from, to] = &arc.ends;
+            arc.placed = Some(Placed::new(curve, from, to, dec)?);
+        }
+        let placed = arc.placed.as_ref().expect("just set");
+        Ok(placed
+            .as_ref()
+            .and_then(|placed| self.algebraic_endpoints(placed, &constants)))
     }
 }

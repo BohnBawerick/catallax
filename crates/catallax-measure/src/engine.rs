@@ -8,7 +8,7 @@ use catallax_shapes::{
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
-use crate::integrate::{Stop, Work};
+use crate::integrate::{Reduced, Stop, Work};
 use crate::planar;
 use crate::surface::{self, Compiled, Property};
 use crate::{Accuracy, Enclosure};
@@ -20,35 +20,14 @@ pub(crate) struct TraceCache {
     reuse_gauges: bool,
     pub(crate) fitted_patches: bool,
     pub(crate) independent_area: bool,
-    native_conics: bool,
     carriers: HashMap<catallax_shapes::CurveId, Option<Curve>>,
+    reduced: HashMap<EdgeId, Reduced>,
     torus_rectangles: HashMap<FaceId, Option<std::sync::Arc<crate::torus::rectangle::Domain>>>,
 }
 
 impl TraceCache {
-    pub(crate) fn with_native_conics<T>(
-        &mut self,
-        enabled: bool,
-        run: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        struct Restore<'a> {
-            cache: &'a mut TraceCache,
-            previous: bool,
-        }
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                self.cache.native_conics = self.previous;
-            }
-        }
-        let previous = self.native_conics;
-        self.native_conics |= enabled;
-        let restore = Restore {
-            cache: self,
-            previous,
-        };
-        run(&mut *restore.cache)
-    }
-
+    /// The curve as a line, conic or spline of its own, where it is one. An
+    /// intersection curve is asked once.
     fn carrier(
         &mut self,
         model: &Model,
@@ -60,7 +39,9 @@ impl TraceCache {
             return Ok(value.clone());
         }
         let value = match model.geom().curve(curve) {
-            value @ (Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) => Some(value.clone()),
+            value @ (Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)) => {
+                Some(value.clone())
+            }
             _ => analytic_carrier(model, curve, dec)?,
         };
         if self.carriers.len() >= 8192 {
@@ -294,14 +275,6 @@ pub(crate) fn measure_with_work(
     let elliptic_rims = elliptic_cylinder_rims(model, faces);
     let mut exact: [Rational; 5] = std::array::from_fn(|_| Rational::zero());
     let mut pending = Vec::new();
-    let reduce_conics = faces.iter().any(|face| {
-        distance_generated(model, *face)
-            || (fillet_corner(model, *face)
-                && matches!(
-                    model.geom().surface(model.face(*face).surface),
-                    Surface::Torus(_) | Surface::TorusSheet(_)
-                ))
-    });
     for id in faces {
         if let Some(planar) = planar::face(model, *id, anchor, property) {
             match property {
@@ -413,9 +386,16 @@ pub(crate) fn measure_with_work(
             continue;
         }
         if matches!(surface, Surface::BSpline(SplineSupport::BezierExtrusion(_))) {
-            prepared.push(Prepared::Band(crate::bezier_extrusion::prepare(
-                model, id, anchor, property, dec,
-            )?));
+            match crate::bezier_extrusion::prepare(model, id, anchor, property, dec)? {
+                crate::bezier_extrusion::Integral::Exact(values) => {
+                    for (index, value) in indices.iter().zip(values) {
+                        exact[*index] = &exact[*index] + &value;
+                    }
+                }
+                crate::bezier_extrusion::Integral::Band(band) => {
+                    prepared.push(Prepared::Band(band));
+                }
+            }
             continue;
         }
         if let Surface::BSpline(SplineSupport::RollingPipe(pipe)) = surface {
@@ -590,25 +570,28 @@ pub(crate) fn measure_with_work(
                             } else {
                                 None
                             };
-                        if (reduce_conics || traces.native_conics)
-                            && torus.is_none()
+                        // Quadrature along a line, conic or spline takes up to
+                        // millions of units, and its antiderivative a few
+                        // thousand, whatever points it ends at.
+                        if torus.is_none()
                             && exact.is_none()
                             && analytic.is_none()
                             && integral.is_none()
                             && let Some((from, to)) = from.zip(to)
                         {
-                            let carrier = if traces.native_conics {
-                                traces.carrier(model, edge.curve, dec)?
-                            } else {
-                                analytic_carrier(model, edge.curve, dec)?
-                            };
-                            if reduce_conics || carrier.is_some() {
-                                integral = compiled.boundary.analytic_reduced(
-                                    carrier.as_ref().unwrap_or(model.geom().curve(edge.curve)),
+                            if !traces.reduced.contains_key(&c.edge)
+                                && let Some(carrier) = traces.carrier(model, edge.curve, dec)?
+                            {
+                                let arc = Reduced::new(
+                                    &carrier,
                                     &model.geom().position(from),
                                     &model.geom().position(to),
                                     dec,
                                 )?;
+                                traces.reduced.insert(c.edge, arc);
+                            }
+                            if let Some(arc) = traces.reduced.get_mut(&c.edge) {
+                                integral = compiled.boundary.analytic_reduced(arc, dec)?;
                             }
                         }
                         // Admit a finite distance trim only with a complete
@@ -1600,7 +1583,7 @@ fn integrate_face(
                         let program =
                             crate::integrate::section::arc_program(&compiled.boundary, section);
                         let values =
-                            crate::integrate::section::arc(&program, section, depth, work)?;
+                            crate::integrate::section::arc(&program, Some(section), depth, work)?;
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?
@@ -2109,29 +2092,6 @@ fn generator(
     // factor, so its integral is exactly zero, including an apex endpoint.
     // Evaluating the removable 1/z coordinate singularity loses this proof.
     Ok(Some(std::array::from_fn(|_| Rational::zero())))
-}
-
-#[cfg(test)]
-mod native_scope_tests {
-    use super::TraceCache;
-
-    #[test]
-    fn conic_scope_restores_after_failure_and_unwinding() {
-        let mut traces = TraceCache::grouped();
-        assert!(!traces.native_conics);
-        let result: Result<(), ()> = traces.with_native_conics(true, |traces| {
-            assert!(traces.native_conics);
-            traces.with_native_conics(false, |traces| assert!(traces.native_conics));
-            Err(())
-        });
-        assert!(result.is_err());
-        assert!(!traces.native_conics);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            traces.with_native_conics(true, |_| panic!("scope test"));
-        }));
-        assert!(result.is_err());
-        assert!(!traces.native_conics);
-    }
 }
 
 #[cfg(test)]

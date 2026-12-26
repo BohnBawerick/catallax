@@ -4,7 +4,7 @@ use crate::{
     math::*,
     query,
 };
-use catallax_numbers::{Answer, Answered, Decider, Real, Refusal, Sign};
+use catallax_numbers::{Answer, Answered, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{BSplineCurve, CurveId, GeomStore, Point3, PointId};
 
 fn ends(
@@ -154,11 +154,81 @@ fn spline_ranges(
     }
     Ok(pieces)
 }
+fn middle(a: &Real, b: &Real) -> Real {
+    (a + b) / Real::from_i64(2)
+}
+
+/// A short rational strictly between two parameters, at their middle or near it.
+/// Any place between them serves, so their hardware enclosures choose it and
+/// nothing needs a proof. A plain middle, as between ends that mirror one
+/// another, is the one number in the middle's box with so short a denominator,
+/// so an arc keeps its own symmetry. Any other exact middle would carry both
+/// ends' roots into every later question about the point. Only ends too close
+/// to tell apart keep it.
+fn between(a: &Real, b: &Real) -> Real {
+    let exact = middle(a, b);
+    let (x, y) = (a.approx(), b.approx());
+    let (lo, hi) = if x.hi() < y.lo() {
+        (x.hi(), y.lo())
+    } else {
+        (y.hi(), x.lo())
+    };
+    let gap = hi - lo;
+    if exact.rational_ref().is_some() || !(gap > 0.0 && gap.is_finite()) {
+        return exact;
+    }
+    let near = exact.approx();
+    if lo < near.lo()
+        && near.hi() < hi
+        && let (Some(low), Some(high)) = (
+            Rational::from_f64_exact(near.lo()),
+            Rational::from_f64_exact(near.hi()),
+        )
+        && let Some(plain) = Rational::simplest_between(&low, &high)
+        && plain.denominator().bit_length() <= 20
+    {
+        return Real::from(plain);
+    }
+    let unit = 2.0_f64.powi(gap.log2().floor() as i32 - 2);
+    let at = ((lo + gap / 2.0) / unit).round() * unit;
+    if lo < at
+        && at < hi
+        && let Some(at) = Rational::from_f64_exact(at)
+    {
+        return Real::from(at);
+    }
+    exact
+}
+
+/// The middle of an arc in its own parameter, exactly.
 pub(super) fn point(
     geom: &GeomStore,
     c: CurveId,
     from: Option<PointId>,
     to: Option<PointId>,
+    dec: &mut Decider,
+) -> Answered<Point3> {
+    point_by(geom, c, from, to, middle, dec)
+}
+
+/// Some interior point of an arc, near its middle and with the plainest
+/// parameter there.
+pub(super) fn sample(
+    geom: &GeomStore,
+    c: CurveId,
+    from: Option<PointId>,
+    to: Option<PointId>,
+    dec: &mut Decider,
+) -> Answered<Point3> {
+    point_by(geom, c, from, to, between, dec)
+}
+
+fn point_by(
+    geom: &GeomStore,
+    c: CurveId,
+    from: Option<PointId>,
+    to: Option<PointId>,
+    choose: fn(&Real, &Real) -> Real,
     dec: &mut Decider,
 ) -> Answered<Point3> {
     let form = query::form(geom, c, dec)?;
@@ -170,9 +240,9 @@ pub(super) fn point(
                 "spline arc has no positive parameter span",
             )
         })?;
-        let middle = (a + b) / Real::from_i64(2);
-        let point = curve.point_at(&middle, dec)?;
-        curve.place_on_rows(&point, &middle, dec);
+        let at = choose(a, b);
+        let point = curve.point_at(&at, dec)?;
+        curve.place_on_rows(&point, &at, dec);
         return Ok(Answer::exact(point));
     }
     if let CurveForm::PatchPair(branch) = &form {
@@ -184,9 +254,18 @@ pub(super) fn point(
             dec,
         )?));
     }
-    if matches!(form, CurveForm::Line { .. }) {
+    if let CurveForm::Line { origin, dir } = &form {
         let (a, b) = open_ends(geom, c, from, to, dec)?;
-        return Ok(Answer::exact(midpoint(&a, &b)));
+        let along = |p: &Point3| p.minus(origin).dot(dir) / dir.norm_squared();
+        let at = choose(&along(&a), &along(&b));
+        let rational = |p: &Point3| p.as_rational().is_some();
+        return Ok(Answer::exact(
+            if at.rational_ref().is_some() && !(rational(&a) && rational(&b)) {
+                origin.plus(&dir.scaled(&at))
+            } else {
+                midpoint(&a, &b)
+            },
+        ));
     }
     if matches!(
         form,
@@ -202,8 +281,7 @@ pub(super) fn point(
     let (a, b) = ends(geom, c, from, to);
     let pieces = segments(&charts, &a, &b, from == to, dec).map_err(Refusal::from)?;
     let (i, a, b) = pieces.into_iter().next().expect("nonempty arc");
-    let mid = (a + b) / Real::from_i64(2);
-    Ok(Answer::exact(charts[i].position(&mid)))
+    Ok(Answer::exact(charts[i].position(&choose(&a, &b))))
 }
 pub(super) fn trace(
     geom: &GeomStore,

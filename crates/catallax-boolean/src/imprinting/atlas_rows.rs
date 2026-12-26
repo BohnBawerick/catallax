@@ -1,5 +1,9 @@
-//! Cells of an atlas face whose walks run along recorded chart rows, found in
-//! the atlas's own parameters.
+//! Cells of a face whose walks run along the lines of its chart, found in the
+//! chart's own two coordinates.
+//!
+//! A wall over a polynomial profile reads its coordinates off a point: the
+//! place along the profile's chord and the height. Its rails and generators
+//! are the chart's lines (see [`BezierExtrusionWall`]).
 //!
 //! Every chart of one atlas restricts the same source surface, so the charts
 //! share its parameters. A curve that records rows of those charts maps each
@@ -9,9 +13,12 @@
 //! counts there from a rational witness beside the walk. No point of the
 //! surface is placed or solved.
 
+use crate::region::Location;
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign, ZeroProof};
-use catallax_shapes::{Curve, PatchRow, RationalAtlas, SplineSupport, Surface};
-use catallax_topology::{FaceId, Loop, LoopId, Model, Sense, VertexId};
+use catallax_shapes::{
+    BezierExtrusion, Curve, PatchRow, Point3, RationalAtlas, SplineSupport, Surface,
+};
+use catallax_topology::{BezierExtrusionWall, FaceId, Loop, LoopId, Model, Sense, VertexId};
 
 fn refusal(detail: &str) -> Refusal {
     Refusal::new("boolean.atlas-row-cells", detail)
@@ -59,10 +66,6 @@ fn between(low: &Real, high: &Real, dec: &mut Decider) -> Result<Rational, Refus
     }
 }
 
-/// The charts whose closed domains hold a face's interior witness, and the
-/// witness's source parameters.
-pub(crate) type Interior = (Vec<catallax_shapes::RationalPatch>, [Real; 2]);
-
 /// Whether the cell left of a walk lies in the face, and its winding number
 /// about every walk.
 type Cell = (bool, Vec<i64>);
@@ -76,6 +79,76 @@ struct Segment {
     to: Real,
 }
 
+/// A surface whose chart has lines a face's edges can run along.
+enum Chart<'a> {
+    Atlas(&'a RationalAtlas),
+    Wall(&'a BezierExtrusion),
+}
+
+impl<'a> Chart<'a> {
+    /// The chart of a face, with an axis that has no period: the counting ray
+    /// and every witness step run along it. `None` for the axis says neither
+    /// has one. `None` in all says the surface has no such chart.
+    fn of_face(model: &'a Model, face: FaceId) -> Option<(Self, Option<usize>)> {
+        match model.geom().surface(model.face(face).surface) {
+            Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
+                let open = match (atlas.has_periodic_join(0), atlas.has_periodic_join(1)) {
+                    (false, false) => None,
+                    (true, false) => Some(1),
+                    (false, true) => Some(0),
+                    (true, true) => return None,
+                };
+                Some((Self::Atlas(atlas), open))
+            }
+            Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
+                Some((Self::Wall(wall), None))
+            }
+            _ => None,
+        }
+    }
+
+    /// The walks of some loops in the chart. `None` when an edge leaves the
+    /// chart's lines.
+    fn walks(
+        &self,
+        model: &Model,
+        loops: &[LoopId],
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Vec<Segment>>>, Refusal> {
+        let atlas = match self {
+            Self::Atlas(atlas) => atlas,
+            Self::Wall(wall) => {
+                let walks = BezierExtrusionWall::steps(model, wall, loops, dec)?;
+                return Ok(walks.map(|walks| {
+                    walks
+                        .into_iter()
+                        .map(|walk| walk.into_iter().map(Segment::from).collect())
+                        .collect()
+                }));
+            }
+        };
+        let mut walks = Vec::with_capacity(loops.len());
+        for &lp in loops {
+            let Some(walk) = walk(model, atlas, lp, dec)? else {
+                return Ok(None);
+            };
+            walks.push(walk);
+        }
+        Ok(Some(walks))
+    }
+}
+
+impl From<catallax_topology::WallStep> for Segment {
+    fn from(step: catallax_topology::WallStep) -> Self {
+        Self {
+            along: step.along,
+            fixed: step.fixed,
+            from: step.from,
+            to: step.to,
+        }
+    }
+}
+
 /// The parameter of a vertex on an edge's curve, when it has a unique one.
 fn parameter(
     model: &Model,
@@ -85,7 +158,7 @@ fn parameter(
 ) -> Result<Option<Real>, Refusal> {
     let point = model.geom().position(model.vertex(vertex).point);
     Ok(curve
-        .unique_parameter_of(&point, dec)?
+        .parameter_on(&point, dec)?
         .map(|parameter| parameter.value().clone()))
 }
 
@@ -344,33 +417,21 @@ fn witness(
     Err(refusal("a walk has no segment of positive length"))
 }
 
-/// A rational parameter point strictly inside `face`, with every chart whose
-/// closed domain holds it, when every loop of the face runs along rows that
-/// the charts of its atlas record. The face's own walks prove it inside.
+/// A point strictly inside `face`, when every loop of the face runs along the
+/// lines of its chart. The face's own walks prove it inside.
 pub(crate) fn interior(
     model: &Model,
     face: FaceId,
     dec: &mut Decider,
-) -> Result<Option<Interior>, Refusal> {
+) -> Result<Option<Point3>, Refusal> {
     let f = model.face(face);
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = model.geom().surface(f.surface)
-    else {
+    let Some((chart, open)) = Chart::of_face(model, face) else {
         return Ok(None);
     };
-    let open = match (atlas.has_periodic_join(0), atlas.has_periodic_join(1)) {
-        (false, false) => None,
-        (true, false) => Some(1),
-        (false, true) => Some(0),
-        (true, true) => return Ok(None),
-    };
     let ray = open.unwrap_or(0);
-    let mut walks = Vec::with_capacity(f.loops.len());
-    for &lp in &f.loops {
-        let Some(walk) = walk(model, atlas, lp, dec)? else {
-            return Ok(None);
-        };
-        walks.push(walk);
-    }
+    let Some(walks) = chart.walks(model, &f.loops, dec)? else {
+        return Ok(None);
+    };
     let left = if f.sense == Sense::Same { 1 } else { -1 };
     for index in 0..walks.len() {
         let at = witness(&walks, index, left, open, dec)?;
@@ -381,33 +442,113 @@ pub(crate) fn interior(
         if total == 0 {
             continue;
         }
+        let atlas = match chart {
+            Chart::Atlas(atlas) => atlas,
+            Chart::Wall(wall) => return wall_point(wall, &walks, at, dec).map(Some),
+        };
         // Every chart restricts the same source, so each chart whose closed
         // domain holds the witness has the same point there.
-        let holding: Vec<_> = atlas
-            .charts()
-            .iter()
-            .filter(|chart| {
-                at.iter()
-                    .zip(chart.patch().domain())
-                    .all(|(value, [lo, hi])| {
-                        let value = value.rational_ref().expect("a rational witness");
-                        lo <= value && value <= hi
-                    })
-            })
-            .map(|chart| chart.patch().clone())
-            .collect();
-        if !holding.is_empty() {
-            return Ok(Some((holding, at)));
+        let mut holding = atlas.charts().iter().filter(|chart| {
+            at.iter()
+                .zip(chart.patch().domain())
+                .all(|(value, [lo, hi])| {
+                    let value = value.rational_ref().expect("a rational witness");
+                    lo <= value && value <= hi
+                })
+        });
+        if let Some(first) = holding.next() {
+            let position = first.patch().point_placed(&at, dec)?;
+            for chart in holding {
+                chart.patch().keep_place(&position, at.clone(), dec);
+            }
+            return Ok(Some(position));
         }
     }
     Ok(None)
 }
 
+/// A point of a wall at a rational parameter of its profile, in the cell that
+/// holds the chart place `at`: at its height, and between the generators on
+/// either side of it.
+fn wall_point(
+    wall: &BezierExtrusion,
+    walks: &[Vec<Segment>],
+    [along, height]: [Real; 2],
+    dec: &mut Decider,
+) -> Result<Point3, Refusal> {
+    let generators = || walks.iter().flatten().filter(|step| step.along == 1);
+    let place = along.rational_ref().expect("a rational witness").clone();
+    let (mut lo, mut hi) = (Rational::zero(), Rational::one());
+    loop {
+        let middle = (&lo + &hi).mul_pow2(-1);
+        let share = wall.chord_share(&middle);
+        // The profile advances along its chord, so the halves close in on the
+        // place itself, which lies on no generator.
+        let [low, high] = if share < place {
+            [share.clone(), place.clone()]
+        } else {
+            [place.clone(), share.clone()]
+        }
+        .map(Real::from_rational);
+        let mut parted = false;
+        for step in generators() {
+            if compare(&step.fixed, &low, dec)? != Sign::Negative
+                && compare(&step.fixed, &high, dec)? != Sign::Positive
+            {
+                parted = true;
+                break;
+            }
+        }
+        if !parted {
+            return wall.point_at_parameters(&[middle.into(), height], dec);
+        }
+        if share < place {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+}
+
+/// Where a point of a wall's surface lies in `face`. `None` when the surface
+/// is no wall over a polynomial profile, or an edge leaves its chart's lines.
+pub(crate) fn wall_location(
+    model: &Model,
+    face: FaceId,
+    point: &Point3,
+    dec: &mut Decider,
+) -> Result<Option<Location>, Refusal> {
+    let Some(wall) = BezierExtrusionWall::of_face(model, face, dec)? else {
+        return Ok(None);
+    };
+    let at = BezierExtrusionWall::place(wall.support(), point);
+    let mut total = 0;
+    for steps in wall.loops() {
+        for step in steps {
+            if compare(&at[1 - step.along], &step.fixed, dec)? != Sign::Zero {
+                continue;
+            }
+            let along = &at[step.along];
+            let from = compare(along, &step.from, dec)?;
+            if from == Sign::Zero || from != compare(along, &step.to, dec)? {
+                return Ok(Some(Location::Boundary));
+            }
+        }
+        let walk: Vec<_> = steps.iter().cloned().map(Segment::from).collect();
+        total += winding(&walk, &at, 0, dec)?;
+    }
+    Ok(Some(if total == 0 {
+        Location::Outside
+    } else {
+        Location::Inside
+    }))
+}
+
 /// For each of `loops`, the arrangement walks of `face`: whether the cell
 /// left of it lies in the face, and its winding signature against every walk,
-/// found in the source domain of the face's atlas. `None` when the face is
-/// no atlas open in at least one parameter, or a walk or a loop of the face
-/// leaves the rows recorded on its charts.
+/// found in the face's chart. `None` when the surface has no such chart open
+/// in at least one parameter, or a walk or a loop of the face leaves its
+/// lines.
 pub(super) fn cells(
     model: &Model,
     face: FaceId,
@@ -415,35 +556,17 @@ pub(super) fn cells(
     dec: &mut Decider,
 ) -> Result<Option<Vec<Cell>>, Refusal> {
     let f = model.face(face);
-    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = model.geom().surface(f.surface)
-    else {
+    let Some((chart, open)) = Chart::of_face(model, face) else {
         return Ok(None);
     };
-    // The counting ray and every witness step run along an axis with no
-    // period.
-    let open = match (atlas.has_periodic_join(0), atlas.has_periodic_join(1)) {
-        (false, false) => None,
-        (true, false) => Some(1),
-        (false, true) => Some(0),
-        (true, true) => return Ok(None),
-    };
     let ray = open.unwrap_or(0);
-    let mut walks = Vec::with_capacity(loops.len());
-    for &lp in loops {
-        let Some(walk) = walk(model, atlas, lp, dec)? else {
-            return Ok(None);
-        };
-        walks.push(walk);
-    }
-    let mut boundary = Vec::with_capacity(f.loops.len());
-    for &lp in &f.loops {
-        let Some(walk) = walk(model, atlas, lp, dec)? else {
-            return Ok(None);
-        };
-        boundary.push(walk);
-    }
-    // The atlas normal is the cross product of its first and second
-    // parameter tangents. A face that takes it has the domain's own left.
+    let every: Vec<_> = loops.iter().chain(&f.loops).copied().collect();
+    let Some(mut walks) = chart.walks(model, &every, dec)? else {
+        return Ok(None);
+    };
+    let boundary = walks.split_off(loops.len());
+    // The surface normal is the cross product of its first and second
+    // chart tangents. A face that takes it has the domain's own left.
     let left = if f.sense == Sense::Same { 1 } else { -1 };
     let mut found = Vec::with_capacity(walks.len());
     for index in 0..walks.len() {

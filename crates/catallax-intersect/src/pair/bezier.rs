@@ -3,7 +3,7 @@
 
 use super::{Contact, CurveForm, Plan, Spec};
 use catallax_numbers::{Decider, Outcome, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof};
-use catallax_shapes::{BSplineCurve, BezierExtrusion, Plane};
+use catallax_shapes::{BSplineCurve, BezierExtrusion, Plane, Surface};
 
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
     match dec.sign(value) {
@@ -141,7 +141,10 @@ pub(super) fn plane(
         // Only where the separation proof above does not settle the pair, so
         // that every pair it settled keeps its answer and its work.
         if sign(&plane.normal.dot(direction), dec)? == Sign::Zero {
-            return generators(plane, support, swap, dec);
+            let equation = Surface::Plane(plane.clone())
+                .implicit()
+                .expect("a plane has an equation");
+            return generators(&equation, support, swap, dec);
         }
         return Err(Refusal::new(
             "intersect.bezier-plane-oblique",
@@ -175,28 +178,41 @@ pub(super) fn plane(
     Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing))
 }
 
-/// The section by a plane that holds the generator direction `d`: the
-/// generators through the profile points `C(s)`, `s` in `[0, 1]`, where the
-/// profile's signed distance `f(s) = (C(s) - O) . n` to the plane vanishes.
-/// A simple root is a crossing. Along it the first normal crossed with the
-/// second is `-f'(s) d` with the plane first, since the extrusion's natural
-/// normal is `C'(s) x d` and `n . d = 0`; a multiple root is a tangent
-/// contact along the whole generator.
+/// A cylinder, circular or elliptic, whose axis runs along the generators.
+pub(super) fn cylinder(
+    surface: &Surface,
+    support: &BezierExtrusion,
+    swap: bool,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let axis = match surface {
+        Surface::Cylinder(cylinder) => &cylinder.axis,
+        Surface::EllipticCylinder(cylinder) => &cylinder.axis,
+        _ => return Err(super::refused_pair()),
+    };
+    if sign(&axis.cross(support.direction()).norm_squared(), dec)? != Sign::Zero {
+        return Err(super::refused_pair());
+    }
+    let equation = surface.implicit().expect("a cylinder has an equation");
+    generators(&equation, support, swap, dec)
+}
+
+/// The section by a surface that holds the generator direction `d` at each of
+/// its points: the generators through the profile points `C(s)`, `s` in
+/// `[0, 1]`, where `f(s)`, the surface's equation at `C(s)`, vanishes.
+/// A simple root is a crossing. The equation's gradient `n` is the surface's
+/// natural normal, and `n . d = 0`. The extrusion's is `C'(s) x d`, so along
+/// the generator the first normal crossed with the second is `-f'(s) d` with
+/// the surface first; a multiple root is a tangent contact along the whole
+/// generator.
 fn generators(
-    plane: &Plane,
+    equation: &RealPoly,
     support: &BezierExtrusion,
     swap: bool,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     let lower = support.lower_edge();
-    let coordinates = lower.query_span_polynomials(lower.degree(), dec)?;
-    let origin = [&plane.origin.x, &plane.origin.y, &plane.origin.z];
-    let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z];
-    let mut distance = RealPoly::zero(1);
-    for axis in 0..3 {
-        distance = distance
-            + (&coordinates[axis] - &coordinates[3].scale(origin[axis])).scale(normal[axis]);
-    }
+    let distance = crate::bezier_curve::along(equation, &lower, dec)?;
     if distance.total_degree(dec)?.is_none() {
         return Err(Refusal::new(
             "intersect.bezier-plane-coincident",
@@ -205,12 +221,7 @@ fn generators(
     }
     let slope = distance.partial(0);
     let mut plan = Plan::empty();
-    for root in distance.real_roots(dec)? {
-        if sign(&root, dec)? == Sign::Negative
-            || sign(&(&Real::one() - &root), dec)? == Sign::Negative
-        {
-            continue;
-        }
+    for root in distance.unit_roots(dec)? {
         let (contact, forward) = match sign(&slope.eval_real(std::slice::from_ref(&root)), dec)? {
             Sign::Zero => (Contact::Tangent, true),
             side => (Contact::Crossing, (side == Sign::Positive) == swap),

@@ -14,8 +14,6 @@ use catallax_recipe::{
 };
 use serde::Deserialize;
 
-mod bezier;
-
 /// SolidDraft's profile join tolerance in millimetres.
 pub const JOIN_TOLERANCE: f64 = 1e-7;
 
@@ -495,15 +493,23 @@ fn project_circle_point(
     Ok(result)
 }
 
+fn bezier(id: ElementId, controls: &[[f64; 2]], to: Point2, step: &str) -> Result<Segment> {
+    if !(1..=2).contains(&controls.len()) {
+        return Err(invalid(
+            Some(step),
+            "a Bezier span needs one or two interior controls",
+        ));
+    }
+    Ok(Segment::Bezier {
+        id,
+        controls: controls.iter().map(|p| point(*p)).collect::<Result<_>>()?,
+        to,
+    })
+}
+
 fn convert_loop(input: Vec<InputSegment>, li: usize, step: &str) -> Result<Loop> {
     if input.is_empty() {
         return Err(invalid(Some(step), "empty profile loop"));
-    }
-    if input
-        .iter()
-        .any(|s| matches!(s, InputSegment::Bezier { .. }))
-    {
-        return bezier::convert(&input, li, step);
     }
     if input.iter().any(|s| {
         matches!(
@@ -525,13 +531,11 @@ fn convert_loop(input: Vec<InputSegment>, li: usize, step: &str) -> Result<Loop>
     for (i, s) in input.iter().enumerate() {
         let id = ElementId::new(format!("l{li}s{i}")).unwrap();
         let (from, to) = match s {
-            InputSegment::Line { from, to } | InputSegment::Arc { from, to, .. } => {
-                (point(*from)?, point(*to)?)
-            }
+            InputSegment::Line { from, to }
+            | InputSegment::Arc { from, to, .. }
+            | InputSegment::Bezier { from, to, .. } => (point(*from)?, point(*to)?),
             InputSegment::Circle { .. } => return Err(invalid(Some(step), "circle must be alone")),
-            InputSegment::Bezier { .. }
-            | InputSegment::Ellipse { .. }
-            | InputSegment::EllipticArc { .. } => {
+            InputSegment::Ellipse { .. } | InputSegment::EllipticArc { .. } => {
                 unreachable!("handled above")
             }
         };
@@ -539,7 +543,8 @@ fn convert_loop(input: Vec<InputSegment>, li: usize, step: &str) -> Result<Loop>
         if !close(&original_previous, &from) {
             return Err(invalid(Some(step), "open profile loop"));
         }
-        if close(&from, &to) {
+        // One spline may close on itself, alone or with others.
+        if close(&from, &to) && !matches!(s, InputSegment::Bezier { .. }) {
             return Err(invalid(Some(step), "degenerate profile segment"));
         }
         let segment = match s {
@@ -555,13 +560,15 @@ fn convert_loop(input: Vec<InputSegment>, li: usize, step: &str) -> Result<Loop>
                     turn: if *clockwise { Turn::Cw } else { Turn::Ccw },
                 }
             }
-            InputSegment::Bezier { .. }
-            | InputSegment::Circle { .. }
+            InputSegment::Bezier { controls, .. } => bezier(id, controls, to, step)?,
+            InputSegment::Circle { .. }
             | InputSegment::Ellipse { .. }
             | InputSegment::EllipticArc { .. } => unreachable!(),
         };
         previous = match &segment {
-            Segment::Line { to, .. } | Segment::Arc { to, .. } => to.clone(),
+            Segment::Line { to, .. } | Segment::Arc { to, .. } | Segment::Bezier { to, .. } => {
+                to.clone()
+            }
             _ => unreachable!(),
         };
         output.push(segment);
@@ -891,14 +898,14 @@ fn convert_ellipse_loop(input: &[InputSegment], li: usize, step: &str) -> Result
     for (i, s) in input.iter().enumerate() {
         let next = &input[(i + 1) % input.len()];
         let from = match next {
-            InputSegment::Line { from, .. } | InputSegment::EllipticArc { from, .. } => {
-                point(*from)?
-            }
+            InputSegment::Line { from, .. }
+            | InputSegment::EllipticArc { from, .. }
+            | InputSegment::Bezier { from, .. } => point(*from)?,
             _ => {
                 return Err(not_yet(
                     step,
                     "soliddraft.ellipse-mix",
-                    "ellipse loops currently accept lines and elliptical arcs",
+                    "ellipse loops currently accept lines, elliptical arcs and polynomial spans",
                 ));
             }
         };
@@ -958,11 +965,12 @@ fn convert_ellipse_loop(input: &[InputSegment], li: usize, step: &str) -> Result
                 to,
                 turn: if *clockwise { Turn::Cw } else { Turn::Ccw },
             },
+            InputSegment::Bezier { controls, .. } => bezier(id(i), controls, to, step)?,
             _ => {
                 return Err(not_yet(
                     step,
                     "soliddraft.ellipse-mix",
-                    "ellipse loops currently accept lines and elliptical arcs",
+                    "ellipse loops currently accept lines, elliptical arcs and polynomial spans",
                 ));
             }
         });

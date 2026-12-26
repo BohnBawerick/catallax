@@ -183,7 +183,9 @@ pub(crate) fn crossing_edges(
     });
     let mut polygon = Polygon {
         points: projected,
-        lines: Vec::new(),
+        straight: Straight::of_face(model, face, axes, |id| {
+            &boundary.mesh.edges[boundary.edges[&id]].vertices
+        }),
         dec,
     };
     let mut crossings = BTreeSet::new();
@@ -225,9 +227,60 @@ pub(crate) fn crossing_edges(
 
 struct Polygon<'a> {
     points: BTreeMap<usize, Point>,
-    /// Point sets proved to lie on one line by exact zero turns.
-    lines: Vec<BTreeSet<usize>>,
+    /// What the straight edges say, and the point sets proved to lie on one
+    /// line by exact zero turns.
+    straight: Straight,
     dec: &'a mut Decider,
+}
+
+/// What a face's straight edges say of its boundary points without a proof.
+struct Straight {
+    /// Points on one straight carrier.
+    lines: Vec<BTreeSet<usize>>,
+    /// For each projected axis, points on a carrier square to it, which share
+    /// that coordinate whatever each was built from.
+    levels: [Vec<BTreeSet<usize>>; 2],
+}
+
+impl Straight {
+    fn of_face<'a>(
+        model: &Model,
+        face: FaceId,
+        axes: [usize; 2],
+        samples: impl Fn(EdgeId) -> &'a [usize],
+    ) -> Self {
+        let mut runs: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
+        for &lp in &model.face(face).loops {
+            let Loop::Coedges(uses) = model.loop_(lp) else {
+                continue;
+            };
+            for &coedge in uses {
+                let id = model.coedge(coedge).edge;
+                runs.entry(model.edge(id).curve)
+                    .or_default()
+                    .extend(samples(id));
+            }
+        }
+        let mut found = Self {
+            lines: Vec::new(),
+            levels: [Vec::new(), Vec::new()],
+        };
+        for (curve, run) in runs {
+            let catallax_shapes::Curve::Line(line) = model.geom().curve(curve) else {
+                continue;
+            };
+            let way = [&line.dir.x, &line.dir.y, &line.dir.z];
+            for (level, axis) in found.levels.iter_mut().zip(axes) {
+                if way[axis].rational_ref().is_some_and(Rational::is_zero) {
+                    level.push(run.clone());
+                }
+            }
+            if run.len() > 2 {
+                found.lines.push(run);
+            }
+        }
+        found
+    }
 }
 
 /// Bounds that part in either axis prove two projected points distinct
@@ -252,6 +305,7 @@ impl Polygon<'_> {
         // of exactly collinear points. Each zero turn among them needs an
         // algebraic proof, so three points of a proved line skip it.
         if self
+            .straight
             .lines
             .iter()
             .any(|line| line.contains(&a) && line.contains(&b) && line.contains(&c))
@@ -287,8 +341,8 @@ impl Polygon<'_> {
             return;
         }
         let mut merged: BTreeSet<usize> = triple.into_iter().collect();
-        let mut kept = Vec::with_capacity(self.lines.len() + 1);
-        for line in std::mem::take(&mut self.lines) {
+        let mut kept = Vec::with_capacity(self.straight.lines.len() + 1);
+        for line in std::mem::take(&mut self.straight.lines) {
             let shared: Vec<usize> = triple.into_iter().filter(|p| line.contains(p)).collect();
             if parted(&self.points, &shared) {
                 merged.extend(line);
@@ -297,7 +351,7 @@ impl Polygon<'_> {
             }
         }
         kept.push(merged);
-        self.lines = kept;
+        self.straight.lines = kept;
     }
 
     fn area(&mut self, ring: &[usize]) -> Result<Real, Refusal> {
@@ -381,11 +435,16 @@ impl Polygon<'_> {
     }
 
     fn coordinate_order(&mut self, a: usize, b: usize, axis: usize) -> Result<Sign, Refusal> {
+        let level = self.straight.levels[axis]
+            .iter()
+            .any(|level| level.contains(&a) && level.contains(&b));
         let (a, b) = (&self.points[&a], &self.points[&b]);
         if a.bounds[axis][1] < b.bounds[axis][0] {
             Ok(Sign::Negative)
         } else if a.bounds[axis][0] > b.bounds[axis][1] {
             Ok(Sign::Positive)
+        } else if level {
+            Ok(Sign::Zero)
         } else {
             sign(
                 &(&a.exact(self.dec)?[axis] - &b.exact(self.dec)?[axis]),
@@ -1012,7 +1071,9 @@ pub(crate) fn build(
     }
     let mut polygon = Polygon {
         points: projected,
-        lines: Vec::new(),
+        straight: Straight::of_face(model, face, axes, |id| {
+            &draft.mesh.edges[draft.edges[&id]].vertices
+        }),
         dec,
     };
     let mut triangles =
@@ -1182,7 +1243,10 @@ mod tests {
         let mut dec = Decider::default();
         let mut polygon = Polygon {
             points,
-            lines: Vec::new(),
+            straight: Straight {
+                lines: Vec::new(),
+                levels: [Vec::new(), Vec::new()],
+            },
             dec: &mut dec,
         };
         assert_eq!(
@@ -1213,7 +1277,10 @@ mod tests {
         let mut dec = Decider::default();
         let mut polygon = Polygon {
             points,
-            lines: Vec::new(),
+            straight: Straight {
+                lines: Vec::new(),
+                levels: [Vec::new(), Vec::new()],
+            },
             dec: &mut dec,
         };
         let (result, work) = with_operation_budget(2, || {
@@ -1264,7 +1331,10 @@ mod tests {
         );
         let mut polygon = Polygon {
             points,
-            lines: Vec::new(),
+            straight: Straight {
+                lines: Vec::new(),
+                levels: [Vec::new(), Vec::new()],
+            },
             dec: &mut dec,
         };
         // Two exact zeros sharing the parted points 0 and 1 prove 0..=3 collinear.
@@ -1285,7 +1355,10 @@ mod tests {
         assert_eq!(turn.unwrap(), Sign::Zero);
         assert!(work.used > 1);
         assert_ne!(polygon.turn(0, 1, 6).unwrap(), Sign::Zero);
-        assert_eq!(polygon.lines, vec![BTreeSet::from([0, 1, 2, 3, 4])]);
+        assert_eq!(
+            polygon.straight.lines,
+            vec![BTreeSet::from([0, 1, 2, 3, 4])]
+        );
     }
 }
 

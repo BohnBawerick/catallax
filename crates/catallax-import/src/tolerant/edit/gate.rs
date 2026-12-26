@@ -158,28 +158,61 @@ fn faces_spelled(
 
 /// The faces of a written result that are written as a face of one of the
 /// inputs is written. An input the writer cannot write gives none.
+///
+/// With each comes the input and the face of it that it is, where that is
+/// told: the face of the input is written as one face, no other face of an
+/// input is written alike, and the result holds it once.
 fn carried(
     bytes: &[u8],
     inputs: &[&Solid],
     dec: &mut Decider,
-) -> Result<BTreeSet<EntityId>, Refusal> {
-    let mut known: BTreeSet<String> = BTreeSet::new();
-    for input in inputs {
+) -> Result<BTreeMap<EntityId, Option<(usize, usize)>>, Refusal> {
+    let mut known: BTreeMap<String, Option<(usize, usize)>> = BTreeMap::new();
+    for (i, input) in inputs.iter().enumerate() {
         let Ok(written) = super::write::step(input, dec) else {
             continue;
         };
-        if let Some(faces) = faces_spelled(&written.bytes, dec)? {
-            known.extend(faces.into_iter().map(|(_, text)| text));
+        let Some(faces) = faces_spelled(&written.bytes, dec)? else {
+            continue;
+        };
+        let source: BTreeMap<EntityId, usize> = written
+            .faces
+            .iter()
+            .copied()
+            .zip(written.sources.iter().copied())
+            .collect();
+        let mut parts: BTreeMap<usize, usize> = BTreeMap::new();
+        for face in &written.sources {
+            *parts.entry(*face).or_default() += 1;
+        }
+        for (id, text) in faces {
+            // A face of the input that is written in parts is none of them.
+            let whole = source.get(&id).copied().filter(|face| parts[face] == 1);
+            known
+                .entry(text)
+                .and_modify(|seen| *seen = None)
+                .or_insert(whole.map(|face| (i, face)));
         }
     }
     let Some(faces) = faces_spelled(bytes, dec)? else {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     };
-    Ok(faces
-        .into_iter()
-        .filter(|(_, text)| known.contains(text))
-        .map(|(id, _)| id)
-        .collect())
+    let mut out: BTreeMap<EntityId, Option<(usize, usize)>> = BTreeMap::new();
+    let mut held: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (id, text) in faces {
+        if let Some(whose) = known.get(&text) {
+            out.insert(id, *whose);
+            if let Some(whose) = whose {
+                *held.entry(*whose).or_default() += 1;
+            }
+        }
+    }
+    for whose in out.values_mut() {
+        if whose.is_some_and(|whose| held[&whose] > 1) {
+            *whose = None;
+        }
+    }
+    Ok(out)
 }
 
 /// A result as it was written and opened again from the written bytes, kept
@@ -672,7 +705,8 @@ pub(super) fn judge(
     let back = match result {
         Some(result) => {
             let written = super::write::step(result, dec)?;
-            let carried = carried(&written.bytes, inputs, dec)?;
+            let whose = carried(&written.bytes, inputs, dec)?;
+            let carried: BTreeSet<EntityId> = whose.keys().copied().collect();
             let (back, names, opened) = read_back(&written.bytes, &written.known, &carried, dec)?;
             kept = Some(opened);
             if back.faces.len() != written.faces.len() {
@@ -690,17 +724,29 @@ pub(super) fn judge(
                 vec![false; back.faces.len()]
             };
             judged.carried = own.iter().filter(|own| **own).count();
-            Some((back, own))
+            // The face of an input that each face read is, where that is told.
+            let whose: Vec<Option<(usize, usize)>> = if names.len() == back.faces.len() {
+                names
+                    .iter()
+                    .map(|name| whose.get(name).copied().flatten())
+                    .collect()
+            } else {
+                vec![None; back.faces.len()]
+            };
+            Some((back, own, whose))
         }
         None => None,
     };
-    if let (Some((back, own)), Some(kept)) = (&back, &kept) {
+    if let (Some((back, own, _)), Some(kept)) = (&back, &kept) {
         // What the file says its edges and corners are off by at the most.
         let stated = crate::recorded::recorded_tolerance(&kept.bytes)
             .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
         shape(back, own, stated, &mut judged, dec)?;
     }
-    let back = back.map(|(back, _)| back);
+    let (back, whose) = match back {
+        Some((back, _, whose)) => (Some(back), whose),
+        None => (None, Vec::new()),
+    };
     let mut reads = Vec::with_capacity(inputs.len());
     for input in inputs {
         reads.push(Read::new(input, dec)?);
@@ -710,7 +756,21 @@ pub(super) fn judge(
         Some(back) => Some(Read::new(back, dec)?),
         None => None,
     };
-    membership(&reads, kind, read.as_ref(), &mut judged, dec)?;
+    let mut of: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); inputs.len()];
+    for (face, whose) in whose.iter().enumerate() {
+        if let Some((input, own)) = whose {
+            of[*input].insert(*own, face);
+        }
+    }
+    let fresh: Vec<usize> = (0..whose.len())
+        .filter(|face| whose[*face].is_none())
+        .collect();
+    let back = read.as_ref().map(|read| Back {
+        read,
+        of: &of,
+        fresh: &fresh,
+    });
+    membership(&reads, kind, back, &mut judged, dec)?;
     Ok((judged, kept))
 }
 
@@ -1085,23 +1145,57 @@ fn slack(read: &Read<'_>, pass: &Pass) -> f64 {
     (4.0 * JOIN + 2.0 * loose) / pass.lean.abs().max(1e-9)
 }
 
+/// The body read back, and for each input the faces of the body that are the
+/// input's own, by the input's face. Such a face is written as the input's
+/// face is, entity for entity, so where a line goes through the one it goes
+/// through the other: it is read through the input and not again through the
+/// result.
+#[derive(Clone, Copy)]
+pub(super) struct Back<'a, 'b> {
+    read: &'a Read<'b>,
+    of: &'a [BTreeMap<usize, usize>],
+    /// The faces of the body that are no input's.
+    fresh: &'a [usize],
+}
+
 /// Whether the body read back is what the operation gives along one line.
 /// "None" where the line tells nothing: it grazes a face of one of the bodies
 /// or comes within an edge's tolerance of the edge.
 fn along_line(
     inputs: &[&Read<'_>],
     kind: Kind,
-    result: Option<&Read<'_>>,
+    result: Option<Back<'_, '_>>,
     o: V,
     way: V,
     dec: &mut Decider,
 ) -> Result<Option<()>, Refusal> {
     let mut passes: Vec<(&Read<'_>, Vec<Pass>)> = Vec::new();
-    for read in inputs.iter().copied().chain(result) {
+    for read in inputs.iter().copied() {
         match read.passes(o, way, f64::NEG_INFINITY, dec)? {
             Some(found) if depth(&found, f64::NEG_INFINITY) == 0 => passes.push((read, found)),
             _ => return Ok(None),
         }
+    }
+    if let Some(back) = result {
+        // The faces that are no input's are read. The others are passed
+        // where their input's face is.
+        let fresh = back.fresh.iter().copied();
+        let Some(mut found) = back.read.passes_of(fresh, o, way, f64::NEG_INFINITY, dec)? else {
+            return Ok(None);
+        };
+        for (of, (_, through)) in back.of.iter().zip(&passes) {
+            found.extend(through.iter().filter_map(|pass| {
+                of.get(&pass.face).map(|face| Pass {
+                    face: *face,
+                    ..*pass
+                })
+            }));
+        }
+        found.sort_by(|a, b| a.t.total_cmp(&b.t));
+        if depth(&found, f64::NEG_INFINITY) != 0 {
+            return Ok(None);
+        }
+        passes.push((back.read, found));
     }
     // The stretches between passes that are longer than the passes may be off.
     let mut at: Vec<[f64; 2]> = passes
@@ -1305,7 +1399,7 @@ fn through(bodies: [&Read<'_>; 2], count: usize) -> Vec<[V; 2]> {
 pub(super) fn membership(
     inputs: &[&Read<'_>],
     kind: Kind,
-    result: Option<&Read<'_>>,
+    result: Option<Back<'_, '_>>,
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -1320,11 +1414,18 @@ pub(super) fn membership(
     // One body, as a round or a bevel leaves it: nothing here says what it
     // should hold, so lines through its box ask only that each solid read
     // back is one body deep or none.
-    if let ([_], Some(result)) = (inputs, result) {
+    if let ([_], Some(back)) = (inputs, result) {
+        let result = back.read;
+        let all: Vec<usize> = (0..result.solid.faces.len()).collect();
+        let none = Back {
+            read: result,
+            of: &[],
+            fresh: &all,
+        };
         for [p, way] in through([result, result], 24) {
             dec.charge_work(4)?;
             let Some(way) = unit(way) else { continue };
-            if along_line(&[result], Kind::Unite, Some(result), p, way, dec)?.is_some() {
+            if along_line(&[result], Kind::Unite, Some(none), p, way, dec)?.is_some() {
                 judged.lines += 1;
             }
         }
@@ -1358,7 +1459,7 @@ fn membership_of_two(
     two: [&Read<'_>; 2],
     lines: usize,
     kind: Kind,
-    result: Option<&Read<'_>>,
+    result: Option<Back<'_, '_>>,
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {

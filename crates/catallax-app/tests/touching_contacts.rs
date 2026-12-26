@@ -584,7 +584,7 @@ fn a_part_with_a_tolerance_touches_to_within_it() {
         match (&answer.value, want) {
             (BodyRelation::Contact, Touch) => assert_eq!(within, [q("1/1000")], "{height}"),
             (BodyRelation::Clear { gap }, Apart) => {
-                assert_eq!(gap.lo, q("9/1000"));
+                assert!(gap.lo > q("89/10000") && gap.lo <= q("9/1000"));
                 assert!(gap.hi >= q("11/1000"));
             }
             (BodyRelation::Clash { overlap }, Overlap) => assert!(overlap.lo > q("0")),

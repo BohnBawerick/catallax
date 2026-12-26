@@ -38,8 +38,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_intersect::{CurveForm, curve_form};
-use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, Sign};
-use catallax_shapes::{Plane, Point3, Surface, SurfaceId, Vector3};
+use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, Sign};
+use catallax_shapes::{Plane, Point3, SplineSupport, Surface, SurfaceId, Vector3};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
 
 use crate::Containment;
@@ -78,6 +78,17 @@ enum Place {
     Vertex(VertexId),
     Edge(EdgeId),
     Face(FaceId),
+}
+
+/// How a place must keep to a side of a surface.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Reach {
+    /// It may touch the surface.
+    Closed,
+    /// It may not.
+    Strict,
+    /// It lies farther from it than the faces may lie from those they stand for.
+    Clear,
 }
 
 struct Solid {
@@ -161,22 +172,24 @@ pub fn share_no_interior(
     if a == b {
         return Ok(Interiors::Open(f, g));
     }
-    let mut edges: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    let mut rounds: BTreeMap<Place, Vec<FaceId>> = BTreeMap::new();
     let mut give = BTreeMap::new();
     for solid in &solids {
-        for (place, round) in &solid.places {
-            if let Place::Edge(edge) = place {
-                edges.insert(*edge, round.clone());
-            }
-        }
+        rounds.extend(solid.places.iter().map(|(&p, round)| (p, round.clone())));
         give.extend(solid.faces.iter().map(|&face| (face, bound(face))));
     }
+    let most = |solid: &Solid| {
+        let bounds = solid.faces.iter().map(|face| &give[face]);
+        bounds.max().cloned().unwrap_or_else(Rational::zero)
+    };
+    let room = &most(&solids[0]) + &most(&solids[1]);
     let mut check = Check {
         model,
         scratch: model.clone(),
         boxes: TrimBounds::for_bodies(model, a, b),
-        edges,
+        rounds,
         give,
+        room,
         sides: BTreeMap::new(),
         same: BTreeMap::new(),
     };
@@ -188,10 +201,13 @@ struct Check<'m> {
     /// Takes the points of exact membership questions.
     scratch: Model,
     boxes: TrimBounds,
-    edges: BTreeMap<EdgeId, Vec<FaceId>>,
+    /// The faces round each place of either solid.
+    rounds: BTreeMap<Place, Vec<FaceId>>,
     /// How far each face may lie from the face it stands for.
     give: BTreeMap<FaceId, Rational>,
-    sides: BTreeMap<(SurfaceId, Place, bool, bool), bool>,
+    /// The most two faces, one of each solid, may lie off together.
+    room: Rational,
+    sides: BTreeMap<(SurfaceId, Place, bool, Reach), bool>,
     same: BTreeMap<(SurfaceId, SurfaceId), bool>,
 }
 
@@ -211,6 +227,62 @@ fn gap(a: &Box3, b: &Box3) -> Rational {
     (0..3)
         .map(|i| (a[i].lo() - b[i].hi()).max(b[i].lo() - a[i].hi()))
         .fold(Rational::zero(), Rational::max)
+}
+
+fn grown(bounds: &Box3, room: &Rational) -> Box3 {
+    let room = Ball::from_rational(room, 128);
+    std::array::from_fn(|i| (&bounds[i] - &room).hull(&(&bounds[i] + &room)))
+}
+
+/// Most pieces of a spline face compared one by one. A face this does not
+/// settle stays open.
+const CELLS: usize = 256;
+
+/// Whether a spline carrier keeps to a side of a surface everywhere, and every
+/// point within `room` of it, by the boxes of ever smaller pieces.
+fn patch_clears(
+    side: &Side<'_>,
+    carrier: &Surface,
+    room: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let Surface::BSpline(
+        support @ (SplineSupport::RollingEnvelope(_)
+        | SplineSupport::RollingSaddle(_)
+        | SplineSupport::RollingSphere(_)
+        | SplineSupport::RationalPatch(_)),
+    ) = carrier
+    else {
+        return Ok(false);
+    };
+    let carrier = support.carrier();
+    let mut open: Vec<[[Rational; 2]; 2]> = Vec::new();
+    for u in carrier.spans(0) {
+        for v in carrier.spans(1) {
+            open.push([u.map(Clone::clone), v.map(Clone::clone)]);
+        }
+    }
+    let mut seen = 0;
+    while let Some(cell) = open.pop() {
+        seen += 1;
+        if seen > CELLS {
+            return Ok(false);
+        }
+        let image = carrier.evaluate_box(cell[0].each_ref(), cell[1].each_ref(), 128, dec)?;
+        if side.strictly(&grown(&image, room), dec)? {
+            continue;
+        }
+        let halves = cell.map(|[lo, hi]| {
+            let middle = (&lo + &hi).mul_pow2(-1);
+            [[lo, middle.clone()], [middle, hi]]
+        });
+        for u in &halves[0] {
+            for v in &halves[1] {
+                open.push([u.clone(), v.clone()]);
+            }
+        }
+    }
+    Ok(true)
 }
 
 impl<'m> Check<'m> {
@@ -245,7 +317,7 @@ impl<'m> Check<'m> {
                 if self.apart(p, round, q, other, dec)? {
                     continue;
                 }
-                if !self.told_apart(p, round, q, other, dec)? {
+                if !self.told_apart(solids, p, round, q, other, dec)? {
                     if let (Place::Face(f), Place::Face(g)) = (p, q)
                         && self.end_between(solids, f, g, dec)?
                     {
@@ -315,16 +387,18 @@ impl<'m> Check<'m> {
         {
             return Ok(true);
         }
-        if !give.is_zero() {
-            return Ok(false);
-        }
+        let reach = if give.is_zero() {
+            Reach::Strict
+        } else {
+            Reach::Clear
+        };
         // A place lies on the surface of every face round it, so another
         // strictly to one side of such a surface does not meet it.
         for (place, faces) in [(p, other), (q, round)] {
             for &face in faces {
                 let surface = self.model.face(face).surface;
                 for positive in [true, false] {
-                    if self.place_keeps(surface, place, positive, true, dec)? {
+                    if self.place_keeps(surface, place, positive, reach, dec)? {
                         return Ok(true);
                     }
                 }
@@ -438,6 +512,7 @@ impl<'m> Check<'m> {
     /// The faces round two places that may meet lie on opposite sides there.
     fn told_apart(
         &mut self,
+        solids: &[Solid; 2],
         p: Place,
         round: &[FaceId],
         q: Place,
@@ -467,8 +542,50 @@ impl<'m> Check<'m> {
                 }
             }
         }
-        if let (Place::Edge(p), Place::Edge(q)) = (p, q) {
-            return self.crossed(p, round, q, other, dec);
+        if let (Place::Edge(p), Place::Edge(q)) = (p, q)
+            && self.crossed(p, round, q, other, dec)?
+        {
+            return Ok(true);
+        }
+        self.beside(solids, p, round, q, other, dec)
+    }
+
+    /// Whether two places do not meet because a surface next to them has them on
+    /// different sides, one of them without touching it.
+    fn beside(
+        &mut self,
+        solids: &[Solid; 2],
+        p: Place,
+        round: &[FaceId],
+        q: Place,
+        other: &[FaceId],
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let give = &self.most(round) + &self.most(other);
+        let mut dividers: BTreeMap<SurfaceId, bool> = BTreeMap::new();
+        for (solid, faces) in solids.iter().zip([round, other]) {
+            for &face in faces {
+                for next in solid.neighbours(face) {
+                    let soft = !self.give[&next].is_zero();
+                    *dividers.entry(self.model.face(next).surface).or_default() |= soft;
+                }
+            }
+        }
+        for (surface, soft) in dividers {
+            let reach = if give.is_zero() && !soft {
+                Reach::Strict
+            } else {
+                Reach::Clear
+            };
+            for (one, two) in [(p, q), (q, p)] {
+                for positive in [true, false] {
+                    if self.place_keeps(surface, one, positive, reach, dec)?
+                        && self.place_keeps(surface, two, !positive, Reach::Closed, dec)?
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
         }
         Ok(false)
     }
@@ -581,19 +698,19 @@ impl<'m> Check<'m> {
         positive: bool,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        self.place_keeps(surface, Place::Face(face), positive, false, dec)
+        self.place_keeps(surface, Place::Face(face), positive, Reach::Closed, dec)
     }
 
-    /// The same for any place, also strictly, without the surface itself.
+    /// The same for any place, and for any reach.
     fn place_keeps(
         &mut self,
         surface: SurfaceId,
         place: Place,
         positive: bool,
-        strict: bool,
+        reach: Reach,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let key = (surface, place, positive, strict);
+        let key = (surface, place, positive, reach);
         if let Some(&kept) = self.sides.get(&key) {
             return Ok(kept);
         }
@@ -605,9 +722,10 @@ impl<'m> Check<'m> {
             surface: self.model.geom().surface(surface),
             positive,
             give: &give,
-            strict,
+            strict: reach != Reach::Closed,
         };
         let kept = match place {
+            _ if reach == Reach::Clear => self.clears(&side, place, dec)?,
             Place::Face(face) => self.face_keeps(Some(surface), &side, face, dec)?,
             Place::Edge(edge) => self.edge_keeps(Some(surface), &side, edge, dec)?,
             Place::Vertex(v) => {
@@ -617,6 +735,30 @@ impl<'m> Check<'m> {
         };
         self.sides.insert(key, kept);
         Ok(kept)
+    }
+
+    /// Whether a place, and every place as far off it as faces may lie, keeps
+    /// to a side.
+    fn clears(
+        &mut self,
+        side: &Side<'_>,
+        place: Place,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let room = self.room.clone();
+        if let Some(bounds) = self.place_box(place, dec)
+            && settled(side.strictly(&grown(&bounds, &room), dec), dec)?
+        {
+            return Ok(true);
+        }
+        // An edge or a corner lies on every face round it.
+        for face in self.rounds[&place].clone() {
+            let carrier = self.model.geom().surface(self.model.face(face).surface);
+            if settled(patch_clears(side, carrier, &room, dec), dec)? {
+                return Ok(true);
+            }
+        }
+        dec.check_deadline().map(|()| false)
     }
 
     fn face_keeps(
@@ -659,6 +801,13 @@ impl<'m> Check<'m> {
         if self.model.face(face).loops.is_empty() {
             return Ok(false);
         }
+        let carrier = self.model.geom().surface(own);
+        if matches!(carrier, Surface::BSpline(_)) && !matches!(side.surface, Surface::Plane(_)) {
+            let found = patch_clears(side, carrier, &Rational::zero(), dec);
+            if settled(found, dec)? {
+                return Ok(true);
+            }
+        }
         edges.sort_unstable();
         edges.dedup();
         for edge in edges {
@@ -691,7 +840,7 @@ impl<'m> Check<'m> {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         // An edge lies on both its faces' carriers, wherever they are.
-        for face in self.edges.get(&edge).cloned().unwrap_or_default() {
+        for face in self.rounds[&Place::Edge(edge)].clone() {
             let own = self.model.face(face).surface;
             if let Some(id) = id
                 && self.same(id, own, dec)?

@@ -245,7 +245,7 @@ impl Exporter<'_> {
                         bounds: &bounds,
                         error: &error,
                         same: row.forward,
-                        extra: Some(pcurve),
+                        extra: vec![pcurve],
                     },
                     topology,
                 )?

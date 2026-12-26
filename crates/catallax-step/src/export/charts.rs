@@ -53,7 +53,7 @@ pub(super) struct EdgeInput<'a> {
     pub error: &'a Rational,
     pub same: bool,
     /// A further pcurve this edge owes a face outside the chart plan.
-    pub extra: Option<Id>,
+    pub extra: Vec<Id>,
 }
 
 pub(super) struct State {
@@ -96,7 +96,7 @@ struct Wrapper {
     id: Id,
     curve: Id,
     coedges: [Option<CoedgeId>; 2],
-    extra: Option<Id>,
+    extra: Vec<Id>,
 }
 struct UvVertex {
     point: [Rational; 2],
@@ -590,7 +590,12 @@ impl Exporter<'_> {
             vec![
                 text("''"),
                 input.curve.into(),
-                refs(pcurves.into_iter().flatten().chain(input.extra)),
+                refs(
+                    pcurves
+                        .into_iter()
+                        .flatten()
+                        .chain(input.extra.iter().copied()),
+                ),
                 text(".CURVE_3D."),
             ],
         );
@@ -737,7 +742,11 @@ impl Exporter<'_> {
                 vec![
                     text("''"),
                     wrapper.curve.into(),
-                    refs(ids.into_iter().flatten().chain(wrapper.extra)),
+                    refs(
+                        ids.into_iter()
+                            .flatten()
+                            .chain(wrapper.extra.iter().copied()),
+                    ),
                     text(".CURVE_3D."),
                 ],
             );

@@ -1,9 +1,12 @@
 //! Deterministic per-property refinement and orientation handling.
 
 use catallax_intersect::{CurveTrace, trace};
-use catallax_numbers::{Answer, Answered, Ball, Decider, Outcome, Rational, Real, Refusal};
+use catallax_numbers::{
+    Answer, Answered, Ball, Decider, FactKind, Outcome, Rational, Real, Refusal,
+};
 use catallax_shapes::{
-    Circle, Curve, Ellipse, Line, Point3, RPoint3, RVector3, SplineSupport, Surface, Vector3,
+    Circle, Curve, Ellipse, GeomKey, Line, Point3, RPoint3, RVector3, SplineSupport, Surface,
+    Vector3,
 };
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
@@ -586,6 +589,13 @@ pub(crate) fn measure_with_work(
                                     &carrier,
                                     &model.geom().position(from),
                                     &model.geom().position(to),
+                                    [from, to].into_iter().all(|end| {
+                                        model.geom().facts().holds(
+                                            FactKind::Incident,
+                                            GeomKey::Point(end),
+                                            GeomKey::Curve(edge.curve),
+                                        )
+                                    }),
                                     dec,
                                 )?;
                                 traces.reduced.insert(c.edge, arc);

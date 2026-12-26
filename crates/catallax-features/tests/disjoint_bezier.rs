@@ -1,5 +1,5 @@
 //! Disconnected text-like profiles retain their counters and construction names.
-use catallax_boolean::{BoolOp, Stage, boolean};
+use catallax_boolean::{BoolOp, boolean};
 use catallax_features::{Profile, extrude};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{ElementId, Loop, Point2, Pose, Segment, StepId};
@@ -167,24 +167,42 @@ fn separate_analytic_and_spline_prisms_work_in_both_orders() {
 }
 
 #[test]
-fn meeting_or_overlapping_spline_prisms_keep_the_intersection_refusal() {
-    for x in [3, 4] {
-        let mut model = Model::new();
-        let a = prism(&mut model, 0, false, "left");
-        let b = prism(&mut model, x, false, "right");
-        let error = boolean(&mut model, a, b, BoolOp::Unite, &mut Decider::default()).unwrap_err();
-        assert_eq!(error.stage, Stage::Intersect);
-        assert!(matches!(
-            error.refusal.code,
-            "intersect.unsupported-pair" | "intersect.bezier-plane-oblique"
-        ));
+fn overlapping_spline_prisms_join() {
+    let mut model = Model::new();
+    let a = prism(&mut model, 0, false, "left");
+    let b = prism(&mut model, 3, false, "right");
+    let answer = boolean(&mut model, a, b, BoolOp::Unite, &mut Decider::default()).unwrap();
+    assert!(model.check(answer.body).is_empty());
+    assert_eq!(model.body(answer.body).lumps.len(), 1);
+    // The arches x = 4(3t^2 - 2t^3), y = 12t(1 - t) cross halfway, at x = 7/2,
+    // and each has 288t^2(1 - t)^2 under it per unit of t.
+    let (mut lo, mut hi) = (0.5_f64, 1.0_f64);
+    for _ in 0..60 {
+        let t = 0.5 * (lo + hi);
+        if t * t * (3.0 - 2.0 * t) < 0.875 {
+            lo = t;
+        } else {
+            hi = t;
+        }
     }
+    let under = |t: f64| 288.0 * (t.powi(3) / 3.0 - t.powi(4) / 2.0 + t.powi(5) / 5.0);
+    let expected = 2.0 * (2.0 * 9.6 - 2.0 * (under(1.0) - under(lo)));
+    let measured = catallax_measure::volume(
+        &model,
+        answer.body,
+        &Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap()
+    .value;
+    assert!((measured.lo.to_f64_nearest() - expected).abs() < 1e-6);
+    assert!((measured.hi.to_f64_nearest() - expected).abs() < 1e-6);
 }
 
 #[test]
-fn near_touching_spline_prisms_never_use_a_guessed_gap() {
+fn near_touching_spline_prisms_are_told_apart_exactly() {
     use catallax_shapes::{Isometry, RVector3};
-    for gap in ["1e-20", "1e-80", "-1e-20"] {
+    for gap in ["1e-20", "1e-80", "0", "-1e-20"] {
         let mut model = Model::new();
         let a = prism(&mut model, 0, false, "left");
         let right = prism(&mut model, 4, false, "right");
@@ -198,19 +216,22 @@ fn near_touching_spline_prisms_never_use_a_guessed_gap() {
             )),
             Clone::clone,
         );
-        let result = boolean(&mut model, a, b, BoolOp::Unite, &mut Decider::default());
-        match result {
-            Ok(answer) => {
-                assert!(!gap.starts_with('-'));
-                assert!(model.check(answer.body).is_empty());
-                assert_eq!(model.body(answer.body).lumps.len(), 2);
-                check_volume(&model, answer.body, "192/5");
-            }
-            Err(error) => assert!(matches!(
-                error.refusal.code,
-                "intersect.unsupported-pair" | "intersect.bezier-plane-oblique"
-            )),
-        }
+        // Apart or touching along one edge they stay two solids. The least
+        // overlap makes them one.
+        let answer = boolean(&mut model, a, b, BoolOp::Unite, &mut Decider::default()).unwrap();
+        assert!(model.check(answer.body).is_empty());
+        let lumps = if gap.starts_with('-') { 1 } else { 2 };
+        assert_eq!(model.body(answer.body).lumps.len(), lumps, "{gap}");
+        let volume = catallax_measure::volume(
+            &model,
+            answer.body,
+            &Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap()
+        .value;
+        assert!((volume.lo.to_f64_nearest() - 38.4).abs() < 1e-9, "{gap}");
+        assert!((volume.hi.to_f64_nearest() - 38.4).abs() < 1e-9, "{gap}");
     }
 }
 

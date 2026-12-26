@@ -890,7 +890,9 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         })
         .collect();
     let mut known = Known::default();
-    let mut curves: Vec<Vec<u64>> = vec![Vec::new(); solid.edges.len()];
+    // The copies of each edge in the parameters of its faces, each with the
+    // way its use goes along the edge.
+    let mut curves: Vec<Vec<(bool, u64)>> = vec![Vec::new(); solid.edges.len()];
     let mut surfaces = Vec::with_capacity(solid.faces.len());
     for (i, face) in solid.faces.iter().enumerate() {
         let written = surface_of(solid, i);
@@ -956,7 +958,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             traces.push(own);
         }
         window(&written, solid, &mut traces);
-        for (edge, path) in traces.iter().flatten() {
+        let uses = face.loops.iter().flatten();
+        for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {
                 Trace::Line { o, d } => out.line(o, d),
                 Trace::Fit(s) => out.spline(s),
@@ -965,7 +968,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 "DEFINITIONAL_REPRESENTATION('',(#{curve}),#{flat})"
             ));
             let own = out.add(&format!("PCURVE('',#{surface},#{shape})"));
-            curves[*edge].push(own);
+            curves[*edge].push((u.forward, own));
             let stations = Known::stations(solid.edges[*edge].range);
             known
                 .pcurves
@@ -982,10 +985,22 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 0 => own,
                 _ => {
                     let seam = read.users[i].len() == 2 && read.users[i][0].0 == read.users[i][1].0;
+                    // A seam has two copies in one face, and nothing in the
+                    // file says which use each is for. A reader takes the
+                    // first for the use that goes the edge's own way
+                    // (OpenCASCADE's "StepToTopoDS_TranslateEdgeLoop"), so
+                    // that one is written first, whichever use the boundary
+                    // comes to first. Written the other way round, the reader
+                    // has the face's outline mirrored about its seam.
+                    let mut copies = curves[i].clone();
+                    if seam {
+                        copies.sort_by_key(|(forward, _)| !forward);
+                    }
+                    let copies: Vec<u64> = copies.into_iter().map(|(_, id)| id).collect();
                     out.add(&format!(
                         "{}('',#{own},{},.CURVE_3D.)",
                         if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
-                        ids(&curves[i])
+                        ids(&copies)
                     ))
                 }
             };

@@ -1276,15 +1276,15 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// the other way round at the use that goes against it. What the later use
 /// sets is what stands, so the use that goes the seam's way is listed last.
 /// Read with nothing repaired, a face on a cylinder, a cone or a ring is
-/// valid so and not the other way (16 boundaries of the review's rod, cone
-/// and ring cases, each listed from every one of its uses, faces of both
-/// senses). That reader's repair ("ShapeFix_Wire::FixSeam") asks the same
+/// valid so and never the other way (seven boundaries of the review's rod,
+/// cone and ring cases, each listed from every one of its uses, faces of
+/// both senses). That reader's repair ("ShapeFix_Wire::FixSeam") asks the same
 /// question again and puts the other listing right, so with the repair both
 /// listings of those faces read valid.
 ///
 /// A turned surface is another matter, and not understood. With the repair
 /// its face reads valid only where the use that goes against the seam is
-/// listed last (four turned faces, every listing: valid for that order and
+/// listed last (six turned faces, every listing: valid for that order and
 /// for no other), which is the order the plain reading has wrong on the
 /// other surfaces. So a face on a turned or a spline surface is listed that
 /// way, as measured with the reader people have, and a plain reading of such

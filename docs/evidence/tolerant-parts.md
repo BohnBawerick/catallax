@@ -139,6 +139,7 @@ On the review's 976 cases, judged by OpenCASCADE on the written file and by 960 
 | Before | 608 | 111 | 257 |
 | After, as shipped | 793 | 157 | 26 |
 | With seams as [another reader takes them](#a-seam-as-another-reader-takes-it) | 853 | 97 | 26 |
+| With no seam at a ball's pole, and the second view on every face that goes round | 855 | 93 | 28 |
 
 Of the 26, 10 are turned parts that OpenCASCADE reads differently as they come, 9 are spline balls where our own line reader disagrees with itself or reads too few lines, 2 are domes drawn with a face left out, 2 are dents where the reference has the same point, and 3 are open: two domes that OpenCASCADE calls invalid, and one chain of seven steps that it reads 20 mm3 short of 30814 with a valid file.
 
@@ -180,23 +181,33 @@ So whether a face reads right depends on where the file starts to list its bound
 | r4 at (0, 0, 10) | 4234.5723 | 3966.4897, valid | 4234.572 |
 | r3 at (10, 10, 10.5), on a face | 4070.5549 | 4070.5549 | |
 
-**What is written now.** A line along one parameter is written exactly along it. A seam's second curve is its first moved by one turn and nothing else. A boundary is traced in the parameters from a corner that is not a pole, and an edge that comes back from a pole goes exactly one turn on: that was decided by the rounding of an angle read 0.0000003 mm from the pole. Each boundary is then listed from the use that puts every seam's two uses in the order the reader needs.
+**What is written now.** A line along one parameter is written exactly along it. A seam's second curve is its first moved by one turn and nothing else. A boundary is traced in the parameters from a corner that is not a pole, and an edge that comes back from a pole goes exactly one turn on. Each boundary is then listed from the use that puts every seam's two uses in the order the reader needs.
 
-That order was measured, with one boundary listed from each of its uses in turn and the seam's curves in both orders:
+That order was measured with OpenCASCADE 8.0.1.1, each boundary listed from every one of its uses in turn and the seam's two curves in both orders, read without that reader's repair, as the STEP regressions read a file, and with it:
 
-| Face | Listings that read right |
-|---|---|
-| turned face, one seam, no pole | the 2 of 4 where the use against the seam is listed last. The other 2 read invalid. |
-| ball face, two seams that end at poles | the one with that order for both seams, the one with the other order for both, and 2 of the 6 mixed ones |
+| Face | Read without repair | Read with repair |
+|---|---|---|
+| cylinder, cone and ring, faces of both senses (7 boundaries) | valid only where the use that goes the seam's way is listed last, counting a face that looks against its surface. On two of the seven, not from every start of the list | valid for every listing |
+| turned face with one seam (6 boundaries) | invalid for every listing: the opened parts are | valid only where the use against the seam is listed last |
 
-A seam is listed with the use that goes against it last. A seam that ends at a pole of a ball is listed the other way round: this kernel's own ball faces read right either way, and a ball's face opened from OpenCASCADE's own file and written again reads right only so. A turned dome, whose seam ends at a pole that is no ball's, reads invalid that way and valid the first way. The second half of this rule is measured and not derived from that reader's source.
+The order of the seam's two curves in the file changes nothing. The first row is what the reader's source says: the two curves are set rightly at the use that goes the seam's way and the other way round at the other, the last use stands, and the repair (`ShapeFix_Wire::FixSeam`) asks the same question again and swaps a pair that is the wrong way round. So on a cylinder, a cone, a ball or a ring the use that goes the seam's way is listed last. An earlier state of this change listed the other use last everywhere, and a drilled hole that the STEP regressions read without repair came back invalid. A turned face is listed the other way round, as measured with the repair. Why that reader's repair leaves only that order valid on a turned face is not understood.
+
+**A ball has no seam at a pole.** The wrong files above all had a ball's face with a seam that ended at a pole. Read from such a file, half of a ball that was written over 3.873 to 7.014 in the angle came back over -1.571 to 3.873: the reader moved the line at 7.014, which lies outside the surface's own turn, to 0.731, put the next curve after it, and left the line at 3.873, since nothing joins two curves across a pole. A ball has no axis of its own, so its poles need not be on a face at all:
+
+- A ball's face is written on the ball with its poles where the face is not, 17 degrees or more from its edges, and its first line opposite the middle of the face. It then has no seam and no pole, and lies inside the surface's own turn. A cap smaller than half a ball is one plain face.
+- A face that leaves no two opposite points free that far from its edges is cut in three, along lines a third of a turn apart. Each part lies inside half the ball and is written as above. Two parts would not do: one of them holds half the ball or more.
+- Opened again, the parts of one ball are one face with the names of all of them: an edge with one ball on both hands, looking one way, bounds nothing. So is a ball's face that another program wrote in halves or with a seam.
+
+With the poles only 3 degrees from an edge, five results of the ball set read a little off in OpenCASCADE (1 to 9 of 960 points, a volume of 4431.50 for 4432.04), which is why the limit is 17 degrees: the limit this kernel already kept between a ball's poles and a face's edges.
+
+The tip of a cone and the end of a turned curve on its axis are where their surfaces have them. Such a face keeps one seam to the pole. Written as two faces with a corner at the tip, this kernel's own reader measured a drilled hole of 6.91 mm3 as 18.65. Two things are done for these faces: the seam is the line that crosses the fewest boundaries, and the surface is written turned about its axis so that the seam is its own first line. A turned dome whose own seam met a notch 0.001 mm below the pole read as another shape in OpenCASCADE for 8 of its 10 listings. Its face is now cut along a line clear of the notch.
 
 **What the judgement adds.**
 
-- A seam whose curves or listing that reader would take the other way round is refused, on every face that goes round a cylinder, cone, ball, ring, turned or drawn surface.
-- A ball's face with a seam that ends at a pole is read a second time in full from the file's own curves in the parameters: each boundary goes on unbroken, all lie within one turn, none crosses, the face is on their left, and a point on either hand of every curve is inside by the curves where it is inside by the edges. Written with the listing of before, every wrong file of the three sets below is refused.
-- Lines go through every face the step made, every face of the two bodies that the result does not keep, and one face of every shell. Bodies that stand apart were passed without a line before.
-- Every file given out is judged. A mirrored copy, copies set apart and an opened part with a pose went out unjudged. A body is written and opened in one place, and that place judges what no step did.
+- A seam whose curves or listing that reader would take the other way round is refused, and so is a ball's seam that ends at a pole.
+- A face that goes round a cylinder, cone, ball, ring, turned or drawn surface is read a second time from the file's own curves in the parameters. Each curve is first put on the turn of the one before it, as that reader's repair puts it, and nothing is moved after a pole. Then each boundary goes on unbroken, a face with a seam lies within one turn between the seam's two copies, none crosses, the face is on their left, and a point on either hand of every curve is inside by the curves where it is inside by the edges. The point is put beside the curve's own reading, on an outline of 96 readings to a curve: put beside the chord between two of 12, it was on the wrong side of the curve at the end of a slot 0.7 mm wide, and 8 right results were refused. A face with no seam that winds up a cylinder over a little more than a turn in all was refused too, and is not now.
+- Lines go through every face the step made, every face of the two bodies that the result does not keep, and one face of every shell.
+- Every file given out is judged. A body that is nothing but judged or opened bodies, each moved and set beside the others, is judged by its motion and its numbers: every corner and three places of every edge of each body, moved, are in the file, with a face there that looks the same way, and a line goes through every shell. A mirror or a pattern of a large part was read face by face before, and nine on the public files ran out of work.
 
 **Measured**, by OpenCASCADE 8.0.1.1 on the written file and by 960 points each:
 
@@ -204,23 +215,25 @@ A seam is listed with the use that goes against it last. A seam that ends at a p
 |---|---:|---:|---:|---:|---:|
 | balls on a block's edge, corner and face, and tools on a ball | 196 | 166 | 24 | 194 | 0 |
 | the review's 66 smallest cases | 66 | 50 | 16 | 64 | 0 |
-| the review's 240 everyday cuts and bosses | 240 | 237 | 3 | 240 | 0 |
+| the review's 240 everyday cuts and bosses | 240 | 237 | 3 | 239 | 0 |
 | the review's 7 files moved, mirrored, copied and drilled | 35 | 0 of the 15 on the first three parts above | | 35 | 0 |
 
-Two of the ball cases are refused by the Boolean, as before. The two smallest cases not counted right are one hollow spline ball, with OpenCASCADE's volume to 15 digits and one of 960 points on the other side.
+Two of the ball cases are refused by the Boolean, as before, and no file of the set has a seam on a ball. The two smallest cases not counted right are one hollow spline ball, with OpenCASCADE's volume to 15 digits and one of 960 points on the other side. The one everyday case not counted right has one point of 960 that OpenCASCADE's classifier calls inside, in the air 0.49 mm above a dent: six points 0.001 mm from it on every side are outside, the file is valid with and without repair, and its volume agrees to 8 digits.
 
-On the 976 cases of the earlier reviews the count of right results is 853, with 97 refused and 26 flagged: against the code before the reviews' fixes, 60 more are right. Four results that were right before this change are refused now: two boundaries with two seams that no listing puts in the reader's order, and two ball faces where a point beside a boundary is inside by the file's curves and outside by its edges. One chain that OpenCASCADE read 20 mm3 short reads right. The 26 flagged are the kinds of before: 9 spline balls and 2 dents where the points disagree by one or none, 10 turned parts whose reference is broken, and 5 files that OpenCASCADE calls invalid with no point wrong (two domes, two balls that meet at a cusp, one chain). Those 5 still pass.
+On the 976 cases of the earlier reviews 855 are right, 93 refused and 28 flagged: against the code before the reviews' fixes, 62 more are right. Against the 853 of the state before the balls were written without seams, two more are right and none is lost. The 28 flagged are 9 spline balls and 2 dents where the points disagree by one or none, 12 turned parts whose reference is broken, and 5 files that OpenCASCADE calls invalid with no point wrong: four balls that meet a bore at a cusp and one chain. Those 5 still pass ([what is left](#what-is-left)); two of the four balls were refused before, for a reason that was no reason. The two domes that passed while OpenCASCADE called them invalid are refused now.
 
-On the public files 4,125 steps are right. Against the count before this change, 9 mirrors and patterns of large parts run out of work, since every file given out is judged now, and 2 are refused for a ball's face whose boundary does not go on in the parameters.
+The wall pairs at 0 to 0.01 mm give 496 right of 1,320, against 495, and the results of a wrong kind fall from 62 to 31.
 
 The review's table of moved files took OpenCASCADE's reading of its own file as the right volume for the first three parts above. By the formulas the 15 results it flags are right now, and "4023.04 for 3989.53 after a drill far from the boss" was right before: it is 4030.89 less the drill.
 
 ## What is left
 
-- **The order a seam's uses are listed in is measured, not derived**, and for a seam that ends at a pole of a ball it is the other way round, because OpenCASCADE has repairs of its own for a ball. The way out is to write no face with a seam: a face that goes round is cut along two lines into two faces, each on its own surface, as a face in two parts already is. Then every curve in the parameters is stated once and no reader has to choose. The cut is made along one line today.
-- **The second view reads a ball's face with a seam that ends at a pole.** Of other faces that go round it holds the seams to the rule and reads no more. Their outlines as written may still need the reader's repair by whole turns, which changes nothing of the face, and the repaired outline is not read yet: read in full, 635 steps on the public files that OpenCASCADE reads right were refused. Faces on spline surfaces are not read a second time at all.
-- **Five results that OpenCASCADE calls invalid still pass**, with every one of 960 points right: two turned domes, two balls that meet a bore at a cusp, and one chain.
-- **A part from another program's file keeps that file's seams.** A ball's face from OpenCASCADE's own file is written with its seam where that file had it.
+- **A turned face is listed the way that reads valid with OpenCASCADE's repair, and why is not understood.** On a cylinder, a cone, a ball and a ring the listing is the one that reader's source asks for, and it reads valid with and without the repair. A turned face reads valid with the repair only the other way round. Read without repair the opened turned parts are invalid for other reasons, so the plain reading of a turned face is not held to anything. Some listings of a cylinder's boundary that end with the right use are still invalid without repair: where the boundary starts matters too, and what decides it is not known.
+- **Five results that OpenCASCADE calls invalid still pass**, with every one of 960 points right: four balls that meet a bore at a cusp, and one chain. Its check (`BRepCheck_Wire::SelfIntersect`) finds two curves of one boundary, in the parameters, meeting again more than 1.1 times the corner's tolerance from a corner they share: two edges that leave a corner along one line, written as fitted curves, cross each other by what the fit leaves. The judgement reads crossings between readings and forgives one within 0.001 mm of a corner, so it does not see these. Two of the five were refused before for another reason.
+- **A notch beside the pole of a dome is refused**: the hole it leaves is taken to lie outside the face's boundary. Four cases.
+- **Faces on spline surfaces are not read a second time**, and neither are planes. A closed spline's border is not told as OpenCASCADE's reader tells it.
+- **A face on a ball is written whole only with its poles 17 degrees off its edges.** A face that could be written whole with less is cut in three.
+- **A step on an opened part leaves the corners of the lines its ball faces were cut along on the edges they crossed**, where the opened face is not joined again, as on a face that is not a ball's.
 
 - **A boundary that passes a corner twice.** Where a ball or a ring meets a bore at its seam, or two boundaries of a face already touch and the seam cut joins them, the written face has a boundary that comes back to a corner. OpenCASCADE calls 40 such results of the review's cases broken and none right, so all are refused. Two recipe tests state the seven results this refuses.
 - **A face in two parts** is written as one face with two boundaries round it, and refused.

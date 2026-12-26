@@ -1476,6 +1476,123 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
     Ok(kept)
 }
 
+/// Writes a body that is judged or opened bodies, each moved and set beside
+/// the others, and judges the file by the motion and the numbers.
+///
+/// Such a body has nothing that was not judged before but where it stands
+/// and how its file is written. So the file read back is held to this: every
+/// corner of each body, moved, is a corner of the file; every edge, at three
+/// places along it, lies on an edge of the file; and at each such place the
+/// file has a face that looks the way the body's face there does. Every
+/// seam is held to its rule and every face with a seam at a pole is read a
+/// second time, as for any file, and a line goes through every shell. The
+/// faces are not read one by one again, which for a large part costs more
+/// than a step has.
+pub(super) fn moved(
+    solid: &Solid,
+    parts: &[(Arc<Solid>, super::geom::Map)],
+    dec: &mut Decider,
+) -> Result<Kept, Refusal> {
+    let file = super::write::step(solid, dec)?;
+    let (back, names, probes, kept) = read_back(&file.bytes, &file.known, &BTreeSet::new(), dec)?;
+    if back.faces.len() != file.faces.len() {
+        return Err(failed(format!(
+            "the written file reads back with {} faces for {}",
+            back.faces.len(),
+            file.faces.len()
+        )));
+    }
+    back.check_closed()
+        .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
+    let stated = crate::recorded::recorded_tolerance(&kept.bytes)
+        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+    let read = Read::new(&back, dec)?;
+    agree(&read, &names, &probes, stated, dec)?;
+    let reach = |tol: f64| tol + stated + 4.0 * JOIN;
+    let lost = |what: &str, p: V| {
+        failed(format!(
+            "{what} of a body that was only moved is not in the written file near {}",
+            place(p)
+        ))
+    };
+    for (source, map) in parts {
+        let from = Read::new(source, dec)?;
+        dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
+        // Only the corners that edges end at: a solid may hold others that
+        // nothing uses.
+        let mut used = vec![false; source.vertices.len()];
+        for e in &source.edges {
+            for end in e.ends {
+                used[end] = true;
+            }
+        }
+        for (v, _) in source.vertices.iter().zip(&used).filter(|(_, used)| **used) {
+            let p = map.point(v.p);
+            if !back
+                .vertices
+                .iter()
+                .any(|w| dist(w.p, p) <= reach(v.tol + w.tol))
+            {
+                return Err(lost("a corner", p));
+            }
+        }
+        for (edge, e) in source.edges.iter().enumerate() {
+            for part in [0.25, 0.5, 0.75] {
+                let at = e.curve.point(e.range[0] + part * (e.range[1] - e.range[0]));
+                let p = map.point(at);
+                let near = reach(e.tol);
+                // The faces of the file that may hold the place, and their
+                // edges.
+                let faces: Vec<usize> = (0..back.faces.len())
+                    .filter(|g| read.boxes[*g].grown(near).holds(p))
+                    .collect();
+                let on_edge =
+                    faces.iter().any(|g| {
+                        back.faces[*g].loops.iter().flatten().any(|u| {
+                            read.nearest_on(u.edge, p).gap <= near + back.edges[u.edge].tol
+                        })
+                    });
+                if !on_edge {
+                    return Err(lost("an edge", p));
+                }
+                for (face, _) in &from.users[edge] {
+                    let looks = map.vector(from.normal(*face, at));
+                    let there = faces.iter().any(|g| {
+                        read.beside(*g, p, near) != Place::Out
+                            && dot(read.normal(*g, p), looks) > 0.9
+                    });
+                    if !there {
+                        return Err(lost("a face", p));
+                    }
+                }
+            }
+        }
+    }
+    // A line through every shell: the file is where the body is, and no
+    // solid of it is inside out.
+    let own = Read::new(solid, dec)?;
+    let all: Vec<usize> = (0..back.faces.len()).collect();
+    let none = [BTreeMap::new()];
+    let result = Back {
+        read: &read,
+        of: &none,
+        fresh: &all,
+    };
+    for shell in back.shells() {
+        let Some(p) = shell.iter().find_map(|face| face_point(&read, *face)) else {
+            continue;
+        };
+        dec.charge_work(4)?;
+        for way in WAYS {
+            let Some(way) = unit(way) else { continue };
+            if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(kept)
+}
+
 /// How many faces of a body that is judged against itself a line is put
 /// through, besides one of every shell.
 const FACES_READ: usize = 64;

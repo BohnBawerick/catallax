@@ -65,7 +65,18 @@ pub struct EditSolid {
     /// The file a Boolean's result was judged in, opened: what `publish`
     /// gives out where the body still writes to the same bytes.
     kept: Option<std::sync::Arc<gate::Kept>>,
+    /// Where the body is nothing but bodies that were judged or opened as
+    /// they stood, each moved and set beside the others: those bodies, each
+    /// with its motion. Such a body's file is judged by the motion and the
+    /// numbers ([`gate::moved`]).
+    copies: Option<Vec<(std::sync::Arc<Solid>, geom::Map)>>,
 }
+
+/// The motion that moves nothing.
+const STILL: geom::Map = geom::Map {
+    rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    shift: [0.0; 3],
+};
 
 /// An edited body, written and opened again.
 #[derive(Debug)]
@@ -113,7 +124,14 @@ impl EditSolid {
         if solid.faces.is_empty() {
             return Err(refuse("tolerant.open", "the file holds no solid"));
         }
-        Ok(Self { solid, kept: None })
+        // What a file holds is given, and a copy of it that is only moved
+        // is judged by its motion.
+        let copies = Some(vec![(std::sync::Arc::new(solid.clone()), STILL)]);
+        Ok(Self {
+            solid,
+            kept: None,
+            copies,
+        })
     }
 
     /// Reads a body the numerical checks admitted, with its stored
@@ -126,6 +144,7 @@ impl EditSolid {
         Ok(Self {
             solid: numerical(body, origins, dec)?,
             kept: None,
+            copies: None,
         })
     }
 
@@ -134,13 +153,18 @@ impl EditSolid {
         Ok(Self {
             solid: read::model(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
             kept: None,
+            copies: None,
         })
     }
 
     /// A drill's shape from a point along a direction. `None` where the
     /// bands have no length.
     pub fn drill(point: [f64; 3], direction: [f64; 3], bands: &[DrillBand]) -> Option<Self> {
-        drill::solid(point, direction, bands).map(|solid| Self { solid, kept: None })
+        drill::solid(point, direction, bands).map(|solid| Self {
+            solid,
+            kept: None,
+            copies: None,
+        })
     }
 
     /// Takes a name from every face with both of two names that has nothing
@@ -180,13 +204,41 @@ impl EditSolid {
         shift: [f64; 3],
         origin: &dyn Fn(&Origin) -> Origin,
     ) -> Self {
-        let mut solid = self.solid.placed(&geom::Map { rows, shift });
+        let map = geom::Map { rows, shift };
+        let mut solid = self.solid.placed(&map);
         for face in &mut solid.faces {
             for own in &mut face.origins {
                 *own = origin(own);
             }
         }
-        Self { solid, kept: None }
+        // The motion after each motion the body had.
+        let copies = self.sources().map(|parts| {
+            parts
+                .into_iter()
+                .map(|(part, first)| {
+                    let rows = map.rows.map(|row| {
+                        std::array::from_fn(|k| (0..3).map(|i| row[i] * first.rows[i][k]).sum())
+                    });
+                    let shift = map.point(first.shift);
+                    (part, geom::Map { rows, shift })
+                })
+                .collect()
+        });
+        Self {
+            solid,
+            kept: None,
+            copies,
+        }
+    }
+
+    /// The judged or opened bodies this one is copies of, each with its
+    /// motion: itself where it was judged as it stands.
+    fn sources(&self) -> Option<Vec<(std::sync::Arc<Solid>, geom::Map)>> {
+        match (&self.copies, &self.kept) {
+            (Some(copies), _) => Some(copies.clone()),
+            (None, Some(_)) => Some(vec![(std::sync::Arc::new(self.solid.clone()), STILL)]),
+            (None, None) => None,
+        }
     }
 
     /// Joins another body: beside this one where the two are apart, and as
@@ -203,6 +255,12 @@ impl EditSolid {
     pub fn joined_all(&self, others: &[Self], dec: &mut Decider) -> Result<Self, Refusal> {
         let mut all = self.clone();
         all.kept = None;
+        // Bodies set beside each other are the bodies they were.
+        all.copies = std::iter::once(self)
+            .chain(others)
+            .map(Self::sources)
+            .collect::<Option<Vec<_>>>()
+            .map(|all| all.into_iter().flatten().collect());
         let mut met = false;
         for other in others {
             let bounds = [
@@ -223,6 +281,7 @@ impl EditSolid {
                 .collect();
             let (_, kept) = gate::judge(&inputs, BooleanKind::Unite, Some(&all.solid), dec)?;
             all.kept = kept.map(std::sync::Arc::new);
+            all.copies = None;
         }
         Ok(all)
     }
@@ -269,6 +328,7 @@ impl EditSolid {
         Ok(Self {
             solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
             kept: None,
+            copies: None,
         })
     }
 
@@ -301,6 +361,7 @@ impl EditSolid {
         let mut built = Self {
             solid: blend::blend(&self.solid, selection, blend, ordered, step, dec)?,
             kept: None,
+            copies: None,
         };
         // A round or a bevel is judged as it is written, as a Boolean's
         // result is: the faces it made, and every solid of the file. And the
@@ -375,7 +436,10 @@ impl EditSolid {
         let kept = match &self.kept {
             Some(kept) if kept.bytes == written.bytes => kept,
             _ => {
-                judged = gate::written(&self.solid, dec)?;
+                judged = match &self.copies {
+                    Some(parts) => gate::moved(&self.solid, parts, dec)?,
+                    None => gate::written(&self.solid, dec)?,
+                };
                 &judged
             }
         };

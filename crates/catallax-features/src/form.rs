@@ -152,16 +152,15 @@ pub(crate) fn build(
         .map(|p| p[0].abs() + p[1].abs() + p[2].abs())
         .max()
         .expect("a cage has faces");
-    let corner = |face: &ExactFace, corner: usize| {
-        let n = face.count;
-        &face.controls[[0, n * (n - 1), n * n - 1, n - 1][corner]]
-    };
     let vertices: Vec<_> = cage
         .fans()
         .iter()
         .map(|fan| {
             let [f, c] = fan[0];
-            let [x, y, z] = corner(&faces[f], c).clone().map(Real::from);
+            let (n, controls) = (faces[f].count, &faces[f].controls);
+            let [x, y, z] = controls[[0, n * (n - 1), n * n - 1, n - 1][c]]
+                .clone()
+                .map(Real::from);
             let point = model
                 .geom_mut()
                 .add_point(PointDef::Explicit(Point3::new(x, y, z)));

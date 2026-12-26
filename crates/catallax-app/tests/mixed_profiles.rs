@@ -31,6 +31,9 @@ fn part(steps: Vec<Value>, result: &str) -> String {
 /// Every step's allowance in the application.
 const WORK: u64 = 20_000_000;
 
+/// The application's fixed allowance for writing a file.
+const EXPORT_WORK: u64 = 100_000_000;
+
 fn build(name: &str, source: &str) -> ApplicationBody {
     build_recipe(
         name,
@@ -91,6 +94,221 @@ fn export(name: &str, body: &ApplicationBody) {
     });
     eprintln!("{name}: exported in {:?}, {work:?}", start.elapsed());
     assert!(written.unwrap_or_else(|error| panic!("{name}: {error:?}")) > 0);
+    exchange(name, body);
+}
+
+/// Writes the body to STEP and to IGES and reads both files back. Each writer
+/// states a proven bound within its own default of a tenth of a nanometre. A
+/// folder in `CATALLAX_EXCHANGE_OUT` keeps the files for another reader, with
+/// the volume and the counts it should find.
+fn exchange(name: &str, built: &ApplicationBody) {
+    let (model, id) = (&built.built.model, built.built.result);
+    let faces = model.faces_of_body(id).len();
+    let tolerance = Rational::parse("1e-7").unwrap();
+    let mut files = Vec::new();
+    let mut written = 0;
+    let start = std::time::Instant::now();
+    let ((), work) = with_operation_budget(EXPORT_WORK, || {
+        let mut bytes = Vec::new();
+        let options = catallax_step::StepOptions {
+            seams: catallax_step::Seams::Required,
+            ..Default::default()
+        };
+        let dec = &mut Decider::default();
+        let report = catallax_step::write_step(model, &[id], &options, dec, &mut bytes)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert!(report.marks.is_empty(), "{name}: {:?}", report.marks);
+        assert!(report.value.max_deviation <= tolerance);
+        eprintln!(
+            "{name}: within {} mm",
+            report.value.max_deviation.to_f64_nearest()
+        );
+        // A round face across its cylinder's own seam is written in two.
+        written = report.value.faces;
+        assert!(written >= faces, "{name}");
+        files.push(("step", bytes));
+    });
+    eprintln!("{name}: STEP in {:?}, {work:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let ((), work) = with_operation_budget(WORK, || {
+        let mut bytes = Vec::new();
+        let dec = &mut Decider::default();
+        let report = catallax_iges::write_iges(model, &[id], &Default::default(), dec, &mut bytes)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert!(report.max_deviation <= tolerance);
+        assert_eq!(report.faces, faces, "{name}");
+        files.push(("igs", bytes));
+    });
+    eprintln!("{name}: IGES in {:?}, {work:?}", start.elapsed());
+    for (kind, bytes) in &files {
+        eprintln!("{name}: {} bytes of {kind}", bytes.len());
+    }
+    if let Some(folder) = std::env::var_os("CATALLAX_EXCHANGE_OUT") {
+        let folder = std::path::Path::new(&folder);
+        let stem = name.replace(' ', "-").replace(',', "");
+        for (kind, bytes) in &files {
+            std::fs::write(folder.join(format!("{stem}.{kind}")), bytes).unwrap();
+        }
+        let expected = json!({"volume": volume(name, built), "faces": faces,
+            "step_faces": written, "solids": model.body(id).lumps.len()});
+        std::fs::write(folder.join(format!("{stem}.json")), expected.to_string()).unwrap();
+    }
+    let sha = catallax_import::sha256_hex;
+    let (opened, work) = with_operation_budget(WORK, || {
+        catallax_import::tolerant::opened::open_step(
+            &files[0].1,
+            &sha(&files[0].1),
+            &catallax_recipe::StepId::new("part").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    let opened = opened.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let lumps = &model.body(id).lumps;
+    assert_eq!(opened.bodies().len(), lumps.len(), "{name}");
+    let mut reopened = 0;
+    for index in 0..opened.bodies().len() {
+        use catallax_import::tolerant::opened::{BodyView, Tier};
+        let outcome = &opened.bodies()[index];
+        eprintln!("{name}: reopened as {:?}, {work:?}", outcome.tier());
+        assert_ne!(outcome.tier(), Tier::SurfaceBody, "{name}");
+        assert!(
+            outcome.refusal().is_none(),
+            "{name}: {:?}",
+            outcome.refusal()
+        );
+        reopened += match opened.body(index).unwrap() {
+            BodyView::Certified { model, body } => model.faces_of_body(body).len(),
+            BodyView::Numerical(body) => body.counts().faces,
+            BodyView::Tolerant { import, body } => import.bodies()[body].counts().faces,
+            BodyView::Surfaces { .. } => panic!("{name}: no solid"),
+        };
+    }
+    assert!(
+        (faces..=written).contains(&reopened),
+        "{name}: {reopened} faces"
+    );
+    let expected = volume(name, built);
+    let read = catallax_import::read_step(&files[0].1).unwrap();
+    close(name, read_volume(&read), expected, 1e-7 * expected);
+    // The reader has no hollow IGES solids yet.
+    if lumps.iter().any(|lump| model.lump(*lump).shells.len() > 1) {
+        return;
+    }
+    let read = catallax_import::read_iges(&files[1].1);
+    let read = read.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    assert_eq!(read.solids.len(), lumps.len(), "{name}");
+    let count: usize = read.solids.iter().map(|solid| solid.faces.len()).sum();
+    assert_eq!(count, faces, "{name}");
+    close(name, read_volume(&read), expected, 1e-7 * expected);
+}
+
+type V = [f64; 3];
+fn dot(a: V, b: V) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+fn cross(a: V, b: V) -> V {
+    [0, 1, 2].map(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
+}
+fn unit(a: &[Rational; 3]) -> V {
+    let a = a.each_ref().map(Rational::to_f64_nearest);
+    a.map(|value| value / dot(a, a).sqrt())
+}
+
+/// The volume of a prism's faces as a file gives them: over the caps, the
+/// height times the area its edges sweep. The walls along the axis add nothing.
+fn read_volume(file: &catallax_import::StepFile) -> f64 {
+    use catallax_import::{Curve, Surface};
+    let faces: Vec<_> = file.solids.iter().flat_map(|solid| &solid.faces).collect();
+    let axes = |face: &&catallax_import::Face| match &face.surface {
+        Surface::Plane(place) => (Some(unit(&place.axis)), None),
+        Surface::Cylinder(place, _) => (None, Some(unit(&place.axis))),
+        _ => (None, None),
+    };
+    let along = |a: V, b: V| (dot(a, b).abs() - 1.0).abs() < 1e-9;
+    let fits = |axis: V| {
+        faces.iter().map(axes).all(|(plane, round)| {
+            plane.is_none_or(|n| along(n, axis) || dot(n, axis).abs() < 1e-9)
+                && round.is_none_or(|n| along(n, axis))
+        })
+    };
+    let axis = faces
+        .iter()
+        .filter_map(|face| axes(face).0)
+        .find(|n| fits(*n));
+    let axis = axis.expect("a prism has a cap");
+    let from = faces[0].loops[0].edges[0].start.point.clone();
+    let place = |p: &[Rational; 3]| [0, 1, 2].map(|i| (&p[i] - &from[i]).to_f64_nearest());
+    let swept = |edge: &catallax_import::OrientedEdge| -> V {
+        let (a, b) = (place(&edge.start.point), place(&edge.end.point));
+        let way = if edge.curve_same_sense { 1.0 } else { -1.0 };
+        let sum = match &edge.curve {
+            Curve::Line(..) => cross(a, b),
+            Curve::Circle(circle, radius) => {
+                let (centre, normal) = (place(&circle.origin), unit(&circle.axis));
+                let [p, r] = [a, b].map(|end| [0, 1, 2].map(|i| end[i] - centre[i]));
+                let turn = if edge.start.name == edge.end.name {
+                    2.0 * PI
+                } else {
+                    (way * dot(cross(p, r), normal))
+                        .atan2(dot(p, r))
+                        .rem_euclid(2.0 * PI)
+                };
+                let radius = radius.to_f64_nearest();
+                let chord = cross(centre, [0, 1, 2].map(|i| b[i] - a[i]));
+                [0, 1, 2].map(|i| chord[i] + way * radius * radius * turn * normal[i])
+            }
+            Curve::BSpline(spline) => {
+                let row: Vec<V> = spline.geometry.controls().iter().map(place).collect();
+                assert_eq!(row.len(), spline.geometry.degree() + 1, "one span");
+                let at = |t: f64| {
+                    let mut row = row.clone();
+                    let mut slope = [0.0; 3];
+                    while row.len() > 1 {
+                        if row.len() == 2 {
+                            let degree = spline.geometry.degree() as f64;
+                            slope = [0, 1, 2].map(|i| degree * (row[1][i] - row[0][i]));
+                        }
+                        row = row
+                            .windows(2)
+                            .map(|p| [0, 1, 2].map(|i| p[0][i] * (1.0 - t) + p[1][i] * t))
+                            .collect();
+                    }
+                    cross(row[0], slope)
+                };
+                const N: usize = 256;
+                let mut sum = [0.0; 3];
+                for i in 0..=N {
+                    let weight = match i {
+                        0 | N => 1.0,
+                        i if i % 2 == 1 => 4.0,
+                        _ => 2.0,
+                    } / (3 * N) as f64;
+                    let part = at(i as f64 / N as f64);
+                    sum = [0, 1, 2].map(|k| sum[k] + way * weight * part[k]);
+                }
+                sum
+            }
+            other => panic!("no such edge here: {other:?}"),
+        };
+        sum.map(|value| if edge.forward { value } else { -value })
+    };
+    let caps = faces
+        .iter()
+        .filter(|face| axes(face).0.is_some_and(|n| along(n, axis)));
+    caps.map(|face| {
+        let height = dot(place(&face.loops[0].edges[0].start.point), axis);
+        let twice: f64 = face
+            .loops
+            .iter()
+            .map(|bound| {
+                let sum: f64 = bound.edges.iter().map(|edge| dot(swept(edge), axis)).sum();
+                if bound.orientation { sum } else { -sum }
+            })
+            .sum();
+        height * twice / 2.0
+    })
+    .sum()
 }
 
 fn close(name: &str, actual: f64, expected: f64, tolerance: f64) {
@@ -613,6 +831,164 @@ fn gears_of_seventeen_and_a_hundred_teeth_are_ordinary_parts() {
     gear_case(100, 624_167.621);
 }
 
+/// A keyed bore and six round holes in the web, as one drawing.
+#[test]
+fn a_gear_with_a_keyway_and_web_holes_is_exchanged() {
+    let outline = gear(2.0, 48, 0.05);
+    let mut holes = vec![cam().1];
+    for i in 0..6 {
+        let centre = turned([28.0, 0.0], PI / 3.0 * f64::from(i));
+        let [left, right] = [-7.0, 7.0].map(|x| [centre[0] + x, centre[1]]);
+        holes.push(vec![
+            arc(centre, left, right, false),
+            arc(centre, right, left, false),
+        ]);
+    }
+    let body = build(
+        "webbed gear",
+        &part(prism("gear", 20.0, &outline, &holes).to_vec(), "gear"),
+    );
+    let section = area(&outline) - holes.iter().map(|hole| area(hole)).sum::<f64>();
+    close(
+        "webbed gear",
+        volume("webbed gear", &body),
+        20.0 * section,
+        1e-4,
+    );
+    exchange("webbed gear", &body);
+}
+
+/// A belt round two pulleys: spline teeth inside, a plain back outside.
+#[test]
+fn a_toothed_belt_is_exchanged() {
+    let (pitch, straight, round) = (5.0, 12_usize, 8_usize);
+    let reach = pitch * straight as f64 / 2.0;
+    let radius = pitch * round as f64 / PI;
+    // The place and the outward way at a length along the belt.
+    let at = |s: f64| -> (P, P) {
+        let (run, turn) = (2.0 * reach, PI * radius);
+        if s <= run {
+            ([reach - s, radius], [0.0, 1.0])
+        } else if s <= run + turn {
+            let way = turned([0.0, 1.0], (s - run) / radius);
+            ([radius * way[0] - reach, radius * way[1]], way)
+        } else if s <= 2.0 * run + turn {
+            ([s - run - turn - reach, -radius], [0.0, -1.0])
+        } else {
+            let way = turned([0.0, -1.0], (s - 2.0 * run - turn) / radius);
+            ([radius * way[0] + reach, radius * way[1]], way)
+        }
+    };
+    let teeth = 2 * (straight + round);
+    let mut inner = Vec::new();
+    for tooth in 0..teeth {
+        let from = pitch * tooth as f64;
+        let [a, b, c] = [0.0, 0.4, 1.0].map(|share| at(from + pitch * share));
+        let last = if tooth + 1 == teeth { at(0.0) } else { c };
+        let lobe = tooth % (straight + round);
+        inner.push(if lobe < straight {
+            line(a.0, b.0)
+        } else {
+            let side = if tooth < straight + round {
+                -reach
+            } else {
+                reach
+            };
+            arc([side, 0.0], a.0, b.0, false)
+        });
+        let down = |(p, way): (P, P)| [p[0] - 2.5 * way[0], p[1] - 2.5 * way[1]];
+        inner.push(spline([b.0, down(b), down(last), last.0]));
+    }
+    let back = radius + 1.5;
+    let outer = [
+        line([reach, back], [-reach, back]),
+        arc([-reach, 0.0], [-reach, back], [-reach, -back], false),
+        line([-reach, -back], [reach, -back]),
+        arc([reach, 0.0], [reach, -back], [reach, back], false),
+    ];
+    let body = build(
+        "belt",
+        &part(
+            prism("belt", 10.0, &outer, std::slice::from_ref(&inner)).to_vec(),
+            "belt",
+        ),
+    );
+    close(
+        "belt",
+        volume("belt", &body),
+        10.0 * (area(&outer) - area(&inner)),
+        1e-4,
+    );
+    exchange("belt", &body);
+}
+
+/// Spline walls round a closed hollow, and a part cut in two through its
+/// spline walls.
+#[test]
+fn hollow_and_parted_spline_solids_are_exchanged() {
+    let eye = |grow: f64| {
+        let side = |sign: f64| {
+            spline([
+                [20.0 * grow * sign, 0.0],
+                [8.0 * grow * sign, 18.0 * grow * sign],
+                [-9.0 * grow * sign, 15.0 * grow * sign],
+                [-20.0 * grow * sign, 0.0],
+            ])
+        };
+        [side(1.0), side(-1.0)]
+    };
+    let whole = area(&eye(1.0));
+    let mut core = prism("core", 6.0, &eye(1.0), &[]).to_vec();
+    core[0]["plane"] = json!({"base":"XY","origin":[0,0,2]});
+    core.extend([
+        json!({"id":"stock_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[0,0],"width":50,"height":40}}),
+        json!({"id":"stock","op":"extrude","profile":"stock_profile","distance":10}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"stock","tool":"core"}),
+    ]);
+    let body = build("hollow", &part(core, "cut"));
+    let expected = 20_000.0 - 6.0 * whole;
+    close("hollow", volume("hollow", &body), expected, 1e-5);
+    exchange("hollow", &body);
+    let mut steps = prism("eye", 6.0, &eye(1.0), &[]).to_vec();
+    steps.extend([
+        json!({"id":"gap_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[1,0],"width":2,"height":60}}),
+        json!({"id":"gap","op":"extrude","profile":"gap_profile","distance":6}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"eye","tool":"gap"}),
+    ]);
+    let body = build("parted", &part(steps, "cut"));
+    assert_eq!(body.built.model.body(body.built.result).lumps.len(), 2);
+    let expected = 6.0 * (whole - strip(&eye(1.0), [0.0, 2.0]));
+    close("parted", volume("parted", &body), expected, 1e-4);
+    exchange("parted", &body);
+}
+
+/// A sketch on a plane with no simple direction, and its mirror image.
+#[test]
+fn a_leaning_spline_part_and_its_mirror_image_are_exchanged() {
+    let outline = [
+        line([0.0, 0.0], [30.0, 0.0]),
+        arc([30.0, 10.0], [30.0, 0.0], [30.0, 20.0], false),
+        spline([[30.0, 20.0], [20.0, 20.0], [5.0, 12.0], [0.0, 0.0]]),
+    ];
+    let source = part(prism("lean", 5.0, &outline, &[]).to_vec(), "lean");
+    let source = catallax_app::soliddraft::convert(&source).unwrap();
+    let mut recipe = serde_json::to_value(&source.recipe).unwrap();
+    recipe["steps"][0]["plane"] =
+        json!({"rotation":["3","1","2","-1"],"translation":["7","-2","1/3"]});
+    let expected = 5.0 * area(&outline);
+    for name in ["leaning", "leaning mirror"] {
+        let body = build_recipe(name, &Recipe::parse(&recipe.to_string()).unwrap());
+        close(name, volume(name, &body), expected, 1e-6);
+        exchange(name, &body);
+        recipe["steps"].as_array_mut().unwrap().push(json!({
+            "id":"image","op":"mirror","body":"lean",
+            "plane":{"point":["0","0","0"],"normal":["1","2","0"]},"keep_original":false}));
+        recipe["result"] = json!("image");
+    }
+}
+
 /// A camshaft lobe: a base arc and a nose arc joined by tangent spline flanks,
 /// on a keyed bore of one arc and three lines.
 fn cam() -> (Vec<Value>, Vec<Value>) {
@@ -713,6 +1089,24 @@ fn a_mixed_outline_takes_a_fillet_and_its_full_turn_is_a_checked_solid() {
     eprintln!("turned: {work:?}");
     assert!(turned.model.check(turned.result).is_empty());
     assert_eq!(turned.model.faces_of_body(turned.result).len(), 5);
+    // Neither format has a form for the turned spline. Each refusal names the
+    // face and the step that made it, and nothing is written.
+    let (model, body, mut out) = (&turned.model, [turned.result], Vec::new());
+    let dec = &mut Decider::default();
+    let refusal =
+        catallax_step::write_step(model, &body, &Default::default(), dec, &mut out).unwrap_err();
+    assert_eq!(refusal.code, "step.unsupported-geometry");
+    assert!(refusal.detail.starts_with("face ") && refusal.detail.contains("`turned`"));
+    let refusal =
+        catallax_iges::write_iges(model, &body, &Default::default(), dec, &mut out).unwrap_err();
+    assert!(
+        matches!(&refusal, catallax_iges::IgesError::Decision(refusal)
+            if refusal.code == "iges.unsupported-surface"
+                && refusal.detail.starts_with("face ")
+                && refusal.detail.contains("`turned`")),
+        "{refusal:?}"
+    );
+    assert!(out.is_empty());
 }
 
 /// A seeded generator, so that a failing outline can be built again.

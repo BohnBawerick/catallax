@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Spline cap shells export where every wall has a STEP form, and publish no
-partial file where one has none."""
+"""Spline cap shells are written with every wall."""
 
 import json
 import os
@@ -11,7 +10,7 @@ import unittest
 
 from OCP.BRepCheck import BRepCheck_Analyzer
 
-from test_loopless_faces import raw_solid
+from test_loopless_faces import raw_solid, raw_solids
 from test_partial_periodic_trims import converged_volume
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,19 +42,17 @@ class SplineCapShellStepTests(unittest.TestCase):
                 found, spread = converged_volume(solid)
                 self.assertLessEqual(abs(found - volume), 1e-6 + spread)
 
-    def test_unsupported_polynomial_export_publishes_no_partial_step(self):
-        # The offset of a spline wall has no STEP form.
+    def test_a_shell_open_on_every_wall_is_two_solids(self):
+        # Only the two caps are left, each a slab of the arch a millimetre thick.
         with tempfile.TemporaryDirectory(prefix='catallax-spline-cap-shell-') as temporary:
             outcomes, case = self.run_case('spline-two-cap-shell', temporary)
-            self.assertEqual(outcomes, {'step.unsupported-geometry': 1})
-            self.assertEqual(case['response']['manifest']['refusal']['code'], 'step.unsupported-geometry')
-            operations = case['response']['operation_log']['operations']
-            shell = [op for op in operations if op['operation'] == 'shell']
-            self.assertEqual(len(shell), 1)
-            self.assertEqual(shell[0]['status'], 'answered')
-            self.assertEqual(operations[-1]['operation'], 'step')
-            self.assertEqual(operations[-1]['refusal']['code'], 'step.unsupported-geometry')
-            self.assertFalse((Path(case['path']) / 'answer.step').exists())
+            self.assertEqual(outcomes, {'answered': 1})
+            solids = raw_solids(Path(case['path']) / 'answer.step')
+            self.assertEqual(len(solids), 2)
+            for solid in solids:
+                self.assertTrue(BRepCheck_Analyzer(solid).IsValid())
+                found, spread = converged_volume(solid)
+                self.assertLessEqual(abs(found - 9.6), 1e-6 + spread)
 
 
 if __name__ == '__main__':

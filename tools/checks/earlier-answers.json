@@ -2970,12 +2970,12 @@
   {
     "index": 212,
     "request_sha256": "96991592072211ca09945f0e9c6771b71e3851d0311c836a7b7e4bf9926c7d26",
-    "accepted_answer_sha256": "d2bab91a86965260a79a34756b0022732bf4fd1dc1272d3b17ba982e4104baf2",
+    "accepted_answer_sha256": "24e4197f4469be988a92a17c301dca549bad9d32f95a8958583023587c283028",
     "family": "mixed",
     "owner": "unknown",
-    "accepted_manifest_sha256": "a4de105583919ba31dbeb1fc76977f261bf14ab28644e879af56a2a2228569bc",
+    "accepted_manifest_sha256": "8857d404a92fbb823a5ffd5f892e8f33f4420abab417ee2a90e9fb461b947caa",
     "accepted_files": {
-      "answer.step": null,
+      "answer.step": "7479f0144425df93cb9eb433198b38ee07963d88dd4f9e0a35df53bf5cedc921",
       "display.obj": null,
       "print.stl": null,
       "answer.igs": null

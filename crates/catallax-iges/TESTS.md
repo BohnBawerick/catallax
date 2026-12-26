@@ -20,8 +20,16 @@
   exercise inclusive acceptance and refusal below the reported bound.
 - Refusals: sphere/torus surfaces, uncovered cone angle, zero proof allowance,
   invalid options. No partial bytes on any geometric refusal.
-  Finite 45-degree algebraic endpoints, uncovered sector cone slopes and apex
-  sectors retain `UnrepresentableDefinition` and preserve a prefilled sink.
+  Uncovered sector cone slopes and apex sectors refuse with the face named
+  in the detail, and preserve a prefilled sink.
+- Readable numbers: blocks, cylinders, cones, spheres and tori on planes with no
+  simple direction write no number longer than a reader's buffer, and
+  `tools/step-regressions/test_iges_planes.py` judges arcs and spheres there by
+  volume in OpenCASCADE.
+- Rounded values: a 45-degree sector and an irrational translation are written
+  with a nonzero stated bound, and a zero tolerance refuses them. Gears, a belt,
+  cams and random outlines are exchanged in
+  `catallax-app/tests/mixed_profiles.rs`.
 - Retention: STEP bytes and reports unchanged before/after IGES for all three
   requested fixtures; frozen-base CLI output is also compared externally.
 
@@ -31,8 +39,7 @@
   levels round-trip through `write_iges_styled` onto the same faces, and body
   names round-trip through `write_iges_styled` and `read_iges_names`.
 
-Remaining coverage includes general algebraic coordinates, nonterminating
-circle-frame components, arbitrary cone half-angles, apex caps, noncardinal or
-nonrectangular periodic sector trims and nonaligned ring vertices. These are fail-closed limitations; no test
+Remaining coverage includes arbitrary cone half-angles, apex caps, periodic trims
+with other curves or several loops, and nonaligned ring vertices. These are fail-closed limitations; no test
 asserts full support for those families. Native read-back is an explicit separate
 command, not a skipped success in the default Rust suite.

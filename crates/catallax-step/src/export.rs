@@ -33,6 +33,8 @@ mod rational_patch;
 mod saddle;
 #[path = "export/spline_fillet.rs"]
 mod spline_fillet;
+#[path = "export/spline_wall.rs"]
+mod spline_wall;
 
 type Bounds = [[Rational; 2]; 3];
 
@@ -114,6 +116,12 @@ pub(crate) struct Exporter<'a> {
     row_atlases: std::collections::BTreeSet<SurfaceId>,
     fillet_edges: BTreeMap<EdgeId, spline_fillet::Plan>,
     trimmed_faces: std::collections::BTreeSet<FaceId>,
+    /// The extruded spline walls each edge bounds, and what is written of them.
+    wall_edges: BTreeMap<EdgeId, Vec<SurfaceId>>,
+    walls: BTreeMap<SurfaceId, Rc<spline_wall::Wall>>,
+    wall_points: BTreeMap<[String; 3], Id>,
+    wall_parameters: BTreeMap<(SurfaceId, VertexId), Number>,
+    wall_context: Option<Id>,
     /// The written `ADVANCED_FACE` entities of each model face.
     written_faces: BTreeMap<FaceId, Vec<Id>>,
     pmi: Option<crate::pmi::Pmi<FaceId>>,
@@ -152,6 +160,11 @@ impl<'a> Exporter<'a> {
             row_atlases: std::collections::BTreeSet::new(),
             fillet_edges: BTreeMap::new(),
             trimmed_faces: std::collections::BTreeSet::new(),
+            wall_edges: BTreeMap::new(),
+            walls: BTreeMap::new(),
+            wall_points: BTreeMap::new(),
+            wall_parameters: BTreeMap::new(),
+            wall_context: None,
             written_faces: BTreeMap::new(),
             pmi: None,
             styles: BTreeMap::new(),
@@ -692,6 +705,9 @@ impl<'a> Exporter<'a> {
         if self.mitre_rows.contains_key(&id) {
             return self.mitre_edge(id, topology);
         }
+        if let Some(edge) = self.wall_edge(id, topology)? {
+            return Ok(edge);
+        }
         let source = self.model.edge(id).clone();
         let (start, end) = match (source.start, source.end) {
             (Some(a), Some(b)) => (self.vertex(a, topology)?, self.vertex(b, topology)?),
@@ -718,6 +734,7 @@ impl<'a> Exporter<'a> {
         let capture = self.has_chart_edge(id, topology);
         let mut geometry = None;
         let mut end_pcurve = None;
+        let mut generators = Vec::new();
         let (curve, bounds, same, error) = if let Some(curve) = self.analytic_curve(source.curve)? {
             if curve.line_origin.is_some() {
                 check_written_line(&start.point, &end.point)?;
@@ -740,6 +757,7 @@ impl<'a> Exporter<'a> {
             let error = if curve.bounds.is_none() {
                 let origin = curve.line_origin.as_ref().expect("line origin");
                 let extent = start.point.extent(origin).max(end.point.extent(origin));
+                generators = self.wall_generators(id, &curve, &extent)?;
                 (&curve.error + &(&extent * &curve.aspect)) * Rational::from_i64(2)
                     + start.point.error().max(end.point.error())
             } else {
@@ -847,7 +865,8 @@ impl<'a> Exporter<'a> {
             self.report.approximated_curves += 1;
             (curve, fit.bounds, true, fit.error)
         };
-        let rail = self.rail_pcurve(id)?.or(end_pcurve);
+        let mut own: Vec<Id> = self.rail_pcurve(id)?.or(end_pcurve).into_iter().collect();
+        own.extend(generators);
         let curve = if let Some(ring) = self
             .bands
             .rings
@@ -865,18 +884,19 @@ impl<'a> Exporter<'a> {
                     bounds: &bounds,
                     error: &error,
                     same,
-                    extra: rail,
+                    extra: own,
                 },
                 topology,
             )?
         } else {
             self.deviation(error);
-            match rail {
-                Some(rail) => self.graph.add(
+            if own.is_empty() {
+                curve
+            } else {
+                self.graph.add(
                     "SURFACE_CURVE",
-                    vec![text("''"), curve.into(), refs([rail]), text(".CURVE_3D.")],
-                ),
-                None => curve,
+                    vec![text("''"), curve.into(), refs(own), text(".CURVE_3D.")],
+                )
             }
         };
         let edge = Rc::new(Edge {
@@ -1406,6 +1426,13 @@ impl<'a> Exporter<'a> {
             return Ok(());
         }
         let surface = self.model.geom().surface(id);
+        if matches!(
+            surface,
+            Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(_))
+        ) {
+            self.wall(id)?;
+            return Ok(());
+        }
         if matches!(surface, Surface::BSpline(_)) {
             self.written_envelope(id)?;
             return Ok(());
@@ -1615,7 +1642,37 @@ impl<'a> Exporter<'a> {
         Ok(result)
     }
 
+    /// Writes a face. A refusal for want of a STEP form names the face.
     fn face(&mut self, id: FaceId, reverse: bool, topology: &mut Topology) -> Result<Id, Refusal> {
+        self.face_entity(id, reverse, topology).map_err(|refusal| {
+            if refusal.code != "step.unsupported-geometry" {
+                return refusal;
+            }
+            let kind = self
+                .model
+                .geom()
+                .surface(self.model.face(id).surface)
+                .kind();
+            let made = self
+                .model
+                .face_origins(id)
+                .first()
+                .map_or_else(String::new, |origin| {
+                    format!(", {} of `{}`", origin.role.name(), origin.step)
+                });
+            Refusal::new(
+                refusal.code,
+                format!("face {} ({kind:?}{made}): {}", id.index(), refusal.detail),
+            )
+        })
+    }
+
+    fn face_entity(
+        &mut self,
+        id: FaceId,
+        reverse: bool,
+        topology: &mut Topology,
+    ) -> Result<Id, Refusal> {
         let face = self.model.face(id).clone();
         let mut bounds = Vec::new();
         let mut boundary_extent: Option<Bounds> = None;
@@ -1862,6 +1919,7 @@ impl<'a> Exporter<'a> {
         self.plan_mitre_bands(bodies.iter().copied().chain(envelope))?;
         self.plan_pipe_rails(bodies.iter().copied().chain(envelope))?;
         self.plan_saddle_rails(bodies.iter().copied().chain(envelope))?;
+        self.plan_walls(bodies.iter().copied().chain(envelope));
         span.finish(self.dec, None, None);
         if self.chart_state.is_none() {
             self.bands = crate::observe("step.band-planning", &"export", self.dec, |dec| {

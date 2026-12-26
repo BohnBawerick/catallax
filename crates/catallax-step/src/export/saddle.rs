@@ -279,7 +279,7 @@ impl Exporter<'_> {
                 bounds: &bounds,
                 error: &written.error,
                 same,
-                extra: Some(line),
+                extra: vec![line],
             },
             topology,
         )?;

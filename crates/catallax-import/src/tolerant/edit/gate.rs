@@ -1228,8 +1228,14 @@ fn outlines(
                     let uv = reading(before.0, 1.0 - s);
                     [uv[0] + before.1[0], uv[1] + before.1[1]]
                 };
+                let closed_form = matches!(
+                    (&before.0.0, &after.0.0),
+                    (Flat::Line { .. }, Flat::Line { .. })
+                );
                 let (followed, found) =
-                    meet_again(&leaving, &arriving, &mut |uv: [f64; 2]| at(uv, &mut meter));
+                    meet_again(&leaving, &arriving, closed_form, &mut |uv: [f64; 2]| {
+                        at(uv, &mut meter)
+                    });
                 if followed {
                     dec.charge_work(32)?;
                 }
@@ -1943,8 +1949,16 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
 /// curves to lie on each other where they are within 1e-10 in the parameters.
 /// A stretch where they do is accepted where it starts at the corner, within
 /// 1.1 times the corner's tolerance, which is 1e-7 mm or more, and nowhere
-/// else. A place where they cross is accepted where both run straight from the
-/// corner to it, within twice an edge's tolerance.
+/// else. A place where they cross or touch is accepted where both run
+/// straight from the corner to it, within twice an edge's tolerance.
+///
+/// Whether that check sees a stretch or a place depends on the curves. Two
+/// lines or conics it works out in closed form, and where they cross at a
+/// small angle it reports the stretch they are within 1e-10 over: two circles
+/// that crossed 0.00004 mm from their corner were refused though both run
+/// straight to there. Of other curves it reports a place: two fitted curves
+/// that crossed 0.0001 mm from their corner were accepted. `closed_form` says
+/// which is asked.
 ///
 /// Two files it called invalid with every point of the body right showed the
 /// two ways this happens. Two bores that touch, their circles 1e-9 mm into
@@ -1963,6 +1977,7 @@ fn near(a: &[Part], b: &[Part], reach: f64) -> Option<Vec<([f64; 2], V)>> {
 fn meet_again(
     a: &dyn Fn(f64) -> [f64; 2],
     b: &dyn Fn(f64) -> [f64; 2],
+    closed_form: bool,
     space: &mut dyn FnMut([f64; 2]) -> V,
 ) -> (bool, Option<V>) {
     /// How near two curves are on each other for that check.
@@ -2053,24 +2068,26 @@ fn meet_again(
         guess = STEP * t;
         let p = space(uv);
         if dist(p, corner) > CORNER {
-            if gap.abs() <= ON {
-                if parted.is_some() {
+            let q = space(b(t));
+            let on = gap.abs() <= ON;
+            let left = gap > 0.0;
+            // Together again: on each other after they have parted, or on
+            // the other hand of each other.
+            let again = match parted {
+                Some(was) => on || was != left,
+                None => false,
+            };
+            if again {
+                let straight =
+                    bow(space(a(0.5 * s)), p) <= STRAIGHT && bow(space(b(0.5 * t)), q) <= STRAIGHT;
+                if (on && closed_form) || !straight {
                     return (true, Some(p));
                 }
-            } else {
-                let left = gap > 0.0;
-                let q = space(b(t));
-                if parted.is_some_and(|was| was != left) {
-                    let straight = bow(space(a(0.5 * s)), p) <= STRAIGHT
-                        && bow(space(b(0.5 * t)), q) <= STRAIGHT;
-                    if !straight {
-                        return (true, Some(p));
-                    }
-                }
-                parted = Some(left);
-                if dist(p, q) > TOLD {
-                    break;
-                }
+            }
+            // A place that is forgiven is as the corner: they part anew.
+            parted = (!on).then_some(left);
+            if dist(p, q) > TOLD {
+                break;
             }
         }
         s *= STEP;
@@ -2107,9 +2124,13 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
             };
             let leaving = from(after.edge, after.forward);
             let arriving = from(before.edge, !before.forward);
-            let (followed, found) = meet_again(&leaving, &arriving, &mut |uv: [f64; 2]| {
-                frame.point([uv[0], uv[1], 0.0])
-            });
+            let closed_form = [before, after]
+                .iter()
+                .all(|u| !matches!(*solid.edges[u.edge].curve, super::geom::Curve::Spline(_)));
+            let (followed, found) =
+                meet_again(&leaving, &arriving, closed_form, &mut |uv: [f64; 2]| {
+                    frame.point([uv[0], uv[1], 0.0])
+                });
             if followed {
                 dec.charge_work(32)?;
             }
@@ -2879,36 +2900,55 @@ mod tests {
     /// refuses each of them broken in every way above.
     /// Two circles of radius 2 that leave one corner upwards, the second's
     /// centre `apart` from the first's: what "meet_again" finds of them.
-    fn circles_from_one_corner(apart: f64) -> (bool, bool) {
+    fn circles_from_one_corner(apart: f64, closed_form: bool) -> (bool, bool) {
         let first = |s: f64| [2.0 * (0.5 * s).cos(), 2.0 * (0.5 * s).sin()];
         let second = |s: f64| {
             let angle = std::f64::consts::PI - 0.5 * s;
             [apart + 2.0 * angle.cos(), 2.0 * angle.sin()]
         };
         let (followed, found) =
-            super::meet_again(&first, &second, &mut |uv: [f64; 2]| [uv[0], uv[1], 0.0]);
+            super::meet_again(&first, &second, closed_form, &mut |uv: [f64; 2]| {
+                [uv[0], uv[1], 0.0]
+            });
         (followed, found.is_some())
     }
 
     #[test]
     fn curves_that_meet_again_beside_their_corner_are_found() {
         // Two circles that touch at the corner part once and stay apart.
-        assert_eq!(circles_from_one_corner(4.0), (true, false));
+        assert_eq!(circles_from_one_corner(4.0, true), (true, false));
         // A millionth of a micron into each other they cross 0.00004 mm up,
-        // far outside a reader's corner and far inside this kernel's.
-        assert_eq!(circles_from_one_corner(4.0 - 1e-9), (true, true));
+        // far outside a reader's corner and far inside this kernel's. That
+        // reader works circles out in closed form and reports the stretch
+        // they cross over. Of fitted curves it reports the place, and
+        // forgives it, since both run straight to there.
+        assert_eq!(circles_from_one_corner(4.0 - 1e-9, true), (true, true));
+        assert_eq!(circles_from_one_corner(4.0 - 1e-9, false), (true, false));
         // Two lines at a right angle, and two at five degrees: neither comes
         // back, and only the second pair is followed.
         let along = |s: f64| [s, 0.0];
         let up = |s: f64| [0.0, s];
         let slant = |s: f64| [s * 5f64.to_radians().cos(), s * 5f64.to_radians().sin()];
         let mut space = |uv: [f64; 2]| [uv[0], uv[1], 0.0];
-        assert_eq!(super::meet_again(&along, &up, &mut space), (false, None));
-        assert_eq!(super::meet_again(&along, &slant, &mut space), (true, None));
-        // A curve that winds round a line by a millionth of a micron crosses
-        // it again and again.
-        let wound = |s: f64| [s, 1e-9 * (2000.0 * s).sin()];
-        let (followed, found) = super::meet_again(&along, &wound, &mut space);
+        assert_eq!(
+            super::meet_again(&along, &up, true, &mut space),
+            (false, None)
+        );
+        assert_eq!(
+            super::meet_again(&along, &slant, true, &mut space),
+            (true, None)
+        );
+        // A fitted curve that leaves a circle's corner at a small angle and
+        // crosses it 0.003 mm up: both bend by more than is forgiven on the
+        // way there.
+        let round = |s: f64| [2.0 * (0.5 * s).cos(), 2.0 * (0.5 * s).sin()];
+        let back = |s: f64| [2.0 + 0.25 * s * s - 1.5e-3 * s, s];
+        let (followed, found) = super::meet_again(&round, &back, false, &mut space);
+        assert!(followed && found.is_some());
+        // A curve that winds round a line by a thousandth of a micron crosses
+        // it again and again, and is not straight between.
+        let wound = |s: f64| [s, 1e-6 * (2000.0 * s).sin()];
+        let (followed, found) = super::meet_again(&along, &wound, false, &mut space);
         assert!(followed && found.is_some());
     }
 

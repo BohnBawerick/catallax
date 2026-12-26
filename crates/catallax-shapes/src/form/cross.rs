@@ -297,8 +297,8 @@ impl Skin<'_> {
 
     /// Two parts on the two sides of an edge, as one map.
     fn beside(&self, a: &Part, own: usize, b: &Part, other: usize) -> bool {
-        let [mut along, into] = a.from_side(own);
-        let [back, away] = b.from_side(other);
+        let [mut along, into] = a.seen_from(own);
+        let [back, away] = b.seen_from(other);
         let turned = |v: &V| scaled(*v, -1.0);
         along.extend(back.iter().map(turned));
         let away: Vec<V> = away.iter().map(turned).collect();
@@ -450,7 +450,7 @@ impl Part {
 
     /// The derivatives along a side and away from it into the part. Side
     /// `i` runs from corner `i` to the next.
-    fn from_side(&self, side: usize) -> [Vec<V>; 2] {
+    fn seen_from(&self, side: usize) -> [Vec<V>; 2] {
         let turned = |v: &[V], back: bool| -> Vec<V> {
             if back {
                 v.iter().map(|x| scaled(*x, -1.0)).collect()

@@ -200,7 +200,7 @@ struct Controls<T> {
 impl<T> Controls<T> {
     /// The place of a control point counted from a corner: along the side
     /// that starts there, then along the side that ends there.
-    fn from_corner(&self, corner: usize, along: usize, across: usize) -> usize {
+    fn counted_from(&self, corner: usize, along: usize, across: usize) -> usize {
         let last = self.count - 1;
         let (i, j) = match corner {
             0 => (along, across),
@@ -404,8 +404,8 @@ impl FormLayout {
             }
             let count = nets[a].count;
             for i in 0..count {
-                let from = nets[a].from_corner(edge.sides[0], i, 0);
-                let to = nets[b].from_corner(edge.sides[1], count - 1 - i, 0);
+                let from = nets[a].counted_from(edge.sides[0], i, 0);
+                let to = nets[b].counted_from(edge.sides[1], count - 1 - i, 0);
                 nets[b].points[to] = nets[a].points[from].clone();
             }
         }
@@ -422,7 +422,7 @@ fn smooth<T: Scalar>(nets: &mut [Controls<T>], fan: &[[usize; 2]], limit: P<T>) 
         fan.iter()
             .map(|[f, corner]| {
                 let net = &nets[*f];
-                net.points[net.from_corner(*corner, along, across)].clone()
+                net.points[net.counted_from(*corner, along, across)].clone()
             })
             .collect()
     };
@@ -510,7 +510,7 @@ fn smooth<T: Scalar>(nets: &mut [Controls<T>], fan: &[[usize; 2]], limit: P<T>) 
             .map(|(k, weight)| (weight.clone(), &missing[(i + k) % n])));
         let net = &mut nets[*f];
         let mut set = |along: usize, across: usize, p: P<T>| {
-            let at = net.from_corner(*corner, along, across);
+            let at = net.counted_from(*corner, along, across);
             net.points[at] = p;
         };
         set(0, 0, limit.clone());
@@ -526,7 +526,7 @@ fn smooth<T: Scalar>(nets: &mut [Controls<T>], fan: &[[usize; 2]], limit: P<T>) 
         }
         // The points beside a moved edge point go with it.
         let mut carry = |along: usize, across: usize, by: &P<T>| {
-            let at = net.from_corner(*corner, along, across);
+            let at = net.counted_from(*corner, along, across);
             net.points[at] = plus(&net.points[at], by);
         };
         for (own, along) in [(i, true), (next, false)] {

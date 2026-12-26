@@ -471,6 +471,77 @@ fn algebraic_circle_plane(
     Ok(Some(Solutions::Points(points)))
 }
 
+/// The contact and the order of a closed conic's hits with a plane that does
+/// not hold it, from the plane and the conic alone.
+///
+/// The conic's plane meets the cutting plane in one line, and `candidates` are
+/// all the points where that line meets the conic. A line that touches a
+/// circle or an ellipse has no other point on it, so a single hit is a
+/// tangency. A line through two of its points crosses it at both, once towards
+/// the plane's positive side and once away from it. The hit reached first from
+/// the curve's parameter origin is therefore the one that leaves the side the
+/// origin lies on. None of this depends on where the hits lie in the conic's
+/// charts, so no hit is located there.
+///
+/// `None` for another curve, or for hits this does not separate.
+fn conic_crossings(
+    geom: &GeomStore,
+    c: CurveId,
+    form: &CurveForm,
+    plane: &Plane,
+    candidates: &[Candidate],
+    dec: &mut Decider,
+) -> Result<Option<Vec<(Point3, Contact)>>, Refusal> {
+    // The height over the plane changes along the curve at `p` with the sign
+    // of this. An ellipse `u²/a² + v²/b² = 1` moves along
+    // `(-a² v, b² u)`, and a circle along `normal x (p - center)`.
+    let climb = |p: &Point3| match form {
+        CurveForm::Circle { center, normal, .. } => {
+            Some(normal.cross(&p.minus(center)).dot(&plane.normal))
+        }
+        CurveForm::Ellipse {
+            center,
+            normal,
+            major_dir,
+            major_sq,
+            minor_sq,
+        } => {
+            let second = normal.cross(major_dir);
+            let radial = p.minus(center);
+            let along = minor_sq * &(&radial.dot(major_dir) * &second.dot(&plane.normal));
+            let back = major_sq * &(&radial.dot(&second) * &major_dir.dot(&plane.normal));
+            Some(&along - &back)
+        }
+        _ => None,
+    };
+    let Some(first) = climb(&candidates[0].position) else {
+        return Ok(None);
+    };
+    let [a, b] = candidates else {
+        return Ok(match candidates {
+            [only] => Some(vec![(only.position.clone(), Contact::Tangent)]),
+            _ => None,
+        });
+    };
+    let first = sign(&first, dec)?;
+    if first == Sign::Zero {
+        return Ok(None);
+    }
+    let origin = geom.curve(c).parameter_origin(geom);
+    let leaving = match sign(&origin.minus(&plane.origin).dot(&plane.normal), dec)? {
+        Sign::Positive => Sign::Negative,
+        Sign::Negative => Sign::Positive,
+        // The origin is one of the hits, and comes first.
+        Sign::Zero => sign(&climb(&origin).expect("a closed conic"), dec)?,
+    };
+    let (a, b) = if first == leaving { (a, b) } else { (b, a) };
+    Ok(Some(
+        [a, b]
+            .map(|hit| (hit.position.clone(), Contact::Crossing))
+            .into(),
+    ))
+}
+
 fn conic_section_plane(
     geom: &GeomStore,
     curve: CurveId,
@@ -1599,6 +1670,24 @@ fn intersect_with(
         form,
         CurveForm::Parabola { .. } | CurveForm::Hyperbola { .. }
     );
+    if let Surface::Plane(plane) = geom.surface(s)
+        && let Some(hits) = conic_crossings(geom, c, &form, plane, &candidates, dec)?
+    {
+        let hits = hits
+            .into_iter()
+            .map(|(position, contact)| {
+                let point = geom.add_point(PointDef::Meet(Meet {
+                    of: MeetOf::CurveSurface(c, s),
+                    position: Position::Closed(position),
+                }));
+                if contact == Contact::Tangent {
+                    record_tangent(geom, c, s, point);
+                }
+                CurveHit { point, contact }
+            })
+            .collect();
+        return Ok(Answer::exact(CurveSurface::Meets(hits)));
+    }
     let charts = if matches!(form, CurveForm::Line { .. }) || open_conic {
         vec![]
     } else {
@@ -1800,6 +1889,129 @@ mod tests {
             }
         });
         assert!(!work.exhausted);
+    }
+
+    // The charts locate each hit on the curve and read its contact and its
+    // place there. The plane alone gives the same answer.
+    #[test]
+    fn a_plane_alone_orders_a_conics_hits_as_its_charts_do() {
+        let root = |n: i64| Real::from_i64(n).sqrt();
+        let whole = Real::from_i64;
+        let mut geom = GeomStore::new();
+        let mut curves = vec![
+            geom.add_curve(Curve::Circle(Circle {
+                center: point(1, 0, 3).into(),
+                normal: vector(0, 0, 2).into(),
+                radius_sq: whole(2),
+                ref_dir: vector(1, 1, 0).into(),
+            })),
+            geom.add_curve(Curve::Circle(Circle {
+                center: Point3::new(root(3), whole(0), whole(3)),
+                normal: vector(0, 0, -1).into(),
+                radius_sq: root(5),
+                ref_dir: vector(0, 1, 0).into(),
+            })),
+            geom.add_curve(Curve::Ellipse(Ellipse {
+                center: point(1, 0, 3).into(),
+                normal: vector(0, 0, -3).into(),
+                major_dir: vector(2, 1, 0).into(),
+                major_sq: whole(4),
+                minor_sq: whole(1),
+            })),
+        ];
+        // The same circle's two natural directions, from a witness.
+        let cylinder = geom.add_surface(Surface::Cylinder(Cylinder {
+            origin: point(1, 0, 0).into(),
+            axis: vector(0, 0, 1).into(),
+            radius_sq: whole(2),
+            ref_dir: vector(1, 0, 0).into(),
+        }));
+        let floor = geom.add_surface(Surface::Plane(Plane {
+            origin: point(0, 0, 3).into(),
+            normal: vector(0, 0, 1).into(),
+            ref_dir: vector(1, 0, 0).into(),
+        }));
+        let witness = geom.add_point(PointDef::Explicit(point(0, 1, 3).into()));
+        for surfaces in [[cylinder, floor], [floor, cylinder]] {
+            curves.push(
+                geom.add_curve(Curve::Intersection(catallax_shapes::IntersectionCurve {
+                    surfaces,
+                    witness,
+                })),
+            );
+        }
+        let mut dec = Decider::default();
+        let (mut crossings, mut tangencies, mut from_origin) = (0, 0, 0);
+        for curve in curves {
+            let origin = geom.curve(curve).parameter_origin(&geom);
+            let form = query::form(&geom, curve, &mut dec).unwrap();
+            let charts = query::charts(&geom, curve, &mut dec).unwrap();
+            let at = chart::locate(&charts, &origin, &mut dec).unwrap();
+            let mut planes: Vec<(Point3, Vector3)> = Vec::new();
+            for normal in [vector(1, 2, 0), vector(-1, 1, 5), vector(1, 1, 0)] {
+                for normal in [
+                    normal.clone(),
+                    RVector3::new(-&normal.x, -&normal.y, -&normal.z),
+                ] {
+                    planes.push((point(1, 0, 3).into(), normal.clone().into()));
+                    planes.push((
+                        Point3::new(root(2), whole(0), whole(3)),
+                        normal.clone().into(),
+                    ));
+                    // Through the curve's own origin, and touching the circle.
+                    planes.push((origin.clone(), normal.clone().into()));
+                    planes.push((point(2, 1, 3).into(), normal.into()));
+                }
+            }
+            for (through, normal) in planes {
+                let surface = geom.add_surface(Surface::Plane(Plane {
+                    origin: through,
+                    normal,
+                    ref_dir: vector(0, 0, 1).into(),
+                }));
+                let CurveSurface::Meets(hits) =
+                    crate::intersect_curve_surface(&mut geom, curve, surface, &mut dec)
+                        .unwrap()
+                        .value
+                else {
+                    continue;
+                };
+                let implicit = geom.implicit(surface).unwrap().clone();
+                let mut placed: Vec<_> = hits
+                    .iter()
+                    .map(|hit| {
+                        let position = geom.position(hit.point);
+                        assert_eq!(
+                            contact(&charts, &position, &implicit, None, &mut dec).unwrap(),
+                            hit.contact
+                        );
+                        match hit.contact {
+                            Contact::Tangent => tangencies += 1,
+                            Contact::Crossing => crossings += 1,
+                        }
+                        Candidate {
+                            position,
+                            contact: hit.contact,
+                            proven_tangent: false,
+                            location: None,
+                        }
+                    })
+                    .collect();
+                if let [a, b] = placed.as_mut_slice() {
+                    let start = sign(&a.position.minus(&origin).norm_squared(), &mut dec).unwrap();
+                    from_origin += usize::from(start == Sign::Zero);
+                    assert_eq!(
+                        compare(a, b, &form, &charts, &Some(at.clone()), false, &mut dec).unwrap(),
+                        std::cmp::Ordering::Less
+                    );
+                }
+            }
+        }
+        // Every kind occurs: two hits, one touch, and a cut through the origin.
+        assert!(
+            crossings > 100 && tangencies > 3 && from_origin > 10,
+            "{crossings} {tangencies} {from_origin}"
+        );
     }
 
     #[test]

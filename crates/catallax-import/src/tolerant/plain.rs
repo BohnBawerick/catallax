@@ -843,6 +843,10 @@ impl PlainSurface {
         let arm = self.arm(point).filter(|arm| *arm > AXIS_MM)?;
         Some(4.0 * self.rounding(point) / (arm * self.angle))
     }
+    /// Whether it is a ball.
+    pub(super) fn is_ball(&self) -> bool {
+        matches!(self.form, SurfaceForm::Sphere(..))
+    }
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         let turn = Some(std::f64::consts::TAU / self.angle);
         match &self.form {

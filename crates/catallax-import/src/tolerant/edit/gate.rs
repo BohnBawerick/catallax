@@ -716,8 +716,7 @@ const READINGS: usize = 13;
 /// Its reading is right with no repair only where that use goes against the
 /// seam, counting a boundary or a face that is turned round ("write::listed"
 /// has what was measured). Any other listing it repairs or does not, and
-/// such a file is refused. So is a seam that ends at a pole: there that
-/// reader has nothing to put the curve of a use that leaves the pole by.
+/// such a file is refused. So is a ball's seam that ends at a pole.
 ///
 /// The outline must be one that such a reader can only read one way, after
 /// its own repair by whole turns
@@ -899,9 +898,13 @@ fn outlines(
                                 on[across] += half;
                                 ends_at_pole |= dist(surface.point(on, &mut meter), end) <= allow;
                             }
-                            if ends_at_pole {
+                            // A ball has no axis of its own, and its face is
+                            // written with its poles off it. A seam of a
+                            // ball that ends at a pole is what OpenCASCADE
+                            // read as another part of the ball.
+                            if ends_at_pole && surface.is_ball() {
                                 return Err(failed(format!(
-                                    "a seam of a face ends at a pole, where a reader has nothing to tell its two sides by, near {}",
+                                    "a seam of a ball's face ends at a pole, where a reader has nothing to tell its two sides by, near {}",
                                     near(&mut meter)
                                 )));
                             }
@@ -974,10 +977,10 @@ fn outlines(
         // is the file's.
         let turns = surface.periods();
         let pole = |uv: [f64; 2], meter: &mut Meter| {
-            (0..2).find(|axis| {
-                turns[*axis].is_some_and(|turn| {
+            (0..2).any(|axis| {
+                turns[axis].is_some_and(|turn| {
                     let mut on = uv;
-                    on[*axis] += 0.5 * turn;
+                    on[axis] += 0.5 * turn;
                     let (p, q) = (at(uv, meter), at(on, meter));
                     p.iter().chain(&q).all(|x| x.is_finite()) && dist(p, q) <= allow
                 })
@@ -985,15 +988,9 @@ fn outlines(
         };
         let mut moves: Vec<Vec<[f64; 2]>> =
             rows.iter().map(|row| vec![[0.0; 2]; row.len()]).collect();
-        // The parameter that goes round a pole some boundary passes.
-        let mut through: Option<usize> = None;
         for (r, row) in rows.iter().enumerate() {
             let count = row.len();
             let anchor = seams[r].iter().position(Option::is_some).unwrap_or(0);
-            // Where the boundary closes: the end of its last curve.
-            if let Some(axis) = pole(reading(&row[(anchor + count - 1) % count], 1.0), &mut meter) {
-                through = Some(axis);
-            }
             for step in 1..count {
                 let (c, before) = ((anchor + step) % count, (anchor + step - 1) % count);
                 if seams[r][c].is_some() {
@@ -1001,8 +998,7 @@ fn outlines(
                 }
                 let end = reading(&row[before], 1.0);
                 let end = [end[0] + moves[r][before][0], end[1] + moves[r][before][1]];
-                if let Some(axis) = pole(end, &mut meter) {
-                    through = Some(axis);
+                if pole(end, &mut meter) {
                     continue;
                 }
                 let start = reading(&row[c], 0.0);
@@ -1011,14 +1007,6 @@ fn outlines(
                         moves[r][c][axis] = ((end[axis] - start[axis]) / turn).round() * turn;
                     }
                 }
-            }
-        }
-        // A face with a boundary through a pole is read as it is written:
-        // the curve of a use that leaves a pole stands where the file has
-        // it, so nothing of such a face is moved here either.
-        if through.is_some() {
-            for by in moves.iter_mut().flatten() {
-                *by = [0.0; 2];
             }
         }
         let mut paths: Vec<Vec<[f64; 2]>> = rows
@@ -1042,7 +1030,7 @@ fn outlines(
             .iter()
             .position(|row| row.iter().any(Option::is_some))
             .unwrap_or(0);
-        for axis in (0..2).filter(|_| through.is_none()) {
+        for axis in 0..2 {
             let Some(turn) = turns[axis] else { continue };
             let middle = |path: &[[f64; 2]]| {
                 let low = path.iter().map(|uv| uv[axis]).fold(f64::INFINITY, f64::min);
@@ -1067,24 +1055,6 @@ fn outlines(
         }
         let paths = paths;
         let near = |meter: &mut Meter| place(at(paths[0][0], meter));
-        // And all of it lies inside the surface's own turn, from nothing to
-        // one turn: that reader moves a curve that lies outside it, and at a
-        // pole nothing moves the next one after it.
-        if let Some(axis) = through
-            && let Some(turn) = turns[axis]
-        {
-            let slack = 1e-7 * turn;
-            if let Some(out) = paths
-                .iter()
-                .flatten()
-                .find(|uv| uv[axis] < -slack || uv[axis] > turn + slack)
-            {
-                return Err(failed(format!(
-                    "a boundary of a face through a pole is written outside its surface's own turn near {}",
-                    place(at(*out, &mut meter))
-                )));
-            }
-        }
         // Where one curve ends the next begins: at one place of the
         // parameters, or along a side of them that is one point of space.
         for path in &paths {

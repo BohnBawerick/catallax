@@ -1262,9 +1262,11 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// twice. That reader's own union of a block and a ball at an edge, written
 /// by it and read by it, comes back so.
 ///
-/// A seam that ends at a pole is not written: there that reader has nothing
-/// to put the curve of a use that leaves the pole by, and a face with a pole
-/// is cut in two along lines through it ([`super::outline::close`]).
+/// A ball's face has no seam that ends at a pole: there that reader has
+/// nothing to put the curve of a use that leaves the pole by, and it read
+/// such faces as other parts of the ball. A ball's face is written with its
+/// poles off it ([`surface_of`]), in three parts where it must be
+/// ([`super::outline::close`]).
 ///
 /// So each boundary is listed from a use that leaves every seam of it in
 /// its order, and of two boundaries that share a seam the one with the later

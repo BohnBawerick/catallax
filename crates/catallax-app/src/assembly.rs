@@ -300,16 +300,18 @@ pub fn relation_agreement(
             brep.value.clone()
         }
         // A gap of unknown size says nothing against the field's.
-        (BodyRelation::Clear { gap: None }, Relation::Clear { gap })
+        (BodyRelation::Clear { gap: None, .. }, Relation::Clear { gap })
             if gap.lo > Rational::zero() =>
         {
             brep.value.clone()
         }
-        (BodyRelation::Clear { gap: Some(a) }, Relation::Clear { gap: b })
+        (BodyRelation::Clear { gap: Some(a), .. }, Relation::Clear { gap: b })
             if a.lo > Rational::zero() && b.lo > Rational::zero() =>
         {
+            let gap = agreed(a, b, accuracy, "minimum gap in mm")?;
             BodyRelation::Clear {
-                gap: Some(agreed(a, b, accuracy, "minimum gap in mm")?),
+                at_least: gap.lo.clone(),
+                gap: Some(gap),
             }
         }
         _ => {

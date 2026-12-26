@@ -52,7 +52,7 @@ fn relation(model: &Model, a: BodyId, b: BodyId) -> Answer<BodyRelation> {
 }
 fn clear(model: &Model, a: BodyId, b: BodyId) -> Enclosure {
     match relation(model, a, b).value {
-        BodyRelation::Clear { gap: Some(gap) } => gap,
+        BodyRelation::Clear { gap: Some(gap), .. } => gap,
         other => panic!("{other:?}"),
     }
 }
@@ -100,7 +100,7 @@ fn a_pin_in_the_collar_bore_and_the_collar_in_the_tray_are_nested() {
         let pin = cylinder(model, q(radius), q("22"), &at("0", "0", "-5")).unwrap();
         let pin = turned(model, pin, ["1", "0", "0"], "-90", ["0", "0", "0"]);
         match (relation(model, collar, pin).value, expected) {
-            (BodyRelation::Clear { gap: Some(gap) }, Some(value)) => {
+            (BodyRelation::Clear { gap: Some(gap), .. }, Some(value)) => {
                 assert_eq!((gap.lo, gap.hi), (q(value), q(value)));
             }
             (BodyRelation::Clash { overlap }, None) => assert!(overlap.unwrap().lo > q("0")),
@@ -142,7 +142,7 @@ fn answers_and_work_are_the_same_at_every_thread_count() {
             });
             let answer = answer.unwrap_or_else(|e| panic!("{e}"));
             let gap = match answer.value {
-                BodyRelation::Clear { gap: Some(gap) } => gap,
+                BodyRelation::Clear { gap: Some(gap), .. } => gap,
                 other => panic!("{other:?}"),
             };
             (gap, answer.marks.len(), work.used)
@@ -216,7 +216,7 @@ fn a_turned_pin_across_or_beside_a_cone_wall() {
     let (overlap, _) = clash(&model, wall, across);
     assert_eq!(overlap, None);
     let answer = relation(&model, wall, beside);
-    let BodyRelation::Clear { gap: Some(gap) } = answer.value else {
+    let BodyRelation::Clear { gap: Some(gap), .. } = answer.value else {
         panic!("{:?}", answer.value);
     };
     assert!(gap.lo > q("0"), "{gap:?}");

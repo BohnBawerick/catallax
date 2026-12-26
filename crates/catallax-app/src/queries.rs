@@ -169,6 +169,9 @@ pub enum BodyRelation {
         /// `None` where its size is not known. The lower endpoint is strictly
         /// positive.
         gap: Option<Enclosure>,
+        /// A distance in millimetres the solids are proven to keep at least. It
+        /// is positive, and no measure of the gap where that is `None`.
+        at_least: Rational,
     },
     /// The boundaries meet and the interiors are disjoint: the overlap
     /// volume and the minimum gap are both proven zero, as for a part
@@ -180,6 +183,14 @@ pub enum BodyRelation {
 /// proves: it then shows that there is something, and not how much.
 fn size(range: Enclosure) -> Option<Enclosure> {
     (range.width() <= range.lo).then_some(range)
+}
+
+/// Clear by a gap inside a positive range.
+fn clear(range: Enclosure) -> BodyRelation {
+    BodyRelation::Clear {
+        at_least: range.lo.clone(),
+        gap: size(range),
+    }
 }
 
 pub(crate) fn query<T>(
@@ -721,10 +732,7 @@ fn gap_relation(
         accuracy,
         "minimum gap width exceeds the requested accuracy",
     );
-    Ok(Answer::with_marks(
-        BodyRelation::Clear { gap: size(gap) },
-        marks,
-    ))
+    Ok(Answer::with_marks(clear(gap), marks))
 }
 
 /// Adds the `measure.accuracy-not-reached` mark once when a positive

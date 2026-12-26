@@ -212,7 +212,12 @@ pub fn relation_within_bounds(
         let describe = |r: &Answered<BodyRelation>| match r {
             Ok(a) => match &a.value {
                 BodyRelation::Clash { overlap: None } => "overlap of unknown size".to_string(),
-                BodyRelation::Clear { gap: None } => "gap of unknown size".to_string(),
+                BodyRelation::Clear {
+                    gap: None,
+                    at_least,
+                } => {
+                    format!("gap of at least {} mm", at_least.to_decimal_bounds(6).0)
+                }
                 BodyRelation::Clash {
                     overlap: Some(overlap),
                 } => {
@@ -222,7 +227,7 @@ pub fn relation_within_bounds(
                         overlap.hi.to_decimal_bounds(6).1
                     )
                 }
-                BodyRelation::Clear { gap: Some(gap) } => {
+                BodyRelation::Clear { gap: Some(gap), .. } => {
                     format!(
                         "gap [{}, {}] mm",
                         gap.lo.to_decimal_bounds(6).0,
@@ -245,9 +250,13 @@ pub fn relation_within_bounds(
         }
         match (&outer, &inner) {
             (Ok(o), Ok(i)) => match (&o.value, &i.value) {
-                (BodyRelation::Clear { gap: g }, BodyRelation::Clear { gap: h }) => {
+                (BodyRelation::Clear { gap: g, at_least }, BodyRelation::Clear { gap: h, .. }) => {
                     let (Some(g), Some(h)) = (g, h) else {
-                        return Ok(Answer::with_marks(BodyRelation::Clear { gap: None }, marks));
+                        let unknown = BodyRelation::Clear {
+                            gap: None,
+                            at_least: at_least.clone(),
+                        };
+                        return Ok(Answer::with_marks(unknown, marks));
                     };
                     let gap = Enclosure {
                         lo: g.lo.clone(),
@@ -259,8 +268,7 @@ pub fn relation_within_bounds(
                         accuracy,
                         "minimum gap lies between the envelopes' and the cores' gaps",
                     );
-                    let gap = super::size(gap);
-                    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
+                    Ok(Answer::with_marks(super::clear(gap), marks))
                 }
                 (BodyRelation::Contact, BodyRelation::Contact) => {
                     Ok(Answer::with_marks(BodyRelation::Contact, marks))
@@ -346,8 +354,7 @@ pub(super) fn tolerant_relation(
         accuracy,
         "minimum gap is bounded by a separation and boundary samples, widened by the construction bound",
     );
-    let gap = super::size(gap);
-    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
+    Ok(Answer::with_marks(super::clear(gap), marks))
 }
 
 /// Bits of the sample enclosures, as `super::arrangement` encloses samples.

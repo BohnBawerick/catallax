@@ -259,7 +259,7 @@ fn assembly() -> Assembly {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answered {
     Clash(Option<Enclosure>, Vec<&'static str>),
-    Clear(Option<Enclosure>, Vec<&'static str>),
+    Clear(Option<Enclosure>, Rational, Vec<&'static str>),
     Contact(Vec<&'static str>),
     Unresolved(&'static str),
 }
@@ -272,7 +272,9 @@ fn answered(
             let marks = a.marks.iter().map(|m| m.code).collect();
             match &a.value {
                 BodyRelation::Clash { overlap } => Answered::Clash(overlap.clone(), marks),
-                BodyRelation::Clear { gap } => Answered::Clear(gap.clone(), marks),
+                BodyRelation::Clear { gap, at_least } => {
+                    Answered::Clear(gap.clone(), at_least.clone(), marks)
+                }
                 BodyRelation::Contact => Answered::Contact(marks),
             }
         }
@@ -306,8 +308,9 @@ enum Expect<S = &'static str> {
     /// Clear by a proven gap wider than the requested accuracy, marked: its
     /// lower end to six significant digits.
     Wide(S),
-    /// Clear by a proven gap whose size is not known.
-    Apart,
+    /// Clear, by a gap whose size is not known, marked: the distance proven at
+    /// least, to six significant digits.
+    Apart(S),
     /// A proven positive overlap; marked when a ball and the boxes bound it.
     Clash { marked: bool },
     /// Boundaries that meet with no overlap.
@@ -330,11 +333,12 @@ fn expect(answer: &Answered) -> Expect<String> {
                 marked: marked(marks),
             }
         }
-        Answered::Clear(None, marks) => {
-            assert!(marked(marks));
-            Apart
+        Answered::Clear(None, least, marks) => {
+            assert!(marked(marks) && *least > q("0"), "{least:?}");
+            Apart(least.to_decimal_bounds(6).0)
         }
-        Answered::Clear(Some(gap), marks) => {
+        Answered::Clear(Some(gap), least, marks) => {
+            assert_eq!(gap.lo, *least);
             assert!(gap.lo > q("0"), "{gap:?}");
             if gap.lo == gap.hi {
                 Exact(gap.lo.to_string())
@@ -364,7 +368,7 @@ fn pairs(n: usize) -> Vec<(usize, usize)> {
 const EXPECTED: [(usize, usize, Expect); 78] = [
     (0, 1, Exact("1")),              // tray P4 / collar P2 standing in the tray
     (0, 2, Exact("1")),              // tray P4 / lattice bracket P6 beside the tray
-    (0, 3, Wide("8.99999")),         // tray P4 / housing P5 upright beyond the tray
+    (0, 3, Apart("8.99999")),        // tray P4 / housing P5 upright beyond the tray
     (0, 4, Exact("24")),             // tray P4 / pin of radius 7 in the housing bore
     (0, 5, Wide("3.53864")),         // tray P4 / boss P3 turned beside the tray
     (0, 6, Clash { marked: true }),  // tray P4 / boss P3 turned into the tray corner
@@ -375,9 +379,9 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (0, 11, Near("33.44942829")),    // tray P4 / lattice bracket P6 tumbled beside the housing
     (0, 12, Exact("143/20")),        // tray P4 / ball in the lattice bracket's bore
     (1, 2, Near("9.023796041")), // collar P2 standing in the tray / lattice bracket P6 beside the tray
-    (1, 3, Wide("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
-    (1, 4, Exact("27")),     // collar P2 standing in the tray / pin of radius 7 in the housing bore
-    (1, 5, Exact("14")),     // collar P2 standing in the tray / boss P3 turned beside the tray
+    (1, 3, Apart("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
+    (1, 4, Exact("27")), // collar P2 standing in the tray / pin of radius 7 in the housing bore
+    (1, 5, Exact("14")), // collar P2 standing in the tray / boss P3 turned beside the tray
     (1, 6, Clash { marked: true }), // collar P2 standing in the tray / boss P3 turned into the tray corner
     (1, 7, Exact("78")),            // collar P2 standing in the tray / bracket P1
     (1, 8, Exact("179/2")), // collar P2 standing in the tray / pin of radius 7/2 in the bracket bore
@@ -388,21 +392,21 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (2, 3, Wide("19.9999")), // lattice bracket P6 beside the tray / housing P5 upright beyond the tray
     (2, 4, Near("39.95742752")), // lattice bracket P6 beside the tray / pin of radius 7 in the housing bore
     (2, 5, Wide("27.6767")), // lattice bracket P6 beside the tray / boss P3 turned beside the tray
-    (2, 6, Wide("7.07106")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
-    (2, 7, Exact("86")),     // lattice bracket P6 beside the tray / bracket P1
+    (2, 6, Apart("7.07106")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
+    (2, 7, Exact("86")),      // lattice bracket P6 beside the tray / bracket P1
     (2, 8, Near("99.66006979")), // lattice bracket P6 beside the tray / pin of radius 7/2 in the bracket bore
     (2, 9, Near("118.6486689")), // lattice bracket P6 beside the tray / bolt of radius 5/2 through a bracket hole
     (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
     (2, 11, Near("41.24144933")), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
-    (2, 12, Apart), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
-    (3, 4, Wide("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
-    (3, 5, Wide("33.9999")),  // housing P5 upright beyond the tray / boss P3 turned beside the tray
+    (2, 12, Apart("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
+    (3, 4, Apart("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
+    (3, 5, Wide("33.9999")), // housing P5 upright beyond the tray / boss P3 turned beside the tray
     (3, 6, Wide("23.9999")), // housing P5 upright beyond the tray / boss P3 turned into the tray corner
     (3, 7, Wide("113.999")), // housing P5 upright beyond the tray / bracket P1
     (3, 8, Wide("125.499")), // housing P5 upright beyond the tray / pin of radius 7/2 in the bracket bore
     (3, 9, Wide("139.499")), // housing P5 upright beyond the tray / bolt of radius 5/2 through a bracket hole
     (3, 10, Wide("125.999")), // housing P5 upright beyond the tray / block resting on the bracket plate
-    (3, 11, Wide("5.71428")), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
+    (3, 11, Apart("5.71428")), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
     (3, 12, Wide("23.1499")), // housing P5 upright beyond the tray / ball in the lattice bracket's bore
     (4, 5, Wide("48.9999")), // pin of radius 7 in the housing bore / boss P3 turned beside the tray
     (4, 6, Wide("38.9999")), // pin of radius 7 in the housing bore / boss P3 turned into the tray corner
@@ -695,7 +699,7 @@ fn the_field_agrees_wherever_both_kernels_answer() {
         // A sixteenth of the B-rep's gap tells the faces at the minimum
         // from any other pair of faces, without a fine search.
         let gap_width = match &answer {
-            Answered::Clear(Some(gap), _) => gap.lo.mul_pow2(-4),
+            Answered::Clear(Some(gap), ..) => gap.lo.mul_pow2(-4),
             _ => q("1/2"),
         };
         let (relation, _) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
@@ -714,14 +718,14 @@ fn the_field_agrees_wherever_both_kernels_answer() {
             assembly.instances[i].label, assembly.instances[j].label
         );
         match (&answer, &relation) {
-            (Answered::Clear(Some(x), _), Relation::Clear { gap: y }) => {
+            (Answered::Clear(Some(x), ..), Relation::Clear { gap: y }) => {
                 assert!(
                     x.lo <= y.hi && y.lo <= x.hi,
                     "{label}: B-rep {x:?}, field {y:?}"
                 );
                 agreed.push(label);
             }
-            (Answered::Clear(None, _), Relation::Clear { .. })
+            (Answered::Clear(None, ..), Relation::Clear { .. })
             | (Answered::Clash(..), Relation::Clash { .. }) => agreed.push(label),
             (Answered::Clear(..), Relation::Clash { .. })
             | (Answered::Clash(..), Relation::Clear { .. }) => {
@@ -781,7 +785,7 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
     .unwrap()
     .value
     {
-        BodyRelation::Clear { gap: Some(gap) } => gap,
+        BodyRelation::Clear { gap: Some(gap), .. } => gap,
         other => panic!("{other:?}"),
     };
     assert!(envelope.lo >= q("0.0464466094") && envelope.hi <= q("0.0464466095"));
@@ -825,10 +829,14 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
         &mut Decider::default(),
     )
     .unwrap();
-    assert!(
-        matches!(answer.value, BodyRelation::Clear { gap: None }),
-        "{answer:?}"
-    );
+    let BodyRelation::Clear {
+        gap: None,
+        at_least,
+    } = &answer.value
+    else {
+        panic!("{answer:?}");
+    };
+    assert!(*at_least >= q("0.0464466094") && *at_least <= q("0.0464466095"));
     assert!(
         answer
             .marks

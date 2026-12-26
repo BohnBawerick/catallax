@@ -28,8 +28,8 @@ pub(crate) enum RecipeBuild<T> {
 enum Route {
     /// The kernel named the evaluator the refused step needs. The request
     /// is a numerical one, answered or refused by that evaluator. The
-    /// retained evaluator leaves one case to the exact verdict: the bend or
-    /// twist the exact evaluation stopped at, where the selected result
+    /// retained evaluator leaves one case to the exact verdict: the bend,
+    /// twist or form the exact evaluation stopped at, where the selected result
     /// does not read it and the evaluator cannot build it either.
     Sweep,
     Retained,
@@ -39,6 +39,12 @@ enum Route {
     Fitted,
     Hole,
 }
+
+/// Refusals that leave the step to the retained evaluator.
+const RETAINED_REFUSALS: [&str; 2] = [
+    "deform.requires-numerical-evaluation",
+    "form.requires-numerical-evaluation",
+];
 
 const SWEEP_REFUSALS: [&str; 3] = [
     "sweep.requires-numerical-evaluation",
@@ -57,17 +63,17 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
         return Some(Route::Sweep);
     }
     // A retained body publishes only as the selected result. So the result
-    // must read a step the evaluator builds numerically: a bend or twist,
-    // or the refused fillet. Otherwise an exact result would be left beside
-    // a numerical branch.
+    // must read a step the evaluator builds numerically: a bend, a twist or
+    // a form, or the refused fillet. Otherwise an exact result would be left
+    // beside a numerical branch.
     let read = catallax_features::result_ancestry(recipe);
-    let deformed = deformations(recipe).any(|id| read.contains(id));
-    if refusal.code == "deform.requires-numerical-evaluation" {
-        return deformed.then_some(Route::Retained);
+    let retained = retained_steps(recipe).any(|id| read.contains(id));
+    if RETAINED_REFUSALS.contains(&refusal.code) {
+        return retained.then_some(Route::Retained);
     }
     // A fitted fillet over a field envelope always meets the export guard,
     // and the retained evaluator builds no step that needs sweep admission.
-    if (deformed || read.contains(step))
+    if (retained || read.contains(step))
         && fitted_verdict(&recipe.step(step)?.op, refusal).is_none()
         && !StandIn::read_by_result(recipe)
         && !catallax_features::general_sweep::requires_numerical(recipe)
@@ -81,12 +87,17 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     .then_some(Route::Hole)
 }
 
-/// The bends and twists of a recipe.
-fn deformations(recipe: &Recipe) -> impl Iterator<Item = &StepId> {
+/// The steps of a recipe that only the retained evaluator builds.
+fn retained_steps(recipe: &Recipe) -> impl Iterator<Item = &StepId> {
     recipe
         .steps
         .iter()
-        .filter(|entry| matches!(entry.op, Operation::Bend { .. } | Operation::Twist { .. }))
+        .filter(|entry| {
+            matches!(
+                entry.op,
+                Operation::Bend { .. } | Operation::Twist { .. } | Operation::Form { .. }
+            )
+        })
         .map(|entry| &entry.id)
 }
 
@@ -172,7 +183,7 @@ fn follow(
         )),
         Route::Retained => attempt(|| {
             let built = retained(dec);
-            // The route may have opened at a bend or twist the selected
+            // The route may have opened at a step the selected
             // result does not read. Where the evaluator cannot build that
             // step either, the verdict that opened the route stands.
             if let Err(BuildError::Geometry { step, .. }) = &built

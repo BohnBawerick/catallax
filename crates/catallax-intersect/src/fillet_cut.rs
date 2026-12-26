@@ -39,6 +39,27 @@ pub(crate) fn on(
     })
 }
 
+/// The two supports of a cap cut, or `None` for any other curve.
+pub(crate) fn supports(
+    geom: &GeomStore,
+    curve: CurveId,
+) -> Option<(&catallax_shapes::SplineFillet, &catallax_shapes::Plane)> {
+    let Curve::Intersection(branch) = geom.curve(curve) else {
+        return None;
+    };
+    match branch.surfaces.map(|id| geom.surface(id)) {
+        [
+            Surface::BSpline(SplineSupport::SplineFillet(fillet)),
+            Surface::Plane(plane),
+        ]
+        | [
+            Surface::Plane(plane),
+            Surface::BSpline(SplineSupport::SplineFillet(fillet)),
+        ] => Some((fillet, plane)),
+        _ => None,
+    }
+}
+
 pub(crate) fn of_curve(
     geom: &GeomStore,
     curve: CurveId,
@@ -47,17 +68,8 @@ pub(crate) fn of_curve(
     let Curve::Intersection(branch) = geom.curve(curve) else {
         return Ok(None);
     };
-    let surfaces = branch.surfaces.map(|id| geom.surface(id));
-    let (fillet, plane) = match surfaces {
-        [
-            Surface::BSpline(SplineSupport::SplineFillet(fillet)),
-            Surface::Plane(plane),
-        ]
-        | [
-            Surface::Plane(plane),
-            Surface::BSpline(SplineSupport::SplineFillet(fillet)),
-        ] => (fillet, plane),
-        _ => return Ok(None),
+    let Some((fillet, plane)) = supports(geom, curve) else {
+        return Ok(None);
     };
     let normal = [&plane.normal.x, &plane.normal.y, &plane.normal.z].map(|v| v.as_rational());
     let [Some(x), Some(y), Some(z)] = normal else {

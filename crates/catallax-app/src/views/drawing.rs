@@ -988,29 +988,8 @@ pub fn drawing_curve(
         (None, None) => None,
         _ => return Err(refused("an arc needs both ends or neither")),
     };
-    let form = drawing_form(model, curve, dec)?;
+    let form = curve_form(model.geom(), curve, dec)?;
     natural(model, curve, form, ends, dec)
-}
-
-/// A fillet cap has a finite graph trace rather than an analytic conic
-/// form. `traced` checks the supporting planes, witness and both endpoints.
-pub(super) fn drawing_form(
-    model: &Model,
-    curve: CurveId,
-    dec: &mut Decider,
-) -> Result<CurveForm, Refusal> {
-    let geom = model.geom();
-    if let catallax_shapes::Curve::Intersection(branch) = geom.curve(curve)
-        && branch.surfaces.iter().any(|&s| {
-            matches!(
-                geom.surface(s),
-                catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::SplineFillet(_))
-            )
-        })
-    {
-        return Ok(CurveForm::Branch);
-    }
-    curve_form(geom, curve, dec)
 }
 
 /// An edge's end points in its curve's natural direction; both `None` for an

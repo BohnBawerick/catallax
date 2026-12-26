@@ -118,6 +118,7 @@ fn enclosed_by(
     if let Some(q) = value.as_rational() {
         return Ok(rational(&q, digits));
     }
+    let mut zero_asked = false;
     loop {
         let mut number = rounded(&b.lo(), &b.hi(), digits);
         // Perfect-square expressions may still have a nonzero binary radius.
@@ -143,6 +144,20 @@ fn enclosed_by(
         if settled && let Ok(number) = certified(number, digits) {
             return Ok(number);
         }
+        // No relative request narrows onto an exact zero: each one asks for
+        // more digits than the last, and its midpoint can stay positive at
+        // every precision. Settle a possible zero before asking. A narrow
+        // enclosure is not a reason to choose zero; a proof is.
+        if !zero_asked && b.contains_zero() {
+            zero_asked = true;
+            match dec.sign(value) {
+                Outcome::ProvenCoincident(_) => {
+                    return Ok(rational(&Rational::zero(), digits));
+                }
+                Outcome::Refused(refusal) => return Err(refusal),
+                _ => {}
+            }
+        }
         // Repeat a relative request when cancellation hid the magnitude.
         // A stalled budget-limited enclosure cannot certify the text.
         let scale = b.mid().abs().max(b.rad());
@@ -161,18 +176,6 @@ fn enclosed_by(
         }
         let next = dec.enclose(value, &requested)?;
         if next.rad() >= b.rad() {
-            // A nonnegative enclosure of an exact algebraic zero can keep a
-            // positive midpoint at every precision. A stalled enclosure is not
-            // a reason to choose zero; an exact coincidence proof is.
-            if b.contains(&Rational::zero()) {
-                match dec.sign(value) {
-                    Outcome::ProvenCoincident(_) => {
-                        return Ok(rational(&Rational::zero(), digits));
-                    }
-                    Outcome::Refused(refusal) => return Err(refusal),
-                    _ => {}
-                }
-            }
             return Err(budget("enclosure too wide to certify the decimal"));
         }
         b = next;

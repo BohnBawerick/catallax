@@ -104,6 +104,8 @@ pub fn imprint_body(
         ));
     }
     exact_operands(model, [target, tool])?;
+    let [target, tool] = crate::share_walls(model, [target, tool], dec)?
+        .map_or([target, tool], |shared| shared.bodies);
     let mut operand_marks = model.body(target).marks.clone();
     operand_marks.extend(&model.body(tool).marks);
     if [target, tool]
@@ -172,13 +174,24 @@ pub fn imprint_faces(
         ));
     }
     exact_operands(model, [target, tool])?;
+    let mut faces = faces.to_vec();
+    let mut bodies = [target, tool];
+    if let Some(shared) = crate::share_walls(model, bodies, dec)? {
+        bodies = shared.bodies;
+        for (copy, source) in shared.faces {
+            for face in faces.iter_mut().filter(|face| **face == source) {
+                *face = copy;
+            }
+        }
+    }
+    let [target, tool] = bodies;
     let mut operand_marks = model.body(target).marks.clone();
     operand_marks.extend(&model.body(tool).marks);
     imprinted(
         model,
         target,
         tool,
-        Some(faces),
+        Some(&faces),
         operand_marks,
         dec,
         &mut None,

@@ -990,7 +990,7 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
         "fillet.unsupported-topology"
     );
     assert_eq!(strict["manifest"]["refusal"]["step"], "rim");
-    assert_eq!(strict["work"]["used"], 159_126);
+    assert_eq!(strict["work"]["used"], 101_180);
     assert!(strict["work"]["refunded"].as_u64().unwrap() > 0);
     assert!(
         strict["operation_log"]["operations"]

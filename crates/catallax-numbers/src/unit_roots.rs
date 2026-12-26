@@ -93,8 +93,10 @@ impl UPoly {
 /// A point at a root is told apart from others by its hardware box, and that
 /// box is no narrower than the root's own bracket. Halving a rational bracket
 /// to a double's precision is plain arithmetic.
+const NARROW: i64 = 60;
+
 fn narrow() -> Rational {
-    Rational::one().mul_pow2(-60)
+    Rational::one().mul_pow2(-NARROW)
 }
 
 /// A polynomial of degree three or more read so that roots which mirror one
@@ -140,6 +142,132 @@ impl Mirrored {
             flipped,
             centre,
         }
+    }
+}
+
+/// The distinct roots of a polynomial strictly between zero and one, in
+/// increasing order, as numbers in brackets as narrow as a double's own. Roots
+/// that mirror one another, in one polynomial or in two that are each other's
+/// mirror image, are written with one number. A root's number is found when it
+/// is first asked for.
+#[derive(Clone, Debug)]
+pub struct UnitRoots {
+    /// The roots of the polynomial that is read, which is the given one or its
+    /// image under `1 - t`.
+    roots: Vec<UnitRoot>,
+    values: Vec<Option<Real>>,
+    flipped: bool,
+    centre: Option<Rational>,
+    /// How many roots lie before the centre, and whether one lies on it.
+    before: usize,
+    at_centre: bool,
+}
+
+impl UnitRoots {
+    /// Isolates the roots of a nonzero polynomial.
+    pub fn new(polynomial: &UPoly, dec: &Decider) -> Result<Self, Refusal> {
+        // `1 - t` takes the unit interval to itself, so either reading of the
+        // polynomial has its roots here.
+        let Mirrored {
+            polynomial,
+            flipped,
+            centre,
+        } = Mirrored::new(polynomial.clone());
+        let mut roots = polynomial.roots_inside_unit(dec)?;
+        // Isolating intervals share no more than an end.
+        roots.sort_by(|a, b| a.interval.cmp(&b.interval));
+        let (mut before, mut at_centre) = (0, false);
+        if let Some(centre) = &centre {
+            let line = UPoly::new(vec![-centre, Rational::one()]);
+            for root in &mut roots {
+                match root.sign_of(&line, dec)? {
+                    Sign::Negative => before += 1,
+                    Sign::Zero => at_centre = true,
+                    Sign::Positive => break,
+                }
+            }
+        }
+        Ok(Self {
+            values: vec![None; roots.len()],
+            roots,
+            flipped,
+            centre,
+            before,
+            at_centre,
+        })
+    }
+
+    /// How many roots there are.
+    pub fn count(&self) -> usize {
+        self.roots.len()
+    }
+
+    fn read(&self, index: usize) -> usize {
+        if self.flipped {
+            self.roots.len() - 1 - index
+        } else {
+            index
+        }
+    }
+
+    /// One root of the given polynomial, for exact questions about it.
+    pub fn root(&self, index: usize) -> UnitRoot {
+        let root = &self.roots[self.read(index)];
+        if !self.flipped {
+            return root.clone();
+        }
+        let back = UPoly::new(vec![Rational::one(), -Rational::one()]);
+        let [lo, hi] = root.interval.each_ref().map(|end| &Rational::one() - end);
+        UnitRoot {
+            polynomial: root.polynomial.compose(&back),
+            interval: [hi, lo],
+        }
+    }
+
+    /// Which root a root of the same polynomial, isolated elsewhere, is.
+    pub fn find(&self, root: &UnitRoot, dec: &Decider) -> Result<Option<usize>, Refusal> {
+        let lines = root
+            .interval
+            .each_ref()
+            .map(|end| UPoly::new(vec![-end, Rational::one()]));
+        for index in 0..self.count() {
+            let mut own = self.root(index);
+            let signs = [own.sign_of(&lines[0], dec)?, own.sign_of(&lines[1], dec)?];
+            if signs == [Sign::Positive, Sign::Negative] || signs == [Sign::Zero; 2] {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The root as a number.
+    pub fn value(&mut self, index: usize, dec: &mut Decider) -> Result<Real, Refusal> {
+        let value = self.read_value(self.read(index), dec)?;
+        Ok(if self.flipped {
+            &Real::one() - &value
+        } else {
+            value
+        })
+    }
+
+    fn read_value(&mut self, index: usize, dec: &mut Decider) -> Result<Real, Refusal> {
+        if let Some(value) = &self.values[index] {
+            return Ok(value.clone());
+        }
+        // Where the whole set of roots mirrors in a point, the first past it is
+        // the image of the last before it, and so on outward until one side has
+        // no more in the interval.
+        let first_past = self.before + usize::from(self.at_centre);
+        let value = match &self.centre {
+            Some(centre) if self.at_centre && index == self.before => Real::from(centre.clone()),
+            Some(centre) if index >= first_past && index - first_past < self.before => {
+                let twice = Real::from(centre + centre);
+                &twice - &self.read_value(self.before - 1 - (index - first_past), dec)?
+            }
+            _ => self.roots[index].value(NARROW, dec)?,
+        };
+        self.values[index] = Some(value.clone());
+        Ok(value)
     }
 }
 
@@ -197,21 +325,27 @@ impl RealPoly {
     }
 
     /// Every root of a nonzero univariate polynomial in the closed unit
-    /// interval, in increasing order. Rational coefficients whose Bernstein
-    /// form keeps one sign settle it without isolating a root.
+    /// interval, in increasing order. Roots of a rational polynomial anywhere
+    /// else are never looked for.
     pub fn unit_roots(&self, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
-        if let Some(polynomial) = self.as_rational().and_then(|p| p.to_upoly(0)) {
-            let row = bernstein(&polynomial, &[Rational::zero(), Rational::one()]);
-            if signs(&row).next().is_some() && changes(&row) == 0 {
-                let mut ends = Vec::new();
-                if row[0].is_zero() {
-                    ends.push(Real::zero());
-                }
-                if row[row.len() - 1].is_zero() {
-                    ends.push(Real::one());
-                }
-                return Ok(ends);
-            }
+        if let Some(polynomial) = self.as_rational().and_then(|p| p.to_upoly(0))
+            && !polynomial.is_zero()
+        {
+            let mut roots = UnitRoots::new(&polynomial, dec)?;
+            let inside = (0..roots.count())
+                .map(|index| roots.value(index, dec))
+                .collect::<Result<Vec<_>, _>>()?;
+            let end = |at: Rational| {
+                polynomial
+                    .eval(&at)
+                    .is_zero()
+                    .then(|| Real::from_rational(at))
+            };
+            return Ok(end(Rational::zero())
+                .into_iter()
+                .chain(inside)
+                .chain(end(Rational::one()))
+                .collect());
         }
         let mut inside = Vec::new();
         for root in self.narrow_roots(dec)? {
@@ -242,6 +376,67 @@ fn side(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
 }
 
 impl UnitRoot {
+    /// The root of `polynomial` in the open `interval`, where the rule of
+    /// signs proves that there is one and that it is the only one. The
+    /// polynomial must be square-free.
+    pub fn only_in(polynomial: &UPoly, interval: [Rational; 2]) -> Option<Self> {
+        let ends = interval
+            .each_ref()
+            .map(|end| polynomial.eval(end).is_zero());
+        (ends == [false; 2] && changes(&bernstein(polynomial, &interval)) == 1).then(|| Self {
+            polynomial: polynomial.clone(),
+            interval,
+        })
+    }
+
+    /// Whether the root's own interval holds no root of `other`, by the rule
+    /// of signs.
+    pub fn none_of(other: &UPoly, interval: &[Rational; 2]) -> bool {
+        interval.iter().all(|end| !other.eval(end).is_zero())
+            && changes(&bernstein(other, interval)) == 0
+    }
+
+    /// Bounds of another polynomial over the root's interval: its extreme
+    /// Bernstein coefficients there.
+    pub fn bounds_of(&self, other: &UPoly) -> [Rational; 2] {
+        if self.interval[0] == self.interval[1] {
+            let value = other.eval(&self.interval[0]);
+            return [value.clone(), value];
+        }
+        let row = bernstein(other, &self.interval);
+        let end = |pick: fn(Rational, Rational) -> Rational| {
+            row.iter()
+                .cloned()
+                .reduce(pick)
+                .unwrap_or_else(Rational::zero)
+        };
+        [end(Rational::min), end(Rational::max)]
+    }
+
+    /// The root as a number in a bracket no wider than `2^-bits`, or as a
+    /// rational where the plainest fraction in that bracket is the root.
+    pub fn value(&mut self, bits: i64, dec: &mut Decider) -> Result<Real, Refusal> {
+        if self.interval[0] != self.interval[1] {
+            let integers = self.polynomial.primitive_integer();
+            let polynomial = UPoly::new(integers.into_iter().map(Rational::from_integer).collect());
+            let [lo, hi] = self.interval.clone();
+            let root = dec.narrowed(
+                &crate::Algebraic::isolated(polynomial, lo, hi),
+                &Rational::one().mul_pow2(-bits),
+            )?;
+            let (lo, hi) = root.isolating_interval();
+            self.interval = [lo, hi];
+            if self.interval[0] != self.interval[1] {
+                let plain = Rational::simplest_between(&self.interval[0], &self.interval[1]);
+                match plain.filter(|plain| self.polynomial.eval(plain).is_zero()) {
+                    Some(plain) => self.interval = [plain.clone(), plain],
+                    None => return Ok(Real::from(root)),
+                }
+            }
+        }
+        Ok(Real::from_rational(self.interval[0].clone()))
+    }
+
     /// The exact sign of another polynomial at this root.
     pub fn sign_of(&mut self, other: &UPoly, dec: &Decider) -> Result<Sign, Refusal> {
         let mut common_checked = false;
@@ -377,7 +572,24 @@ mod tests {
                     (a + d, q(1, 1)),
                     (b + c, q(1, 1)),
                 ];
-                for (sum, plain) in expected {
+                // The unit interval holds both roots of the first centre and of
+                // the second as well, and the same numbers come back.
+                let dec = &mut Decider::default();
+                let inside = [&about, &turned].map(|p| read(p).unit_roots(dec).unwrap());
+                for (inside, all) in inside.iter().zip([&own, &image]) {
+                    assert!(
+                        inside.len() == 2
+                            && inside
+                                .iter()
+                                .zip(all)
+                                .all(|(a, b)| { (a.approx() - b.approx()).contains_zero() })
+                    );
+                }
+                let sums = [
+                    (&inside[0][0] + &inside[0][1], &centre + &centre),
+                    (&inside[0][0] + &inside[1][1], q(1, 1)),
+                ];
+                for (sum, plain) in expected.into_iter().chain(sums) {
                     let (value, work) = crate::with_operation_budget(20_000, || {
                         Decider::default().rational_value(&sum)
                     });

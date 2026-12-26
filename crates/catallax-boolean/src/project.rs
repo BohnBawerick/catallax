@@ -45,16 +45,16 @@ pub(crate) fn ball(lo: &Rational, hi: &Rational, bits: u32) -> Ball {
 
 fn dot(a: &[Ball; 3], b: &Vector3, dec: &Decider) -> Result<Ball, Refusal> {
     let p = a[0].precision();
-    Ok(&(&a[0] * &dec.enclose_at(&b.x, p)?)
-        + &(&(&a[1] * &dec.enclose_at(&b.y, p)?) + &(&a[2] * &dec.enclose_at(&b.z, p)?)))
+    Ok(&(&a[0] * &dec.ball_at(&b.x, p)?)
+        + &(&(&a[1] * &dec.ball_at(&b.y, p)?) + &(&a[2] * &dec.ball_at(&b.z, p)?)))
 }
 
 fn displacement(p: &[Ball; 3], origin: &Point3, dec: &Decider) -> Result<[Ball; 3], Refusal> {
     let bits = p[0].precision();
     Ok([
-        &p[0] - &dec.enclose_at(&origin.x, bits)?,
-        &p[1] - &dec.enclose_at(&origin.y, bits)?,
-        &p[2] - &dec.enclose_at(&origin.z, bits)?,
+        &p[0] - &dec.ball_at(&origin.x, bits)?,
+        &p[1] - &dec.ball_at(&origin.y, bits)?,
+        &p[2] - &dec.ball_at(&origin.z, bits)?,
     ])
 }
 

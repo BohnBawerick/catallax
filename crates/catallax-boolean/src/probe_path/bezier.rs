@@ -1,13 +1,13 @@
 //! Complete planar paths in arrangements containing retained finite sections.
 
 use crate::curve_pair::{Meetings, meetings};
-use crate::geometry::{natural_ends, on_arc};
+use crate::geometry::{natural_ends, on_arc, oriented};
 use catallax_intersect::{is_bezier_extrusion_section, on_curve, same_curve, tangent_at};
 use catallax_numbers::{
     Ball, Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign, ZeroProof,
 };
 use catallax_shapes::{Curve, CurveId, Line, Point3, PointId, Surface, SurfaceId, Vector3};
-use catallax_topology::{EdgeId, Model};
+use catallax_topology::{EdgeId, Model, Sense};
 
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
     match dec.sign(value) {
@@ -270,6 +270,25 @@ fn enclosed(
     )
 }
 
+fn same_point(a: &Point3, b: &Point3) -> bool {
+    a.x.same_definition(&b.x) && a.y.same_definition(&b.y) && a.z.same_definition(&b.z)
+}
+
+/// Whether a vector was built as the cross product of two others, either of
+/// them turned round or not. Then it is square to both, and nothing is left to
+/// decide. A false result is inconclusive.
+fn is_cross(value: &Vector3, a: &Vector3, b: &Vector3) -> bool {
+    let turns = |v: &Vector3| [Sense::Same, Sense::Reversed].map(|sense| oriented(v, sense));
+    turns(a).iter().any(|a| {
+        turns(b).iter().any(|b| {
+            let cross = a.cross(b);
+            value.x.same_definition(&cross.x)
+                && value.y.same_definition(&cross.y)
+                && value.z.same_definition(&cross.z)
+        })
+    })
+}
+
 pub(super) fn adjacent(
     model: &Model,
     surface: SurfaceId,
@@ -303,11 +322,8 @@ pub(super) fn adjacent(
     }
     let before_separation = dec.stats().coincident_separation;
     let (source_id, p, source_curve) = source;
-    if sign(
-        &model.geom().position(source_id).minus(p).norm_squared(),
-        dec,
-    )? != Sign::Zero
-    {
+    let start = model.geom().position(source_id);
+    if !same_point(&start, p) && sign(&start.minus(p).norm_squared(), dec)? != Sign::Zero {
         return Err(Refusal::new(
             "boolean.bezier-probe-source",
             "the source point differs from its retained arc probe",
@@ -326,8 +342,9 @@ pub(super) fn adjacent(
     }
     let tangent = tangent_at(model.geom(), source_curve, source_id, dec)?[1].clone();
     if sign(&left.norm_squared(), dec)? != Sign::Positive
-        || sign(&left.dot(&tangent), dec)? != Sign::Zero
-        || sign(&left.dot(&plane.normal), dec)? != Sign::Zero
+        || !is_cross(left, &plane.normal, &tangent)
+            && (sign(&left.dot(&tangent), dec)? != Sign::Zero
+                || sign(&left.dot(&plane.normal), dec)? != Sign::Zero)
     {
         return Ok(Some(false));
     }

@@ -49,7 +49,7 @@ mod tests;
 #[path = "../tests/support/work.rs"]
 mod work_test;
 
-pub use bezier_extrusion::BezierExtrusion;
+pub use bezier_extrusion::{BezierExtrusion, restricted_controls};
 pub use bspline::{
     BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, OffsetFit, PatchRow,
     SpanPolynomialEvaluator, SplineBoundary, SplineCurveParameter,

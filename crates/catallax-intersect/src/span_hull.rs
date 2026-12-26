@@ -160,12 +160,18 @@ impl SpanHull {
             return Ok(Some(controls.clone()));
         }
         let knots = self.curve.knots();
-        let start = Real::from_rational(knots[self.span].clone());
-        let width = Real::from_rational(&knots[self.span + 1] - &knots[self.span]);
-        let [low, high] = self
-            .range
-            .each_ref()
-            .map(|end| dec.ball_at(&(&(end - &start) / &width), bits));
+        let start = &knots[self.span];
+        let width = &knots[self.span + 1] - start;
+        // Reading an end itself reads what is already known of it. A new number
+        // made of it would be worked out again for every piece.
+        let [low, high] = self.range.each_ref().map(|end| {
+            let at = dec.ball_at(end, bits)?;
+            if start.is_zero() && width == Rational::one() {
+                return Ok(at);
+            }
+            let from = &at - &Ball::from_rational(start, bits);
+            Ok::<_, Refusal>(&from * &Ball::from_rational(&(&Rational::one() / &width), bits))
+        });
         let Some(controls) = cut(self.span_controls(bits, dec)?, &low?, &high?) else {
             return Ok(None);
         };

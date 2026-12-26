@@ -370,7 +370,7 @@ pub(crate) fn meetings(
             catallax_intersect::BezierSectionPair::Coincident => Ok(Meetings::Coincident),
             catallax_intersect::BezierSectionPair::Points(points) => {
                 let mut result = Vec::new();
-                for position in points {
+                for (position, _) in points {
                     let point = model.geom_mut().add_point(PointDef::Meet(Meet {
                         of: MeetOf::Curves(a, b),
                         position: Position::Closed(position),

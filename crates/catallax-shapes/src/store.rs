@@ -818,6 +818,13 @@ impl GeomStore {
     /// Outward normal covector at a surface point. A parametric support must
     /// prove its finite chart preimage; it has no global implicit gradient.
     pub fn normal(&self, s: SurfaceId, p: PointId, dec: &mut Decider) -> Result<Vector3, Refusal> {
+        if let Surface::BSpline(crate::SplineSupport::BezierExtrusion(wall)) = self.surface(s)
+            && self
+                .facts
+                .holds(FactKind::Incident, GeomKey::Point(p), GeomKey::Surface(s))
+        {
+            return wall.normal_on(&self.position(p), dec);
+        }
         self.surface(s).normal_at(&self.position(p), dec)
     }
 
@@ -863,6 +870,56 @@ impl GeomStore {
             },
             other => other,
         }
+    }
+
+    /// Whether a curve is a spline wall's section by a plane, and the point is
+    /// recorded on both. The plane is square to the extrusion, so the section is
+    /// all that the two share. The point's place on the wall gives its parameter.
+    fn on_wall_section(
+        &self,
+        (c, curve): (CurveId, &crate::BSplineCurve),
+        (p, position): (PointId, &Point3),
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let held = |surface| {
+            self.facts.holds(
+                FactKind::Incident,
+                GeomKey::Point(p),
+                GeomKey::Surface(surface),
+            )
+        };
+        let mut wall = None;
+        let mut plane = false;
+        for fact in self.facts.facts_about(GeomKey::Curve(c)) {
+            let ((GeomKey::Surface(surface), _) | (_, GeomKey::Surface(surface))) =
+                (fact.a, fact.b)
+            else {
+                continue;
+            };
+            if fact.kind != FactKind::Incident {
+                continue;
+            }
+            match self.surface(surface) {
+                Surface::Plane(_) => plane |= held(surface),
+                Surface::BSpline(crate::SplineSupport::BezierExtrusion(support))
+                    if held(surface) =>
+                {
+                    wall = Some(support);
+                }
+                _ => {}
+            }
+        }
+        let (Some(wall), true) = (wall, plane) else {
+            return Ok(false);
+        };
+        let Some((_, forward)) = wall.section_parameter(curve, dec)? else {
+            return Ok(false);
+        };
+        if let Some((u, _)) = wall.kept_place(position, dec)? {
+            let at = if forward { u } else { &Real::one() - &u };
+            curve.keep_unique_point(position, &at, dec);
+        }
+        Ok(true)
     }
 
     /// Whether `p` lies on the defining equations and satisfies any stored ray domain.
@@ -911,6 +968,11 @@ impl GeomStore {
             }
         }
         if let Curve::BSpline(curve) = curve {
+            match self.on_wall_section((c, curve), (p, &position), dec) {
+                Ok(true) => return fact_decision(dec),
+                Ok(false) => {}
+                Err(refusal) => return Outcome::Refused(refusal),
+            }
             return match curve.parameter_of(&position, dec) {
                 Ok(Some(_)) => Outcome::ProvenCoincident(Coincidence {
                     proof: ZeroProof::Algebraic,

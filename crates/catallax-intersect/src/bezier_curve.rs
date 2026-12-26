@@ -9,7 +9,7 @@ use catallax_shapes::{
     Meet, MeetOf, Point3, PointDef, Position, SplineSupport, Surface, SurfaceId, Vector3,
 };
 
-mod pair;
+pub(super) mod pair;
 
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
     if let Some(value) = value.rational_ref() {
@@ -47,12 +47,34 @@ fn polynomial(curve: &BSplineCurve, dec: &mut Decider) -> Result<bool, Refusal> 
     }
     Ok(true)
 }
-fn matches_section(
-    curve: &BSplineCurve,
-    support: &BezierExtrusion,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    Ok(support.section_parameter(curve, dec)?.is_some())
+/// A complete section of a wall: its curve, its height on the wall, and whether
+/// it runs with the wall's profile.
+pub(super) struct Section {
+    curve: BSplineCurve,
+    support: BezierExtrusion,
+    height: Real,
+    forward: bool,
+}
+
+impl Section {
+    /// Leaves a point of the section with its wall, by its parameter here.
+    fn keep(&self, point: &Point3, at: &Real, dec: &Decider) {
+        let u = if self.forward {
+            at.clone()
+        } else {
+            &Real::one() - at
+        };
+        self.support
+            .keep_place(point, &(u, self.height.clone()), dec);
+    }
+}
+
+/// One point where a section meets something else.
+pub(super) struct Found {
+    position: Point3,
+    contact: Contact,
+    /// The parameter on the section.
+    at: Real,
 }
 
 // Incidence narrows the search. Matching the retained controls supplies the
@@ -61,7 +83,7 @@ fn section_data(
     geom: &GeomStore,
     id: CurveId,
     dec: &mut Decider,
-) -> Result<Option<(BSplineCurve, Vector3)>, Refusal> {
+) -> Result<Option<Section>, Refusal> {
     let Curve::BSpline(curve) = geom.curve(id) else {
         return Ok(None);
     };
@@ -78,9 +100,14 @@ fn section_data(
             _ => continue,
         };
         if let Surface::BSpline(SplineSupport::BezierExtrusion(support)) = geom.surface(surface)
-            && matches_section(curve, support, dec)?
+            && let Some((height, forward)) = support.section_parameter(curve, dec)?
         {
-            return Ok(Some((curve.clone(), support.direction().clone())));
+            return Ok(Some(Section {
+                curve: curve.clone(),
+                support: support.clone(),
+                height,
+                forward,
+            }));
         }
     }
     Ok(None)
@@ -91,7 +118,7 @@ pub(super) fn section(
     id: CurveId,
     dec: &mut Decider,
 ) -> Result<Option<BSplineCurve>, Refusal> {
-    Ok(section_data(geom, id, dec)?.map(|(curve, _)| curve))
+    Ok(section_data(geom, id, dec)?.map(|section| section.curve))
 }
 
 pub(super) use pair::meetings;
@@ -299,7 +326,7 @@ fn meetings_along(
     equation: &RealPoly,
     curve: &BSplineCurve,
     dec: &mut Decider,
-) -> Result<Option<Vec<(Point3, Contact)>>, Refusal> {
+) -> Result<Option<Vec<Found>>, Refusal> {
     let Some(degree) = equation.total_degree(dec)? else {
         return Ok(None);
     };
@@ -321,18 +348,25 @@ fn meetings_along(
                 "the finite section root multiplicity was not proved",
             )
         })?;
-        found.push((
-            restated(surface, curve.point_at(parameter, dec)?),
-            if order % 2 == 0 {
+        found.push(Found {
+            position: restated(surface, curve.point_at(parameter, dec)?),
+            contact: if order % 2 == 0 {
                 Contact::Tangent
             } else {
                 Contact::Crossing
             },
-        ));
+            at: parameter.clone(),
+        });
     }
     // Every parameter where the curve meets the surface is here, so a point
     // that no other one reaches has one parameter.
-    for (index, (point, _)) in found.iter().enumerate() {
+    for (
+        index,
+        Found {
+            position: point, ..
+        },
+    ) in found.iter().enumerate()
+    {
         let apart = |other: &Point3| {
             [
                 (&point.x, &other.x),
@@ -345,7 +379,7 @@ fn meetings_along(
         if found
             .iter()
             .enumerate()
-            .all(|(other, (at, _))| other == index || apart(at))
+            .all(|(other, at)| other == index || apart(&at.position))
         {
             curve.keep_unique_point(point, &parameters[index], dec);
         }
@@ -357,20 +391,24 @@ fn publish(
     geom: &mut GeomStore,
     id: CurveId,
     surface: SurfaceId,
-    found: Option<Vec<(Point3, Contact)>>,
+    found: Option<Vec<Found>>,
 ) -> CurveSurface {
     let Some(found) = found else {
         return CurveSurface::Contained;
     };
     let hits: Vec<_> = found
         .into_iter()
-        .map(|(position, contact)| CurveHit {
-            point: geom.add_point(PointDef::Meet(Meet {
-                of: MeetOf::CurveSurface(id, surface),
-                position: Position::Closed(position),
-            })),
-            contact,
-        })
+        .map(
+            |Found {
+                 position, contact, ..
+             }| CurveHit {
+                point: geom.add_point(PointDef::Meet(Meet {
+                    of: MeetOf::CurveSurface(id, surface),
+                    position: Position::Closed(position),
+                })),
+                contact,
+            },
+        )
         .collect();
     if hits.is_empty() {
         CurveSurface::Disjoint
@@ -459,9 +497,10 @@ pub(super) fn hits(
     surface: SurfaceId,
     dec: &mut Decider,
 ) -> Result<Option<CurveSurface>, Refusal> {
-    let Some((curve, normal)) = section_data(geom, id, dec)? else {
+    let Some(section) = section_data(geom, id, dec)? else {
         return Ok(None);
     };
+    let (curve, normal) = (&section.curve, section.support.direction());
     match geom.surface(surface).clone() {
         // A curve lies on a global equation or meets it at its roots.
         Surface::Plane(_)
@@ -469,12 +508,15 @@ pub(super) fn hits(
         | Surface::EllipticCylinder(_)
         | Surface::Sphere(_) => {
             let implicit = geom.implicit(surface).expect("a global equation").clone();
-            let equation = along(&implicit, &curve, dec)?;
-            let found = meetings_along(geom.surface(surface), &equation, &curve, dec)?;
+            let equation = along(&implicit, curve, dec)?;
+            let found = meetings_along(geom.surface(surface), &equation, curve, dec)?;
+            for found in found.iter().flatten() {
+                section.keep(&found.position, &found.at, dec);
+            }
             Ok(Some(publish(geom, id, surface, found)))
         }
         Surface::BSpline(SplineSupport::BezierExtrusion(support)) => {
-            if matches_section(&curve, &support, dec)? {
+            if support.section_parameter(curve, dec)?.is_some() {
                 return Ok(Some(CurveSurface::Contained));
             }
             if sign(&normal.cross(support.direction()).norm_squared(), dec)? != Sign::Zero {
@@ -487,46 +529,25 @@ pub(super) fn hits(
             let Some(other) = level_section(&support, curve.control(0), dec)? else {
                 return Ok(Some(CurveSurface::Disjoint));
             };
-            let answer = pair::prove(&curve, &other, &normal, direction, dec)?;
-            match answer {
-                crate::BezierSectionPair::Coincident => Ok(Some(CurveSurface::Contained)),
-                crate::BezierSectionPair::Points(points) => {
-                    let coordinates = curve.span_polynomials(curve.degree(), dec)?;
-                    let derivatives: Vec<_> =
-                        coordinates[..3].iter().map(|p| p.partial(0)).collect();
-                    let mut hits = Vec::new();
-                    for position in points {
-                        let parameter =
-                            curve.unique_parameter_of(&position, dec)?.ok_or_else(|| {
-                                Refusal::new(
-                                    "intersect.bezier-curve-pair",
-                                    "a proved section meeting has no parameter",
-                                )
-                            })?;
-                        let tangent = Vector3::new(
-                            derivatives[0].eval_real(std::slice::from_ref(parameter.value())),
-                            derivatives[1].eval_real(std::slice::from_ref(parameter.value())),
-                            derivatives[2].eval_real(std::slice::from_ref(parameter.value())),
-                        );
-                        let normal = support.normal_at(&position, dec)?;
-                        let contact = if sign(&tangent.dot(&normal), dec)? == Sign::Zero {
-                            Contact::Tangent
-                        } else {
-                            Contact::Crossing
-                        };
-                        let point = geom.add_point(PointDef::Meet(Meet {
-                            of: MeetOf::CurveSurface(id, surface),
-                            position: Position::Closed(position),
-                        }));
-                        hits.push(CurveHit { point, contact });
-                    }
-                    Ok(Some(if hits.is_empty() {
-                        CurveSurface::Disjoint
-                    } else {
-                        CurveSurface::Meets(hits)
-                    }))
-                }
-            }
+            let start = curve.control(0).minus(&support.controls()[0]);
+            let height = start.dot(direction) / direction.norm_squared();
+            let meetings = pair::prove(curve, &other, [normal, direction], dec)?;
+            let found = meetings.map(|meetings| {
+                meetings
+                    .into_iter()
+                    .map(|meeting| {
+                        let [at, there] = meeting.at;
+                        section.keep(&meeting.position, &at, dec);
+                        support.keep_place(&meeting.position, &(there, height.clone()), dec);
+                        Found {
+                            position: meeting.position,
+                            contact: meeting.contact,
+                            at,
+                        }
+                    })
+                    .collect()
+            });
+            Ok(Some(publish(geom, id, surface, found)))
         }
         _ => Err(Refusal::new(
             "intersect.bezier-curve-surface",
@@ -535,37 +556,81 @@ pub(super) fn hits(
     }
 }
 
+/// Leaves the walls that hold a meeting of `curve` and `surface` with its
+/// parameters under another point that is proved to be the same.
+pub(super) fn share_place(
+    geom: &GeomStore,
+    (curve, surface): (CurveId, SurfaceId),
+    [known, other]: [&Point3; 2],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let owners = geom
+        .facts()
+        .facts_about(GeomKey::Curve(curve))
+        .into_iter()
+        .filter_map(|fact| match (fact.kind, fact.a, fact.b) {
+            (FactKind::Incident, GeomKey::Surface(s), _)
+            | (FactKind::Incident, _, GeomKey::Surface(s)) => Some(s),
+            _ => None,
+        });
+    for surface in owners.chain(std::iter::once(surface)) {
+        if let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) = geom.surface(surface)
+            && let Some(place) = wall.kept_place(known, dec)?
+        {
+            wall.keep_place(other, &place, dec);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn line_points(
     geom: &GeomStore,
     id: CurveId,
     line: CurveId,
     dec: &mut Decider,
 ) -> Result<Option<Vec<Point3>>, Refusal> {
-    let Some(curve) = section(geom, id, dec)? else {
+    let Some(section) = section_data(geom, id, dec)? else {
         return Ok(None);
     };
+    let (curve, normal) = (&section.curve, section.support.direction());
     let crate::CurveForm::Line { origin, dir } = crate::curve_form(geom, line, dec)? else {
         return Ok(None);
     };
+    // The section lies in one plane. A line at an angle to it meets it once.
+    let rise = curve.control(0).minus(&origin).dot(normal);
+    let climb = dir.dot(normal);
+    if sign(&climb, dec)? != Sign::Zero {
+        let point = origin.plus(&dir.scaled(&(&rise / &climb)));
+        let kept = match geom.curve(line) {
+            Curve::Ray(ray) => ray.retains(&point, dec)?,
+            _ => true,
+        };
+        let on = kept && curve.unique_parameter_of(&point, dec)?.is_some();
+        return Ok(Some(if on { vec![point] } else { Vec::new() }));
+    }
+    if sign(&rise, dec)? != Sign::Zero {
+        return Ok(Some(Vec::new()));
+    }
     let coordinates = curve.query_span_polynomials(curve.degree(), dec)?;
     let origins = [&origin.x, &origin.y, &origin.z];
     let delta: Vec<_> = (0..3)
         .map(|i| &coordinates[i] - &coordinates[3].scale(origins[i]))
         .collect();
-    let equations = [
-        delta[1].scale(&dir.z) - delta[2].scale(&dir.y),
-        delta[2].scale(&dir.x) - delta[0].scale(&dir.z),
-        delta[0].scale(&dir.y) - delta[1].scale(&dir.x),
-    ];
+    // In the plane, the offset crossed with the line's direction runs along the
+    // plane's normal, so one coordinate of it decides.
+    let largest = [&normal.x, &normal.y, &normal.z]
+        .map(|value| value.approx().mid().abs())
+        .into_iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(axis, _)| axis);
+    let (i, j) = ((largest + 1) % 3, (largest + 2) % 3);
+    let along = [&dir.x, &dir.y, &dir.z];
+    let equation = delta[i].scale(along[j]) - delta[j].scale(along[i]);
     let mut selected = None;
-    for equation in &equations {
-        for (_, coefficient) in equation.terms() {
-            if sign(&coefficient, dec)? != Sign::Zero {
-                selected = Some(equation);
-                break;
-            }
-        }
-        if selected.is_some() {
+    for (_, coefficient) in equation.terms() {
+        if sign(&coefficient, dec)? != Sign::Zero {
+            selected = Some(&equation);
             break;
         }
     }
@@ -595,22 +660,13 @@ pub(super) fn line_points(
     };
     let mut result = Vec::new();
     for parameter in equation.unit_roots(dec)? {
-        let mut on_line = true;
-        for equation in &equations {
-            if sign(&equation.eval_real(std::slice::from_ref(&parameter)), dec)? != Sign::Zero {
-                on_line = false;
-                break;
-            }
+        let point = curve.point_at(&parameter, dec)?;
+        if let Curve::Ray(ray) = geom.curve(line)
+            && !ray.retains(&point, dec)?
+        {
+            continue;
         }
-        if on_line {
-            let point = curve.point_at(&parameter, dec)?;
-            if let Curve::Ray(ray) = geom.curve(line)
-                && !ray.retains(&point, dec)?
-            {
-                continue;
-            }
-            result.push(point);
-        }
+        result.push(point);
     }
     Ok(Some(result))
 }

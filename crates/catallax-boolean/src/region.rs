@@ -1230,7 +1230,12 @@ fn whole_chart(
         GeomKey::Point(point),
         GeomKey::Surface(surface),
     ) || crate::geometry::defined_on_pair_curve(model, surface, point);
-    if !recorded && !defined_on_atlas(model, surface, point) {
+    // A spline wall's chart proves by itself whether it holds the point.
+    let wall = matches!(
+        model.geom().surface(surface),
+        Surface::BSpline(SplineSupport::BezierExtrusion(_))
+    );
+    if !recorded && !wall && !defined_on_atlas(model, surface, point) {
         return Ok(None);
     }
     chart_location(model, face, point, dec)

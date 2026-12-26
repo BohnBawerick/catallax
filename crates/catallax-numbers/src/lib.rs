@@ -107,5 +107,5 @@ pub use rational::Rational;
 pub use real::Real;
 pub use real_poly::RealPoly;
 pub use system::{BoxRoots, IsolatedRoot, PolySystem, RootBox};
-pub use unit_roots::UnitRoot;
+pub use unit_roots::{UnitRoot, UnitRoots};
 pub use watch::Watch;

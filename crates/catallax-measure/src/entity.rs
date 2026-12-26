@@ -12,6 +12,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 mod axis;
 mod critical;
 mod gap;
+mod prisms;
 
 /// One end of an entity-pair readout.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -64,6 +65,9 @@ pub(crate) fn solids(
 ) -> Answered<Enclosure> {
     accuracy.validate();
     dec.check_deadline()?;
+    if let Some(answer) = prisms::gap(model, [a, b], accuracy, dec)? {
+        return Ok(answer);
+    }
     gap::solids(model, a, b, accuracy, dec)
 }
 

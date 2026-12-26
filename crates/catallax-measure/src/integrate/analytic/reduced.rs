@@ -9,6 +9,9 @@ use super::{Analytic, Node, Program};
 fn value(value: &Real, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
     match value.as_rational() {
         Some(value) => Ok(Some(value)),
+        // Where two curves cross at the root of a high polynomial, asking costs
+        // far more than the integral does with the root left in it.
+        None if value.beyond_radicals() => Ok(None),
         None => dec.rational_value(value),
     }
 }
@@ -107,6 +110,8 @@ fn curve(curve: &Curve, dec: &mut Decider) -> Result<Option<Curve>, Refusal> {
 pub(crate) struct Reduced {
     curve: Option<Curve>,
     ends: [Point3; 2],
+    /// Whether the ends are already recorded on the curve.
+    held: bool,
     rational: Option<[RPoint3; 2]>,
     placed: Option<Option<Placed>>,
 }
@@ -116,12 +121,14 @@ impl Reduced {
         source: &Curve,
         from: &Point3,
         to: &Point3,
+        held: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let rational = point(from, dec)?.zip(point(to, dec)?);
         Ok(Self {
             curve: curve(source, dec)?,
             ends: [from.clone(), to.clone()],
+            held,
             rational: rational.map(|(from, to)| [from, to]),
             placed: None,
         })
@@ -154,7 +161,7 @@ impl Program {
         }
         if arc.placed.is_none() {
             let [from, to] = &arc.ends;
-            arc.placed = Some(Placed::new(curve, from, to, dec)?);
+            arc.placed = Some(Placed::new(curve, [from, to], arc.held, dec)?);
         }
         let placed = arc.placed.as_ref().expect("just set");
         Ok(placed

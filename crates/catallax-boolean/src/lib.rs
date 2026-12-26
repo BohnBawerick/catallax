@@ -41,6 +41,7 @@ mod probed_region;
 mod project;
 mod region;
 mod sewing;
+mod shared_walls;
 mod sheet;
 mod spline_fillet;
 mod split;
@@ -217,7 +218,7 @@ fn boolean_impl(
     op: BoolOp,
     dec: &mut Decider,
     merge: bool,
-    history: Option<&mut SubtractionHistory>,
+    mut history: Option<&mut SubtractionHistory>,
 ) -> Result<BooleanAnswer, BooleanRefusal> {
     if [a, b]
         .iter()
@@ -275,7 +276,33 @@ fn boolean_impl(
     // A history would name the merged copy's faces, so no caller asks for both.
     debug_assert!(!(merge && history.is_some()));
     let b = merged.unwrap_or(b);
-    combine(model, a, b, op, dec, history).map(with_search)
+    let shared = share_walls(model, [a, b], dec)?;
+    let [a, b] = shared.as_ref().map_or([a, b], |shared| shared.bodies);
+    let answer = combine(model, a, b, op, dec, history.as_deref_mut()).map(with_search)?;
+    if let (Some(shared), Some(history)) = (shared, history) {
+        for source in history.faces.values_mut().flatten() {
+            *source = shared.faces.get(source).copied().unwrap_or(*source);
+        }
+        for source in history.edges.values_mut().flatten() {
+            *source = shared.edges.get(source).copied().unwrap_or(*source);
+        }
+    }
+    Ok(answer)
+}
+
+/// Both operands with one carrier for the walls that stand on one curve.
+fn share_walls(
+    model: &mut Model,
+    bodies: [BodyId; 2],
+    dec: &mut Decider,
+) -> Result<Option<shared_walls::Shared>, BooleanRefusal> {
+    if bodies[0] == bodies[1] {
+        return Ok(None);
+    }
+    shared_walls::share(model, bodies, dec).map_err(|refusal| BooleanRefusal {
+        stage: Stage::Intersect,
+        refusal,
+    })
 }
 
 fn combine(

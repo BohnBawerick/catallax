@@ -1,196 +1,77 @@
-use super::{equal, section_data, sign};
-use crate::BezierSectionPair;
+//! Meetings of two finite sections of polynomial extrusions, and of the walls
+//! that stand on them. One plane holds both profiles, or each is cut by the
+//! other's plane.
+
+use super::{along, meetings_along, section_data, sign};
+use crate::plane_spans::{PlanePoint, SpanMeetings, change_of_parameter, span_meetings};
+use crate::{BezierSectionPair, Contact};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
-use catallax_shapes::{BSplineCurve, CurveId, GeomStore, Point3, Vector3};
+use catallax_shapes::{
+    BSplineCurve, BezierExtrusion, CurveId, GeomStore, Plane, Point3, Surface, Vector3,
+};
 
-fn unsupported(detail: &'static str) -> Refusal {
-    Refusal::new("intersect.bezier-curve-pair", detail)
-}
-
-#[derive(Clone)]
-struct Span {
-    controls: Vec<Point3>,
-    domain: [Rational; 2],
-}
-impl Span {
-    fn whole(curve: &BSplineCurve) -> Self {
-        Self {
-            controls: (0..curve.control_count())
-                .map(|i| curve.control(i).clone())
-                .collect(),
-            domain: [Rational::zero(), Rational::one()],
-        }
+fn number(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> {
+    if let Some(value) = value.plain_rational() {
+        return Ok(value);
     }
-    fn endpoints(&self) -> [&Point3; 2] {
-        [&self.controls[0], self.controls.last().unwrap()]
-    }
-    fn split(&self) -> [Self; 2] {
-        let mut row = self.controls.clone();
-        let mut left = vec![row[0].clone()];
-        let mut right = vec![row.last().unwrap().clone()];
-        let half = Real::from(Rational::parse("1/2").unwrap());
-        for count in (1..row.len()).rev() {
-            for i in 0..count {
-                row[i] = row[i].plus(&row[i + 1].minus(&row[i]).scaled(&half));
-            }
-            left.push(row[0].clone());
-            right.push(row[count - 1].clone());
-        }
-        right.reverse();
-        let mid = (&self.domain[0] + &self.domain[1]) / Rational::from_i64(2);
-        [
-            Self {
-                controls: left,
-                domain: [self.domain[0].clone(), mid.clone()],
-            },
-            Self {
-                controls: right,
-                domain: [mid, self.domain[1].clone()],
-            },
-        ]
-    }
+    dec.rational_value(value)?.ok_or_else(|| {
+        Refusal::new(
+            "intersect.bezier-frame",
+            "two polynomial profiles have no common frame with rational coordinates",
+        )
+    })
 }
 
-fn projection(point: &Point3, axis: &Vector3) -> Real {
-    Vector3::new(point.x.clone(), point.y.clone(), point.z.clone()).dot(axis)
-}
-fn bounds(span: &Span, axis: &Vector3, dec: &mut Decider) -> Result<(Real, Real), Refusal> {
-    let mut lo = projection(&span.controls[0], axis);
-    let mut hi = lo.clone();
-    for point in &span.controls[1..] {
-        let value = projection(point, axis);
-        if sign(&(&value - &lo), dec)? == Sign::Negative {
-            lo = value.clone();
-        }
-        if sign(&(&value - &hi), dec)? == Sign::Positive {
-            hi = value;
-        }
-    }
-    Ok((lo, hi))
-}
-fn allowed(point: &Point3, shared: &[Point3], dec: &mut Decider) -> Result<bool, Refusal> {
-    for other in shared {
-        if equal(point, other, dec)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-fn flat(span: &Span, axis: &Vector3, cut: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
-    for point in &span.controls {
-        if sign(&(&projection(point, axis) - cut), dec)? != Sign::Zero {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-// Positive Bernstein weights keep a nonconstant projection off its supporting
-// plane in the open span. Only endpoint contacts remain on that plane.
-fn contact(
-    spans: [&Span; 2],
-    curves: [&BSplineCurve; 2],
-    axis: &Vector3,
-    cut: &Real,
-    shared: &[Point3],
+/// Two sets of points as seen along a direction, and whether a turn seen in
+/// these coordinates is one about the direction. Places along the direction do
+/// not show, so profiles at different heights may be compared.
+///
+/// Rational points are carried along the direction to a coordinate plane. Any
+/// others are measured from the first profile's start along its chord and
+/// square to it: a rigid motion changes neither product, so they are the
+/// numbers the profile was drawn with.
+pub(crate) fn seen_along(
+    direction: &Vector3,
+    sets: [&[Point3]; 2],
     dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let is_flat = [
-        flat(spans[0], axis, cut, dec)?,
-        flat(spans[1], axis, cut, dec)?,
-    ];
-    if is_flat == [true, true] {
-        return Ok(false);
+) -> Result<([Vec<PlanePoint>; 2], bool), Refusal> {
+    let rational: Option<Vec<Vec<_>>> = sets
+        .iter()
+        .map(|set| set.iter().map(Point3::as_rational).collect())
+        .collect();
+    if let (Some(sets), Some(d)) = (rational, direction.as_rational()) {
+        let d = [d.x, d.y, d.z];
+        let k = (0..3)
+            .max_by(|&i, &j| d[i].abs().cmp(&d[j].abs()))
+            .expect("three axes");
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        let slopes = [&d[i] / &d[k], &d[j] / &d[k]];
+        let mut sets = sets.into_iter().map(|set| {
+            set.into_iter()
+                .map(|p| {
+                    let p = [p.x, p.y, p.z];
+                    [&p[i] - &(&p[k] * &slopes[0]), &p[j] - &(&p[k] * &slopes[1])]
+                })
+                .collect()
+        });
+        let both = [sets.next().expect("two"), sets.next().expect("two")];
+        return Ok((both, d[k].sign() == Sign::Positive));
     }
-    if is_flat[0] || is_flat[1] {
-        let f = usize::from(is_flat[1]);
-        let curved = 1 - f;
-        for point in spans[curved].endpoints() {
-            if sign(&(&projection(point, axis) - cut), dec)? != Sign::Zero
-                || allowed(point, shared, dec)?
-            {
-                continue;
-            }
-            if let Some(parameter) = curves[f].unique_parameter_of(point, dec)? {
-                let value = parameter.value();
-                if sign(&(value - &Real::from(spans[f].domain[0].clone())), dec)? != Sign::Negative
-                    && sign(&(&Real::from(spans[f].domain[1].clone()) - value), dec)?
-                        != Sign::Negative
-                {
-                    return Err(unsupported(
-                        "finite Bezier sections meet away from shared original endpoints",
-                    ));
-                }
-            }
-        }
-        return Ok(true);
-    }
-    for point in spans[0].endpoints() {
-        if sign(&(&projection(point, axis) - cut), dec)? != Sign::Zero {
-            continue;
-        }
-        for other in spans[1].endpoints() {
-            if equal(point, other, dec)? && !allowed(point, shared, dec)? {
-                return Err(unsupported(
-                    "finite Bezier sections meet away from shared original endpoints",
-                ));
-            }
-        }
-    }
-    Ok(true)
-}
-
-fn separated(
-    spans: [&Span; 2],
-    curves: [&BSplineCurve; 2],
-    normals: [&Vector3; 2],
-    shared: &[Point3],
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let mut axes = vec![
-        Vector3::new(Real::one(), Real::zero(), Real::zero()),
-        Vector3::new(Real::zero(), Real::one(), Real::zero()),
-        Vector3::new(Real::zero(), Real::zero(), Real::one()),
-        normals[0].clone(),
-        normals[1].clone(),
-    ];
-    let edges: [Vec<Vector3>; 2] = spans.map(|span| {
-        let mut result = Vec::new();
-        for i in 0..span.controls.len() {
-            for j in i + 1..span.controls.len() {
-                result.push(span.controls[j].minus(&span.controls[i]));
-            }
-        }
-        result
-    });
-    for edge in edges.iter().flatten() {
-        for normal in normals {
-            axes.push(normal.cross(edge));
-        }
-    }
-    for a in &edges[0] {
-        for b in &edges[1] {
-            axes.push(a.cross(b));
-        }
-    }
-    for axis in axes {
-        if sign(&axis.norm_squared(), dec)? == Sign::Zero {
-            continue;
-        }
-        let (a_lo, a_hi) = bounds(spans[0], &axis, dec)?;
-        let (b_lo, b_hi) = bounds(spans[1], &axis, dec)?;
-        let ab = sign(&(&a_hi - &b_lo), dec)?;
-        let ba = sign(&(&b_hi - &a_lo), dec)?;
-        if ab == Sign::Negative || ba == Sign::Negative {
-            return Ok(true);
-        }
-        if ab == Sign::Zero && contact(spans, curves, &axis, &a_hi, shared, dec)?
-            || ba == Sign::Zero && contact(spans, curves, &axis, &a_lo, shared, dec)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let start = &sets[0][0];
+    let chord = sets[0][sets[0].len() - 1].minus(start);
+    let across = direction.cross(&chord);
+    let mut place = |set: &[Point3]| -> Result<Vec<PlanePoint>, Refusal> {
+        set.iter()
+            .map(|p| {
+                let offset = p.minus(start);
+                Ok([
+                    number(&offset.dot(&chord), dec)?,
+                    number(&offset.dot(&across), dec)?,
+                ])
+            })
+            .collect()
+    };
+    Ok(([place(sets[0])?, place(sets[1])?], true))
 }
 
 pub(crate) fn meetings(
@@ -199,81 +80,162 @@ pub(crate) fn meetings(
     b: CurveId,
     dec: &mut Decider,
 ) -> Result<Option<BezierSectionPair>, Refusal> {
-    let Some((first, normal_a)) = section_data(geom, a, dec)? else {
+    let Some(first) = section_data(geom, a, dec)? else {
         return Ok(None);
     };
-    let Some((second, normal_b)) = section_data(geom, b, dec)? else {
+    let Some(second) = section_data(geom, b, dec)? else {
         return Ok(None);
     };
-    prove(&first, &second, &normal_a, &normal_b, dec).map(Some)
+    let normals = [first.support.direction(), second.support.direction()];
+    let Some(meetings) = prove(&first.curve, &second.curve, normals, dec)? else {
+        return Ok(Some(BezierSectionPair::Coincident));
+    };
+    let mut points = Vec::with_capacity(meetings.len());
+    for Meeting {
+        position,
+        contact,
+        at,
+    } in meetings
+    {
+        for (section, at) in [&first, &second].into_iter().zip(&at) {
+            section.keep(&position, at, dec);
+        }
+        points.push((position, contact));
+    }
+    Ok(Some(BezierSectionPair::Points(points)))
 }
 
+fn controls(curve: &BSplineCurve) -> Vec<Point3> {
+    curve.controls().cloned().collect()
+}
+
+/// One common point of two sections, with its parameter on each.
+pub(super) struct Meeting {
+    pub position: Point3,
+    pub contact: Contact,
+    pub at: [Real; 2],
+}
+
+/// Every meeting of two sections with these normals, or `None` for sections
+/// that are the same.
 pub(super) fn prove(
     first: &BSplineCurve,
     second: &BSplineCurve,
-    normal_a: &Vector3,
-    normal_b: &Vector3,
+    normals: [&Vector3; 2],
     dec: &mut Decider,
-) -> Result<BezierSectionPair, Refusal> {
-    let before = dec.stats().coincident_separation;
-    let a = Span::whole(first);
-    let b = Span::whole(second);
-    if a.controls.len() == b.controls.len() {
-        for reverse in [false, true] {
-            let mut same = true;
-            for (i, control) in a.controls.iter().enumerate() {
-                let j = if reverse { b.controls.len() - 1 - i } else { i };
-                if !equal(control, &b.controls[j], dec)? {
-                    same = false;
-                    break;
-                }
-            }
-            if same {
-                return Ok(BezierSectionPair::Coincident);
+) -> Result<Option<Vec<Meeting>>, Refusal> {
+    let plane = Surface::Plane(Plane {
+        origin: second.control(0).clone(),
+        normal: normals[1].clone(),
+        ref_dir: second
+            .control(second.control_count() - 1)
+            .minus(second.control(0)),
+    });
+    let equation = plane.implicit().expect("a plane has an equation");
+    if sign(&normals[0].cross(normals[1]).norm_squared(), dec)? != Sign::Zero {
+        // Curved profiles lie in one plane each, so the first meets the
+        // second's plane in points.
+        let height = along(&equation, first, dec)?;
+        let found = meetings_along(&plane, &height, first, dec)?.ok_or_else(|| {
+            Refusal::new(
+                "intersect.bezier-curve-pair",
+                "a curved section lies in two planes",
+            )
+        })?;
+        let mut points = Vec::new();
+        for found in found {
+            if let Some(there) = second.unique_parameter_of(&found.position, dec)? {
+                points.push(Meeting {
+                    at: [found.at, there.value().clone()],
+                    position: found.position,
+                    contact: found.contact,
+                });
             }
         }
+        return Ok(Some(points));
     }
-    let mut shared = Vec::new();
-    for point in a.endpoints() {
-        for other in b.endpoints() {
-            if equal(point, other, dec)? && !allowed(point, &shared, dec)? {
-                shared.push(point.clone());
-            }
-        }
+    let apart = first.control(0).minus(second.control(0)).dot(normals[1]);
+    if sign(&apart, dec)? != Sign::Zero {
+        return Ok(Some(Vec::new()));
     }
-    let mut pending = vec![(a, b, 0)];
-    let mut cells = 0;
-    while let Some((a, b, depth)) = pending.pop() {
-        dec.check_deadline()?;
-        if separated(
-            [&a, &b],
-            [first, second],
-            [normal_a, normal_b],
-            &shared,
-            dec,
-        )? {
-            continue;
-        }
-        cells += 1;
-        if cells > 4096 || depth >= 48 {
-            return Err(unsupported(
-                "control hull subdivision did not prove complete finite Bezier meetings",
-            ));
-        }
-        if depth % 2 == 0 {
-            let [left, right] = a.split();
-            pending.push((right, b.clone(), depth + 1));
-            pending.push((left, b, depth + 1));
+    let (first_controls, second_controls) = (controls(first), controls(second));
+    let ([a, b], _) = seen_along(normals[1], [&first_controls, &second_controls], dec)?;
+    let SpanMeetings { stretch, points } = span_meetings(&a, &b, dec)?;
+    if let Some(stretch) = stretch {
+        let whole = |ends: &[Rational; 2]| {
+            let unit = [Rational::zero(), Rational::one()];
+            unit.iter().all(|end| ends.contains(end))
+        };
+        return if stretch.iter().all(whole) {
+            Ok(None)
         } else {
-            let [left, right] = b.split();
-            pending.push((a.clone(), right, depth + 1));
-            pending.push((a, left, depth + 1));
-        }
+            Err(Refusal::new(
+                "intersect.bezier-curve-overlap",
+                "two sections run along part of one curve",
+            ))
+        };
     }
-    if dec.stats().coincident_separation != before {
-        return Err(unsupported(
-            "finite Bezier meetings need exact incidence without a separation-bound zero",
-        ));
+    let mut found = Vec::with_capacity(points.len());
+    for meeting in points {
+        found.push(Meeting {
+            position: placed([first, second], &meeting.at, dec)?,
+            contact: meeting.contact,
+            at: meeting.at,
+        });
     }
-    Ok(BezierSectionPair::Points(shared))
+    Ok(Some(found))
+}
+
+/// The point at a proved parameter of the first curve, known to both curves by
+/// their own parameters. Neither passes a point twice.
+fn placed(
+    curves: [&BSplineCurve; 2],
+    at: &[Real; 2],
+    dec: &mut Decider,
+) -> Result<Point3, Refusal> {
+    // A rational parameter on either curve gives the plainest point.
+    let plain = usize::from(at[0].rational_ref().is_none() && at[1].rational_ref().is_some());
+    let point = curves[plain].point_at(&at[plain], dec)?;
+    for (curve, at) in curves.into_iter().zip(at) {
+        curve.keep_unique_point(&point, at, dec);
+    }
+    Ok(point)
+}
+
+/// How one wall's own coordinates give another's, for two walls that stand on
+/// one curve. A place at `u` along the first profile and `v` up the first wall
+/// is at `along[0] u + along[1]` and `up[0] v + up[1]` on the second, inside
+/// that wall or beyond it.
+#[derive(Clone, Debug)]
+pub struct WallChange {
+    /// Rate and start along the profile.
+    pub along: [Rational; 2],
+    /// Rate and start along the extrusion.
+    pub up: [Rational; 2],
+}
+
+/// The change between two walls whose profiles, seen along one direction, are
+/// pieces of one polynomial curve. `None` for any others.
+pub fn wall_change(
+    first: &BezierExtrusion,
+    second: &BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<Option<WallChange>, Refusal> {
+    let (up, other) = (first.direction(), second.direction());
+    if sign(&up.cross(other).norm_squared(), dec)? != Sign::Zero {
+        return Ok(None);
+    }
+    let (sets, _) = seen_along(up, [first.controls(), second.controls()], dec)?;
+    let Some(along) = change_of_parameter(&sets[0], &sets[1]) else {
+        return Ok(None);
+    };
+    let square = other.norm_squared();
+    let start = first.controls()[0].minus(&second.controls()[0]).dot(other);
+    Ok(Some(WallChange {
+        along,
+        up: [
+            number(&(&up.dot(other) / &square), dec)?,
+            number(&(&start / &square), dec)?,
+        ],
+    }))
 }

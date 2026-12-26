@@ -6,7 +6,8 @@ use super::{
 };
 use crate::{Isometry, Point3, Pose, math};
 use catallax_numbers::{
-    Ball, Decider, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof,
+    Ball, Decider, Interval, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign,
+    ZeroProof,
 };
 use std::sync::Arc;
 
@@ -1304,7 +1305,91 @@ impl BSplineCurve {
                 value,
             }));
         }
+        if !rational
+            && self.kept_parameter(point, dec)?.is_none()
+            && self.transport().is_none()
+            && let Some((span, value)) = self.inverted(point, dec)?
+        {
+            self.keep_unique_parameter(point, span, &value, dec);
+            return Ok(Some(SplineCurveParameter {
+                curve: self,
+                span,
+                value,
+            }));
+        }
         self.unique_parameter_of(point, dec)
+    }
+    /// The parameter of a point known to lie on a curve of one quadratic or
+    /// cubic span, as a quotient of its coordinates (Sederberg, Anderson and
+    /// Goldman, "Implicit representation of parametric curves and surfaces",
+    /// 1984). Two coordinate equations share the root `t`, so their Bezout
+    /// matrix sends `(1, t, t^2)` to zero, and its rows give `t` wherever
+    /// they leave one direction only. Then the curve is there once. `None`
+    /// where no pair of coordinates does, such as at a double point.
+    fn inverted(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<(usize, Real)>, Refusal> {
+        let degree = self.degree();
+        let mut spans = self.spans();
+        let (Some((span, interval)), None) = (spans.next(), spans.next()) else {
+            return Ok(None);
+        };
+        if !(2..=3).contains(&degree) {
+            return Ok(None);
+        }
+        let bits = 128.min(dec.policy().max_precision_bits);
+        let coordinates = self.query_span_polynomials(span, dec)?;
+        let targets = [&point.x, &point.y, &point.z];
+        let offsets: [Vec<Real>; 3] = std::array::from_fn(|axis| {
+            let equation = &coordinates[axis] - &coordinates[3].scale(targets[axis]);
+            let mut row = vec![Real::zero(); degree + 1];
+            for (monomial, value) in equation.terms() {
+                row[monomial.degree() as usize] = value.clone();
+            }
+            row
+        });
+        let mut best: Option<(Rational, Real, Real)> = None;
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let (p, q) = (&offsets[i], &offsets[j]);
+            let entry = |row: usize, column: usize| {
+                (0..=row.min(degree - 1 - column)).fold(Real::zero(), |sum, k| {
+                    let (high, low) = (column + 1 + k, row - k);
+                    sum + (&p[high] * &q[low] - &p[low] * &q[high])
+                })
+            };
+            let rows: Vec<Vec<Real>> = (0..degree)
+                .map(|row| (0..degree).map(|column| entry(row, column)).collect())
+                .collect();
+            let quotients: Vec<(Real, Real)> = if degree == 2 {
+                rows.iter().map(|row| (-&row[0], row[1].clone())).collect()
+            } else {
+                [(0, 1), (1, 2), (2, 0)]
+                    .map(|(a, b)| {
+                        let (u, v) = (&rows[a], &rows[b]);
+                        (&u[2] * &v[0] - &u[0] * &v[2], &u[1] * &v[2] - &u[2] * &v[1])
+                    })
+                    .into()
+            };
+            for (over, under) in quotients {
+                dec.check_deadline()?;
+                let ball = dec.ball_at(&under, bits)?;
+                let clear = ball.lo().max(-ball.hi());
+                if clear.sign() == Sign::Positive
+                    && best.as_ref().is_none_or(|(least, ..)| *least < clear)
+                {
+                    best = Some((clear, over, under));
+                }
+            }
+        }
+        let Some((_, over, under)) = best else {
+            return Ok(None);
+        };
+        let value = &over / &under;
+        // An end belongs to the caller's exact comparison.
+        let at = dec.ball_at(&value, bits)?;
+        Ok((at.lo() > *interval[0] && at.hi() < *interval[1]).then_some((span, value)))
     }
     /// A proved parameter of the point, as a root of a rational polynomial where
     /// [`Self::only_root`] gives one. Every question about the parameter then
@@ -1388,6 +1473,24 @@ impl BSplineCurve {
         }
         Ok(only)
     }
+    /// Whether hardware boxes already hold a point off the curve's control
+    /// hull. It costs no work and proves nothing otherwise.
+    fn plainly_misses(&self, point: &Point3) -> bool {
+        let mut hull: Option<[Interval; 3]> = None;
+        for control in self.controls() {
+            let next = [&control.x, &control.y, &control.z].map(Real::approx);
+            hull = Some(match hull {
+                None => next,
+                Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
+            });
+        }
+        let point = [&point.x, &point.y, &point.z].map(Real::approx);
+        hull.is_some_and(|hull| {
+            hull.iter()
+                .zip(&point)
+                .any(|(hull, at)| at.hi() < hull.lo() || hull.hi() < at.lo())
+        })
+    }
     /// Whether a span's control hull has a coordinate range clear of a point.
     fn hull_misses(
         &self,
@@ -1427,6 +1530,9 @@ impl BSplineCurve {
                 span,
                 value,
             }));
+        }
+        if self.plainly_misses(point) {
+            return Ok(None);
         }
         if let Some(transport) = self.transport() {
             return Ok(transport

@@ -370,7 +370,7 @@ impl Geometry {
                     Ok(Real::from(hi.clone()))
                 } else {
                     Ok(spline
-                        .unique_parameter_of(&position, dec)?
+                        .parameter_on(&position, dec)?
                         .ok_or_else(|| number::budget("spline trim endpoint has no parameter"))?
                         .value()
                         .clone())

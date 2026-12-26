@@ -21,6 +21,7 @@ use std::{
 mod algebraic_solve;
 mod arc;
 mod bezier_curve;
+pub use bezier_curve::pair::{WallChange, wall_change};
 mod chart;
 mod fillet_cut;
 mod hits;
@@ -28,6 +29,8 @@ mod math;
 /// Finite numerical ray meetings checked against original patch definitions.
 pub mod numerical_ray;
 mod pair;
+/// Every place where two plane polynomial spans meet.
+pub mod plane_spans;
 mod query;
 mod solve;
 mod span_hull;
@@ -726,17 +729,30 @@ pub fn bezier_section_ray_points(
     }
 }
 
+/// Leaves the spline walls that hold a meeting of a curve and a surface with its
+/// parameters under another point that is proved to be the same.
+#[doc(hidden)]
+pub fn share_wall_place(
+    geom: &GeomStore,
+    meeting: (CurveId, SurfaceId),
+    points: [&Point3; 2],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    bezier_curve::share_place(geom, meeting, points, dec)
+}
+
 /// Complete meetings of two checked finite Bezier sections.
 #[derive(Clone, Debug)]
 pub enum BezierSectionPair {
     /// The complete finite point sets coincide.
     Coincident,
-    /// All shared endpoints after exact control-hull separation of the interiors.
-    Points(Vec<Point3>),
+    /// Every common point, and whether the curves cross there. For sections in
+    /// two planes it is whether the first crosses the second's plane.
+    Points(Vec<(Point3, Contact)>),
 }
 
-/// Proves coincidence or separation except at shared endpoints. Interior
-/// intersections and exhausted subdivision proofs are refused by name.
+/// Every meeting of two finite sections, or that they are the same. Sections
+/// that run along part of one curve are refused by name.
 /// Returns `None` unless both curves have checked extrusion-section ownership.
 pub fn bezier_section_meetings(
     geom: &GeomStore,

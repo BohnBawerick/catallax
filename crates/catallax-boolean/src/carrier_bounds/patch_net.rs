@@ -48,13 +48,16 @@ fn apart(a: &Box3, b: &Box3) -> bool {
 }
 
 impl Net {
-    /// The net of a rational patch support of one span with finite controls
-    /// and strictly positive weights.
+    /// The net of a rational patch or a Bezier extrusion of one span with
+    /// finite controls and strictly positive weights.
     pub(crate) fn of(surface: &Surface) -> Option<Self> {
-        let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
-            return None;
-        };
-        Self::of_patch(patch)
+        match surface {
+            Surface::BSpline(SplineSupport::RationalPatch(patch)) => Self::of_patch(patch),
+            Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
+                Self::of_carrier(wall.carrier())
+            }
+            _ => None,
+        }
     }
 
     /// The nets of every chart of a rational atlas support, when each chart
@@ -75,14 +78,8 @@ impl Net {
     /// [`Net::of`].
     pub(crate) fn all_of(surface: &Surface) -> Option<Vec<Self>> {
         match surface {
-            Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
-                Some(vec![Self::of_patch(patch)?])
-            }
             Surface::BSpline(SplineSupport::RationalAtlas(_)) => Self::of_atlas(surface),
-            Surface::BSpline(SplineSupport::BezierExtrusion(extrusion)) => {
-                Some(vec![Self::of_carrier(extrusion.carrier())?])
-            }
-            _ => None,
+            _ => Some(vec![Self::of(surface)?]),
         }
     }
 
@@ -153,7 +150,7 @@ impl Net {
     }
 
     /// The box of the control points, which holds the patch.
-    fn bounds(&self) -> Option<Box3> {
+    pub(crate) fn bounds(&self) -> Option<Box3> {
         let mut result: Option<Box3> = None;
         for control in &self.controls {
             let next = [

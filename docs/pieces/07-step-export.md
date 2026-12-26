@@ -13,6 +13,7 @@ Extend the geometry mapping as follows:
 | Exact support | Export representation |
 | --- | --- |
 | Elliptic cylinder | `SURFACE_OF_LINEAR_EXTRUSION` of the transverse `ELLIPSE` in piece 2's frame, with extrusion vector along its unit axis; retain the actual face trims |
+| Extruded polynomial span | `B_SPLINE_SURFACE_WITH_KNOTS` of the span's degree by one, over `[0,1]` by the written sweep length; edges across the sweep are the parts of their own polynomials, edges along it stay `LINE`, and each carries its place on the wall |
 | Parabola | `PARABOLA` at the vertex, reference along the opening axis, with focal distance `focal` |
 | One hyperbola branch | `HYPERBOLA` with semi-axis `sqrt(transverse_sq)` and semi-imaginary-axis `sqrt(conjugate_sq)`; orient the placement to select the stored branch and preserve the edge's natural direction |
 
@@ -564,7 +565,7 @@ The returned `StepReport` counts what the file holds: `solids` (items of `#16` o
 | Code | When |
 | --- | --- |
 | `step.not-solid` | a body's kind is neither `Solid` nor `Empty` (piece 3 has no such kind yet, so no test reaches it) |
-| `step.unsupported-geometry` | a surface or curve form this piece cannot write (none today; the enums are non-exhaustive) |
+| `step.unsupported-geometry` | a surface or curve form this piece cannot write; the detail names the face and the step that made it. An edge of an extruded spline wall that is neither along the sweep nor the wall's own span moved along it is one |
 | `step.io-error` | writing to `out` failed |
 | `step.sub-tolerance-edge` | a straight edge at or below the 1e-7 mm reader floor remains after certified export repairs, or a subdivision collapse fails the topology check |
 | `step.budget-exhausted` | the budget allowed no proven bound on a value or spline fit the file needs, or no enclosure narrow enough to write a number within one unit in its last written place |

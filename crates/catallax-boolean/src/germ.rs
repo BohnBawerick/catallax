@@ -566,6 +566,20 @@ pub(crate) fn surface_germ(
 ) -> Result<Germ, Refusal> {
     let s = model.geom().surface(surface);
     let p = model.geom().position(point);
+    if let catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(
+        wall,
+    )) = s
+    {
+        let curvature = wall.normal_acceleration_on(&p, &tangent, dec)?;
+        return Ok(Germ {
+            key,
+            tangent,
+            curvature,
+            source: Source::Surface(surface),
+            point,
+            pending: false,
+        });
+    }
     let normal = s.gradient(&p).ok_or_else(|| {
         refusal(
             "boolean.parametric-query",

@@ -1511,7 +1511,7 @@ fn embed(
                             let p = model
                                 .geom()
                                 .position(model.vertex(vertex_ids[vertex]).point);
-                            let at = spline.unique_parameter_of(&p, dec)?.ok_or_else(|| {
+                            let at = spline.parameter_on(&p, dec)?.ok_or_else(|| {
                                 Refusal::new(
                                     "features.numerical-embedding-gap",
                                     "a vertex has no finite spline parameter",

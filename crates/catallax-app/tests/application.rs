@@ -100,9 +100,11 @@ fn rounded_base_flange_default_build_keeps_the_inner_joint_pick_edge() {
     assert!(model.check(result).is_empty());
     let vertices = model.vertices_of_body(result);
     let mut dec = Decider::default();
+    // The base is 10 high. Its round corners' supports pass through the flange's
+    // edges at z = 62, and nothing of the base is there to cut them.
     for x in [-60, 60] {
         assert!(
-            vertices.iter().any(|&vertex| {
+            !vertices.iter().any(|&vertex| {
                 let point = model.geom().position(model.vertex(vertex).point);
                 [point.x, point.y, point.z]
                     .into_iter()
@@ -114,7 +116,7 @@ fn rounded_base_flange_default_build_keeps_the_inner_joint_pick_edge() {
                         )
                     })
             }),
-            "the singular carrier cut at ({x}, -37, 62) must split the flange edge"
+            "the flange edge at ({x}, -37, 62) must stay whole"
         );
     }
 }

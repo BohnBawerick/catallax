@@ -448,6 +448,21 @@ fn ray_crossings(
     {
         return Ok(Some(0));
     }
+    // A ray along a wall's generators lies in the wall or passes it by. It
+    // crosses nothing.
+    if let Curve::Line(line) = model.geom().curve(curve)
+        && let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) =
+            model.geom().surface(surface)
+    {
+        let up = wall.direction();
+        let across = line.dir.cross(up).norm_squared();
+        if crate::geometry::sign(&across, dec, "boolean.classify-ambiguous")? == Sign::Zero {
+            let height = &line.origin.minus(&wall.controls()[0]).dot(up) / &up.norm_squared();
+            let foot = line.origin.plus(&up.scaled(&-height));
+            let on = wall.lower_edge().unique_parameter_of(&foot, dec)?.is_some();
+            return Ok((!on).then_some(0));
+        }
+    }
     let answer = if substitute && matches!(model.geom().surface(surface), Surface::Plane(_)) {
         intersect_curve_surface_with_line_parameter(model.geom_mut(), curve, surface, dec)
     } else {
@@ -459,7 +474,9 @@ fn ray_crossings(
         // direction may.
         Err(error)
             if error.code == "shapes.rational-patch-unproven"
-                && error.detail == "the line is tangent to the finite rational patch" =>
+                && error.detail == "the line is tangent to the finite rational patch"
+                || error.code == "intersect.parametric-surface"
+                    && error.detail == "the line is tangent to the finite Bezier patch" =>
         {
             return Ok(None);
         }

@@ -158,6 +158,8 @@ pub fn split_by_sheet(
         ));
     }
     crate::split::exact_operands(model, [target, sheet])?;
+    let [target, sheet] = crate::share_walls(model, [target, sheet], dec)?
+        .map_or([target, sheet], |shared| shared.bodies);
     let mut operand_marks = model.body(target).marks.clone();
     operand_marks.extend(&model.body(sheet).marks);
     let mut report = StageReport::default();

@@ -57,8 +57,8 @@ pub(super) struct Placed {
 impl Placed {
     pub(super) fn new(
         curve: &Curve,
-        from: &Point3,
-        to: &Point3,
+        [from, to]: [&Point3; 2],
+        held: bool,
         dec: &mut Decider,
     ) -> Result<Option<Self>, Refusal> {
         let mut inputs = Vec::with_capacity(6);
@@ -69,7 +69,9 @@ impl Placed {
                 let delta = line.dir.as_rational().unwrap();
                 let offset = [from, to].map(|p| p.minus(&line.origin));
                 for offset in &offset {
-                    if sign(&offset.cross(&line.dir).norm_squared(), dec)? != Some(Sign::Zero) {
+                    if !held
+                        && sign(&offset.cross(&line.dir).norm_squared(), dec)? != Some(Sign::Zero)
+                    {
                         return Ok(None);
                     }
                 }
@@ -126,11 +128,12 @@ impl Placed {
                     std::array::from_fn::<_, 2, _>(|i| q.dot(&uv[i]) / uv[i].norm_squared())
                 });
                 for (q, coordinates) in offset.iter().zip(&coordinates) {
-                    if sign(&q.dot(normal), dec)? != Some(Sign::Zero)
-                        || sign(
-                            &(coordinates[0].square() + coordinates[1].square() - Real::one()),
-                            dec,
-                        )? != Some(Sign::Zero)
+                    if !held
+                        && (sign(&q.dot(normal), dec)? != Some(Sign::Zero)
+                            || sign(
+                                &(coordinates[0].square() + coordinates[1].square() - Real::one()),
+                                dec,
+                            )? != Some(Sign::Zero))
                     {
                         return Ok(None);
                     }
@@ -280,7 +283,8 @@ mod tests {
         for (from, to, multiple) in [(&a, &b, 1), (&b, &a, 3)] {
             let integral = program
                 .analytic_reduced(
-                    &mut super::super::reduced::Reduced::new(&circle, from, to, &mut dec).unwrap(),
+                    &mut super::super::reduced::Reduced::new(&circle, from, to, false, &mut dec)
+                        .unwrap(),
                     &mut dec,
                 )
                 .unwrap()

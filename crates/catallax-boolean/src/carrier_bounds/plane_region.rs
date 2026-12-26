@@ -20,12 +20,11 @@ use catallax_numbers::{Interval, Rational, Real};
 use catallax_shapes::{BSplineCurve, Curve, Point3, PointId, Surface, Vector3};
 use catallax_topology::{FaceId, Loop, Model};
 
-/// Halvings of one Bezier span before the location is given up.
-const DEPTH: u32 = 18;
+/// Halvings of one Bezier span before the location is given up. An arc that
+/// short is no wider than the last places of its own coordinates.
+const DEPTH: u32 = 48;
 /// Arcs one location may hold before it is given up.
 const ARCS: usize = 4096;
-/// Rounds of halving that may separate an edge's two ends on its curve.
-const PLACING: u32 = 12;
 
 /// Homogeneous controls `(x w, y w, z w, w)` of one rational Bezier arc with
 /// strictly positive weights, and how many times it was halved.
@@ -390,7 +389,7 @@ fn curved_pieces(
     let boxed = |at: &[Interval; 4]| -> Box3 { [at[0], at[1], at[2]] };
     // Halve the arcs near each end until each end lies in one run of arcs
     // that faces the query point as a whole, and the two runs are apart.
-    for _ in 0..PLACING {
+    loop {
         let (first, last, kept) = keep(&mut arcs, &mut closed, [&boxed(&start), &boxed(&end)])?;
         if kept {
             let facing = |range: (usize, usize)| {
@@ -411,7 +410,37 @@ fn curved_pieces(
         }
         halve(&mut arcs, first, last)?;
     }
-    None
+}
+
+/// An edge as one piece, where the controls of its whole curve and its own ends
+/// lie in one open half-plane through the query point. That is so of every edge
+/// but the few near the point.
+fn whole_edge(
+    model: &Model,
+    curve: &BSplineCurve,
+    ends: (Option<PointId>, Option<PointId>),
+    query: &Box3,
+    off: impl Fn(&Box3) -> bool,
+) -> Option<Piece> {
+    let (Some(from), Some(to)) = ends else {
+        return None;
+    };
+    if from == to {
+        return None;
+    }
+    let mut net = Vec::with_capacity(curve.control_count() + 2);
+    for (control, weight) in curve.controls().zip(curve.weights()) {
+        let at = point(control);
+        if off(&at) {
+            return None;
+        }
+        let weight = weight.approx();
+        net.push([at[0] * weight, at[1] * weight, at[2] * weight, weight]);
+    }
+    let ends = [from, to].map(|end| homogeneous(&model.geom().position(end)));
+    net.extend(ends);
+    let toward = facing(&[&Arc::new(net)?], query)?;
+    Some(Piece { toward, ends })
 }
 
 /// Whether a homogeneous point lies to the left of the line through `from`
@@ -505,6 +534,13 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
                     }
                 }
                 curve => {
+                    if let Curve::BSpline(curve) = curve
+                        && let Some(piece) = whole_edge(model, curve, ends, &query, off)
+                    {
+                        spline = true;
+                        pieces.push(piece);
+                        continue;
+                    }
                     let (arcs, closed) = chain(curve)?;
                     let leaves = |at: &[Interval; 4]| {
                         let offset = std::array::from_fn(|k| at[k] - origin[k] * at[3]);
@@ -586,10 +622,9 @@ pub(crate) fn clears_path(
     // here only has to be cleared as well.
     if let Some(ends) = ends {
         let ends = ends.map(point);
-        for _ in 0..PLACING {
-            match keep(&mut arcs, &mut closed, ends.each_ref()) {
-                Some((first, last, false)) if halve(&mut arcs, first, last).is_some() => {}
-                _ => break,
+        while let Some((first, last, false)) = keep(&mut arcs, &mut closed, ends.each_ref()) {
+            if halve(&mut arcs, first, last).is_none() {
+                break;
             }
         }
     }

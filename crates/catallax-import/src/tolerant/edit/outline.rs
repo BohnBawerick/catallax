@@ -969,8 +969,27 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         // point. Such a face keeps the one line, a seam that ends at the
         // pole: this kernel's own reader and OpenCASCADE's read it so, and a
         // face in two parts with a corner at the pole was measured wrongly
-        // by the first (a drilled hole of 6.91 mm3 read as 18.65).
-        out.push(first);
+        // by the first (a drilled hole of 6.91 mm3 read as 18.65). The
+        // surface is written turned about its axis so that the line is its
+        // own first line: the face then lies inside the surface's own turn,
+        // where a reader moves nothing of it.
+        let turned = Arc::new(turned_by(&surface, value));
+        let shape = Shape::of(&turned);
+        let paths: Vec<(usize, Flat)> = rows
+            .clone()
+            .zip(&f.loops)
+            .map(|(row, uses)| (row, flat(solid, &turned, f.same, uses, &shape)))
+            .collect();
+        let start = match &*turned {
+            Surface::Patch(patch) => patch.domain()[way][0],
+            _ => 0.0,
+        };
+        let own = crossings(solid, &turned, &paths, &shape, way, start).and_then(|found| {
+            planned(solid, &read, face, &turned, way, start, found)
+                .ok()
+                .flatten()
+        });
+        out.push(own.unwrap_or(first));
     }
     Ok(out)
 }
@@ -1512,7 +1531,8 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
 /// face is cut along when it is written. Nothing of the body is on either
 /// hand of such a line but the one ball, looking one way, so it bounds
 /// nothing, and the faces it parts are one. The one face has the origins of
-/// all of them.
+/// all of them. A seam of another surface goes only where it ends at a pole
+/// and lies in pieces.
 pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
     loop {
         let mut users: Vec<Vec<usize>> = vec![Vec::new(); solid.edges.len()];
@@ -1541,9 +1561,35 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
                 }
                 _ => false,
             };
-            ball.then_some((a.min(b), a.max(b)))
+            if ball {
+                return Some((a.min(b), a.max(b), None));
+            }
+            // A seam of any other surface stays where it is, unless it ends
+            // at a pole and lies in pieces: a boundary of the face meets its
+            // line between its ends. A piece between a boundary and the pole
+            // can be as short as the boundary comes near the pole, and a
+            // reader's repair takes an edge that short away and the way
+            // through the pole with it. Such a face is cut again, along a
+            // line that is clear of its boundaries.
+            if a != b {
+                return None;
+            }
+            let shape = Shape::of(&one.surface);
+            let e = &solid.edges[edge];
+            let at_pole = e
+                .ends
+                .iter()
+                .any(|v| shape.pole_at(solid.vertices[*v].p).is_some());
+            let pieces = (0..solid.edges.len())
+                .filter(|other| {
+                    *other != edge
+                        && users[*other][..] == [a, a]
+                        && *solid.edges[*other].curve == *e.curve
+                })
+                .count();
+            (at_pole && pieces > 0).then_some((a, a, Some(edge)))
         });
-        let Some((a, b)) = found else {
+        let Some((a, b, line)) = found else {
             return Ok(());
         };
         // Every edge the two have on both hands goes with it: a line through
@@ -1552,10 +1598,17 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
             .iter()
             .flat_map(|face| solid.faces[*face].loops.iter().flatten().copied())
             .collect();
+        // A ball's lines all go. Of another surface's, the pieces of the one
+        // seam.
         let kept: Vec<Use> = all
             .iter()
             .copied()
-            .filter(|u| all.iter().filter(|v| v.edge == u.edge).count() < 2)
+            .filter(|u| {
+                let twice = all.iter().filter(|v| v.edge == u.edge).count() > 1;
+                let own =
+                    line.is_none_or(|line| *solid.edges[line].curve == *solid.edges[u.edge].curve);
+                !(twice && own)
+            })
             .collect();
         let given: Vec<usize> = (0..kept.len()).map(|k| (k + 1) % kept.len()).collect();
         let surface = Arc::clone(&solid.faces[a].surface);

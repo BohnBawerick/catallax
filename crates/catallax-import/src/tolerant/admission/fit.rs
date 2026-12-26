@@ -2100,7 +2100,9 @@ pub(super) fn check_recorded_body(
                                         ));
                                     }
                                 }
-                                as_written.push(as_file);
+                                // The copy as the file wrote it, on the side
+                                // of a closed curve's end its face is on.
+                                as_written.push(written);
                                 let aligned = surface.align_parameters(
                                     written,
                                     previous.map(|location| location.parameters),

@@ -66,6 +66,31 @@ impl File {
         ))
     }
 
+    /// A curve with its straight copies in the parameters of its surfaces: for
+    /// each the surface, where the copy is at zero, and which way it goes.
+    pub fn with_copies(&mut self, curve: usize, copies: &[(usize, [f64; 2], [f64; 2])]) -> usize {
+        let flat = self.add(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()\
+             REPRESENTATION_CONTEXT('',''))"
+                .into(),
+        );
+        let copies: Vec<String> = copies
+            .iter()
+            .map(|(surface, [u, v], [du, dv])| {
+                let at = self.add(format!("CARTESIAN_POINT('',({u:?},{v:?}))"));
+                let way = self.add(format!("DIRECTION('',({du:?},{dv:?}))"));
+                let way = self.add(format!("VECTOR('',#{way},1.)"));
+                let line = self.add(format!("LINE('',#{at},#{way})"));
+                let shown = self.add(format!("DEFINITIONAL_REPRESENTATION('',(#{line}),#{flat})"));
+                format!("#{}", self.add(format!("PCURVE('',#{surface},#{shown})")))
+            })
+            .collect();
+        self.add(format!(
+            "SURFACE_CURVE('',#{curve},({}),.PCURVE_S1.)",
+            copies.join(",")
+        ))
+    }
+
     pub fn segment(&mut self, from: (usize, P), to: (usize, P)) -> usize {
         let d: P = std::array::from_fn(|i| to.1[i] - from.1[i]);
         let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();

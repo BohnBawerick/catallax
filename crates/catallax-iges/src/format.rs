@@ -121,13 +121,15 @@ impl Graph {
         self.colours.insert(colour.clone(), id);
         Ok(id)
     }
+    /// The file, and the largest rounding of a length it was written with.
     pub fn file(
         &self,
         heading: &Heading,
         scale: &Rational,
         units: Units,
-    ) -> Result<String, IgesError> {
+    ) -> Result<(String, Rational), IgesError> {
         let mut file = String::new();
+        let mut rounding = Rational::zero();
         record(&mut file, heading.start, 'S', 1);
         let (flag, name) = match units {
             Units::Millimetres => (2, "2HMM"),
@@ -149,7 +151,11 @@ impl Graph {
             let mut fields = vec![e.kind.to_string()];
             for value in &e.values {
                 fields.push(match value {
-                    Value::Length(q) => exact::decimal(&(&(q * scale) / &unit))?,
+                    Value::Length(q) => {
+                        let (text, error) = exact::written(&(&(q * scale) / &unit))?;
+                        rounding = rounding.max(&error * &unit);
+                        text
+                    }
                     Value::Text(text) => text.clone(),
                 });
             }
@@ -196,8 +202,35 @@ impl Graph {
             'T',
             1,
         );
-        Ok(file)
+        readable(&file)?;
+        Ok((file, rounding))
     }
+}
+/// Reads a finished file's parameters back and refuses a number that a reader
+/// could cut short.
+fn readable(file: &str) -> Result<(), IgesError> {
+    let parameters: String = file
+        .lines()
+        .filter(|line| line.as_bytes().get(72) == Some(&b'P'))
+        .map(|line| &line[..64])
+        .collect();
+    let long = |field: &str| {
+        let mantissa = field.split('E').next().unwrap_or_default();
+        let digits = mantissa
+            .trim_start_matches(['-', '0', '.'])
+            .bytes()
+            .filter(u8::is_ascii_digit)
+            .count();
+        field.starts_with(|c: char| c == '-' || c == '.' || c.is_ascii_digit())
+            && !is_text(field)
+            && digits > exact::READABLE as usize
+    };
+    if parameters.split([',', ';']).map(str::trim).any(long) {
+        return Err(IgesError::UnrepresentableDefinition(
+            "a written number is longer than readers parse",
+        ));
+    }
+    Ok(())
 }
 fn record(file: &mut String, body: &str, section: char, sequence: usize) {
     file.push_str(&format!("{body:<72}{section}{sequence:>7}\n"));

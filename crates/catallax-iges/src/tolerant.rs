@@ -163,7 +163,9 @@ pub fn write<W: Write>(
     for body in bodies {
         write_body(&mut graph, body, &mut report)?;
     }
-    let file = graph.file(
+    // Every number of a tolerant body is written as text, so no length is
+    // rounded here.
+    let (file, _) = graph.file(
         &Heading {
             start: "Catallax B-rep of a tolerant body; deviation not established",
             resolution: number(tolerance_mm)?,

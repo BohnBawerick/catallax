@@ -96,7 +96,8 @@ fn same_endpoint_arcs_are_distinct_and_exact_reversals_coincide() {
 }
 
 #[test]
-fn interior_contact_is_refused_instead_of_omitted() {
+fn a_touch_and_two_crossings_are_found_with_their_contacts() {
+    use catallax_intersect::Contact;
     let mut geom = GeomStore::new();
     let mut dec = Decider::default();
     let arch = section(
@@ -104,14 +105,29 @@ fn interior_contact_is_refused_instead_of_omitted() {
         &[[0, 0, 0], [0, 4, 0], [4, 4, 0], [4, 0, 0]],
         &mut dec,
     );
-    let tangent = section(
-        &mut geom,
-        &[[0, 3, 0], [1, 3, 0], [3, 3, 0], [4, 3, 0]],
-        &mut dec,
-    );
-    let error = bezier_section_meetings(&geom, arch, tangent, &mut dec).unwrap_err();
-    assert_eq!(error.code, "intersect.bezier-curve-pair");
-    assert!(error.detail.contains("away from shared original endpoints"));
+    // Both reach their middle at x = 2: the first bowl at the arch's top, y = 3,
+    // the second below it.
+    for (bowl, contacts) in [
+        (
+            [[0, 6, 0], [1, 2, 0], [3, 2, 0], [4, 6, 0]],
+            vec![Contact::Tangent],
+        ),
+        (
+            [[0, 5, 0], [1, 1, 0], [3, 1, 0], [4, 5, 0]],
+            vec![Contact::Crossing; 2],
+        ),
+    ] {
+        let bowl = section(&mut geom, &bowl, &mut dec);
+        for (first, second) in [(arch, bowl), (bowl, arch)] {
+            let Some(BezierSectionPair::Points(points)) =
+                bezier_section_meetings(&geom, first, second, &mut dec).unwrap()
+            else {
+                panic!("two different curves");
+            };
+            let found: Vec<_> = points.iter().map(|(_, contact)| *contact).collect();
+            assert_eq!(found, contacts);
+        }
+    }
 }
 
 #[test]
@@ -169,7 +185,7 @@ fn subdivision_and_rigid_transport_preserve_complete_separation() {
         .to_real();
         let expected = pose.map_or_else(|| expected.clone(), |pose| pose.apply_point(&expected));
         assert!(
-            dec.sign(&points[0].minus(&expected).norm_squared())
+            dec.sign(&points[0].0.minus(&expected).norm_squared())
                 .is_coincident()
         );
     }

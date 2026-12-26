@@ -141,7 +141,7 @@ fn normalised(carrier: &BSplineSurface, axis: usize, value: &Rational) -> Ration
     (value - origin).checked_div(&width).expect("a finite axis")
 }
 
-fn same(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+pub(super) fn same(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
     match dec.sign(&a.minus(b).norm_squared()) {
         Outcome::Proven(_) => Ok(false),
         Outcome::ProvenCoincident(_) => Ok(true),
@@ -226,24 +226,6 @@ fn faces_using(model: &Model, body: BodyId) -> BTreeMap<EdgeId, Vec<FaceId>> {
         }
     }
     uses
-}
-
-/// Bernstein coefficients of the same polynomial on `t = a + x (b - a)`.
-fn restrict(coefficients: &[Rational], a: &Rational, b: &Rational) -> Vec<Rational> {
-    // Blossom `a` taken `n - i` times and `b` taken `i` times.
-    let n = coefficients.len() - 1;
-    (0..=n)
-        .map(|i| {
-            let mut work = coefficients.to_vec();
-            for step in 0..n {
-                let t = if step < n - i { a } else { b };
-                for j in 0..n - step {
-                    work[j] = &work[j] + &(t * &(&work[j + 1] - &work[j]));
-                }
-            }
-            work[0].clone()
-        })
-        .collect()
 }
 
 impl Exporter<'_> {
@@ -533,7 +515,7 @@ impl Exporter<'_> {
     }
 
     /// A B-spline curve entity, rational when `weights` are given.
-    fn spline_entity(
+    pub(super) fn spline_entity(
         &mut self,
         degree: usize,
         points: Vec<Id>,
@@ -939,18 +921,14 @@ impl Exporter<'_> {
             })
             .collect::<Result<_, Refusal>>()?;
         let [a, b] = [local(&ends[0]), local(&ends[1])];
-        let restricted: [Vec<Rational>; 4] = std::array::from_fn(|c| {
-            let values: Vec<Rational> = homogeneous.iter().map(|h| h[c].clone()).collect();
-            restrict(&values, &a, &b)
-        });
-        let controls: Vec<(Point3, Rational)> = (0..restricted[3].len())
-            .map(|i| {
-                let w = restricted[3][i].clone();
-                let [x, y, z] =
-                    [0, 1, 2].map(|c| restricted[c][i].checked_div(&w).expect("positive weight"));
-                (Point3::new(x.into(), y.into(), z.into()), w)
-            })
-            .collect();
+        let controls: Vec<(Point3, Rational)> =
+            catallax_shapes::restricted_controls(&homogeneous, &a, &b)
+                .into_iter()
+                .map(|[x, y, z, w]| {
+                    let [x, y, z] = [x, y, z].map(|c| c.checked_div(&w).expect("positive weight"));
+                    (Point3::new(x.into(), y.into(), z.into()), w)
+                })
+                .collect();
         let WrittenControls {
             ids,
             points,

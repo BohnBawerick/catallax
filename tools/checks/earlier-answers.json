@@ -2620,12 +2620,12 @@
   {
     "index": 187,
     "request_sha256": "ea3bdacabaccc29b190736d9138d1b20b5062edb04f35eb7e5c1ef110500f59c",
-    "accepted_answer_sha256": "fbe732eb9d586b9773b6a034fbab328250d7c72ed2717d3738aab5d156e7fb55",
+    "accepted_answer_sha256": "68638caa9038cbd044cbb028fba778dbd0167baaf0bb23ce57f7eb0d6989d21a",
     "family": "mixed",
     "owner": "unknown",
     "accepted_manifest_sha256": "4b99111988b2d05b9f1fe29aa974fdaf73d2b7b6f293f9ca8bf61d21bd44cc65",
     "accepted_files": {
-      "answer.step": "beeea80895f34e93fa2ab7ebe95bd245828fe78e6681d9c84ec4d61fcca0ab33",
+      "answer.step": "11e566cd5553e1b23263d3f25e99bc21f5a8d9c33c408823769699e7b696eb0e",
       "display.obj": null,
       "print.stl": null,
       "answer.igs": null
@@ -2970,12 +2970,12 @@
   {
     "index": 212,
     "request_sha256": "96991592072211ca09945f0e9c6771b71e3851d0311c836a7b7e4bf9926c7d26",
-    "accepted_answer_sha256": "d2bab91a86965260a79a34756b0022732bf4fd1dc1272d3b17ba982e4104baf2",
+    "accepted_answer_sha256": "24e4197f4469be988a92a17c301dca549bad9d32f95a8958583023587c283028",
     "family": "mixed",
     "owner": "unknown",
-    "accepted_manifest_sha256": "a4de105583919ba31dbeb1fc76977f261bf14ab28644e879af56a2a2228569bc",
+    "accepted_manifest_sha256": "8857d404a92fbb823a5ffd5f892e8f33f4420abab417ee2a90e9fb461b947caa",
     "accepted_files": {
-      "answer.step": null,
+      "answer.step": "7479f0144425df93cb9eb433198b38ee07963d88dd4f9e0a35df53bf5cedc921",
       "display.obj": null,
       "print.stl": null,
       "answer.igs": null
@@ -4860,12 +4860,12 @@
   {
     "index": 347,
     "request_sha256": "4883c72c388bd22c3b58180a5fb1d1049e383d3671be9d8e2c301bf97b08bf72",
-    "accepted_answer_sha256": "3d3584eab84a17b6a0e74a4493a0694fdb189b2686391e58b77d888ded848306",
+    "accepted_answer_sha256": "d0033a96c7d03a0d9b97023f1720b1e1ebe5faf691b3cde04e894c2f70f44ca5",
     "family": "mixed",
     "owner": "unknown",
-    "accepted_manifest_sha256": "0eb1decc654d14f83fccf8573b08aa83ecd90dee275cfb708b1eb21aee03778c",
+    "accepted_manifest_sha256": "8431cf023696016f82512ae817d0fb36b81b4275a3b2b3384d8e528997bda43e",
     "accepted_files": {
-      "answer.step": "ebe28798a7b41170ffe820e2e5b6b200d99e6b365b7c2619d0dd5287c53da9a4",
+      "answer.step": "34dc12e9c746cf428520aa10a9b4c53247add98f1f163373af540bede0b62047",
       "display.obj": null,
       "print.stl": null,
       "answer.igs": null

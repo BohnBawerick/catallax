@@ -1,261 +1,12 @@
 //! Profiles that mix lines, arcs and spline spans, through the application entry.
 
-use catallax_app::ApplicationBody;
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+mod spline_parts;
+
+use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
+use spline_parts::*;
 use std::f64::consts::PI;
-
-type P = [f64; 2];
-
-fn line(from: P, to: P) -> Value {
-    json!({"type":"line","from":from,"to":to})
-}
-fn arc(center: P, from: P, to: P, clockwise: bool) -> Value {
-    json!({"type":"arc","center":center,"from":from,"to":to,"clockwise":clockwise})
-}
-fn spline(c: [P; 4]) -> Value {
-    json!({"type":"bezier","from":c[0],"controls":[c[1],c[2]],"to":c[3]})
-}
-fn prism(id: &str, height: f64, outer: &[Value], holes: &[Vec<Value>]) -> [Value; 2] {
-    let profile = format!("{id}_profile");
-    [
-        json!({"id":profile,"op":"profile","plane":"XY","loops":{"outer":outer,"holes":holes}}),
-        json!({"id":id,"op":"extrude","profile":profile,"distance":height}),
-    ]
-}
-fn part(steps: Vec<Value>, result: &str) -> String {
-    json!({"format":"soliddraft-recipe/1","name":"mixed","steps":steps,"result":result}).to_string()
-}
-
-/// Every step's allowance in the application.
-const WORK: u64 = 20_000_000;
-
-fn build(name: &str, source: &str) -> ApplicationBody {
-    build_recipe(
-        name,
-        &catallax_app::soliddraft::convert(source).unwrap().recipe,
-    )
-}
-
-fn build_recipe(name: &str, recipe: &Recipe) -> ApplicationBody {
-    let start = std::time::Instant::now();
-    let (built, work) = with_operation_budget(WORK, || {
-        catallax_app::build(recipe, &Default::default(), &mut Decider::default())
-    });
-    eprintln!("{name}: built in {:?}, {work:?}", start.elapsed());
-    let body = built.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-    assert!(!body.display.value.triangles.is_empty());
-    assert!(body.built.model.check(body.built.result).is_empty());
-    body
-}
-
-fn volume(name: &str, body: &ApplicationBody) -> f64 {
-    let start = std::time::Instant::now();
-    let (mass, work) = with_operation_budget(WORK, || {
-        body.mass_properties(&Default::default(), &mut Decider::default())
-    });
-    eprintln!("{name}: measured in {:?}, {work:?}", start.elapsed());
-    let mass = mass.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-    assert!(mass.marks.is_empty());
-    let volume = &mass.value.volume;
-    assert!(volume.width() < Rational::parse("1e-4").unwrap());
-    volume.lo.to_f64_nearest()
-}
-
-fn export(name: &str, body: &ApplicationBody) {
-    let start = std::time::Instant::now();
-    let tolerance = Rational::parse("1e-4").unwrap();
-    let (written, work) = with_operation_budget(WORK, || {
-        let mut dec = Decider::default();
-        let (definition, trims) =
-            catallax_features::numerical_embedding::definition_from_exact_model(
-                &body.built.model,
-                body.built.result,
-                name.into(),
-                &tolerance,
-                &mut dec,
-            )?;
-        let embedded = catallax_topology::numerical::build_with_native_trims(
-            definition,
-            trims,
-            catallax_topology::numerical::NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )?;
-        // Building checks the written file by itself.
-        let step = catallax_step::numerical::build(&embedded, &Default::default(), &mut dec)?;
-        Ok::<_, catallax_numbers::Refusal>(step.bytes().len())
-    });
-    eprintln!("{name}: exported in {:?}, {work:?}", start.elapsed());
-    assert!(written.unwrap_or_else(|error| panic!("{name}: {error:?}")) > 0);
-}
-
-fn close(name: &str, actual: f64, expected: f64, tolerance: f64) {
-    eprintln!("{name}: {actual} against {expected}");
-    assert!(
-        (actual - expected).abs() <= tolerance,
-        "{name}: {actual} against {expected}"
-    );
-}
-
-/// Twice the area a segment sweeps about the origin, by Simpson's rule on the
-/// segment's own parametrisation. It shares nothing with the kernel.
-fn twice_area(segment: &Value) -> f64 {
-    let p = |v: &Value| [v[0].as_f64().unwrap(), v[1].as_f64().unwrap()];
-    let (from, to) = (p(&segment["from"]), p(&segment["to"]));
-    let at = |t: f64| -> (P, P) {
-        match segment["type"].as_str().unwrap() {
-            "line" => {
-                let d = [to[0] - from[0], to[1] - from[1]];
-                ([from[0] + t * d[0], from[1] + t * d[1]], d)
-            }
-            "arc" => {
-                let c = p(&segment["center"]);
-                let a = (from[1] - c[1]).atan2(from[0] - c[0]);
-                let b = (to[1] - c[1]).atan2(to[0] - c[0]);
-                let r = (from[0] - c[0]).hypot(from[1] - c[1]);
-                let turn = if segment["clockwise"].as_bool().unwrap() {
-                    -(a - b).rem_euclid(2.0 * PI)
-                } else {
-                    (b - a).rem_euclid(2.0 * PI)
-                };
-                let (sin, cos) = (a + t * turn).sin_cos();
-                (
-                    [c[0] + r * cos, c[1] + r * sin],
-                    [-r * sin * turn, r * cos * turn],
-                )
-            }
-            _ => {
-                let c = [
-                    from,
-                    p(&segment["controls"][0]),
-                    p(&segment["controls"][1]),
-                    to,
-                ];
-                let s = 1.0 - t;
-                (
-                    [0, 1].map(|i| {
-                        s * s * s * c[0][i]
-                            + 3.0 * s * s * t * c[1][i]
-                            + 3.0 * s * t * t * c[2][i]
-                            + t * t * t * c[3][i]
-                    }),
-                    [0, 1].map(|i| {
-                        3.0 * (s * s * (c[1][i] - c[0][i])
-                            + 2.0 * s * t * (c[2][i] - c[1][i])
-                            + t * t * (c[3][i] - c[2][i]))
-                    }),
-                )
-            }
-        }
-    };
-    const N: usize = 256;
-    (0..=N)
-        .map(|i| {
-            let (q, d) = at(i as f64 / N as f64);
-            let weight = if i == 0 || i == N {
-                1.0
-            } else if i % 2 == 1 {
-                4.0
-            } else {
-                2.0
-            };
-            weight * (q[0] * d[1] - q[1] * d[0])
-        })
-        .sum::<f64>()
-        / (3 * N) as f64
-}
-fn area(outline: &[Value]) -> f64 {
-    outline.iter().map(twice_area).sum::<f64>().abs() / 2.0
-}
-
-fn turned(p: P, angle: f64) -> P {
-    let (sin, cos) = angle.sin_cos();
-    [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos]
-}
-
-/// A cubic through a curve's two end points and end derivatives.
-fn hermite(curve: &dyn Fn(f64) -> P, from: f64, to: f64) -> [P; 4] {
-    let h = 1e-5 * (to - from);
-    let slope = |t: f64| {
-        let (a, b) = (curve(t - h), curve(t + h));
-        [0, 1].map(|i| (b[i] - a[i]) / (2.0 * h) * (to - from) / 3.0)
-    };
-    let (a, b, da, db) = (curve(from), curve(to), slope(from), slope(to));
-    [
-        a,
-        [0, 1].map(|i| a[i] + da[i]),
-        [0, 1].map(|i| b[i] - db[i]),
-        b,
-    ]
-}
-
-/// A spur gear cut by the ISO 53 profile A rack: 20 degrees, tip 1.0, root 1.25
-/// and root radius 0.38 of the module. Spline spans follow the root curve and
-/// the involute; arcs close the root and the tip. `thin` is taken off each tooth
-/// at the pitch circle.
-fn gear(module: f64, teeth: usize, thin: f64) -> Vec<Value> {
-    let (pressure, r) = (PI / 9.0, module * teeth as f64 / 2.0);
-    let (rho, half) = (0.38 * module, PI / teeth as f64);
-    let depth = 1.25 * module - rho;
-    let corner = PI * module / 4.0 + thin / 2.0 - depth * pressure.tan() - rho / pressure.cos();
-    let (base, tip) = (r * pressure.cos(), r + module);
-    let involute = |a: f64| a.tan() - a;
-    // The rack corner's envelope, by the corner's distance past the pitch point.
-    let root = move |u: f64| -> P {
-        let d = u.hypot(depth);
-        turned(
-            [u + rho * u / d, r - depth - rho * depth / d],
-            (u - corner) / r,
-        )
-    };
-    // The involute, by the length its string has unrolled over the base radius.
-    let flank = move |roll: f64| -> P {
-        let radius = base * roll.hypot(1.0);
-        let angle = half / 2.0 + thin / 2.0 / r + roll - roll.atan() - involute(pressure);
-        [radius * angle.sin(), radius * angle.cos()]
-    };
-    let unrolled = |radius: f64| ((radius / base).powi(2) - 1.0).max(0.0).sqrt();
-    let end = depth / pressure.tan();
-    let start = unrolled(root(end)[0].hypot(root(end)[1]));
-    let mut right = Vec::new();
-    for (curve, from, to, count) in [
-        (&root as &dyn Fn(f64) -> P, 0.0, end, 4),
-        (&flank, start, unrolled(tip), 3),
-    ] {
-        for i in 0..count {
-            let at = |i: usize| from + (to - from) * i as f64 / count as f64;
-            right.push(hermite(curve, at(i), at(i + 1)));
-        }
-    }
-    let last = right.len() - 1;
-    right[4][0] = right[3][3];
-    let mirror = |p: P| [-p[0], p[1]];
-    let mut outline = Vec::new();
-    // Clockwise, a tooth space at a time.
-    for tooth in 0..teeth {
-        let turn = -2.0 * half * tooth as f64;
-        let place = |p: P| turned(p, turn);
-        for span in right.iter().rev() {
-            outline.push(spline([3, 2, 1, 0].map(|i| place(mirror(span[i])))));
-        }
-        outline.push(arc(
-            [0.0; 2],
-            place(mirror(right[0][0])),
-            place(right[0][0]),
-            true,
-        ));
-        for span in &right {
-            outline.push(spline(span.map(place)));
-        }
-        let next = turned(mirror(right[last][3]), turn - 2.0 * half);
-        outline.push(arc([0.0; 2], place(right[last][3]), next, true));
-    }
-    outline
-}
 
 #[test]
 fn one_arc_one_spline_and_one_line_make_a_part() {
@@ -570,15 +321,6 @@ fn a_spline_that_doubles_back_is_an_ordinary_side() {
     export("bulb", &body);
 }
 
-/// A 12 mm bore cut through a part 20 thick or less.
-fn bore(target: &str) -> [Value; 3] {
-    [
-        json!({"id":"bore_profile","op":"profile","plane":"XY","circle":{"center":[0,0],"radius":6}}),
-        json!({"id":"bore","op":"extrude","profile":"bore_profile","distance":20}),
-        json!({"id":"cut","op":"boolean","kind":"subtract","target":target,"tool":"bore"}),
-    ]
-}
-
 fn gear_case(teeth: usize, expected: f64) {
     let name = format!("gear {teeth}");
     let outline = gear(2.0, teeth, 0.05);
@@ -611,6 +353,164 @@ fn a_forty_tooth_gear_is_an_ordinary_part() {
 fn gears_of_seventeen_and_a_hundred_teeth_are_ordinary_parts() {
     gear_case(17, 15_473.330);
     gear_case(100, 624_167.621);
+}
+
+/// A keyed bore and six round holes in the web, as one drawing.
+#[test]
+fn a_gear_with_a_keyway_and_web_holes_is_exchanged() {
+    let outline = gear(2.0, 48, 0.05);
+    let mut holes = vec![cam().1];
+    for i in 0..6 {
+        let centre = turned([28.0, 0.0], PI / 3.0 * f64::from(i));
+        let [left, right] = [-7.0, 7.0].map(|x| [centre[0] + x, centre[1]]);
+        holes.push(vec![
+            arc(centre, left, right, false),
+            arc(centre, right, left, false),
+        ]);
+    }
+    let body = build(
+        "webbed gear",
+        &part(prism("gear", 20.0, &outline, &holes).to_vec(), "gear"),
+    );
+    let section = area(&outline) - holes.iter().map(|hole| area(hole)).sum::<f64>();
+    close(
+        "webbed gear",
+        volume("webbed gear", &body),
+        20.0 * section,
+        1e-4,
+    );
+    exchange("webbed gear", &body, true);
+}
+
+/// A belt round two pulleys: spline teeth inside, a plain back outside.
+#[test]
+fn a_toothed_belt_is_exchanged() {
+    let (pitch, straight, round) = (5.0, 12_usize, 8_usize);
+    let reach = pitch * straight as f64 / 2.0;
+    let radius = pitch * round as f64 / PI;
+    // The place and the outward way at a length along the belt.
+    let at = |s: f64| -> (P, P) {
+        let (run, turn) = (2.0 * reach, PI * radius);
+        if s <= run {
+            ([reach - s, radius], [0.0, 1.0])
+        } else if s <= run + turn {
+            let way = turned([0.0, 1.0], (s - run) / radius);
+            ([radius * way[0] - reach, radius * way[1]], way)
+        } else if s <= 2.0 * run + turn {
+            ([s - run - turn - reach, -radius], [0.0, -1.0])
+        } else {
+            let way = turned([0.0, -1.0], (s - 2.0 * run - turn) / radius);
+            ([radius * way[0] + reach, radius * way[1]], way)
+        }
+    };
+    let teeth = 2 * (straight + round);
+    let mut inner = Vec::new();
+    for tooth in 0..teeth {
+        let from = pitch * tooth as f64;
+        let [a, b, c] = [0.0, 0.4, 1.0].map(|share| at(from + pitch * share));
+        let last = if tooth + 1 == teeth { at(0.0) } else { c };
+        let lobe = tooth % (straight + round);
+        inner.push(if lobe < straight {
+            line(a.0, b.0)
+        } else {
+            let side = if tooth < straight + round {
+                -reach
+            } else {
+                reach
+            };
+            arc([side, 0.0], a.0, b.0, false)
+        });
+        let down = |(p, way): (P, P)| [p[0] - 2.5 * way[0], p[1] - 2.5 * way[1]];
+        inner.push(spline([b.0, down(b), down(last), last.0]));
+    }
+    let back = radius + 1.5;
+    let outer = [
+        line([reach, back], [-reach, back]),
+        arc([-reach, 0.0], [-reach, back], [-reach, -back], false),
+        line([-reach, -back], [reach, -back]),
+        arc([reach, 0.0], [reach, -back], [reach, back], false),
+    ];
+    let body = build(
+        "belt",
+        &part(
+            prism("belt", 10.0, &outer, std::slice::from_ref(&inner)).to_vec(),
+            "belt",
+        ),
+    );
+    close(
+        "belt",
+        volume("belt", &body),
+        10.0 * (area(&outer) - area(&inner)),
+        1e-4,
+    );
+    exchange("belt", &body, true);
+}
+
+/// Spline walls round a closed hollow, and a part cut in two through its
+/// spline walls.
+#[test]
+fn hollow_and_parted_spline_solids_are_exchanged() {
+    let eye = |grow: f64| {
+        let side = |sign: f64| {
+            spline([
+                [20.0 * grow * sign, 0.0],
+                [8.0 * grow * sign, 18.0 * grow * sign],
+                [-9.0 * grow * sign, 15.0 * grow * sign],
+                [-20.0 * grow * sign, 0.0],
+            ])
+        };
+        [side(1.0), side(-1.0)]
+    };
+    let whole = area(&eye(1.0));
+    let mut core = prism("core", 6.0, &eye(1.0), &[]).to_vec();
+    core[0]["plane"] = json!({"base":"XY","origin":[0,0,2]});
+    core.extend([
+        json!({"id":"stock_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[0,0],"width":50,"height":40}}),
+        json!({"id":"stock","op":"extrude","profile":"stock_profile","distance":10}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"stock","tool":"core"}),
+    ]);
+    let body = build("hollow", &part(core, "cut"));
+    let expected = 20_000.0 - 6.0 * whole;
+    close("hollow", volume("hollow", &body), expected, 1e-5);
+    exchange("hollow", &body, true);
+    let mut steps = prism("eye", 6.0, &eye(1.0), &[]).to_vec();
+    steps.extend([
+        json!({"id":"gap_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[1,0],"width":2,"height":60}}),
+        json!({"id":"gap","op":"extrude","profile":"gap_profile","distance":6}),
+        json!({"id":"cut","op":"boolean","kind":"subtract","target":"eye","tool":"gap"}),
+    ]);
+    let body = build("parted", &part(steps, "cut"));
+    assert_eq!(body.built.model.body(body.built.result).lumps.len(), 2);
+    let expected = 6.0 * (whole - strip(&eye(1.0), [0.0, 2.0]));
+    close("parted", volume("parted", &body), expected, 1e-4);
+    exchange("parted", &body, true);
+}
+
+/// A sketch on a plane with no simple direction, and its mirror image.
+#[test]
+fn a_leaning_spline_part_and_its_mirror_image_are_exchanged() {
+    let outline = [
+        line([0.0, 0.0], [30.0, 0.0]),
+        arc([30.0, 10.0], [30.0, 0.0], [30.0, 20.0], false),
+        spline([[30.0, 20.0], [20.0, 20.0], [5.0, 12.0], [0.0, 0.0]]),
+    ];
+    let source = part(prism("lean", 5.0, &outline, &[]).to_vec(), "lean");
+    let source = catallax_app::soliddraft::convert(&source).unwrap();
+    let mut recipe = serde_json::to_value(&source.recipe).unwrap();
+    recipe["steps"][0]["plane"] =
+        json!({"rotation":["3","1","2","-1"],"translation":["7","-2","1/3"]});
+    let expected = 5.0 * area(&outline);
+    for name in ["leaning", "leaning mirror"] {
+        let body = build_recipe(name, &Recipe::parse(&recipe.to_string()).unwrap());
+        close(name, volume(name, &body), expected, 1e-6);
+        exchange(name, &body, true);
+        recipe["steps"].as_array_mut().unwrap().push(json!({
+            "id":"image","op":"mirror","body":"lean",
+            "plane":{"point":["0","0","0"],"normal":["1","2","0"]},"keep_original":false}));
+        recipe["result"] = json!("image");
+    }
 }
 
 /// A camshaft lobe: a base arc and a nose arc joined by tangent spline flanks,
@@ -713,66 +613,24 @@ fn a_mixed_outline_takes_a_fillet_and_its_full_turn_is_a_checked_solid() {
     eprintln!("turned: {work:?}");
     assert!(turned.model.check(turned.result).is_empty());
     assert_eq!(turned.model.faces_of_body(turned.result).len(), 5);
-}
-
-/// A seeded generator, so that a failing outline can be built again.
-struct Draw(u64);
-impl Draw {
-    fn between(&mut self, low: f64, high: f64) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        low + (high - low) * (self.0 >> 40) as f64 / (1_u64 << 24) as f64
-    }
-
-    /// A closed outline round the origin whose sides are lines, arcs and
-    /// splines in a random order, each kind at least once.
-    fn outline(&mut self, low: f64, high: f64) -> Vec<Value> {
-        let count = 5 + self.between(0.0, 4.0) as usize;
-        let turn = self.between(0.0, 2.0 * PI);
-        let corners: Vec<P> = (0..count)
-            .map(|i| {
-                let angle = turn + 2.0 * PI * (i as f64 + self.between(-0.15, 0.15)) / count as f64;
-                let radius = self.between(low, high);
-                [radius * angle.cos(), radius * angle.sin()]
-            })
-            .collect();
-        (0..count)
-            .map(|i| {
-                let (a, b) = (corners[i], corners[(i + 1) % count]);
-                let d = [b[0] - a[0], b[1] - a[1]];
-                let at = |along: f64, out: f64| {
-                    [
-                        a[0] + along * d[0] + out * d[1],
-                        a[1] + along * d[1] - out * d[0],
-                    ]
-                };
-                let kind = if i < 3 {
-                    i
-                } else {
-                    self.between(0.0, 3.0) as usize
-                };
-                match kind {
-                    0 => line(a, b),
-                    1 => {
-                        // The centre's distance from the chord sets the bulge.
-                        let out = self.between(1.2, 4.0)
-                            * if self.between(0.0, 1.0) < 0.5 {
-                                -1.0
-                            } else {
-                                1.0
-                            };
-                        arc(at(0.5, out), a, b, out > 0.0)
-                    }
-                    _ => {
-                        let (from, to) = (self.between(-0.2, 0.2), self.between(-0.2, 0.2));
-                        spline([a, at(0.3, from), at(0.7, to), b])
-                    }
-                }
-            })
-            .collect()
-    }
+    // Neither format has a form for the turned spline. Each refusal names the
+    // face and the step that made it, and nothing is written.
+    let (model, body, mut out) = (&turned.model, [turned.result], Vec::new());
+    let dec = &mut Decider::default();
+    let refusal =
+        catallax_step::write_step(model, &body, &Default::default(), dec, &mut out).unwrap_err();
+    assert_eq!(refusal.code, "step.unsupported-geometry");
+    assert!(refusal.detail.starts_with("face ") && refusal.detail.contains("`turned`"));
+    let refusal =
+        catallax_iges::write_iges(model, &body, &Default::default(), dec, &mut out).unwrap_err();
+    assert!(
+        matches!(&refusal, catallax_iges::IgesError::Decision(refusal)
+            if refusal.code == "iges.unsupported-surface"
+                && refusal.detail.starts_with("face ")
+                && refusal.detail.contains("`turned`")),
+        "{refusal:?}"
+    );
+    assert!(out.is_empty());
 }
 
 #[test]

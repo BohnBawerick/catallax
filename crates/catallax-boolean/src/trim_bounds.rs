@@ -100,8 +100,7 @@ fn support_box(surface: &Surface, dec: &mut Decider) -> Result<Option<Box3>, Ref
     match surface {
         // These families represent their geometry as the finite carrier over
         // its knot domain, and validated positive weights keep that carrier
-        // inside the hull of its controls. An extrusion band can reach past
-        // its carrier's domain, so other families give no box here.
+        // inside the hull of its controls. Other families give no box here.
         Surface::BSpline(SplineSupport::RollingEnvelope(band)) => {
             enclosed_box(band.enclosed_controls(dec)?)
         }
@@ -116,6 +115,9 @@ fn support_box(surface: &Surface, dec: &mut Decider) -> Result<Option<Box3>, Ref
         }
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
             control_box(atlas.source().controls().iter(), dec)
+        }
+        Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => {
+            control_box(wall.carrier().controls().iter(), dec)
         }
         Surface::Sphere(s) => {
             let radius = enclose(&s.radius, dec)?;

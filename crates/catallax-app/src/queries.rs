@@ -159,19 +159,37 @@ pub struct ContactFaces {
 pub enum BodyRelation {
     /// Strictly positive overlap volume, in cubic millimetres.
     Clash {
-        /// Enclosure with a strictly positive lower endpoint.
+        /// Enclosure with a strictly positive lower endpoint. It may be too wide
+        /// to show as a volume; see [`Self::size`].
         overlap: Enclosure,
     },
     /// Global minimum distance between disjoint solids, in millimetres.
     /// The lower endpoint is strictly positive.
     Clear {
-        /// Enclosure of the minimum over both complete solids.
+        /// Enclosure of the minimum over both complete solids. It may be too
+        /// wide to show as a gap; see [`Self::size`]. The solids keep its lower
+        /// endpoint for certain.
         gap: Enclosure,
     },
     /// The boundaries meet and the interiors are disjoint: the overlap
     /// volume and the minimum gap are both proven zero, as for a part
     /// resting flush on another.
     Contact,
+}
+
+impl BodyRelation {
+    /// The overlap volume or the gap as a number to show, or `None` where its
+    /// size is not known, and for a contact. A range is a size where it leaves
+    /// no more open than it proves. A wider one shows that the solids overlap,
+    /// or are apart, and not by how much.
+    pub fn size(&self) -> Option<&Enclosure> {
+        match self {
+            Self::Clash { overlap: range } | Self::Clear { gap: range } => {
+                (range.width() <= range.lo).then_some(range)
+            }
+            Self::Contact => None,
+        }
+    }
 }
 
 pub(crate) fn query<T>(

@@ -346,6 +346,31 @@ impl BezierExtrusion {
             .map(|parameter| (parameter.value().clone(), height)))
     }
 
+    /// The parameters of a point the caller knows to lie on the finite patch,
+    /// with no proof that it does.
+    fn parameters_on(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<(Real, Real)>, Refusal> {
+        if let Some(place) = self.data.placed.get(point, dec)? {
+            return Ok(Some(place));
+        }
+        let plain = &point.plain();
+        let direction = self.direction();
+        let height = &plain.minus(&self.controls()[0]).dot(direction) / &self.data.axis_sq;
+        let height = height.plain_rational().map_or(height, Real::from);
+        let foot = plain.plus(&direction.scaled(&(-&height)));
+        let place = self
+            .lower_edge()
+            .parameter_on(&foot, dec)?
+            .map(|parameter| (parameter.value().clone(), height));
+        if let Some(place) = &place {
+            self.keep_place(point, place, dec);
+        }
+        Ok(place)
+    }
+
     /// The point at profile parameter `at[0]` and height `at[1]`, both in
     /// the closed unit interval, as on the carrier. Its parameters are kept,
     /// so a later `parameters_at` of this very point needs no solve.
@@ -371,10 +396,71 @@ impl BezierExtrusion {
         Ok(point)
     }
 
+    /// Records the parameters of `point`, its profile parameter and its height,
+    /// for later questions of the same request. The caller proves them.
+    pub fn keep_place(&self, point: &Point3, place: &(Real, Real), dec: &Decider) {
+        self.data.placed.keep(point, place, dec);
+    }
+    /// The parameters kept for `point` in this request, if any.
+    pub fn kept_place(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<(Real, Real)>, Refusal> {
+        self.data.placed.get(point, dec)
+    }
+
     /// The natural chart normal at a point on the finite regular patch.
     /// Points off the patch return a domain refusal.
     pub fn normal_at(&self, point: &Point3, dec: &mut Decider) -> Result<Vector3, Refusal> {
-        let Some((parameter, _)) = self.parameters_at(point, dec)? else {
+        let place = self.parameters_at(point, dec)?;
+        self.normal_from(place, dec)
+    }
+
+    /// As [`Self::normal_at`] for a point the caller knows to lie on the patch.
+    pub(crate) fn normal_on(&self, point: &Point3, dec: &mut Decider) -> Result<Vector3, Refusal> {
+        let place = self.parameters_on(point, dec)?;
+        self.normal_from(place, dec)
+    }
+
+    /// How a curve on the wall bends toward the wall's normal where it leaves
+    /// `point` with velocity `along`: its acceleration's normal part. The wall
+    /// is straight along the extrusion, so only the way along the profile
+    /// counts. The caller knows the point to lie on the patch and `along` to be
+    /// tangent to it.
+    pub fn normal_acceleration_on(
+        &self,
+        point: &Point3,
+        along: &Vector3,
+        dec: &mut Decider,
+    ) -> Result<Vector3, Refusal> {
+        let place = self.parameters_on(point, dec)?;
+        let normal = self.normal_from(place.clone(), dec)?;
+        let (parameter, _) = place.expect("the normal has the same place");
+        let velocity = self.lower_edge().first_at(&parameter, dec)?;
+        let controls = self.controls();
+        let bends: Vec<Vector3> = controls
+            .windows(3)
+            .map(|p| p[2].minus(&p[1]).minus(&p[1].minus(&p[0])))
+            .collect();
+        let bend = match bends.as_slice() {
+            [only] => only.scaled(&Real::from_i64(2)),
+            [first, second] => first
+                .scaled(&(&Real::one() - &parameter))
+                .plus(&second.scaled(&parameter))
+                .scaled(&Real::from_i64(6)),
+            _ => unreachable!("a span has three or four controls"),
+        };
+        let rate = &along.dot(&velocity) / &velocity.norm_squared();
+        Ok(normal.scaled(&(&(&bend.dot(&normal) * &rate.square()) / &normal.norm_squared())))
+    }
+
+    fn normal_from(
+        &self,
+        place: Option<(Real, Real)>,
+        dec: &mut Decider,
+    ) -> Result<Vector3, Refusal> {
+        let Some((parameter, _)) = place else {
             return Err(Refusal::new(
                 "shapes.bezier-extrusion-domain",
                 "the normal point is not on the finite Bezier extrusion",
@@ -474,6 +560,31 @@ impl BezierExtrusion {
     pub fn shares_definition_nodes(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
     }
+}
+
+/// The Bernstein controls of the same polynomial on the part of its unit span
+/// from `from` to `to`, in that order. Each new control is the blossom of the
+/// old ones at the two ends, so the part is exact and may run either way.
+pub fn restricted_controls<const N: usize>(
+    controls: &[[Rational; N]],
+    from: &Rational,
+    to: &Rational,
+) -> Vec<[Rational; N]> {
+    let degree = controls.len() - 1;
+    (0..=degree)
+        .map(|at_end| {
+            let mut row = controls.to_vec();
+            for step in 0..degree {
+                let t = if step < degree - at_end { from } else { to };
+                for i in 0..degree - step {
+                    row[i] = std::array::from_fn(|axis| {
+                        &row[i][axis] + &(t * &(&row[i + 1][axis] - &row[i][axis]))
+                    });
+                }
+            }
+            row.swap_remove(0)
+        })
+        .collect()
 }
 
 fn exact_sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {

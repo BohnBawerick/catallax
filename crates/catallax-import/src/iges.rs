@@ -908,6 +908,11 @@ impl Reader<'_> {
 
     /// The motion an entry's transformation matrix pointer gives, in millimetres.
     fn motion(&self, sequence: usize) -> Result<Motion, ImportRefusal> {
+        self.motion_within(sequence, &Rational::zero())
+    }
+
+    /// An entry's motion whose axes are orthonormal to within `slack`.
+    fn motion_within(&self, sequence: usize, slack: &Rational) -> Result<Motion, ImportRefusal> {
         let mut motion = Motion::identity();
         let mut next = self.entry(sequence)?.transform;
         for _ in 0..MAX_TRANSFORM_DEPTH {
@@ -926,18 +931,22 @@ impl Reader<'_> {
             ];
             let shift = [self.length(p, 3)?, self.length(p, 7)?, self.length(p, 11)?];
             // Only a rigid motion keeps circles, cylinders and their radii exact.
-            let orthonormal = (0..3).all(|i| {
-                (0..3).all(|j| {
+            let mut worst = Rational::zero();
+            for i in 0..3 {
+                for j in 0..3 {
                     let column = |k: usize| -> Vec3 { std::array::from_fn(|r| rows[r][k].clone()) };
-                    dot(&column(i), &column(j))
-                        == if i == j {
-                            Rational::one()
-                        } else {
-                            Rational::zero()
-                        }
-                })
+                    let unit = Rational::from_i64(i64::from(i == j));
+                    worst = worst.max((&dot(&column(i), &column(j)) - &unit).abs());
+                }
+            }
+            // Only a frame with more digits than binary64 can state a turn this
+            // finely. A shorter one that is not exact holds binary noise, which
+            // the recorded cleanup removes.
+            let fine = rows.iter().flatten().any(|value| {
+                let (lower, upper) = value.to_decimal_bounds(17);
+                lower != upper
             });
-            if !orthonormal {
+            if !worst.is_zero() && (worst > *slack || !fine) {
                 return Err(unsupported(
                     next,
                     "IGES 124 (TRANSFORMATION MATRIX that is not exactly orthonormal)",
@@ -1993,7 +2002,6 @@ impl Reader<'_> {
         end: &Vertex,
     ) -> Result<(Curve, bool), ImportRefusal> {
         let e = self.entry(sequence)?;
-        let motion = self.placed(sequence)?;
         let p = &e.params;
         let line = |a: Vec3, b: Vec3| -> Result<(Curve, bool), ImportRefusal> {
             let direction: Vec3 = std::array::from_fn(|i| &b[i] - &a[i]);
@@ -2009,11 +2017,20 @@ impl Reader<'_> {
         };
         match e.kind {
             110 => {
+                let motion = self.placed(sequence)?;
                 let a = motion.point(&[self.length(p, 0)?, self.length(p, 1)?, self.length(p, 2)?]);
                 let b = motion.point(&[self.length(p, 3)?, self.length(p, 4)?, self.length(p, 5)?]);
                 line(a, b)
             }
             100 => {
+                // An arc at a general angle has no finite decimal frame. Its
+                // axis and start ray are directions, read as written. Whether the
+                // arc's vertices lie on it is for the body's own checks.
+                let slack = Rational::from_ratio(1, 1_000_000_000_000_000_000).expect("nonzero");
+                let motion = match &self.outer {
+                    Some(outer) => outer.after(&self.motion_within(sequence, &slack)?),
+                    None => self.motion_within(sequence, &slack)?,
+                };
                 let z = self.length(p, 0)?;
                 let centre = [self.length(p, 1)?, self.length(p, 2)?, z];
                 let dx = &self.length(p, 3)? - &centre[0];
@@ -2034,7 +2051,7 @@ impl Reader<'_> {
                 Ok((Curve::Circle(placement, radius), true))
             }
             126 => {
-                let spline = self.spline_curve(sequence, &motion)?;
+                let spline = self.spline_curve(sequence, &self.placed(sequence)?)?;
                 let geometry = &spline.geometry;
                 // A straight two-point segment, as seams and generators are written.
                 if geometry.degree() == 1 && geometry.controls().len() == 2 {

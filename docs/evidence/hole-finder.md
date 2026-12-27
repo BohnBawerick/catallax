@@ -25,22 +25,22 @@ The judge left out files it could not finish in 120 s. The library is the [FreeC
 
 ## The disagreements
 
-Both sides were looked at with sections through the material.
+The cylinders were looked at with sections through the material. The cones were judged by their size and place only.
 
-- **Missed, 7 on the public files.** All are chamfers and flares at the mouth of a hole that was found, which the judge counts as a tapered hole of their own.
+- **Missed, 7 on the public files.** All are short cones, 0.07 to 1.3 mm long, as chamfers and flares are. The judge counts each as a tapered hole of its own.
 - **Reported, 2 on the public files.** One is the crest of a modelled internal thread. The other is a round opening of 54.6 mm with a few clips in it.
-- **Missed, 18 in the library.** Fifteen are cones: mostly the bottoms and mouths of hexagon sockets, a cross-head recess and a chamfer. Of the other three, one is a pair of small notches no pin of their size fits between and one has no height. The third, in a truck model, was not settled.
+- **Missed, 18 in the library.** Fifteen are cones, most of them in hexagon socket screws and four in cross-head recesses. Of the other three, one is a pair of small notches no pin of their size fits between and one has no height. The third, in a truck model, was not settled.
 - **Reported, 32 in the library.** Twenty-three are in three files that list separate solids as cavities of one body. That says their faces look inwards, so a pin reads as a hole. Four are holes at a rounded corner whose wall goes 195 to 210 degrees round, which the judge's coarser places count as slot ends. Four are bores with small clips standing in them. One was not settled.
 
 ## Cost
 
-Reading an exact or numerical body charges no work. Round discs with a square grid of holes, on a shared machine:
+Reading an exact or numerical body charges no work. Round discs with a square grid of holes, on a shared machine, the middle one of three runs:
 
 | Holes | Faces | Time | Patterns found |
 | ---: | ---: | ---: | ---: |
-| 400 | 403 | 0.034 s | 1 |
-| 1,600 | 1,603 | 0.155 s | 1 |
-| 6,400 | 6,403 | 0.80 s | 1 |
+| 400 | 403 | 0.021 s | 1 |
+| 1,600 | 1,603 | 0.117 s | 1 |
+| 6,400 | 6,403 | 0.61 s | 1 |
 
 A tolerant body is read from what the file says of its lines, conics, splines and plain surfaces. The most any body of the 422 files took was 1.4 million units. Four library files (two bottles, a cup and a duct) have swept faces only the native carriers can read, and run out at 20 million.
 

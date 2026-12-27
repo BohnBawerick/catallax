@@ -457,6 +457,9 @@ struct Build<'a> {
     laid: Vec<(usize, usize)>,
     /// The vertices of the body that each sheet is about.
     about: Vec<BTreeSet<usize>>,
+    /// How far what each pipe and ball is about lies off the faces beside it. A
+    /// file may be loose there, and the sheet is nearer to them by as much.
+    loose: Vec<f64>,
     /// The far corners of the pipes that end walls: the body's vertex and the
     /// sheets' own.
     outer: Vec<(usize, usize)>,
@@ -850,9 +853,16 @@ impl Level<'_> {
         let off: Vec<f64> = sheets
             .faces
             .iter()
-            .map(|f| match &*f.surface {
-                Surface::Patch(_) => 2e-5,
-                _ => 1e-9,
+            .enumerate()
+            .map(|(i, f)| {
+                let own = match &*f.surface {
+                    Surface::Patch(_) => 2e-5,
+                    Surface::Revolution { curve, .. } if matches!(**curve, Curve::Spline(_)) => {
+                        2e-5
+                    }
+                    _ => 1e-9,
+                };
+                own + build.loose.get(i).copied().unwrap_or(0.0)
             })
             .collect();
         let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<Stay, Refusal> {
@@ -1185,6 +1195,7 @@ impl Level<'_> {
             tips: Vec::new(),
             laid: Vec::new(),
             about: Vec::new(),
+            loose: Vec::new(),
             outer: Vec::new(),
             apart: BTreeSet::new(),
             step: self.step,
@@ -1256,6 +1267,15 @@ impl Build<'_> {
         })
     }
 
+    /// How far a point is off the faces that should hold it.
+    fn astray(&self, p: V, faces: &[usize]) -> f64 {
+        let off = |face: &usize| {
+            let surface = &self.read.solid.faces[*face].surface;
+            surface.foot(p, None).signed.abs()
+        };
+        faces.iter().map(off).fold(0.0, f64::max)
+    }
+
     fn push_edge(&mut self, curve: Curve, range: [f64; 2], ends: [usize; 2]) -> usize {
         self.out.edges.push(Edge {
             curve: Arc::new(curve),
@@ -1291,6 +1311,7 @@ impl Build<'_> {
         over: usize,
     ) -> usize {
         self.about.push(BTreeSet::new());
+        self.loose.push(0.0);
         self.out.faces.push(Face {
             surface,
             same,
@@ -1688,6 +1709,7 @@ impl Build<'_> {
             return Ok(());
         }
         let mut names: Vec<Origin> = Vec::new();
+        let mut beside = Vec::new();
         let mut over = 0;
         for (i, face) in self.read.solid.faces.iter().enumerate() {
             let mut on = face.loops.iter().flatten();
@@ -1695,6 +1717,7 @@ impl Build<'_> {
                 || on.any(|u| self.read.solid.edges[u.edge].ends.contains(&v))
             {
                 names.extend(face.origins.first().cloned());
+                beside.push(i);
                 over = i;
             }
         }
@@ -1719,6 +1742,14 @@ impl Build<'_> {
             origins,
             over,
         );
+        // The edges end off the vertex by as much as the faces miss it, and
+        // the arcs stand about their ends.
+        let ends = self.read.solid.edges.iter().flat_map(|e| {
+            let at = |k: usize| (e.ends[k] == v).then(|| dist(e.curve.point(e.range[k]), centre));
+            [at(0), at(1)].into_iter().flatten()
+        });
+        let ends = ends.fold(0.0, f64::max);
+        self.loose[own] = 2.0 * self.astray(centre, &beside).max(ends);
         self.laid.extend(laid.iter().map(|edge| (*edge, own)));
         // No sheet over a face or an edge at the vertex comes nearer to it than
         // the ball is wide.
@@ -2068,6 +2099,9 @@ impl Build<'_> {
         };
         let own = self.push_face(Arc::new(surface), same, loops, points, names, a);
         self.about[own] = e.ends.into_iter().collect();
+        self.loose[own] = some.iter().fold(0.0, |most: f64, t| {
+            most.max(2.0 * self.astray(e.curve.point(*t), &[a, b]))
+        });
         Ok(())
     }
 

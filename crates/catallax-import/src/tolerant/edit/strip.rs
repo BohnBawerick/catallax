@@ -15,15 +15,18 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::blend::Blend;
-use super::boolean::JOIN;
 use super::geom::{
     Curve, Foot, Frame, Node, Patch, Spline, Surface, V, add, along, cross, dot, mid, mul, norm,
     sub, unit,
 };
-use super::solid::{Place, Read, refuse};
+use super::solid::{Place, Read};
 
 /// How far a fitted strip may stray from its sections, in millimetres.
 pub(super) const FIT: f64 = 2e-6;
+
+/// Two strips whose sections are no farther apart than this where they meet are
+/// one strip that goes on, in millimetres.
+pub(super) const NEXT: f64 = 2e-5;
 
 /// A face that carries one side of a strip.
 #[derive(Clone, Debug)]
@@ -532,7 +535,32 @@ impl<'a> Side<'a> {
                 break;
             }
         }
-        let s = self.section(t)?;
+        let mut s = self.section(t)?;
+        // That is the section's plane but for a lean: a ball need not touch its
+        // faces square to the edge. The point is in the section whose contacts
+        // and centre are in one plane with it.
+        if matches!(self.blend, Blend::Round(_)) {
+            let mut last: Option<(f64, f64)> = None;
+            for _ in 0..12 {
+                let n = unit(cross(sub(s.q[0], s.c), sub(s.q[1], s.c)))?;
+                let d = spine(self.curve(), t).1;
+                let off = dot(n, sub(p, s.c));
+                let slope = match last {
+                    Some((at, was)) if at != t && was != off => (off - was) / (t - at),
+                    _ => -dot(n, d),
+                };
+                let step = -off / slope;
+                if !step.is_finite() || step.abs() * norm(d) < 1e-10 {
+                    break;
+                }
+                let Some(next) = self.section(t + step) else {
+                    break;
+                };
+                last = Some((t, off));
+                t += step;
+                s = next;
+            }
+        }
         let share = match self.blend {
             Blend::Round(_) => {
                 let [a, b, x] = [s.q[0], s.q[1], p].map(|q| sub(q, s.c));
@@ -554,8 +582,9 @@ impl<'a> Side<'a> {
     /// face beyond. Over a crease it stays with the face, carried on. The search
     /// goes on from a section close by, as the ball does, or starts at the edge.
     fn rests(&self, t: f64, from: Option<([usize; 2], Start)>) -> Option<([usize; 2], Start)> {
+        let read = self.supports.read;
         let over = |_: usize, on: &Support, q: V| {
-            beyond(self.supports.read, on.face, q, self.edge).map(|face| self.supports.of(face))
+            beyond(read, on.face, q, self.edge).map(|face| self.supports.of(face))
         };
         let rolled = from.and_then(|(faces, (_, start))| {
             let mut on = faces.map(|face| self.supports.of(face));
@@ -705,7 +734,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     out.push((own, [start, to]));
     // A corner of the edge may be on the border that its contact goes over, but
     // for the last digits. What is left between the two is no stretch.
-    let short = |range: [f64; 2]| e.curve.length(range) < JOIN;
+    let short = |range: [f64; 2]| e.curve.length(range) < NEXT;
     while out.len() > 1
         && let Some(k) = out.iter().position(|(_, range)| short(*range))
     {
@@ -716,7 +745,20 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
             out[0].1[0] = range[0];
         }
     }
-    Ok(Some((out, Arc::new(known))))
+    let known = Arc::new(known);
+    // At its ends an edge may have no section though it has some all along: the
+    // ball is as much too large there.
+    for (at, t) in [(0, from), (out.len() - 1, to)] {
+        let there = Side {
+            on: out[at].0.map(|face| side.supports.of(face)),
+            known: Arc::clone(&known),
+            ..side.clone()
+        };
+        if there.section(t).is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some((out, known)))
 }
 
 /// A strip with its two contact curves, all at the edge's parameter.

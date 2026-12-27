@@ -23,16 +23,12 @@ use super::roots;
 use super::section::{between, has_closed_form, sections};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex};
 use super::strip::{
-    FIT, Lost, Section, Side, Stretch, Strip, Support, Supports, solve, spine, stretches,
+    FIT, Lost, NEXT, Section, Side, Stretch, Strip, Support, Supports, solve, spine, stretches,
 };
 
 /// How far two strips that go on smoothly may miss each other where they meet,
 /// in millimetres: half of what an imported edge may stray. The gap is stored.
 pub(super) const JOINT: f64 = 5e-3;
-
-/// Two strips whose sections are no farther apart than this where they meet are
-/// one strip that goes on, in millimetres.
-const NEXT: f64 = 2e-5;
 
 /// Two corners of a mitre no farther apart than this are one, in millimetres.
 /// The gap is stored.

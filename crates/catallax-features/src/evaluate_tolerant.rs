@@ -182,7 +182,12 @@ impl numerical_fillet::Context {
         let reads_held = step.op.inputs().iter().any(|(id, _)| self.has(id));
         let older = match &step.op {
             Operation::Boolean { kind, target, tool } => {
+                // It unites one lump at a time.
+                let row = bodies
+                    .get(tool)
+                    .is_some_and(|tool| model.body(tool.body).lumps.len() > 1);
                 *kind != BooleanKind::Intersect
+                    && !(row && *kind == BooleanKind::Union)
                     && !self.has(tool)
                     && !self.has_fitted_corner(target)
                     && self.continues_fillet(target, recipe)

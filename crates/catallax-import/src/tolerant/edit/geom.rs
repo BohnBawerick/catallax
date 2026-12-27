@@ -1412,23 +1412,40 @@ impl Patch {
                 }
             };
             // Where the bends leave no least, as past the middle of a hollow, or
-            // lead no nearer, the first derivatives alone lead on.
+            // lead no nearer, the first derivatives alone lead on. They also do
+            // where they lead nearer: far from the foot the bends say little of
+            // the way to it.
             let [x, y, z] = bends.map(|bend| dot(off, bend));
             let [x, y, z] = [a - x, b - y, c - z];
             let least = x > 0.0 && z > 0.0 && x * z - y * y > 1e-6 * a * c;
-            let ways = [
-                least.then(|| (step([x, y, z]), 3)),
-                Some((step([a, b, c]), 8)),
-            ];
-            let found = ways.into_iter().flatten().find_map(|(step, halvings)| {
+            let tried = |step: Uv, halvings: i32| {
                 (0..halvings).find_map(|k| {
                     let share = 0.5f64.powi(k);
                     let next: Uv = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
                     let there = read(next, gap > ON);
-                    (dist(there.0.0, p) <= gap + last).then_some((next, there))
+                    let far = dist(there.0.0, p);
+                    (far <= gap + last).then_some((next, there, far))
                 })
-            });
-            let Some((next, there)) = found else {
+            };
+            let plain = step([a, b, c]);
+            let full = least.then(|| step([x, y, z]));
+            let long = |s: Uv| norm(along(mul(du, s[0]), dv, s[1]));
+            let found = match full {
+                None => tried(plain, 8),
+                Some(full) => {
+                    let near = tried(full, 3);
+                    let apart = long([full[0] - plain[0], full[1] - plain[1]]);
+                    if near.is_some() && apart <= 0.2 * long(full) {
+                        near
+                    } else {
+                        [near, tried(plain, 8)]
+                            .into_iter()
+                            .flatten()
+                            .min_by(|a, b| a.2.total_cmp(&b.2))
+                    }
+                }
+            };
+            let Some((next, there, _)) = found else {
                 break;
             };
             let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();

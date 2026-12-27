@@ -18,9 +18,13 @@ use std::{
 mod numerical_fillet;
 #[path = "evaluate_step.rs"]
 mod step;
+#[path = "evaluate_tolerant.rs"]
+mod tolerant;
 pub use numerical_fillet::{
-    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome, fitted_verdict,
+    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+    evaluate_outcome_with_opened, fitted_verdict,
 };
+pub use tolerant::{OpenedFiles, TolerantEvaluation};
 
 /// Immutable STEP, IGES and mesh source bytes, keyed by the SHA-256 saved in the recipe.
 /// File names are labels, not paths the evaluator opens.

@@ -783,7 +783,7 @@ fn faces_that_give_no_upper_end_do_not_use_up_the_search() {
     let [lo, hi] = [&gap.lo, &gap.hi].map(Rational::to_f64_nearest);
     eprintln!("lofts one apart: {lo} to {hi}");
     assert!(
-        lo > 0.0 && lo <= 1.0 + 1e-6 && hi >= 1.0 - 1e-6 && hi < 40.0,
+        (lo - 1.0).abs() < 1e-6 && (hi - 1.0).abs() < 1e-6,
         "{lo} to {hi}"
     );
 }

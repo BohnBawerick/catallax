@@ -282,9 +282,18 @@ impl Path {
                     .windows(2)
                     .filter(|w| w[0] < w[1] && w[1] > first.min(*last) && w[0] < first.max(*last))
                     .count();
+                let breaks = curve.breaks();
+                let [low, high] = [breaks[0], breaks[breaks.len() - 1]];
                 let mut at = curve.evaluator();
                 share((4 * within).clamp(16, 1024))
-                    .map(|f| (f, at(first + f * (last - first))))
+                    .map(|f| {
+                        // An edge can pass the start of a closed curve.
+                        let along = first + f * (last - first);
+                        let over = libm::floor((along - low) / (high - low));
+                        let inside = (low..=high).contains(&along);
+                        let along = along - if inside { 0.0 } else { over * (high - low) };
+                        (f, at(along))
+                    })
                     .collect()
             }
         }
@@ -329,7 +338,17 @@ impl Reader<'_> {
             curve => Some(curve.clone()),
         };
         if let Some(path) = plain.and_then(|curve| Path::of(&curve, same, ends, trim)) {
-            return Ok(path.row());
+            let row = path.row();
+            // One that does not join its vertices was read wrongly.
+            let slack = 0.01 + edge.tolerance_mm().to_f64_nearest();
+            let closed = edge.vertices[0] == edge.vertices[1];
+            let whole =
+                |row: &[(f64, P)]| row.iter().any(|(_, at)| norm(sub(*at, ends[0])) > slack);
+            let joins = norm(sub(row[0].1, ends[0])) <= slack
+                && norm(sub(row[row.len() - 1].1, ends[1])) <= slack;
+            if joins && (!closed || whole(&row)) {
+                return Ok(row);
+            }
         }
         self.compile(dec)?;
         let trim = trim.ok_or_else(|| failure("native trim evidence is missing"))?;

@@ -197,6 +197,16 @@ fn holes_are_found_wherever_they_start_and_end() {
             vec![(8.0, true)],
         ),
         (
+            "with four wide slots that go deeper",
+            block(["20", "20", "10"], ["0", "0", "0"]),
+            vec![
+                drill("4", "12", ["10", "10", "-1"], UP),
+                block(["12", "5", "12"], ["4", "15/2", "-1"]),
+                block(["5", "12", "12"], ["15/2", "4", "-1"]),
+            ],
+            vec![(8.0, true)],
+        ),
+        (
             "tapered",
             small,
             vec![cone(["1", "2"], "8", ["10", "5", "-1"])],
@@ -215,6 +225,10 @@ fn a_notch_and_a_groove_round_a_boss_are_no_holes() {
     let small = block(["20", "10", "6"], ["0", "0", "0"]);
     let notch = part("notch", &small, &[drill("2", "8", ["15", "-1", "-1"], UP)]);
     assert_eq!(notch, Recognised::default());
+    // Drilled on the edge of a board: a hair over half of it is left, and a
+    // pin walks out.
+    let edge = part("edge", &small, &[drill("2", "8", ["15", "1/50", "-1"], UP)]);
+    assert!(edge.holes.is_empty(), "{edge:?}");
     let groove = part(
         "groove",
         &small,

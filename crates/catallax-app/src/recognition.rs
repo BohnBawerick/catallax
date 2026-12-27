@@ -24,7 +24,8 @@
 //!   ring round a boss each fail one of these.
 //!
 //! This is a reading in binary64, not a proof. Two walls are one, and two axes
-//! the same, within a thousandth of the radius.
+//! the same, within a thousandth of the radius; parts of a wall that nothing
+//! joins, within a hundredth.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -149,9 +150,13 @@ const SAME: f64 = 1e-3;
 const PARALLEL: f64 = 1e-3;
 /// Places looked at round a wall.
 const TURN: usize = 360;
-/// The widest gap a hole's wall can have, in those places: just under half a
-/// turn, since a slot's end leaves exactly half.
-const GAP: usize = TURN / 2 - 1;
+/// The widest gap a hole's wall can have, in those places. A slot's end leaves
+/// half a turn, and its pin walks out. Five places less, the way out is
+/// narrower than the pin by a thousandth, as [`SAME`] counts lengths.
+const GAP: usize = TURN / 2 - 5;
+/// How near the parts of one wall lie that something cuts from each other, as
+/// a share of the radius. Two halves of a ring can be drawn a little apart.
+const PARTS: f64 = 1e-2;
 /// The sine under which a face carries straight on from a wall.
 const STRAIGHT_ON: f64 = 0.05;
 
@@ -219,6 +224,8 @@ struct Round {
     faces: BTreeSet<usize>,
     /// Places round it that no face covers, in one run.
     gap: usize,
+    /// Places round it that a face covers.
+    covered: usize,
     /// The low end along the axis and the high one.
     ends: [End; 2],
 }
@@ -244,23 +251,23 @@ impl Round {
 }
 
 /// Whether two walls lie on one cylinder or cone, looked at beside a point.
-fn same_wall(a: &Wall, b: &Wall, near: Xyz) -> bool {
-    if !same_axis(a, b, near) {
+fn same_wall(a: &Wall, b: &Wall, near: Xyz, within: f64) -> bool {
+    if !same_axis(a, b, near, within) {
         return false;
     }
     let turn = dot(a.axis, b.axis).signum();
     let (at, bt) = (a.split(near).0, b.split(near).0);
     let radius = a.radius_at(at).abs();
-    (radius - b.radius_at(bt).abs()).abs() <= SAME * radius
+    (radius - b.radius_at(bt).abs()).abs() <= within * radius
         && (a.slope - turn * b.slope).abs() <= PARALLEL
 }
 
 /// Whether two walls have one axis, looked at beside a point.
-fn same_axis(a: &Wall, b: &Wall, near: Xyz) -> bool {
+fn same_axis(a: &Wall, b: &Wall, near: Xyz, within: f64) -> bool {
     let along = b.split(near).0;
     let place = add(b.point, scale(b.axis, along));
     let radius = a.radius_at(a.split(near).0).abs();
-    norm(cross(a.axis, b.axis)) <= PARALLEL && norm(a.split(place).1) <= SAME * radius
+    norm(cross(a.axis, b.axis)) <= PARALLEL && norm(a.split(place).1) <= within * radius
 }
 
 struct Reader<'a, F> {
@@ -361,7 +368,7 @@ impl<'a, F> Reader<'a, F> {
                     for &(next, _) in &self.uses[edge] {
                         if !taken[next]
                             && hollow[next] == Some(side)
-                            && same_wall(wall, faces[next].wall.as_ref().unwrap(), near)
+                            && same_wall(wall, faces[next].wall.as_ref().unwrap(), near, SAME)
                         {
                             taken[next] = true;
                             members.insert(next);
@@ -456,6 +463,7 @@ impl<'a, F> Reader<'a, F> {
             hollow,
             faces,
             gap,
+            covered: border.iter().flatten().count(),
             ends,
         })
     }
@@ -544,8 +552,9 @@ impl<'a, F> Reader<'a, F> {
         Some(count > 0.0 && off > SAME * radius * count)
     }
 
-    /// Whether a face leads away from a wall's axis at the middle of an edge.
-    fn turns_out(&self, wall: &Wall, edge: usize, face: usize) -> bool {
+    /// How far away from a wall's axis a face leads at the middle of an edge:
+    /// one straight out, minus one straight in.
+    fn lead(&self, wall: &Wall, edge: usize, face: usize) -> f64 {
         let points = &self.skin.edges[edge];
         let chord = (points.len() - 1) / 2;
         let forward = self.uses[edge]
@@ -554,10 +563,25 @@ impl<'a, F> Reader<'a, F> {
             .is_some_and(|(_, usage)| self.skin.faces[face].uses[*usage].forward);
         let run = unit(sub(points[chord + 1], points[chord]));
         let Some(normal) = self.normal((edge, chord), face) else {
-            return false;
+            return 0.0;
         };
         let ahead = scale(cross(normal, run), if forward { 1.0 } else { -1.0 });
-        dot(ahead, unit(wall.split(points[chord]).1)) > STRAIGHT_ON
+        dot(ahead, unit(wall.split(points[chord]).1))
+    }
+
+    /// Whether every gap in a wall widens it, as a keyway does. Where one leads
+    /// inwards something stands in the way of a pin.
+    fn gaps_widen(&self, round: &Round) -> bool {
+        round.faces.iter().all(|face| {
+            self.edges(*face).all(|edge| {
+                let points = &self.skin.edges[edge];
+                let run = unit(sub(points[points.len() - 1], points[0]));
+                dot(run, round.wall.axis).abs() < 0.9
+                    || self
+                        .across(edge, &round.faces)
+                        .all(|next| self.lead(&round.wall, edge, next) > -STRAIGHT_ON)
+            })
+        })
     }
 
     /// Whether something stands in a hole for half of its length or more:
@@ -577,7 +601,7 @@ impl<'a, F> Reader<'a, F> {
                         || self
                             .border(*next)
                             .any(|(point, _)| norm(wall.split(point).1) > limit)
-                        || self.turns_out(wall, edge, *next)
+                        || self.lead(wall, edge, *next) > STRAIGHT_ON
                     {
                         continue;
                     }
@@ -611,7 +635,12 @@ impl<'a, F> Reader<'a, F> {
 
     /// Whether a hollow wall is a hole's.
     fn is_hole(&self, round: &Round, all: &[Round], of: &[Option<usize>]) -> bool {
-        if round.gap >= GAP || round.ends.iter().all(|end| end.closed) || self.is_filled(round) {
+        if round.gap >= GAP
+            || round.length() <= SAME * round.radius()
+            || round.ends.iter().all(|end| end.closed)
+            || (2 * round.covered < TURN && !self.gaps_widen(round))
+            || self.is_filled(round)
+        {
             return false;
         }
         if round.is_cylinder() {
@@ -631,7 +660,7 @@ impl<'a, F> Reader<'a, F> {
                         let next = &all[next];
                         next.hollow
                             && next.wall.slope.abs() < steep
-                            && same_axis(&next.wall, &round.wall, self.skin.edges[edge][0])
+                            && same_axis(&next.wall, &round.wall, self.skin.edges[edge][0], SAME)
                     })
                 })
             });
@@ -660,7 +689,7 @@ impl<'a, F> Reader<'a, F> {
             let wider = |face: usize| {
                 let near = self.border(face).next()?.0;
                 let next = &all[of[face]?];
-                (next.hollow && same_axis(&next.wall, &round.wall, near)).then_some(next)
+                (next.hollow && same_axis(&next.wall, &round.wall, near, SAME)).then_some(next)
             };
             if let Some(next) = wider(face).filter(|next| next.is_cylinder()) {
                 seen.extend(&next.faces);
@@ -728,7 +757,7 @@ impl<'a, F> Reader<'a, F> {
             }
             let lead = parts[index];
             let mut faces = lead.faces.clone();
-            let window = 4.0 * SAME * lead.wall.radius;
+            let window = 4.0 * PARTS * lead.wall.radius;
             for &(_, other) in order[from + 1..]
                 .iter()
                 .take_while(|(next, _)| next - first <= window)
@@ -740,7 +769,10 @@ impl<'a, F> Reader<'a, F> {
                 });
                 let beside = reach[0].min(reach[1]) < lead.ends[1].along
                     && reach[0].max(reach[1]) > lead.ends[0].along;
-                if !taken[other] && beside && same_wall(&lead.wall, &part.wall, part.wall.point) {
+                if !taken[other]
+                    && beside
+                    && same_wall(&lead.wall, &part.wall, part.wall.point, PARTS)
+                {
                     taken[other] = true;
                     faces.extend(&part.faces);
                 }

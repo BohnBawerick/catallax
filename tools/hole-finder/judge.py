@@ -324,12 +324,15 @@ def main():
             known = {row['file']: row['holes'] for row in map(json.loads, lines)}
         rows = [row for row in rows if row['file'] in known]
     tasks = [(row, known.get(row['file'])) for row in rows]
-    judged = []
-    with Pool(args.jobs, maxtasksperchild=8) as pool:
-        for row in pool.imap_unordered(judge, tasks):
-            judged.append(row)
-            print(f"{len(judged)} of {len(tasks)}", end='\r', file=sys.stderr, flush=True)
-    judged.sort(key=lambda row: row['file'])
+    if args.truth:
+        judged = [judge(task) for task in tasks]
+    else:
+        judged = []
+        with Pool(args.jobs, maxtasksperchild=8) as pool:
+            for row in pool.imap_unordered(judge, tasks):
+                judged.append(row)
+                print(f"{len(judged)} of {len(tasks)}", end='\r', file=sys.stderr, flush=True)
+        judged.sort(key=lambda row: row['file'])
     if args.save:
         with open(args.save, 'w', encoding='utf-8') as out:
             out.writelines(json.dumps({'file': row['file'], 'holes': row['holes']}) + '\n'

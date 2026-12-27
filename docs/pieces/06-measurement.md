@@ -431,9 +431,9 @@ The method is the rule-based one of the literature (the attributed adjacency gra
 | Boss | A closed wall with material inside, one open end (the face it stands on) and one closed end (its top) |
 | Slot | Two walls of one radius with material outside and parallel, different axes, joined by two planar faces that are parallel, along the axes and a diameter apart. Blind when a face that meets all four has no edge of its own |
 
-The half turn is what holds a pin: a wall round more than half of one keeps it from leaving sideways, a slot's end does not. The end rule asks only the place where the hole ends, so the next face can be of any kind and have any outline.
+The half turn is what holds a pin: a wall round more than half of one keeps it from leaving sideways, a slot's end does not. The way out has to be narrower than the pin by a thousandth, so a half hole at the edge of a circuit board is none. Parts of one wall that slots cut from each other are one hole when together they hold the pin, and each gap either widens the hole or leaves half of the wall standing. The end rule asks only the place where the hole ends, so the next face can be of any kind and have any outline.
 
-This is a reading in binary64, not a proof. Two walls are one, and two axes the same, within a thousandth of the radius. A face that cannot be read is named in `unread`; the features of the others stay.
+This is a reading in binary64, not a proof. Two walls are one, and two axes the same, within a thousandth of the radius; parts of a wall that nothing joins, within a hundredth. A face that cannot be read is named in `unread`; the features of the others stay.
 
 Each width of a stepped hole is a hole, as is each part of one that a wider hole or a groove cuts in two. Not read: openings that are not round, and holes whose thread is modelled down to the point where no round wall is left. Pockets, steps, fillets and chamfers are in no feature.
 

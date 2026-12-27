@@ -1298,6 +1298,7 @@ impl Patch {
     /// point so far. A piece it leaves out has nothing nearer.
     fn nearest(&self, p: V) -> Spot {
         let cells = self.cells();
+        super::work::note(cells.len() as u64 / 16);
         let away = |cell: &Cell| {
             let b = &cell.bounds;
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
@@ -1359,6 +1360,7 @@ impl Patch {
         // On the surface the bends change nothing, to the last digits.
         const ON: f64 = 1e-7;
         let read = |uv: Uv, off: bool| -> ((V, V, V), [V; 3]) {
+            super::work::note(1);
             if off {
                 self.bends(uv)
             } else {
@@ -2344,6 +2346,7 @@ impl Patch {
         let mut read = 0;
         while let Some(part) = stack.pop() {
             read += 1;
+            super::work::note(1);
             if read > 4096 {
                 return Near::default();
             }

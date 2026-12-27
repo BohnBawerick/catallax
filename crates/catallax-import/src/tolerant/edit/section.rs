@@ -893,7 +893,7 @@ fn trace(
         let mut at = start;
         let mut h = largest / 4.0;
         loop {
-            dec.charge_work(8)?;
+            super::work::charge(dec, 8)?;
             if path.len() > MOST {
                 return Err(refuse(
                     "tolerant.section",
@@ -1057,7 +1057,7 @@ fn fit(
             }
         }
         more.push(steps[steps.len() - 1]);
-        dec.charge_work(4 * (more.len() - steps.len()) as u64)?;
+        super::work::charge(dec, 4 * (more.len() - steps.len()) as u64)?;
         if !grown {
             return Ok(Some(Section {
                 range: [0.0, t],
@@ -1175,7 +1175,7 @@ fn cover(
             stack.extend(level_parts.drain(..).map(|(part, _)| part));
             continue;
         };
-        dec.charge_work(1)?;
+        super::work::charge(dec, 1)?;
         read += 1;
         let (middle, reach, cone) = over.hold(part);
         if read > MOST || !reach.is_finite() {
@@ -1350,7 +1350,7 @@ pub(crate) fn lies_in(
     let mut any = false;
     let mut read = 0;
     while let Some(part) = stack.pop() {
-        dec.charge_work(1)?;
+        super::work::charge(dec, 1)?;
         read += 1;
         let (middle, reach, _) = over.hold(part);
         if read > MOST || !reach.is_finite() {
@@ -1445,7 +1445,7 @@ pub(crate) fn sections_known_to(
     least: f64,
     dec: &mut Decider,
 ) -> Result<Shared, Refusal> {
-    dec.charge_work(4)?;
+    super::work::charge(dec, 4)?;
     if let Some(curves) = closed_form(a, b, bounds, least) {
         let apex = |s: &Surface| match s {
             Surface::Cone { f, r, slope } => Some(along(f.o, f.z, -r / slope)),
@@ -1498,7 +1498,7 @@ pub(crate) fn sections_known_to(
                 && other.foot(p, None).signed.abs() <= TOUCH
                 && corners.iter().all(|q| dist(*q, p) > 10.0 * TOUCH)
             {
-                dec.charge_work(64)?;
+                super::work::charge(dec, 64)?;
                 walk.seeds = [None, None];
                 arms.extend(walk.arms(p));
                 corners.push(p);
@@ -1526,7 +1526,7 @@ pub(crate) fn sections_known_to(
             touch.push(tip);
             continue;
         }
-        dec.charge_work(16)?;
+        super::work::charge(dec, 16)?;
         walk.seeds = [None, None];
         // Where no one point with one normal is come to, the surfaces keep
         // within a touch and nearly level over the place, as along a line or
@@ -1542,7 +1542,7 @@ pub(crate) fn sections_known_to(
                     .chain(&touch)
                     .all(|q| dist(*q, p) > 10.0 * TOUCH)
                 {
-                    dec.charge_work(64)?;
+                    super::work::charge(dec, 64)?;
                     let found = walk.arms(p);
                     if found.is_empty() {
                         touch.push(p);
@@ -1581,7 +1581,7 @@ pub(crate) fn sections_known_to(
                         .chain(&touch)
                         .all(|q| dist(*q, p) > 10.0 * TOUCH)
                     {
-                        dec.charge_work(64)?;
+                        super::work::charge(dec, 64)?;
                         let found = walk.arms(p);
                         if found.is_empty() {
                             touch.push(p);
@@ -1607,7 +1607,7 @@ pub(crate) fn sections_known_to(
         let known = corners.len();
         let (steps, closed) = trace(&mut walk, step, &wide, largest, &mut corners, dec)?;
         for corner in &corners[known..] {
-            dec.charge_work(64)?;
+            super::work::charge(dec, 64)?;
             arms.extend(walk.arms(*corner));
         }
         // A point at which one of the surfaces ends, and no curve.
@@ -1751,7 +1751,7 @@ pub(crate) fn between(
     let mut h = whole / 12.0;
     let mut length = 0.0;
     loop {
-        dec.charge_work(8)?;
+        super::work::charge(dec, 8)?;
         if length > 6.0 * whole || steps.len() > 2000 {
             return Ok(None);
         }

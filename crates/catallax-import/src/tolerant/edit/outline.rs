@@ -852,7 +852,10 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         let Some(turn) = shape.periods[way] else {
             continue;
         };
-        dec.charge_work(8 + 4 * f.loops.iter().map(Vec::len).sum::<usize>() as u64)?;
+        super::work::charge(
+            dec,
+            8 + 4 * f.loops.iter().map(Vec::len).sum::<usize>() as u64,
+        )?;
         let paths: Vec<(usize, Flat)> = rows
             .clone()
             .zip(&f.loops)
@@ -1448,7 +1451,7 @@ fn parts(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
         if !met_again && solid.faces[face].loops.len() < 2 {
             continue;
         }
-        dec.charge_work(8 + 4 * uses.len() as u64)?;
+        super::work::charge(dec, 8 + 4 * uses.len() as u64)?;
         let surface = super::write::surface_of(solid, face);
         let shape = Shape::of(&surface);
         let same = solid.faces[face].same;

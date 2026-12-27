@@ -587,7 +587,7 @@ fn trace(
             }
         }
         more.push(nodes[nodes.len() - 1]);
-        dec.charge_work(4 * (more.len() - nodes.len()) as u64)?;
+        super::work::charge(dec, 4 * (more.len() - nodes.len()) as u64)?;
         if !grown {
             let mut fit = fit;
             if let Some(p) = patch {
@@ -981,7 +981,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
             for n in 0..row.len() {
                 let at = (first + n) % row.len();
                 let u = &row[at];
-                dec.charge_work(40)?;
+                super::work::charge(dec, 40)?;
                 let e = &solid.edges[u.edge];
                 let start = if u.forward { e.range[0] } else { e.range[1] };
                 let p = e.curve.point(start);

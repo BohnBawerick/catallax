@@ -538,7 +538,7 @@ fn replace(
         let runs = runs(&read, &supports, &chosen, kind);
         let balls = balls(&read, &supports, &chosen, kind, step);
         for run in &runs {
-            dec.charge_work(200 * run.links.len() as u64)?;
+            super::work::charge(dec, 200 * run.links.len() as u64)?;
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;
             let made = match glue(&lump, &sheet, dec)? {
                 Glued::Done(solid, made, stands) => {
@@ -803,7 +803,7 @@ fn column(
         // Where the body's boundary is next along the way, and after that.
         let mut next: Vec<[f64; 2]> = Vec::new();
         for p in points.iter().flatten() {
-            dec.charge_work(8)?;
+            super::work::charge(dec, 8)?;
             if let Some(passes) = read.passes(*p, way, after, dec)?
                 && let Some(first) = passes.first()
             {

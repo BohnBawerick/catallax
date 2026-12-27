@@ -177,7 +177,10 @@ impl<'a> Read<'a> {
             }
         }
         let sag = (bounds.size() * 1e-4).clamp(1e-4, 0.02);
-        dec.charge_work(8 * solid.edges.len() as u64 + 4 * solid.faces.len() as u64)?;
+        super::work::charge(
+            dec,
+            8 * solid.edges.len() as u64 + 4 * solid.faces.len() as u64,
+        )?;
         let chords: Vec<Chords> = solid.edges.iter().map(|e| Chords::of(e, sag)).collect();
         let mut users = vec![Vec::new(); solid.edges.len()];
         for (i, face) in solid.faces.iter().enumerate() {
@@ -447,7 +450,7 @@ impl<'a> Read<'a> {
             if high < after {
                 continue;
             }
-            dec.charge_work(4)?;
+            super::work::charge(dec, 4)?;
             let range = [low.max(after) - 1e-6, high + 1e-6];
             for hit in super::roots::crossings(&path, range, &f.surface, 1e-7, dec)? {
                 if hit.t < after {
@@ -1124,7 +1127,7 @@ impl Solid {
             }
             let e = &self.edges[i];
             let stations = e.curve.samples(e.range);
-            dec.charge_work(4 + stations.len() as u64)?;
+            super::work::charge(dec, 4 + stations.len() as u64)?;
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;

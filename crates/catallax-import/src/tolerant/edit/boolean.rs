@@ -249,7 +249,7 @@ impl<'a> Work<'a> {
                 if !self.reads[other].bounds.grown(JOIN + own + loose).holds(p) {
                     continue;
                 }
-                dec.charge_work(2)?;
+                super::work::charge(dec, 2)?;
                 if side == 1 {
                     for w in self.vertices_of(0) {
                         let q = self.vertices[w];
@@ -313,7 +313,7 @@ impl<'a> Work<'a> {
                 if !ca.bounds.grown(reach).meets(&cb.bounds) {
                     continue;
                 }
-                dec.charge_work(4)?;
+                super::work::charge(dec, 4)?;
                 let slack = reach + 2.0 * (ca.sag + cb.sag);
                 let mut found: Vec<[f64; 2]> = Vec::new();
                 for i in 0..ca.p.len() - 1 {
@@ -418,7 +418,7 @@ impl<'a> Work<'a> {
                     if known {
                         continue;
                     }
-                    dec.charge_work(1)?;
+                    super::work::charge(dec, 1)?;
                     let e = &self.reads[side].solid.edges[edge];
                     let surface = &self.reads[other].solid.faces[face].surface;
                     let known = self.known_to(reach);
@@ -726,7 +726,7 @@ fn along_surface(
     }
     // The surfaces are told apart at the same distance, so the greatest one
     // has to be just right. It is where the distance turns, or at an end.
-    dec.charge_work(4)?;
+    super::work::charge(dec, 4)?;
     let off = |t: f64| surface.foot(curve.point(t), None).signed.abs();
     let at = curve.samples(range);
     let far: Vec<f64> = at.iter().map(|t| off(*t)).collect();
@@ -1247,7 +1247,7 @@ pub(crate) fn boolean(
         let read = Read::new(&all, dec)?;
         let mut touches: Vec<V> = Vec::new();
         for points in near {
-            dec.charge_work(4 * points.len() as u64)?;
+            super::work::charge(dec, 4 * points.len() as u64)?;
             let found = points.into_iter().find(|p| read.touches_itself(*p));
             touches.extend(found.filter(|p| touches.iter().all(|q| dist(*p, *q) > 1e-5)));
         }
@@ -1377,7 +1377,7 @@ impl Cuts<'_> {
             })
             .filter(|row: &Vec<Dart>| !row.is_empty())
             .collect();
-        dec.charge_work(1 + 4 * across.len() as u64)?;
+        super::work::charge(dec, 1 + 4 * across.len() as u64)?;
         // Each face of the other body that goes through this one along a
         // piece has the other body's inside on one hand of the piece and its
         // outside on the other. Where two of them do, as two walls that touch
@@ -1508,7 +1508,7 @@ fn cuts<'a>(
             {
                 continue;
             }
-            dec.charge_work(10)?;
+            super::work::charge(dec, 10)?;
             let common = work.reads[0].boxes[a].overlap(&work.reads[1].boxes[b]);
             if sheet.is_some_and(|sheet| sheet.continues(target, a, b))
                 || one_surface(
@@ -1599,7 +1599,7 @@ fn cuts<'a>(
         }
     }
     work.of_edges = work.pieces.len();
-    dec.charge_work(work.pieces.len() as u64)?;
+    super::work::charge(dec, work.pieces.len() as u64)?;
     // Pieces of the two solids that run together become the target's.
     let mut stands: Vec<(usize, bool)> = (0..work.pieces.len()).map(|i| (i, true)).collect();
     let mut by_ends: BTreeMap<[usize; 2], Vec<usize>> = BTreeMap::new();
@@ -2380,7 +2380,7 @@ fn stake(
         let Some(&(side, edge, t, p)) = all.first() else {
             return Ok(());
         };
-        dec.charge_work(4)?;
+        super::work::charge(dec, 4)?;
         let v = work.vertex_at(p, 0.0);
         work.pave(side, edge, t, v);
         // The edge may be this far off the curve the faces share.
@@ -2431,7 +2431,7 @@ fn add_curve(
     let aside = |p: V| aside(&curve, &surfaces, p);
     let reach_of = |v: &Vertex| 10.0 * JOIN + 2.0 * v.tol + aside(v.p);
     let at = corners_on(work, &curve, range, closed, both, &reach_of);
-    dec.charge_work(4)?;
+    super::work::charge(dec, 4)?;
     // Every such place was made a corner before the edges were cut.
     if let Some(&(_, _, _, p)) = missed(work, faces, &curve, range, &at, &reach_of, dec)?.first() {
         return Err(refuse(
@@ -2785,7 +2785,7 @@ pub(super) fn through(
         return Ok(None);
     }
     let surfaces = faces.map(|face| &*read.solid.faces[face].surface);
-    dec.charge_work(4)?;
+    super::work::charge(dec, 4)?;
     let place = common.grown(1e-3 * (1.0 + common.size()));
     // Two faces of one surface share no curve: they lie in each other or
     // apart, and neither goes through the other. Surfaces of two kinds that
@@ -2802,7 +2802,7 @@ pub(super) fn through(
             if !read.chords[u.edge].bounds.grown(reach).meets(&place) {
                 continue;
             }
-            dec.charge_work(1)?;
+            super::work::charge(dec, 1)?;
             for hit in roots::crossings(&e.curve, e.range, surfaces[other], reach, dec)? {
                 let p = e.curve.point(hit.t);
                 if place.holds(p)

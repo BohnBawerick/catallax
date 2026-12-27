@@ -653,7 +653,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     at.retain(|t| *t > from && *t < to);
     at.sort_by(f64::total_cmp);
     at.dedup();
-    dec.charge_work(16 * at.len() as u64)?;
+    super::work::charge(dec, 16 * at.len() as u64)?;
     let mut out: Vec<Kept> = Vec::new();
     let mut known: Vec<Start> = Vec::new();
     // The last reading, and where the stretch it is in starts.
@@ -668,7 +668,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
             // The first change after the last reading.
             let (mut low, mut high) = (own, next);
             while high.1.0 - low.1.0 > 1e-10 * (to - from) {
-                dec.charge_work(16)?;
+                super::work::charge(dec, 16)?;
                 let middle = 0.5 * (low.1.0 + high.1.0);
                 let Some(there) = side.rests(middle, Some(low)) else {
                     return Ok(None);
@@ -944,7 +944,7 @@ fn fitted(
         let d = [before.or(after)?, after.or(before)?];
         Some(Node { t, p: m, d })
     };
-    dec.charge_work(5 * SECTION * stops.len() as u64)?;
+    super::work::charge(dec, 5 * SECTION * stops.len() as u64)?;
     let mut nodes = stops
         .iter()
         .map(|t| node(*t))
@@ -963,7 +963,7 @@ fn fitted(
             if *fitted {
                 continue;
             }
-            dec.charge_work(8 * SECTION)?;
+            super::work::charge(dec, 8 * SECTION)?;
             let mut off = 0.0f64;
             for s in [0.3, 0.5, 0.7] {
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);

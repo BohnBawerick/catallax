@@ -142,7 +142,7 @@ fn faces_spelled(
         };
         entities.insert(id, body);
     }
-    dec.charge_work(1 + entities.len() as u64 / 4)?;
+    super::work::charge(dec, 1 + entities.len() as u64 / 4)?;
     let mut whole = BTreeMap::new();
     let mut out = Vec::new();
     for (id, body) in &entities {
@@ -565,7 +565,7 @@ fn copies(
                 let Some(flat) = Flat::read(parsed, copy, dec) else {
                     continue;
                 };
-                dec.charge_work(2)?;
+                super::work::charge(dec, 2)?;
                 // A spline is written over its edge. A line goes on, and is
                 // read between the edge's corners.
                 let [low, high] = flat.range().unwrap_or(between);
@@ -958,7 +958,7 @@ fn outlines(
                     whole = false;
                     break 'rows;
                 };
-                dec.charge_work(2)?;
+                super::work::charge(dec, 2)?;
                 let ends = e.vertices.map(|v| {
                     let p = body.vertices()[v]
                         .source
@@ -1158,7 +1158,7 @@ fn outlines(
                 (0..path.len()).map(move |k| (row, k, [path[k], path[(k + 1) % path.len()]]))
             })
             .collect();
-        dec.charge_work(4 + stretches.len() as u64 / 4)?;
+        super::work::charge(dec, 4 + stretches.len() as u64 / 4)?;
         let finer = |row: usize, k: usize, ends: [[f64; 2]; 2]| -> Vec<[f64; 2]> {
             if k % READINGS == READINGS - 1 {
                 return ends.to_vec();
@@ -1241,7 +1241,7 @@ fn outlines(
                 if next == c {
                     continue;
                 }
-                dec.charge_work(1)?;
+                super::work::charge(dec, 1)?;
                 let (before, after) = ((&row[c], moves[r][c]), (&row[next], moves[r][next]));
                 let leaving = |s: f64| {
                     let uv = reading(after.0, s);
@@ -1260,7 +1260,7 @@ fn outlines(
                         at(uv, &mut meter)
                     });
                 if followed {
-                    dec.charge_work(32)?;
+                    super::work::charge(dec, 32)?;
                 }
                 if let Some(p) = found {
                     return Err(failed(format!(
@@ -1436,7 +1436,7 @@ fn agree(
         let Some(face) = index.get(&probe.face) else {
             continue;
         };
-        dec.charge_work(2)?;
+        super::work::charge(dec, 2)?;
         let by_edges = match read.beside(*face, probe.at, allow.min(0.25 * probe.off)) {
             Place::In => true,
             Place::Out => false,
@@ -1649,7 +1649,7 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
         let Some(p) = face_point(&read, face) else {
             continue;
         };
-        dec.charge_work(4)?;
+        super::work::charge(dec, 4)?;
         for way in WAYS {
             let Some(way) = unit(way) else { continue };
             if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
@@ -1701,7 +1701,10 @@ pub(super) fn moved(
     };
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
-        dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
+        super::work::charge(
+            dec,
+            4 + (source.vertices.len() + 4 * source.edges.len()) as u64,
+        )?;
         // Only the corners that edges of its faces end at: a solid may hold
         // others that nothing uses.
         let mut used = vec![false; source.vertices.len()];
@@ -1771,7 +1774,7 @@ pub(super) fn moved(
         let Some(p) = shell.iter().find_map(|face| face_point(&read, *face)) else {
             continue;
         };
-        dec.charge_work(4)?;
+        super::work::charge(dec, 4)?;
         for way in WAYS {
             let Some(way) = unit(way) else { continue };
             if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
@@ -2144,7 +2147,7 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
             if before.edge == after.edge {
                 continue;
             }
-            dec.charge_work(1)?;
+            super::work::charge(dec, 1)?;
             // Each edge from the corner the boundary passes between the two.
             let from = |edge: usize, starts: bool| {
                 let e = &solid.edges[edge];
@@ -2165,7 +2168,7 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
                     frame.point([uv[0], uv[1], 0.0])
                 });
             if followed {
-                dec.charge_work(32)?;
+                super::work::charge(dec, 32)?;
             }
             if let Some(p) = found {
                 return Err(failed(format!(
@@ -2232,7 +2235,7 @@ fn apart(
             if same_ends && *ea.curve == *eb.curve {
                 continue;
             }
-            dec.charge_work(8)?;
+            super::work::charge(dec, 8)?;
             for k in [i, j] {
                 if held[k].is_none() {
                     held[k] = Some(parts(solid, edges[k]));
@@ -2253,7 +2256,7 @@ fn apart(
                     place(ea.curve.point(ea.middle()))
                 )));
             };
-            dec.charge_work(1 + places.len() as u64 / 16)?;
+            super::work::charge(dec, 1 + places.len() as u64 / 16)?;
             judged.pairs += 1;
             // How far each stretch is from the other edge, and on which side
             // of it: zero where the nearest point is an end of either edge,
@@ -2520,7 +2523,7 @@ fn spots(bodies: [&Read<'_>; 2], dec: &mut Decider) -> Result<Vec<(bool, Vec<V>)
                 if !own.boxes[face].grown(JOIN).meets(&other.boxes[there]) {
                     continue;
                 }
-                dec.charge_work(16)?;
+                super::work::charge(dec, 16)?;
                 let mut out: Vec<V> = Vec::new();
                 let g = &other.solid.faces[there];
                 let common = own.boxes[face].overlap(&other.boxes[there]).grown(JOIN);
@@ -2680,7 +2683,7 @@ fn cover(
         }
     }
     for p in points {
-        dec.charge_work(4)?;
+        super::work::charge(dec, 4)?;
         for way in WAYS {
             let Some(way) = unit(way) else { continue };
             if along_line(inputs, kind, Some(back), p, way, dec)?.is_some() {
@@ -2721,7 +2724,7 @@ pub(super) fn membership(
             fresh: &all,
         };
         for [p, way] in through([result, result], 24) {
-            dec.charge_work(4)?;
+            super::work::charge(dec, 4)?;
             let Some(way) = unit(way) else { continue };
             if along_line(&[result], Kind::Unite, Some(none), p, way, dec)?.is_some() {
                 judged.lines += 1;
@@ -2775,7 +2778,7 @@ fn membership_of_two(
             if told > 0 && !close {
                 break;
             }
-            dec.charge_work(4)?;
+            super::work::charge(dec, 4)?;
             judged.spots += 1;
             // A point that the first few lines do not tell is on an edge or
             // a seam of some body, and its neighbours speak for the place.
@@ -2811,7 +2814,7 @@ fn membership_of_two(
         }
     }
     for [p, way] in through(two, lines) {
-        dec.charge_work(4)?;
+        super::work::charge(dec, 4)?;
         let Some(way) = unit(way) else { continue };
         if along_line(inputs, kind, result, p, way, dec)?.is_some() {
             judged.lines += 1;

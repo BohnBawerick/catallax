@@ -86,7 +86,7 @@ pub(crate) fn crossings_known_to(
     least: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Hit>, Refusal> {
-    dec.charge_work(1)?;
+    super::work::charge(dec, 1)?;
     let mut hits: Vec<Hit> = Vec::new();
     if range[0] >= range[1] {
         return Ok(hits);
@@ -141,7 +141,7 @@ pub(crate) fn crossings_known_to(
     let mut flat: Vec<[f64; 2]> = Vec::new();
     let whole = range[1] - range[0];
     while let Some([a, b]) = stack.pop() {
-        dec.charge_work(1)?;
+        super::work::charge(dec, 1)?;
         let m = read(0.5 * (a.t + b.t));
         let step = b.t - a.t;
         // The length of either half, with room for a speed that changes.

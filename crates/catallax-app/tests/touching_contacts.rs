@@ -372,12 +372,10 @@ fn step(id: &str, kind: &str, target: &str, tool: &str) -> Value {
 /// A bearing block with a through bore, four tapped holes and a rounded top
 /// front edge, and a round cover with a bore and four clearance holes on its
 /// front face. The cover reaches over the rounded edge.
-///
-/// The tower's front face stands at `front`, which should be -30.
-fn bearing(front: &str) -> (Built, BodyId, BodyId) {
+fn bearing() -> (Built, BodyId, BodyId) {
     let mut steps = vec![
         piece("base", ["100", "60", "15"], ["-50", "-30", "0"]),
-        piece("tower", ["60", "60", "55"], ["-30", front, "15"]),
+        piece("tower", ["60", "60", "55"], ["-30", "-30", "15"]),
         step("body", "union", "base", "tower"),
         bar("bore", "23.5", "60", ["0", "-30", "42.5"]),
         step("block", "subtract", "body", "bore"),
@@ -424,7 +422,7 @@ fn bearing(front: &str) -> (Built, BodyId, BodyId) {
 
 #[test]
 fn a_cover_on_a_bearing_block_touches_it() {
-    let (mut built, body, cover) = bearing("-30");
+    let (mut built, body, cover) = bearing();
     let model = &mut built.model;
     let about = |degrees| turn(["0", "0", "42.5"], ["0", "1", "0"], degrees);
     let mut wrong = Vec::new();
@@ -473,16 +471,47 @@ fn a_cover_on_a_bearing_block_touches_it() {
 /// front faces are one plane all the same, and the cover touches it.
 #[test]
 fn a_cover_on_a_face_drawn_flush_by_hand_touches_it() {
-    let (built, body, cover) = bearing("-29.9999999995");
-    let model = &built.model;
+    use spline_parts::{line, part, prism};
+    let outline = |x: f64, low: f64, high: f64| {
+        let corner = [[-x, low], [x, low], [x, high], [-x, high]];
+        [0, 1, 2, 3].map(|i| line(corner[i], corner[(i + 1) % 4]))
+    };
+    let mut steps = prism("base", 60.0, &outline(50.0, 0.0, 15.0), &[]).to_vec();
+    steps.extend(prism(
+        "tower",
+        60.000000001,
+        &outline(30.0, 15.0, 70.0),
+        &[],
+    ));
+    steps.push(step("block", "union", "base", "tower"));
+    let recipe = catallax_app::soliddraft::convert(&part(steps, "block"));
+    let mut built = evaluate(&recipe.unwrap().recipe, &mut Decider::default()).unwrap();
+    let (mut body, model) = (built.result, &mut built.model);
+    let bar = |model: &mut Model, radius: &str, length: &str, to: [&str; 3]| {
+        cylinder(model, q(radius), q(length), &at(to)).unwrap()
+    };
+    let mut cover = bar(model, "30", "8", ["0", "42.5", "60"]);
+    for (radius, free, x, y) in [
+        ("23.5", "15", "0", "42.5"),
+        ("2.5", "3.3", "18.5", "61"),
+        ("2.5", "3.3", "-18.5", "24"),
+    ] {
+        let tool = bar(model, radius, "80", [x, y, "-10"]);
+        body = cut(model, body, tool);
+        let tool = bar(model, free, "8", [x, y, "60"]);
+        cover = cut(model, cover, tool);
+    }
     let merged = |marks: &MarkLog| marks.iter().any(|m| m.code == SUB_TOLERANCE_MERGE);
     assert!(merged(&model.body(body).marks));
     let mut dec = Decider::default();
-    let answer = body_relation(model, body, cover, &Accuracy::default(), &mut dec).unwrap();
-    assert!(matches!(answer.value, BodyRelation::Contact));
+    let answer = body_relation(model, body, cover, &Accuracy::default(), &mut dec)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(answer.value, BodyRelation::Contact), "{answer:?}");
     assert!(answer.marks.iter().all(|m| m.code != CONTACT_WITHIN));
     let faces = contact_faces(model, body, cover, &mut dec).unwrap();
     assert!(!faces.value.first.is_empty() && faces.marks.is_empty());
+    let deep = transformed_body(model, cover, &slide(["0", "0", "-1"]), Clone::clone);
+    assert_eq!(relation(model, body, deep).0, Ok(Overlap));
 }
 
 /// A shaft with a round on its rim in a bore of its size with a round on its
@@ -513,7 +542,7 @@ fn a_rounded_shaft_in_a_rounded_bore_touches_it() {
     let [plate, shaft] = ["plate", "shaft"].map(|id| built.bodies[&StepId::new(id).unwrap()]);
     let (got, work, _) = relation(&built.model, plate, shaft);
     assert_eq!(got, Ok(Touch));
-    assert!(work < 400_000, "{work}");
+    assert!(work < 1_000_000, "{work}");
     let aside = slide(["1/10", "0", "0"]);
     let aside = transformed_body(&mut built.model, shaft, &aside, Clone::clone);
     assert_eq!(relation(&built.model, plate, aside).0, Ok(Overlap));

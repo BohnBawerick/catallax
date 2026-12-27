@@ -1122,57 +1122,93 @@ fn flush_parts_side_by_side_touch() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+type Cell = [i64; 3];
+
+/// Whether cubes make a solid whose boundary is a surface everywhere: round each
+/// corner of the grid the full cubes hang together by their faces, and so do
+/// the empty ones.
+fn sound(cubes: &BTreeSet<Cell>) -> bool {
+    let hang = |cells: Vec<Cell>| {
+        let mut found: Vec<Cell> = cells.first().copied().into_iter().collect();
+        let mut seen = 0;
+        while seen < found.len() {
+            let at = found[seen];
+            seen += 1;
+            for &next in &cells {
+                let far: i64 = (0..3).map(|i| (next[i] - at[i]).abs()).sum();
+                if far == 1 && !found.contains(&next) {
+                    found.push(next);
+                }
+            }
+        }
+        found.len() == cells.len()
+    };
+    let corners: BTreeSet<Cell> = cubes
+        .iter()
+        .flat_map(|c| (0..8).map(|k| [c[0] + (k & 1), c[1] + (k >> 1 & 1), c[2] + (k >> 2)]))
+        .collect();
+    corners.iter().all(|c| {
+        let round = (0..8).map(|k| [c[0] - (k & 1), c[1] - (k >> 1 & 1), c[2] - (k >> 2)]);
+        let (full, empty): (Vec<_>, Vec<_>) = round.partition(|cell| cubes.contains(cell));
+        hang(full) && hang(empty)
+    })
+}
+
 /// Random solids of unit cubes on one grid, all flush with each other, against
 /// counting the cubes. Rings, islands, hollows and corners of every kind come up
-/// by themselves. A pair may stay undecided where a solid only hangs together
-/// along an edge, but no answer may be wrong.
+/// by themselves. No answer may be wrong, and an exact pair needs one.
 #[test]
 fn random_solids_of_cubes_agree_with_counting() {
-    const WIDE: i64 = 4;
     let count = std::env::var("CUBE_PAIRS").map_or(24, |n| n.parse().unwrap());
-    let first = std::env::var("CUBE_FIRST").map_or(0, |n| n.parse().unwrap());
-    let cells: Vec<[i64; 3]> = (0..WIDE)
-        .flat_map(|x| (0..WIDE).flat_map(move |y| (0..3).map(move |z| [x, y, z])))
+    let all: Vec<Cell> = (0..4)
+        .flat_map(|x| (0..4).flat_map(move |y| (0..3).map(move |z| [x, y, z])))
         .collect();
-    let mut tally = std::collections::BTreeMap::<String, usize>::new();
-    let mut wrong = Vec::new();
-    for seed in first..first + count {
-        // A fixed sequence, so that a failure can be found again.
-        let mut state = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed + 1);
-        let mut next = |below: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 20) % below
-        };
-        // Each cube goes to one solid, to both or to none.
-        let both = if seed % 2 == 0 { 0 } else { 3 };
-        let sets: Vec<u64> = cells
+    let mut seed = 0x9e37_79b9_u64;
+    let mut draw = |below: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % below
+    };
+    let mut grow = |taken: &BTreeSet<Cell>| {
+        let free: Vec<Cell> = all
             .iter()
-            .map(|_| match next(40) {
-                n if n < both => 3,
-                n if n < 17 => 1,
-                n if n < 32 => 2,
-                _ => 0,
-            })
+            .filter(|c| !taken.contains(*c))
+            .copied()
             .collect();
-        let of = |bit: u64| -> Vec<[i64; 3]> {
-            let kept = cells.iter().zip(&sets).filter(|(_, set)| **set & bit != 0);
-            kept.map(|(cell, _)| *cell).collect()
-        };
-        let (one, two) = (of(1), of(2));
-        let touching = one
-            .iter()
-            .any(|a| two.iter().any(|b| (0..3).all(|i| (a[i] - b[i]).abs() <= 1)));
-        let want = if sets.contains(&3) {
+        let mut cubes = BTreeSet::from([free[draw(free.len())]]);
+        let size = 3 + draw(18);
+        for _ in 0..400 {
+            let next = free[draw(free.len())];
+            let beside = |c: &Cell| (0..3).map(|i| (next[i] - c[i]).abs()).sum::<i64>() == 1;
+            if cubes.len() < size && !cubes.contains(&next) && cubes.iter().any(beside) {
+                cubes.insert(next);
+            }
+        }
+        // Fill up what does not make a solid yet, or take it away again.
+        while !sound(&cubes) {
+            let gone = *cubes.iter().nth(draw(cubes.len())).unwrap();
+            cubes.remove(&gone);
+        }
+        cubes
+    };
+    let mut tally = BTreeMap::<String, usize>::new();
+    let mut wrong = Vec::new();
+    for case in 0..count {
+        let none = BTreeSet::new();
+        let one = grow(&none);
+        // Two of three pairs share no cube, so that most of them touch.
+        let two = grow(if case % 3 == 0 { &none } else { &one });
+        let near = |a: &Cell, b: &Cell| (0..3).all(|i| (a[i] - b[i]).abs() <= 1);
+        let want = if !one.is_disjoint(&two) {
             Overlap
-        } else if touching {
+        } else if one.iter().any(|a| two.iter().any(|b| near(a, b))) {
             Touch
         } else {
             Apart
         };
         let mut m = Model::new();
-        let mut build = |cubes: &[[i64; 3]]| -> Option<BodyId> {
+        let [a, b] = [&one, &two].map(|cubes| {
             let mut whole = None;
             for cube in cubes {
                 let to = cube.map(|v| v.to_string());
@@ -1181,15 +1217,18 @@ fn random_solids_of_cubes_agree_with_counting() {
                 whole = Some(match whole {
                     None => cube,
                     Some(sum) => {
-                        boolean(&mut m, sum, cube, BoolOp::Unite, &mut Decider::default())
-                            .ok()?
-                            .body
+                        let dec = &mut Decider::default();
+                        match boolean(&mut m, sum, cube, BoolOp::Unite, dec) {
+                            Ok(sum) => sum.body,
+                            // On the way two cubes may meet along an edge only.
+                            Err(_) => return None,
+                        }
                     }
                 });
             }
             whole
-        };
-        let (Some(a), Some(b)) = (build(&one), build(&two)) else {
+        });
+        let (Some(a), Some(b)) = (a, b) else {
             *tally.entry("not built".into()).or_default() += 1;
             continue;
         };
@@ -1199,12 +1238,10 @@ fn random_solids_of_cubes_agree_with_counting() {
             let said = got
                 .as_ref()
                 .map_or("undecided".into(), |got| format!("{got:?}"));
-            let exact = if bound.is_some() { "bounded" } else { "exact" };
-            *tally
-                .entry(format!("{exact} {want:?}: {said}"))
-                .or_default() += 1;
-            if got.is_ok() && got != Ok(want) {
-                wrong.push(format!("{seed}, {bound:?}: {want:?} but {got:?} {work}"));
+            let kind = if bound.is_some() { "bounded" } else { "exact" };
+            *tally.entry(format!("{kind} {want:?}: {said}")).or_default() += 1;
+            if got != Ok(want) && (bound.is_none() || got.is_ok()) {
+                wrong.push(format!("{case}, {bound:?}: {want:?} but {got:?} {work}"));
             }
         }
     }

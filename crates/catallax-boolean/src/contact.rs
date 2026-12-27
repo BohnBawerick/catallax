@@ -685,8 +685,9 @@ impl<'m> Check<'m> {
         let Surface::Plane(plane) = self.surface(face) else {
             return Ok(Meeting::Unknown);
         };
-        let height = |p: &Point3| plane.normal.dot(&p.minus(&plane.origin));
-        let points = match place {
+        let normal = &plane.normal;
+        let height = |p: &Point3| normal.dot(&p.minus(&plane.origin));
+        let ends = match place {
             Place::Face(_) => return Ok(Meeting::Unknown),
             Place::Vertex(v) => vec![self.position(v)],
             Place::Edge(edge) => {
@@ -694,14 +695,11 @@ impl<'m> Check<'m> {
                     return Ok(Meeting::Unknown);
                 };
                 let climb = b.minus(&a);
-                let rise = plane.normal.dot(&climb);
+                let rise = normal.dot(&climb);
                 if zero(&rise, dec)? {
-                    if self.on_rim(&[a.clone(), b.clone()], face, dec)? {
-                        return Ok(Meeting::Nowhere);
-                    }
-                    let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
-                    vec![a.plus(&climb.scaled(&half))]
+                    vec![a, b]
                 } else {
+                    // The edge meets the plane at one point and nowhere else.
                     let share = &-height(&a) / &rise;
                     let past = &share - &Real::one();
                     if sign(&share, dec, CODE)? != Sign::Positive
@@ -709,68 +707,135 @@ impl<'m> Check<'m> {
                     {
                         return Ok(Meeting::Nowhere);
                     }
-                    let point = a.plus(&climb.scaled(&share));
-                    // The edge meets the plane here and nowhere else.
-                    if !crate::face_contains(&mut self.scratch, face, &point, dec)? {
-                        return Ok(Meeting::Nowhere);
-                    }
-                    vec![point]
+                    vec![a.plus(&climb.scaled(&share))]
                 }
             }
         };
-        if self.on_rim(&points, face, dec)? {
+        // All of it is at one height over the plane, which the faces' bounds
+        // may make up for. What counts is then where it stands on the plane.
+        let above = height(&ends[0]);
+        let ends = if self.room.is_zero() {
+            if !zero(&above, dec)? {
+                return Ok(Meeting::Nowhere);
+            }
+            ends
+        } else {
+            let square = normal.norm_squared();
+            let room = Real::from(self.room.clone()).square();
+            let past = &above.square() - &(&room * &square);
+            if sign(&past, dec, CODE)? == Sign::Positive {
+                return Ok(Meeting::Nowhere);
+            }
+            let down = normal.scaled(&-(&above / &square));
+            ends.iter().map(|p| p.plus(&down)).collect()
+        };
+        if self.on_rim(&ends, face, dec)? {
             return Ok(Meeting::Nowhere);
         }
-        // Part of a level edge may lie on the face although this point does
-        // not, but only if it crosses the face's outline.
-        if !crate::face_contains(&mut self.scratch, face, &points[0], dec)? {
-            let off = match place {
-                Place::Vertex(_) if self.room.is_zero() => true,
-                Place::Vertex(_) => self.far_from(&points[0], &[face], &self.room.clone(), dec)?,
-                Place::Edge(edge) => self.misses_rim(edge, face, dec)?,
-                Place::Face(_) => false,
-            };
-            return Ok(if off {
-                Meeting::Nowhere
-            } else {
-                Meeting::Unknown
-            });
+        let points = match &ends[..] {
+            [from, to] => match self.stretches(from, to, face, dec)? {
+                Some(points) => points,
+                // The middle still tells where it is on the face: what is round
+                // the edge is the same all along it.
+                None => {
+                    let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
+                    let middle = from.plus(&to.minus(from).scaled(&half));
+                    let on = crate::face_contains(&mut self.scratch, face, &middle, dec)?;
+                    return Ok(if on {
+                        Meeting::At(near(&middle))
+                    } else {
+                        Meeting::Unknown
+                    });
+                }
+            },
+            _ => ends,
+        };
+        for point in points {
+            if crate::face_contains(&mut self.scratch, face, &point, dec)?
+                && !self.on_rim(std::slice::from_ref(&point), face, dec)?
+            {
+                return Ok(Meeting::At(near(&point)));
+            }
         }
-        Ok(Meeting::At(near(&points[0])))
+        Ok(Meeting::Nowhere)
     }
 
-    /// Whether a straight edge stays off every edge of a flat face, by far more
-    /// than binary64 rounds and by more than the faces may lie off.
-    fn misses_rim(&self, edge: EdgeId, face: FaceId, dec: &mut Decider) -> Result<bool, Refusal> {
-        let Some([from, to]) = self.straight(edge, dec)? else {
-            return Ok(false);
-        };
-        let seen = |p: &Point3| {
-            let away = p.minus(&from);
-            [away.x.to_f64(), away.y.to_f64(), away.z.to_f64()]
-        };
-        let along = seen(&to);
-        let long = corner::dot(along, along).sqrt();
+    /// A point of each stretch into which the outline of a flat face cuts a
+    /// segment in its plane. Between two cuts it is all on the face or all off.
+    /// Nothing where the outline has a curve that may cut it.
+    fn stretches(
+        &self,
+        from: &Point3,
+        to: &Point3,
+        face: FaceId,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Point3>>, Refusal> {
+        let along = to.minus(from);
+        let whole = along.norm_squared();
+        let mut cuts = vec![Real::zero(), Real::one()];
         for &lp in &self.model.face(face).loops {
             let Loop::Coedges(coedges) = self.model.loop_(lp) else {
-                return Ok(false);
+                return Ok(None);
             };
             for &coedge in coedges {
-                let Some(ends) = self.straight(self.model.coedge(coedge).edge, dec)? else {
-                    return Ok(false);
+                let edge = self.model.coedge(coedge).edge;
+                let Some([a, b]) = self.straight(edge, dec)? else {
+                    let form = curve_form(self.model.geom(), self.model.edge(edge).curve, dec)?;
+                    if self.passes_circle(&form, from, &along) {
+                        continue;
+                    }
+                    return Ok(None);
                 };
-                let [a, b] = ends.each_ref().map(seen);
-                let mut far = long;
-                for x in [along, a, b].as_flattened() {
-                    far = far.max(x.abs());
-                }
-                let room = far.mul_add(1e-9, 2.0 * self.room.to_f64_nearest());
-                if corner::between([[0.0; 3], along], [a, b]) <= room {
-                    return Ok(false);
+                let (rim, away) = (b.minus(&a), a.minus(from));
+                let common = along.cross(&rim);
+                let turned = common.norm_squared();
+                let shares = if zero(&turned, dec)? {
+                    [&a, &b]
+                        .map(|end| &end.minus(from).dot(&along) / &whole)
+                        .to_vec()
+                } else {
+                    vec![&away.cross(&rim).dot(&common) / &turned]
+                };
+                for share in shares {
+                    let past = &share - &Real::one();
+                    if sign(&share, dec, CODE)? == Sign::Positive
+                        && sign(&past, dec, CODE)? == Sign::Negative
+                    {
+                        cuts.push(share);
+                    }
                 }
             }
         }
-        Ok(true)
+        cuts.sort_by(|x, y| x.to_f64().total_cmp(&y.to_f64()));
+        let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
+        let mut points = Vec::new();
+        for pair in cuts.windows(2) {
+            let wide = &pair[1] - &pair[0];
+            if !zero(&wide, dec)? {
+                let middle = &pair[0] + &(&wide * &half);
+                points.push(from.plus(&along.scaled(&middle)));
+            }
+        }
+        Ok(Some(points))
+    }
+
+    /// Whether a segment stays well off a circle in its plane, outside or inside.
+    fn passes_circle(&self, form: &CurveForm, from: &Point3, along: &Vector3) -> bool {
+        let CurveForm::Circle {
+            center, radius_sq, ..
+        } = form
+        else {
+            return false;
+        };
+        let seen = |v: Vector3| [v.x.to_f64(), v.y.to_f64(), v.z.to_f64()];
+        let (away, along) = (seen(center.minus(from)), seen(along.clone()));
+        let radius = radius_sq.to_f64().sqrt();
+        let long = |v: corner::V| corner::dot(v, v).sqrt();
+        let share = corner::dot(away, along) / corner::dot(along, along);
+        let nearest = long(corner::plus(away, along, -share.clamp(0.0, 1.0)));
+        let farthest = long(away).max(long(corner::plus(away, along, -1.0)));
+        let room = (radius + farthest).mul_add(1e-9, 2.0 * self.room.to_f64_nearest());
+        nearest > radius + room || farthest < radius - room
     }
 
     /// Whether some points lie along one straight edge of a face, and with them

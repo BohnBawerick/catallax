@@ -6,7 +6,7 @@
 
 use std::f64::consts::TAU;
 
-use catallax_import::{Curve, Placement, Surface};
+use catallax_import::{Curve, Placement, Surface, tolerant::TolerantEdge};
 
 use super::*;
 use crate::float::{
@@ -337,19 +337,34 @@ impl Reader<'_> {
             Curve::Retained(source) => source.plain_curve(dec),
             curve => Some(curve.clone()),
         };
-        if let Some(path) = plain.and_then(|curve| Path::of(&curve, same, ends, trim)) {
-            let row = path.row();
-            // One that does not join its vertices was read wrongly.
-            let slack = 0.01 + edge.tolerance_mm().to_f64_nearest();
-            let closed = edge.vertices[0] == edge.vertices[1];
-            let whole =
-                |row: &[(f64, P)]| row.iter().any(|(_, at)| norm(sub(*at, ends[0])) > slack);
-            let joins = norm(sub(row[0].1, ends[0])) <= slack
-                && norm(sub(row[row.len() - 1].1, ends[1])) <= slack;
-            if joins && (!closed || whole(&row)) {
-                return Ok(row);
-            }
+        let read = plain
+            .and_then(|curve| Path::of(&curve, same, ends, trim))
+            .map(|path| path.row());
+        // One that does not run between its vertices may have been read
+        // wrongly. The native carrier is asked, and has the last word if it
+        // has one.
+        let slack = 0.01 + edge.tolerance_mm().to_f64_nearest();
+        let away = |at: P, end: P| norm(sub(at, end)) > slack;
+        let closed = edge.vertices[0] == edge.vertices[1];
+        let sound = read.as_ref().is_some_and(|row| {
+            !away(row[0].1, ends[0])
+                && !away(row[row.len() - 1].1, ends[1])
+                && (!closed || row.iter().any(|(_, at)| away(*at, ends[0])))
+        });
+        match read {
+            Some(row) if sound => Ok(row),
+            Some(row) => Ok(optional(self.carried(edge, trim, dec))?.unwrap_or(row)),
+            None => self.carried(edge, trim, dec),
         }
+    }
+
+    /// An edge's points from its native carrier.
+    fn carried(
+        &mut self,
+        edge: &TolerantEdge,
+        trim: Option<&NativeTrim>,
+        dec: &mut Decider,
+    ) -> Result<Vec<(f64, P)>, Refusal> {
         self.compile(dec)?;
         let trim = trim.ok_or_else(|| failure("native trim evidence is missing"))?;
         let carrier = EdgeCarrier::of(self.import, &edge.name, trim, dec)?;

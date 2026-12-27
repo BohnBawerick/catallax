@@ -574,6 +574,12 @@ pub enum Operation {
         /// when its queue of collapses empties first.
         triangles: u32,
     },
+    /// A smooth closed body from a cage of flat four-sided faces
+    /// (RECIPE.md section 4.28).
+    Form {
+        /// The cage, in the part's own axes.
+        cage: crate::Cage,
+    },
     /// A STEP file entering the recipe as a fixed piece.
     ImportStep {
         /// The file.
@@ -693,6 +699,7 @@ impl Operation {
             Operation::Bend { .. } => "bend",
             Operation::MeshBoolean { .. } => "mesh_boolean",
             Operation::MeshDecimate { .. } => "mesh_decimate",
+            Operation::Form { .. } => "form",
             Operation::ImportStep { .. } => "import_step",
             Operation::ImportIges { .. } => "import_iges",
             Operation::ImportMesh { .. } => "import_mesh",
@@ -722,6 +729,7 @@ impl Operation {
             | Operation::Cone { .. }
             | Operation::Torus { .. }
             | Operation::Path { .. }
+            | Operation::Form { .. }
             | Operation::ImportStep { .. }
             | Operation::ImportIges { .. }
             | Operation::ImportMesh { .. }

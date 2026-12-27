@@ -119,7 +119,7 @@ impl PatchSectionBranch {
             .map(|cell| (cell.chart, cell.solved, &cell.domain, &cell.ends))
     }
     fn span(&self, cell: &ArcCell) -> &Span {
-        &self.charts[cell.chart].data.spans[cell.span]
+        &self.charts[cell.chart].spans()[cell.span]
     }
     /// Exact cutting surface.
     pub fn surface(&self) -> &SectionSurface {
@@ -704,7 +704,7 @@ pub(crate) fn search_cover(
     let mut points: Vec<CornerContact> = Vec::new();
     for (ci, patch) in cover.charts.iter().enumerate() {
         let [du, dv] = patch.carrier().degrees();
-        for (si, span) in patch.data.spans.iter().enumerate() {
+        for (si, span) in patch.spans().iter().enumerate() {
             let h = patch.carrier().span_bezier_controls(span.indices, dec)?;
             if !surface.retains_span(&h, dec)? {
                 record.empty_cells += 1;

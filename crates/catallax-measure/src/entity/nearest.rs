@@ -1671,10 +1671,69 @@ mod tests {
         best
     }
 
+    /// Whether two pieces have places nearest each other nearby that are inside
+    /// every face of the pair. The way between them is square to those faces.
+    fn square_inside(
+        search: &Search,
+        who: [usize; 2],
+        cells: &[Option<Cell>; 2],
+        dec: &mut Decider,
+    ) -> bool {
+        const MOVE: f64 = 1e-3;
+        let dims = cells.each_ref().map(|c| c.as_ref().map_or(0, Cell::dims));
+        let carrier = (0..2)
+            .find(|&side| cells[side].is_none())
+            .and_then(|side| search.sides[side].surface(who[side], dec).cloned());
+        let far = |t: &[f64; 4]| {
+            let place = |side: usize| {
+                let from = side * dims[0];
+                let at = match dims[side] {
+                    0 => [0.0; 2],
+                    1 => [t[from]; 2],
+                    _ => [t[from], t[from + 1]],
+                };
+                cells[side].as_ref().map(|cell| cell.near(at))
+            };
+            match (place(0), place(1)) {
+                (Some(p), Some(q)) => {
+                    let way = fminus(&p, &q);
+                    fdot(&way, &way)
+                }
+                (Some(p), None) | (None, Some(p)) => {
+                    let carrier = carrier.as_ref().expect("a whole surface");
+                    carrier.near(&p).powi(2)
+                }
+                (None, None) => unreachable!("one side has a piece"),
+            }
+        };
+        let best = least_of(dims[0] + dims[1], &far);
+        let faces = (0..2).filter(|&side| cells[side].is_some() && search.is_face(side, who[side]));
+        let mut inside = false;
+        for side in faces {
+            for k in 0..dims[side] {
+                let k = side * dims[0] + k;
+                inside = true;
+                if !(0.02..=0.98).contains(&best[k]) {
+                    return false;
+                }
+                for by in [-MOVE, MOVE] {
+                    let mut moved = best;
+                    moved[k] += by;
+                    if far(&moved) <= far(&best) {
+                        return false;
+                    }
+                }
+            }
+        }
+        inside
+    }
+
     /// Every bound against distances measured on the very pieces it is for,
     /// while they are halved towards their nearest places. The answers alone
     /// would hide a bound that is a little too large, because the search has
-    /// mostly found the nearest places before such a bound cuts it short.
+    /// mostly found the nearest places before such a bound cuts it short. A pair
+    /// put aside because every way leans must have no square way, for the same
+    /// reason: an edge beside the face hides the loss.
     #[test]
     fn no_bound_exceeds_a_measured_distance() {
         let q = |n: i64, d: i64| Rational::from_ratio(n, d).unwrap();
@@ -1697,6 +1756,7 @@ mod tests {
             (state >> 33) as usize % count
         };
         let dec = &mut Decider::default();
+        let mut square = 0;
         for case in 0..60 {
             let kinds = [next(5), next(5)];
             // Every third pair stands on one axis.
@@ -1756,6 +1816,20 @@ mod tests {
                             "{case}: {kinds:?} turned {turn:?} to {to:?}, {:?}, whole {whole:?}, level {level}: {low} over {far}",
                             search.what(who)
                         );
+                        let pair = Pair {
+                            who,
+                            cells: cells.clone(),
+                            inside: [Where::In; 2],
+                            level: 0,
+                        };
+                        if low > 0.0 && square_inside(&search, who, &cells, dec) {
+                            square += 1;
+                            assert!(
+                                !search.leans(&pair, dec),
+                                "{case}: {kinds:?} turned {turn:?} to {to:?}, {:?}, whole {whole:?}, level {level}: a square way is put aside",
+                                search.what(who)
+                            );
+                        }
                         let mut long = (1e-3, None);
                         for side in 0..2 {
                             for axis in 0..2 {
@@ -1781,5 +1855,6 @@ mod tests {
                 }
             }
         }
+        assert!(square > 100, "only {square} pairs had a square way");
     }
 }

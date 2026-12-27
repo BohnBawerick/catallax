@@ -637,4 +637,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn roots_in_a_tower_leave_out_those_of_the_conjugates() {
+        let q = |a, b| Real::from(Rational::from_ratio(a, b).unwrap());
+        let root = |n: i64| Real::from_i64(n).sqrt();
+        let with = |roots: &[Real]| {
+            let x = RealPoly::var(1, 0);
+            roots
+                .iter()
+                .fold(RealPoly::constant(1, Real::one()), |all, root| {
+                    &all * &(&x - &RealPoly::constant(1, root.clone()))
+                })
+        };
+        // Conjugates of the first lie at 0.154, those of the second at 0.185,
+        // 0.468 and 0.532, all in the interval.
+        let one = &q(1, 2) + &(&root(3) / &q(5, 1));
+        let two = &q(1, 2) + &(&(&root(2) + &root(3)) / &q(10, 1));
+        let third = q(1, 3);
+        let past = root(3);
+        for own in [
+            vec![third.clone(), one.clone()],
+            vec![third.clone(), two.clone()],
+            vec![Real::zero(), one.clone(), Real::one()],
+            vec![two.clone(), one.clone()],
+            // A double root is told by an exact sign.
+            vec![one.clone(), one.clone()],
+        ] {
+            let mut given = own.clone();
+            given.push(past.clone());
+            let dec = &mut Decider::default();
+            let found = with(&given).unit_roots_in_tower(dec).unwrap().unwrap();
+            let mut expected = own;
+            expected.dedup_by(|a, b| (a.approx() - b.approx()).contains_zero());
+            assert_eq!(found.len(), expected.len(), "{expected:?}");
+            for (found, expected) in found.iter().zip(&expected) {
+                assert_eq!(side(&(found - expected), dec).unwrap(), Sign::Zero);
+            }
+        }
+    }
 }

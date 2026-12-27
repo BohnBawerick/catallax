@@ -111,6 +111,10 @@ pub(in crate::tolerant::edit) enum Stay {
     Rim,
 }
 
+/// Tells what becomes of a part of a face from points inside it.
+pub(in crate::tolerant::edit) type Sort<'a> =
+    dyn FnMut(usize, &[V], &mut Decider) -> Result<Stay, Refusal> + 'a;
+
 /// The solid that faces close, and what is left round it.
 pub(in crate::tolerant::edit) struct Arranged {
     pub solid: Solid,
@@ -131,13 +135,12 @@ pub(in crate::tolerant::edit) struct Arranged {
 /// Each part that is `Rim` and the `outer` faces, which nothing here cuts, make
 /// a second solid with the kept parts turned over: what is left of a body that
 /// the first is taken out of.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::tolerant::edit) fn arrange(
     sheets: &Solid,
     apart: &dyn Fn(usize, usize) -> bool,
     laid: &[(usize, usize)],
     outer: &[Face],
-    keep: &mut dyn FnMut(usize, &[V], &mut Decider) -> Result<Stay, Refusal>,
+    keep: &mut Sort<'_>,
     dec: &mut Decider,
 ) -> Result<Option<Arranged>, Refusal> {
     let count = sheets.faces.len();

@@ -90,17 +90,20 @@ fn outward(face: &Face, p: V) -> V {
     if face.same { n } else { mul(n, -1.0) }
 }
 
+/// A place in a surface's parameters, and the point there.
+type Seed = ([f64; 2], V);
+
 /// The faces that count, and how far a point is from them.
 struct Kept<'a> {
     read: &'a Read<'a>,
     faces: Vec<usize>,
     /// Points of each spline face, from which its nearest one is searched too:
     /// the nearest of the whole surface may be past the face's border.
-    seeds: Vec<OnceCell<Vec<([f64; 2], V)>>>,
+    seeds: Vec<OnceCell<Vec<Seed>>>,
 }
 
 impl Kept<'_> {
-    fn seeds(&self, k: usize) -> &[([f64; 2], V)] {
+    fn seeds(&self, k: usize) -> &[Seed] {
         self.seeds[k].get_or_init(|| {
             let face = self.faces[k];
             let f = &self.read.solid.faces[face];
@@ -127,7 +130,7 @@ impl Kept<'_> {
     }
 
     /// The distance of a point from one of the faces.
-    fn from_face(&self, k: usize, p: V) -> f64 {
+    fn to_face(&self, k: usize, p: V) -> f64 {
         let face = self.faces[k];
         let read = self.read;
         let f = &read.solid.faces[face];
@@ -196,7 +199,7 @@ impl Kept<'_> {
                 break;
             }
             dec.charge_work(4)?;
-            best = best.min(self.from_face(k, p));
+            best = best.min(self.to_face(k, p));
         }
         Ok(best)
     }
@@ -429,8 +432,6 @@ struct End {
     edge: usize,
     /// How many pipes end in it.
     uses: usize,
-    /// The corners its first pipe takes it from and to.
-    way: [usize; 2],
 }
 
 /// An edge of the sheets that is moved on past an opening.
@@ -2154,7 +2155,6 @@ impl Build<'_> {
                     vertex: v,
                     edge,
                     uses: 1,
-                    way,
                 });
                 edge
             }
@@ -2448,8 +2448,8 @@ impl Build<'_> {
 }
 
 /// Makes one corner of those that are no farther apart than what they state and
-/// a touch, as a Boolean does with those of two bodies, and takes away an edge of no
-/// length between two of them. A file may have either, and what goes round a
+/// a touch, as a Boolean does with those of two bodies, and takes away an edge
+/// of no length between two of them. A file may have either, and what goes round a
 /// corner has to find all that is there. A turned face that is a cylinder, cone,
 /// ball or ring is stated as one.
 pub(super) fn joined(solid: &mut Solid) {
@@ -2681,7 +2681,7 @@ pub(super) fn chosen(
                 seeds: vec![OnceCell::new(); found.len()],
             };
             let mut gaps: Vec<(f64, usize)> = (0..found.len())
-                .map(|k| (all.from_face(k, p), found[k]))
+                .map(|k| (all.to_face(k, p), found[k]))
                 .collect();
             gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
             if gaps[1].0 - gaps[0].0 < 1e-9 {

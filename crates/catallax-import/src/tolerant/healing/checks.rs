@@ -343,9 +343,6 @@ pub(super) fn source_geometry(
         .collect();
     for (name, vertex) in collapsed {
         let edge = &source.edges[source.edge_indices[&name]];
-        let Curve::Line(origin, direction) = &edge.curve else {
-            unreachable!("small-line producer");
-        };
         let mut retained = vertex.as_str();
         let mut steps = 0;
         while let Some(next) = targets.get(retained) {
@@ -364,14 +361,13 @@ pub(super) fn source_geometry(
             .point;
         let mut maximum = Rational::zero();
         for endpoint in edge.vertices {
-            let projection = project_line(
-                &source.vertices[endpoint].source.point,
-                origin,
-                direction,
-                dec,
-            )?;
+            let end = &source.vertices[endpoint].source.point;
+            let end = match &edge.curve {
+                Curve::Line(origin, direction) => project_line(end, origin, direction, dec)?,
+                _ => end.clone(),
+            };
             let upper = distance_upper(
-                &distance_squared(&projection, point, dec)?,
+                &distance_squared(&end, point, dec)?,
                 &source.options.maximum_mm,
                 dec,
             )?;

@@ -25,7 +25,7 @@ use catallax_intersect::{CurveForm, Cyclic, arc_point, curve_form, cyclic_order,
 use catallax_numbers::{Decider, Outcome, Real, Refusal, StrictOrder};
 use catallax_recipe::{EdgeName, Origin};
 use catallax_shapes::{Curve, CurveId, Point3, PointDef, PointId};
-use catallax_topology::{BodyId, EdgeId, Loop, Model, Sense, VertexId};
+use catallax_topology::{BodyId, EdgeId, Model, Sense, VertexId};
 
 use crate::{ApplicationBody, IncrementalApplicationBody};
 
@@ -159,12 +159,13 @@ pub fn edge_curve(
     decider: &mut Decider,
 ) -> Result<EdgeCurve, Refusal> {
     decider.check_deadline()?;
-    if !model.edges_of_body(body).contains(&edge) {
+    let incidence = model.incidence(body);
+    let Some(faces) = incidence.faces_at_edge(edge) else {
         return Err(Refusal::new(
             "app.curve-edge",
             "edge is not in the queried body",
         ));
-    }
+    };
     let source = model.edge(edge);
     let endpoint = |vertex| {
         let point = model.vertex(vertex).point;
@@ -272,13 +273,9 @@ pub fn edge_curve(
         _ => CurveSpan::Unsupported,
     };
     let mut origins = Vec::new();
-    for face in model.faces_of_body(body) {
+    for &face in faces {
         decider.check_deadline()?;
-        if model.face(face).loops.iter().any(|lp| {
-            matches!(model.loop_(*lp), Loop::Coedges(cs) if cs.iter().any(|c| model.coedge(*c).edge == edge))
-        }) {
-            origins.extend_from_slice(model.face_origins(face));
-        }
+        origins.extend_from_slice(model.face_origins(face));
     }
     origins.sort();
     origins.dedup();

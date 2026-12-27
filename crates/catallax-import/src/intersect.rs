@@ -15,6 +15,7 @@ use catallax_numbers::{Rational, Sign};
 
 use crate::build::BuildRefusal;
 use crate::exact::{cross, dot, is_zero, sub};
+use crate::mesh::bvh::Bvh;
 use crate::{Curve, Face, ImportRefusal, Placement, Solid, StepFile, Surface, Vec3};
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -133,8 +134,79 @@ fn half() -> Rational {
     Rational::from_ratio(1, 2).expect("nonzero")
 }
 
+/// A box in binary64.
+type Box64 = ([f64; 3], [f64; 3]);
+
+/// The smallest binary64 box, within a step of rounding, that holds these
+/// points.
+fn holding<'a>(points: impl IntoIterator<Item = &'a Vec3>) -> Option<Box64> {
+    points.into_iter().fold(None, |held, point| {
+        let near = point.each_ref().map(Rational::to_f64_nearest);
+        let (low, high) = held.unwrap_or(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
+        Some((
+            std::array::from_fn(|i| low[i].min(near[i].next_down())),
+            std::array::from_fn(|i| high[i].max(near[i].next_up())),
+        ))
+    })
+}
+
+/// Which faces can meet, from a tree over their boxes. Faces whose boxes are
+/// apart share no point, so a solid of many faces is not proved pair by pair.
+struct Near {
+    boxes: Vec<Option<Box64>>,
+    tree: Bvh,
+    /// The face of each box in the tree.
+    boxed: Vec<usize>,
+    /// The faces with no box, each of which may meet any other.
+    loose: Vec<usize>,
+}
+
+impl Near {
+    fn new(boxes: Vec<Option<Box64>>) -> Self {
+        let (mut boxed, mut held, mut loose) = (Vec::new(), Vec::new(), Vec::new());
+        // Two faces are proved whatever their boxes: there is nothing to save,
+        // and the numerical admission counts what each such proof costs.
+        let pair = boxes.len() <= 2;
+        for (face, bounds) in boxes.iter().enumerate() {
+            match bounds {
+                Some(bounds) if !pair => {
+                    boxed.push(face);
+                    held.push(*bounds);
+                }
+                _ => loose.push(face),
+            }
+        }
+        Self {
+            boxes,
+            tree: Bvh::new(held),
+            boxed,
+            loose,
+        }
+    }
+
+    /// The faces after `i` that may meet it, in face order.
+    fn after(&self, i: usize) -> Vec<usize> {
+        let count = self.boxes.len();
+        let Some(query) = self.boxes[i].as_ref().filter(|_| !self.boxed.is_empty()) else {
+            return (i + 1..count).collect();
+        };
+        let mut found: Vec<usize> = self.loose.iter().copied().filter(|j| *j > i).collect();
+        self.tree.query(query, |leaf| {
+            let j = self.boxed[leaf as usize];
+            if j > i {
+                found.push(j);
+            }
+            true
+        });
+        found.sort_unstable();
+        found
+    }
+}
+
 /// Whether the two faces' interiors intersect.
 fn faces_intersect(a: &Poly, b: &Poly) -> bool {
+    #[cfg(test)]
+    verdict_tests::PAIRS.set(verdict_tests::PAIRS.get() + 1);
     let n = cross(&a.normal, &b.normal);
     if is_zero(&n) {
         let coplanar = dot(&a.normal, &sub(&b.point, &a.point)).is_zero();
@@ -444,11 +516,24 @@ fn check_pairs(
         .collect::<Result<_, _>>()?;
     let mut dec = catallax_numbers::Decider::default();
     dec.set_deadline(deadline);
+    let near = Near::new(
+        polys
+            .iter()
+            .map(|poly| {
+                holding(
+                    poly.iter()
+                        .flat_map(|p| &p.segments)
+                        .flat_map(|s| [&s.0, &s.1]),
+                )
+            })
+            .collect(),
+    );
     for i in 0..polys.len() {
         dec.check_deadline_if_set()
             .map_err(|_| ImportRefusal::ResourceLimit)?;
-        for j in i + 1..polys.len() {
-            if let (Some(a), Some(b)) = (&polys[i], &polys[j])
+        let Some(a) = &polys[i] else { continue };
+        for j in near.after(i) {
+            if let Some(b) = &polys[j]
                 && faces_intersect(a, b)
             {
                 return Err(ImportRefusal::SelfIntersecting {
@@ -478,8 +563,15 @@ fn check_pairs(
         .collect();
     let mut scratch = prepared.map(Ok);
     let mut unverified: Option<(usize, usize, crate::curved::NotVerified)> = None;
+    // Only pairs with a face that is not a planar polygon are left.
+    let near = Near::new(
+        bounds
+            .iter()
+            .map(|bounds| bounds.as_ref().and_then(holding))
+            .collect(),
+    );
     for i in 0..polys.len() {
-        for j in i + 1..polys.len() {
+        for j in near.after(i) {
             if polys[i].is_some() && polys[j].is_some() {
                 continue;
             }
@@ -584,6 +676,11 @@ mod verdict_tests {
     use crate::incidence_features::common as fixtures;
     use catallax_numbers::{current_operation_work, with_operation_budget};
 
+    thread_local! {
+        /// Planar face pairs this thread has proved.
+        pub(super) static PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// A capped cylinder: its wall meets each cap along a circle, so both
     /// pairs go to the exact engine.
     fn cylinder() -> Solid {
@@ -662,6 +759,26 @@ mod verdict_tests {
         assert!(paid[0] > 0 && paid[1] > 0, "{paid:?}");
         // Each geometry's own verdict is still reused.
         assert_eq!(&paid[2..], [0, 0], "{paid:?}");
+    }
+
+    #[test]
+    fn faces_apart_are_not_proved_against_each_other() {
+        // Separate unit boxes in one face list. A face meets the four beside it
+        // and no other, so each box is twelve proofs however many there are.
+        // Proving every pair of 32 boxes would take 18,336.
+        let proofs = |boxes: usize| {
+            let mut source = fixtures::Soup::new();
+            for k in 0..boxes {
+                let (low, high) = ((3 * k).to_string(), (3 * k + 1).to_string());
+                source.box_with_holes([&low, "0", "0"], [&high, "1", "1"], &Default::default());
+            }
+            let mut file = crate::read_step(source.finish().as_bytes()).unwrap();
+            let solid = file.solids.remove(0);
+            PAIRS.set(0);
+            check_faces(&solid.name, &solid.faces, None).unwrap();
+            PAIRS.get()
+        };
+        assert_eq!((proofs(4), proofs(32)), (48, 384));
     }
 
     #[test]

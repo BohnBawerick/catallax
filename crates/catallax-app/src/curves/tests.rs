@@ -2,6 +2,7 @@ use super::*;
 use catallax_numbers::{Rational, Real, StrictSign, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{Circle, Ellipse, Line, Vector3};
+use catallax_topology::Loop;
 use serde_json::{Value, json};
 
 const FIXTURE: &str = include_str!("../../tests/fixtures/trimmed-curves.json");

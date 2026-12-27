@@ -2209,24 +2209,28 @@ impl Axis {
 #[derive(Default)]
 pub(crate) struct Prisms {
     axes: Vec<Axis>,
+    /// The place of each axis in `axes`, by its direction. A faceted solid has
+    /// a new direction for almost every pair of faces, so no search of the list.
+    places: BTreeMap<Vec3, usize>,
 }
 
 impl Prisms {
     /// The place of an axis, one for all vectors along it.
     fn axis(&mut self, along: &Vec3) -> Option<usize> {
-        let found = self
-            .axes
-            .iter()
-            .position(|axis| is_zero(&cross(&axis.frame.axis, along)));
-        if found.is_some() {
-            return found;
+        // Every vector along one line gives the same key, whichever way it points.
+        let lead = along.iter().find(|c| !c.is_zero())?;
+        let key: Vec3 = std::array::from_fn(|i| &along[i] / lead);
+        if let Some(&at) = self.places.get(&key) {
+            return Some(at);
         }
         self.axes.push(Axis {
             frame: Frame::new(along)?,
             table: Table::default(),
             roles: BTreeMap::new(),
         });
-        Some(self.axes.len() - 1)
+        let at = self.axes.len() - 1;
+        self.places.insert(key, at);
+        Some(at)
     }
 
     /// Whether two faces are proved to have interiors that do not meet.
@@ -2321,6 +2325,27 @@ mod tests {
 
     fn n(text: &str) -> Rational {
         Rational::parse(text).unwrap()
+    }
+
+    #[test]
+    fn an_axis_is_looked_up_not_searched_for() {
+        // Eight times the directions, each asked for twice, one way round and
+        // the other: a search of the axes so far would cost 64 times as much.
+        let work = |count: i64| {
+            let (mut prisms, mut dec) = (Prisms::default(), Decider::default());
+            let (_, work) = catallax_numbers::with_operation_budget(u64::MAX, || {
+                for k in 0..count {
+                    for way in [1, -1] {
+                        let along = [1, k, k * k].map(|c| Rational::from_i64(way * c));
+                        let at = dec.charge_counted(|_| prisms.axis(&along)).unwrap();
+                        assert_eq!(at, Some(k as usize));
+                    }
+                }
+            });
+            work.used
+        };
+        let (few, many) = (work(64), work(512));
+        assert!(few > 0 && many < 20 * few, "{few} {many}");
     }
 
     fn at(x: &str, y: &str) -> Flat {

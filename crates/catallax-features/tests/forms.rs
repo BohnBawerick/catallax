@@ -295,27 +295,48 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         });
         within("write", work);
         let file = file.unwrap();
-        if !["palm-stone", "joint"].contains(&name) {
-            continue;
+        if cage.faces.len() < 20 {
+            opens_as_a_solid(name, file.bytes(), DEFAULT_WORK);
         }
-        let opened = opened::open_step(
-            file.bytes(),
-            &sha256_hex(file.bytes()),
+    }
+}
+
+fn opens_as_a_solid(name: &str, file: &[u8], allowance: u64) {
+    let (opened, work) = with_operation_budget(allowance, || {
+        opened::open_step(
+            file,
+            &sha256_hex(file),
             &StepId::new("again").unwrap(),
             Default::default(),
             &mut Decider::default(),
         )
-        .unwrap();
-        let [body] = opened.bodies() else {
-            panic!("{name}: {} bodies", opened.bodies().len())
-        };
-        assert_ne!(
-            body.tier(),
-            opened::Tier::SurfaceBody,
-            "{name}: {:?}",
-            body.refusal()
-        );
-    }
+        .unwrap()
+    });
+    assert!(!work.exhausted, "{name}: {work:?}");
+    let [body] = opened.bodies() else {
+        panic!("{name}: {} bodies", opened.bodies().len())
+    };
+    assert_ne!(
+        body.tier(),
+        opened::Tier::SurfaceBody,
+        "{name}: {:?}",
+        body.refusal()
+    );
+}
+
+/// 2,000 faces with a hard point each are the most a form may have. Writing
+/// them and opening the file each fit the default allowance, so 480 of them
+/// fit their share of it.
+#[test]
+fn a_form_of_many_hard_points_is_written_and_opened_within_its_share() {
+    let cage = spikes([4, 4, 4]);
+    let share = DEFAULT_WORK * cage.faces.len() as u64 / 2_000;
+    let solid = form_solid(&cage, &mut Decider::default()).unwrap();
+    let (file, work) = with_operation_budget(share, || {
+        catallax_step::numerical::build(solid.body(), &Default::default(), &mut Decider::default())
+    });
+    assert!(!work.exhausted, "write {work:?}");
+    opens_as_a_solid("many hard points", file.unwrap().bytes(), share);
 }
 
 #[test]

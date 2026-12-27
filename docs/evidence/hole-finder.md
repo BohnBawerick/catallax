@@ -17,8 +17,8 @@
 
 | | Holes | Found before | Found now | Missed | Reported twice | Reported, none to the judge |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 165 made parts, holes known | 721 | not run | 721 | 0 | 0 | 0 |
-| 422 public files, of which 329 judged | 1,095 | not run | 1,088 | 7 | 0 | 2 |
+| 390 made parts, holes known | 1,658 | 28 | 1,658 | 0 | 0 | 0 |
+| 422 public files, of which 329 judged | 1,095 | 18 | 1,088 | 7 | 0 | 2 |
 | FreeCAD library, 2,900 files of which 2,859 judged | 2,914 | 419 | 2,892 | 22 | 13 | 21 |
 
 | Of the holes found now | Through or blind differs | Depth differs |
@@ -27,24 +27,24 @@
 | Public files | 3 | 0 |
 | Library | 49 | 1 |
 
-The judge left out files it could not finish in 120 s. The library is the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library). Its files were not used to write the first rules, but its runs led to several since, so its row is not blind. The third set of made parts, 55 parts and 248 holes, was made after the last rule.
+The judge left out files it could not finish in 120 s. The library is the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library). Its files were not used to write the first rules, but its runs led to several since, so its row is not blind. The last 114 made parts, with 454 holes, were made after the last change to the rules.
 
 ## The disagreements
 
-- **Missed.** On the public files, two are half rings of holes drawn with their halves about 0.1 mm apart, of which the finder joins the parts and the judge does not. The other five are short cones, as chamfers and flares are. In the library, 17 are short cones or cross-head recesses. One wall has no height, one is a pair of notches no pin fits between, one is a fan's frame with the hub in it, one is half of a ring in two parts. The last was not settled.
+- **Missed.** On the public files, two are half rings of holes drawn with their halves about 0.1 mm apart, of which the finder joins the parts and the judge does not. The other five are short cones, as chamfers and flares are. In the library, 18 are short cones or cross-head recesses. One wall has no height, one is a pair of notches no pin fits between, one is a fan's frame with the hub in it, and one is half of a ring in two parts.
 - **Reported, or reported twice.** 22 of the 34 in the library are in one truck model. It lists 60 separate solids as cavities, with their shells written inside out and marked as reversed. Together that is right, and each shell encloses a positive volume here. OpenCASCADE gives those shells the wrong way out, so the judge takes real holes for pins. Four are holes at a rounded corner whose wall goes 195 to 210 degrees round, which the judge's coarser places count as slot ends. Four are bores with small clips standing in them. Four were not settled. On the public files, one is the crest of a modelled internal thread and one a round opening of 54.6 mm with a few clips in it.
-- **Through or blind.** The five files looked at in section end in a rounded ledge or floor. A pin stops there, and the finder says blind. The judge looks 0.01 mm past the wall, where a rounding has hardly begun. They hold 39 of the 49. On the public files, two holes run half onto a floor and half past it.
+- **Through or blind.** The five files looked at in section end in a rounded ledge or floor. A pin stops there, and the finder says blind. The judge looks 0.01 mm past the wall, where a rounding has hardly begun. They hold 39 of the 49. On the public files, two holes run half onto a floor and half past it, and one is a ring in two parts.
 
 ## Cost
 
-An exact or numerical body charges a few units and stops at the deadline. On a shared machine:
+An exact or numerical body charges a few units and stops at the deadline. On a shared machine, the middle one of three runs:
 
 | Part | Holes | Time |
 | --- | ---: | ---: |
-| Round disc with a square grid of holes | 1,600 | 0.12 s |
-| The same | 6,400 | 0.82 s |
-| Disc with 400 ring grooves, one in another | 1 | 0.10 s |
-| Bore with 400 steps | 401 | 0.14 s |
+| Round disc with a square grid of holes | 1,600 | 0.07 s |
+| The same | 6,400 | 0.53 s |
+| Disc with 400 ring grooves, one in another | 1 | 0.05 s |
+| Bore with 400 steps | 401 | 0.07 s |
 
 A tolerant body is read from what the file says of its lines, conics, splines and plain surfaces. One with several shells is drawn coarsely to place them. The most any body of the 422 files took was 14.6 million units, a valve with a hollow. A body too dear to draw keeps its shells as the file has them. Four library files (two bottles, a cup and a duct) have swept faces only the native carriers can read, and run out at 20 million.
 

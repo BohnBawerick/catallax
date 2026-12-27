@@ -464,8 +464,17 @@ impl Reader<'_> {
     }
 }
 
-/// The normals of a face out of the material at the points of its edges, how
-/// much of its chart those span, and the surface's own places beside them.
+/// What a face's surface says beside its edges.
+struct Border {
+    /// The normals out of the material at the points of the edges.
+    uses: Vec<SkinUse>,
+    /// How much of the surface's chart the edges span.
+    reach: Reach,
+    /// The surface's own places nearest to those points, with the normals.
+    beside: Vec<(P, P)>,
+}
+
+/// Reads a face beside its edges.
 fn uses(
     body: &TolerantBody,
     face: &TolerantFace,
@@ -473,7 +482,7 @@ fn uses(
     (rows, trims): (&[Vec<(f64, P)>], &FaceTrims<'_>),
     (asked, slack): (bool, f64),
     dec: &mut Decider,
-) -> Result<(Vec<SkinUse>, Reach, Vec<(P, P)>), Refusal> {
+) -> Result<Border, Refusal> {
     let mut chart = side.chart();
     let periods = chart.as_ref().map_or([None; 2], |chart| chart.whole().1);
     let mut reach = Reach::default();
@@ -524,7 +533,11 @@ fn uses(
             });
         }
     }
-    Ok((uses, reach, beside))
+    Ok(Border {
+        uses,
+        reach,
+        beside,
+    })
 }
 
 /// The boundary of a tolerant body, with what it takes to look for the normals
@@ -650,12 +663,16 @@ impl<'a> TolerantSkin<'a> {
         dec: &mut Decider,
     ) -> Result<SkinFace<String>, Refusal> {
         let given = (self.rows.as_slice(), &self.trims);
-        let (uses, reach, mut places) = uses(self.body, face, side, given, (sought, slack), dec)?;
+        let Border {
+            uses,
+            reach,
+            mut beside,
+        } = uses(self.body, face, side, given, (sought, slack), dec)?;
         let wall = match &side.form {
             Form::Plain(plain) => plain.wall(),
             _ if side.round => {
-                places.extend(side.inner(reach, dec)?);
-                fitted(places)
+                beside.extend(side.inner(reach, dec)?);
+                fitted(beside)
             }
             _ => None,
         };

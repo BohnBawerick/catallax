@@ -884,7 +884,11 @@ impl<'a> Side<'a> {
             off = off.max(far(&first, &last));
         }
         // Two arcs of one circle can have the same ends.
-        let middle = row[row.len() / 2].on([if row.len() % 2 == 0 { 0.0 } else { 0.5 }; 2]);
+        let middle = row[row.len() / 2].on([if row.len().is_multiple_of(2) {
+            0.0
+        } else {
+            0.5
+        }; 2]);
         let near = boxes_apart(&held(&cells), &bounds(&[middle]));
         if near.max(off) > limit {
             return None;

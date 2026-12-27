@@ -824,6 +824,38 @@ fn short_borders_that_meet_end_to_end_are_smooth() {
     }
 }
 
+/// A strip a hundredth wide between a border and a rounding is no obstacle,
+/// and none to the rounding's own limit.
+#[test]
+fn a_narrow_strip_by_a_rounding_moves_with_it() {
+    let k = 0.552_284_749_83 * 2.0;
+    let row = [[10.0, 0.0], [10.0 + k, 0.0], [12.0, k - 2.0], [12.0, -2.0]];
+    let round = sheet(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &row, 20.0);
+    for wide in [0.2, 0.01] {
+        let skin = sewn(flat([10.0 - wide, 0.0], [10.0, 0.0]), round.clone(), 1, 3);
+        for d in [-0.5, 0.5, -1.7, 1.7] {
+            moved(&skin, d);
+        }
+        let tight = [-2.2, 2.2].map(|d| {
+            let answer = move_skin(&skin, d, SkinOptions::default(), &mut Decider::default());
+            match answer {
+                Ok(_) => false,
+                Err(SkinRefusal::TooFar(limit)) => {
+                    assert_eq!(limit.why, WallStop::Curve);
+                    assert!(
+                        limit
+                            .largest_mm
+                            .is_none_or(|most| (1.7..2.0).contains(&most))
+                    );
+                    true
+                }
+                Err(other) => panic!("{wide} {d}: {}", Refusal::from(other)),
+            }
+        });
+        assert!(tight[0] != tight[1], "one side has the radius");
+    }
+}
+
 /// Two sheets that face the same way and end on one line from the same side
 /// lie over each other. That is no way to go on.
 #[test]

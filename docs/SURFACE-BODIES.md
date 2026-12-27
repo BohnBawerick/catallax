@@ -76,7 +76,7 @@ The largest such `d` is the reach to that side (Federer, "Curvature measures", 1
 
 - For two cells the condition is put together from those polynomials first and bounded after, so what cancels does so. It is a quadratic in the four parameters. Its bound is its tangent plane near the least point, less what Gershgorin's theorem leaves open of the square form.
 - Cells that touch cannot be decided that way, because both terms go to zero. Take the part of the skin that goes on from a cell over a rectangle square to the cell's normal. If its normals stay near that normal, and its curvature `k` to the side keeps `d k` below the cosine of the angle between them, and no border of the skin lies over the rectangle, it is one graph over all of it. A plane section of it has curvature below `1/d` (Meusnier) and cannot come back into a circle of radius `d` that touches it (Blaschke's rolling theorem in the plane).
-- By a border there is no such sheet. Two cells of one face are then compared along the straight way between them in the surface's parameters. The points are the integral of the derivative apart, and leave the first tangent plane by the integral of the second derivative. So the condition is a quadratic form in that way, bounded from below by the ranges of both derivatives.
+- By a border there is no such sheet. Two cells of one face are then compared along the straight way between them in the surface's parameters. The points are the integral of the derivative apart, and leave the first tangent plane by the integral of the second derivative. So the condition is a quadratic form in that way, bounded from below by the ranges of both derivatives. For two faces with a common edge the way goes through the place on the edge that parts it in line, and the bounds of both faces add up.
 - A side that is one point has a curvature bound too. With `h` the way from that point the surface there is `at + h R`, and `h` divides out of both forms where the directions `R` at the point lie in one plane.
 - A cell that is not decided is halved along the parameter that costs the bound most, or along which the two derivatives of the surface change most. A cell waits for a neighbour that has to be halved first.
 
@@ -94,7 +94,6 @@ The largest such `d` is the reach to that side (Federer, "Curvature measures", 1
 - Folds smaller than `fit_mm`, which a pole of an imported face can have, are not excluded. Nor are folds nearer to a pole than a millionth of the distance.
 - A side of a surface whose controls are within 1e-7 mm of one point is taken as that point.
 - Two free borders that lie on each other within `join_mm` along a length are taken as a common edge: tangent, the skin goes on there and stays slit; at an angle, they are a crease. The gap has to run across the borders, and the faces have to leave them on opposite sides. Borders that only touch at a point or end to end are not joined.
-- A border close beside an edge, against the wall, costs much work.
 - The condition is asked of the skin alone. A caller that hollows a body checks the moved skin against the faces it left out.
 
 ## Algorithm choices

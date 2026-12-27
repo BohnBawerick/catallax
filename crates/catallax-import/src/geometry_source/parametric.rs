@@ -49,7 +49,7 @@ pub struct ParameterChart {
     dimension: usize,
     domain: [[Option<Rational>; 2]; 2],
     wrappers: Vec<EntityId>,
-    coordinates: Triple,
+    coordinates: Coordinates,
     analytic: Option<Arc<AnalyticChart>>,
     coordinate_space: CoordinateSpace,
     /// A parameter with no limit whose unit step adds one fixed vector to
@@ -59,7 +59,60 @@ pub struct ParameterChart {
     /// first sample.
     compiled: std::sync::OnceLock<Arc<ex::Compiled>>,
 }
+
+/// A chart's coordinates in its parameters.
+#[derive(Clone, Debug)]
+enum Coordinates {
+    Made(Triple),
+    /// Of one span of a spline, worked out when they are first asked for.
+    Later(Arc<Later>),
+}
+#[derive(Debug)]
+struct Later {
+    span: SplineSpan,
+    made: std::sync::OnceLock<Triple>,
+}
+#[derive(Debug)]
+enum SplineSpan {
+    Curve(Arc<catallax_shapes::BSplineCurve>, usize),
+    Surface(Arc<catallax_shapes::BSplineSurface>, [usize; 2]),
+}
+impl SplineSpan {
+    fn chart(self, source: EntityId, dimension: usize) -> ParameterChart {
+        let zero = Expr::integer(0);
+        let mut chart = chart(source, dimension, [zero.clone(), zero.clone(), zero]);
+        chart.coordinates = Coordinates::Later(Arc::new(Later {
+            span: self,
+            made: std::sync::OnceLock::new(),
+        }));
+        chart
+    }
+    fn coordinates(&self, dec: &mut Decider) -> Result<Triple, MappingError> {
+        let inputs = [Expr::parameter(0), Expr::parameter(1)];
+        match self {
+            Self::Curve(curve, span) => {
+                polynomials(&curve.span_polynomials(*span, dec)?, &inputs[..1], dec)
+            }
+            Self::Surface(surface, span) => {
+                polynomials(&surface.span_polynomials(*span, dec)?, &inputs, dec)
+            }
+        }
+    }
+}
 impl ParameterChart {
+    fn coordinates(&self, dec: &mut Decider) -> Result<&Triple, MappingError> {
+        match &self.coordinates {
+            Coordinates::Made(made) => Ok(made),
+            Coordinates::Later(later) => {
+                if let Some(made) = later.made.get() {
+                    return Ok(made);
+                }
+                let made = later.span.coordinates(dec)?;
+                Ok(later.made.get_or_init(|| made))
+            }
+        }
+    }
+
     /// This chart for a display carrier, which samples through
     /// [`Self::evaluate_box`]. It leaves behind the analytic form, the ruling
     /// and the program, which only [`Self::sample_box`] and a projection's
@@ -175,8 +228,9 @@ impl ParameterChart {
             // A sample costs at least a unit, and its own charge is known
             // only once the program is.
             dec.check_work_at_least(1)?;
+            let coordinates = self.coordinates(dec)?;
             self.compiled
-                .get_or_init(|| Arc::new(ex::Compiled::new(&self.coordinates)))
+                .get_or_init(|| Arc::new(ex::Compiled::new(coordinates)))
         };
         let parameters = bounds
             .iter()
@@ -266,7 +320,8 @@ impl ParameterChart {
             }
             None => None,
         };
-        let program = ex::Enclosing::compile(&self.coordinates, dec)?;
+        let coordinates = self.coordinates(dec)?;
+        let program = ex::Enclosing::compile(coordinates, dec)?;
         let limits = self.domain.each_ref().map(|limits| {
             limits
                 .each_ref()
@@ -300,7 +355,7 @@ impl ParameterChart {
         // sweep's vector it says nothing of the point.
         if poor && (self.ruling.is_none() || ruling.is_some()) {
             dec.charge_work(program.len() as u64)?;
-            local = self.local(ruled, dec)?;
+            local = self.local(coordinates, ruled, dec)?;
             if let Some(local) = &local {
                 models = local.models;
                 split = local.taken;
@@ -321,7 +376,12 @@ impl ParameterChart {
     /// its domain, where they are polynomials or quotients of polynomials
     /// with rational coefficients: a spline span, or one swept along
     /// `ruled`, whose parameter is held at zero.
-    fn local(&self, ruled: Option<usize>, dec: &Decider) -> Result<Option<Local>, Refusal> {
+    fn local(
+        &self,
+        coordinates: &Triple,
+        ruled: Option<usize>,
+        dec: &Decider,
+    ) -> Result<Option<Local>, Refusal> {
         let mut taken = [false; 2];
         let mut frames = [None, None];
         for axis in 0..self.dimension.min(2) {
@@ -332,7 +392,7 @@ impl ParameterChart {
                 taken[axis] = true;
             }
         }
-        let Some(spans) = ex::spans(&self.coordinates, &frames, dec)? else {
+        let Some(spans) = ex::spans(coordinates, &frames, dec)? else {
             return Ok(None);
         };
         let models = spans.map(|(terms, divisor)| {
@@ -360,7 +420,7 @@ impl ParameterChart {
     /// here, by the size of the chart's expressions.
     pub fn binary64(&self, dec: &mut Decider) -> Result<Binary64Chart, MappingError> {
         Ok(Binary64Chart {
-            program: ex::Program::compile(&self.coordinates, dec)?,
+            program: ex::Program::compile(self.coordinates(dec)?, dec)?,
             folded: std::sync::OnceLock::new(),
             dimension: self.dimension,
         })
@@ -392,7 +452,7 @@ impl ParameterChart {
                 .div(&Expr::rational(half.clone()));
             frames[axis] = Some((middle, half));
         }
-        let Some(spans) = ex::spans(&self.coordinates, &frames, dec)? else {
+        let Some(spans) = ex::spans(self.coordinates(dec)?, &frames, dec)? else {
             return Ok(None);
         };
         let nested = |terms: &[([usize; 2], Rational)]| {
@@ -446,7 +506,7 @@ impl ParameterChart {
         bits: u32,
         dec: &mut Decider,
     ) -> Result<[Ball; 3], MappingError> {
-        let mut coordinates = self.coordinates.clone();
+        let mut coordinates = self.coordinates(dec)?.clone();
         for axis in axes {
             coordinates = ex::derivative(&coordinates, *axis, dec)?;
         }
@@ -553,7 +613,7 @@ fn chart(id: EntityId, dimension: usize, coordinates: Triple) -> ParameterChart 
         dimension,
         domain: domain(),
         wrappers: Vec::new(),
-        coordinates,
+        coordinates: Coordinates::Made(coordinates),
         analytic: None,
         coordinate_space: CoordinateSpace::Millimetres,
         ruling: None,
@@ -607,6 +667,50 @@ impl ParsedStep {
             backwards: [false; 2],
         }
         .surface(id, dec)
+    }
+    /// [`Self::curve_charts`], where a spline's charts work out their
+    /// coordinates only once they are asked for: a reader that needs no more
+    /// than their limits is spared the rest.
+    pub(crate) fn curve_charts_later(
+        &self,
+        id: EntityId,
+        length_mm: &Rational,
+        angles: AngleUnit,
+        dec: &mut Decider,
+    ) -> Result<Vec<ParameterChart>, MappingError> {
+        let Geometry::Curve(Curve::BSpline(_)) = self.geometry(id, dec)? else {
+            return self.curve_charts(id, length_mm, angles, dec);
+        };
+        let scale = std::array::from_fn(|_| length_mm.clone());
+        let native = Arc::new(self.spline_curve(id, &scale, dec)?.to_curve(dec)?);
+        let charts = native.spans().map(|(span, limits)| {
+            let mut chart = SplineSpan::Curve(Arc::clone(&native), span).chart(id, 1);
+            chart.domain[0] = limits.map(|limit| Some(limit.clone()));
+            chart
+        });
+        Ok(charts.collect())
+    }
+    /// [`Self::surface_charts`], as [`Self::curve_charts_later`] reads curves.
+    pub(crate) fn surface_charts_later(
+        &self,
+        id: EntityId,
+        length_mm: &Rational,
+        angles: AngleUnit,
+        dec: &mut Decider,
+    ) -> Result<Vec<ParameterChart>, MappingError> {
+        let Geometry::Surface(Surface::BSpline(_)) = self.geometry(id, dec)? else {
+            return self.surface_charts(id, length_mm, angles, dec);
+        };
+        let native = Arc::new(self.spline_surface(id, length_mm, dec)?.to_surface(dec)?);
+        let charts = native.span_indices().map(|span| {
+            let mut chart = SplineSpan::Surface(Arc::clone(&native), span).chart(id, 2);
+            for (axis, knots) in native.knots().into_iter().enumerate() {
+                let limits = [&knots[span[axis]], &knots[span[axis] + 1]];
+                chart.domain[axis] = limits.map(|limit| Some(limit.clone()));
+            }
+            chart
+        });
+        Ok(charts.collect())
     }
 }
 struct Compiler<'a> {
@@ -850,7 +954,8 @@ impl Compiler<'_> {
             Curve::Replica(parent, transform) => {
                 let mut charts = self.curve(parent, axis, dec)?;
                 for c in &mut charts {
-                    c.coordinates = self.transform(&c.coordinates, transform, dec)?;
+                    let moved = self.transform(c.coordinates(dec)?, transform, dec)?;
+                    c.coordinates = Coordinates::Made(moved);
                 }
                 charts
             }
@@ -860,7 +965,7 @@ impl Compiler<'_> {
                 let mut charts = self.curve(parent, axis, dec)?;
                 let normal = self.direction(direction, dec)?;
                 for c in &mut charts {
-                    let tangent = ex::derivative(&c.coordinates, axis, dec)?;
+                    let tangent = ex::derivative(c.coordinates(dec)?, axis, dec)?;
                     // OCCT negates STEP distance before its tangent x reference convention.
                     let distance = if against {
                         self.length(&distance)
@@ -868,7 +973,8 @@ impl Compiler<'_> {
                         self.length(&distance).neg()
                     };
                     let offset = ex::scale(&ex::unit(&ex::cross(&tangent, &normal)), &distance);
-                    c.coordinates = ex::add(&c.coordinates, &offset);
+                    let moved = ex::add(c.coordinates(dec)?, &offset);
+                    c.coordinates = Coordinates::Made(moved);
                 }
                 charts
             }
@@ -1009,7 +1115,8 @@ impl Compiler<'_> {
                         return Err(error("extrusion profile is a parameter-space curve"));
                     }
                     c.dimension = 2;
-                    c.coordinates = ex::add(&c.coordinates, &ex::scale(&direction, &distance));
+                    let swept = ex::add(c.coordinates(dec)?, &ex::scale(&direction, &distance));
+                    c.coordinates = Coordinates::Made(swept);
                     c.ruling = Some((1, ex::scale(&direction, &per_unit)));
                 }
                 charts
@@ -1030,10 +1137,10 @@ impl Compiler<'_> {
                     if c.coordinate_space != CoordinateSpace::Millimetres {
                         return Err(error("revolution profile is a parameter-space curve"));
                     }
-                    let relative = ex::sub(&c.coordinates, &origin);
+                    let relative = ex::sub(c.coordinates(dec)?, &origin);
                     let axial = ex::scale(&axis, &ex::dot(&axis, &relative));
                     let radial = ex::sub(&relative, &axial);
-                    c.coordinates = ex::add(
+                    c.coordinates = Coordinates::Made(ex::add(
                         &origin,
                         &ex::add(
                             &axial,
@@ -1042,7 +1149,7 @@ impl Compiler<'_> {
                                 &ex::scale(&ex::cross(&axis, &radial), &a.sin()),
                             ),
                         ),
-                    );
+                    ));
                     c.dimension = 2;
                 }
                 charts
@@ -1053,7 +1160,8 @@ impl Compiler<'_> {
             Surface::Replica(parent, transform) => {
                 let mut charts = self.surface(parent, dec)?;
                 for c in &mut charts {
-                    c.coordinates = self.transform(&c.coordinates, transform, dec)?;
+                    let moved = self.transform(c.coordinates(dec)?, transform, dec)?;
+                    c.coordinates = Coordinates::Made(moved);
                     c.ruling = None;
                 }
                 charts
@@ -1093,17 +1201,18 @@ impl Compiler<'_> {
                     let mut charts = self.surface(parent, dec)?;
                     for c in &mut charts {
                         c.ruling = None;
-                        let du = ex::derivative(&c.coordinates, 0, dec)?;
-                        let dv = ex::derivative(&c.coordinates, 1, dec)?;
+                        let du = ex::derivative(c.coordinates(dec)?, 0, dec)?;
+                        let dv = ex::derivative(c.coordinates(dec)?, 1, dec)?;
                         let distance = if against {
                             self.length(&distance).neg()
                         } else {
                             self.length(&distance)
                         };
-                        c.coordinates = ex::add(
-                            &c.coordinates,
+                        let moved = ex::add(
+                            c.coordinates(dec)?,
                             &ex::scale(&ex::unit(&ex::cross(&du, &dv)), &distance),
                         );
+                        c.coordinates = Coordinates::Made(moved);
                     }
                     charts
                 };

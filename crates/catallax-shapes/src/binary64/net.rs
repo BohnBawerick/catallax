@@ -37,24 +37,32 @@ pub(super) struct Group {
     pub ball: (V, f64),
     /// The groups it is made of, or none for one span each way.
     pub halves: Option<[usize; 2]>,
-    /// The span, for such a one.
-    span: [usize; 2],
+    /// The parameters it covers.
+    pub part: [[f64; 2]; 2],
     piece: OnceLock<Piece>,
 }
 
 impl Tree {
-    /// The span of a group that has no halves, as a piece of its own.
-    pub fn piece(&self, net: &Net, index: usize) -> &Piece {
+    /// What a group that has no halves makes of a region: its span, or the part
+    /// of it that lies there.
+    pub fn piece(&self, net: &Net, index: usize, region: [[f64; 2]; 2]) -> Option<Piece> {
         let group = &self.groups[index];
-        group.piece.get_or_init(|| {
-            let part = std::array::from_fn(|i| {
-                [net.knots[i][group.span[i]], net.knots[i][group.span[i] + 1]]
-            });
-            Piece {
-                part,
-                degree: net.degree,
-                controls: net.piece(part),
-            }
+        let made = |part| Piece {
+            part,
+            degree: net.degree,
+            controls: net.piece(part),
+        };
+        let part: [[f64; 2]; 2] = std::array::from_fn(|i| {
+            let ([from, to], [low, high]) = (group.part[i], region[i]);
+            [from.max(low), to.min(high)]
+        });
+        if part.iter().any(|[from, to]| from >= to) {
+            return None;
+        }
+        Some(if part == group.part {
+            group.piece.get_or_init(|| made(part)).clone()
+        } else {
+            made(part)
         })
     }
 }
@@ -137,6 +145,10 @@ impl Net {
         let mut net = Self::new(source.degrees(), [ku, kv], controls).ok_or_else(too_high)?;
         net.low = [lu, lv];
         Ok(net)
+    }
+    /// An exact surface where it stands.
+    pub fn read(source: &BSplineSurface, dec: &mut Decider) -> Result<Self, Refusal> {
+        Self::of(source, &std::array::from_fn(|_| Rational::zero()), dec)
     }
     /// One direction.
     pub fn axis(&self, i: usize) -> Axis<'_> {
@@ -320,7 +332,13 @@ impl Net {
                     .copied(),
             ),
             halves: None,
-            span: [spans[0][part[0][0]], spans[1][part[1][0]]],
+            part: std::array::from_fn(|i| {
+                let [from, to] = part[i];
+                [
+                    self.knots[i][spans[i][from]],
+                    self.knots[i][spans[i][to - 1] + 1],
+                ]
+            }),
             piece: OnceLock::new(),
         });
         let wide = part.map(|[from, to]| to - from);
@@ -345,9 +363,23 @@ impl Net {
         target: V,
         seed: Option<Uv>,
         round: [bool; 2],
+        pay: impl FnMut() -> bool,
+    ) -> Option<Nearest> {
+        self.nearest_in(self.domain(), target, seed, round, pay)
+    }
+    /// The nearest point inside a rectangle of the parameters.
+    pub fn nearest_in(
+        &self,
+        region: [[f64; 2]; 2],
+        target: V,
+        seed: Option<Uv>,
+        round: [bool; 2],
         mut pay: impl FnMut() -> bool,
     ) -> Option<Nearest> {
-        let (limits, stop) = (self.domain().map(Some), self.grain(target));
+        let (limits, stop) = (region.map(Some), self.grain(target));
+        // A rectangle of no width has no parts to look at.
+        let line = region.iter().any(|[from, to]| from >= to);
+        let seed = seed.or(line.then(|| region.map(|[from, to]| 0.5 * (from + to))));
         let steps = |start: Uv, pay: &mut dyn FnMut() -> bool| -> Option<Climb> {
             climb(
                 |uv| pay().then(|| self.jet(uv, Knot::Starts)),
@@ -363,16 +395,24 @@ impl Net {
             None => None,
         };
         let slack = (4.0 * stop).max(SLACK);
-        search(self, &Law::Own(target), 0.0, best, slack, |uv, least| {
-            if !pay() {
-                return None;
-            }
-            // Steps start only from a place that is already nearer.
-            if least.is_some_and(|least| length(sub(self.point(uv), target)) >= least) {
-                return Some(None);
-            }
-            steps(uv, &mut pay).map(Some)
-        })
+        search(
+            self,
+            &Law::Own(target),
+            0.0,
+            region,
+            best,
+            slack,
+            |uv, least| {
+                if !pay() {
+                    return None;
+                }
+                // Steps start only from a place that is already nearer.
+                if least.is_some_and(|least| length(sub(self.point(uv), target)) >= least) {
+                    return Some(None);
+                }
+                steps(uv, &mut pay).map(Some)
+            },
+        )
     }
     /// The place on this net whose points, turned or swept, come nearest.
     fn nearest_by(
@@ -382,7 +422,7 @@ impl Net {
         mut pay: impl FnMut() -> bool,
         mut steps: impl FnMut(f64) -> Option<Climb>,
     ) -> Option<Nearest> {
-        search(self, law, 0.0, None, slack, |uv, least| {
+        search(self, law, 0.0, self.domain(), None, slack, |uv, least| {
             if !pay() {
                 return None;
             }
@@ -444,6 +484,10 @@ impl Strand {
         out.0.low[0] = low;
         Ok(out)
     }
+    /// An exact curve where it stands.
+    pub fn read(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
+        Self::of(source, &std::array::from_fn(|_| Rational::zero()), dec)
+    }
     /// The parameters the curve has.
     pub fn domain(&self) -> [f64; 2] {
         self.0.axis(0).domain()
@@ -479,6 +523,18 @@ impl Strand {
     ) -> Option<Nearest> {
         self.0
             .nearest(target, seed.map(|t| [t, 0.0]), [round, false], pay)
+    }
+    /// The nearest point between two of its parameters.
+    pub fn nearest_in(
+        &self,
+        range: [f64; 2],
+        target: V,
+        seed: Option<f64>,
+        pay: impl FnMut() -> bool,
+    ) -> Option<Nearest> {
+        let seed = seed.map(|t| [t, 0.0]);
+        self.0
+            .nearest_in([range, [0.0, 1.0]], target, seed, [false; 2], pay)
     }
     /// The parameter whose point, swept along `way` as far as it takes, comes
     /// nearest.

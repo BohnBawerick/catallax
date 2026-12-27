@@ -1,296 +1,65 @@
-//! Binary64 evaluation and inversion that only propose sample locations.
-//! Every proposed value is rechecked by numerical admission at 128 bits.
+//! Fits of splines through sampled places, and places of a carrier near a
+//! point. They only propose: numerical admission checks every proposed value
+//! again at 128 bits.
 
-use catallax_numbers::{Decider, Real, Refusal};
-use catallax_shapes::{BSplineCurve, BSplineSurface};
+use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::{Axis, Knot, Net, blend};
 
-fn real(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
-    if let Some(value) = value.rational_ref() {
-        return Ok(value.to_f64_nearest());
+/// The first corner of `region` nearest to `target`, where one is within
+/// `reach` of it. A vertex of a band mostly is one.
+pub(crate) fn corner_at(
+    surface: &Net,
+    target: [f64; 3],
+    region: [[f64; 2]; 2],
+    reach: f64,
+    dec: &mut Decider,
+) -> Result<Option<[f64; 2]>, Refusal> {
+    dec.charge_work(4)?;
+    let mut best = (reach, None);
+    for u in region[0] {
+        for v in region[1] {
+            let d = distance(surface.point([u, v]), target);
+            if d < best.0 {
+                best = (d, Some([u, v]));
+            }
+        }
     }
-    Ok(super::scalar(value, dec)?.to_f64_nearest())
+    Ok(best.1)
 }
 
-pub(crate) fn span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
-    if t >= knots[count] {
-        let mut index = count - 1;
-        while index > degree && knots[index] >= knots[count] {
-            index -= 1;
-        }
-        return index;
-    }
-    let mut index = degree;
-    while index + 1 < count && knots[index + 1] <= t {
-        index += 1;
-    }
-    index
-}
-
-// Values and first derivatives of the nonzero basis functions at `t`
-// (The NURBS Book, A2.3, first derivatives only).
-pub(crate) fn basis(knots: &[f64], degree: usize, index: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
-    let p = degree;
-    let mut ndu = vec![vec![0.0; p + 1]; p + 1];
-    let mut left = vec![0.0; p + 1];
-    let mut right = vec![0.0; p + 1];
-    ndu[0][0] = 1.0;
-    for j in 1..=p {
-        left[j] = t - knots[index + 1 - j];
-        right[j] = knots[index + j] - t;
-        let mut saved = 0.0;
-        for r in 0..j {
-            ndu[j][r] = right[r + 1] + left[j - r];
-            let temp = ndu[r][j - 1] / ndu[j][r];
-            ndu[r][j] = saved + right[r + 1] * temp;
-            saved = left[j - r] * temp;
-        }
-        ndu[j][j] = saved;
-    }
-    let values: Vec<f64> = (0..=p).map(|j| ndu[j][p]).collect();
-    let mut first = vec![0.0; p + 1];
-    if p > 0 {
-        for (r, slot) in first.iter_mut().enumerate() {
-            let mut d = 0.0;
-            if r >= 1 {
-                d += ndu[r - 1][p - 1] / ndu[p][r - 1];
-            }
-            if r < p {
-                d -= ndu[r][p - 1] / ndu[p][r];
-            }
-            *slot = d * p as f64;
-        }
-    }
-    (values, first)
-}
-
-/// A binary64 copy of a finite rational B-spline surface.
-pub(crate) struct Surface64 {
-    degrees: [usize; 2],
-    knots: [Vec<f64>; 2],
-    count: [usize; 2],
-    controls: Vec<[f64; 4]>,
-}
-
-// One unit per converted scalar, charged before the conversion starts.
-fn charge(scalars: usize, dec: &mut Decider) -> Result<(), Refusal> {
-    dec.charge_work(scalars as u64)
-}
-
-impl Surface64 {
-    pub fn new(source: &BSplineSurface, dec: &mut Decider) -> Result<Self, Refusal> {
-        let [u, v] = source.knots();
-        charge(u.len() + v.len() + 4 * source.controls().len(), dec)?;
-        let columns = source.control_count()[1];
-        let mut controls = Vec::with_capacity(source.controls().len());
-        for (row, (points, weights)) in source
-            .controls()
-            .chunks(columns)
-            .zip(source.weights().chunks(columns))
-            .enumerate()
-        {
-            if row % 16 == 0 {
-                dec.check_deadline()?;
-            }
-            for (p, w) in points.iter().zip(weights) {
-                let w = real(w, dec)?;
-                controls.push([
-                    real(&p.x, dec)? * w,
-                    real(&p.y, dec)? * w,
-                    real(&p.z, dec)? * w,
-                    w,
-                ]);
+/// The nearest place in `region` to `target`, looked for at `seed` first. One
+/// unit of work for each point worked out.
+pub(crate) fn invert(
+    surface: &Net,
+    target: [f64; 3],
+    region: [[f64; 2]; 2],
+    seed: Option<[f64; 2]>,
+    dec: &mut Decider,
+) -> Result<[f64; 2], Refusal> {
+    let mut unpaid = None;
+    let found = surface.nearest_in(region, target, seed, [false; 2], || {
+        match dec.charge_work(1) {
+            Ok(()) => true,
+            Err(refusal) => {
+                unpaid = Some(refusal);
+                false
             }
         }
-        Ok(Self {
-            degrees: source.degrees(),
-            knots: [u, v].map(|row| row.iter().map(|q| q.to_f64_nearest()).collect()),
-            count: source.control_count(),
-            controls,
-        })
-    }
-    pub fn internal_knots(&self, axis: usize) -> &[f64] {
-        &self.knots[axis][self.degrees[axis] + 1..self.count[axis]]
-    }
-
-    /// Position and first partial derivatives at a clamped location.
-    pub fn jet(&self, uv: [f64; 2]) -> [[f64; 3]; 3] {
-        let mut basis_rows = Vec::with_capacity(2);
-        let mut spans = [0; 2];
-        for axis in 0..2 {
-            let knots = &self.knots[axis];
-            let degree = self.degrees[axis];
-            let count = self.count[axis];
-            let t = uv[axis].clamp(knots[degree], knots[count]);
-            spans[axis] = span(knots, degree, count, t);
-            basis_rows.push(basis(knots, degree, spans[axis], t));
-        }
-        let mut a = [[0.0; 4]; 3];
-        let [pu, pv] = self.degrees;
-        for i in 0..=pu {
-            let row = spans[0] - pu + i;
-            for j in 0..=pv {
-                let column = spans[1] - pv + j;
-                let control = &self.controls[row * self.count[1] + column];
-                let weights = [
-                    basis_rows[0].0[i] * basis_rows[1].0[j],
-                    basis_rows[0].1[i] * basis_rows[1].0[j],
-                    basis_rows[0].0[i] * basis_rows[1].1[j],
-                ];
-                for (k, weight) in weights.into_iter().enumerate() {
-                    for c in 0..4 {
-                        a[k][c] += weight * control[c];
-                    }
-                }
+    });
+    let Some(found) = found else {
+        return Err(unpaid.unwrap_or_else(|| super::fit_failure("a surface has no nearest place")));
+    };
+    let mut uv = found.at.uv;
+    // A location on a region side within binary64 noise is that side.
+    for axis in 0..2 {
+        let width = region[axis][1] - region[axis][0];
+        for side in region[axis] {
+            if (uv[axis] - side).abs() <= 1e-12 * width {
+                uv[axis] = side;
             }
         }
-        let w = a[0][3];
-        let point: [f64; 3] = std::array::from_fn(|c| a[0][c] / w);
-        let du: [f64; 3] = std::array::from_fn(|c| (a[1][c] - a[1][3] * point[c]) / w);
-        let dv: [f64; 3] = std::array::from_fn(|c| (a[2][c] - a[2][3] * point[c]) / w);
-        [point, du, dv]
     }
-
-    pub fn point(&self, uv: [f64; 2]) -> [f64; 3] {
-        self.jet(uv)[0]
-    }
-
-    /// The first corner of `region` nearest to `target`, where one is within
-    /// `reach` of it. A vertex of a band mostly is one.
-    pub fn corner_at(
-        &self,
-        target: [f64; 3],
-        region: [[f64; 2]; 2],
-        reach: f64,
-        dec: &mut Decider,
-    ) -> Result<Option<[f64; 2]>, Refusal> {
-        dec.charge_work(4)?;
-        let mut best = (reach, None);
-        for u in region[0] {
-            for v in region[1] {
-                let d = distance(self.point([u, v]), target);
-                if d < best.0 {
-                    best = (d, Some([u, v]));
-                }
-            }
-        }
-        Ok(best.1)
-    }
-
-    /// Closest location in `region`, refined by Gauss-Newton from `seed`, or
-    /// from the best location of a coarse grid when no seed is given.
-    pub fn invert(
-        &self,
-        target: [f64; 3],
-        region: [[f64; 2]; 2],
-        seed: Option<[f64; 2]>,
-        dec: &mut Decider,
-    ) -> Result<[f64; 2], Refusal> {
-        let mut uv = match seed {
-            Some(seed) => seed,
-            None => {
-                const GRID: usize = 24;
-                let mut best = (f64::INFINITY, [region[0][0], region[1][0]]);
-                dec.charge_work(((GRID + 1) * (GRID + 1)) as u64)?;
-                for i in 0..=GRID {
-                    for j in 0..=GRID {
-                        let uv = [
-                            lerp(region[0], i as f64 / GRID as f64),
-                            lerp(region[1], j as f64 / GRID as f64),
-                        ];
-                        let d = distance(self.point(uv), target);
-                        if d < best.0 {
-                            best = (d, uv);
-                        }
-                    }
-                }
-                best.1
-            }
-        };
-        for _ in 0..64 {
-            dec.charge_work(1)?;
-            let [p, du, dv] = self.jet(uv);
-            let r = sub(target, p);
-            let a = [[dot(du, du), dot(du, dv)], [dot(du, dv), dot(dv, dv)]];
-            let b = [dot(du, r), dot(dv, r)];
-            let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
-            if det.is_nan() || det.abs() <= 0.0 {
-                break;
-            }
-            let step = [
-                (b[0] * a[1][1] - b[1] * a[0][1]) / det,
-                (a[0][0] * b[1] - a[1][0] * b[0]) / det,
-            ];
-            let next = [
-                (uv[0] + step[0]).clamp(region[0][0], region[0][1]),
-                (uv[1] + step[1]).clamp(region[1][0], region[1][1]),
-            ];
-            let moved = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
-            uv = next;
-            if moved <= 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
-                break;
-            }
-        }
-        // A location on a region side within binary64 noise is that side.
-        for axis in 0..2 {
-            let width = region[axis][1] - region[axis][0];
-            for side in region[axis] {
-                if (uv[axis] - side).abs() <= 1e-12 * width {
-                    uv[axis] = side;
-                }
-            }
-        }
-        Ok(uv)
-    }
-}
-
-/// A binary64 copy of a finite rational B-spline curve.
-#[derive(Clone)]
-pub(crate) struct Curve64 {
-    degree: usize,
-    knots: Vec<f64>,
-    controls: Vec<[f64; 4]>,
-}
-
-impl Curve64 {
-    pub fn new(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
-        charge(source.knots().len() + 4 * source.controls().len(), dec)?;
-        let mut controls = Vec::with_capacity(source.controls().len());
-        for (i, (p, w)) in source.controls().zip(source.weights()).enumerate() {
-            if i % 64 == 0 {
-                dec.check_deadline()?;
-            }
-            let w = real(w, dec)?;
-            controls.push([
-                real(&p.x, dec)? * w,
-                real(&p.y, dec)? * w,
-                real(&p.z, dec)? * w,
-                w,
-            ]);
-        }
-        Ok(Self {
-            degree: source.degree(),
-            knots: source.knots().iter().map(|q| q.to_f64_nearest()).collect(),
-            controls,
-        })
-    }
-    pub fn internal_knots(&self) -> &[f64] {
-        &self.knots[self.degree + 1..self.controls.len()]
-    }
-
-    pub fn point(&self, t: f64) -> [f64; 3] {
-        let count = self.controls.len();
-        let t = t.clamp(self.knots[self.degree], self.knots[count]);
-        let index = span(&self.knots, self.degree, count, t);
-        let (values, _) = basis(&self.knots, self.degree, index, t);
-        let mut a = [0.0; 4];
-        for (i, value) in values.iter().enumerate() {
-            let control = &self.controls[index - self.degree + i];
-            for c in 0..4 {
-                a[c] += value * control[c];
-            }
-        }
-        std::array::from_fn(|c| a[c] / a[3])
-    }
+    Ok(uv)
 }
 
 pub(super) fn lerp(range: [f64; 2], share: f64) -> f64 {
@@ -359,11 +128,13 @@ fn interpolate_degree<const D: usize, const P: usize, const W: usize>(
             std::array::from_fn(|c| value[c] - line[c])
         })
         .collect();
+    let axis = Axis::new(P, &knots, n)
+        .ok_or_else(|| super::fit_failure("fitted knots are not in order"))?;
     for (i, t) in parameters.iter().enumerate() {
         dec.charge_work(1)?;
-        let index = span(&knots, P, n, *t);
-        let (basis, _) = basis(&knots, P, index, *t);
-        for (k, value) in basis.into_iter().enumerate() {
+        let index = axis.span(*t, Knot::Starts);
+        let [basis] = axis.rows::<1>(index, *t);
+        for (k, value) in basis.into_iter().take(P + 1).enumerate() {
             let column = index - P + k;
             let slot = column + P - i;
             band[i][slot] = value;
@@ -497,27 +268,16 @@ pub(super) fn concatenate<const D: usize>(
     (knots, controls)
 }
 
-/// Binary64 evaluation of an [`interpolate`] result.
+/// The point of an [`interpolate`] result.
 pub(crate) fn evaluate<const D: usize>(knots: &[f64], controls: &[[f64; D]], t: f64) -> [f64; D] {
-    let n = controls.len();
-    let degree = knots.len() - n - 1;
-    let t = t.clamp(knots[degree], knots[n]);
-    let index = span(knots, degree, n, t);
-    let (basis, _) = basis(knots, degree, index, t);
-    let mut result = [0.0; D];
-    for (k, value) in basis.into_iter().enumerate() {
-        for c in 0..D {
-            result[c] += value * controls[index - degree + k][c];
-        }
-    }
-    result
+    blend(knots, controls, t).expect("a fit has ordered knots for its controls")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_numbers::{Rational, with_operation_budget};
-    use catallax_shapes::{Point3, SplineBoundary};
+    use catallax_numbers::{Rational, Real, with_operation_budget};
+    use catallax_shapes::{BSplineCurve, BSplineSurface, Point3, SplineBoundary, binary64::Strand};
 
     fn grid(side: usize) -> BSplineSurface {
         let knots: Vec<_> = std::iter::once(0)
@@ -574,9 +334,9 @@ mod tests {
             &mut dec,
         )
         .unwrap();
-        let surface = Surface64::new(&source, &mut dec).unwrap();
+        let surface = Net::read(&source, &mut dec).unwrap();
         let boundary = BSplineCurve::boundary(&source, SplineBoundary::UMin);
-        let curve = Curve64::new(&boundary, &mut dec).unwrap();
+        let curve = Strand::read(&boundary, &mut dec).unwrap();
         let mut error = 0.0_f64;
         for [u, v] in [[1, 2], [4, 6], [7, 5]] {
             let u = Rational::from_ratio(u, 8).unwrap();
@@ -617,7 +377,7 @@ mod tests {
         let source = grid(side);
         let payload = (2 * (side + 2) + 4 * side * side) as u64;
         let ((), work) = with_operation_budget(2 * payload, || {
-            let copy = Surface64::new(&source, &mut Decider::default()).unwrap();
+            let copy = Net::read(&source, &mut Decider::default()).unwrap();
             assert_eq!(
                 copy.point([1.5, 2.5]).partial_cmp(&[1.5, 2.5, 1.0]),
                 Some(std::cmp::Ordering::Equal)
@@ -625,13 +385,13 @@ mod tests {
         });
         assert!(!work.exhausted && work.used >= payload, "{work:?}");
         let (result, work) = with_operation_budget(payload - 1, || {
-            Surface64::new(&source, &mut Decider::default()).map(|_| ())
+            Net::read(&source, &mut Decider::default()).map(|_| ())
         });
         assert!(result.is_err() && work.exhausted, "{work:?}");
         let curve = BSplineCurve::boundary(&source, SplineBoundary::UMin);
         let curve_payload = (curve.knots().len() + 4 * curve.controls().len()) as u64;
         let ((), work) = with_operation_budget(2 * curve_payload, || {
-            let copy = Curve64::new(&curve, &mut Decider::default()).unwrap();
+            let copy = Strand::read(&curve, &mut Decider::default()).unwrap();
             assert_eq!(
                 copy.point(3.5).partial_cmp(&[0.0, 3.5, 1.0]),
                 Some(std::cmp::Ordering::Equal)
@@ -639,7 +399,7 @@ mod tests {
         });
         assert!(!work.exhausted && work.used >= curve_payload, "{work:?}");
         let (result, work) = with_operation_budget(curve_payload - 1, || {
-            Curve64::new(&curve, &mut Decider::default()).map(|_| ())
+            Strand::read(&curve, &mut Decider::default()).map(|_| ())
         });
         assert!(result.is_err() && work.exhausted, "{work:?}");
     }

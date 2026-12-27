@@ -13,7 +13,7 @@ use catallax_topology::{
 
 use super::geometry::{Implicit, Path, V, Winding, cross, dot, sub, unit, vector64};
 use super::{CHART_JOIN, refuse};
-use crate::numerical_embedding::nurbs::Curve64;
+use catallax_shapes::binary64::Strand;
 
 /// One edge of an operand.
 pub(super) struct OperandEdge {
@@ -37,7 +37,7 @@ pub(super) struct OperandEdge {
 #[derive(Clone)]
 pub(super) enum Trim {
     Straight([f64; 2], [f64; 2]),
-    Curved { curve: Curve64, from: f64, to: f64 },
+    Curved { curve: Strand, from: f64, to: f64 },
 }
 
 impl Trim {
@@ -505,7 +505,7 @@ impl Operand {
                             };
                             pieces.push(match natives.get(&(face.key.as_str(), boundary, place)) {
                                 Some(native) => {
-                                    let curve = Curve64::new(&native.curve, dec)?;
+                                    let curve = Strand::read(&native.curve, dec)?;
                                     for i in 0..=16 {
                                         let at = curve.point(from + (to - from) * i as f64 / 16.0);
                                         widen([at[0], at[1]]);

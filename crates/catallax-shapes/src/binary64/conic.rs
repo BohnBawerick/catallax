@@ -18,24 +18,31 @@ pub enum Conic {
 
 /// Halvings that take any bracket down to neighbours.
 const HALVINGS: usize = 1100;
-/// Newton steps on a convex function from the side it comes down on.
-const STEPS: usize = 80;
-
-/// The root of a convex function that is not positive at zero, from above it.
-fn down_to_root(from: f64, value: impl Fn(f64) -> [f64; 2]) -> f64 {
+/// The greatest root of a function between zero, where it is not positive, and
+/// a place where it is not negative. Past that root it has to rise. Newton's
+/// steps, or halves where one leaves what is left.
+fn greatest_root(from: f64, value: impl Fn(f64) -> [f64; 2]) -> f64 {
+    let (mut low, mut high) = (0.0, from);
     let mut t = from;
-    for _ in 0..STEPS {
+    for _ in 0..HALVINGS {
         let [h, slope] = value(t);
-        if !(h > 0.0 && slope > 0.0) {
-            break;
+        if h > 0.0 {
+            high = t;
+        } else {
+            low = t;
         }
-        let next = (t - h / slope).max(0.0);
-        if next >= t {
+        let step = t - h / slope;
+        let next = if low < step && step < high {
+            step
+        } else {
+            low + 0.5 * (high - low)
+        };
+        if next <= low || next >= high {
             break;
         }
         t = next;
     }
-    t
+    high
 }
 
 impl Conic {
@@ -70,7 +77,7 @@ impl Conic {
                 let (x, y) = (x * a, (y * b).abs());
                 let size = a * a + b * b;
                 let from = libm::asinh((x.abs() + y) / size);
-                side * down_to_root(from, |t| {
+                side * greatest_root(from, |t| {
                     let c = libm::cosh(t);
                     [
                         size * libm::sinh(t) - x * libm::tanh(t) - y,
@@ -82,7 +89,7 @@ impl Conic {
                 let side = if y * f < 0.0 { -1.0 } else { 1.0 };
                 let (x, y) = (x / f - 2.0, (y / f).abs());
                 let from = x.max(0.0).sqrt() + libm::cbrt(y);
-                side * down_to_root(from, |t| [t * (t * t - x) - y, 3.0 * t * t - x])
+                side * greatest_root(from, |t| [t * (t * t - x) - y, 3.0 * t * t - x])
             }
         }
     }

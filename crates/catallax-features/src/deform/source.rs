@@ -11,8 +11,8 @@
 use super::jet::{I, Jet, Jet3, Shape, is_zero, one, point, rational, zero};
 use super::{BITS, V, add, scale};
 use crate::numerical_embedding::Circle64;
-use crate::numerical_embedding::nurbs::{Curve64, Surface64};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
+use catallax_shapes::binary64::{Net, Strand};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Plane, Point3, Surface, Vector3};
 
 /// A vector as the binary64 value that proposes and the intervals that hold it.
@@ -576,7 +576,7 @@ pub(super) enum SurfaceSource {
     Chart(Box<Chart>),
     Spline {
         bounds: Box<SplineSurface>,
-        copy: Box<Surface64>,
+        copy: Box<Net>,
     },
 }
 
@@ -594,7 +594,7 @@ impl SurfaceSource {
         let carrier = support.carrier();
         Ok(Self::Spline {
             bounds: Box::new(SplineSurface::of(carrier, dec)?),
-            copy: Box::new(Surface64::new(carrier, dec)?),
+            copy: Box::new(Net::read(carrier, dec)?),
         })
     }
 
@@ -681,7 +681,7 @@ pub(super) enum CurveSource {
     },
     Spline {
         bounds: SplineCurve,
-        copy: Curve64,
+        copy: Strand,
     },
 }
 
@@ -723,7 +723,7 @@ impl CurveSource {
             }
             Curve::BSpline(spline) => Self::Spline {
                 bounds: SplineCurve::of(spline, dec)?,
-                copy: Curve64::new(spline, dec)?,
+                copy: Strand::read(spline, dec)?,
             },
             _ => return Ok(None),
         }))

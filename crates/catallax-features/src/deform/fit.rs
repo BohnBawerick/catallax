@@ -27,6 +27,7 @@ use super::space::WarpBounds;
 use super::{V, Warp, distance, refusal};
 use crate::numerical_embedding::nurbs;
 use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_shapes::binary64::{Axis, Knot};
 
 /// The spans of each fit of a source without knots, doubled from the first
 /// until the fit meets its goal. These are the numerical embedding's sample
@@ -376,6 +377,8 @@ impl Layout {
             if n + 4 != self.knots.len() {
                 return Err(fit_failure("a fit's conditions do not match its knots"));
             }
+            let axis = Axis::new(3, &self.knots64, n)
+                .ok_or_else(|| fit_failure("a fit's knots are not in order"))?;
             let mut matrix = vec![0.0; n * n];
             for (row, condition) in self.conditions.iter().enumerate() {
                 dec.charge_work(1)?;
@@ -383,10 +386,10 @@ impl Layout {
                 if !(self.at[0] < condition.toward && condition.toward < self.at[last]) {
                     return Err(fit_failure("a fit span is too short to read"));
                 }
-                let index = nurbs::span(&self.knots64, 3, n, condition.toward);
-                let (values, first) = nurbs::basis(&self.knots64, 3, index, site);
+                let index = axis.span(condition.toward, Knot::Starts);
+                let [values, first] = axis.rows::<2>(index, site);
                 let weights = if condition.order == 0 { values } else { first };
-                for (k, weight) in weights.into_iter().enumerate() {
+                for (k, weight) in weights.into_iter().take(4).enumerate() {
                     matrix[row * n + index - 3 + k] = weight;
                 }
             }
@@ -662,20 +665,12 @@ struct Tensor<'a> {
 impl Tensor<'_> {
     /// The point at `uv`: the rows of the u span, each evaluated along v.
     fn point(&self, uv: [f64; 2]) -> V {
-        let knots = self.knots[0];
-        let rows = self.controls.len();
-        let degree = knots.len() - rows - 1;
-        let u = uv[0].clamp(knots[degree], knots[rows]);
-        let index = nurbs::span(knots, degree, rows, u);
-        let (basis, _) = nurbs::basis(knots, degree, index, u);
-        let mut point = [0.0; 3];
-        for (k, value) in basis.into_iter().enumerate() {
-            let row = nurbs::evaluate(self.knots[1], &self.controls[index - degree + k], uv[1]);
-            for c in 0..3 {
-                point[c] += value * row[c];
-            }
-        }
-        point
+        let rows: Vec<V> = self
+            .controls
+            .iter()
+            .map(|row| nurbs::evaluate(self.knots[1], row, uv[1]))
+            .collect();
+        nurbs::evaluate(self.knots[0], &rows, uv[0])
     }
 }
 

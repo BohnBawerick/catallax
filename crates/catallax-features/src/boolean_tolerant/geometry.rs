@@ -10,12 +10,12 @@
 //! numerical embedding, so the counted work is the same on every machine.
 
 use catallax_numbers::{Decider, Real, Refusal};
-use catallax_shapes::{Curve, Point3, Surface, Vector3};
-
-use crate::numerical_embedding::{
-    Circle64,
-    nurbs::{Curve64, Surface64},
+use catallax_shapes::{
+    Curve, Point3, Surface, Vector3,
+    binary64::{Knot, Net, Strand},
 };
+
+use crate::numerical_embedding::Circle64;
 
 pub(super) type V = [f64; 3];
 
@@ -98,10 +98,8 @@ pub(super) enum Implicit {
 /// A finite spline carrier for local projection. It has no closed signed
 /// distance, so it never decides a crossing or a containment by itself.
 pub(super) struct Local {
-    surface: Surface64,
+    surface: Net,
     domain: [[f64; 2]; 2],
-    /// Starting places for the projection, spread over every knot span.
-    seeds: Vec<([f64; 2], V)>,
     /// The least radius of curvature a walk should assume.
     radius: f64,
 }
@@ -145,36 +143,10 @@ impl Local {
                 domain = hull;
             }
         }
-        let surface = Surface64::new(source, dec)?;
-        let mut rows: [Vec<f64>; 2] = Default::default();
-        for axis in 0..2 {
-            let mut cuts = vec![domain[axis][0]];
-            cuts.extend(
-                surface
-                    .internal_knots(axis)
-                    .iter()
-                    .filter(|k| domain[axis][0] < **k && **k < domain[axis][1]),
-            );
-            cuts.push(domain[axis][1]);
-            cuts.dedup();
-            for pair in cuts.windows(2) {
-                for k in 0..4 {
-                    rows[axis].push(pair[0] + (pair[1] - pair[0]) * k as f64 / 4.0);
-                }
-            }
-            rows[axis].push(just_inside(domain[axis]));
-        }
-        dec.charge_work((rows[0].len() * rows[1].len()) as u64)?;
-        let mut seeds = Vec::with_capacity(rows[0].len() * rows[1].len());
-        for &u in &rows[0] {
-            for &v in &rows[1] {
-                seeds.push(([u, v], surface.point([u, v])));
-            }
-        }
+        let surface = Net::read(source, dec)?;
         Ok(Self {
             surface,
             domain,
-            seeds,
             radius,
         })
     }
@@ -187,33 +159,14 @@ impl Local {
     /// The nearest place of the finite carrier to `p`, its point and its
     /// unit natural normal.
     pub(super) fn foot(&self, p: V) -> Option<([f64; 2], V, V)> {
-        let mut uv = self
-            .seeds
-            .iter()
-            .min_by(|a, b| distance(a.1, p).total_cmp(&distance(b.1, p)))?
-            .0;
-        for _ in 0..64 {
-            let [q, du, dv] = self.surface.jet(uv);
-            let r = sub(p, q);
-            let a = [[dot(du, du), dot(du, dv)], [dot(du, dv), dot(dv, dv)]];
-            let b = [dot(du, r), dot(dv, r)];
-            let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
-            if !det.is_finite() || det.abs() <= 0.0 {
-                return None;
-            }
-            let step = [
-                (b[0] * a[1][1] - b[1] * a[0][1]) / det,
-                (a[0][0] * b[1] - a[1][0] * b[0]) / det,
-            ];
-            let next = [0, 1]
-                .map(|i| (uv[i] + step[i]).clamp(self.domain[i][0], just_inside(self.domain[i])));
-            let moved = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
-            uv = next;
-            if moved <= 1e-15 * (1.0 + uv[0].abs() + uv[1].abs()) {
-                break;
-            }
-        }
-        let [q, du, dv] = self.surface.jet(uv);
+        let region = self.domain.map(|range| [range[0], just_inside(range)]);
+        let uv = self
+            .surface
+            .nearest_in(region, p, None, [false; 2], || true)?
+            .at
+            .uv;
+        let jet = self.surface.jet(uv, Knot::Starts);
+        let (q, [du, dv]) = (jet.p, jet.d);
         Some((uv, q, unit(cross(du, dv))?))
     }
 }
@@ -320,7 +273,7 @@ impl Implicit {
 pub(super) enum Path {
     Line { origin: V, direction: V },
     Circle(Circle64),
-    Spline { curve: Curve64, speed: f64 },
+    Spline { curve: Strand, speed: f64 },
 }
 
 impl Path {
@@ -369,7 +322,7 @@ impl Path {
                     }
                 }
                 Some(Self::Spline {
-                    curve: Curve64::new(spline, dec)?,
+                    curve: Strand::read(spline, dec)?,
                     speed: speed * spread * spread,
                 })
             }
@@ -385,8 +338,7 @@ impl Path {
         }
     }
 
-    /// The derivative by the parameter. A spline's is a central difference
-    /// over a step its sixth-order error is far under the margins at.
+    /// The derivative by the parameter.
     pub(super) fn tangent(&self, t: f64, [lo, hi]: [f64; 2]) -> V {
         match self {
             Self::Line { direction, .. } => *direction,
@@ -395,9 +347,13 @@ impl Path {
                 std::array::from_fn(|i| circle.radius * (circle.y[i] * cos - circle.x[i] * sin))
             }
             Self::Spline { curve, .. } => {
-                let h = (hi - lo).abs() * 1e-5;
-                let (a, b) = ((t - h).max(lo.min(hi)), (t + h).min(lo.max(hi)));
-                mul(sub(curve.point(b), curve.point(a)), 1.0 / (b - a))
+                // At the piece's own end, the span that ends there.
+                let knot = if t >= lo.max(hi) {
+                    Knot::Ends
+                } else {
+                    Knot::Starts
+                };
+                curve.jet(t, knot).d[0]
             }
         }
     }
@@ -438,43 +394,13 @@ impl Path {
                 }
                 best
             }
-            Self::Spline { curve, speed } => {
-                // Samples, then a golden-section search round the best one.
-                // A point much farther off than the samples are apart is
-                // given its distance to the nearest sample, less what the
-                // curve can stray between two samples: a lower bound, which
-                // is what a clearance is compared by.
-                const SAMPLES: usize = 64;
-                let at = |t: f64| distance(p, curve.point(t));
-                let mut best = (f64::INFINITY, lo);
-                for i in 0..=SAMPLES {
-                    let t = lo + (hi - lo) * i as f64 / SAMPLES as f64;
-                    let d = at(t);
-                    if d < best.0 {
-                        best = (d, t);
-                    }
-                }
-                let width = (hi - lo) / SAMPLES as f64;
-                let stray = 0.5 * speed * width;
-                if best.0 > 16.0 * stray {
-                    return (best.0 - stray, best.1);
-                }
-                let (mut left, mut right) = ((best.1 - width).max(lo), (best.1 + width).min(hi));
-                let ratio = 0.618_033_988_749_894_9;
-                for _ in 0..48 {
-                    let (x, y) = (
-                        right - ratio * (right - left),
-                        left + ratio * (right - left),
-                    );
-                    if at(x) < at(y) {
-                        right = y;
-                    } else {
-                        left = x;
-                    }
-                }
-                let t = 0.5 * (left + right);
-                let d = at(t);
-                if d < best.0 { (d, t) } else { best }
+            Self::Spline { curve, .. } => {
+                let found = curve.nearest_in([lo, hi], p, None, || true);
+                // A clearance is compared by this, so what the search did not
+                // rule out comes off.
+                found.map_or((f64::NAN, lo), |found| {
+                    (found.at.gap - found.short, found.at.uv[0])
+                })
             }
         }
     }

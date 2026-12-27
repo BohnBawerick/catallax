@@ -402,13 +402,14 @@ impl Ord for Waiting {
 }
 
 /// The nearest place of what `law` makes of a net, or of its points set off by
-/// `off` along normals. `reach` climbs from a place of the net and gives
+/// `off` along normals, inside a `region` of the net's parameters. `reach` climbs from a place of the net and gives
 /// `None` once the work is not paid for. `best` is an answer already known.
 /// A point nearer by less than `slack` is not looked for.
 pub(super) fn search(
     net: &Net,
     law: &Law,
     off: f64,
+    region: [[f64; 2]; 2],
     mut best: Option<Climb>,
     slack: f64,
     mut reach: impl FnMut(Uv, Option<f64>) -> Option<Option<Climb>>,
@@ -425,6 +426,9 @@ pub(super) fn search(
     let round = |(middle, far): (V, f64)| {
         let gap = law.gap(middle);
         bound((gap - far).max(0.0), gap + far)
+    };
+    let meets = |part: &[[f64; 2]; 2]| {
+        (0..2).all(|i| part[i][0] < region[i][1] && part[i][1] > region[i][0])
     };
     let mut heap = BinaryHeap::new();
     let mut turn = 0;
@@ -454,6 +458,9 @@ pub(super) fn search(
             Part::Group(index) => match tree.groups[index].halves {
                 Some(halves) => {
                     for half in halves {
+                        if !meets(&tree.groups[half].part) {
+                            continue;
+                        }
                         let floor = floor.max(round(tree.groups[half].ball));
                         if !enough(&best, floor) {
                             wait(&mut heap, floor, Part::Group(half));
@@ -461,7 +468,7 @@ pub(super) fn search(
                     }
                     continue;
                 }
-                None => [Some(tree.piece(net, index).clone()), None],
+                None => [tree.piece(net, index, region), None],
             },
             Part::Piece(piece) => {
                 // Neighbours in binary64 have nothing between them.
@@ -505,5 +512,12 @@ pub(super) fn search(
             }
         }
     }
-    best.map(|at| Nearest { at, short: 0.0 })
+    // Nothing is nearer, at a crease too, where no step says so.
+    best.map(|at| Nearest {
+        at: Climb {
+            settled: true,
+            ..at
+        },
+        short: 0.0,
+    })
 }

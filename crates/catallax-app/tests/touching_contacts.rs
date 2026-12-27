@@ -819,7 +819,13 @@ fn as_splines(model: &mut Model, body: BodyId, walls: &dyn Fn(&Plane) -> bool) -
         let corners: Vec<_> = coedges
             .iter()
             .map(|&coedge| {
-                let (from, _) = model.coedge_ends(coedge);
+                let used = model.coedge(coedge);
+                let edge = model.edge(used.edge);
+                let from = if used.sense == Sense::Same {
+                    edge.start
+                } else {
+                    edge.end
+                };
                 model.geom().position(model.vertex(from.unwrap()).point)
             })
             .collect();

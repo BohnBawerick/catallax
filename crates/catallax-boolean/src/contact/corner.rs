@@ -20,10 +20,6 @@ pub(super) fn cross(a: V, b: V) -> V {
     ]
 }
 
-pub(super) fn minus(a: V, b: V) -> V {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
 pub(super) fn plus(a: V, b: V, share: f64) -> V {
     [0, 1, 2].map(|i| b[i].mul_add(share, a[i]))
 }

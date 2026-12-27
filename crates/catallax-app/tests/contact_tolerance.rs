@@ -280,7 +280,7 @@ fn shifted_round_parts_touch_up_to_the_tolerance() {
     let ring = torus(&mut m, q("10"), q("2"), &still).unwrap();
     let low = pose(STILL, [0.0, 0.0, -12.0]);
     let mut pin = |more: &str| cylinder(&mut m, &q("8") + &q(more), q("25"), &low).unwrap();
-    let [fits, over, under] = ["0", "3e-6", "-3e-6"].map(&mut pin);
+    let [fits, over, under, thick] = ["0", "3e-6", "-3e-6", "8e-7"].map(&mut pin);
     let plate = slab(&mut m, [40.0, 40.0, 5.0], [-20.0, -20.0, 0.0]);
     let plug = cone(&mut m, q("4"), q("9"), q("5"), &still).unwrap();
     let sunk = cut(&mut m, plate, plug);
@@ -298,6 +298,14 @@ fn shifted_round_parts_touch_up_to_the_tolerance() {
             over,
             ring,
             [3e-7, -2e-7, 1.0],
+            Got::Overlap,
+        ),
+        // Neither is more than the tolerance, and both together are.
+        (
+            "a ring aside on a pin a little thick",
+            thick,
+            ring,
+            [6e-7, 6e-7, 1.0],
             Got::Overlap,
         ),
         (

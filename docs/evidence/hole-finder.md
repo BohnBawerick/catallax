@@ -27,7 +27,7 @@
 | Public files | 3 | 0 |
 | Library | 49 | 1 |
 
-The judge left out files it could not finish in 120 s. The library is the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library). Its files were not used to write the first rules, but its runs led to several since, so its row is not blind. The last 114 made parts, with 454 holes, were made after the last change to the rules.
+The judge left out files it could not finish in 120 s. The library row was judged just before the last fix; after it, the same 4,654 holes are reported in all 2,900 files. The library is the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library). Its files were not used to write the first rules, but its runs led to several since, so its row is not blind. The last 114 made parts, with 454 holes, were made after the last change to the rules.
 
 ## The disagreements
 

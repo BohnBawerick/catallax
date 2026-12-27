@@ -581,3 +581,37 @@ fn narrow_spans_keep_their_width_and_end_spans_go_on() {
         assert!(Axis::new(1, &broken, 2).is_none());
     }
 }
+
+/// A conic between any two parameters is a spline with those ends and the same
+/// points. One in five hundred ranges ends a last digit off its own quotient.
+#[test]
+fn every_part_of_a_conic_is_a_spline_with_its_ends() {
+    let mut dice = Dice(9);
+    let (.., f) = frames().into_iter().next().unwrap();
+    for conic in [
+        Conic::Ellipse([6.0, 2.5]),
+        Conic::Hyperbola([3.0, 1.5]),
+        Conic::Parabola(-1.25),
+    ] {
+        for _ in 0..4000 {
+            let low = dice.between(-3.0, 2.0);
+            let high = low + dice.between(1e-6, TAU);
+            let strand = conic.strand(&f, [low, high]).unwrap();
+            assert_eq!(
+                strand.domain().map(f64::to_bits),
+                [low, high].map(f64::to_bits)
+            );
+            let x = dice.between(low, high);
+            let inner = strand.breaks();
+            let after = inner.partition_point(|knot| *knot <= x);
+            let from = if after == 0 { low } else { inner[after - 1] };
+            let to = inner.get(after).copied().unwrap_or(high);
+            let [[a, b], ..] = conic.jet(conic.between([from, to], x));
+            let gap = length(sub(strand.point(x), f.point([a, b, 0.0])));
+            assert!(
+                gap < 1e-12 * (1.0 + a.hypot(b)),
+                "{conic:?} at {x}: {gap:e}"
+            );
+        }
+    }
+}

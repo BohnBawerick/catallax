@@ -88,14 +88,22 @@ impl Conic {
         if !(low < high && parts < 4096.0) {
             return None;
         }
-        let at = |k: usize| low + (high - low) * k as f64 / parts;
+        let count = parts as usize;
+        // The last part ends at the end itself, which the quotient may miss.
+        let at = |k: usize| {
+            if k == count {
+                high
+            } else {
+                low + (high - low) * k as f64 / parts
+            }
+        };
         let place = |[x, y]: [f64; 2], w: f64| {
             let p = f.point([x / w, y / w, 0.0]);
             [p[0] * w, p[1] * w, p[2] * w, w]
         };
         let mut knots = vec![low; 3];
         let mut controls = vec![place(self.jet(low)[0], 1.0)];
-        for k in 1..=parts as usize {
+        for k in 1..=count {
             let (s, t) = (at(k - 1), at(k));
             let (middle, half) = (0.5 * (s + t), 0.5 * (t - s));
             // Where the tangents at both ends meet, times the weight.

@@ -107,7 +107,7 @@ pub fn face_loops(
     decider: &mut Decider,
 ) -> Result<FaceLoops, Refusal> {
     decider.check_deadline()?;
-    if !model.faces_of_body(body).contains(&face) {
+    if !model.incidence(body).has_face(face) {
         return Err(Refusal::new(
             "app.loop-face",
             "face is not in the queried body",

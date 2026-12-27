@@ -19,6 +19,20 @@ pub struct CageFault {
     pub faces: Vec<u64>,
 }
 
+impl CageFault {
+    /// A cage whose lists or numbers do not fit each other, with the ids of
+    /// the points and of the faces it is about.
+    pub fn written(detail: String, [points, faces]: [&[u64]; 2]) -> Self {
+        Self {
+            code: "form.cage",
+            detail,
+            points: points.to_vec(),
+            faces: faces.to_vec(),
+        }
+    }
+}
+
+/// The text names the points and faces, the first eight of many.
 impl From<CageFault> for Refusal {
     fn from(fault: CageFault) -> Self {
         Self::new(fault.code, fault.detail)
@@ -72,7 +86,8 @@ fn listed(ids: &[u64]) -> String {
     text
 }
 
-fn named(kind: &str, ids: &[u64]) -> String {
+/// The points or faces with these ids, for people.
+pub fn named(kind: &str, ids: &[u64]) -> String {
     let s = if ids.len() == 1 { "" } else { "s" };
     format!("{kind}{s} {}", listed(ids))
 }
@@ -107,37 +122,83 @@ impl FormCage {
     pub fn new(
         points: Vec<[Rational; 3]>,
         point_ids: Vec<u64>,
-        faces: Vec<[usize; 4]>,
+        faces: Vec<Vec<usize>>,
         face_ids: Vec<u64>,
         mirrors: &[CageMirror],
     ) -> Result<Self, CageFault> {
-        let written = |detail: String| CageFault {
-            code: "form.cage",
-            detail,
-            points: Vec::new(),
-            faces: Vec::new(),
-        };
-        for (what, count, ids) in [
-            ("point", points.len(), &point_ids),
-            ("face", faces.len(), &face_ids),
+        let written = CageFault::written;
+        for (kind, what, count, ids) in [
+            (0, "point", points.len(), &point_ids),
+            (1, "face", faces.len(), &face_ids),
         ] {
-            if ids.len() != count || ids.iter().collect::<BTreeSet<_>>().len() != count {
-                return Err(written(format!(
-                    "each {what} of the cage needs one {what} number of its own"
-                )));
+            if ids.len() != count {
+                return Err(written(
+                    format!(
+                        "the cage has {count} {what}s and {} {what} numbers: each {what} needs one of its own",
+                        ids.len()
+                    ),
+                    [&[], &[]],
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            let twice: BTreeSet<u64> = ids.iter().copied().filter(|id| !seen.insert(*id)).collect();
+            if !twice.is_empty() {
+                let twice: Vec<u64> = twice.into_iter().collect();
+                let detail = format!(
+                    "the cage uses {} more than once: each {what} needs a number of its own",
+                    named(what, &twice)
+                );
+                let mut about: [&[u64]; 2] = [&[], &[]];
+                about[kind] = &twice;
+                return Err(written(detail, about));
             }
         }
         if faces.is_empty() || faces.len() > MAX_CAGE_FACES {
-            return Err(written(format!(
-                "a cage has 1 to {MAX_CAGE_FACES} faces, and this one has {}",
-                faces.len()
-            )));
-        }
-        if faces.iter().flatten().any(|p| *p >= points.len()) {
             return Err(written(
-                "a face of the cage uses a point that is not in its list".into(),
+                format!(
+                    "a cage has 1 to {MAX_CAGE_FACES} faces, and this one has {}",
+                    faces.len()
+                ),
+                [&[], &[]],
             ));
         }
+        let about = |wrong: &dyn Fn(&[usize]) -> bool| -> Vec<u64> {
+            let mut ids: Vec<u64> = faces
+                .iter()
+                .zip(&face_ids)
+                .filter(|(face, _)| wrong(face))
+                .map(|(_, id)| *id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let unknown = about(&|face| face.iter().any(|p| *p >= points.len()));
+        if !unknown.is_empty() {
+            return Err(written(
+                format!(
+                    "{} of the cage: a face uses a point that is not in the cage's list",
+                    named("face", &unknown)
+                ),
+                [&[], &unknown],
+            ));
+        }
+        let uneven =
+            about(&|face| face.iter().collect::<BTreeSet<_>>().len() != 4 || face.len() != 4);
+        if !uneven.is_empty() {
+            return Err(CageFault {
+                code: "form.face-sides",
+                detail: format!(
+                    "{} of the cage: each face needs four different points",
+                    named("face", &uneven)
+                ),
+                points: Vec::new(),
+                faces: uneven,
+            });
+        }
+        let faces = faces
+            .into_iter()
+            .map(|face| <[usize; 4]>::try_from(face).expect("four points, as checked"))
+            .collect();
         let mut cage = Self {
             points,
             point_ids,
@@ -173,14 +234,6 @@ impl FormCage {
     }
 
     fn connect(&mut self) -> Result<(), CageFault> {
-        let short: Vec<usize> = (0..self.faces.len())
-            .filter(|f| self.faces[*f].iter().collect::<BTreeSet<_>>().len() < 4)
-            .collect();
-        if !short.is_empty() {
-            return Err(self.fault("form.face-sides", [], short, |_, faces| {
-                format!("{faces} of the cage: each face needs four different points")
-            }));
-        }
         // Who runs from one point to another.
         let mut runs: BTreeMap<[usize; 2], Vec<[usize; 2]>> = BTreeMap::new();
         for (f, face) in self.faces.iter().enumerate() {
@@ -280,8 +333,8 @@ impl FormCage {
             return Ok(());
         }
         Err(
-            self.fault("form.face-sides", [], 0..self.faces.len(), |_, _| {
-                "the cage is inside out or holds no space: seen from outside, the points of each face run counter-clockwise".into()
+            self.fault("form.face-sides", [], 0..self.faces.len(), |_, faces| {
+                format!("the cage is inside out or holds no space, in {faces}: seen from outside, the points of each face run counter-clockwise")
             }),
         )
     }
@@ -292,9 +345,11 @@ impl FormCage {
         let mut wrong = BTreeSet::new();
         for pair in &mirror.pairs {
             for (from, to) in [(pair[0], pair[1]), (pair[1], pair[0])] {
-                if from >= image.len() || to >= image.len() || axis > 2 {
-                    return Err(self.fault("form.mirror", [], [], |_, _| {
-                        "the mirror pairs a point that is not in the cage's list".into()
+                if from >= image.len() || to >= image.len() {
+                    let known = pair.iter().copied().filter(|p| *p < image.len());
+                    let place = pair.iter().max().expect("two points");
+                    return Err(self.fault("form.mirror", known, [], |points, _| {
+                        format!("the mirror pairs {points} of the cage with place {place} of its list, where there is no point")
                     }));
                 }
                 if image[from].is_some_and(|known| known != to) {

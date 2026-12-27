@@ -17,8 +17,9 @@ pub struct Cage {
     pub point_ids: Vec<u64>,
     /// The faces, as positions in `points`: four different points,
     /// counter-clockwise seen from outside. The first two set the face's u
-    /// direction.
-    pub faces: Vec<[usize; 4]>,
+    /// direction. A list, so that a face with too few or too many points is
+    /// refused by its number like every other fault of a cage.
+    pub faces: Vec<Vec<usize>>,
     /// The lasting number of each face.
     pub face_ids: Vec<u64>,
     /// Greater than every number in use. A number is never used again.

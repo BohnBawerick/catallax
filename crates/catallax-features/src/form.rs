@@ -13,7 +13,7 @@ use crate::{
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_recipe::{Cage, Operation, Origin, Recipe, Role, Step, StepId};
 use catallax_shapes::form::{
-    CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, skin_crossing,
+    CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, named, skin_crossing,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineBoundary, SplineSupport,
@@ -30,27 +30,38 @@ use std::sync::Arc;
 
 /// Reads a cage and checks that it is legal.
 pub fn form_cage(cage: &Cage) -> Result<FormCage, CageFault> {
-    let written = |detail: String| CageFault {
-        code: "form.cage",
-        detail,
-        points: Vec::new(),
-        faces: Vec::new(),
-    };
     if cage.form != Cage::VERSION {
-        return Err(written(format!(
-            "this cage is written in version {} of the format, and version {} is known here",
-            cage.form,
-            Cage::VERSION
-        )));
+        return Err(CageFault::written(
+            format!(
+                "this cage is written in version {} of the format, and version {} is known here",
+                cage.form,
+                Cage::VERSION
+            ),
+            [&[], &[]],
+        ));
     }
-    if cage
-        .point_ids
-        .iter()
-        .chain(&cage.face_ids)
-        .any(|id| *id >= cage.next_id)
-    {
-        return Err(written(
-            "the cage's next number is one that is already in use".into(),
+    let [points, faces] = [&cage.point_ids, &cage.face_ids].map(|ids| {
+        let mut late: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| *id >= cage.next_id)
+            .collect();
+        late.sort_unstable();
+        late
+    });
+    if !points.is_empty() || !faces.is_empty() {
+        let late: Vec<String> = [("point", &points), ("face", &faces)]
+            .into_iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(kind, ids)| named(kind, ids))
+            .collect();
+        return Err(CageFault::written(
+            format!(
+                "the cage's next number is {}, and {} already have that number or a later one",
+                cage.next_id,
+                late.join(" and ")
+            ),
+            [&points, &faces],
         ));
     }
     let mirrors: Vec<CageMirror> = cage
@@ -80,13 +91,20 @@ pub fn form_surface(cage: &Cage) -> Result<FormSurface, CageFault> {
 }
 
 /// Looks for a place where the form runs through itself or folds, and names
-/// the two faces.
-pub fn form_crossing(cage: &FormCage, surface: &FormSurface) -> Option<CageFault> {
-    let found = skin_crossing(&surface.faces, cage.faces(), cage.edges())?;
+/// the two faces. The search is charged to the request, and its allowance and
+/// deadline stop it.
+pub fn form_crossing(
+    cage: &FormCage,
+    surface: &FormSurface,
+    dec: &mut Decider,
+) -> Result<Option<CageFault>, Refusal> {
+    let Some(found) = skin_crossing(&surface.faces, cage.faces(), cage.edges(), dec)? else {
+        return Ok(None);
+    };
     let mut faces = found.faces.map(|f| cage.face_ids()[f]).to_vec();
     faces.dedup();
     let place = found.near.map(|x| format!("{x:.3}")).join(", ");
-    Some(CageFault {
+    Ok(Some(CageFault {
         code: "form.crosses-itself",
         detail: match faces[..] {
             [face] => format!("face {face} of the form folds over itself near ({place})"),
@@ -97,7 +115,7 @@ pub fn form_crossing(cage: &FormCage, surface: &FormSurface) -> Option<CageFault
         },
         points: Vec::new(),
         faces,
-    })
+    }))
 }
 
 fn drawn(cage: &FormCage, layout: &FormLayout) -> FormSurface {
@@ -152,9 +170,13 @@ pub(crate) fn admit(
 ) -> Result<(NumericalBody, BTreeMap<String, Vec<Origin>>), Refusal> {
     let cage = form_cage(cage)?;
     let layout = FormLayout::new(&cage);
-    if let Some(fault) = form_crossing(&cage, &drawn(&cage, &layout)) {
+    let drawn = drawn(&cage, &layout);
+    if let Some(fault) = form_crossing(&cage, &drawn, dec)? {
         return Err(fault.into());
     }
+    // One for each control point, before they are worked out exactly.
+    let controls: usize = drawn.faces.iter().map(|face| face.controls.len()).sum();
+    dec.charge_work(controls as u64)?;
     let exact = layout.exact(&cage);
     let atlases = exact
         .iter()
@@ -197,11 +219,11 @@ pub(crate) fn admit(
         } else {
             [along_owner[1], along_owner[0]]
         };
+        // By the lesser number first, whatever order the cage lists them in.
+        let mut beside = edge.faces.map(|f| exact[f].id);
+        beside.sort_unstable();
         edges.push(NumericalEdge {
-            key: format!(
-                "{step}/edge/{}/{}",
-                exact[edge.faces[0]].id, exact[edge.faces[1]].id
-            ),
+            key: format!("{step}/edge/{}/{}", beside[0], beside[1]),
             curve: Curve::BSpline(BSplineCurve::boundary(atlases[face].source(), boundary)),
             vertices: ends,
             parameters: [Rational::zero(), Rational::one()],

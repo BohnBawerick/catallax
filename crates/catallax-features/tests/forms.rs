@@ -11,7 +11,7 @@ use catallax_shapes::form::FormLayout;
 use catallax_topology::numerical::DEFAULT_WORK;
 
 mod form_cages;
-use form_cages::{boxed, cage, fixture, inches, spikes, spindle};
+use form_cages::{boxed, fixture, inches, sheet, shell, spikes, spindle};
 
 /// Every cage here with its volume from the independent program.
 fn cages() -> Vec<(&'static str, Cage, f64)> {
@@ -114,7 +114,8 @@ fn pushed_through() -> Cage {
 fn a_form_that_runs_through_itself_names_both_faces() {
     let crossing = |cage: &Cage| {
         let legal = form_cage(cage).unwrap();
-        form_crossing(&legal, &form_surface(cage).unwrap())
+        let surface = form_surface(cage).unwrap();
+        form_crossing(&legal, &surface, &mut Decider::default()).unwrap()
     };
     for (name, cage, _) in cages() {
         assert_eq!(crossing(&cage), None, "{name}");
@@ -135,10 +136,31 @@ fn a_form_that_runs_through_itself_names_both_faces() {
             .detail
             .starts_with(&format!("faces {a} and {b} of the form"))
     );
+    // The search counts, and an allowance that is too small stops it.
+    for (cage, enough) in [
+        (&through, false),
+        (&fixture("pod"), false),
+        (&through, true),
+    ] {
+        let limit = if enough { DEFAULT_WORK } else { 100 };
+        let (answer, work) =
+            with_operation_budget(limit, || form_solid(cage, &mut Decider::default()));
+        let Err(BuildError::Geometry { refusal, .. }) = answer else {
+            panic!("a solid from an allowance of {limit}")
+        };
+        if enough {
+            assert_eq!(refusal.code, "form.crosses-itself");
+            assert!(work.used > 100, "{work:?}");
+        } else {
+            assert_eq!(refusal.code, "numbers.operation-budget");
+        }
+    }
     // One of them is at the end that is pierced, the other on the way in.
     let place = |id: u64| through.face_ids.iter().position(|own| *own == id).unwrap();
-    let heights =
-        |id: u64| through.faces[place(id)].map(|p| through.points[p].0[2].value().to_f64_nearest());
+    let heights = |id: u64| -> Vec<f64> {
+        let height = |p: &usize| through.points[*p].0[2].value().to_f64_nearest();
+        through.faces[place(id)].iter().map(height).collect()
+    };
     assert!(
         [a, b]
             .iter()
@@ -218,11 +240,10 @@ fn the_solid_has_the_faces_that_were_drawn() {
 
 #[test]
 fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
-    // The thinner a rim, the more charts prove its faces. A sheet of a
-    // hundredth takes more than the default allowance; a twentieth does not.
-    let mut some = cages();
-    some.retain(|(name, cage, _)| cage.faces.len() < 100 && *name != "very flat");
-    some.push(("flat", spindle(8, [1.0, 0.05]), 0.0));
+    let some: Vec<_> = cages()
+        .into_iter()
+        .filter(|(_, cage, _)| cage.faces.len() < 100)
+        .collect();
     for (name, cage, _) in some {
         let within = |what: &str, work: catallax_numbers::OperationWork| {
             assert!(!work.exhausted, "{name}: {what} {work:?}");
@@ -298,6 +319,39 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
 }
 
 #[test]
+fn thin_walls_and_many_hard_points_build_within_the_default_allowance() {
+    let mut all: Vec<(String, Cage)> = Vec::new();
+    for thick in [1.0, 0.1, 0.01, 0.001] {
+        all.push((format!("flat sheet {thick}"), sheet(thick, 0.0)));
+        all.push((format!("bent sheet {thick}"), sheet(thick, 12.0)));
+        all.push((format!("curved shell {thick}"), shell([4, 4], thick)));
+    }
+    all.push(("every face pulled out".into(), spikes([2, 2, 1])));
+    for (name, cage) in all {
+        let (solid, work) =
+            with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
+        assert!(!work.exhausted, "{name}: {work:?}");
+        let solid = solid.unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(solid.body().counts().faces, cage.faces.len(), "{name}");
+    }
+}
+
+#[test]
+fn a_grid_for_drawing_has_the_points_and_normals_of_the_face() {
+    let surface = form_surface(&fixture("joint")).unwrap();
+    for face in &surface.faces {
+        let grid = face.grid(5);
+        assert_eq!(grid.len(), 36);
+        for (k, (point, normal)) in grid.into_iter().enumerate() {
+            let (p, n) = face.at((k / 6) as f64 / 5.0, (k % 6) as f64 / 5.0);
+            for x in 0..3 {
+                assert!((point[x] - p[x]).abs() < 1e-12 && (normal[x] - n[x]).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_cage_that_is_not_legal_names_what_is_wrong() {
     let base = || fixture("joint");
     let refused = |cage: &Cage| {
@@ -320,9 +374,23 @@ fn a_cage_that_is_not_legal_names_what_is_wrong() {
         ("form.face-sides", vec![], vec![pinched.face_ids[0]])
     );
 
+    // A face with too few or too many points is read and then refused.
+    for wrong in [vec![0, 1, 2], vec![0, 1, 2, 3, 4]] {
+        let mut uneven = base();
+        uneven.faces[2] = wrong;
+        let text = serde_json::to_string(&uneven).unwrap();
+        assert_eq!(
+            refused(&serde_json::from_str(&text).unwrap()),
+            ("form.face-sides", vec![], vec![uneven.face_ids[2]])
+        );
+    }
+
     let mut inside_out = base();
     inside_out.faces.iter_mut().for_each(|face| face.reverse());
-    assert_eq!(refused(&inside_out).0, "form.face-sides");
+    assert_eq!(
+        refused(&inside_out),
+        ("form.face-sides", vec![], inside_out.face_ids.clone())
+    );
 
     // Nine faces at each end, and a point no face uses.
     assert_eq!(
@@ -353,9 +421,14 @@ fn a_cage_that_is_not_legal_names_what_is_wrong() {
         p.0[0] = (p.0[0].value() + &1000.into()).into();
         two.points.push(p);
     }
-    two.faces
-        .extend(one.faces.iter().map(|face| face.map(|p| p + count)));
-    two = cage(two.points, two.faces);
+    two.faces.extend(
+        one.faces
+            .iter()
+            .map(|face| face.iter().map(|p| p + count).collect()),
+    );
+    two.point_ids = (1..=2 * count as u64).collect();
+    two.face_ids = (1000..1000 + two.faces.len() as u64).collect();
+    two.next_id = 2000;
     assert_eq!(refused(&two).0, "form.not-closed");
 
     // What the format itself does not allow.
@@ -364,7 +437,24 @@ fn a_cage_that_is_not_legal_names_what_is_wrong() {
     assert_eq!(refused(&later).0, "form.cage");
     let mut reused = base();
     reused.next_id = reused.face_ids[0];
-    assert_eq!(refused(&reused).0, "form.cage");
+    let late: Vec<u64> = reused.face_ids.clone();
+    assert_eq!(refused(&reused), ("form.cage", vec![], late));
+    let mut stray = fixture("palm-stone");
+    stray.mirror[0].points[0][1] = 99;
+    let own = stray.point_ids[stray.mirror[0].points[0][0]];
+    assert_eq!(refused(&stray), ("form.mirror", vec![own], vec![]));
+    let mut lost = base();
+    lost.faces[1][0] = 99;
+    assert_eq!(
+        refused(&lost),
+        ("form.cage", vec![], vec![lost.face_ids[1]])
+    );
+    let mut twice = base();
+    twice.face_ids[1] = twice.face_ids[0];
+    assert_eq!(
+        refused(&twice),
+        ("form.cage", vec![], vec![twice.face_ids[0]])
+    );
     let text = serde_json::to_string(&base()).unwrap();
     assert_eq!(serde_json::from_str::<Cage>(&text).unwrap(), base());
     let creased = text.replacen('{', "{\"creases\":[],", 1);

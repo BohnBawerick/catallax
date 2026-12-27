@@ -18,7 +18,7 @@ pub fn cage(points: Vec<Point3>, faces: Vec<[usize; 4]>) -> Cage {
         form: Cage::VERSION,
         points,
         point_ids: (1..=p).collect(),
-        faces,
+        faces: faces.into_iter().map(Vec::from).collect(),
         face_ids: (p + 1..=p + f).collect(),
         next_id: p + f + 1,
         mirror: Vec::new(),
@@ -135,5 +135,44 @@ pub fn spikes(cells: [usize; 3]) -> Cage {
         }
         faces.push([first, first + 1, first + 2, first + 3]);
     }
+    drawn((points, faces))
+}
+
+/// A plate of 100 by 100 mm whose corners lie up to `bend` off a plane and
+/// off a square, with six faces.
+pub fn sheet(thick: f64, bend: f64) -> Cage {
+    let corners = [
+        [-50.0, -50.0, 0.7 * bend],
+        [50.0 + 0.5 * bend, -50.0 + 0.8 * bend, -0.4 * bend],
+        [50.0 - 0.9 * bend, 50.0, bend],
+        [-50.0 + 0.3 * bend, 50.0 - 0.6 * bend, -0.8 * bend],
+    ];
+    let points = [-0.5, 0.5]
+        .iter()
+        .flat_map(|side| corners.map(|[x, y, z]| point([x, y, z + side * thick])))
+        .collect();
+    cage(
+        points,
+        vec![
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ],
+    )
+}
+
+/// A plate of 100 by 100 mm in `cells`, one deep, curved both ways.
+pub fn shell(cells: [usize; 2], thick: f64) -> Cage {
+    let (points, faces) = skin([cells[0], cells[1], 1]);
+    let points = points
+        .into_iter()
+        .map(|[x, y, z]| {
+            let [x, y] = [x / cells[0] as f64, y / cells[1] as f64].map(|t| t * 10.0 - 50.0);
+            [x, y, (x * x + y * y) / 150.0 + z / 10.0 * thick]
+        })
+        .collect();
     drawn((points, faces))
 }

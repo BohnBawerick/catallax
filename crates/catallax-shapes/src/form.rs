@@ -23,6 +23,6 @@ mod cross;
 mod faces;
 mod refine;
 
-pub use cage::{CageEdge, CageFault, CageMirror, FormCage, MAX_CAGE_FACES};
+pub use cage::{CageEdge, CageFault, CageMirror, FormCage, MAX_CAGE_FACES, named};
 pub use cross::{SkinCrossing, skin_crossing};
 pub use faces::{ExactFace, FormFace, FormLayout, FormSurface};

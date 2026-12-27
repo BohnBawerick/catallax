@@ -163,7 +163,7 @@ pub fn climb(
 
 /// What the distance to a place depends on, for a carrier made from a spline.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Law {
+pub enum Law {
     /// The spline itself.
     Own(V),
     /// The spline swept along a unit vector, as far as it takes.
@@ -176,7 +176,7 @@ pub(super) enum Law {
 impl Law {
     /// How far the target is from what a point of the spline makes. It changes
     /// by no more than the point moves.
-    pub(super) fn gap(&self, p: V) -> f64 {
+    pub fn gap(&self, p: V) -> f64 {
         match self {
             Self::Own(target) => length(sub(p, *target)),
             Self::Swept(target, way) => {
@@ -402,13 +402,13 @@ impl Ord for Waiting {
 }
 
 /// The nearest place of what `law` makes of a net, or of its points set off by
-/// `off` along normals, inside a `region` of the net's parameters. `reach` climbs from a place of the net and gives
+/// a length between the two in `off`, inside a `region` of the net's parameters. `reach` climbs from a place of the net and gives
 /// `None` once the work is not paid for. `best` is an answer already known.
 /// A point nearer by less than `slack` is not looked for.
 pub(super) fn search(
     net: &Net,
     law: &Law,
-    off: f64,
+    off: [f64; 2],
     region: [[f64; 2]; 2],
     mut best: Option<Climb>,
     slack: f64,
@@ -416,9 +416,10 @@ pub(super) fn search(
 ) -> Option<Nearest> {
     let tree = net.tree();
     // A point set off by a distance is at least the difference away.
+    let set_off = off[1] > 0.0;
     let bound = |near: f64, far: f64| {
-        if off > 0.0 {
-            (near - off).max(off - far).max(0.0)
+        if set_off {
+            (near - off[1]).max(off[0] - far).max(0.0)
         } else {
             near
         }
@@ -487,7 +488,7 @@ pub(super) fn search(
                 let near = law.floor(piece);
                 bound(
                     near,
-                    if off > 0.0 {
+                    if set_off {
                         law.gap(piece.ball().0) + piece.ball().1
                     } else {
                         near

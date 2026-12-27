@@ -38,26 +38,19 @@ pub(in super::super) struct Widest {
     pub places: usize,
 }
 
-impl Knots {
-    /// The knots strictly inside a range, each with how often it is repeated.
-    fn inside(&self, low: f64, high: f64) -> Vec<(f64, usize)> {
-        let mut inside: Vec<(f64, usize)> = Vec::new();
-        for &knot in &self.knots {
-            if knot <= low || knot >= high {
-                continue;
-            }
-            match inside.last_mut() {
-                Some((last, repeated)) if *last >= knot => *repeated += 1,
-                _ => inside.push((knot, 1)),
-            }
+/// The knots strictly inside a range, each with how often it is repeated.
+fn knots_inside(knots: &[f64], low: f64, high: f64) -> Vec<(f64, usize)> {
+    let mut inside: Vec<(f64, usize)> = Vec::new();
+    for &knot in knots {
+        if knot <= low || knot >= high {
+            continue;
         }
-        inside
+        match inside.last_mut() {
+            Some((last, repeated)) if *last >= knot => *repeated += 1,
+            _ => inside.push((knot, 1)),
+        }
     }
-    /// Which of the spans with a width holds `t`.
-    pub(super) fn place(&self, t: f64) -> usize {
-        let span = self.span(t);
-        self.spans.partition_point(|&s| s < span)
-    }
+    inside
 }
 
 impl PlainCurve {
@@ -80,7 +73,7 @@ impl PlainCurve {
     }
     fn joints_within(&self, low: f64, high: f64) -> Vec<(f64, usize)> {
         match &self.form {
-            CurveForm::Spline(knots, _) => knots.inside(low, high),
+            CurveForm::Spline(strand) => knots_inside(strand.net().axis(0).knots(), low, high),
             CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => {
                 curve.joints_within(low, high)
             }
@@ -144,8 +137,8 @@ impl PlainCurve {
     fn degree(&self) -> usize {
         match &self.form {
             CurveForm::Line(..) => 1,
-            CurveForm::Ellipse(..) | CurveForm::Hyperbola(..) | CurveForm::Parabola(..) => 2,
-            CurveForm::Spline(knots, _) => knots.degree,
+            CurveForm::Conic(..) => 2,
+            CurveForm::Spline(strand) => strand.net().axis(0).degree(),
             CurveForm::Moved(curve, _) => curve.degree(),
             CurveForm::Offset(curve, ..) => 2 * curve.degree(),
             CurveForm::Pieces(parts) => parts
@@ -160,8 +153,8 @@ impl PlainCurve {
 impl PlainSurface {
     fn degree(&self) -> usize {
         match &self.form {
-            SurfaceForm::Plane(_) => 1,
-            SurfaceForm::Torus(..) => 4,
+            SurfaceForm::Round(_, Round::Plane) => 1,
+            SurfaceForm::Round(_, Round::Torus { .. }) => 4,
             SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.degree(),
             _ => 2,
         }
@@ -171,7 +164,8 @@ impl PlainSurface {
         match &self.form {
             SurfaceForm::Extrusion(curve, _) => curve.chart(a[0]).abs_diff(curve.chart(b[0])),
             SurfaceForm::Revolution(curve, ..) => curve.chart(a[1]).abs_diff(curve.chart(b[1])),
-            SurfaceForm::Spline([u, v], _) => {
+            SurfaceForm::Spline(net) => {
+                let [u, v] = [net.axis(0), net.axis(1)];
                 u.place(a[0]).abs_diff(u.place(b[0])) + v.place(a[1]).abs_diff(v.place(b[1]))
             }
             SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => {

@@ -12,7 +12,7 @@
 use catallax_numbers::{Decider, Real, Refusal};
 use catallax_shapes::{
     Curve, Point3, Surface, Vector3,
-    binary64::{Knot, Net, Strand},
+    binary64::{Conic, Knot, Net, Strand},
 };
 
 use crate::numerical_embedding::Circle64;
@@ -343,8 +343,8 @@ impl Path {
         match self {
             Self::Line { direction, .. } => *direction,
             Self::Circle(circle) => {
-                let (sin, cos) = libm::sincos(t);
-                std::array::from_fn(|i| circle.radius * (circle.y[i] * cos - circle.x[i] * sin))
+                let [_, [x, y], _] = Conic::Ellipse([circle.radius; 2]).jet(t);
+                std::array::from_fn(|i| x * circle.x[i] + y * circle.y[i])
             }
             Self::Spline { curve, .. } => {
                 // At the piece's own end, the span that ends there.

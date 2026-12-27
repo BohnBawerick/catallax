@@ -174,6 +174,11 @@ impl Net {
         out.dedup();
         out
     }
+    /// The controls times their weights with the weights, the second direction
+    /// running fastest.
+    pub fn controls(&self) -> &[[f64; 4]] {
+        &self.controls
+    }
     /// How far from the origin the controls reach.
     pub fn size(&self) -> f64 {
         self.size
@@ -398,7 +403,7 @@ impl Net {
         search(
             self,
             &Law::Own(target),
-            0.0,
+            [0.0; 2],
             region,
             best,
             slack,
@@ -414,6 +419,26 @@ impl Net {
             },
         )
     }
+    /// The nearest place of what `law` makes of the net, or of its points set
+    /// off from there by a length between the two in `off`, inside a rectangle
+    /// of the parameters.
+    ///
+    /// `reach` is given a place of the net and the least distance so far. It
+    /// answers with where steps on the carrier itself lead from there, with
+    /// nothing where the place promises no better, or with `None` once the
+    /// work is not paid for, which ends the search. `best` is an answer already
+    /// known, and a point nearer by less than `slack` is not looked for.
+    pub fn search(
+        &self,
+        law: &Law,
+        off: [f64; 2],
+        region: [[f64; 2]; 2],
+        best: Option<Climb>,
+        slack: f64,
+        reach: impl FnMut(Uv, Option<f64>) -> Option<Option<Climb>>,
+    ) -> Option<Nearest> {
+        search(self, law, off, region, best, slack, reach)
+    }
     /// The place on this net whose points, turned or swept, come nearest.
     fn nearest_by(
         &self,
@@ -422,20 +447,28 @@ impl Net {
         mut pay: impl FnMut() -> bool,
         mut steps: impl FnMut(f64) -> Option<Climb>,
     ) -> Option<Nearest> {
-        search(self, law, 0.0, self.domain(), None, slack, |uv, least| {
-            if !pay() {
-                return None;
-            }
-            if least.is_some_and(|least| law.gap(self.point(uv)) >= least) {
-                return Some(None);
-            }
-            steps(uv[0]).map(Some)
-        })
+        search(
+            self,
+            law,
+            [0.0; 2],
+            self.domain(),
+            None,
+            slack,
+            |uv, least| {
+                if !pay() {
+                    return None;
+                }
+                if least.is_some_and(|least| law.gap(self.point(uv)) >= least) {
+                    return Some(None);
+                }
+                steps(uv[0]).map(Some)
+            },
+        )
     }
 }
 
 /// A point nearer by less than this, in millimetres, is as near.
-const SLACK: f64 = 1e-9;
+pub(super) const SLACK: f64 = 1e-9;
 
 /// A control times its weight about an origin, each rounded once.
 fn weighted(
@@ -487,6 +520,26 @@ impl Strand {
     /// An exact curve where it stands.
     pub fn read(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
         Self::of(source, &std::array::from_fn(|_| Rational::zero()), dec)
+    }
+    /// The curve as a surface that does not change along its second parameter.
+    pub fn net(&self) -> &Net {
+        &self.0
+    }
+    /// The same curve with every control carried to another place by a map that
+    /// takes lines to lines.
+    pub fn moved(&self, map: impl Fn(V) -> V) -> Option<Self> {
+        let controls = self
+            .0
+            .controls
+            .iter()
+            .map(|c| {
+                let [x, y, z] = scaled(map(scaled([c[0], c[1], c[2]], 1.0 / c[3])), c[3]);
+                [x, y, z, c[3]]
+            })
+            .collect();
+        let mut out = Self::new(self.0.degree[0], self.0.knots[0].clone(), controls)?;
+        out.0.low[0].clone_from(&self.0.low[0]);
+        Some(out)
     }
     /// The parameters the curve has.
     pub fn domain(&self) -> [f64; 2] {

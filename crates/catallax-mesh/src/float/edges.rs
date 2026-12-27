@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, collections::BTreeMap, f64::consts::TAU};
 
-use catallax_shapes::{Curve, SplineSupport, Surface, SurfaceId};
+use catallax_shapes::{Curve, SplineSupport, Surface, SurfaceId, binary64::Conic};
 use catallax_topology::{EdgeId, Model, Sense, VertexId};
 
 use super::{DisplayFrame, DisplayOptions, DisplaySurface, Xyz, evaluate::*, sections, spline};
@@ -130,9 +130,10 @@ fn round_edge(
     tolerance: f64,
     max: usize,
 ) -> Option<Vec<Xyz>> {
+    let conic = Conic::Ellipse(radii);
     let uv = |p| {
         let d = sub(p, f.origin);
-        angle(dot(d, f.y) / radii[1], dot(d, f.x) / radii[0])
+        conic.parameter([dot(d, f.x), dot(d, f.y)]) / TAU
     };
     let start = ends[0].map_or(0.0, uv);
     let sweep = ends[1].map_or(1.0, |p| {
@@ -140,11 +141,8 @@ fn round_edge(
         if d > 0.0 { d } else { d + 1.0 }
     });
     let at = |u| {
-        let (s, c) = libm::sincos(u * TAU);
-        add(
-            f.origin,
-            add(scale(f.x, radii[0] * c), scale(f.y, radii[1] * s)),
-        )
+        let [[x, y], ..] = conic.jet(u * TAU);
+        add(f.origin, add(scale(f.x, x), scale(f.y, y)))
     };
     // The second derivative in radians is bounded by the largest semi-axis.
     // Limit the turn independently so a coarse ring still preserves its chart.

@@ -24,7 +24,7 @@ mod round;
 
 pub use basis::{Axis, Knot, MAX_DEGREE, Row, blend, roundings};
 pub use conic::Conic;
-pub use nearest::{Climb, Nearest, climb};
+pub use nearest::{Climb, Law, Nearest, climb};
 pub use net::{Net, Strand};
 pub use round::{Frame, Round, Tube};
 

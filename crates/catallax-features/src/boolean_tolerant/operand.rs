@@ -13,7 +13,7 @@ use catallax_topology::{
 
 use super::geometry::{Implicit, Path, V, Winding, cross, dot, sub, unit, vector64};
 use super::{CHART_JOIN, refuse};
-use catallax_shapes::binary64::Strand;
+use catallax_shapes::binary64::{Frame, Round, Strand, Tube};
 
 /// One edge of an operand.
 pub(super) struct OperandEdge {
@@ -226,19 +226,14 @@ impl Reading {
 
     /// The point of the surface at two parameters.
     fn point(&self, [u, v]: [f64; 2]) -> V {
-        use super::geometry::{add, mul};
-        let (sin, cos) = libm::sincos(u);
-        match self {
+        let (base, axis, across, round, v) = match self {
             Self::Cylinder {
                 base,
                 axis,
                 across,
                 rate,
                 radius,
-            } => add(
-                add(*base, mul(*axis, v / rate)),
-                mul(add(mul(across[0], cos), mul(across[1], sin)), *radius),
-            ),
+            } => (base, axis, across, Round::Cylinder(*radius), v / rate),
             Self::Torus {
                 centre,
                 axis,
@@ -246,19 +241,21 @@ impl Reading {
                 major,
                 minor,
             } => {
-                let (tube_sin, tube_cos) = libm::sincos(v);
-                add(
-                    add(
-                        *centre,
-                        mul(
-                            add(mul(across[0], cos), mul(across[1], sin)),
-                            major + minor * tube_cos,
-                        ),
-                    ),
-                    mul(*axis, minor * tube_sin),
-                )
+                let ring = Round::Torus {
+                    major: *major,
+                    minor: *minor,
+                    tube: Tube::Whole,
+                };
+                (centre, axis, across, ring, v)
             }
-        }
+        };
+        let frame = Frame {
+            o: *base,
+            x: across[0],
+            y: across[1],
+            z: *axis,
+        };
+        round.jet(&frame, [u, v]).p
     }
 
     fn parameters(&self, p: V) -> [f64; 2] {

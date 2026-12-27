@@ -36,7 +36,7 @@ pub(crate) mod nurbs;
 mod planar;
 mod rings;
 mod seams;
-use catallax_shapes::binary64::{Knot, Net, Strand};
+use catallax_shapes::binary64::{Conic, Knot, Net, Strand};
 use nurbs::{concatenate, distance, dot, interpolate, lerp, sub};
 
 const BITS: u32 = 128;
@@ -460,8 +460,8 @@ impl Circle64 {
     }
 
     pub(crate) fn point(&self, t: f64) -> [f64; 3] {
-        let (sin, cos) = libm::sincos(t);
-        std::array::from_fn(|i| self.center[i] + self.radius * (self.x[i] * cos + self.y[i] * sin))
+        let [[x, y], ..] = Conic::Ellipse([self.radius; 2]).jet(t);
+        std::array::from_fn(|i| self.center[i] + x * self.x[i] + y * self.y[i])
     }
 
     pub(crate) fn phase(&self, point: [f64; 3]) -> f64 {

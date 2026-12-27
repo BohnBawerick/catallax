@@ -100,7 +100,7 @@ fn root_point(
     [mut lo, mut hi]: [f64; 2],
     accuracy: f64,
 ) -> Option<Xyz> {
-    let mut at = |s| {
+    let at = |s| {
         let uv = if solved == 0 { [s, t] } else { [t, s] };
         let p = patch.at(uv);
         Some((p, signed_distance(cutting, p)?))

@@ -50,6 +50,18 @@ impl<'a> Axis<'a> {
         debug_assert!(low.is_empty() || low.len() == self.knots.len());
         Self { low, ..self }
     }
+    /// The degree.
+    pub fn degree(&self) -> usize {
+        self.degree
+    }
+    /// The full knot vector.
+    pub fn knots(&self) -> &'a [f64] {
+        self.knots
+    }
+    /// How many controls there are.
+    pub fn count(&self) -> usize {
+        self.count
+    }
     /// The parameters the spline has.
     pub fn domain(&self) -> [f64; 2] {
         [self.knots[self.degree], self.knots[self.count]]

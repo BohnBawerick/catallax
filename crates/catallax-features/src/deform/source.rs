@@ -12,7 +12,7 @@ use super::jet::{I, Jet, Jet3, Shape, is_zero, one, point, rational, zero};
 use super::{BITS, V, add, scale};
 use crate::numerical_embedding::Circle64;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
-use catallax_shapes::binary64::{Net, Strand};
+use catallax_shapes::binary64::{Frame, Net, Round, Strand, Tube};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Plane, Point3, Surface, Vector3};
 
 /// A vector as the binary64 value that proposes and the intervals that hold it.
@@ -176,39 +176,25 @@ impl Chart {
 
     fn point(&self, [u, v]: [f64; 2]) -> V {
         let [a, b] = self.scalars.map(|k| k.mid);
-        let c = match self.kind {
-            ChartKind::Plane => {
-                return add(
-                    self.origin.mid,
-                    add(scale(self.frame[0].mid, u), scale(self.frame[1].mid, v)),
-                );
-            }
-            ChartKind::Cylinder => {
-                let (sin, cos) = libm::sincos(u);
-                [a * cos, b * sin, v]
-            }
-            ChartKind::Cone => {
-                let (sin, cos) = libm::sincos(u);
-                [a * v * cos, a * v * sin, v]
-            }
-            ChartKind::Sphere => {
-                let (sin, cos) = libm::sincos(u);
-                let (sin_v, cos_v) = libm::sincos(v);
-                [a * cos_v * cos, a * cos_v * sin, a * sin_v]
-            }
-            ChartKind::Torus => {
-                let (sin, cos) = libm::sincos(u);
-                let (sin_v, cos_v) = libm::sincos(v);
-                let radial = a + b * cos_v;
-                [radial * cos, radial * sin, b * sin_v]
-            }
+        let round = match self.kind {
+            ChartKind::Plane => Round::Plane,
+            ChartKind::Cylinder => Round::EllipticCylinder([a, b]),
+            ChartKind::Cone => Round::Cone { r: 0.0, slope: a },
+            ChartKind::Sphere => Round::Sphere(a),
+            ChartKind::Torus => Round::Torus {
+                major: a,
+                minor: b,
+                tube: Tube::Whole,
+            },
         };
-        std::array::from_fn(|i| {
-            self.origin.mid[i]
-                + c[0] * self.frame[0].mid[i]
-                + c[1] * self.frame[1].mid[i]
-                + c[2] * self.frame[2].mid[i]
-        })
+        let [x, y, z] = [0, 1, 2].map(|i| self.frame[i].mid);
+        let frame = Frame {
+            o: self.origin.mid,
+            x,
+            y,
+            z,
+        };
+        round.jet(&frame, [u, v]).p
     }
 
     fn jet(&self, u: &Jet, v: &Jet) -> Jet3 {

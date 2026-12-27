@@ -2689,6 +2689,104 @@ fn a_run_between_two_references_has_one_bevel_or_none() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A block of 20 by 8 with round ends, 10 high: its faces are the top, the
+/// base, the walls at y = -4 and y = 4, and the round ends at x = 6 and -6.
+fn stadium() -> Vec<u8> {
+    let mut file = step_file::File::default();
+    // The corners of the base and the top, round from (-6, -4).
+    let places = [[-6.0, -4.0], [6.0, -4.0], [6.0, 4.0], [-6.0, 4.0]];
+    let corners = [0.0, 10.0].map(|z| places.map(|[x, y]| file.vertex([x, y, z])));
+    // The rim of each: a line, the end at x = 6, a line back, the other end.
+    let rims = [0.0, 10.0].map(|z| {
+        let level = usize::from(z > 0.0);
+        let at = |k: usize| (corners[level][k], [places[k][0], places[k][1], z]);
+        let arc = |file: &mut step_file::File, x: f64, from: usize, to: usize| {
+            let circle = file.on("CIRCLE", [[x, 0.0, z], step_file::Z, step_file::X], "4.0");
+            file.edge(corners[level][from], corners[level][to], circle)
+        };
+        [
+            file.segment(at(0), at(1)),
+            arc(&mut file, 6.0, 1, 2),
+            file.segment(at(2), at(3)),
+            arc(&mut file, -6.0, 3, 0),
+        ]
+    });
+    let up: Vec<usize> = (0..4)
+        .map(|k| {
+            let [x, y] = places[k];
+            file.segment((corners[0][k], [x, y, 0.0]), (corners[1][k], [x, y, 10.0]))
+        })
+        .collect();
+    let round =
+        |rim: &[usize; 4]| -> Vec<(usize, bool)> { rim.iter().map(|e| (*e, true)).collect() };
+    let back = |rim: &[usize; 4]| -> Vec<(usize, bool)> {
+        rim.iter().rev().map(|e| (*e, false)).collect()
+    };
+    // A wall over the kth edge of the rims, seen from outside.
+    let wall = |k: usize| {
+        vec![
+            (rims[0][k], true),
+            (up[(k + 1) % 4], true),
+            (rims[1][k], false),
+            (up[k], false),
+        ]
+    };
+    let mut faces = Vec::new();
+    let top = file.on("PLANE", [[0.0, 0.0, 10.0], step_file::Z, step_file::X], "");
+    faces.push(file.face(top, &[round(&rims[1])], true));
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    faces.push(file.face(base, &[back(&rims[0])], true));
+    let front = file.on(
+        "PLANE",
+        [[0.0, -4.0, 0.0], [0.0, -1.0, 0.0], step_file::X],
+        "",
+    );
+    faces.push(file.face(front, &[wall(0)], true));
+    let rear = file.on("PLANE", [[0.0, 4.0, 0.0], step_file::Y, step_file::X], "");
+    faces.push(file.face(rear, &[wall(2)], true));
+    for (x, k) in [(6.0, 1), (-6.0, 3)] {
+        let frame = [[x, 0.0, 0.0], step_file::Z, step_file::X];
+        let end = file.on("CYLINDRICAL_SURFACE", frame, "4.0");
+        faces.push(file.face(end, &[wall(k)], true));
+    }
+    file.solid(&faces)
+}
+
+/// A bevel of two distances goes all the way round a rim of lines and arcs,
+/// whichever of the edge's two faces the reference names first: the first
+/// named is set back by the first distance.
+#[test]
+fn a_bevel_of_two_distances_goes_round_a_rim_either_way_round() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let body = read(&stadium());
+    let mut wrong = Vec::new();
+    // The top is face 0 and the wall at y = -4 face 2.
+    for (name, [first, other], [on_top, on_wall]) in [
+        ("the top first", [0, 2], [1.0, 2.0]),
+        ("the wall first", [2, 0], [2.0, 1.0]),
+    ] {
+        let edges = edges_of(&body, first, &[other]);
+        let made = match body.blend(&edges, Blend::Bevel([1.0, 2.0]), true, &step, dec) {
+            Ok(made) => made,
+            Err(refusal) => {
+                wrong.push(format!("{name}: {refusal:?}"));
+                continue;
+            }
+        };
+        let why = wrong_place(&made, [[-11.0, -5.0, 6.0], [11.0, 5.0, 11.0]], |p| {
+            let [x, y, z] = p;
+            // How far in from the wall, and how far below the top.
+            let in_wall = 4.0 - (x.abs() - 6.0).max(0.0).hypot(y);
+            let below = 10.0 - z;
+            let strip = (in_wall / on_top + below / on_wall - 1.0) * 0.5f64.sqrt();
+            in_wall.min(below).min(z).min(strip)
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A second lump that stands along a chosen edge has an edge of its own on the
 /// same points: a block along the top edge, a plug on the rim of the bore.
 /// The chosen edge is the one between its two faces, and it alone is rounded

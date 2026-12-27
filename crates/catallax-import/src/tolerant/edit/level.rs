@@ -1348,7 +1348,8 @@ impl Build<'_> {
         let rows = (0..face.loops.len()).filter(stays);
         let mut loops: Vec<Vec<Use>> = rows.map(|k| self.row(&face.loops[k], i, lives)).collect();
         let mut points = Vec::new();
-        let mut tip = !gone.is_empty();
+        // Whether the moved face ends in the moved cone's own tip.
+        let mut pointed = !gone.is_empty();
         let mut caps = Vec::new();
         for v in &face.points {
             let Surface::Cone { f, .. } = &**surface else {
@@ -1368,7 +1369,7 @@ impl Build<'_> {
             let l = f.local(q);
             let radial = unit(f.vector([l[0], l[1], 0.0])).unwrap_or(f.x);
             if dot(n, radial) * self.by < 0.0 {
-                tip = true;
+                pointed = true;
                 continue;
             }
             let start = along(tip, n, self.by);
@@ -1396,7 +1397,7 @@ impl Build<'_> {
                 },
             ));
         }
-        if let (true, Surface::Cone { f, r, slope }) = (tip, &**surface) {
+        if let (true, Surface::Cone { f, r, slope }) = (pointed, &**surface) {
             self.out.vertices.push(Vertex {
                 p: along(f.o, f.z, -r / slope),
                 tol: 1e-9,

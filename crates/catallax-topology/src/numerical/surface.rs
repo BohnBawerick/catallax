@@ -7,6 +7,8 @@ use catallax_shapes::{BSplineJet, BSplineSurface, RationalPatch};
 use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
 mod offset;
+/// A whole skin of tangent faces moved to one side.
+pub mod skin;
 pub use offset::{
     CertifiedSplineOffset, OFFSET_MAY_FOLD, OffsetRegularity, certified_adaptive_offset,
     certified_global_offset, certified_offset, certify_offset_regularity,

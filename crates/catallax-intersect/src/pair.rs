@@ -1009,9 +1009,6 @@ fn uncached_plan(
         };
         match spline {
             Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(patch)) => {
-                if let Some(plan) = rational_patch::along_wall(&surface, patch, swap, dec)? {
-                    return Ok(plan);
-                }
                 return rational_patch::section(&surface, patch, swap, dec);
             }
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)) => {

@@ -139,7 +139,7 @@ pub(crate) fn spline_parameters(
         let curve = spline.query_span_polynomials(index, dec)?;
         let mut pullbacks = Vec::new();
         for patch in &unique {
-            for span in &patch.data.spans {
+            for span in patch.spans() {
                 let Some(pullback) = Pullback::new(span, &curve, dec)? else {
                     return Ok(None);
                 };
@@ -265,7 +265,7 @@ impl RationalPatch {
         dec: &mut Decider,
     ) -> Result<Option<Vec<SpanEquation>>, Refusal> {
         let mut equations = Vec::new();
-        for span in &self.data.spans {
+        for span in self.spans() {
             let Some(pullback) = Pullback::new(span, curve, dec)? else {
                 return Ok(None);
             };

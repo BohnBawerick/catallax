@@ -6,6 +6,8 @@ use catallax_numbers::{
     Ball, Decider, MPoly, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof,
 };
 
+use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
+
 use crate::{BSplineCurve, BSplineSurface, Isometry, Point3, Pose, SplineBoundary, Vector3, math};
 
 mod grid;
@@ -20,6 +22,8 @@ pub use pair::{
 };
 pub(crate) use pair::{PolynomialBounds, ProjectedJacobian};
 mod differential;
+mod directions;
+pub(crate) use directions::{Directions, Side, cell as cell_directions};
 mod query;
 pub use query::SpanEquation;
 pub(crate) use query::{SplineParameterHits, spline_parameters, spline_points};
@@ -65,6 +69,22 @@ impl Span {
             first,
             normal: OnceLock::new(),
         }
+    }
+
+    fn mapped(&self, map: &Isometry) -> Self {
+        let matrix = map.matrix();
+        let translation = [&map.translation.x, &map.translation.y, &map.translation.z];
+        let coordinates = std::array::from_fn(|axis| {
+            if axis == 3 {
+                return self.coordinates[3].clone();
+            }
+            let mut value = self.coordinates[3].scale(translation[axis]);
+            for (coefficient, coordinate) in matrix[axis].iter().zip(&self.coordinates[..3]) {
+                value = value + coordinate.scale(coefficient);
+            }
+            value
+        });
+        Self::new(self.indices, self.domain.clone(), coordinates)
     }
 
     fn point(&self, at: &[Real; 2]) -> Point3 {
@@ -131,6 +151,106 @@ impl DerivativeBounds<'_> {
         match self {
             Self::Exact(bounds) => bounds.derivatives(cell, bits, dec),
             Self::Balls(bounds) => bounds.derivatives(cell, bits, dec),
+        }
+    }
+}
+
+/// A part of a patch that is written out when it is first read. Filling it
+/// asks for exact arithmetic but no decision, and is not charged: a reader
+/// pays for what it does with the value.
+#[derive(Debug)]
+struct Late<T> {
+    value: OnceLock<T>,
+}
+
+impl<T> Late<T> {
+    const fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+        }
+    }
+
+    fn get_or_write(&self, write: impl FnOnce() -> T) -> &T {
+        self.value
+            .get_or_init(|| catallax_numbers::uncharged_memo(write))
+    }
+}
+
+impl<T> From<T> for Late<T> {
+    fn from(value: T) -> Self {
+        Self {
+            value: value.into(),
+        }
+    }
+}
+
+/// The version of the body record from which a patch can name its origin.
+const ORIGIN_VERSION: u32 = 6;
+
+impl<T: Codec> Codec for Late<T> {
+    fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
+        self.value.write(writer)
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        // Older records always hold the value.
+        if reader.version() < ORIGIN_VERSION {
+            return T::read(reader).map(Self::from);
+        }
+        Ok(Self {
+            value: OnceLock::read(reader)?,
+        })
+    }
+    fn register(registry: &mut Registry) {
+        registry.add::<T>();
+    }
+}
+
+/// Why a patch's projection takes no two of its points to one, with its
+/// parameters run over the unit square.
+#[derive(Clone, Debug)]
+enum Embedding {
+    /// The projected Jacobian's symmetric part is at least this everywhere.
+    Monotone(Rational),
+    /// The cross product of any mean of the derivatives by u and any mean of
+    /// those by v has at least `least` along the cross product of the
+    /// projection's axes. `most` bounds the derivatives' lengths.
+    Sided {
+        least: Rational,
+        most: [Rational; 2],
+    },
+}
+
+impl Codec for Embedding {
+    fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
+        self.lower().write(writer)?;
+        match self {
+            Self::Monotone(_) => None,
+            Self::Sided { most, .. } => Some(most.clone()),
+        }
+        .write(writer)
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let lower = Rational::read(reader)?;
+        // Older records hold the one proof there was.
+        let most = if reader.version() < ORIGIN_VERSION {
+            None
+        } else {
+            Option::<[Rational; 2]>::read(reader)?
+        };
+        Ok(match most {
+            None => Self::Monotone(lower),
+            Some(most) => Self::Sided { least: lower, most },
+        })
+    }
+    fn register(registry: &mut Registry) {
+        registry.add::<Rational>();
+    }
+}
+
+impl Embedding {
+    fn lower(&self) -> &Rational {
+        match self {
+            Self::Monotone(lower) | Self::Sided { least: lower, .. } => lower,
         }
     }
 }
@@ -247,15 +367,32 @@ impl<T: Clone> Placed<T> {
     }
 }
 
+/// What the carrier and spans of a patch are written out from.
+#[derive(Debug, catallax_numbers::Transfer)]
+enum Origin {
+    /// A part of one knot span of a source.
+    Cell {
+        source: BSplineSurface,
+        span: [usize; 2],
+    },
+    /// Another patch, moved.
+    Moved { from: RationalPatch, map: Isometry },
+}
+
 #[derive(Debug, catallax_numbers::Transfer)]
 struct Data {
-    carrier: BSplineSurface,
+    /// The controls and polynomials of a patch with an origin are written out
+    /// when they are first read. A body can have many thousand charts, and
+    /// most are never asked for more than their domain.
+    #[transfer(since = 6)]
+    origin: Option<Origin>,
+    carrier: Late<BSplineSurface>,
     domain: Domain,
     widths: [Rational; 2],
-    spans: Vec<Span>,
+    spans: Late<Vec<Span>>,
     projection: [Vector3; 2],
     cover: Arc<[ProjectionCell]>,
-    lower: Rational,
+    embedding: Embedding,
     beziers: OnceLock<Vec<BezierSpan>>,
     // The same spans for run-ahead workers. Filling `beziers` is charged, so a
     // worker must not fill it for the writer; it fills this cell instead.
@@ -538,16 +675,17 @@ impl RationalPatch {
         );
         Ok(Self {
             data: Arc::new(Data {
-                carrier,
+                origin: None,
+                carrier: carrier.into(),
                 domain: domain.clone(),
                 widths,
-                spans: vec![span],
+                spans: vec![span].into(),
                 projection,
                 cover: Arc::from([ProjectionCell {
                     domain,
                     lower: lower.clone(),
                 }]),
-                lower,
+                embedding: Embedding::Monotone(lower),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
@@ -787,13 +925,14 @@ impl RationalPatch {
         join::check(&carrier, &spans, dec)?;
         Ok(Self {
             data: Arc::new(Data {
-                carrier,
+                origin: None,
+                carrier: carrier.into(),
                 domain,
                 widths,
-                spans,
+                spans: spans.into(),
                 projection,
                 cover: cover.into(),
-                lower: lower.expect("nonempty certified parameter cover"),
+                embedding: Embedding::Monotone(lower.expect("nonempty certified parameter cover")),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
@@ -803,49 +942,73 @@ impl RationalPatch {
     }
 
     pub(crate) fn restricted(&self, bounds: Domain, dec: &Decider) -> Result<Self, Refusal> {
-        assert_eq!(self.data.spans.len(), 1, "atlas cells have one Bezier span");
         assert_eq!(
             self.data.cover.len(),
             1,
             "atlas cells have one proof domain"
         );
-        let parent = &self.data.spans[0];
-        let carrier = self.carrier().bezier_patch(
-            parent.indices,
-            bounds.each_ref().map(|part| part.each_ref()),
-            dec,
-        )?;
         let widths = bounds.each_ref().map(|[lo, hi]| hi - lo);
         let ratios: [Rational; 2] =
             std::array::from_fn(|axis| &widths[axis] / &self.data.widths[axis]);
-        let minimum = ratios[0].clone().min(ratios[1].clone());
-        let minimum_squared = &minimum * &minimum;
-        // Diagonal congruence preserves the parent's positive symmetric
-        // Jacobian. Rescale so its certified unit-domain lower bound remains
-        // valid without reevaluating an already proved cell.
-        let projection = std::array::from_fn(|axis| {
-            self.data.projection[axis]
-                .scaled(&Real::from_rational(&ratios[axis] / &minimum_squared))
-        });
-        let span = Span {
-            indices: parent.indices,
-            domain: bounds.clone(),
-            coordinates: parent.coordinates.clone(),
-            first: parent.first.clone(),
-            normal: parent.normal.clone(),
+        let (projection, embedding) = match &self.data.embedding {
+            Embedding::Monotone(lower) => {
+                let minimum = ratios[0].clone().min(ratios[1].clone());
+                let minimum_squared = &minimum * &minimum;
+                // Diagonal congruence preserves the parent's positive symmetric
+                // Jacobian. Rescale so its certified unit-domain lower bound
+                // remains valid without reevaluating an already proved cell.
+                let projection = std::array::from_fn(|axis| {
+                    self.data.projection[axis]
+                        .scaled(&Real::from_rational(&ratios[axis] / &minimum_squared))
+                });
+                (projection, Embedding::Monotone(lower.clone()))
+            }
+            Embedding::Sided { least, most } => (
+                self.data.projection.clone(),
+                Embedding::Sided {
+                    least: &(least * &ratios[0]) * &ratios[1],
+                    most: std::array::from_fn(|axis| &most[axis] * &ratios[axis]),
+                },
+            ),
         };
+        let (origin, carrier, spans) =
+            if let Some(Origin::Cell { source, span }) = &self.data.origin {
+                let origin = Origin::Cell {
+                    source: source.clone(),
+                    span: *span,
+                };
+                (Some(origin), Late::new(), Late::new())
+            } else {
+                let [parent] = self.spans() else {
+                    panic!("atlas cells have one Bezier span");
+                };
+                let carrier = self.carrier().bezier_patch(
+                    parent.indices,
+                    bounds.each_ref().map(|part| part.each_ref()),
+                    dec,
+                )?;
+                let span = Span {
+                    indices: parent.indices,
+                    domain: bounds.clone(),
+                    coordinates: parent.coordinates.clone(),
+                    first: parent.first.clone(),
+                    normal: parent.normal.clone(),
+                };
+                (None, carrier.into(), vec![span].into())
+            };
         Ok(Self {
             data: Arc::new(Data {
+                origin,
                 carrier,
                 domain: bounds.clone(),
                 widths,
-                spans: vec![span],
+                spans,
                 projection,
                 cover: Arc::from([ProjectionCell {
                     domain: bounds,
-                    lower: self.data.lower.clone(),
+                    lower: embedding.lower().clone(),
                 }]),
-                lower: self.data.lower.clone(),
+                embedding,
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),
@@ -861,11 +1024,11 @@ impl RationalPatch {
         check_position: bool,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        assert_eq!(self.data.spans.len(), 1);
-        assert_eq!(other.data.spans.len(), 1);
+        assert_eq!(self.spans().len(), 1);
+        assert_eq!(other.spans().len(), 1);
         seam(
-            &self.data.spans[0],
-            &other.data.spans[0],
+            &self.spans()[0],
+            &other.spans()[0],
             axis,
             check_position,
             false,
@@ -905,14 +1068,80 @@ impl RationalPatch {
 
     /// The unchanged exact rational definition, including knots and weights.
     pub fn carrier(&self) -> &BSplineSurface {
-        &self.data.carrier
+        self.data.carrier.get_or_write(|| match self.origin() {
+            Origin::Cell { source, span } => source
+                .bezier_patch(
+                    *span,
+                    self.data.domain.each_ref().map(|part| part.each_ref()),
+                    &Decider::default(),
+                )
+                .expect("a chart is a part of a span of its source"),
+            Origin::Moved { from, map } => from.carrier().mapped(map),
+        })
+    }
+
+    /// The polynomials of each knot span.
+    fn spans(&self) -> &[Span] {
+        self.data.spans.get_or_write(|| match self.origin() {
+            Origin::Cell { source, span } => vec![Span::new(
+                *span,
+                self.data.domain.clone(),
+                source
+                    .span_polynomials(*span, &Decider::default())
+                    .expect("a chart is a part of a span of its source"),
+            )],
+            Origin::Moved { from, map } => {
+                from.spans().iter().map(|span| span.mapped(map)).collect()
+            }
+        })
+    }
+
+    fn origin(&self) -> &Origin {
+        self.data
+            .origin
+            .as_ref()
+            .expect("a patch has its definition or an origin to write it from")
+    }
+
+    /// The cell of one span of `source` that `side` proves.
+    pub(crate) fn proved_cell(
+        source: &BSplineSurface,
+        span: [usize; 2],
+        domain: Domain,
+        side: &Side,
+    ) -> Result<Self, Refusal> {
+        let widths = domain.each_ref().map(|[lo, hi]| hi - lo);
+        let (projection, embedding) = side
+            .certificate(&widths)
+            .ok_or_else(|| unproven("a chart is too small for its projection"))?;
+        Ok(Self {
+            data: Arc::new(Data {
+                origin: Some(Origin::Cell {
+                    source: source.clone(),
+                    span,
+                }),
+                carrier: Late::new(),
+                domain: domain.clone(),
+                widths,
+                spans: Late::new(),
+                projection,
+                cover: Arc::from([ProjectionCell {
+                    domain,
+                    lower: embedding.lower().clone(),
+                }]),
+                embedding,
+                beziers: OnceLock::new(),
+                ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
+                hull: OnceLock::new(),
+            }),
+        })
     }
 
     /// Each knot span's rectangle and exact homogeneous polynomials in the
     /// global parameters, or `None` when a coefficient is not rational.
     pub(crate) fn rational_span_polynomials(&self) -> Option<Vec<(Domain, [MPoly; 4])>> {
-        self.data
-            .spans
+        self.spans()
             .iter()
             .map(|span| {
                 let coordinates: Option<Vec<MPoly>> =
@@ -1105,14 +1334,17 @@ impl RationalPatch {
         &self.data.domain
     }
 
-    /// Positive lower bound on the symmetric projected Jacobian over the whole
-    /// domain. It is a regularity/embedding proof, not a positional tolerance.
+    /// The positive margin of the proof that the projection is injective, over
+    /// the whole domain run over the unit square: a lower bound of the projected
+    /// Jacobian's symmetric part, or of the part of `u x v` along the cross
+    /// product of the projection's axes, for any means of the derivatives. It
+    /// is a regularity/embedding proof, not a positional tolerance.
     pub fn embedding_lower_bound(&self) -> &Rational {
-        &self.data.lower
+        self.data.embedding.lower()
     }
 
-    /// World projection axes whose strongly monotone projected Jacobian was
-    /// checked over this complete finite patch. The projection is injective.
+    /// World projection axes whose projected Jacobian was checked over this
+    /// complete finite patch. The projection is injective.
     pub fn embedding_projection(&self) -> &[Vector3; 2] {
         &self.data.projection
     }
@@ -1147,7 +1379,7 @@ impl RationalPatch {
         }
         if beziers.get().is_none() {
             let knots = self.carrier().knots();
-            let mut pieces = Vec::with_capacity(self.data.spans.len());
+            let mut pieces = Vec::with_capacity(self.spans().len());
             for span in self.carrier().span_indices() {
                 dec.check_deadline()?;
                 let domain = std::array::from_fn(|axis| {
@@ -1203,7 +1435,7 @@ impl RationalPatch {
     }
 
     fn span_at(&self, at: &[Real; 2], dec: &mut Decider) -> Result<&Span, Refusal> {
-        for span in &self.data.spans {
+        for span in self.spans() {
             if contains(&span.domain, at, dec)? {
                 return Ok(span);
             }
@@ -1251,37 +1483,26 @@ impl RationalPatch {
     }
 
     pub(crate) fn mapped(&self, map: &Isometry) -> Self {
-        let carrier = self.carrier().mapped(map);
-        let matrix = map.matrix();
-        let translation = [&map.translation.x, &map.translation.y, &map.translation.z];
-        let spans = self
-            .data
-            .spans
-            .iter()
-            .map(|span| {
-                let coordinates = std::array::from_fn(|axis| {
-                    if axis == 3 {
-                        return span.coordinates[3].clone();
-                    }
-                    let mut value = span.coordinates[3].scale(translation[axis]);
-                    for (coefficient, coordinate) in matrix[axis].iter().zip(&span.coordinates[..3])
-                    {
-                        value = value + coordinate.scale(coefficient);
-                    }
-                    value
-                });
-                Span::new(span.indices, span.domain.clone(), coordinates)
-            })
-            .collect();
+        let (origin, carrier, spans) = if self.data.origin.is_some() {
+            let origin = Origin::Moved {
+                from: self.clone(),
+                map: map.clone(),
+            };
+            (Some(origin), Late::new(), Late::new())
+        } else {
+            let spans: Vec<Span> = self.spans().iter().map(|span| span.mapped(map)).collect();
+            (None, self.carrier().mapped(map).into(), spans.into())
+        };
         Self {
             data: Arc::new(Data {
+                origin,
                 carrier,
                 domain: self.data.domain.clone(),
                 widths: self.data.widths.clone(),
                 spans,
                 projection: self.data.projection.each_ref().map(|p| map.apply_vector(p)),
                 cover: self.data.cover.clone(),
-                lower: self.data.lower.clone(),
+                embedding: self.data.embedding.clone(),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
                 placed: Placed::default(),

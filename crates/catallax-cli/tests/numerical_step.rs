@@ -117,7 +117,7 @@ fn bend_recipe_builds_through_catallax_verify() {
         ("explicit", wrapper("1/100000"), 100_000_000),
         ("tight", wrapper("1/10000000"), 100_000_000),
         ("outside", outside, 100_000_000),
-        ("budget", problem, 60_000),
+        ("budget", problem, 10_000),
         ("lattice", lattice, 100_000_000),
     ];
     let mut child = bin_command!("catallax-verify")

@@ -39,6 +39,35 @@ impl Net<'_> {
         self.vertices.len() - 1
     }
 
+    /// The corner of a contact of two surfaces that have one normal at a point.
+    /// They keep within a touch of each other round it, so a corner that is
+    /// there already may be a little beside the point and is the same one.
+    fn contact_at(&mut self, p: V, surfaces: [&Surface; 2]) -> usize {
+        let widest = widest_corner(self.read.bounds.size());
+        let same = |v: &Vertex| {
+            (0..=4).all(|k| {
+                let q = along(p, sub(v.p, p), f64::from(k) / 4.0);
+                let feet = surfaces.map(|s| s.foot(q, None));
+                feet.iter().all(|foot| foot.signed.abs() <= CONTACT)
+                    && norm(cross(feet[0].normal, feet[1].normal)) <= 0.1
+            })
+        };
+        let near = self
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (dist(v.p, p), i))
+            .filter(|(gap, i)| *gap <= widest && same(&self.vertices[*i]))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        match near {
+            Some((gap, v)) => {
+                self.vertices[v].tol = self.vertices[v].tol.max(gap);
+                v
+            }
+            None => self.vertex_at(p, 0.0),
+        }
+    }
+
     fn pave(&mut self, edge: usize, t: f64, v: usize) {
         if self.paves[edge].iter().any(|(_, w)| *w == v) {
             return;
@@ -181,7 +210,7 @@ pub(in crate::tolerant::edit) fn arrange(
             let shared = sections(s, t, &bounds, &known, dec)?;
             for p in shared.corners {
                 if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
-                    net.vertex_at(p, 0.0);
+                    net.contact_at(p, [s, t]);
                 }
             }
             for section in shared.curves {

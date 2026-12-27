@@ -627,6 +627,26 @@ fn skin_surface(surface: &Surface) -> Option<skin::SkinSurface> {
     }
 }
 
+/// Brings the two borders of a moved surface together where the surface it was
+/// moved from closes on itself. They were moved each from its own side.
+fn close(patch: &mut Patch, closed: [bool; 2]) {
+    let [m, n] = [patch.controls.len(), patch.controls[0].len()];
+    if closed[0] {
+        for j in 0..n {
+            let mean = mul(add(patch.controls[0][j], patch.controls[m - 1][j]), 0.5);
+            patch.controls[0][j] = mean;
+            patch.controls[m - 1][j] = mean;
+        }
+    }
+    if closed[1] {
+        for row in &mut patch.controls {
+            let mean = mul(add(row[0], row[n - 1]), 0.5);
+            row[0] = mean;
+            row[n - 1] = mean;
+        }
+    }
+}
+
 fn root(
     of: &mut BTreeMap<(usize, usize), (usize, usize)>,
     mut k: (usize, usize),
@@ -1300,13 +1320,17 @@ impl Build<'_> {
         }
         let first = self.out.faces.len();
         for (&f, face) in faces.iter().zip(moved.skin.faces) {
-            let surface = Surface::Patch(Patch {
+            let mut patch = Patch {
                 degree: face.surface.degrees,
                 knots: face.surface.knots,
                 controls: face.surface.controls,
                 weights: face.surface.weights,
                 samples: Default::default(),
-            });
+            };
+            if let Surface::Patch(own) = &*solid.faces[f].surface {
+                close(&mut patch, own.closed());
+            }
+            let surface = Surface::Patch(patch);
             let rows = solid.faces[f].loops.iter();
             let loops = rows.map(|row| self.row(row, f, lives)).collect();
             let names = self.names_of(f);
@@ -2147,15 +2171,18 @@ impl Build<'_> {
     }
 }
 
-/// The body with no seam on its round faces. A seam bounds nothing, and one that
-/// ends at the tip of a cone leaves the tip.
+/// The body with no seam on the faces that go round their surface. A seam bounds
+/// nothing. Moved, it would lie on two borders of one surface that are the same
+/// but for their last digits. One that ends at the tip of a cone leaves the tip.
 pub(super) fn unseamed(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     for face in &mut out.faces {
-        if matches!(
-            *face.surface,
-            Surface::Plane(_) | Surface::Patch(_) | Surface::Revolution { .. }
-        ) {
+        let goes_round = match &*face.surface {
+            Surface::Plane(_) => false,
+            Surface::Patch(p) => p.closed().contains(&true),
+            _ => true,
+        };
+        if !goes_round {
             continue;
         }
         let mut loops = Vec::new();

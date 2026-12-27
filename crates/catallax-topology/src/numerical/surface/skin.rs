@@ -299,6 +299,7 @@ fn moved(
         .collect::<Result<Vec<_>, _>>()?;
     dec.charge_work(carriers.iter().map(|c| 16 * c.pieces.len() as u64).sum())?;
     let trims = Trims::new(skin, &carriers, dec)?;
+    slit(&trims, options.join_mm, dec)?;
     let loose = tangent(skin, &carriers, &trims, distance_mm, options.join_mm, dec)?;
     let d = distance_mm.abs();
     let mut reach = Reach::new(
@@ -320,6 +321,38 @@ fn moved(
         }));
     }
     build(skin, &carriers, &trims, distance_mm, options, dec)
+}
+
+/// Refuses a skin with two borders that lie on each other. Its faces meet
+/// there without sharing an edge, and nothing says that they go on into each
+/// other: any wall would look as if they ran together.
+fn slit(trims: &Trims, join: f64, dec: &mut Decider) -> Result<(), Refusal> {
+    let free: Vec<usize> = (0..trims.at.len())
+        .filter(|e| trims.of_edge[*e].len() == 1)
+        .collect();
+    for &e in &free {
+        let row = &trims.at[e];
+        let (first, last) = (row[0], row[row.len() - 1]);
+        let mut place = [0.0; 3];
+        let mut lies = true;
+        for share in [0.25, 0.5, 0.75] {
+            place = trims.rails[e].at(first + share * (last - first));
+            dec.charge_work(free.len() as u64)?;
+            lies &= free
+                .iter()
+                .any(|other| *other != e && trims.away(*other, place) <= join);
+            if !lies {
+                break;
+            }
+        }
+        if lies {
+            return Err(malformed(format!(
+                "two faces meet near {} without a common edge",
+                near(place)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that the skin has one tangent plane along every line inside it, and

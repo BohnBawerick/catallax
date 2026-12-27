@@ -355,6 +355,38 @@ fn two_parts_of_a_skin_that_face_each_other_stop_it() {
     moved(&skin, -3.5);
 }
 
+/// Two sheets side by side whose borders lie on each other are not one skin.
+#[test]
+fn faces_that_meet_without_a_common_edge_are_named() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let row = |from: f64| [0.0, 1.0, 2.0, 3.0].map(|k| [from + 10.0 * k, 0.0]);
+    let mut skin = sheet(&knots, &row(0.0), 20.0);
+    let mut other = sheet(&knots, &row(30.001), 20.0);
+    for edge in &mut other.edges {
+        edge.ends = edge.ends.map(|v| v + skin.vertices.len());
+    }
+    for usage in other
+        .faces
+        .iter_mut()
+        .flat_map(|f| f.loops.iter_mut().flatten())
+    {
+        usage.edge += skin.edges.len();
+    }
+    skin.vertices.extend(other.vertices);
+    skin.edges.extend(other.edges);
+    skin.faces.extend(other.faces);
+    let refusal = move_skin(&skin, 1.0, SkinOptions::default(), &mut Decider::default());
+    let Err(SkinRefusal::Other(refusal)) = refusal else {
+        panic!("two sheets are no skin");
+    };
+    assert_eq!(refusal.code, "surface-body.skin-malformed");
+    assert!(
+        refusal.detail.contains("(30.00, 15.00, 0.00)"),
+        "{}",
+        refusal.detail
+    );
+}
+
 /// Two flat parts of one face with a corner between them.
 #[test]
 fn a_crease_is_named_with_its_place() {

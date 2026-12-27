@@ -2,6 +2,7 @@
 //! part of a surface its face covers.
 
 use super::carrier::{Carrier, Rail, Uv};
+use super::net::{V, norm, sub};
 use super::{Skin, malformed, near};
 use catallax_numbers::{Decider, Refusal};
 
@@ -91,6 +92,26 @@ impl Trims {
             out.walk(e, skin, carriers, dec)?;
         }
         Ok(out)
+    }
+
+    /// How far a point is from an edge: from its nearest station on.
+    pub fn away(&self, edge: usize, p: V) -> f64 {
+        let (row, rail) = (&self.at[edge], &self.rails[edge]);
+        let far = |t: f64| norm(sub(rail.at(t), p));
+        let near = (0..row.len())
+            .min_by(|a, b| far(row[*a]).total_cmp(&far(row[*b])))
+            .expect("an edge has stations");
+        let mut low = row[near.saturating_sub(1)];
+        let mut high = row[(near + 1).min(row.len() - 1)];
+        for _ in 0..40 {
+            let third = (high - low) / 3.0;
+            if far(low + third) < far(high - third) {
+                high -= third;
+            } else {
+                low += third;
+            }
+        }
+        far(0.5 * (low + high))
     }
 
     /// Puts the edge's stations on its faces, with more stations where a

@@ -1503,8 +1503,22 @@ impl Build<'_> {
             let r = (1.0 - z * z).sqrt();
             [r * c, r * s, z]
         });
+        // The ways out of the openings at the vertex.
+        let faces = self.read.solid.faces.iter().enumerate();
+        let out: Vec<V> = faces
+            .filter(|(i, face)| {
+                let mut uses = face.loops.iter().flatten();
+                !self.kept[*i] && uses.any(|u| self.read.solid.edges[u.edge].ends.contains(&v))
+            })
+            .map(|(_, face)| outward(face, centre))
+            .collect();
         let mut nearest = false;
         for way in unit(sum).into_iter().chain(round) {
+            // One that runs in an opening is in the body by no more than a
+            // last digit, and the pipes that end there go on past it.
+            if out.iter().any(|n| dot(*n, way).abs() < 1e-2) {
+                continue;
+            }
             let far = along(centre, way, self.wall() + step);
             if kept.nearest(far, dec)? < self.wall() + 0.5 * step {
                 continue;

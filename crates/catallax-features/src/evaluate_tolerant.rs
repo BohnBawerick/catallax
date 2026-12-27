@@ -335,6 +335,30 @@ impl numerical_fillet::Context {
         false
     }
 
+    /// Builds a step on a body with tolerant entities, whatever made it, that
+    /// no construction of its own kind goes on from. A rolling-ball fillet has
+    /// such constructions and keeps them. False hands the step on.
+    pub(super) fn general_step(
+        &mut self,
+        step: &Step,
+        bodies: &OrdMap<StepId, BodyValue>,
+        model: &Model,
+        angles: &crate::AnglePlan,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let inputs = step.op.inputs();
+        if !inputs.iter().any(|(id, _)| self.has(id))
+            || inputs
+                .iter()
+                .any(|(id, _)| self.continues_fillet(id, recipe))
+        {
+            return Ok(false);
+        }
+        self.edited_step(step, bodies, model, angles, dec)
+            .map_err(|refusal| from_edit(refusal, step))
+    }
+
     pub(super) fn edited_step(
         &mut self,
         step: &Step,

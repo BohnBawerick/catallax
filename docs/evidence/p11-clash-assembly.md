@@ -75,4 +75,6 @@ Follow-up: `passage` checks an open cylinder or rectangular prism against every 
 
 Second follow-up: [solids that touch](../interface-changes/2026-12-27-touching-solids.md) are decided before the Boolean, at the places where their boundaries meet. A pair these places leave open gives its work back. In this assembly two pairs are now told apart there with the same gaps: the collar standing in the tray, from 1,351,176 to 683,206 units, and the pin in the bracket's bore, from 558,830 to 521,236. Every other pair keeps its answer and work.
 
+Third follow-up: [one search for the nearest place](../interface-changes/2026-12-27-gaps-in-any-position.md) is asked first. All 78 pairs answer. Fifteen gaps that were known in a wide range are now known to the accuracy asked for or exactly, and every clear pair without P5 costs a small part of its earlier work.
+
 Work above the 20M target, on pairs that refused before: a P6 against P5 or a turned P3, from 33.5M to 39.6M, because both the envelope and the core are related; P5 against the other parts, about 19M each, mostly in outer boxes of its fitted faces; the tray against the turned P3 beside it, 21.7M.

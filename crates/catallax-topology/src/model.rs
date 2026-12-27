@@ -67,6 +67,10 @@ pub struct Model {
     face_origins: OrdMap<FaceId, Vec<Origin>>,
     edge_constructions: OrdMap<EdgeId, Vec<EdgeName>>,
     blend_bases: OrdMap<BodyId, BodyId>,
+    // Where a turned copy came from. It only makes later questions cheaper, so
+    // a model read back goes without it.
+    #[transfer(skip)]
+    placements: OrdMap<BodyId, std::sync::Arc<crate::Placement>>,
     pub(crate) chart_expansions: OrdMap<BodyId, std::sync::Arc<crate::ChartExpansion>>,
     pub(crate) face_expansions: OrdMap<FaceId, std::sync::Arc<[FaceId]>>,
     // What has been added since `journal_begin`, while a journal is kept.
@@ -378,6 +382,27 @@ impl Model {
             .read("blend base", (4 << 40) | u64::from(blend.index()));
         self.read(|| TopoRead::BlendBase(blend));
         self.blend_bases.get(&blend).copied()
+    }
+
+    /// Records that a body is another one moved.
+    pub(crate) fn record_placement(&mut self, copy: BodyId, placement: crate::Placement) {
+        let placement = std::sync::Arc::new(placement);
+        self.note(|| TopoOp::Placement(copy, placement.clone()));
+        self.body(copy);
+        self.body(placement.source);
+        self.placements.insert(copy, placement);
+        #[cfg(feature = "work-span")]
+        self.span
+            .write("placement", (7 << 40) | u64::from(copy.index()));
+    }
+
+    /// The body that a turned copy came from, and its motion.
+    pub fn placement(&self, copy: BodyId) -> Option<&crate::Placement> {
+        #[cfg(feature = "work-span")]
+        self.span
+            .read("placement", (7 << 40) | u64::from(copy.index()));
+        self.read(|| TopoRead::Placement(copy));
+        self.placements.get(&copy).map(std::sync::Arc::as_ref)
     }
 
     /// Adds a shell.

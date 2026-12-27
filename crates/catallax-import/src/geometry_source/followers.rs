@@ -139,6 +139,7 @@ impl ParsedStep {
             }
         }
         for (&id, (items, _)) in &found {
+            // A drawing is where what it shows is, if it shows it where it is.
             for shown in items
                 .iter()
                 .filter_map(|&item| mapped_item(graph, id, item))
@@ -146,6 +147,10 @@ impl ParsedStep {
                 let unit = |_| Rational::one();
                 let place = Place::of_child(self, shown.placement, unit, dec);
                 if place.is_some_and(|place| place.is_near(&still)) {
+                    if found.contains_key(&shown.child) {
+                        near.entry(id).or_default().push(shown.child);
+                        near.entry(shown.child).or_default().push(id);
+                    }
                     let shown = owners.get(&shown.child).into_iter().flatten();
                     items_about.entry(id).or_default().extend(shown);
                 }
@@ -179,15 +184,21 @@ impl ParsedStep {
         };
         let mut followers = Followers::default();
         let mut bodies = None;
-        for (&id, (items, context)) in &found {
-            let place = place(id, &about).or_else(|| place(id, &items_about));
-            let place = place.flatten().unwrap_or_else(|| still.clone());
+        let mut known = BTreeSet::new();
+        let of = |id| place(id, &about).or_else(|| place(id, &items_about));
+        let mut placed: Vec<_> = found.keys().map(|&id| (id, of(id).flatten())).collect();
+        // What two list goes where the one with a place goes.
+        placed.sort_by_key(|(_, place)| place.is_none());
+        for (id, place) in placed {
+            let (items, context) = &found[&id];
+            let stays = place.is_none();
+            let place = place.unwrap_or_else(|| still.clone());
             let drawing = graph[&id].part(DRAWING).is_some();
             let mut free = Vec::new();
             for &item in items {
                 // A drawing lists the frames it shows shapes at.
                 let frame = graph.get(&item).is_none_or(|e| e.part(AXES).is_some());
-                if drawing && frame {
+                if drawing && frame || stays && known.contains(&item) {
                     continue;
                 }
                 match self.kind(item, shapes, &mut bodies, dec)? {
@@ -199,6 +210,7 @@ impl ParsedStep {
                     }
                 }
             }
+            known.extend(free.iter().copied());
             followers
                 .items
                 .extend(free.into_iter().map(|item| Follower {

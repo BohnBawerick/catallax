@@ -537,8 +537,15 @@ impl Tree {
                 shown[next].spent = true;
             }
         }
-        // What is left places the part again, unless a usage is there already.
+        // What is left places the part again, unless a record of another kind has it
+        // there already. Two mapped items at one place are two items.
+        let mut mapped = Vec::new();
         for one in shown.iter().filter(|one| !one.spent) {
+            if !one.link.mapped {
+                for (pair, place) in mapped.drain(..) {
+                    spots.entry(pair).or_default().push(place);
+                }
+            }
             let pairs = one.children.iter().map(|&child| (one.parent, child));
             let mut stated = pairs.clone().filter_map(|pair| spots.get(&pair)).flatten();
             if stated.any(|place| same(place, &one.place)) {
@@ -552,7 +559,11 @@ impl Tree {
                 continue;
             };
             let entity = one.link.inner.entity;
-            spots.entry(pair).or_default().push(one.place);
+            if one.link.mapped {
+                mapped.push((pair, one.place));
+            } else {
+                spots.entry(pair).or_default().push(one.place);
+            }
             tree.usages.push(Usage {
                 entity,
                 parent: pair.0,

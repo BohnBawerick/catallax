@@ -96,7 +96,7 @@ enum Form {
 
 /// A spline or a carrier, asked by parameters.
 enum Chart<'a> {
-    Spline(Projector<'a>),
+    Spline(Box<Projector<'a>>),
     Carrier(&'a Carrier),
 }
 
@@ -182,7 +182,9 @@ impl Side {
     fn chart(&self) -> Option<Chart<'_>> {
         match &self.form {
             Form::Plain(_) => None,
-            Form::Spline(net) => Projector::new(net, None).map(Chart::Spline),
+            Form::Spline(net) => {
+                Projector::new(net, None).map(|chart| Chart::Spline(Box::new(chart)))
+            }
             Form::Carrier(carrier) => Some(Chart::Carrier(carrier)),
         }
     }

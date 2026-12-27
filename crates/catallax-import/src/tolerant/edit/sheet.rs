@@ -30,6 +30,10 @@ use super::strip::{
 /// in millimetres: half of what an imported edge may stray. The gap is stored.
 pub(super) const JOINT: f64 = 5e-3;
 
+/// Two strips whose sections are no farther apart than this where they meet are
+/// one strip that goes on, in millimetres.
+const NEXT: f64 = 2e-5;
+
 /// Two corners of a mitre no farther apart than this are one, in millimetres.
 /// The gap is stored.
 const STEP: f64 = 1e-3;
@@ -1241,7 +1245,24 @@ impl<'a> Builder<'a> {
                 return Err(blend.large("the strip does not reach the end of the edge"));
             };
             let gap = (0..2).map(|i| dist(a.q[i], b.q[i])).fold(0.0, f64::max);
-            if gap <= 2e-5 && pieces[n].link.abs_diff(pieces[m].link) <= 1 {
+            // The next link of a closed run after its last is its first.
+            let [from, to] = [n, m].map(|n: usize| pieces[n].link);
+            let beside = from == to || (from + 1) % links.len() == to;
+            if beside && gap <= NEXT {
+                continue;
+            }
+            // Two edges that go on smoothly may still end on planes that lean
+            // from each other, or a little apart. The ball rolls on over both
+            // all the same, so the strips meet in the section they have about
+            // one centre.
+            if beside
+                && let Some((t, b)) = pieces[m].side.about(a.c, pieces[m].range[k[1]])
+                && (0..2).all(|i| dist(a.q[i], b.q[i]) <= NEXT)
+                && (t - pieces[m].range[1 - k[1]])
+                    * (pieces[m].range[k[1]] - pieces[m].range[1 - k[1]])
+                    > 0.0
+            {
+                pieces[m].range[k[1]] = t;
                 continue;
             }
             let turn = turn_at(read, &links[pieces[n].link], &links[pieces[m].link]);

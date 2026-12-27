@@ -15,9 +15,10 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::blend::Blend;
+use super::boolean::JOIN;
 use super::geom::{
-    Curve, Frame, Node, Patch, Spline, Surface, V, add, along, cross, dot, mid, mul, norm, sub,
-    unit,
+    Curve, Foot, Frame, Node, Patch, Spline, Surface, V, add, along, cross, dot, mid, mul, norm,
+    sub, unit,
 };
 use super::solid::{Place, Read, refuse};
 
@@ -36,9 +37,23 @@ pub(super) struct Support {
 }
 
 impl Support {
+    /// The nearest point of the face's own surface, or, where that is on its
+    /// border, the one that steps from there lead to on the surface carried on.
+    /// A bent face carried on may come back past itself, and what is nearest
+    /// there is no part of it.
+    fn foot(&self, p: V) -> Foot {
+        let own = self.own.foot(p, None);
+        // From the border itself on, though the foot may still be under the
+        // point: held there it would jump once it no longer is.
+        if self.own.at_border(own.uv) && !Arc::ptr_eq(&self.own, &self.surface) {
+            return self.surface.foot_from(p, own.uv);
+        }
+        own
+    }
+
     /// The signed distance from the face, outward positive, and its gradient.
     pub fn off(&self, p: V) -> (f64, V) {
-        let foot = self.surface.foot(p, None);
+        let foot = self.foot(p);
         if self.same {
             (foot.signed, foot.normal)
         } else {
@@ -52,6 +67,8 @@ pub(super) struct Supports<'a> {
     pub read: &'a Read<'a>,
     by: f64,
     made: RefCell<BTreeMap<usize, Support>>,
+    /// The edges read so far, each with its own two faces in some order.
+    read_edges: RefCell<BTreeMap<(usize, [usize; 2]), EdgeRead>>,
 }
 
 impl<'a> Supports<'a> {
@@ -60,6 +77,7 @@ impl<'a> Supports<'a> {
             read,
             by: 8.0 * blend.reach(),
             made: RefCell::default(),
+            read_edges: RefCell::default(),
         }
     }
 
@@ -106,6 +124,10 @@ pub(super) fn spine(curve: &Curve, t: f64) -> (V, V) {
     (along(p, d, t - end), d)
 }
 
+/// Where the search for a section starts: a place on the edge, and from the
+/// edge's point there the ball's centre, or both contacts of a bevel.
+type Start = (f64, [V; 2]);
+
 /// An edge with the faces its strip rests on.
 #[derive(Clone)]
 pub(super) struct Side<'a> {
@@ -120,6 +142,10 @@ pub(super) struct Side<'a> {
     pub blend: Blend,
     /// The side of both faces the ball is on: -1 inside the material.
     pub ball: f64,
+    /// Sections that were found already. On a face away from the edge a search
+    /// starts from the one nearest, since the face carried on to the edge need
+    /// not hold a ball there.
+    known: Arc<Vec<Start>>,
 }
 
 /// What the sections of an edge are made from: the edge's curve, its own two
@@ -132,6 +158,7 @@ pub(super) struct Bed<'a> {
     into: [f64; 2],
     blend: Blend,
     ball: f64,
+    known: &'a [Start],
 }
 
 /// The wedge of a stretch of an edge: what its sections are made from, kept by
@@ -145,6 +172,7 @@ pub(super) struct Wedge {
     into: [f64; 2],
     blend: Blend,
     ball: f64,
+    known: Arc<Vec<Start>>,
 }
 
 impl Wedge {
@@ -158,6 +186,7 @@ impl Wedge {
             into: side.into,
             blend: side.blend,
             ball: side.ball,
+            known: Arc::clone(&side.known),
         }
     }
 
@@ -169,6 +198,7 @@ impl Wedge {
             into: self.into,
             blend: self.blend,
             ball: self.ball,
+            known: &self.known,
         }
     }
 
@@ -244,22 +274,64 @@ impl Bed<'_> {
     }
 
     pub fn section(&self, t: f64) -> Option<Section> {
+        let near = |a: &&Start, b: &&Start| (a.0 - t).abs().total_cmp(&(b.0 - t).abs());
+        let start = self.known.iter().min_by(near).map(|(_, start)| *start);
+        self.found(t, start, &mut self.on.clone(), &|_, _, _| None)
+    }
+
+    /// The section at a place on the edge, with each contact on the face that
+    /// it is on. `start` is where the search starts from the edge's point, or
+    /// `None` for the section of the two faces as they are at the edge.
+    ///
+    /// `over` gives the face that a point of a face's surface is on once it has
+    /// left the face over an edge without a crease. The faces that go on into
+    /// each other so are one smooth skin, and the distance from it has a
+    /// gradient everywhere on the way. So the search steps from face to face
+    /// as the ball does, and no face has to hold it past its own borders.
+    fn found(
+        &self,
+        t: f64,
+        start: Option<[V; 2]>,
+        on: &mut [Support; 2],
+        over: &dyn Fn(usize, &Support, V) -> Option<Support>,
+    ) -> Option<Section> {
+        // The distance of a point from the skin on one side.
+        let off = |i: usize, on: &mut Support, x: V| -> (f64, V) {
+            let mut been = Vec::new();
+            loop {
+                let (far, n) = on.off(x);
+                match over(i, on, along(x, n, -far)) {
+                    // At an edge that is not quite tight, each face may send
+                    // the contact to the other. Either is as good.
+                    Some(next) if !been.contains(&next.face) && been.len() < 16 => {
+                        been.push(on.face);
+                        *on = next;
+                    }
+                    _ => return (far, n),
+                }
+            }
+        };
         let (p, d) = spine(self.curve, t);
         let w = unit(d)?;
         match self.blend {
             Blend::Round(r) => {
-                let n = [self.own[0].off(p).1, self.own[1].off(p).1];
                 let s = self.ball * r;
-                let mut c = along(p, add(n[0], n[1]), s / (1.0 + dot(n[0], n[1])).max(0.05));
+                let mut c = match start {
+                    Some([start, _]) => add(p, start),
+                    None => {
+                        let n = [self.own[0].off(p).1, self.own[1].off(p).1];
+                        along(p, add(n[0], n[1]), s / (1.0 + dot(n[0], n[1])).max(0.05))
+                    }
+                };
                 for _ in 0..40 {
-                    let (a, b) = (self.on[0].off(c), self.on[1].off(c));
+                    let (a, b) = (off(0, &mut on[0], c), off(1, &mut on[1], c));
                     let step = solve([a.1, b.1, w], [s - a.0, s - b.0, dot(w, sub(p, c))])?;
                     c = add(c, step);
                     if norm(step) < 1e-13 * (1.0 + r) {
                         break;
                     }
                 }
-                let (a, b) = (self.on[0].off(c), self.on[1].off(c));
+                let (a, b) = (on[0].off(c), on[1].off(c));
                 if (a.0 - s).abs() > 1e-8 || (b.0 - s).abs() > 1e-8 {
                     return None;
                 }
@@ -275,21 +347,24 @@ impl Bed<'_> {
                 let mut q = [p; 2];
                 for i in 0..2 {
                     let into = self.inward(i, p, w)?;
-                    let mut x = along(p, into, distances[i]);
+                    let mut x = match start {
+                        Some(start) => add(p, start[i]),
+                        None => along(p, into, distances[i]),
+                    };
                     for _ in 0..40 {
-                        let (off, m) = self.on[i].off(x);
+                        let (far, m) = off(i, &mut on[i], x);
                         let from = sub(x, p);
                         let size = norm(from);
                         let step = solve(
                             [m, w, mul(from, 1.0 / size)],
-                            [-off, -dot(w, from), distances[i] - size],
+                            [-far, -dot(w, from), distances[i] - size],
                         )?;
                         x = add(x, step);
                         if norm(step) < 1e-13 * (1.0 + distances[i]) {
                             break;
                         }
                     }
-                    if self.on[i].off(x).0.abs() > 1e-8 || dot(sub(x, p), into) <= 0.0 {
+                    if on[i].off(x).0.abs() > 1e-8 || dot(sub(x, p), into) <= 0.0 {
                         return None;
                     }
                     q[i] = x;
@@ -361,6 +436,7 @@ impl<'a> Side<'a> {
             into,
             blend,
             ball: 0.0,
+            known: Arc::default(),
         };
         let e = &solid.edges[edge];
         let mut ball = None;
@@ -396,6 +472,16 @@ impl<'a> Side<'a> {
         self.bed().section(t)
     }
 
+    /// The section of a round whose ball has a centre near `c`, from a place
+    /// close by. A bevel has no ball.
+    pub fn about(&self, c: V, start: f64) -> Option<(f64, Section)> {
+        if !matches!(self.blend, Blend::Round(_)) {
+            return None;
+        }
+        let (t, _) = self.place(c, start)?;
+        Some((t, self.section(t)?))
+    }
+
     /// What the sections of the edge are made from.
     pub fn bed(&self) -> Bed<'_> {
         Bed {
@@ -405,6 +491,7 @@ impl<'a> Side<'a> {
             into: self.into,
             blend: self.blend,
             ball: self.ball,
+            known: &self.known,
         }
     }
 
@@ -452,34 +539,30 @@ impl<'a> Side<'a> {
         Some((t, share))
     }
 
-    /// The faces the contacts of the section at `t` are on. A contact that has
-    /// left its face over an edge without a crease is on the face beyond. Over
-    /// a crease it stays with the face, carried on.
-    fn rests(&self, t: f64) -> Option<[usize; 2]> {
-        let read = self.supports.read;
-        let mut side = self.clone();
-        side.on = side.own.clone();
-        // At an edge that is not quite tight, each face may send the contact to
-        // the other. Either is as good.
-        let mut been = [vec![side.own[0].face], vec![side.own[1].face]];
-        for _ in 0..12 {
-            let s = side.section(t)?;
-            let mut moved = false;
-            for i in 0..2 {
-                let face = side.on[i].face;
-                let next = beyond(read, face, s.q[i], self.edge);
-                if let Some(next) = next.filter(|next| !been[i].contains(next)) {
-                    been[i].push(next);
-                    side.on[i] = self.supports.of(next);
-                    moved = true;
-                    break;
-                }
-            }
-            if !moved {
-                return Some([side.on[0].face, side.on[1].face]);
-            }
-        }
-        None
+    /// The faces the contacts of the section at `t` are on, with the section. A
+    /// contact that has left its face over an edge without a crease is on the
+    /// face beyond. Over a crease it stays with the face, carried on. The search
+    /// goes on from a section close by, as the ball does, or starts at the edge.
+    fn rests(&self, t: f64, from: Option<([usize; 2], Start)>) -> Option<([usize; 2], Start)> {
+        let over = |_: usize, on: &Support, q: V| {
+            beyond(self.supports.read, on.face, q, self.edge).map(|face| self.supports.of(face))
+        };
+        let rolled = from.and_then(|(faces, (_, start))| {
+            let mut on = faces.map(|face| self.supports.of(face));
+            let s = self.bed().found(t, Some(start), &mut on, &over)?;
+            Some((s, on))
+        });
+        let (s, on) = rolled.or_else(|| {
+            let mut on = self.own.clone();
+            let s = self.bed().found(t, None, &mut on, &over)?;
+            Some((s, on))
+        })?;
+        let p = spine(self.curve(), t).0;
+        let start = match self.blend {
+            Blend::Round(_) => [sub(s.c, p); 2],
+            Blend::Bevel(_) => s.q.map(|q| sub(q, p)),
+        };
+        Some((on.map(|on| on.face), (t, start)))
     }
 }
 
@@ -515,12 +598,51 @@ pub(super) struct Stretch<'a> {
     pub range: [f64; 2],
 }
 
+/// A stretch as it is kept: the faces its contacts are on, and its range.
+type Kept = ([usize; 2], [f64; 2]);
+
+/// The stretches of an edge with the sections found on the way.
+type EdgeRead = Option<(Vec<Kept>, Arc<Vec<Start>>)>;
+
 /// An edge in stretches, by the faces the contacts are on. `None` where a
 /// section does not exist: the ball is too large for a face it would rest on.
+/// An edge is read once, whoever asks and whichever of its faces is first.
 pub(super) fn stretches<'a>(
     side: &Side<'a>,
     dec: &mut Decider,
 ) -> Result<Option<Vec<Stretch<'a>>>, Refusal> {
+    let supports = side.supports;
+    let own = side.own.each_ref().map(|on| on.face);
+    let find = |own: [usize; 2]| supports.read_edges.borrow().get(&(side.edge, own)).cloned();
+    let turned = |all: EdgeRead| -> EdgeRead {
+        let (all, known) = all?;
+        let all = all.into_iter().map(|([a, b], range)| ([b, a], range));
+        let known = known.iter().map(|(t, [a, b])| (*t, [*b, *a]));
+        Some((all.collect(), Arc::new(known.collect())))
+    };
+    let found = match find(own).or_else(|| find([own[1], own[0]]).map(turned)) {
+        Some(found) => found,
+        None => {
+            let found = read_edge(side, dec)?;
+            let mut all = supports.read_edges.borrow_mut();
+            all.insert((side.edge, own), found.clone());
+            found
+        }
+    };
+    Ok(found.map(|(all, known)| {
+        let stretch = |(on, range): Kept| Stretch {
+            side: Side {
+                on: on.map(|face| supports.of(face)),
+                known: Arc::clone(&known),
+                ..side.clone()
+            },
+            range,
+        };
+        all.into_iter().map(stretch).collect()
+    }))
+}
+
+fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     let e = &side.supports.read.solid.edges[side.edge];
     let [from, to] = e.range;
     let mut at = e.curve.samples(e.range);
@@ -532,57 +654,59 @@ pub(super) fn stretches<'a>(
     at.sort_by(f64::total_cmp);
     at.dedup();
     dec.charge_work(16 * at.len() as u64)?;
-    let mut out: Vec<Stretch<'a>> = Vec::new();
-    let mut state = None;
-    let mut last = from;
+    let mut out: Vec<Kept> = Vec::new();
+    let mut known: Vec<Start> = Vec::new();
+    // The last reading, and where the stretch it is in starts.
+    let mut last: Option<([usize; 2], Start)> = None;
     let mut start = from;
-    let close = |out: &mut Vec<Stretch<'a>>, on: [usize; 2], range: [f64; 2]| {
-        out.push(Stretch {
-            side: Side {
-                on: on.map(|face| side.supports.of(face)),
-                ..side.clone()
-            },
-            range,
-        });
-    };
     for t in at {
-        let Some(next) = side.rests(t) else {
+        let Some(next) = side.rests(t, last) else {
             return Ok(None);
         };
-        while let Some(own) = state.filter(|own| *own != next) {
+        known.push(next.1);
+        while let Some(own) = last.filter(|own| own.0 != next.0) {
             // The first change after the last reading.
-            let (mut low, mut high) = (last, t);
-            let mut after = next;
-            for _ in 0..60 {
-                let middle = 0.5 * (low + high);
-                if middle <= low || middle >= high {
-                    break;
-                }
+            let (mut low, mut high) = (own, next);
+            while high.1.0 - low.1.0 > 1e-10 * (to - from) {
                 dec.charge_work(16)?;
-                let Some(there) = side.rests(middle) else {
+                let middle = 0.5 * (low.1.0 + high.1.0);
+                let Some(there) = side.rests(middle, Some(low)) else {
                     return Ok(None);
                 };
-                if there == own {
-                    low = middle;
+                if there.0 == own.0 {
+                    low = there;
                 } else {
-                    high = middle;
-                    after = there;
+                    high = there;
                 }
             }
-            close(&mut out, own, [start, high]);
-            start = high;
-            last = high;
-            state = Some(after);
+            known.extend([low.1, high.1]);
+            out.push((own.0, [start, high.1.0]));
+            start = high.1.0;
+            last = Some(high);
             if out.len() > 64 {
                 return Ok(None);
             }
         }
-        state = Some(next);
-        last = t;
+        last = Some(next);
     }
-    let Some(own) = state else { return Ok(None) };
-    close(&mut out, own, [start, to]);
-    Ok(Some(out))
+    let Some((own, _)) = last else {
+        return Ok(None);
+    };
+    out.push((own, [start, to]));
+    // A corner of the edge may be on the border that its contact goes over, but
+    // for the last digits. What is left between the two is no stretch.
+    let short = |range: [f64; 2]| e.curve.length(range) < JOIN;
+    while out.len() > 1
+        && let Some(k) = out.iter().position(|(_, range)| short(*range))
+    {
+        let (_, range) = out.remove(k);
+        if k > 0 {
+            out[k - 1].1[1] = range[1];
+        } else {
+            out[0].1[0] = range[0];
+        }
+    }
+    Ok(Some((out, Arc::new(known))))
 }
 
 /// A strip with its two contact curves, all at the edge's parameter.
@@ -778,24 +902,47 @@ fn fitted(
         }
         Some(out)
     };
+    let stops: Vec<f64> = match &**side.curve() {
+        Curve::Spline(s) => s.breaks(range),
+        _ => (0..=4).map(|k| a + (b - a) * f64::from(k) / 4.0).collect(),
+    };
+    // Derivatives are read this far to one side. Nearer stops are one: a curve
+    // that was followed from its end has the shortest spans there, and what is
+    // read over so little is the last digits. The fit is measured either way.
+    let h = 1e-5 * span;
+    let mut stops = stops;
+    let end = stops.pop().unwrap_or(b);
+    stops.dedup_by(|next, last| *next - *last < 4.0 * h);
+    while stops.len() > 1 && end - stops[stops.len() - 1] < 4.0 * h {
+        stops.pop();
+    }
+    stops.push(end);
     let node = |t: f64| -> Option<Node<10>> {
-        // Read on each side alone: the edge's curve may bend differently
-        // before and after a knot or its own end.
-        let h = 1e-5 * span;
         let m = row(t)?;
-        let side = |h: f64| -> Option<[f64; 10]> {
+        let slope = |h: f64| -> Option<[f64; 10]> {
             let (p, q) = (row(t + h)?, row(t + 2.0 * h)?);
             Some(std::array::from_fn(|k| {
                 (4.0 * p[k] - 3.0 * m[k] - q[k]) / (2.0 * h)
             }))
         };
-        let (before, after) = (side(-h), side(h));
+        // Read on each side alone, as far as the next stop: the edge's curve
+        // may bend differently before and after a knot or its own end.
+        let room = [
+            stops.iter().rev().find(|s| **s < t).map(|s| t - s),
+            stops.iter().find(|s| **s > t).map(|s| s - t),
+        ];
+        let clear = room.map(|room| room.is_none_or(|room| room >= 2.0 * h));
+        let (before, after) = if clear == [false; 2] {
+            let h = 0.5 * room.into_iter().flatten().fold(2.0 * h, f64::min);
+            (slope(-h), slope(h))
+        } else {
+            (
+                clear[0].then(|| slope(-h)).flatten(),
+                clear[1].then(|| slope(h)).flatten(),
+            )
+        };
         let d = [before.or(after)?, after.or(before)?];
         Some(Node { t, p: m, d })
-    };
-    let stops: Vec<f64> = match &**side.curve() {
-        Curve::Spline(s) => s.breaks(range),
-        _ => (0..=4).map(|k| a + (b - a) * f64::from(k) / 4.0).collect(),
     };
     dec.charge_work(5 * SECTION * stops.len() as u64)?;
     let mut nodes = stops
@@ -826,7 +973,8 @@ fn fitted(
                 }
             }
             if off > FIT {
-                more.push(node(0.5 * (pair[0].t + pair[1].t)).ok_or_else(lost)?);
+                let half = 0.5 * (pair[1].t - pair[0].t);
+                more.push(node(pair[0].t + half).ok_or_else(lost)?);
                 kept.pop();
                 kept.extend([false, false]);
                 grown = true;

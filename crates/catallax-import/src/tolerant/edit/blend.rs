@@ -431,7 +431,8 @@ fn waiting(
     out
 }
 
-/// Replaces the chosen edges.
+/// Replaces the chosen edges. Also gives the wedge of each of them in the body
+/// as it was: all that such a step may change.
 pub(crate) fn blend(
     source: &Solid,
     selection: &EdgeSelection,
@@ -439,7 +440,7 @@ pub(crate) fn blend(
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<Solid, Refusal> {
+) -> Result<(Solid, Vec<Wedge>), Refusal> {
     if !(kind.reach() > 0.0 && kind.reach().is_finite()) {
         return Err(refuse(
             kind.code(
@@ -455,6 +456,7 @@ pub(crate) fn blend(
     run_on(source, &mut chosen);
     let wants: Vec<Want> = chosen.iter().map(|c| Want::of(source, *c)).collect();
     let mut whole = Solid::default();
+    let mut wedges = Vec::new();
     for (outer, voids) in lumps {
         let faces = std::iter::once(outer)
             .chain(voids)
@@ -470,18 +472,20 @@ pub(crate) fn blend(
         lump.compact();
         lump.join_edges();
         lump.compact();
-        whole.append(&replace(lump, &wants, kind, step, dec)?);
+        whole.append(&replace(lump, &wants, kind, step, &mut wedges, dec)?);
     }
     whole.touches.extend(&source.touches);
-    Ok(whole)
+    Ok((whole, wedges))
 }
 
-/// Replaces the chosen edges of one lump.
+/// Replaces the chosen edges of one lump, and adds their wedges in it to
+/// `first`.
 fn replace(
     mut lump: Solid,
     wants: &[Want],
     kind: Blend,
     step: &StepId,
+    first: &mut Vec<Wedge>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let loose = lump.tolerance();
@@ -521,13 +525,18 @@ fn replace(
         let before = lump.clone();
         let read = Read::new(&before, dec)?;
         let supports = Supports::new(&read, &kind);
+        if wedges.is_empty() {
+            wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
+            first.extend(wedges.iter().cloned());
+        } else {
+            wedges.extend(wedges_of(&read, &supports, &chosen, kind, dec)?);
+        }
         let wait = waiting(&read, &supports, &chosen, kind);
         if chosen.iter().any(|(e, _)| !wait.contains(e)) {
             chosen.retain(|(e, _)| !wait.contains(e));
         }
         let runs = runs(&read, &supports, &chosen, kind);
         let balls = balls(&read, &supports, &chosen, kind, step);
-        wedges.extend(wedges_of(&read, &supports, &chosen, kind, dec)?);
         for run in &runs {
             dec.charge_work(200 * run.links.len() as u64)?;
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;
@@ -945,11 +954,13 @@ fn wedges_of(
     dec: &mut Decider,
 ) -> Result<Vec<Wedge>, Refusal> {
     let mut out = Vec::new();
-    for (edge, _) in chosen {
+    for (edge, first) in chosen {
         let [(a, _), (b, _)] = read.users[*edge][..] else {
             continue;
         };
-        let Some(side) = Side::new(supports, *edge, [a, b], kind) else {
+        // The first setback is on the chosen face.
+        let faces = if a == *first { [a, b] } else { [b, a] };
+        let Some(side) = Side::new(supports, *edge, faces, kind) else {
             continue;
         };
         if let Some(all) = stretches(&side, dec)? {
@@ -959,22 +970,20 @@ fn wedges_of(
     Ok(out)
 }
 
-/// Refuses a body that is not the source with some of its edges rounded or
-/// bevelled, by what such a step may change: the wedges of the edges alone.
-pub(crate) fn within(
+/// The wedges of the edges a selection names, and of those that run on from
+/// them.
+pub(crate) fn wedges(
     source: &Solid,
     selection: &EdgeSelection,
     kind: Blend,
     ordered: bool,
-    result: &Solid,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<Vec<Wedge>, Refusal> {
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen);
     let read = Read::new(source, dec)?;
     let supports = Supports::new(&read, &kind);
-    let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
-    super::wedge::judge(source, result, &wedges, dec)
+    wedges_of(&read, &supports, &chosen, kind, dec)
 }
 
 /// The corners of exactly three chosen edges, where one ball ends all three

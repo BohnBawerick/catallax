@@ -434,9 +434,9 @@ fn build(
         numerical,
     } = modes;
     if let Some(context) = numerical.as_deref_mut() {
-        // An imported part that is not exact, what is built on one, and a
-        // hole in any body with tolerant entities.
-        if context.tolerant_step(step, bodies, model, angles, dec)? {
+        // An imported part that is not exact, what is built on one, and
+        // steps on any body with tolerant entities.
+        if context.tolerant_step(recipe, step, bodies, model, angles, dec)? {
             return Ok(Value::Numerical);
         }
         // A subtraction or a union of an exact tool with one: a

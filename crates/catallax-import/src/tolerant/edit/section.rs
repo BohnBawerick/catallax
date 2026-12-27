@@ -5,8 +5,8 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::bound::{Gap, gap, same_knots_gap};
 use super::geom::{
-    Bounds, Curve, Foot, Frame, Node, Part, Readings, Spline, Surface, V, add, along, aslant,
-    cross, dist, dot, mid, mul, norm, square_to, sub, unit,
+    Bounds, Curve, Foot, Frame, Node, Part, Spline, Surface, V, add, along, aslant, cross, dist,
+    dot, mid, mul, norm, square_to, sub, unit,
 };
 use super::roots::{bisect, crossings};
 use super::series::ORDER;
@@ -1154,7 +1154,6 @@ fn cover(
 ) -> Result<Found, Refusal> {
     const MOST: usize = 400_000;
     let mut found = Found::default();
-    let mut held = Readings::default();
     let mut searched: std::collections::HashSet<[u64; 4]> = std::collections::HashSet::new();
     let mut stack = over.parts_in(place);
     // Parts whose sides are searched, and what stands for one that keeps within
@@ -1202,7 +1201,7 @@ fn cover(
         // the piece of it that is on the surface itself either leaves by a
         // side of the part, where it is found, or ends at the border, which is
         // an edge of the face there and gave a corner before this search.
-        let near = other.turns_near(middle, reach, foot.signed, foot.normal, &mut held);
+        let near = other.turns_near(middle, reach, foot.signed, foot.normal);
         // Where the middle is a touch from the other surface the part may be one
         // contact, which takes the distance closely.
         let order = if foot.signed.abs() <= TOUCH {
@@ -1347,7 +1346,6 @@ pub(crate) fn lies_in(
     if same_knots_gap(over, other).is_some_and(|gap| gap <= TOUCH) {
         return Ok(true);
     }
-    let mut readings = Readings::default();
     let mut stack = over.parts_in(bounds);
     let mut any = false;
     let mut read = 0;
@@ -1374,7 +1372,7 @@ pub(crate) fn lies_in(
         if far > reach + TOUCH || reach <= LEAST {
             continue;
         }
-        let near = other.turns_near(middle, reach, foot.signed, foot.normal, &mut readings);
+        let near = other.turns_near(middle, reach, foot.signed, foot.normal);
         let gap = gap(over, part, middle, other, foot.uv, &near, ORDER);
         if gap.is_some_and(|gap| gap.range[0] >= -NEAR && gap.range[1] <= NEAR) {
             any |= held == Held::In && !foot.border;

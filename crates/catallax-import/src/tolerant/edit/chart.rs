@@ -36,6 +36,45 @@ struct Row {
     at: Vec<Uv>,
     /// How far the chords leave the piece, in millimetres.
     off: f64,
+    /// The box of each run of [`RUN`] chords.
+    runs: Vec<Box2>,
+}
+
+/// The least and the greatest of each parameter.
+type Box2 = [[f64; 2]; 2];
+
+/// A path that is told this clearly is told as well as any.
+const CLEAR: f64 = 4.0;
+
+/// How many chords one box holds.
+const RUN: usize = 16;
+
+impl Row {
+    fn new(t: Vec<f64>, at: Vec<Uv>, off: f64) -> Self {
+        let mut out = Self {
+            t,
+            at,
+            off,
+            runs: Vec::new(),
+        };
+        out.bound();
+        out
+    }
+    /// Reads the boxes again after a point was moved.
+    fn bound(&mut self) {
+        let chords = self.at.len() - 1;
+        let run = |first: usize| {
+            let last = (first + RUN).min(chords);
+            let mut out = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for p in &self.at[first..=last] {
+                for i in 0..2 {
+                    out[i] = [out[i][0].min(p[i]), out[i][1].max(p[i])];
+                }
+            }
+            out
+        };
+        self.runs = (0..chords).step_by(RUN).map(run).collect();
+    }
 }
 
 /// Where a path crosses a piece: how far along the path, and the sides it
@@ -169,7 +208,7 @@ impl Chart {
                     dist(surface.point(middle), surface.point(at[k - 1])) / 4.0
                 })
                 .fold(0.0, f64::max);
-            out.rows.insert(id, Row { t, at, off });
+            out.rows.insert(id, Row::new(t, at, off));
         }
         out.scale = out.scale.map(|s| if s > 0.0 { s } else { 1.0 });
         out.pieces = pieces
@@ -216,6 +255,7 @@ impl Chart {
                 let k = if end == 0 { 0 } else { row.at.len() - 1 };
                 row.at[k] = uv;
                 row.off = row.off.max(off);
+                row.bound();
             }
         }
     }
@@ -288,13 +328,13 @@ impl Chart {
             };
         }
         // The turns of a row that the path can meet.
-        let shifts = |i: usize, row: &[Uv]| -> Vec<f64> {
+        let shifts = |i: usize, runs: &[Box2]| -> Vec<f64> {
             let Some(period) = self.periods[i] else {
                 return vec![0.0];
             };
             let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-            for p in row {
-                (low, high) = (low.min(p[i]), high.max(p[i]));
+            for run in runs {
+                (low, high) = (low.min(run[i][0]), high.max(run[i][1]));
             }
             let first = ((from[i].min(to[i]) - high) / period).ceil() as i64;
             let last = ((from[i].max(to[i]) - low) / period).floor() as i64;
@@ -312,16 +352,49 @@ impl Chart {
         // either side, and how clearly.
         let mut doubts: Vec<[f64; 3]> = Vec::new();
         let mut found: Vec<(Crossing, f64)> = Vec::new();
-        for (&piece, Row { t, at: row, off }) in &self.rows {
+        let mut points: Vec<[f64; 2]> = Vec::new();
+        for (
+            &piece,
+            Row {
+                t,
+                at: row,
+                off,
+                runs,
+            },
+        ) in &self.rows
+        {
             let reach = 4.0 * off + LAST;
-            for (su, sv) in shifts(0, row)
+            let turned = shifts(1, runs);
+            for (first, su, sv) in shifts(0, runs)
                 .into_iter()
-                .flat_map(|su| shifts(1, row).into_iter().map(move |sv| (su, sv)))
+                .flat_map(|su| turned.iter().map(move |sv| (su, *sv)))
+                .flat_map(|(su, sv)| (0..runs.len()).map(move |run| (run, su, sv)))
             {
-                let points: Vec<[f64; 2]> = row
-                    .iter()
-                    .map(|p| split(flat([p[0] + su, p[1] + sv])))
-                    .collect();
+                // Chords that all keep to one side of the path's line, by
+                // more than makes a path clear, say nothing of it.
+                let part = runs[first];
+                let middle = split(flat([
+                    0.5 * (part[0][0] + part[0][1]) + su,
+                    0.5 * (part[1][0] + part[1][1]) + sv,
+                ]));
+                let half = [0, 1].map(|i| 0.5 * (part[i][1] - part[i][0]) * self.scale[i]);
+                let wide = (half[0] * way[1].abs() + half[1] * way[0].abs()) / whole;
+                if middle[1].abs() - wide > CLEAR * reach * (1.0 + 1e-9) {
+                    continue;
+                }
+                // The run's own points, with the one before and the one after
+                // for where the piece turns back.
+                let end = row.len() - 1;
+                let own = first * RUN..=((first + 1) * RUN).min(end);
+                let from_here = own.start().saturating_sub(1);
+                let to_here = (own.end() + 1).min(end);
+                points.clear();
+                points.extend(
+                    row[from_here..=to_here]
+                        .iter()
+                        .map(|p| split(flat([p[0] + su, p[1] + sv]))),
+                );
+                let points = |k: usize| points[k - from_here];
                 // A point of the piece itself, near one of its chords' ends.
                 let on = |t: f64, near: usize| {
                     let p = self.uv(self.pieces[&piece].point(t), Some(row[near]));
@@ -329,22 +402,29 @@ impl Chart {
                 };
                 // Two parameters between which the piece crosses the path.
                 let mut spans: Vec<([f64; 2], [[f64; 2]; 2], usize)> = Vec::new();
-                for (k, [x, h]) in points.iter().enumerate() {
+                // A point that two runs share is read with the later one.
+                let last = if *own.end() == end {
+                    end
+                } else {
+                    own.end() - 1
+                };
+                for k in *own.start()..=last {
+                    let [x, h] = points(k);
                     // A path near an end, or near where a piece turns back,
                     // is told by too little.
-                    let ends = k == 0 || k + 1 == points.len();
-                    let turns = !ends && (points[k - 1][1] - h) * (points[k + 1][1] - h) > 0.0;
-                    if !(ends || turns) || !(-reach..=whole + reach).contains(x) {
+                    let ends = k == 0 || k == end;
+                    let turns = !ends && (points(k - 1)[1] - h) * (points(k + 1)[1] - h) > 0.0;
+                    if !(ends || turns) || !(-reach..=whole + reach).contains(&x) {
                         continue;
                     }
                     if !exact || ends || h.abs() > reach {
                         let reach = if exact { LAST } else { reach };
-                        doubts.push([*x, reach, h.abs() / reach]);
+                        doubts.push([x, reach, h.abs() / reach]);
                         continue;
                     }
                     // Where the piece itself turns back, and the two crossings
                     // that no chord has if it goes over the path there.
-                    let up = if points[k - 1][1] < *h { 1.0 } else { -1.0 };
+                    let up = if points(k - 1)[1] < h { 1.0 } else { -1.0 };
                     const SHARE: f64 = 0.618_034;
                     let (mut low, mut high) = (t[k - 1], t[k + 1]);
                     let (mut c, mut d) = (high - SHARE * (high - low), low + SHARE * (high - low));
@@ -368,12 +448,13 @@ impl Chart {
                         (d, at_d)
                     };
                     doubts.push([there[0], LAST, there[1].abs() / LAST]);
-                    if (there[1] > 0.0) != (*h > 0.0) && (points[k - 1][1] > 0.0) == (*h > 0.0) {
-                        spans.push(([t[k - 1], top], [points[k - 1], there], k));
-                        spans.push(([top, t[k + 1]], [there, points[k + 1]], k));
+                    if (there[1] > 0.0) != (h > 0.0) && (points(k - 1)[1] > 0.0) == (h > 0.0) {
+                        spans.push(([t[k - 1], top], [points(k - 1), there], k));
+                        spans.push(([top, t[k + 1]], [there, points(k + 1)], k));
                     }
                 }
-                for (k, pair) in points.windows(2).enumerate() {
+                for k in *own.start()..*own.end() {
+                    let pair = [points(k), points(k + 1)];
                     // A chord that keeps to the path says nothing of it over
                     // all its length.
                     let far = pair[0][1].abs().max(pair[1][1].abs());
@@ -490,7 +571,7 @@ impl Chart {
             if best.as_ref().is_none_or(|b| clear > b.0) {
                 best = Some(found);
             }
-            if clear >= 4.0 {
+            if clear >= CLEAR {
                 break;
             }
         }
@@ -559,7 +640,7 @@ impl Chart {
                 .into_iter()
                 .chain(ends(b, a))
                 .max_by(|x, y| long(x).total_cmp(&long(y)))?;
-            let clear = path.clear[i + 1..=j].iter().copied().fold(4.0, f64::min);
+            let clear = path.clear[i + 1..=j].iter().copied().fold(CLEAR, f64::min);
             Some((clear, all[i..=j].to_vec()))
         };
         ways.iter()

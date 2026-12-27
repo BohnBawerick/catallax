@@ -150,6 +150,7 @@ impl numerical_fillet::Context {
     /// reads no such part, or has no construction here.
     pub(super) fn tolerant_step(
         &mut self,
+        recipe: &Recipe,
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,
         model: &Model,
@@ -175,16 +176,23 @@ impl numerical_fillet::Context {
             .inputs()
             .iter()
             .any(|(id, _)| self.edits.contains_key(*id));
-        // The tools of a hole, and any tool against a fitted corner, are cut
-        // by the one Boolean that knows contact and every surface kind.
-        let cut_here = match &step.op {
-            Operation::Hole { target, .. } => self.has(target),
-            Operation::Boolean { kind, target, .. } => {
-                *kind != BooleanKind::Intersect && self.has_fitted_corner(target)
+        // A body with tolerances from the numerical checks is such a solid
+        // too, whatever step made it: a form, a bend, a fitted corner. Only
+        // what follows a numerical fillet has older constructions of its own.
+        let reads_held = step.op.inputs().iter().any(|(id, _)| self.has(id));
+        let older = match &step.op {
+            Operation::Boolean { kind, target, tool } => {
+                *kind != BooleanKind::Intersect
+                    && !self.has(tool)
+                    && !self.has_fitted_corner(target)
+                    && self.continues_fillet(target, recipe)
+            }
+            Operation::Fillet { body, .. } | Operation::Chamfer { body, .. } => {
+                self.continues_fillet(body, recipe)
             }
             _ => false,
         };
-        if !reads_edited && !cut_here {
+        if !reads_edited && (!reads_held || older) {
             return Ok(false);
         }
         self.edited_step(step, bodies, model, angles, dec)

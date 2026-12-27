@@ -14,8 +14,8 @@
 
 use super::boolean::CONTACT;
 use super::geom::{
-    Curve, Frame, Near, Part, Patch, Readings, Surface, Uv, V, dot, norm, normal_cone,
-    piece_halves, piece_hold, sub, turned_patch,
+    Curve, Frame, Near, Part, Patch, Surface, Uv, V, dot, norm, normal_cone, piece_halves,
+    piece_hold, sub, turned_patch,
 };
 use super::series::{self, Net, Series, Vector};
 
@@ -67,7 +67,6 @@ pub(crate) fn whole_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Op
 /// foot of its middle with how far the piece reaches.
 fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
     const MOST: usize = 1024;
-    let mut held = Readings::default();
     let mut stack = vec![piece];
     let (mut most, mut read) = (0.0f64, 0.0f64);
     for _ in 0..MOST {
@@ -80,7 +79,7 @@ fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
         // No more than a tenth above what was read of the piece so far.
         let close = |far: &f64| *far <= 1.1 * read + 1e-9;
         let far = Some(foot.signed.abs() + reach).filter(close).or_else(|| {
-            let near = surface.turns_near(o, reach, foot.signed, foot.normal, &mut held);
+            let near = surface.turns_near(o, reach, foot.signed, foot.normal);
             let row = piece
                 .iter()
                 .map(|c| std::array::from_fn(|i| if i < 3 { c[i] - o[i] * c[3] } else { c[3] }));
@@ -1226,8 +1225,7 @@ mod tests {
                     });
                     let (o, reach, _) = base.hold(part);
                     let foot = other.foot(o, None);
-                    let held = &mut Readings::default();
-                    let near = other.turns_near(o, reach, foot.signed, foot.normal, held);
+                    let near = other.turns_near(o, reach, foot.signed, foot.normal);
                     let found = gap(base, part, o, &other, foot.uv, &near, series::ORDER);
                     let name = format!("kind {k}, off {off}, part {part:?}");
                     let Some(found) = found else {

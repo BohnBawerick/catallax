@@ -452,6 +452,23 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         Kind::Uncharged,
     ),
     ("catallax-step/src/fit.rs", "WEIGHTS", Kind::Uncharged),
+    // A spline's spans in groups, their Bezier pieces and the halves of those, in
+    // binary64. The fill makes no decision and runs no exact arithmetic.
+    (
+        "catallax-shapes/src/binary64/net.rs",
+        "tree",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/binary64/net.rs",
+        "piece",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/binary64/nearest.rs",
+        "halves",
+        Kind::Uncharged,
+    ),
     // Which faces of a body meet at each edge and vertex. Reading the handles
     // makes no decision and runs no arithmetic.
     (

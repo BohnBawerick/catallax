@@ -4,7 +4,7 @@ use super::{
     Axis, Climb, Frame, Jet, Knot, Nearest, UNIT_ROUNDOFF, Uv,
     basis::Row,
     climb,
-    nearest::{Found, Law, Piece, ball, search, shares},
+    nearest::{Found, Kept, Law, Part, Piece, ball, search, shares},
     roundings,
     vector::*,
 };
@@ -41,19 +41,15 @@ pub(super) struct Group {
     pub halves: Option<[usize; 2]>,
     /// The parameters it covers.
     pub part: [[f64; 2]; 2],
-    piece: OnceLock<Piece>,
+    piece: OnceLock<Kept>,
 }
 
 impl Tree {
     /// What a group that has no halves makes of a region: its span, or the part
     /// of it that lies there.
-    pub fn piece(&self, net: &Net, index: usize, region: [[f64; 2]; 2]) -> Option<Piece> {
+    pub fn piece(&self, net: &Net, index: usize, region: [[f64; 2]; 2]) -> Option<Part<'_>> {
         let group = &self.groups[index];
-        let made = |part| Piece {
-            part,
-            degree: net.degree,
-            controls: net.piece(part),
-        };
+        let made = |part| Piece::new(part, net.degree, net.piece(part));
         let part: [[f64; 2]; 2] = std::array::from_fn(|i| {
             let ([from, to], [low, high]) = (group.part[i], region[i]);
             [from.max(low), to.min(high)]
@@ -62,9 +58,9 @@ impl Tree {
             return None;
         }
         Some(if part == group.part {
-            group.piece.get_or_init(|| made(part)).clone()
+            Part::Kept(group.piece.get_or_init(|| Kept::new(made(part))))
         } else {
-            made(part)
+            Part::Loose(made(part))
         })
     }
 }

@@ -807,7 +807,7 @@ struct Cell {
 /// the patch closes on itself in each direction. Read once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Samples {
-    net: std::sync::OnceLock<Box<Net>>,
+    net: std::sync::OnceLock<std::sync::Arc<Net>>,
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
@@ -827,9 +827,9 @@ impl Patch {
     }
     /// The patch as points are worked out on it.
     fn net(&self) -> &Net {
-        self.samples
-            .net
-            .get_or_init(|| Box::new(self.read().expect("a patch checked where it was made")))
+        self.samples.net.get_or_init(|| {
+            std::sync::Arc::new(self.read().expect("a patch checked where it was made"))
+        })
     }
     fn read(&self) -> Option<Net> {
         let controls = self.homogeneous().into_iter().flatten().collect();
@@ -838,7 +838,7 @@ impl Patch {
     /// The patch, if points of it can be worked out.
     pub fn sound(self) -> Option<Self> {
         let net = self.read()?;
-        let _ = self.samples.net.set(Box::new(net));
+        let _ = self.samples.net.set(std::sync::Arc::new(net));
         Some(self)
     }
     pub fn at(&self, uv: Uv) -> (V, V, V) {

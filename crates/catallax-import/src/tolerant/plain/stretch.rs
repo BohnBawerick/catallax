@@ -98,7 +98,11 @@ impl PlainCurve {
             }
             CurveForm::Conic(frame, conic) => {
                 let range = match (within, conic) {
-                    (Some(within), _) => within.map(|t| t * self.rate),
+                    (Some(within), _) => {
+                        // A focal distance below zero counts the other way.
+                        let [a, b] = within.map(|t| t * self.rate);
+                        [a.min(b), a.max(b)]
+                    }
                     (None, Conic::Ellipse(_)) => [0.0, std::f64::consts::TAU],
                     (None, Conic::Hyperbola([a, b])) => {
                         let t = libm::asinh(far / a.abs().min(b.abs())) + 1.0;

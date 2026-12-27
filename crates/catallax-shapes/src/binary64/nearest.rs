@@ -20,7 +20,7 @@
 //! squared distance only grows away from that point ([`Piece::grows_from`]).
 
 use super::{Frame, Jet, Net, Uv, bezier, vector::*};
-use std::{cmp::Ordering, collections::BinaryHeap};
+use std::{cmp::Ordering, collections::BinaryHeap, sync::OnceLock};
 
 /// Newton steps of one climb.
 const STEPS: usize = 40;
@@ -79,13 +79,10 @@ pub fn climb(
             None => uv[i],
         })
     };
-    let mut uv = inside(start);
-    let mut at = jet(uv)?;
-    let mut gap = length(sub(target, at.p));
-    let (mut damping, mut settled) = (0.0_f64, false);
-    for _ in 0..STEPS {
+    // How each direction still pulls toward the target, which are held at a
+    // limit, and how long a move the greatest pull asks for.
+    let pulls = |uv: Uv, at: &Jet| {
         let r = sub(target, at.p);
-        let ([a, c], b) = (at.d.map(|d| dot(d, d)), dot(at.d[0], at.d[1]));
         let mut pull = at.d.map(|d| dot(r, d));
         let held: [bool; 2] = std::array::from_fn(|i| {
             !round[i]
@@ -93,22 +90,29 @@ pub fn climb(
                     (uv[i] <= low && pull[i] < 0.0) || (uv[i] >= high && pull[i] > 0.0)
                 })
         });
+        let mut most = 0.0_f64;
         for i in 0..2 {
+            let square = dot(at.d[i], at.d[i]);
             if held[i] {
                 pull[i] = 0.0;
+            } else if square > 0.0 {
+                most = most.max(pull[i].abs() / square.sqrt());
             }
         }
-        let move_by = |pull: f64, square: f64| {
-            if square > 0.0 {
-                pull.abs() / square.sqrt()
-            } else {
-                0.0
-            }
-        };
-        if move_by(pull[0], a).max(move_by(pull[1], c)) <= stop {
+        (pull, held, most)
+    };
+    let mut uv = inside(start);
+    let mut at = jet(uv)?;
+    let mut gap = length(sub(target, at.p));
+    let (mut pull, mut held, mut most) = pulls(uv, &at);
+    let (mut damping, mut settled) = (0.0_f64, false);
+    for _ in 0..STEPS {
+        if most <= stop {
             settled = true;
             break;
         }
+        let r = sub(target, at.p);
+        let ([a, c], b) = (at.d.map(|d| dot(d, d)), dot(at.d[0], at.d[1]));
         // What the bend of the surface takes from the squares.
         let bent = at.dd.map(|d| dot(r, d));
         let [p, q, s] = [a - bent[0], b - bent[1], c - bent[2]];
@@ -149,12 +153,16 @@ pub fn climb(
         let next = inside([uv[0] + step[0], uv[1] + step[1]]);
         let there = jet(next)?;
         let reached = length(sub(target, there.p));
-        if reached < gap {
+        let after = pulls(next, &there);
+        // Near the foot of a point off the carrier the distance turns so slowly
+        // that rounding hides a move. There the pull tells which place is it.
+        let nearer = reached < gap - stop;
+        let blind = !nearer && reached <= gap + stop;
+        if nearer || blind && after.2 < most {
             (uv, at, gap) = (next, there, reached);
+            (pull, held, most) = after;
             damping = if damping < 1e-3 { 0.0 } else { 0.1 * damping };
-        } else if next.map(f64::to_bits) == uv.map(f64::to_bits)
-            || reached - gap <= stop && damping > 0.0
-        {
+        } else if blind {
             // No nearer than rounding tells.
             settled = true;
             break;
@@ -291,6 +299,42 @@ pub(super) struct Piece {
     pub part: [[f64; 2]; 2],
     pub degree: [usize; 2],
     pub controls: Vec<[f64; 4]>,
+    /// A ball that holds it.
+    ball: (V, f64),
+}
+
+/// A piece with its halves, which one search after another asks for.
+#[derive(Clone, Debug)]
+pub(super) struct Kept {
+    pub piece: Piece,
+    /// How often its span was halved for it.
+    depth: u8,
+    halves: OnceLock<Box<[Kept; 2]>>,
+}
+/// Halvings of a span that are kept. Pieces that small are nearly flat, and a
+/// search seldom needs a smaller one.
+const KEPT: u8 = 8;
+
+impl Kept {
+    pub fn new(piece: Piece) -> Self {
+        Self {
+            piece,
+            depth: 0,
+            halves: OnceLock::new(),
+        }
+    }
+    /// The halves, where they are kept.
+    fn halves(&self) -> Option<&[Self; 2]> {
+        (self.depth < KEPT).then(|| {
+            &**self.halves.get_or_init(|| {
+                Box::new(self.piece.halves().map(|piece| Self {
+                    piece,
+                    depth: self.depth + 1,
+                    halves: OnceLock::new(),
+                }))
+            })
+        })
+    }
 }
 
 /// The shares `C(n, i) C(n, j) / C(2n, i + j)` of a product of two Bernstein
@@ -311,6 +355,14 @@ pub(super) fn shares(n: usize) -> Vec<f64> {
 }
 
 impl Piece {
+    pub fn new(part: [[f64; 2]; 2], degree: [usize; 2], controls: Vec<[f64; 4]>) -> Self {
+        Self {
+            part,
+            degree,
+            ball: ball(&controls),
+            controls,
+        }
+    }
     /// The root of the least ratio of the Bernstein coefficients of a square
     /// form in the controls to those of the squared weight.
     fn least(
@@ -486,10 +538,6 @@ impl Piece {
             _ => first > 0.0 && second > 0.0 && first * second >= mixed * mixed,
         }
     }
-    /// A point no farther than the second number from every point of the piece.
-    fn ball(&self) -> (V, f64) {
-        ball(&self.controls)
-    }
     fn middle(&self) -> Uv {
         self.part.map(|[low, high]| low + 0.5 * (high - low))
     }
@@ -533,6 +581,9 @@ impl Piece {
         let middle = self.middle()[way];
         out[0].part[way][1] = middle;
         out[1].part[way][0] = middle;
+        for half in &mut out {
+            half.ball = ball(&half.controls);
+        }
         out
     }
 }
@@ -557,30 +608,44 @@ pub(super) fn ball<'a>(controls: impl IntoIterator<Item = &'a [f64; 4]> + Clone)
 }
 
 /// A part still to look at.
-enum Part {
+pub(super) enum Part<'a> {
     /// A group of spans of the net's tree.
     Group(usize),
-    Piece(Piece),
+    /// A piece of the tree.
+    Kept(&'a Kept),
+    /// One too small to keep, or cut by the border of the region.
+    Loose(Piece),
+}
+impl Part<'_> {
+    fn piece(&self) -> Option<&Piece> {
+        match self {
+            Self::Group(_) => None,
+            Self::Kept(kept) => Some(&kept.piece),
+            Self::Loose(piece) => Some(piece),
+        }
+    }
 }
 
-struct Waiting {
+struct Waiting<'a> {
     floor: f64,
+    /// How many answers there had been when the best was tried on it.
+    tried: usize,
     /// Parts as near in the order they came, so that every run is the same.
     turn: usize,
-    part: Part,
+    part: Part<'a>,
 }
-impl PartialEq for Waiting {
+impl PartialEq for Waiting<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
-impl Eq for Waiting {}
-impl PartialOrd for Waiting {
+impl Eq for Waiting<'_> {}
+impl PartialOrd for Waiting<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
-impl Ord for Waiting {
+impl Ord for Waiting<'_> {
     /// The least bound is the greatest, for a heap that gives the greatest.
     fn cmp(&self, other: &Self) -> Ordering {
         other
@@ -637,14 +702,18 @@ pub(super) fn search(
         (0..2).all(|i| part[i][0] < region[i][1] && part[i][1] > region[i][0])
     };
     let mut heap = BinaryHeap::new();
-    let mut turn = 0;
-    let mut wait = |heap: &mut BinaryHeap<Waiting>, floor: f64, part: Part| {
-        turn += 1;
-        heap.push(Waiting { floor, turn, part });
-    };
-    wait(&mut heap, round(tree.groups[0].ball), Part::Group(0));
+    let (mut turn, mut answers) = (0, 0);
+    heap.push(Waiting {
+        floor: round(tree.groups[0].ball),
+        tried: 0,
+        turn,
+        part: Part::Group(0),
+    });
     let mut looked = 0;
-    while let Some(Waiting { floor, part, .. }) = heap.pop() {
+    while let Some(Waiting {
+        floor, tried, part, ..
+    }) = heap.pop()
+    {
         if enough(&best, floor) {
             break;
         }
@@ -657,7 +726,18 @@ pub(super) fn search(
                 short: at.gap - floor,
             });
         }
-        let halves = match part {
+        if let Some(piece) = part.piece() {
+            // Neighbours in binary64 have nothing between them.
+            let done = |[low, high]: [f64; 2]| {
+                let middle = low + 0.5 * (high - low);
+                middle <= low || middle >= high
+            };
+            // The best point may have come since the piece did.
+            if piece.part.into_iter().any(done) || tried < answers && settles(&best, piece) {
+                continue;
+            }
+        }
+        let parts = match part {
             Part::Group(index) => match tree.groups[index].halves {
                 Some(halves) => {
                     for half in halves {
@@ -666,45 +746,54 @@ pub(super) fn search(
                         }
                         let floor = floor.max(round(tree.groups[half].ball));
                         if !enough(&best, floor) {
-                            wait(&mut heap, floor, Part::Group(half));
+                            turn += 1;
+                            heap.push(Waiting {
+                                floor,
+                                tried: 0,
+                                turn,
+                                part: Part::Group(half),
+                            });
                         }
                     }
                     continue;
                 }
                 None => [tree.piece(net, index, region), None],
             },
-            Part::Piece(piece) => {
-                // Neighbours in binary64 have nothing between them.
-                let done = |[low, high]: [f64; 2]| {
-                    let middle = low + 0.5 * (high - low);
-                    middle <= low || middle >= high
-                };
-                // The best point may have come since the piece did.
-                if piece.part.into_iter().any(done) || settles(&best, &piece) {
-                    continue;
-                }
-                piece.halves().map(Some)
-            }
+            Part::Kept(kept) => match kept.halves() {
+                Some(halves) => halves.each_ref().map(|half| Some(Part::Kept(half))),
+                None => kept.piece.halves().map(|half| Some(Part::Loose(half))),
+            },
+            Part::Loose(piece) => piece.halves().map(|half| Some(Part::Loose(half))),
         };
-        for piece in halves.into_iter().flatten() {
-            let ball = piece.ball();
-            let mut floor = floor.max(round(ball));
-            if enough(&best, floor) || settles(&best, &piece) {
+        for part in parts.into_iter().flatten() {
+            let piece = part.piece().expect("a piece");
+            let mut floor = floor.max(round(piece.ball));
+            if enough(&best, floor) || settles(&best, piece) {
                 continue;
             }
-            let near = law.floor(&piece, &tree.shares);
-            floor = floor.max(bound(near, law.gap(ball.0) + ball.1));
+            let near = law.floor(piece, &tree.shares);
+            floor = floor.max(bound(near, law.gap(piece.ball.0) + piece.ball.1));
             if enough(&best, floor) {
                 continue;
             }
+            let mut tried = answers;
             if let Some(found) = reach(piece.middle(), best.map(|(at, _)| at.gap))?
                 && best.is_none_or(|(at, _)| found.0.gap < at.gap)
             {
                 best = Some(found);
+                answers += 1;
+                if enough(&best, floor) || settles(&best, piece) {
+                    continue;
+                }
+                tried = answers;
             }
-            if !enough(&best, floor) && !settles(&best, &piece) {
-                wait(&mut heap, floor, Part::Piece(piece));
-            }
+            turn += 1;
+            heap.push(Waiting {
+                floor,
+                tried,
+                turn,
+                part,
+            });
         }
     }
     // Nothing is nearer, at a crease too, where no step says so.

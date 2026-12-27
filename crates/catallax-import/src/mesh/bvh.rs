@@ -169,13 +169,20 @@ impl Bvh {
     }
 
     /// Visits every triangle whose box meets the closed query box, until
-    /// `visit` returns `false`.
-    pub(crate) fn query(&self, query: &([f64; 3], [f64; 3]), mut visit: impl FnMut(u32) -> bool) {
+    /// `visit` returns `false`. Returns how many boxes were held against
+    /// the query on the way, for a caller that charges what it reads.
+    pub(crate) fn query(
+        &self,
+        query: &([f64; 3], [f64; 3]),
+        mut visit: impl FnMut(u32) -> bool,
+    ) -> u64 {
+        let mut held = 0;
         if self.nodes.is_empty() {
-            return;
+            return held;
         }
         let mut stack = vec![0usize];
         while let Some(node) = stack.pop() {
+            held += 1;
             if !overlap(&self.node_box(node), query) {
                 continue;
             }
@@ -186,13 +193,15 @@ impl Bvh {
                 }
                 None => {
                     for &t in self.leaf(node) {
+                        held += 1;
                         if overlap(&self.boxes[t as usize], query) && !visit(t) {
-                            return;
+                            return held;
                         }
                     }
                 }
             }
         }
+        held
     }
 
     /// Best-first search by a rigorous lower bound on squared distance from a

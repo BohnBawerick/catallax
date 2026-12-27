@@ -94,7 +94,7 @@ pub(super) enum Surface64 {
         /// Radius; slope; radius; major and minor; major and minor semi-axis.
         sizes: [f64; 2],
     },
-    Spline(Net),
+    Spline(Box<Net>),
     /// A surface with no kernel form, read through its own evaluator in the
     /// frame that evaluator works in.
     Sampled(SampledSurface),
@@ -461,9 +461,9 @@ fn lift_with(
         })
     };
     let surface = match copies.surface {
-        GapSurface::Carrier(carrier) => Surface64::Spline(net(carrier, &origin, dec)?),
+        GapSurface::Carrier(carrier) => Surface64::Spline(Box::new(net(carrier, &origin, dec)?)),
         GapSurface::Kernel(Surface::BSpline(support)) => {
-            Surface64::Spline(net(support.carrier(), &origin, dec)?)
+            Surface64::Spline(Box::new(net(support.carrier(), &origin, dec)?))
         }
         GapSurface::Kernel(Surface::Plane(plane)) => {
             shift = start;
@@ -676,6 +676,10 @@ impl<const D: usize> Spline<D> {
     }
 }
 
+/// Controls looked over for one unit. Source: a unit is about 75 ns, and
+/// seeing that four numbers are rational and one repeats takes about 5 ns.
+const LOOKED_OVER: u64 = 16;
+
 impl Net {
     /// Whether the surface is a polynomial between its knots.
     pub(super) fn even(&self) -> bool {
@@ -696,11 +700,11 @@ impl Net {
     }
 
     /// The price of what has been rounded so far: four units a control, and
-    /// one for each sixteen looked over, never more than a full net's.
+    /// one for each [`LOOKED_OVER`], never more than a full net's.
     fn owed(&self) -> u64 {
         let all = self.controls.len() as u64;
         self.late.as_ref().map_or(0, |late| {
-            (4 * late.read.load(Ordering::Relaxed) + all / 16).min(4 * all)
+            (4 * late.read.load(Ordering::Relaxed) + all / LOOKED_OVER).min(4 * all)
         })
     }
 
@@ -1505,7 +1509,9 @@ pub(super) fn framed_surface(
         })
     };
     Ok(match surface {
-        Surface::BSpline(support) => Surface64::Spline(net(support.carrier(), origin, dec)?),
+        Surface::BSpline(support) => {
+            Surface64::Spline(Box::new(net(support.carrier(), origin, dec)?))
+        }
         Surface::Plane(plane) => {
             let frame = frame(&plane.normal, &plane.ref_dir, dec)?;
             let point = rational_point(&plane.origin, dec)?;

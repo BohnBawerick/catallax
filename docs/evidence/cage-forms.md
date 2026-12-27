@@ -105,5 +105,5 @@ The one that differs is a real fold: with 48 by 48 cells the triangles find it o
 
 ## Limits
 
-- Cuts, rounds and hollowing of these solids are later steps of 8.9 and are not measured here.
+- Cuts and rounds of these solids are measured on [their own page](rounds-over-many-faces.md). Hollowing them is a later step of 8.9.
 - Where two curved walls lie a thousandth apart, most of the work goes into telling them apart. It grows about two to four times for each ten times thinner.

@@ -538,7 +538,7 @@ pub(crate) fn placed_copy(
     };
     let mut copy = Copy {
         model,
-        map: Some(map),
+        mover: Some(Mover::new(map)),
         origin: Origin::clone,
         surfaces: BTreeMap::new(),
         curves: BTreeMap::new(),

@@ -2137,7 +2137,7 @@ mod tests {
                 sequence: 0,
                 upper: f64::INFINITY,
                 crossed: false,
-            rounding: 0.0,
+                rounding: 0.0,
                 at: None,
             };
             for _ in 0..12 {
@@ -2207,5 +2207,57 @@ mod tests {
             }
         }
         assert!(square > 100, "only {square} pairs had a square way");
+    }
+
+    /// A piece that touches the tip of a cone holds a place that is nearest from
+    /// many sides, so no way counts as leaning there. Once the tip is cut off
+    /// the piece, a way along the axis leans.
+    #[test]
+    fn a_piece_with_a_tip_never_leans() {
+        let q = |n: i64| Rational::from_i64(n);
+        let dec = &mut Decider::default();
+        let mut model = Model::new();
+        let whole = Pose::identity();
+        let sharp = cone(&mut model, q(2), q(0), q(4), &whole).unwrap();
+        let above = Pose::from_rational(Rotation::identity(), RVector3::new(q(0), q(0), q(9)));
+        let ball = sphere(&mut model, q(1), &above).unwrap();
+        let scratch = RefCell::new(None);
+        let sides = [sharp, ball].map(|body| {
+            let sets = (model.edges_of_body(body), model.faces_of_body(body));
+            Side::new(&model, &scratch, (&sets.0, &sets.1), dec).unwrap()
+        });
+        let search = Search {
+            sides: &sides,
+            open: BinaryHeap::new(),
+            sequence: 0,
+            upper: f64::INFINITY,
+            crossed: false,
+            rounding: 0.0,
+            at: None,
+        };
+        let face = |side: usize, flat: bool| {
+            let found = |thing: &Thing| matches!(thing.what, What::Face(_)) && thing.flat == flat;
+            sides[side].things.iter().position(found).unwrap()
+        };
+        let who = [face(0, false), face(1, false)];
+        let slant = sides[0].cells(who[0], None, dec).unwrap();
+        let mut told = [0, 0];
+        for own in slant.iter() {
+            let halves = own.halves(1, dec).unwrap();
+            for (piece, tip) in halves.into_iter().map(|piece| {
+                let tip = piece.corners().iter().any(|p| cell::middle(p)[2] > 3.999);
+                (piece, tip)
+            }) {
+                let pair = Pair {
+                    who,
+                    cells: [Some(piece), None],
+                    inside: [Where::In; 2],
+                    level: 0,
+                };
+                assert_eq!(search.leans(&pair, dec), !tip);
+                told[usize::from(tip)] += 1;
+            }
+        }
+        assert_eq!(told, [4, 4]);
     }
 }

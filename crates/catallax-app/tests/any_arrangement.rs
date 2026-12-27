@@ -762,3 +762,28 @@ fn prisms_on_round_numbers_have_the_gap_of_their_outlines() {
     assert!(clear > 100, "only {clear} pairs are clear");
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// Two lofts whose faces cannot be told from the rest of their patches. Their
+/// edges and caps still give the gap an upper end, and it may not be lost to
+/// pairs of those faces, which can give none.
+#[test]
+fn faces_that_give_no_upper_end_do_not_use_up_the_search() {
+    let loft = include_str!("../../catallax-features/tests/fixtures/m10-smooth-loft.json");
+    let loft: Value = serde_json::from_str(loft).unwrap();
+    let (mut model, body) = evaluated(&loft);
+    let accuracy = Accuracy::default();
+    let bounds = catallax_measure::bounding_box(&model, body, &accuracy, &mut Decider::default());
+    let bounds = bounds.unwrap().value.unwrap();
+    let wide = &(&bounds.max[0] - &bounds.min[0]) + &Rational::one();
+    let zero = Rational::zero;
+    let there = Isometry::translation(RVector3::new(wide, zero(), zero()));
+    let copy = transformed_body(&mut model, body, &there, Clone::clone);
+    let gap = catallax_measure::solid_gap(&model, body, copy, &accuracy, &mut Decider::default());
+    let gap = gap.unwrap().value;
+    let [lo, hi] = [&gap.lo, &gap.hi].map(Rational::to_f64_nearest);
+    eprintln!("lofts one apart: {lo} to {hi}");
+    assert!(
+        lo > 0.0 && lo <= 1.0 + 1e-6 && hi >= 1.0 - 1e-6 && hi < 40.0,
+        "{lo} to {hi}"
+    );
+}

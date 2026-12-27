@@ -8,7 +8,7 @@ points. It is a hole when, taken over its length,
 
 - just inside the radius is free and just outside is material, in every
   direction but a gap of less than half a turn,
-- the middle is free for at least half of the length, and
+- nothing stands inside it for at least half of the length, and
 - past one end the way in is free.
 
 Usage: judge.py FOUND.jsonl [--truth KNOWN.jsonl] [--save KNOWN.jsonl] [--label NAME]
@@ -23,6 +23,7 @@ import json
 import math
 from multiprocessing import Pool
 import signal
+import sys
 
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
@@ -48,7 +49,7 @@ LEVELS = 7
 # How far to each side of the radius to ask, as a share of it. A slot's flats
 # still look round for a little past its end, and less so the nearer this is.
 STEP = 0.005
-SECONDS = 240
+SECONDS = 120
 
 
 def add(a, b, by=1.0):
@@ -186,17 +187,15 @@ def is_hole(wall, state):
 
     low, high = wall['low'], wall['high']
     size = lambda along: abs(wall['radius'] + wall['slope'] * along)
-    held, free = [False] * AROUND, 0
-    for level in range(LEVELS):
-        along = low + (high - low) * (level + 0.5) / LEVELS
+    held = [False] * AROUND
+    levels = [low + (high - low) * (level + 0.5) / LEVELS for level in range(LEVELS)]
+    for along in levels:
         radius = size(along)
         for turn in range(AROUND):
             held[turn] = held[turn] or (
                 state(at(along, radius * (1 - STEP), turn)) == TopAbs_OUT
                 and state(at(along, radius * (1 + STEP), turn)) == TopAbs_IN)
-        inside = [at(along, 0.0, 0)] + [at(along, radius / 2, turn) for turn in range(0, AROUND, 6)]
-        free += all(state(place) == TopAbs_OUT for place in inside)
-    if not any(held) or free * 2 < LEVELS:
+    if not any(held):
         return False
     first = held.index(True)
     gap = longest = 0
@@ -205,6 +204,11 @@ def is_hole(wall, state):
         longest = max(longest, gap)
     # A slot's end leaves half of the places open.
     if longest >= AROUND // 2 - 1:
+        return False
+    free = sum(all(state(at(along, size(along) * share / 20, turn)) == TopAbs_OUT
+                   for share in range(20) for turn in range(0, AROUND, 6))
+               for along in levels)
+    if free * 2 < LEVELS:
         return False
     for along, away in ((low, -1), (high, 1)):
         radius = size(along)
@@ -254,7 +258,9 @@ def beside(cone, other):
         along = dot(off, cone['axis'])
         if math.dist(off, tuple(along * x for x in cone['axis'])) > 1e-2 * scale:
             return False
-        if cone['low'] - 0.05 * scale <= along <= cone['high'] + 0.05 * scale:
+        meets = abs(cone['radius'] + cone['slope'] * along)
+        if (cone['low'] - 0.05 * scale <= along <= cone['high'] + 0.05 * scale
+                and abs(meets - other['radius']) <= 0.05 * scale):
             return True
     return False
 
@@ -318,8 +324,12 @@ def main():
             known = {row['file']: row['holes'] for row in map(json.loads, lines)}
         rows = [row for row in rows if row['file'] in known]
     tasks = [(row, known.get(row['file'])) for row in rows]
+    judged = []
     with Pool(args.jobs, maxtasksperchild=8) as pool:
-        judged = pool.map(judge, tasks, chunksize=1)
+        for row in pool.imap_unordered(judge, tasks):
+            judged.append(row)
+            print(f"{len(judged)} of {len(tasks)}", end='\r', file=sys.stderr, flush=True)
+    judged.sort(key=lambda row: row['file'])
     if args.save:
         with open(args.save, 'w', encoding='utf-8') as out:
             out.writelines(json.dumps({'file': row['file'], 'holes': row['holes']}) + '\n'

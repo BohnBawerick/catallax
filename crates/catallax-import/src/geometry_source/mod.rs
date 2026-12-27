@@ -387,6 +387,7 @@ pub struct RetainedGeometry {
     /// The model this geometry belongs to; its context sets the plane-angle unit.
     body: Option<EntityId>,
 }
+
 impl RetainedGeometry {
     pub(crate) fn identity(&self) -> String {
         let mut identity = format!(
@@ -418,19 +419,22 @@ impl RetainedGeometry {
         &self,
         dec: &mut Decider,
     ) -> Result<crate::tolerant::native::NativeSurface, crate::tolerant::Error> {
-        let degrees = crate::recognize::degree_context(&self.source.graph, self.body)?;
-        let angles = if degrees {
-            AngleUnit::Degrees
-        } else {
-            AngleUnit::Radians
-        };
         crate::tolerant::native::NativeSurface::from_source(
             &self.source,
             self.entity,
             &self.length_mm,
-            angles,
+            self.angles()?,
             dec,
         )
+    }
+    /// The angle unit of its model.
+    pub(crate) fn angles(&self) -> Result<AngleUnit, ImportRefusal> {
+        let degrees = crate::recognize::degree_context(&self.source.graph, self.body)?;
+        Ok(if degrees {
+            AngleUnit::Degrees
+        } else {
+            AngleUnit::Radians
+        })
     }
     pub(crate) fn recognized_curve(&self, dec: &Decider) -> Result<crate::Curve, ImportRefusal> {
         crate::recognize::source_curve(&self.source.graph, self.entity, &self.length_mm, dec)

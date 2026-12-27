@@ -94,22 +94,6 @@ impl Builder<'_> {
             ],
         )
     }
-    fn collapsed_curve(&mut self, name: Param, point: u64) -> Result<u64, Error> {
-        self.add(
-            "B_SPLINE_CURVE_WITH_KNOTS",
-            vec![
-                name,
-                Param::Number("1".into()),
-                references([point, point]),
-                Param::Enum("UNSPECIFIED".into()),
-                boolean(true),
-                Param::Enum("U".into()),
-                Param::List(vec![Param::Number("2".into()); 2]),
-                Param::List(vec![Param::Number("0.".into()), Param::Number("1.".into())]),
-                Param::Enum("UNSPECIFIED".into()),
-            ],
-        )
-    }
     fn oriented(&mut self, edge: u64, forward: bool) -> Result<u64, Error> {
         self.add(
             "ORIENTED_EDGE",
@@ -281,7 +265,14 @@ pub(super) fn rebuild(
                     if let Some(vertex) = boundary.vertex {
                         active_vertices[vertex] = true;
                     }
+                    // An edge has a length above zero (ISO 10303-42, `edge`),
+                    // so the point a surface closes in is no edge of the file.
+                    // The edges beside it meet in its vertex, and a reader
+                    // finds the pole on the surface.
                     for usage in &boundary.edges {
+                        if body.edges[usage.edge].degenerate {
+                            continue;
+                        }
                         active[usage.edge] = true;
                         for vertex in body.edges[usage.edge].vertices {
                             active_vertices[vertex] = true;
@@ -330,10 +321,6 @@ pub(super) fn rebuild(
                             "LINE",
                             vec![text(""), reference_to(origin), reference_to(vector)],
                         )?
-                    }
-                    Curve::BSpline(spline) if edge.degenerate => {
-                        let point = builder.point(&spline.geometry.controls()[0], scale)?;
-                        builder.collapsed_curve(builder.name(&edge.name), point)?
                     }
                     _ => {
                         return Err(invalid(
@@ -408,6 +395,9 @@ pub(super) fn rebuild(
                         let mut uses = Vec::with_capacity(boundary.edges.len());
                         let (before, after) = boundary.edges.split_at(start);
                         for usage in after.iter().chain(before) {
+                            if body.edges[usage.edge].degenerate {
+                                continue;
+                            }
                             let edge = edges[usage.edge].ok_or_else(|| {
                                 invalid(
                                     "import.tolerant-broken-reference",

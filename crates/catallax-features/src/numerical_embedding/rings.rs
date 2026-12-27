@@ -26,14 +26,7 @@ fn ring_band(
     id: EdgeId,
     dec: &mut Decider,
 ) -> Result<Option<super::bands::BandCarrier>, Refusal> {
-    for face in model.faces_of_body(body) {
-        let uses_ring = model.face(face).loops.iter().any(|boundary| {
-            matches!(model.loop_(*boundary), Loop::Coedges(uses)
-                if uses.iter().any(|coedge| model.coedge(*coedge).edge == id))
-        });
-        if !uses_ring {
-            continue;
-        }
+    for &face in model.incidence(body).faces_at_edge(id).unwrap_or_default() {
         if let Some(band) =
             super::bands::band_carrier(model.geom().surface(model.face(face).surface), dec)?
         {

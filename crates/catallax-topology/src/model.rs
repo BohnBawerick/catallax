@@ -11,6 +11,8 @@ use crate::{
     Shell, ShellId, Vertex, VertexId,
 };
 
+mod incidence;
+pub use incidence::BodyIncidence;
 mod journal;
 pub(crate) use journal::TopoRead;
 pub use journal::{Journal, Reads, Relocate, Remap};
@@ -70,6 +72,9 @@ pub struct Model {
     // What has been added since `journal_begin`, while a journal is kept.
     #[transfer(skip)]
     journal: Option<TopoJournal>,
+    // Read from the topology on first use: see [`Model::incidence`].
+    #[transfer(skip)]
+    incidence: incidence::Incidences,
     // What this model and its copies have been asked since `watch`.
     #[transfer(skip)]
     watch: catallax_numbers::Watch<TopoRead>,
@@ -282,19 +287,19 @@ impl Model {
     /// A merge can change a face's first origin without losing this reference.
     pub fn edges_with_name(&self, body: BodyId, name: &EdgeName) -> Vec<EdgeId> {
         let [a, b] = name.between();
-        self.edges_of_body(body).into_iter().filter(|edge| {
-            let mut faces = self.unique_faces(body).filter(|f| {
-                self.face(*f).loops.iter().any(|lp| {
-                    matches!(self.loop_(*lp), Loop::Coedges(cs) if cs.iter().any(|c| self.coedge(*c).edge == *edge))
-                })
-            });
-            let (Some(first), Some(second)) = (faces.next(), faces.next()) else { return false; };
-            if faces.next().is_some() { return false; }
-            let first = self.face_origins(first);
-            let second = self.face_origins(second);
-            let named = |face: &[Origin], saved: &Origin| face.iter().any(|o| saved.names(o));
-            (named(first, a) && named(second, b)) || (named(first, b) && named(second, a))
-        }).collect()
+        let incidence = self.incidence(body);
+        self.edges_of_body(body)
+            .into_iter()
+            .filter(|edge| {
+                let Some(&[first, second]) = incidence.faces_at_edge(*edge) else {
+                    return false;
+                };
+                let first = self.face_origins(first);
+                let second = self.face_origins(second);
+                let named = |face: &[Origin], saved: &Origin| face.iter().any(|o| saved.names(o));
+                (named(first, a) && named(second, b)) || (named(first, b) && named(second, a))
+            })
+            .collect()
     }
 
     /// Construction names retained through edge splitting and maximal merging.
@@ -329,17 +334,9 @@ impl Model {
     /// Names an edge by a retained construction pair still incident on this body.
     /// Without construction history, uses the first origins of its two faces.
     pub fn edge_name(&self, body: BodyId, edge: EdgeId) -> Option<EdgeName> {
-        let mut faces = self.unique_faces(body).filter(|face| {
-            self.face(*face).loops.iter().any(|lp| {
-                matches!(self.loop_(*lp), Loop::Coedges(cs) if cs.iter().any(|c| self.coedge(*c).edge == edge))
-            })
-        });
-        let (Some(a), Some(b)) = (faces.next(), faces.next()) else {
+        let &[a, b] = self.incidence(body).faces_at_edge(edge)? else {
             return None;
         };
-        if faces.next().is_some() {
-            return None;
-        }
         let a = self.face_origins(a);
         let b = self.face_origins(b);
         if let Some(name) = self.edge_constructions(edge).iter().find(|name| {
@@ -353,22 +350,11 @@ impl Model {
 
     /// Names a vertex by the first origins of all incident faces.
     pub fn vertex_name(&self, body: BodyId, vertex: VertexId) -> Option<VertexName> {
-        let origins = self
-            .unique_faces(body)
-            .filter_map(|face| {
-                self.face(face)
-                    .loops
-                    .iter()
-                    .any(|lp| match self.loop_(*lp) {
-                        Loop::Vertex(v) => *v == vertex,
-                        Loop::Coedges(cs) => cs.iter().any(|c| {
-                            let edge = self.edge(self.coedge(*c).edge);
-                            edge.start == Some(vertex) || edge.end == Some(vertex)
-                        }),
-                    })
-                    .then(|| self.face_origins(face).first().cloned())
-                    .flatten()
-            })
+        let incidence = self.incidence(body);
+        let origins = incidence
+            .faces_at_vertex(vertex)?
+            .iter()
+            .filter_map(|face| self.face_origins(*face).first().cloned())
             .collect();
         VertexName::new(origins).ok()
     }
@@ -438,6 +424,8 @@ impl Model {
 
     /// The loop behind a handle.
     pub fn loop_(&self, id: LoopId) -> &Loop {
+        #[cfg(test)]
+        tests::LOOPS_READ.with(|read| read.set(read.get() + 1));
         self.loops.get(id)
     }
 

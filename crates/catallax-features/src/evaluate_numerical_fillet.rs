@@ -1654,14 +1654,11 @@ fn corner_runs(
 /// Whether both faces of an edge are retained rational spline atlases.
 fn spline_faces(model: &Model, body: BodyId, edge: catallax_topology::EdgeId) -> bool {
     let mut faces = 0;
-    for face in model.faces_of_body(body) {
-        let uses_edge = model.face(face).loops.iter().any(|boundary| {
-            matches!(model.loop_(*boundary), catallax_topology::Loop::Coedges(uses)
-                if uses.iter().any(|coedge| model.coedge(*coedge).edge == edge))
-        });
-        if !uses_edge {
-            continue;
-        }
+    for &face in model
+        .incidence(body)
+        .faces_at_edge(edge)
+        .unwrap_or_default()
+    {
         if !matches!(
             model.geom().surface(model.face(face).surface),
             catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_))

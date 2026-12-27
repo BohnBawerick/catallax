@@ -331,7 +331,7 @@ impl<'m> Check<'m> {
             for &g in &solids[1].faces {
                 dec.check_deadline()?;
                 if !self.apart(Place::Face(f), &[f], Place::Face(g), &[g], dec)? {
-                    if !self.no_common_patch(solids, f, g, dec)? {
+                    if !self.no_common_patch(f, g, dec)? {
                         return Ok(Interiors::Open(f, g));
                     }
                     near.insert((f, g));

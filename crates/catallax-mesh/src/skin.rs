@@ -4,12 +4,23 @@
 
 use catallax_import::tolerant::admission::TolerantImport;
 use catallax_numbers::{Decider, Refusal};
-use catallax_topology::{BodyId, FaceId, Model, numerical::NumericalBody};
+use catallax_topology::{
+    BodyId, BodyKind, FaceId, Model,
+    numerical::{NumericalBody, joined_by_edges},
+};
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f64::consts::PI,
+};
+
+use crate::PreviewMesh;
 use crate::float::{
-    DisplayDescription, DisplayOptions, DisplaySurface, describe_numerical_body, describe_readable,
+    DisplayDescription, DisplayOptions, DisplaySurface, describe_readable,
+    describe_readable_numerical,
     evaluate::{Projector, add, cross, dot, norm, scale, sub, unit},
 };
+pub use crate::preview::TolerantSkin;
 
 type Xyz = [f64; 3];
 
@@ -30,6 +41,9 @@ pub struct Skin<F = FaceId> {
     pub faces: Vec<SkinFace<F>>,
     /// The faces that could not.
     pub unread: Vec<F>,
+    /// For each shell, whether it bounds a hollow inside the material. Such a
+    /// shell has no way in from outside.
+    pub hollows: Vec<bool>,
 }
 
 /// One face.
@@ -39,6 +53,12 @@ pub struct SkinFace<F = FaceId> {
     pub face: F,
     /// The cylinder or cone it lies on, whatever form the body keeps it in.
     pub wall: Option<Wall>,
+    /// Index into [`Skin::hollows`].
+    pub shell: usize,
+    /// Whether its normals were looked for. On a tolerant body they can be
+    /// dear, and a face far from any wall goes without:
+    /// [`TolerantSkin::seek`] finds them.
+    pub sought: bool,
     /// Every use of an edge in its boundaries. A seam is there twice.
     pub uses: Vec<SkinUse>,
 }
@@ -52,8 +72,8 @@ pub struct SkinUse {
     /// is to its left.
     pub forward: bool,
     /// The unit normal out of the material at each of the edge's points, in
-    /// the order of those points. Zero where the surface has none, and on a
-    /// face that is neither a wall nor beside one, where it may not be sought.
+    /// the order of those points. Zero where the surface has none or it was not
+    /// looked for.
     pub normals: Vec<Xyz>,
 }
 
@@ -166,32 +186,217 @@ impl Wall {
     }
 }
 
+/// How finely edges are read. Their points are the curves' own at any spacing,
+/// and a body of any size is read whole.
+fn reading() -> DisplayOptions {
+    DisplayOptions {
+        chord_tolerance: 0.05,
+        max_edge_points: usize::MAX,
+    }
+}
+
 /// The boundary of a body in a model, exact or with recorded tolerances. A
 /// face that cannot be read is named and the others stay.
 pub fn skin_body(model: &Model, body: BodyId) -> Result<Skin, Refusal> {
     let mut unread = Vec::new();
-    let description = describe_readable(model, body, &DisplayOptions::default(), &mut unread)?;
+    let description = describe_readable(model, body, &reading(), &mut unread)?;
     let mut skin = from_description(description);
     skin.unread.extend(unread.into_iter().map(|(face, _)| face));
+    // A piece's outer shell comes first, then its hollows.
+    let lumps = model.body(body).lumps.iter().map(|lump| {
+        let shells = model.lump(*lump).shells.iter();
+        shells
+            .map(|shell| model.shell(*shell).faces.clone())
+            .collect()
+    });
+    skin.set_shells(model.body(body).kind == BodyKind::Solid, lumps);
     Ok(skin)
 }
 
-/// The boundary of a numerical body, by its own face keys.
+/// The boundary of a numerical body, by its own face keys. A face that cannot
+/// be read is named and the others stay.
 pub fn skin_numerical_body(body: &NumericalBody) -> Result<Skin<String>, Refusal> {
-    Ok(from_description(describe_numerical_body(
-        body,
-        &DisplayOptions::default(),
-    )?))
+    let mut unread = Vec::new();
+    let description = describe_readable_numerical(body, &reading(), &mut unread)?;
+    let mut skin = from_description(description);
+    skin.unread.extend(unread.into_iter().map(|(face, _)| face));
+    let faces = &body.definition().faces;
+    let name = |shell: Vec<usize>| -> Vec<String> {
+        shell.into_iter().map(|at| faces[at].key.clone()).collect()
+    };
+    let pieces = body.pieces().into_iter();
+    skin.set_shells(
+        body.kind() == BodyKind::Solid,
+        pieces.map(|piece| piece.into_iter().map(name).collect()),
+    );
+    Ok(skin)
 }
 
 /// The boundary of a tolerant body of an opened STEP file, by the names its
 /// faces have there.
-pub fn skin_tolerant_body(
-    import: &TolerantImport,
+///
+/// Its shells are those its edges join, and each is an outer one or a hollow by
+/// where it lies. A file can list separate solids as the hollows of one, which
+/// says that their faces look inwards. Such a shell is turned the right way.
+pub fn skin_tolerant_body<'a>(
+    import: &'a TolerantImport,
     index: usize,
     dec: &mut Decider,
-) -> Result<Skin<String>, Refusal> {
-    crate::preview::tolerant_skin(import, index, dec)
+) -> Result<TolerantSkin<'a>, Refusal> {
+    TolerantSkin::read(import, index, dec)
+}
+
+impl<F: Ord> Skin<F> {
+    /// Takes the shells of each piece of material as the body states them.
+    /// The shells of a sheet enclose nothing.
+    fn set_shells(&mut self, solid: bool, pieces: impl Iterator<Item = Vec<Vec<F>>>) {
+        let mut shell_of = BTreeMap::new();
+        self.hollows.clear();
+        for (place, shell) in pieces.flat_map(|piece| piece.into_iter().enumerate()) {
+            shell_of.extend(shell.into_iter().map(|face| (face, self.hollows.len())));
+            self.hollows.push(solid && place > 0);
+        }
+        for face in &mut self.faces {
+            face.shell = shell_of.get(&face.face).copied().unwrap_or(0);
+        }
+    }
+
+    /// Finds the shells the edges join, and by where each lies whether it is a
+    /// hollow. Returns the shells whose faces the body has looking the wrong
+    /// way, now turned. `mesh` draws the body and is asked only where there is
+    /// more than one shell.
+    pub(crate) fn place_shells<E>(
+        &mut self,
+        mesh: impl FnOnce() -> Result<Option<PreviewMesh<F, E>>, Refusal>,
+    ) -> Result<Vec<bool>, Refusal> {
+        let shells = joined_by_edges(self.faces.len(), |face| {
+            self.faces[face].uses.iter().map(|usage| usage.edge)
+        });
+        self.hollows = vec![false; shells.len()];
+        let mut turned = vec![false; shells.len()];
+        for (shell, faces) in shells.iter().enumerate() {
+            for face in faces {
+                self.faces[*face].shell = shell;
+            }
+        }
+        if shells.len() < 2 {
+            return Ok(turned);
+        }
+        let Some(mesh) = mesh()? else {
+            return Ok(turned);
+        };
+        let shell_of: BTreeMap<&F, usize> = self
+            .faces
+            .iter()
+            .map(|face| (&face.face, face.shell))
+            .collect();
+        let mut drawn: Vec<Vec<[Xyz; 3]>> = vec![Vec::new(); shells.len()];
+        for triangle in &mesh.triangles {
+            if let Some(shell) = shell_of.get(&triangle.face) {
+                drawn[*shell].push(triangle.vertices.map(|at| mesh.positions[at]));
+            }
+        }
+        let solids: Vec<Drawn> = drawn.into_iter().map(Drawn::new).collect();
+        // A shell with a face missing bounds nothing that can be told.
+        let shown: BTreeSet<&F> = (mesh.faces.iter())
+            .filter(|face| !face.triangles.is_empty())
+            .map(|face| &face.face)
+            .collect();
+        let mut whole = vec![true; shells.len()];
+        for (shell, faces) in shells.iter().enumerate() {
+            let mut ends = BTreeMap::new();
+            for usage in faces.iter().flat_map(|face| &self.faces[*face].uses) {
+                *ends.entry(usage.edge).or_insert(0) += 1;
+            }
+            whole[shell] = ends.values().all(|uses| *uses == 2)
+                && faces
+                    .iter()
+                    .all(|face| shown.contains(&self.faces[*face].face));
+        }
+        for shell in 0..shells.len() {
+            if !whole[shell] {
+                continue;
+            }
+            let round = (0..shells.len())
+                .filter(|other| *other != shell && whole[*other])
+                .filter(|other| solids[*other].holds(&solids[shell]))
+                .count();
+            self.hollows[shell] = round % 2 == 1;
+            turned[shell] = (solids[shell].volume < 0.0) != self.hollows[shell];
+        }
+        for face in &mut self.faces {
+            if turned[face.shell] {
+                for normal in face.uses.iter_mut().flat_map(|usage| &mut usage.normals) {
+                    *normal = scale(*normal, -1.0);
+                }
+            }
+        }
+        Ok(turned)
+    }
+}
+
+/// The triangles of one shell.
+struct Drawn {
+    triangles: Vec<[Xyz; 3]>,
+    bounds: [Xyz; 2],
+    /// What it encloses, less than zero where its faces look inwards.
+    volume: f64,
+}
+
+impl Drawn {
+    fn new(triangles: Vec<[Xyz; 3]>) -> Self {
+        let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        for point in triangles.iter().flatten() {
+            for i in 0..3 {
+                bounds[0][i] = bounds[0][i].min(point[i]);
+                bounds[1][i] = bounds[1][i].max(point[i]);
+            }
+        }
+        let from = triangles.first().map_or([0.0; 3], |triangle| triangle[0]);
+        let volume = triangles
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.map(|point| sub(point, from));
+                dot(a, cross(b, c)) / 6.0
+            })
+            .sum();
+        Self {
+            triangles,
+            bounds,
+            volume,
+        }
+    }
+
+    /// Whether another shell lies inside this one: the greater part of a few
+    /// of its places does, since shells may touch.
+    fn holds(&self, other: &Self) -> bool {
+        let count = other.triangles.len();
+        let places = (0..9).map(|i| {
+            let [a, b, c] = other.triangles[(2 * i + 1) * count / 18];
+            scale(add(a, add(b, c)), 1.0 / 3.0)
+        });
+        count > 0 && places.filter(|place| self.winds_round(*place)).count() > 4
+    }
+
+    /// The solid angle of the triangles from a point, as Van Oosterom and
+    /// Strackee (1983) have it: a whole turn inside, none outside.
+    fn winds_round(&self, place: Xyz) -> bool {
+        let [low, high] = self.bounds;
+        if (0..3).any(|i| place[i] < low[i] || place[i] > high[i]) {
+            return false;
+        }
+        let half: f64 = self
+            .triangles
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.map(|point| sub(point, place));
+                let [la, lb, lc] = [a, b, c].map(norm);
+                let across = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+                libm::atan2(dot(a, cross(b, c)), across)
+            })
+            .sum();
+        half.abs() > PI
+    }
 }
 
 fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
@@ -201,6 +406,7 @@ fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
         edges,
         faces: Vec::with_capacity(description.faces.len()),
         unread: Vec::new(),
+        hollows: vec![false],
     };
     for face in description.faces {
         let Some(mut chart) = Projector::new(&face.surface, None) else {
@@ -250,6 +456,8 @@ fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
         skin.faces.push(SkinFace {
             face: face.face,
             wall,
+            shell: 0,
+            sought: true,
             uses,
         });
     }

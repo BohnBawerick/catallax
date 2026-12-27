@@ -24,7 +24,7 @@ fn summary(found: &Recognised) -> Vec<String> {
         lines.push(format!(
             "hole {} through={} depth={:?} mouths={} bottoms={}",
             hole.diameter,
-            hole.through,
+            hole.through == Some(true),
             hole.depth,
             hole.opens_onto.len(),
             hole.bottoms.len()
@@ -43,7 +43,9 @@ fn summary(found: &Recognised) -> Vec<String> {
     for slot in &found.slots {
         lines.push(format!(
             "slot {} x {} through={}",
-            slot.length, slot.width, slot.through
+            slot.length,
+            slot.width,
+            slot.through == Some(true)
         ));
     }
     lines.sort();
@@ -129,7 +131,11 @@ fn ownership(model: &Model, found: &Recognised) -> Vec<String> {
             faces(&hole.faces),
             faces(&hole.opens_onto),
             faces(&hole.bottoms),
-            if hole.through { "through" } else { "blind" }
+            if hole.through == Some(true) {
+                "through"
+            } else {
+                "blind"
+            }
         ));
     }
     for pattern in &found.hole_patterns {
@@ -155,7 +161,11 @@ fn ownership(model: &Model, found: &Recognised) -> Vec<String> {
             "slot flats [{}] ends [{}] {}",
             faces(&slot.flats),
             ends.join(" | "),
-            if slot.through { "through" } else { "blind" }
+            if slot.through == Some(true) {
+                "through"
+            } else {
+                "blind"
+            }
         ));
     }
     lines.sort();
@@ -166,7 +176,7 @@ fn ownership(model: &Model, found: &Recognised) -> Vec<String> {
 fn the_imported_bracket_has_the_features_of_the_built_one() {
     let recipe = Recipe::parse(include_str!("../../../parts/P1-bracket.json")).unwrap();
     let built = evaluate(&recipe, &mut Decider::default()).unwrap();
-    let native = recognise(&built.model, built.result).unwrap();
+    let native = recognise(&built.model, built.result, &Decider::default()).unwrap();
 
     let mut bytes = Vec::new();
     write_step(
@@ -192,7 +202,7 @@ fn the_imported_bracket_has_the_features_of_the_built_one() {
     )
     .unwrap();
     assert_eq!(bodies.len(), 1);
-    let imported = recognise(&model, bodies[0]).unwrap();
+    let imported = recognise(&model, bodies[0], &Decider::default()).unwrap();
 
     assert_eq!(
         summary(&imported),
@@ -250,7 +260,7 @@ fn a_blind_hole_stays_blind_through_a_bare_import() {
         {"id":"drilled","op":"boolean","kind":"subtract","target":"block","tool":"drill"}],
         "result":"drilled"}"#;
     let built = evaluate(&Recipe::parse(text).unwrap(), &mut Decider::default()).unwrap();
-    let native = recognise(&built.model, built.result).unwrap();
+    let native = recognise(&built.model, built.result, &Decider::default()).unwrap();
     let mut bytes = Vec::new();
     write_step(
         &built.model,
@@ -268,7 +278,7 @@ fn a_blind_hole_stays_blind_through_a_bare_import() {
         &StepId::new("imported").unwrap(),
     )
     .unwrap();
-    let imported = recognise(&model, bodies[0]).unwrap();
+    let imported = recognise(&model, bodies[0], &Decider::default()).unwrap();
     let owned = ownership(&model, &imported);
     assert_eq!(owned, ownership(&built.model, &native));
     assert_eq!(

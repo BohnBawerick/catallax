@@ -338,6 +338,11 @@ impl SplineEdge {
         }
     }
 
+    /// The parameter of the curve's point nearest to a place.
+    pub(crate) fn nearest(&self, place: Xyz) -> f64 {
+        nearest_parameter(&mut self.evaluator(), self.breaks(), place)
+    }
+
     pub(crate) fn breaks(&self) -> &[f64] {
         &self.knots[self.degree..=self.points.len()]
     }

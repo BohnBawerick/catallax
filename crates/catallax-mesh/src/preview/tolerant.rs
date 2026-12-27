@@ -32,7 +32,7 @@ use super::{
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
 mod skin;
-pub(crate) use skin::tolerant_skin;
+pub use skin::TolerantSkin;
 
 type P = [f64; 3];
 type Uv = [f64; 2];

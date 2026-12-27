@@ -11,6 +11,14 @@ points. It is a hole when, taken over its length,
 - nothing stands inside it for at least half of the length, and
 - past one end the way in is free.
 
+It goes through when both ways are free. A hole that a groove or another hole
+cuts is one: the way between is free and less than half as long as the wall on
+its two sides. A wall in a sealed hollow is none.
+
+Each hole pairs with one that was reported. What is left over on either side is
+missed or false, or reported twice where it lies on a hole already paired. For
+pairs, what was said of through and depth is checked too.
+
 Usage: judge.py FOUND.jsonl [--truth KNOWN.jsonl] [--save KNOWN.jsonl] [--label NAME]
                 [--out ROWS.jsonl] [--jobs N]
 
@@ -27,7 +35,7 @@ import sys
 
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+from OCP.BRepClass3d import BRepClass3d, BRepClass3d_SolidClassifier
 from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
@@ -42,6 +50,7 @@ from OCP.gp import gp_Cone, gp_Cylinder, gp_Pnt
 # Builds of the bindings name the static casts differently.
 AS_EDGE = getattr(TopoDS, 'Edge_s', None) or TopoDS.Edge
 AS_FACE = getattr(TopoDS, 'Face_s', None) or TopoDS.Face
+OUTER = getattr(BRepClass3d, 'OuterShell_s', None) or BRepClass3d.OuterShell
 IS_POINT = getattr(BRep_Tool, 'Degenerated_s', None) or BRep_Tool.Degenerated
 
 AROUND = 24
@@ -139,7 +148,7 @@ def reach(face, point, axis):
 def places(solid):
     """Where to look: each axis and radius with the stretches of its faces."""
     walls = []
-    for face in explore(solid, TopAbs_FACE):
+    for face in explore(OUTER(solid), TopAbs_FACE):
         found = round_face(AS_FACE(face))
         if not found:
             continue
@@ -176,6 +185,7 @@ def places(solid):
 
 
 def is_hole(wall, state):
+    """Whether a wall is a hole's, and if so whether each end is open."""
     axis = wall['axis']
     x = unit(cross(axis, (1, 0, 0) if abs(axis[0]) < 0.6 else (0, 1, 0)))
     y = cross(axis, x)
@@ -210,12 +220,47 @@ def is_hole(wall, state):
                for along in levels)
     if free * 2 < LEVELS:
         return False
+    ends = []
     for along, away in ((low, -1), (high, 1)):
         radius = size(along)
         ring = [at(along + away * STEP * radius, radius * (1 - STEP), turn) for turn in range(AROUND)]
-        if sum(state(place) == TopAbs_OUT for place in ring) * 2 > AROUND:
-            return True
-    return False
+        ends.append(sum(state(place) == TopAbs_OUT for place in ring) * 2 > AROUND)
+    return ends if any(ends) else False
+
+
+def mended(found, state):
+    """Joins holes on one axis that something cuts across."""
+    whole = []
+    for hole in sorted(found, key=lambda hole: hole['low']):
+        for last in whole:
+            turn = dot(hole['axis'], last['axis'])
+            ends = [add(hole['point'], hole['axis'], hole[end]) for end in ('low', 'high')]
+            spans = [add(end, last['point'], -1.0) for end in ends]
+            along = sorted(dot(span, last['axis']) for span in spans)
+            off = math.dist(spans[0], tuple(dot(spans[0], last['axis']) * x for x in last['axis']))
+            sizes = [abs(wall['radius'] + wall['slope'] * at)
+                     for wall, at in ((hole, hole['low']), (last, dot(spans[0], last['axis'])))]
+            opens = hole['ends'] if turn > 0 else hole['ends'][::-1]
+            for before, (low, high), (first, second) in (
+                    (True, (last['high'], along[0]), (last['ends'][1], opens[0])),
+                    (False, (along[1], last['low']), (opens[1], last['ends'][0]))):
+                gap = high - low
+                clear = all(state(add(last['point'], last['axis'], low + gap * i / 12)) == TopAbs_OUT
+                            for i in range(1, 12)) if gap > 0 else True
+                if (abs(turn) > 1 - 1e-6 and off < 2e-3 * sizes[1] and abs(sizes[0] - sizes[1]) < 2e-3 * sizes[1]
+                        and first and second and -1e-3 * sizes[1] <= gap and clear
+                        and 2 * gap < along[1] - along[0] + last['high'] - last['low']):
+                    if before:
+                        last['high'], last['ends'] = along[1], [last['ends'][0], opens[1]]
+                    else:
+                        last['low'], last['ends'] = along[0], [opens[0], last['ends'][1]]
+                    break
+            else:
+                continue
+            break
+        else:
+            whole.append(hole)
+    return whole
 
 
 def holes(path):
@@ -227,9 +272,12 @@ def holes(path):
             look.Perform(gp_Pnt(*place), 1e-7)
             return look.State()
 
+        here = []
         for wall in places(solid):
-            if is_hole(wall, state):
-                found.append({'solid': index, **wall})
+            ends = is_hole(wall, state)
+            if ends:
+                here.append({'solid': index, **wall, 'ends': ends})
+        found.extend(mended(here, state))
     # A cone beside a cylinder is that hole's countersink or point.
     kept = []
     for hole in found:
@@ -237,7 +285,12 @@ def holes(path):
                    and abs(other['slope']) < abs(hole['slope']) - 1e-6
                    and beside(hole, other)]
         blind = abs(hole['slope']) >= 1 - 1e-3 and not opens_both(hole)
-        if not steeper and not blind:
+        narrow = min(abs(hole['radius'] + hole['slope'] * hole[end]) for end in ('low', 'high'))
+        # But a slender one half as long as it is wide, or longer, is a taper.
+        taper = abs(hole['slope']) < 0.414 and hole['high'] - hole['low'] >= narrow
+        if taper or not steeper and not blind:
+            hole['through'] = all(hole.pop('ends'))
+            hole['depth'] = hole['high'] - hole['low']
             kept.append(hole)
     return kept
 
@@ -298,13 +351,34 @@ def judge(task):
     for body in row['bodies']:
         for hole in body.get('holes', []):
             told.append({**hole, 'kind': body['kind']})
-    pairs = [[matches(hole, other) for other in told] for hole in true]
+    pairs, left = [], list(range(len(told)))
+    missed = []
+    for hole in true:
+        fits = [i for i in left if matches(hole, told[i])]
+        if not fits:
+            missed.append(hole)
+            continue
+        # Of two on one axis, the one that says the same of itself.
+        best = min(fits, key=lambda i: (disagrees(hole, told[i], 'through'), disagrees(hole, told[i], 'depth')))
+        left.remove(best)
+        pairs.append((hole, told[best]))
+    twice = [i for i in left if any(matches(hole, told[i]) for hole in true)]
     return {
-        **out, 'holes': true, 'judged': len(true), 'told': len(told),
-        'found': sum(any(line) for line in pairs),
-        'missed': [hole for hole, line in zip(true, pairs) if not any(line)],
-        'false': [other for i, other in enumerate(told) if not any(line[i] for line in pairs)],
+        **out, 'holes': true, 'judged': len(true), 'told': len(told), 'found': len(pairs),
+        'missed': missed,
+        'false': [told[i] for i in left if i not in twice],
+        'twice': [told[i] for i in twice],
+        'wrong_through': [pair for pair in pairs if disagrees(*pair, 'through')],
+        'wrong_depth': [pair for pair in pairs if disagrees(*pair, 'depth')],
     }
+
+
+def disagrees(hole, other, what):
+    """Whether both say something of a hole and not the same."""
+    a, b = hole.get(what), other.get(what)
+    if a is None or b is None:
+        return False
+    return a != b if what == 'through' else abs(a - b) > 1e-2 * max(other['diameter'], abs(b))
 
 
 def main():
@@ -347,6 +421,11 @@ def main():
         'found': sum(row['found'] for row in counted),
         'missed': sum(len(row['missed']) for row in counted),
         'false': sum(len(row['false']) for row in counted),
+        'twice': sum(len(row['twice']) for row in counted),
+        'wrong_through': sum(len(row['wrong_through']) for row in counted),
+        'wrong_depth': sum(len(row['wrong_depth']) for row in counted),
+        'depths_told': sum(sum(hole.get('depth') is not None for body in row.get('bodies', [])
+                               for hole in body.get('holes', [])) for row in rows),
     }))
 
 

@@ -18,6 +18,7 @@ pub mod trim;
 
 use evaluate::{Projector, align, anchor, describe, finite, point, positive, sub};
 pub use numerical::describe_numerical_body;
+pub(crate) use numerical::describe_readable_numerical;
 
 type Xyz = [f64; 3];
 type Uv = [f64; 2];

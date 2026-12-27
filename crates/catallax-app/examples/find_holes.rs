@@ -66,10 +66,10 @@ fn main() {
                     let (mut found, work) =
                         with_operation_budget(TARGET_BUILD_WORK, || match opened.body(index) {
                             Some(BodyView::Certified { model, body }) => {
-                                listed("exact", recognise(model, body))
+                                listed("exact", recognise(model, body, &Decider::default()))
                             }
                             Some(BodyView::Numerical(body)) => {
-                                listed("numerical", recognise_numerical(body))
+                                listed("numerical", recognise_numerical(body, &Decider::default()))
                             }
                             Some(BodyView::Tolerant { import, body }) => listed(
                                 "tolerant",

@@ -260,6 +260,27 @@ impl Path {
         }
     }
 
+    /// A spline read by where the edge's vertices lie on it, not by the
+    /// parameters recorded for its trim.
+    fn between(curve: &Curve, same: bool, ends: [P; 2], closed: bool) -> Option<Self> {
+        let Curve::BSpline(spline) = curve else {
+            return None;
+        };
+        let curve = SplineEdge::step(&spline.geometry)?;
+        let breaks = curve.breaks();
+        let turn = breaks[breaks.len() - 1] - breaks[0];
+        let [first, mut last] = ends.map(|end| curve.nearest(end));
+        // One that runs over the start of a closed curve comes out backwards.
+        if closed {
+            last = if same { first + turn } else { first - turn };
+        } else if same && last < first {
+            last += turn;
+        } else if !same && last > first {
+            last -= turn;
+        }
+        Some(Self::Spline(curve, [first, last]))
+    }
+
     /// Points from one end to the other, each with its fraction of the way.
     fn row(&self) -> Vec<(f64, P)> {
         let share = |count: usize| (0..=count).map(move |i| i as f64 / count as f64);
@@ -337,25 +358,34 @@ impl Reader<'_> {
             Curve::Retained(source) => source.plain_curve(dec),
             curve => Some(curve.clone()),
         };
-        let read = plain
-            .and_then(|curve| Path::of(&curve, same, ends, trim))
-            .map(|path| path.row());
-        // One that does not run between its vertices may have been read
-        // wrongly. The native carrier is asked, and has the last word if it
-        // has one.
-        let slack = 0.01 + edge.tolerance_mm().to_f64_nearest();
+        // One that does not run between its vertices was read wrongly.
+        let recorded = body.vertices();
+        let slack = edge
+            .vertices
+            .map(|vertex| recorded[vertex].tolerance_mm().to_f64_nearest())
+            .into_iter()
+            .fold(edge.tolerance_mm().to_f64_nearest(), f64::max)
+            + 0.01;
         let away = |at: P, end: P| norm(sub(at, end)) > slack;
         let closed = edge.vertices[0] == edge.vertices[1];
-        let sound = read.as_ref().is_some_and(|row| {
+        let sound = |row: &Vec<(f64, P)>| {
             !away(row[0].1, ends[0])
                 && !away(row[row.len() - 1].1, ends[1])
-                && (!closed || row.iter().any(|(_, at)| away(*at, ends[0])))
-        });
-        match read {
-            Some(row) if sound => Ok(row),
-            Some(row) => Ok(optional(self.carried(edge, trim, dec))?.unwrap_or(row)),
-            None => self.carried(edge, trim, dec),
+                && (!closed || row.iter().any(|(_, at)| norm(sub(*at, row[0].1)) > 0.0))
+        };
+        if let Some(curve) = plain {
+            let read = Path::of(&curve, same, ends, trim)
+                .map(|path| path.row())
+                .filter(sound)
+                .or_else(|| {
+                    let path = Path::between(&curve, same, ends, closed)?;
+                    Some(path.row()).filter(sound)
+                });
+            if let Some(row) = read {
+                return Ok(row);
+            }
         }
+        self.carried(edge, trim, dec)
     }
 
     /// An edge's points from its native carrier.
@@ -493,87 +523,164 @@ fn uses(
     Ok((uses, reach))
 }
 
-/// The boundary of a body for [`crate::skin`]: the points of its edges, and
-/// the surfaces' own normals there.
-pub(crate) fn tolerant_skin(
-    import: &TolerantImport,
-    index: usize,
-    dec: &mut Decider,
-) -> Result<Skin<String>, Refusal> {
-    let body = import
-        .bodies()
-        .get(index)
-        .ok_or_else(|| failure("body index is out of range"))?
-        .definition();
-    let (first_trim, face_trims) = body_trims(import, body.name());
-    let mut reader = Reader {
-        import,
-        index,
-        compiled: false,
-    };
-    let mut rows = Vec::with_capacity(body.edges().len());
-    for (index, edge) in body.edges().iter().enumerate() {
-        let trim = first_trim.get(edge.name.as_str()).copied();
-        rows.push(optional(reader.row(body, index, trim, dec))?.unwrap_or_default());
-    }
-    let mut skin = Skin {
-        origin: [0.0; 3],
-        edges: rows
+/// The boundary of a tolerant body, with what it takes to look for the normals
+/// it does without.
+pub struct TolerantSkin<'a> {
+    /// The boundary itself.
+    pub skin: Skin<String>,
+    body: &'a TolerantBody,
+    trims: FaceTrims<'a>,
+    /// Points along each edge, with the fraction of the way each is at.
+    rows: Vec<Vec<(f64, P)>>,
+    /// For each face of the skin, its place in the body, its surface and how
+    /// far off that its edges may lie.
+    sides: Vec<(&'a TolerantFace, Side, f64)>,
+}
+
+impl<'a> TolerantSkin<'a> {
+    pub(crate) fn read(
+        import: &'a TolerantImport,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let body = import
+            .bodies()
+            .get(index)
+            .ok_or_else(|| failure("body index is out of range"))?
+            .definition();
+        let (first_trim, trims) = body_trims(import, body.name());
+        let mut reader = Reader {
+            import,
+            index,
+            compiled: false,
+        };
+        let mut rows = Vec::with_capacity(body.edges().len());
+        for (index, edge) in body.edges().iter().enumerate() {
+            let trim = first_trim.get(edge.name.as_str()).copied();
+            rows.push(optional(reader.row(body, index, trim, dec))?.unwrap_or_default());
+        }
+        let edges = rows
             .iter()
-            .map(|row| row.iter().map(|(_, point)| *point).collect())
-            .collect(),
-        faces: Vec::new(),
-        unread: Vec::new(),
-    };
-    let faces: Vec<&TolerantFace> = body
-        .shells()
-        .iter()
-        .flat_map(|shell| &shell.faces)
-        .collect();
-    let edges = |face: &TolerantFace| -> Vec<usize> {
-        let boundaries = face.loops.iter();
-        boundaries
-            .flat_map(|boundary| &boundary.edges)
-            .map(|usage| usage.edge)
-            .collect()
-    };
-    let mut sides = Vec::with_capacity(faces.len());
-    let mut beside_wall = vec![false; rows.len()];
-    for face in &faces {
-        let recorded = recorded_tolerance(body, face);
-        let side = optional(reader.side(face, &face_trims, recorded, dec))?;
-        if side.as_ref().is_some_and(|side| side.round) {
-            for edge in edges(face) {
-                beside_wall[edge] = true;
+            .map(|row| row.iter().map(|(_, at)| *at).collect());
+        let mut read = Self {
+            skin: Skin {
+                origin: [0.0; 3],
+                edges: edges.collect(),
+                faces: Vec::new(),
+                unread: Vec::new(),
+                hollows: Vec::new(),
+            },
+            body,
+            trims,
+            rows,
+            sides: Vec::new(),
+        };
+        let faces = body.shells().iter().flat_map(|shell| &shell.faces);
+        let mut found = Vec::new();
+        let mut beside_wall = vec![false; read.rows.len()];
+        for face in faces {
+            let recorded = recorded_tolerance(body, face);
+            let side = optional(reader.side(face, &read.trims, recorded, dec))?;
+            let Some(side) = side else {
+                read.skin.unread.push(face.name.clone());
+                continue;
+            };
+            if side.round {
+                for edge in edges_of(face) {
+                    beside_wall[edge] = true;
+                }
+            }
+            found.push((face, side, 0.01 + recorded));
+        }
+        for (face, side, slack) in found {
+            // Finding a point on a spline is dear. A round wall and the faces
+            // beside one always need it; another face waits to be asked for.
+            let sought =
+                matches!(side.form, Form::Plain(_)) || edges_of(face).any(|edge| beside_wall[edge]);
+            match optional(read.face(face, &side, sought, slack, dec))? {
+                Some(skin_face) => {
+                    read.skin.faces.push(skin_face);
+                    read.sides.push((face, side, slack));
+                }
+                None => read.skin.unread.push(face.name.clone()),
             }
         }
-        sides.push(side.map(|side| (side, 0.01 + recorded)));
-    }
-    for (face, side) in faces.into_iter().zip(sides) {
-        let read = |dec: &mut Decider| -> Result<Option<SkinFace<String>>, Refusal> {
-            let Some((side, slack)) = side else {
-                return Ok(None);
+        let mesh = |edges: &[Vec<P>], dec: &mut Decider| {
+            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            for at in edges.iter().flatten() {
+                for i in 0..3 {
+                    bounds[0][i] = bounds[0][i].min(at[i]);
+                    bounds[1][i] = bounds[1][i].max(at[i]);
+                }
+            }
+            // Coarse: it only tells inside from outside.
+            let chord = norm(sub(bounds[1], bounds[0])) / 200.0;
+            let options = PreviewOptions {
+                chord_tolerance: Rational::parse(&format!("{:.9}", chord.max(1e-6)))
+                    .map_err(|_| failure("the body has no size"))?,
+                angular_deviation: None,
+                ..PreviewOptions::default()
             };
-            // Finding a point on a spline is dear, and only a round wall and
-            // the faces beside one are ever asked for their normals.
-            let asked = matches!(side.form, Form::Plain(_))
-                || edges(face).into_iter().any(|edge| beside_wall[edge]);
-            let (uses, reach) = uses(body, face, &side, (&rows, &face_trims), (asked, slack), dec)?;
-            let wall = match &side.form {
-                Form::Plain(plain) => plain.wall(),
-                _ if side.round => fitted(&skin.edges, &uses, side.inner(reach, dec)?),
-                _ => None,
-            };
-            Ok(Some(SkinFace {
-                face: face.name.clone(),
-                wall,
-                uses,
-            }))
+            optional(preview_tolerant_body(import, index, &options, dec))
         };
-        match optional(read(dec))?.flatten() {
-            Some(read) => skin.faces.push(read),
-            None => skin.unread.push(face.name.clone()),
+        let edges = read.skin.edges.clone();
+        let turned = read.skin.place_shells(|| mesh(&edges, dec))?;
+        for (face, (_, side, _)) in read.skin.faces.iter().zip(&mut read.sides) {
+            if turned[face.shell] {
+                side.turn = -side.turn;
+            }
         }
+        Ok(read)
     }
-    Ok(skin)
+
+    fn face(
+        &self,
+        face: &TolerantFace,
+        side: &Side,
+        sought: bool,
+        slack: f64,
+        dec: &mut Decider,
+    ) -> Result<SkinFace<String>, Refusal> {
+        let given = (self.rows.as_slice(), &self.trims);
+        let (uses, reach) = uses(self.body, face, side, given, (sought, slack), dec)?;
+        let wall = match &side.form {
+            Form::Plain(plain) => plain.wall(),
+            _ if side.round => fitted(&self.skin.edges, &uses, side.inner(reach, dec)?),
+            _ => None,
+        };
+        Ok(SkinFace {
+            face: face.name.clone(),
+            wall,
+            shell: 0,
+            sought,
+            uses,
+        })
+    }
+
+    /// Looks for the normals of faces that went without. One that cannot be
+    /// read is named in [`Skin::unread`] and keeps its place.
+    pub fn seek(
+        &mut self,
+        faces: impl IntoIterator<Item = usize>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        for index in faces {
+            let (face, side, slack) = &self.sides[index];
+            let read = optional(self.face(face, side, true, *slack, dec))?;
+            let place = &mut self.skin.faces[index];
+            place.sought = true;
+            match read {
+                Some(read) => place.uses = read.uses,
+                None => self.skin.unread.push(place.face.clone()),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn edges_of(face: &TolerantFace) -> impl Iterator<Item = usize> + '_ {
+    let boundaries = face.loops.iter();
+    boundaries
+        .flat_map(|boundary| &boundary.edges)
+        .map(|usage| usage.edge)
 }

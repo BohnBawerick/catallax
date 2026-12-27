@@ -512,7 +512,8 @@ pub fn overlap_volume(
 /// both sides. The bound belongs to the faces that have it, so solids that
 /// touch where every face is exact are in contact as any others are. Where a
 /// face with a bound is among those that meet, contact holds to within that
-/// bound and carries the [`CONTACT_WITHIN`] mark. A clash needs a ball inside
+/// bound and carries the [`CONTACT_WITHIN`] mark. Planes merged below the
+/// modelling tolerance leave no such doubt: the merged solid is the one meant. A clash needs a ball inside
 /// both solids larger than the bounds. Any other pair refuses
 /// `app.relation-construction-bound`. A tolerance a part's faces, edges or
 /// corners store counts as such a bound.
@@ -747,7 +748,10 @@ impl Slack {
             let faces = model.faces_of_body(body);
             let mut loose = Rational::zero();
             for mark in model.body(body).marks.iter() {
-                if mark.kind == catallax_numbers::BoundKind::Value || mark.bound.is_zero() {
+                if mark.kind == catallax_numbers::BoundKind::Value
+                    || mark.bound.is_zero()
+                    || defines(mark)
+                {
                     continue;
                 }
                 let what = format!(
@@ -798,6 +802,14 @@ impl Slack {
         }
         bounds
     }
+}
+
+/// Whether a mark tells how a solid came to be defined, not how far it lies
+/// from its definition. A Boolean takes two planes nearer than the modelling
+/// tolerance for one plane, as where a face was drawn flush by hand. The solid
+/// it makes is the one the model means from then on.
+fn defines(mark: &catallax_numbers::Mark) -> bool {
+    mark.code == catallax_boolean::SUB_TOLERANCE_MERGE
 }
 
 /// The measured distance of a fitted carrier from its definition.
@@ -996,6 +1008,11 @@ pub fn contact_faces(
         {
             marks = catallax_topology::without_fit_mark(&marks);
         }
+        let mut kept = MarkLog::new();
+        for mark in marks.iter().filter(|&mark| !defines(mark)) {
+            kept.push(mark.clone());
+        }
+        let marks = kept;
         Ok(Answer::with_marks(
             ContactFaces {
                 model: scratch,

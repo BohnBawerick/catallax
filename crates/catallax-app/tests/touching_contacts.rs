@@ -2,11 +2,11 @@
 //! rest of them looks like. Each arrangement is asked where it touches, a
 //! little apart and a little too deep, so a touch is never read as either and
 //! an overlap somewhere else is still found.
-use catallax_app::queries::{BodyRelation, CONTACT_WITHIN, body_relation};
-use catallax_boolean::{BoolOp, boolean};
+use catallax_app::queries::{BodyRelation, CONTACT_WITHIN, body_relation, contact_faces};
+use catallax_boolean::{BoolOp, SUB_TOLERANCE_MERGE, boolean};
 use catallax_features::{Built, evaluate};
 use catallax_measure::Accuracy;
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_numbers::{Decider, MarkLog, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
 use catallax_topology::{
@@ -372,10 +372,12 @@ fn step(id: &str, kind: &str, target: &str, tool: &str) -> Value {
 /// A bearing block with a through bore, four tapped holes and a rounded top
 /// front edge, and a round cover with a bore and four clearance holes on its
 /// front face. The cover reaches over the rounded edge.
-fn bearing() -> (Built, BodyId, BodyId) {
+///
+/// The tower's front face stands at `front`, which should be -30.
+fn bearing(front: &str) -> (Built, BodyId, BodyId) {
     let mut steps = vec![
         piece("base", ["100", "60", "15"], ["-50", "-30", "0"]),
-        piece("tower", ["60", "60", "55"], ["-30", "-30", "15"]),
+        piece("tower", ["60", "60", "55"], ["-30", front, "15"]),
         step("body", "union", "base", "tower"),
         bar("bore", "23.5", "60", ["0", "-30", "42.5"]),
         step("block", "subtract", "body", "bore"),
@@ -422,7 +424,7 @@ fn bearing() -> (Built, BodyId, BodyId) {
 
 #[test]
 fn a_cover_on_a_bearing_block_touches_it() {
-    let (mut built, body, cover) = bearing();
+    let (mut built, body, cover) = bearing("-30");
     let model = &mut built.model;
     let about = |degrees| turn(["0", "0", "42.5"], ["0", "1", "0"], degrees);
     let mut wrong = Vec::new();
@@ -465,6 +467,56 @@ fn a_cover_on_a_bearing_block_touches_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A tower drawn by hand on its base is flush only to a few digits. The two
+/// front faces are one plane all the same, and the cover touches it.
+#[test]
+fn a_cover_on_a_face_drawn_flush_by_hand_touches_it() {
+    let (built, body, cover) = bearing("-29.9999999995");
+    let model = &built.model;
+    let merged = |marks: &MarkLog| marks.iter().any(|m| m.code == SUB_TOLERANCE_MERGE);
+    assert!(merged(&model.body(body).marks));
+    let mut dec = Decider::default();
+    let answer = body_relation(model, body, cover, &Accuracy::default(), &mut dec).unwrap();
+    assert!(matches!(answer.value, BodyRelation::Contact));
+    assert!(answer.marks.iter().all(|m| m.code != CONTACT_WITHIN));
+    let faces = contact_faces(model, body, cover, &mut dec).unwrap();
+    assert!(!faces.value.first.is_empty() && faces.marks.is_empty());
+}
+
+/// A shaft with a round on its rim in a bore of its size with a round on its
+/// own. The two rounds touch along the circle where both begin.
+#[test]
+fn a_rounded_shaft_in_a_rounded_bore_touches_it() {
+    let wall = |step: &str| json!({"step": step, "role": {"side": {"segment": "wall"}}});
+    let end = |step: &str| json!({"step": step, "role": "end"});
+    let round = |id: &str, body: &str, between: [Value; 2]| {
+        json!({"id": id, "op": "fillet", "body": body, "radius": "1",
+            "edges": [{"between": between}]})
+    };
+    let bar = |id: &str, length: &str, low: &str| {
+        json!({"id": id, "op": "cylinder", "radius": "10", "height": length,
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", low]}})
+    };
+    let steps = vec![
+        piece("solid", ["60", "60", "20"], ["-30", "-30", "-20"]),
+        bar("hole", "20", "-20"),
+        step("open", "subtract", "solid", "hole"),
+        round("plate", "open", [end("solid"), wall("hole")]),
+        bar("bar", "30", "-30"),
+        round("shaft", "bar", [end("bar"), wall("bar")]),
+    ];
+    let recipe = json!({"format": "catallax-recipe/3", "name": "shaft", "steps": steps,
+        "result": "plate"});
+    let mut built = part(&recipe.to_string());
+    let [plate, shaft] = ["plate", "shaft"].map(|id| built.bodies[&StepId::new(id).unwrap()]);
+    let (got, work, _) = relation(&built.model, plate, shaft);
+    assert_eq!(got, Ok(Touch));
+    assert!(work < 400_000, "{work}");
+    let aside = slide(["1/10", "0", "0"]);
+    let aside = transformed_body(&mut built.model, shaft, &aside, Clone::clone);
+    assert_eq!(relation(&built.model, plate, aside).0, Ok(Overlap));
 }
 
 fn part(text: &str) -> Built {

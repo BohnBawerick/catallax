@@ -1209,6 +1209,8 @@ impl Level<'_> {
         build.past()?;
         build.settle();
         build.neighbours();
+        build.joined();
+        for (i, v) in build.out.vertices.iter().enumerate() { if !self.read.bounds.grown(3.0 * self.by.abs()).holds(v.p) { eprintln!("XPROBE far vertex {i} {v:?}"); for (k, e) in build.out.edges.iter().enumerate() { if e.ends.contains(&i) { eprintln!("XPROBE   edge {k} {:?} {:?} {:?} {}", e.range, e.curve.point(e.range[0]), e.curve.point(e.range[1]), format!("{:?}", e.curve).chars().take(700).collect::<String>()); } } } } // XPROBE
         build.out.measure(&|_| true, dec)?;
         Ok(build)
     }
@@ -1418,7 +1420,7 @@ impl Build<'_> {
             ..skin::SkinOptions::default()
         };
         let moved =
-            skin::move_skin(&skin, self.by, options, dec).map_err(|refusal| match refusal {
+            skin::move_skin(&skin, self.by, options, dec).map_err(|e| { eprintln!("XPROBE skin {faces:?} {} edges {:?}", format!("{e:?}").chars().take(200).collect::<String>(), skin.edges.iter().map(|e| (e.range, e.curve.degree, e.curve.controls.len(), e.curve.controls[0], *e.curve.controls.last().unwrap())).collect::<Vec<_>>()); for f in &skin.faces { eprintln!("XPROBE skin face {:?} {:?} {:?} {:?}", f.surface.degrees, f.surface.knots, f.surface.controls, f.surface.weights); } e }).map_err(|refusal| match refusal { // XPROBE
                 skin::SkinRefusal::TooFar(limit) => {
                     let [p, q] = limit.points;
                     match limit.why {
@@ -1658,7 +1660,9 @@ impl Build<'_> {
             let far = along(centre, way, self.wall() + step);
             // An edge or a face that leaves the vertex a hair off square to the
             // way is nearer by next to nothing, so all but the last digits count.
-            if kept.nearest(far, dec)? < (1.0 - 1e-6) * (self.wall() + step) {
+            // A loose corner may be off its edges by what it states.
+            let loose = 2.0 * self.read.solid.vertices[v].tol;
+            if kept.nearest(far, dec)? < (1.0 - 1e-6) * (self.wall() + step) - loose {
                 continue;
             }
             // Past an opening there is no body for the ball to end.
@@ -2352,6 +2356,33 @@ impl Build<'_> {
         Ok(self.push_edge(curve, [0.0, 1.0], ends))
     }
 
+    /// Makes one corner of those that fall together. A file may have two at one
+    /// place with an edge of no length between them.
+    fn joined(&mut self) {
+        const NEAR: f64 = 1e-6;
+        let all = &self.out.vertices;
+        let mut stands: Vec<usize> = (0..all.len()).collect();
+        for i in 0..all.len() {
+            let found = (0..i).find(|k| stands[*k] == *k && dist(all[*k].p, all[i].p) <= NEAR);
+            stands[i] = found.unwrap_or(i);
+        }
+        let mut none = vec![false; self.out.edges.len()];
+        for (e, none) in self.out.edges.iter_mut().zip(&mut none) {
+            let closed = e.ends[0] == e.ends[1];
+            e.ends = e.ends.map(|v| stands[v]);
+            *none = !closed && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * NEAR;
+        }
+        for face in &mut self.out.faces {
+            for row in &mut face.loops {
+                row.retain(|u| !none[u.edge]);
+            }
+            face.loops.retain(|row| !row.is_empty());
+            for v in &mut face.points {
+                *v = stands[*v];
+            }
+        }
+    }
+
     /// Notes the sheets that are neighbours: those that share an edge, and
     /// those that together go once round a corner.
     fn neighbours(&mut self) {
@@ -2388,14 +2419,93 @@ impl Build<'_> {
     }
 }
 
+/// A surface turned from a line or a circle as the plane, cylinder, cone, ball
+/// or ring it is, for which shared curves are exact. `None` for any other.
+fn plain(surface: &Surface) -> Option<Surface> {
+    const OFF: f64 = 1e-9;
+    let Surface::Revolution { curve, f, range } = surface else {
+        return None;
+    };
+    // Along the radius of the profile's own half plane, and up.
+    let local = |p: V| f.local(p);
+    let [a, b] = range.map(|t| local(curve.point(t)));
+    let up = |z: f64| Frame {
+        o: along(f.o, f.z, z),
+        ..*f
+    };
+    match &**curve {
+        Curve::Line { .. } => {
+            let across = |l: V| l[0].hypot(l[1]);
+            // In a plane with the axis, and on one side of it.
+            if (a[0] * b[1] - a[1] * b[0]).abs() > OFF || a[0] * b[0] + a[1] * b[1] < -OFF {
+                return None;
+            }
+            let (r, s) = (across(a), across(b));
+            Some(if (a[2] - b[2]).abs() <= OFF {
+                Surface::Plane(up(a[2]))
+            } else if (r - s).abs() <= OFF {
+                Surface::Cylinder { f: *f, r }
+            } else {
+                Surface::Cone {
+                    f: up(a[2]),
+                    r,
+                    slope: (s - r) / (b[2] - a[2]),
+                }
+            })
+        }
+        Curve::Ellipse { f: g, .. } => {
+            let r = curve.radius()?;
+            let c = local(g.o);
+            let major = c[0].hypot(c[1]);
+            let out = if major > OFF {
+                [c[0] / major, c[1] / major]
+            } else {
+                let l = [a[0], a[1], 0.0];
+                let l = unit(l).or_else(|| unit([b[0], b[1], 0.0]))?;
+                [l[0], l[1]]
+            };
+            // The circle's plane holds the axis.
+            let n = [dot(g.z, f.x), dot(g.z, f.y), dot(g.z, f.z)];
+            if n[2].abs() > OFF || (n[0] * out[0] + n[1] * out[1]).abs() > OFF {
+                return None;
+            }
+            if major <= OFF {
+                Some(Surface::Sphere { f: up(c[2]), r })
+            } else if major > 1.001 * r {
+                Some(Surface::Torus {
+                    f: up(c[2]),
+                    major,
+                    minor: r,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The body with no seam on the faces that go round their surface. A seam bounds
 /// nothing. Moved, it would lie on two borders of one surface that are the same
 /// but for their last digits. One that ends at the tip of a cone leaves the tip.
 pub(super) fn unseamed(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     for face in &mut out.faces {
+        let turned = matches!(*face.surface, Surface::Revolution { .. });
+        if let Some(surface) = plain(&face.surface) {
+            let p = match face.loops.iter().flatten().next() {
+                Some(u) => {
+                    let e = &solid.edges[u.edge];
+                    e.curve.point(e.middle())
+                }
+                None => face.surface.point([0.3, 0.3]),
+            };
+            let normals = [&*face.surface, &surface].map(|s| s.foot(p, None).normal);
+            face.same = face.same == (dot(normals[0], normals[1]) > 0.0);
+            face.surface = Arc::new(surface);
+        }
         let goes_round = match &*face.surface {
-            Surface::Plane(_) => false,
+            Surface::Plane(_) => turned,
             Surface::Patch(p) => p.closed().contains(&true),
             _ => true,
         };

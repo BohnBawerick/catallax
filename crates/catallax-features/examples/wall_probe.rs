@@ -31,6 +31,37 @@ fn main() {
         }
     }
     let files: ImportFiles = bytes.iter().map(|(s, b)| (s.clone(), &b[..])).collect();
+    if let (Ok(mode), Some((sha, _))) = (std::env::var("DIRECT"), bytes.first()) {
+        use catallax_import::tolerant::edit::EditSolid;
+        use catallax_recipe::Operation;
+        let mut dec = Decider::default();
+        let start = std::time::Instant::now();
+        let part = StepId::new("cut").unwrap();
+        let solid = EditSolid::of_opened(&opened[sha], &part, None, &mut dec).unwrap();
+        let last = recipe.steps.last().unwrap();
+        let (built, work) = with_operation_budget(budget, || match &last.op {
+            Operation::Shell { open, thickness, .. } => {
+                solid.shell(open, thickness.value().to_f64_nearest(), &last.id, &mut dec)
+            }
+            Operation::Offset { distance, .. } => {
+                solid.offset(distance.value().to_f64_nearest(), &last.id, &mut dec)
+            }
+            _ => panic!("{mode}"),
+        });
+        let secs = start.elapsed().as_secs_f64();
+        let line = match built.and_then(|b| b.publish(&mut dec)) {
+            Ok(done) => {
+                std::fs::write(&args[1], &done.bytes).unwrap();
+                serde_json::json!({"ok": true, "secs": secs, "work": work.used,
+                    "tol": done.tolerance_mm.to_f64_nearest(), "touches": done.touches.len(),
+                    "faces": done.origins.len()})
+            }
+            Err(error) => serde_json::json!({"ok": false, "secs": secs, "work": work.used,
+                "error": format!("{error:?}").chars().take(600).collect::<String>()}),
+        };
+        println!("{line}");
+        return;
+    }
     let start = std::time::Instant::now();
     let (built, work) = with_operation_budget(budget, || {
         evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
@@ -46,7 +77,14 @@ fn main() {
                 "faces": done.face_origins().len()})
         }
         Ok(EvaluationOutcome::Exact(_)) => serde_json::json!({"ok": "exact", "secs": secs, "work": work.used}),
-        Ok(_) => serde_json::json!({"ok": "numerical", "secs": secs, "work": work.used}),
+        Ok(EvaluationOutcome::Numerical(done)) => {
+            use catallax_import::tolerant::edit::EditSolid;
+            let mut dec = Decider::default();
+            let names = |_: &str| Vec::new();
+            let solid = EditSolid::of_numerical(done.body(), &names, &mut dec).unwrap();
+            std::fs::write(&args[1], solid.publish(&mut dec).unwrap().bytes).unwrap();
+            serde_json::json!({"ok": "numerical", "secs": secs, "work": work.used})
+        }
         Err(error) => serde_json::json!({"ok": false, "secs": secs, "work": work.used,
             "error": format!("{error:?}").chars().take(600).collect::<String>()}),
     };

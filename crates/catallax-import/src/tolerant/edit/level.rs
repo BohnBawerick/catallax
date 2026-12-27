@@ -631,7 +631,7 @@ impl Level<'_> {
             seeds: vec![OnceCell::new(); solid.faces.len()],
         };
         let xp = std::time::Instant::now(); // XPROBE
-        let mut build = self.sheets(dec)?;
+        let mut build = self.sheets(&kept, dec)?;
         eprintln!("XPROBE sheets {:?} {}", xp.elapsed(), build.out.faces.len()); // XPROBE
         let moved = build.out.faces.len();
         // The openings, as they are.
@@ -945,7 +945,7 @@ impl Level<'_> {
     }
 
     /// Every sheet that the level can have a part of.
-    fn sheets(&self, dec: &mut Decider) -> Result<Build<'_>, Refusal> {
+    fn sheets(&self, kept: &Kept<'_>, dec: &mut Decider) -> Result<Build<'_>, Refusal> {
         let solid = self.read.solid;
         let joins = self.joins()?;
         let count = solid.faces.len();
@@ -1016,7 +1016,7 @@ impl Level<'_> {
         build.settle();
         build.pipes(&lives, dec)?;
         build.settle();
-        build.balls()?;
+        build.balls(kept, dec)?;
         build.past()?;
         build.settle();
         build.neighbours();
@@ -1816,7 +1816,7 @@ impl Build<'_> {
     }
 
     /// Puts a ball where the ends of pipes about one vertex close a boundary.
-    fn balls(&mut self) -> Result<(), Refusal> {
+    fn balls(&mut self, kept: &Kept<'_>, dec: &mut Decider) -> Result<(), Refusal> {
         let vertices: BTreeSet<usize> = self.arcs.iter().map(|arc| arc.vertex).collect();
         for v in vertices {
             // The ball takes each arc the other way than its pipe.
@@ -1875,6 +1875,18 @@ impl Build<'_> {
                         [end, first],
                     );
                     row.push((edge, end));
+                }
+                // Pipes that run into each other over the corner cover it, and
+                // then an edge is nearer to the ball than its middle is.
+                let sum = row.iter().fold([0.0; 3], |sum, (edge, _)| {
+                    let e = &self.out.edges[*edge];
+                    add(sum, sub(e.curve.point(e.middle()), centre))
+                });
+                let Some(middle) = unit(sum) else { continue };
+                let step = 1e-3 * self.wall();
+                let far = along(centre, middle, self.wall() + step);
+                if kept.nearest(far, dec)? < self.wall() + 0.5 * step {
+                    continue;
                 }
                 let uses = row.iter().map(|(edge, from)| Use {
                     edge: *edge,

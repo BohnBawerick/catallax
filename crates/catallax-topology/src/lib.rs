@@ -21,6 +21,7 @@ mod model;
 /// Numerical bodies with explicit finite trims and recorded checks.
 pub mod numerical;
 mod oblique_draft;
+mod placement;
 mod rational_atlas;
 mod rational_patch;
 mod rolling_junction;
@@ -40,6 +41,7 @@ pub use fit::{FIT_MARK, fitted_face_bound, with_fit_mark, without_fit_mark};
 pub use linear_fillet::LinearFilletBand;
 pub use model::{EntityCounts, Journal, Model, Reads, Relocate, Remap, TopologyFault};
 pub use oblique_draft::DraftedCylinder;
+pub use placement::{CommonFrame, Placement, common_frame, made_from};
 pub use rational_atlas::{AtlasFaceGroup, ChartExpansion, coalesce_rational_charts};
 pub use rational_patch::{EMBEDDED_PATCH_ROWS, RationalPatchFace};
 pub use rolling_junction::{
@@ -49,5 +51,5 @@ pub use rolling_junction::{
 pub use rolling_mitre::RollingMitreBand;
 pub use spline_prism::SplinePrism;
 pub use style::FaceStyle;
-pub use transform::{rejoined_body, substituted_body, transformed_body};
+pub use transform::{counterparts, rejoined_body, substituted_body, transformed_body};
 pub use wire::spline_wire;

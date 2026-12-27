@@ -485,7 +485,10 @@ pub fn overlap_volume(
 /// the bounded kind. A pair still undecided keeps the Boolean's refusal.
 ///
 /// Solids whose proven boxes are apart, in the model axes or in a frame of a
-/// planar face normal, are clear without a Boolean.
+/// planar face normal, are clear without a Boolean. So are solids whose
+/// boundaries the search for their nearest place proves apart
+/// ([`catallax_measure::clear_gap`]) with every shell outside the other
+/// solid. This holds for any faces in any position.
 ///
 /// Only where the path above spends the request, in the Boolean or in the
 /// samples, does its work go back to the allowance and a staged search run
@@ -523,6 +526,21 @@ pub fn body_relation(
         }
         if let Some((slack, what)) = construction_slack(model, [first, second])? {
             return bounds::tolerant_relation(model, first, second, &slack, &what, accuracy, dec);
+        }
+        // The search for the nearest place charges next to nothing and proves most
+        // clear pairs by itself, whatever their faces. A pair that it does not
+        // prove clear gives its work back.
+        let found = catallax_numbers::refund_on_refusal(|| {
+            let gap = catallax_measure::clear_gap(model, first, second, accuracy, dec);
+            gap.ok()
+                .and_then(|gap| Some(Answer::with_marks(gap.value?, gap.marks)))
+                .ok_or(())
+        });
+        dec.check_deadline()?;
+        if let Ok(gap) = found {
+            let mut marks = model.body(first).marks.clone();
+            marks.extend(&model.body(second).marks);
+            return clear_relation(gap, marks, accuracy);
         }
         // Solids whose proven boxes are strictly apart share no point, so their
         // overlap is zero without a Boolean. Where the boxes in the model axes
@@ -607,6 +625,24 @@ pub fn body_relation(
             dec,
         )
     })
+}
+
+/// Clear by a gap whose lower end is proven positive. An enclosure wider than
+/// requested is the bounded kind and carries the accuracy mark.
+fn clear_relation(
+    gap: Answer<Enclosure>,
+    mut marks: catallax_numbers::MarkLog,
+    accuracy: &Accuracy,
+) -> Answered<BodyRelation> {
+    marks.extend(&gap.marks);
+    let gap = gap.value;
+    mark_width(
+        &mut marks,
+        &gap,
+        accuracy,
+        "minimum gap width exceeds the requested accuracy",
+    );
+    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
 }
 
 /// Runs `run` with every charge kept, as if inline, unless it spends the

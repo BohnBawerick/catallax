@@ -40,7 +40,7 @@ pub fn prove_edge_gaps(
                 edges: Vec::new(),
                 work: 0,
             };
-            for view in part.bodies() {
+            for view in part.views() {
                 let left = work_cap.saturating_sub(report.work);
                 let own = match view {
                     BodyView::Certified { model, body } => {

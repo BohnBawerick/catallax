@@ -5,6 +5,7 @@
 
 use super::*;
 use catallax_import::tolerant::{
+    admission::TolerantImport,
     edit::{self, DrillBand, EditSolid},
     opened::{BodyView, OpenedStep},
 };
@@ -52,18 +53,26 @@ impl TolerantEvaluation {
     pub fn touches(&self) -> &[[f64; 3]] {
         &self.touches
     }
-    /// Each body as the opened file holds it. After a step has changed the
-    /// part these are all its lumps, each with stored tolerances. An import
-    /// that no step changed gives the bodies of its file as they opened,
-    /// which may be numerical or exact beside the ones that are not.
-    pub fn bodies(&self) -> impl Iterator<Item = BodyView<'_>> + '_ {
+    /// The file and the place in it of each body with stored tolerances.
+    /// After a step has changed the part these are all its lumps. An import
+    /// that no step changed holds the bodies of its file as they opened, and
+    /// those that opened numerical or exact are not among these: see
+    /// [`Self::views`].
+    pub fn bodies(&self) -> impl Iterator<Item = (&TolerantImport, usize)> + '_ {
+        self.views().filter_map(|view| match view {
+            BodyView::Tolerant { import, body } => Some((import, body)),
+            _ => None,
+        })
+    }
+    /// Every body as the opened file holds it, whichever way it opened.
+    pub fn views(&self) -> impl Iterator<Item = BodyView<'_>> + '_ {
         (0..self.opened.bodies().len()).filter_map(|i| self.opened.body(i))
     }
     /// How many lumps, shells, faces, edges and vertices the bodies have in
     /// all, in that order.
     pub fn counts(&self) -> [usize; 5] {
         let mut counts = [0; 5];
-        for view in self.bodies() {
+        for view in self.views() {
             let own = match view {
                 BodyView::Tolerant { import, body } => {
                     let body = import.bodies()[body].counts();
@@ -99,7 +108,7 @@ impl TolerantEvaluation {
     }
     /// The names of the edges of every body that is not exact.
     pub fn edge_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.bodies().flat_map(|view| -> Vec<String> {
+        self.views().flat_map(|view| -> Vec<String> {
             match view {
                 BodyView::Tolerant { import, body } => {
                     let edges = import.bodies()[body].definition().edges();

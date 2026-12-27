@@ -424,20 +424,23 @@ The method is the rule-based one of the literature (the attributed adjacency gra
 | Feature | Rule |
 |---|---|
 | Wall | The faces of one circular cylinder or cone that meet along edges, with material on the same side. A spline surface counts as the cylinder or cone it stands for |
-| End of a wall | Its border at the far side along the axis, looked at in 360 places round it. The next face, at that border, leads away from the axis (open) or towards it (closed); the greater part of the turn decides. A face that carries straight on is followed to its other border |
-| Hole | A wall with material outside that leaves no gap of half a turn, has an open end, and has nothing standing in it for half of its length or more. Through when no end is closed. Depth is the distance between two ends that lie square to the axis |
-| Tapered hole | A conical hole wall that is not the countersink, step or point of a steeper one beside it. A blind one is steeper than 45 degrees |
+| End of a wall | Its border at the far side along the axis, looked at in 360 places round it. The next face, at that border, leads away from the axis (open) or towards it (closed); the greater part of the turn decides. A face that carries straight on is followed to its other border. Where the face could not be read, the end is neither |
+| Hole | A wall with material outside that leaves no gap of half a turn, has an end known to be open, and has nothing standing in it for half of its length or more. Through when both ends are open, blind when one is closed, not known when the other end could not be read. Depth is the distance between two ends that lie square to the axis within a thousandth of the radius |
+| One hole | Walls of one size on one axis are one hole where a groove, another hole or a saw cut parts them: the facing ends are open, no face closes the way between, and the cut is less than half as long as the wall on its two sides |
+| Tapered hole | A conical hole wall. Beside a steeper wall it is one when it closes by less than 45 degrees in all and is at least half as long as its narrow end is wide; otherwise it is that hole's countersink, step or point. One alone is a hole when it goes through or is deeper than it is wide on each side |
 | Hole pattern | Holes of one diameter and depth with parallel axes that come out on the same faces, past their countersinks, rounded rims and counterbores. A hole is in at most one pattern |
 | Boss | A closed wall with material inside, one open end (the face it stands on) and one closed end (its top) |
-| Slot | Two walls of one radius with material outside and parallel, different axes, joined by two planar faces that are parallel, along the axes and a diameter apart. Blind when a face that meets all four has no edge of its own |
+| Slot | Two walls of one radius with material outside and parallel, different axes, joined by two planar faces that are parallel, along the axes and a diameter apart. Blind when a face that meets all four has no edge of its own, not known when a face beside it could not be read |
 
-The half turn is what holds a pin: a wall round more than half of one keeps it from leaving sideways, a slot's end does not. The way out has to be narrower than the pin by a thousandth, so a half hole at the edge of a circuit board is none. Parts of one wall that slots cut from each other are one hole when together they hold the pin, and each gap either widens the hole or leaves half of the wall standing. The end rule asks only the place where the hole ends, so the next face can be of any kind and have any outline.
+The half turn is what holds a pin: a wall round more than half of one keeps it from leaving sideways, a slot's end does not. The way out has to be narrower than the pin by a thousandth, so a half hole at the edge of a circuit board is none. Parts of one wall that slots cut from each other are one hole when together they hold the pin, and each gap either widens the hole or leaves half of the wall standing. A hole is blind where a pin of its size stops, also at a ledge or a rounded floor.
 
-This is a reading in binary64, not a proof. Two walls are one, and two axes the same, within a thousandth of the radius; parts of a wall that nothing joins, within a hundredth. A face that cannot be read is named in `unread`; the features of the others stay.
+Holes are taken only from shells that bound the material from outside. A hollow sealed inside it has no way in. A model and a numerical body state their shells. On a tolerant body they are the faces its edges join, and each lies inside or outside the others by the solid angle it takes up (Van Oosterom and Strackee, 1983). A shell whose faces look the wrong way for where it lies is turned.
 
-Each width of a stepped hole is a hole, as is each part of one that a wider hole or a groove cuts in two. Not read: openings that are not round, and holes whose thread is modelled down to the point where no round wall is left. Pockets, steps, fillets and chamfers are in no feature.
+This is a reading in binary64, not a proof. Two walls are one, and two axes the same, within a thousandth of the radius; parts of a wall that nothing joins, within a hundredth. A face that cannot be read is named in `unread`. The features of the others stay, one that needs that face is missing, and what only that face could tell is `None`.
 
-Checked by `recognition*.rs` in `crates/catallax-app/tests`, and against OpenCASCADE and parts drilled at random by [`tools/hole-finder`](../../tools/hole-finder/judge.py). Results are in [the evidence](../evidence/hole-finder.md).
+Each width of a stepped hole is a hole. The two walls of a tube, or the two ears of a fork, have a hole each. Not read: openings that are not round, and holes whose thread is modelled down to the point where no round wall is left. Pockets, steps, fillets and chamfers are in no feature.
+
+Checked by `recognition*.rs` in `crates/catallax-app/tests`, the unit tests of the module, and against OpenCASCADE and parts drilled at random by [`tools/hole-finder`](../../tools/hole-finder/judge.py). Results are in [the evidence](../evidence/hole-finder.md).
 
 ## Out of scope for this piece
 

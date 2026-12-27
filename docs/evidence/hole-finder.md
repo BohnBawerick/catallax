@@ -11,42 +11,45 @@
 
 ## Counts
 
-[`judge.py`](../../tools/hole-finder/judge.py) decides what a hole is without the finder's rules: it takes each round face of an OpenCASCADE solid as a place to look and asks the solid at points just inside and outside the radius, across the middle and past the ends. [`make_parts.py`](../../tools/hole-finder/make_parts.py) drills parts at random in known places: plates, discs, rods, cones, balls and balls pulled out of round, with holes up to 30 degrees off square, plain, blind, pointed, counterbored and countersunk. Half of the parts have every face and edge rewritten as splines. "Before" is `695b9d9f0`.
+[`judge.py`](../../tools/hole-finder/judge.py) decides what a hole is without the finder's rules: it takes each round face of an OpenCASCADE solid as a place to look and asks the solid at points just inside and outside the radius, across the middle, between two walls and past the ends. It pairs each hole with one report, so a hole reported twice shows, and compares through and depth. [`make_parts.py`](../../tools/hole-finder/make_parts.py) drills parts at random in known places: plates, discs, rods, cones, balls and balls pulled out of round, with holes up to 30 degrees off square, plain, blind, pointed, counterbored, countersunk, grooved and tapered. Half of the parts have every face and edge rewritten as splines.
 
-| | Holes | Found before | Found now | Missed now | Reported, not a hole to the judge |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 120 made parts, 490 known holes | 490 | 11 | 490 | 0 | 0 |
-| 422 public files, of which 332 judged | 1,531 | 18 | 1,524 | 7 | 2 |
-| FreeCAD library, 2,900 files of which 2,847 judged | 2,888 | 455 | 2,870 | 18 | 32 |
+"Before" is `695b9d9f0`, which had no entry for a numerical or tolerant body. Most opened files are one of those, and that is most of the difference.
 
-Before, the finder had no entry for a numerical or tolerant body, and most opened files are one of those. That is most of the difference. False holes before were 0 in every set.
+| | Holes | Found before | Found now | Missed | Reported twice | Reported, none to the judge |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 165 made parts, holes known | 721 | not run | 721 | 0 | 0 | 0 |
+| 422 public files, of which 329 judged | 1,095 | not run | 1,088 | 7 | 0 | 2 |
+| FreeCAD library, 2,900 files of which 2,859 judged | 2,914 | 419 | 2,892 | 22 | 13 | 21 |
 
-The judge left out files it could not finish in 120 s. The library is the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library), whose files were not used to write the rules. Its first run did lead to four of them: a pin has to fit between the parts of a cut wall, the way out has to be narrower than the pin by a thousandth, a wall needs a length, and a rim may start part-way round its curve. So the last row is not blind.
+| Of the holes found now | Through or blind differs | Depth differs |
+| --- | ---: | ---: |
+| Made parts | 0 | 0 |
+| Public files | 3 | 0 |
+| Library | 49 | 1 |
+
+The judge left out files it could not finish in 120 s. The library is the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library). Its files were not used to write the first rules, but its runs led to several since, so its row is not blind. The third set of made parts, 55 parts and 248 holes, was made after the last rule.
 
 ## The disagreements
 
-The cylinders were looked at with sections through the material. The cones were judged by their size and place only.
-
-- **Missed, 7 on the public files.** All are short cones, 0.07 to 1.3 mm long, as chamfers and flares are. The judge counts each as a tapered hole of its own.
-- **Reported, 2 on the public files.** One is the crest of a modelled internal thread. The other is a round opening of 54.6 mm with a few clips in it.
-- **Missed, 18 in the library.** Fifteen are cones, most of them in hexagon socket screws and four in cross-head recesses. Of the other three, one is a pair of small notches no pin of their size fits between and one has no height. The third, in a truck model, was not settled.
-- **Reported, 32 in the library.** Twenty-three are in three files that list separate solids as cavities of one body. That says their faces look inwards, so a pin reads as a hole. Four are holes at a rounded corner whose wall goes 195 to 210 degrees round, which the judge's coarser places count as slot ends. Four are bores with small clips standing in them. One was not settled.
+- **Missed.** On the public files, two are half rings of holes drawn with their halves about 0.1 mm apart, of which the finder joins the parts and the judge does not. The other five are short cones, as chamfers and flares are. In the library, 17 are short cones or cross-head recesses. One wall has no height, one is a pair of notches no pin fits between, one is a fan's frame with the hub in it, one is half of a ring in two parts. The last was not settled.
+- **Reported, or reported twice.** 22 of the 34 in the library are in one truck model. It lists 60 separate solids as cavities, with their shells written inside out and marked as reversed. Together that is right, and each shell encloses a positive volume here. OpenCASCADE gives those shells the wrong way out, so the judge takes real holes for pins. Four are holes at a rounded corner whose wall goes 195 to 210 degrees round, which the judge's coarser places count as slot ends. Four are bores with small clips standing in them. Four were not settled. On the public files, one is the crest of a modelled internal thread and one a round opening of 54.6 mm with a few clips in it.
+- **Through or blind.** The five files looked at in section end in a rounded ledge or floor. A pin stops there, and the finder says blind. The judge looks 0.01 mm past the wall, where a rounding has hardly begun. They hold 39 of the 49. On the public files, two holes run half onto a floor and half past it.
 
 ## Cost
 
-Reading an exact or numerical body charges no work. Round discs with a square grid of holes, on a shared machine, the middle one of three runs:
+An exact or numerical body charges a few units and stops at the deadline. On a shared machine:
 
-| Holes | Faces | Time | Patterns found |
-| ---: | ---: | ---: | ---: |
-| 400 | 403 | 0.021 s | 1 |
-| 1,600 | 1,603 | 0.117 s | 1 |
-| 6,400 | 6,403 | 0.61 s | 1 |
+| Part | Holes | Time |
+| --- | ---: | ---: |
+| Round disc with a square grid of holes | 1,600 | 0.12 s |
+| The same | 6,400 | 0.82 s |
+| Disc with 400 ring grooves, one in another | 1 | 0.10 s |
+| Bore with 400 steps | 401 | 0.14 s |
 
-A tolerant body is read from what the file says of its lines, conics, splines and plain surfaces. The most any body of the 422 files took was 1.4 million units. Four library files (two bottles, a cup and a duct) have swept faces only the native carriers can read, and run out at 20 million.
+A tolerant body is read from what the file says of its lines, conics, splines and plain surfaces. One with several shells is drawn coarsely to place them. The most any body of the 422 files took was 14.6 million units, a valve with a hollow. A body too dear to draw keeps its shells as the file has them. Four library files (two bottles, a cup and a duct) have swept faces only the native carriers can read, and run out at 20 million.
 
 ## Known limits
 
-- A hole that a wider hole or a groove cuts in two is two holes.
 - An opening that is not round is none, and neither is a modelled thread with no round wall left.
-- A file that lists separate solids as cavities of one body is taken at its word, and their pins read as holes.
 - An opening with a hub standing in it for half of its length, such as a fan's frame, is none.
+- Where a tolerant body is too dear to draw, a passage between two sealed hollows can read as a hole.

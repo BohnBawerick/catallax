@@ -966,3 +966,285 @@ fn boxes_with_flat_spline_faces_touch_and_overlap() {
         );
     }
 }
+
+/// Flush parts whose tops lie in one plane, or whose walls lie in one round,
+/// and that overlap all the same. Every edge of the shared patch lies in a face
+/// of the other part, so no edge crosses another. The last ones are off each
+/// other by less than the bound of an import.
+#[test]
+fn flush_parts_that_overlap_do_not_touch() {
+    let mut m = Model::new();
+    let mut pairs = Vec::new();
+    let post = block(&mut m, ["10", "10", "10"].map(q), &at(["-5", "-5", "0"])).unwrap();
+    let outer = block(&mut m, ["16", "16", "10"].map(q), &at(["-8", "-8", "0"])).unwrap();
+    let inner = block(&mut m, ["6", "6", "10"].map(q), &at(["-3", "-3", "0"])).unwrap();
+    let tube = cut(&mut m, outer, inner);
+    pairs.push(("a post over a square tube", post, tube));
+    let mut rod = |radius: &str, long: &str, low: &str| {
+        cylinder(&mut m, q(radius), q(long), &at(["0", "0", low])).unwrap()
+    };
+    let [post, outer, inner] = ["5", "8", "3"].map(|radius| rod(radius, "10", "0"));
+    let low = rod("5", "20", "0");
+    let high = rod("5", "25", "10");
+    let near = rod("50000001/10000000", "25", "10");
+    let tube = cut(&mut m, outer, inner);
+    pairs.push(("a post over a round tube", post, tube));
+    pairs.push(("two rods end in each other", low, high));
+    pairs.push(("two rods of nearly one radius", low, near));
+    // The same posts on a foot that reaches out below through the tube's hole.
+    let post = block(&mut m, ["10", "10", "10"].map(q), &at(["-5", "-5", "0"])).unwrap();
+    let foot = block(&mut m, ["4", "4", "5"].map(q), &at(["-2", "-2", "-5"])).unwrap();
+    let post = join(&mut m, post, foot);
+    let outer = block(&mut m, ["16", "16", "10"].map(q), &at(["-8", "-8", "0"])).unwrap();
+    let inner = block(&mut m, ["6", "6", "10"].map(q), &at(["-3", "-3", "0"])).unwrap();
+    let tube = cut(&mut m, outer, inner);
+    pairs.push(("a footed post over a square tube", post, tube));
+    let off = slide(["0", "0", "1/10000000"]);
+    let off = transformed_body(&mut m, post, &off, Clone::clone);
+    pairs.push(("a footed post nearly flush", off, tube));
+    let mut rod = |radius: &str, long: &str, low: &str| {
+        cylinder(&mut m, q(radius), q(long), &at(["0", "0", low])).unwrap()
+    };
+    let [post, outer, inner] = ["5", "8", "3"].map(|radius| rod(radius, "10", "0"));
+    let foot = rod("2", "5", "-5");
+    let post = join(&mut m, post, foot);
+    let tube = cut(&mut m, outer, inner);
+    pairs.push(("a footed post over a round tube", post, tube));
+    // An L in a larger L, both flush at top and bottom, the inner one on a foot.
+    let mut ell = |long: &str, wide: &str, corner: &str| {
+        let to = [corner, corner, "0"];
+        let one = block(&mut m, [long, wide, "10"].map(q), &at(to)).unwrap();
+        let two = block(&mut m, [wide, long, "10"].map(q), &at(to)).unwrap();
+        join(&mut m, one, two)
+    };
+    let (small, large) = (ell("20", "4", "2"), ell("30", "8", "0"));
+    // The foot of the small one passes a hole in the large one.
+    let hole = block(&mut m, ["2", "2", "10"].map(q), &at(["3", "3", "0"])).unwrap();
+    let large = cut(&mut m, large, hole);
+    let foot = block(&mut m, ["1", "1", "4"].map(q), &at(["7/2", "7/2", "-4"])).unwrap();
+    let small = join(&mut m, small, foot);
+    pairs.push(("an L in an L", small, large));
+    // Two islands: posts wider than the two holes their feet pass.
+    let mut plate = block(&mut m, ["40", "20", "10"].map(q), &at(["-20", "-10", "0"])).unwrap();
+    let mut comb = block(&mut m, ["40", "20", "3"].map(q), &at(["-20", "-10", "-8"])).unwrap();
+    for x in ["-10", "10"] {
+        let hole = cylinder(&mut m, q("3"), q("10"), &at([x, "0", "0"])).unwrap();
+        plate = cut(&mut m, plate, hole);
+        let foot = cylinder(&mut m, q("2"), q("7"), &at([x, "0", "-6"])).unwrap();
+        let post = cylinder(&mut m, q("5"), q("10"), &at([x, "0", "0"])).unwrap();
+        let post = join(&mut m, foot, post);
+        comb = join(&mut m, comb, post);
+    }
+    pairs.push(("two islands", comb, plate));
+    // A disc whose wall is a band of the wall of a bored rod it is inside of.
+    let rod = cylinder(&mut m, q("5"), q("10"), &at(["0", "0", "0"])).unwrap();
+    let bore = cylinder(&mut m, q("2"), q("10"), &at(["0", "0", "0"])).unwrap();
+    let rod = cut(&mut m, rod, bore);
+    let disc = cylinder(&mut m, q("5"), q("4"), &at(["0", "0", "3"])).unwrap();
+    let stem = cylinder(&mut m, q("1"), q("9"), &at(["0", "0", "-5"])).unwrap();
+    let disc = join(&mut m, disc, stem);
+    pairs.push(("a disc in a rod", disc, rod));
+    // Two tops that cross at a very small angle in a strip both have.
+    let left = block(&mut m, ["10", "10", "10"].map(q), &at(["-9", "0", "-10"])).unwrap();
+    let right = block(&mut m, ["10", "12", "10"].map(q), &at(["-1", "-1", "-10"])).unwrap();
+    let [cos, sin] = ["1", "1/5000000"].map(q);
+    let tilt = Rotation::from_quaternion(cos, q("0"), sin, q("0")).unwrap();
+    let tilt = Isometry::from(&Pose::from_rational(
+        tilt,
+        RVector3::new(q("0"), q("0"), q("0")),
+    ));
+    let right = transformed_body(&mut m, right, &tilt, Clone::clone);
+    pairs.push(("two tops at a small angle", left, right));
+
+    let mut wrong = Vec::new();
+    for (name, a, b) in pairs {
+        for bound in [None, Some("1e-6")] {
+            let a = bound.map_or(a, |mm| imported(&mut m, a, mm));
+            for (one, two) in [(a, b), (b, a)] {
+                let (got, work, _) = relation(&m, one, two);
+                println!("{name}, {bound:?}: {got:?} {work}");
+                if !(got == Ok(Overlap) || (bound.is_some() && got.is_err())) {
+                    wrong.push(format!("{name}, {bound:?}: {got:?} {work}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The neighbours of those: flush parts side by side, that touch and no more.
+#[test]
+fn flush_parts_side_by_side_touch() {
+    let mut m = Model::new();
+    let mut pairs = Vec::new();
+    // Two equal L that fill a rectangle's corner region between them.
+    let mut ell = |x: &str, y: &str, wide: &str, high: &str, to: [&str; 2]| {
+        let one = block(&mut m, [x, wide, "10"].map(q), &at([to[0], to[1], "0"])).unwrap();
+        let two = block(&mut m, [high, y, "10"].map(q), &at([to[0], to[1], "0"])).unwrap();
+        join(&mut m, one, two)
+    };
+    let (outer, inner) = (
+        ell("30", "30", "8", "8", ["0", "0"]),
+        ell("22", "22", "6", "6", ["8", "8"]),
+    );
+    pairs.push(("an L in the corner of an L", outer, inner));
+    // Two round islands that fill their holes, on one plate below.
+    let mut plate = block(&mut m, ["40", "20", "10"].map(q), &at(["-20", "-10", "0"])).unwrap();
+    let mut comb = block(&mut m, ["40", "20", "3"].map(q), &at(["-20", "-10", "-3"])).unwrap();
+    for x in ["-10", "10"] {
+        let post = cylinder(&mut m, q("3"), q("10"), &at([x, "0", "0"])).unwrap();
+        plate = cut(&mut m, plate, post);
+        comb = join(&mut m, comb, post);
+    }
+    pairs.push(("two islands that fit", comb, plate));
+    // A ring flush in a ring.
+    let rod = |m: &mut Model, radius: &str| {
+        cylinder(m, q(radius), q("10"), &at(["0", "0", "0"])).unwrap()
+    };
+    let [a, b, c, d] = ["3", "5", "5", "8"].map(|radius| rod(&mut m, radius));
+    let (inner, outer) = (cut(&mut m, b, a), cut(&mut m, d, c));
+    pairs.push(("a ring in a ring", inner, outer));
+
+    let mut wrong = Vec::new();
+    for (name, a, b) in pairs {
+        for bound in [None, Some("1e-6")] {
+            let a = bound.map_or(a, |mm| imported(&mut m, a, mm));
+            for (pose, map) in poses() {
+                let [a, b] = [a, b].map(|body| transformed_body(&mut m, body, &map, Clone::clone));
+                let (got, work, _) = relation(&m, a, b);
+                println!("{name}, {bound:?}, {pose}: {got:?} {work}");
+                if got != Ok(Touch) {
+                    wrong.push(format!("{name}, {bound:?}, {pose}: {got:?} {work}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+type Cell = [i64; 3];
+
+/// Whether cubes make a solid whose boundary is a surface everywhere: round each
+/// corner of the grid the full cubes hang together by their faces, and so do
+/// the empty ones.
+fn sound(cubes: &BTreeSet<Cell>) -> bool {
+    let hang = |cells: Vec<Cell>| {
+        let mut found: Vec<Cell> = cells.first().copied().into_iter().collect();
+        let mut seen = 0;
+        while seen < found.len() {
+            let at = found[seen];
+            seen += 1;
+            for &next in &cells {
+                let far: i64 = (0..3).map(|i| (next[i] - at[i]).abs()).sum();
+                if far == 1 && !found.contains(&next) {
+                    found.push(next);
+                }
+            }
+        }
+        found.len() == cells.len()
+    };
+    let corners: BTreeSet<Cell> = cubes
+        .iter()
+        .flat_map(|c| (0..8).map(|k| [c[0] + (k & 1), c[1] + (k >> 1 & 1), c[2] + (k >> 2)]))
+        .collect();
+    corners.iter().all(|c| {
+        let round = (0..8).map(|k| [c[0] - (k & 1), c[1] - (k >> 1 & 1), c[2] - (k >> 2)]);
+        let (full, empty): (Vec<_>, Vec<_>) = round.partition(|cell| cubes.contains(cell));
+        hang(full) && hang(empty)
+    })
+}
+
+/// Random solids of unit cubes on one grid, all flush with each other, against
+/// counting the cubes. Rings, islands, hollows and corners of every kind come up
+/// by themselves. No answer may be wrong, and an exact pair needs one.
+#[test]
+fn random_solids_of_cubes_agree_with_counting() {
+    let count = std::env::var("CUBE_PAIRS").map_or(24, |n| n.parse().unwrap());
+    let all: Vec<Cell> = (0..4)
+        .flat_map(|x| (0..4).flat_map(move |y| (0..3).map(move |z| [x, y, z])))
+        .collect();
+    let mut seed = 0x9e37_79b9_u64;
+    let mut draw = |below: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % below
+    };
+    let mut grow = |taken: &BTreeSet<Cell>| {
+        let free: Vec<Cell> = all
+            .iter()
+            .filter(|c| !taken.contains(*c))
+            .copied()
+            .collect();
+        let mut cubes = BTreeSet::from([free[draw(free.len())]]);
+        let size = 3 + draw(18);
+        for _ in 0..400 {
+            let next = free[draw(free.len())];
+            let beside = |c: &Cell| (0..3).map(|i| (next[i] - c[i]).abs()).sum::<i64>() == 1;
+            if cubes.len() < size && !cubes.contains(&next) && cubes.iter().any(beside) {
+                cubes.insert(next);
+            }
+        }
+        // Fill up what does not make a solid yet, or take it away again.
+        while !sound(&cubes) {
+            let gone = *cubes.iter().nth(draw(cubes.len())).unwrap();
+            cubes.remove(&gone);
+        }
+        cubes
+    };
+    let mut tally = BTreeMap::<String, usize>::new();
+    let mut wrong = Vec::new();
+    for case in 0..count {
+        let none = BTreeSet::new();
+        let one = grow(&none);
+        // Two of three pairs share no cube, so that most of them touch.
+        let two = grow(if case % 3 == 0 { &none } else { &one });
+        let near = |a: &Cell, b: &Cell| (0..3).all(|i| (a[i] - b[i]).abs() <= 1);
+        let want = if !one.is_disjoint(&two) {
+            Overlap
+        } else if one.iter().any(|a| two.iter().any(|b| near(a, b))) {
+            Touch
+        } else {
+            Apart
+        };
+        let mut m = Model::new();
+        let [a, b] = [&one, &two].map(|cubes| {
+            let mut whole = None;
+            for cube in cubes {
+                let to = cube.map(|v| v.to_string());
+                let to = at([&to[0], &to[1], &to[2]]);
+                let cube = block(&mut m, ["1", "1", "1"].map(q), &to).unwrap();
+                whole = Some(match whole {
+                    None => cube,
+                    Some(sum) => {
+                        let dec = &mut Decider::default();
+                        match boolean(&mut m, sum, cube, BoolOp::Unite, dec) {
+                            Ok(sum) => sum.body,
+                            // On the way two cubes may meet along an edge only.
+                            Err(_) => return None,
+                        }
+                    }
+                });
+            }
+            whole
+        });
+        let (Some(a), Some(b)) = (a, b) else {
+            *tally.entry("not built".into()).or_default() += 1;
+            continue;
+        };
+        for bound in [None, Some("1e-6")] {
+            let a = bound.map_or(a, |mm| imported(&mut m, a, mm));
+            let (got, work, _) = relation(&m, a, b);
+            let said = got
+                .as_ref()
+                .map_or("undecided".into(), |got| format!("{got:?}"));
+            let kind = if bound.is_some() { "bounded" } else { "exact" };
+            *tally.entry(format!("{kind} {want:?}: {said}")).or_default() += 1;
+            if got != Ok(want) && (bound.is_none() || got.is_ok()) {
+                wrong.push(format!("{case}, {bound:?}: {want:?} but {got:?} {work}"));
+            }
+        }
+    }
+    println!("cubes: {tally:?}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

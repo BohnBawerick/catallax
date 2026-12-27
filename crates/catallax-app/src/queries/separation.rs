@@ -57,7 +57,7 @@ fn holds(marks: &catallax_numbers::MarkLog) -> bool {
 /// The proven box of a body, if it has one. Where the body's box refuses,
 /// the boxes of its faces are joined, and a face with no proven box of its
 /// own gives an outer box from its edges and its surface ([`outer_box`]).
-fn proven_box(model: &Model, body: BodyId, dec: &mut Decider) -> Option<BoundingBox> {
+pub(super) fn proven_box(model: &Model, body: BodyId, dec: &mut Decider) -> Option<BoundingBox> {
     // A body built with a construction bound has fitted faces, whose proven
     // boxes refuse after much work; its faces' boxes are joined instead, and
     // a spline face or one with a spline edge gets an outer box.

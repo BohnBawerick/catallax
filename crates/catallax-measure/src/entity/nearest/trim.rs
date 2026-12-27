@@ -57,9 +57,14 @@ struct Piece {
     part: Part,
 }
 
-/// Whether a line parts two hulls, where they may overlap by some width. The
-/// lines along the steps of either row of places are tried.
-fn parted(a: &[[Interval; 2]], b: &[[Interval; 2]], rim: [f64; 2]) -> bool {
+/// Whether a line parts an edge's hull from a part of the chart, where the edge
+/// may enter the part by a rim's width. The lines along the steps of either row
+/// of places are tried.
+///
+/// Across its own direction a straight part has no width, so it has no rim there
+/// either. An edge that crosses it may be cut in two just at the crossing, and
+/// then each half only touches the part.
+fn parted(edge: &[[Interval; 2]], part: &[[Interval; 2]], rim: [f64; 2]) -> bool {
     let point = |x: f64| Interval::point(x).unwrap_or_else(Interval::entire);
     let steps = |row: &[[Interval; 2]]| -> Vec<[f64; 2]> {
         (0..row.len())
@@ -69,7 +74,7 @@ fn parted(a: &[[Interval; 2]], b: &[[Interval; 2]], rim: [f64; 2]) -> bool {
             })
             .collect()
     };
-    steps(a).into_iter().chain(steps(b)).any(|way| {
+    steps(edge).into_iter().chain(steps(part)).any(|way| {
         let range = |row: &[[Interval; 2]]| {
             row.iter()
                 .map(|p| p[0] * point(way[0]) + p[1] * point(way[1]))
@@ -77,8 +82,9 @@ fn parted(a: &[[Interval; 2]], b: &[[Interval; 2]], rim: [f64; 2]) -> bool {
                     [r[0].min(x.lo()), r[1].max(x.hi())]
                 })
         };
-        let (x, y) = (range(a), range(b));
+        let (x, y) = (range(edge), range(part));
         let lap = rim[0] * way[0].abs() + rim[1] * way[1].abs();
+        let lap = if y[1] - y[0] > 4.0 * lap { lap } else { 0.0 };
         (y[0] - x[1]).max(x[0] - y[1]) > -lap
     })
 }

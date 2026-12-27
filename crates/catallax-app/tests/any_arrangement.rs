@@ -606,3 +606,159 @@ fn two_vases_side_by_side_have_a_gap() {
         assert!((end - (50.0 - 2.0 * wide)).abs() < 1e-6, "{end} for {wide}");
     }
 }
+
+/// Upright prisms on round numbers, beside and above each other. Their corners
+/// and edges line up, cross at halves and touch in plan, where rounding is most
+/// likely to put a place on the wrong side of an edge. The gap follows exactly
+/// from the way between their outlines and between their heights.
+#[test]
+fn prisms_on_round_numbers_have_the_gap_of_their_outlines() {
+    type P = [f64; 2];
+    let shapes: [&[[i64; 2]]; 5] = [
+        &[[-2, -2], [2, -2], [0, 2]],
+        &[[0, 0], [8, 0], [8, 4], [4, 4], [4, 8], [0, 8]],
+        &[[-3, -2], [3, -2], [3, 2], [-3, 2]],
+        &[[0, 0], [6, 2], [8, 8], [2, 6]],
+        &[
+            [0, 0],
+            [8, 0],
+            [8, 8],
+            [6, 8],
+            [6, 2],
+            [2, 2],
+            [2, 8],
+            [0, 8],
+        ],
+    ];
+    let build = |own: usize, shape: &[[i64; 2]], height: i64| -> Vec<Value> {
+        let segments: Vec<Value> = (0..shape.len())
+            .map(|i| {
+                let to = shape[(i + 1) % shape.len()].map(|x| format!("{x}/2"));
+                json!({"kind": "line", "id": format!("s{i}"), "to": to})
+            })
+            .collect();
+        let profile = format!("profile{own}");
+        vec![
+            json!({
+                "id": profile.clone(),
+                "op": "sketch",
+                "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+                "loops": [segments]
+            }),
+            json!({
+                "id": format!("body{own}"),
+                "op": "extrude",
+                "profile": profile,
+                "distance": format!("{height}/2")
+            }),
+        ]
+    };
+    let way = |p: P, a: P, b: P| {
+        let along = [b[0] - a[0], b[1] - a[1]];
+        let from = [p[0] - a[0], p[1] - a[1]];
+        let t = (along[0] * from[0] + along[1] * from[1]) / (along[0].powi(2) + along[1].powi(2));
+        let t = t.clamp(0.0, 1.0);
+        (from[0] - t * along[0]).hypot(from[1] - t * along[1])
+    };
+    let side = |a: P, b: P, p: P| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    let within = |p: P, row: &[P]| {
+        (0..row.len()).fold(false, |inside, i| {
+            let (a, b) = (row[i], row[(i + 1) % row.len()]);
+            let over = (a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]);
+            inside != over
+        })
+    };
+    let plan = |a: &[P], b: &[P]| {
+        if within(a[0], b) || within(b[0], a) {
+            return 0.0;
+        }
+        let mut least = f64::INFINITY;
+        for i in 0..a.len() {
+            for j in 0..b.len() {
+                let (p, q) = (a[i], a[(i + 1) % a.len()]);
+                let (r, s) = (b[j], b[(j + 1) % b.len()]);
+                if side(p, q, r) * side(p, q, s) < 0.0 && side(r, s, p) * side(r, s, q) < 0.0 {
+                    return 0.0;
+                }
+                least = least
+                    .min(way(p, r, s))
+                    .min(way(q, r, s))
+                    .min(way(r, p, q))
+                    .min(way(s, p, q));
+            }
+        }
+        least
+    };
+    let mut state = 20_261_229_u64;
+    let mut next = |count: i64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as i64 % count
+    };
+    let mut wrong = Vec::new();
+    let mut clear = 0;
+    for case in 0..240 {
+        let kinds = [next(5) as usize, next(5) as usize];
+        let heights = [1 + next(4), 1 + next(4)];
+        // In units of 1/64: whole halves, and one step beside them.
+        let mut to = [next(17) - 8, next(17) - 8, next(12) - 5].map(|x| 32 * x);
+        for x in &mut to {
+            *x += next(3) - 1;
+        }
+        let map = Isometry::translation(RVector3::new(
+            Rational::from_ratio(to[0], 64).unwrap(),
+            Rational::from_ratio(to[1], 64).unwrap(),
+            Rational::from_ratio(to[2], 64).unwrap(),
+        ));
+        let mut steps = build(0, shapes[kinds[0]], heights[0]);
+        steps.extend(build(1, shapes[kinds[1]], heights[1]));
+        let recipe = json!({
+            "format": "catallax-recipe/3",
+            "name": "prisms",
+            "steps": steps,
+            "result": "body0"
+        });
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let built = evaluate(&recipe, &mut Decider::default()).unwrap();
+        let [first, second] = ["body0", "body1"].map(|id| built.bodies[&StepId::new(id).unwrap()]);
+        let mut model = built.model;
+        let moved = transformed_body(&mut model, second, &map, Clone::clone);
+        let shift = to.map(|x| x as f64 / 64.0);
+        let row = |k: usize, by: P| -> Vec<P> {
+            shapes[k]
+                .iter()
+                .map(|p| [p[0] as f64 / 2.0 + by[0], p[1] as f64 / 2.0 + by[1]])
+                .collect()
+        };
+        let flat = plan(
+            &row(kinds[0], [0.0; 2]),
+            &row(kinds[1], [shift[0], shift[1]]),
+        );
+        let tall = heights.map(|h| h as f64 / 2.0);
+        let up = (shift[2] - tall[0]).max(-shift[2] - tall[1]).max(0.0);
+        let truth = flat.hypot(up);
+        let answer = body_relation(
+            &model,
+            first,
+            moved,
+            &Accuracy::default(),
+            &mut Decider::default(),
+        );
+        let name = format!("{case}: {kinds:?} high {heights:?} at {to:?}, truth {truth}");
+        match answer.map(|answer| answer.value) {
+            Ok(BodyRelation::Clear { gap }) => {
+                clear += 1;
+                let ends = [&gap.lo, &gap.hi].map(Rational::to_f64_nearest);
+                if ends.iter().any(|x| (x - truth).abs() > 1e-9) {
+                    wrong.push(format!("{name}: {ends:?}"));
+                }
+            }
+            other if truth > 1e-9 => wrong.push(format!("{name}: {other:?}")),
+            _ => (),
+        }
+    }
+    assert!(clear > 100, "only {clear} pairs are clear");
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}

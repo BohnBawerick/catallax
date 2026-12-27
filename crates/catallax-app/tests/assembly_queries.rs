@@ -1,7 +1,7 @@
 //! Independent assembly queries on complete exact definitions.
 use catallax_app::{
     assembly,
-    queries::{BodyRelation, body_relation},
+    queries::{BodyRelation, CONTACT_WITHIN, body_relation},
 };
 use catallax_features::evaluate;
 use catallax_field::{
@@ -335,7 +335,7 @@ fn cavity_gap_tiny_positive_gap_empty_and_invalid_requests() {
 }
 
 #[test]
-fn construction_distance_bound_widens_a_separated_gap_and_refuses_closer() {
+fn a_construction_bound_widens_a_gap_and_an_overlap_and_a_contact_says_so() {
     use catallax_numbers::{BoundKind, Mark};
     let mut model = Model::new();
     let source = cube(&mut model, [0, 0, 0], 2);
@@ -347,14 +347,28 @@ fn construction_distance_bound_widens_a_separated_gap_and_refuses_closer() {
         "bounded fit",
     ));
     let marked = model.add_body(marked);
-    let refusal = body_relation(
-        &model,
-        source,
-        marked,
-        &Accuracy::default(),
-        &mut Decider::default(),
-    )
-    .unwrap_err();
+    let mut moved = |x: &str| {
+        let by = catallax_shapes::Isometry::translation(RVector3::new(q(x), 0.into(), 0.into()));
+        let copy = catallax_topology::transformed_body(&mut model, marked, &by, Clone::clone);
+        body_relation(
+            &model,
+            source,
+            copy,
+            &Accuracy::default(),
+            &mut Decider::default(),
+        )
+    };
+    // The bound may hide a gap or an overlap of its own size, so the two are
+    // in contact to within it. A larger ball in both still proves a clash.
+    for (x, within) in [("2", true), ("1.9995", true), ("0", false)] {
+        let answer = moved(x).unwrap_or_else(|e| panic!("{x}: {e}"));
+        let mark = answer.marks.iter().find(|m| m.code == CONTACT_WITHIN);
+        assert_eq!(mark.map(|m| m.bound.clone()), within.then(|| q("0.001")));
+        assert_eq!(matches!(answer.value, BodyRelation::Contact), within);
+        assert!(within || matches!(answer.value, BodyRelation::Clash { .. }));
+    }
+    // An overlap a little deeper than the bound is neither.
+    let refusal = moved("1.998").unwrap_err();
     assert_eq!(refusal.refusal.code, "app.relation-construction-bound");
     assert!(
         refusal.refusal.detail.contains("test.fit") && refusal.refusal.detail.contains("0.001")

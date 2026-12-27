@@ -632,18 +632,21 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
 }
 
 #[test]
-fn empty_tools_do_not_edit_a_rounded_body() {
+fn empty_tools_leave_a_rounded_body_as_it_is() {
     for kind in ["subtract", "union"] {
         let (outcome, _) = build(&rounded_pocket(vec![
             block("tool", ["-25", "-55", "15"], ["2", "2", "2"]),
             json!({"id": "empty", "op": "boolean", "kind": "subtract", "target": "tool", "tool": "tool"}),
             boolean("edit", kind, "empty"),
         ]));
-        let Err(BuildError::Geometry { step, refusal }) = outcome else {
-            panic!("an empty {kind} tool must be refused, got {outcome:?}");
+        let Ok(EvaluationOutcome::Tolerant(same)) = outcome else {
+            panic!("an empty {kind} tool changes nothing, got {outcome:?}");
         };
-        assert_eq!(step.as_str(), "edit");
-        assert_eq!(refusal.code, "features.tolerant-input");
+        let faces: usize = same
+            .bodies()
+            .map(|(import, body)| import.bodies()[body].counts().faces)
+            .sum();
+        assert_eq!(faces, rounded().0.body().counts().faces, "{kind}");
     }
 }
 
@@ -787,7 +790,7 @@ fn a_sliver_above_the_rolled_rim_refuses_near_contact() {
 }
 
 #[test]
-fn booleans_on_deformed_bodies_still_refuse() {
+fn booleans_on_deformed_bodies_go_on_within_a_tolerance() {
     let bend = json!({"id": "warped", "op": "bend", "body": "stock",
         "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
         "toward": ["0", "1", "0"], "radius": "20"});
@@ -814,11 +817,12 @@ fn booleans_on_deformed_bodies_still_refuse() {
         }).to_string()).unwrap();
         let (outcome, work) = build(&recipe);
         assert!(!work.exhausted, "{kind}: {work:?}");
-        let Err(BuildError::Geometry { step, refusal }) = outcome else {
-            panic!("{kind}: expected a refusal at the Boolean");
+        let Ok(EvaluationOutcome::Tolerant(result)) = outcome else {
+            panic!("{kind}: {outcome:?}");
         };
-        assert_eq!(step.as_str(), "edit");
-        assert_eq!(refusal.code, "features.tolerant-input");
+        // The tool stands apart from the body.
+        let lumps = if kind == "union" { 2 } else { 1 };
+        assert_eq!(result.opened().bodies().len(), lumps, "{kind}");
     }
 }
 

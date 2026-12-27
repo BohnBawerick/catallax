@@ -269,9 +269,7 @@ fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &m
                 let end = last.uv[STATIONS][axis];
                 if axis == 0 && surface.on_axis(last.points[STATIONS].point_mm) {
                     let lower = last.uv[STATIONS - 1][1] > last.uv[STATIONS][1];
-                    let way = if lower == leftwards { 1.0 } else { -1.0 };
-                    // From just over none to one whole turn, that way.
-                    way * (1.0 - ((start - end) * way / period - 1e-9).ceil())
+                    poles::turns(end, start, period, lower == leftwards, rules::ONE_POINT)
                 } else {
                     ((end - start) / period).round()
                 }

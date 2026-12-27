@@ -104,6 +104,41 @@ impl PlainCurve {
             _ => Vec::new(),
         }
     }
+    /// How far the curve gets, over a range, from where it starts there, or `None`
+    /// where that is more than `limit`.
+    ///
+    /// Each piece between two knots is looked at in 2(p + 1) Chebyshev places,
+    /// for its degree p. A polynomial of that degree is nowhere more than the
+    /// root of two times what it is at the greatest of them (Ehlich and Zeller,
+    /// "Schwankung von Polynomen zwischen Gitterpunkten", 1964).
+    pub(in super::super) fn extent(
+        &self,
+        range: [f64; 2],
+        limit: f64,
+        meter: &mut Meter,
+    ) -> Option<f64> {
+        let (first, _) = self.point(range[0], meter);
+        let [mut low, end] = [range[0].min(range[1]), range[0].max(range[1])];
+        let mut joints = self.joints(low, end);
+        joints.push((end, 1));
+        let count = 2 * (self.degree() + 1);
+        let mut greatest: f64 = 0.0;
+        for (high, _) in joints {
+            for index in 0..count {
+                let turn = std::f64::consts::PI * (index as f64 + 0.5) / count as f64;
+                let t = low + 0.5 * (high - low) * (1.0 - libm::cos(turn));
+                let (there, lost) = self.point(t, meter);
+                let reached = std::f64::consts::SQRT_2 * (norm(sub(there, first)) + 2.0 * lost);
+                // A place that was not paid for is no number.
+                if reached.is_nan() || reached > limit {
+                    return None;
+                }
+                greatest = greatest.max(reached);
+            }
+            low = high;
+        }
+        Some(greatest)
+    }
     /// A conic counts by its rational form, or by its turns, which need no
     /// more.
     fn degree(&self) -> usize {

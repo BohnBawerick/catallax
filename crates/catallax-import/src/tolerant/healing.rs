@@ -18,6 +18,7 @@ pub(crate) mod constructed;
 mod native_sewing;
 mod sewing;
 mod wire;
+pub(crate) use native_sewing::Source as NativeSource;
 
 /// A completed healing stage, with deterministic work charged to this request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,15 +92,17 @@ pub enum HealingChange {
         /// Shell consistency or whole-solid outward orientation.
         cause: String,
     },
-    /// A finite source line segment below the initial uncertainty was removed.
+    /// A source edge no longer than the initial uncertainty was removed: a
+    /// finite line, or a curve that gets no farther from its start.
     SmallLineRemoved {
         /// Source body.
         body: String,
         /// Removed source edge; it is not rebound to a different edge.
         edge: String,
-        /// Retained endpoint representing the collapsed segment.
+        /// Retained endpoint representing the removed edge.
         retained_vertex: String,
-        /// Measured source segment length enclosure, in millimetres.
+        /// Upper bound of the line's length, or of how far the curve gets from
+        /// its start, in millimetres.
         source_length_upper_mm: String,
     },
     /// Source surface shells joined by sampled finite-edge correspondences.
@@ -358,10 +361,9 @@ pub(crate) struct NativeTopologyRepair {
 /// geometry or solid certificate. The native sampled tier performs its own fits.
 pub(crate) fn repair_native_topology(
     source: &TolerantBody,
-    parsed: &crate::geometry_source::ParsedStep,
-    scale: &Rational,
-    angles: &crate::geometry_source::AngleUnit,
+    file: NativeSource<'_>,
     curves: &mut BTreeMap<u64, std::sync::Arc<super::native::NativeCurve>>,
+    reader: &mut super::plain::PlainReader<'_>,
     stage: &mut super::admission::NativeStage,
     dec: &mut Decider,
 ) -> Result<NativeTopologyRepair, Error> {
@@ -393,7 +395,7 @@ pub(crate) fn repair_native_topology(
     let mut candidate = source.clone();
     let mut plan = Plan::default();
     *stage = super::admission::NativeStage::WireConnection;
-    wire::fix(0, source, &mut candidate, &mut plan, dec)?;
+    wire::fix(0, source, &mut candidate, &mut plan, Some(reader), dec)?;
     if let Some(issue) = plan
         .issues
         .iter()
@@ -406,18 +408,7 @@ pub(crate) fn repair_native_topology(
         .into());
     }
     *stage = super::admission::NativeStage::Sewing;
-    native_sewing::sew(
-        0,
-        &mut candidate,
-        native_sewing::Source {
-            parsed,
-            scale,
-            angles,
-        },
-        curves,
-        &mut plan,
-        dec,
-    )?;
+    native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ShellIncidence;
     checks::shells(&mut candidate, &mut plan, dec)?;
     if let Some(issue) = plan
@@ -531,7 +522,7 @@ pub(super) fn attempt_with_bounds(
                 failed_body = Some(index);
                 let stage_result = match stage {
                     "sewing" => sewing::sew(index, body, &mut plan, dec),
-                    "wire" => wire::fix(index, &source.bodies[index], body, &mut plan, dec),
+                    "wire" => wire::fix(index, &source.bodies[index], body, &mut plan, None, dec),
                     "face" => checks::faces(index, body, &mut plan, bounds, dec),
                     "shell" => checks::shells(body, &mut plan, dec),
                     "solid" => checks::solid(body, &mut plan, dec),

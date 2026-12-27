@@ -13,7 +13,7 @@ use crate::{
     FaceMesh, MeshControl, MeshOptions, Triangle, UnavailableControl,
     assembly::{FaceDraft, Positions},
     chart,
-    edges::{Boundaries, Position},
+    edges::Position,
     failure,
 };
 
@@ -105,13 +105,14 @@ fn cross(a: &Point, b: &Point, c: &Point, dec: &mut Decider) -> Result<Real, Ref
     Ok((&b[0] - &a[0]) * (&c[1] - &a[1]) - (&b[1] - &a[1]) * (&c[0] - &a[0]))
 }
 
-pub(crate) fn crossing_edges(
+/// The chords of this face that cross another, by exact predicates.
+fn crossing_chords(
     model: &Model,
     face: FaceId,
-    plane: &Plane,
-    boundary: &Boundaries,
+    axes: [usize; 2],
+    boundary: &FaceDraft<'_>,
     dec: &mut Decider,
-) -> Result<BTreeSet<(EdgeId, [usize; 2])>, Refusal> {
+) -> Result<BTreeSet<[usize; 2]>, Refusal> {
     let edges = model
         .face(face)
         .loops
@@ -132,7 +133,6 @@ pub(crate) fn crossing_edges(
     if edges.len() < 2 || edges.iter().copied().all(linear) {
         return Ok(BTreeSet::new());
     }
-    let axes = projection(plane, model.face(face).sense, dec)?;
     let mut points = BTreeMap::new();
     for &id in &edges {
         let edge = model.edge(id);
@@ -189,8 +189,8 @@ pub(crate) fn crossing_edges(
         dec,
     };
     let mut crossings = BTreeSet::new();
-    for (i, &(a, [p, q], edge, straight)) in chords.iter().enumerate() {
-        for &(b, [r, s], other, other_straight) in &chords[i + 1..] {
+    for (i, &(a, [p, q], _, straight)) in chords.iter().enumerate() {
+        for &(b, [r, s], _, other_straight) in &chords[i + 1..] {
             if b[0][0] > a[0][1] {
                 break;
             }
@@ -214,10 +214,10 @@ pub(crate) fn crossing_edges(
                 && straddles(polygon.turn(r, s, p)?, polygon.turn(r, s, q)?)
             {
                 if !straight {
-                    crossings.insert((edge, [p.min(q), p.max(q)]));
+                    crossings.insert([p, q]);
                 }
                 if !other_straight {
-                    crossings.insert((other, [r.min(s), r.max(s)]));
+                    crossings.insert([r, s]);
                 }
             }
         }
@@ -1002,6 +1002,13 @@ pub(crate) fn build(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let axes = projection(plane, model.face(face).sense, dec)?;
+    let crossings = crossing_chords(model, face, axes, draft, dec)?;
+    if !crossings.is_empty() {
+        for [a, b] in crossings {
+            draft.wishes.split(a, b);
+        }
+        return Err(failure("boundary polylines cross at this display accuracy"));
+    }
     let mut points = BTreeMap::<usize, Position>::new();
     let mut loops = Vec::new();
     for &l in &model.face(face).loops {
@@ -1080,6 +1087,9 @@ pub(crate) fn build(
         if let Some(triangles) = polygon.candidate(&loops, face, &draft.mesh.positions, axes)? {
             triangles
         } else {
+            // A refusal from here on means that the chords do not nest as the
+            // edges do, such as a small hole behind a chord of the outline.
+            draft.wishes.tangle();
             let mut outer = Vec::new();
             let mut holes = Vec::new();
             let areas: Vec<_> = loops

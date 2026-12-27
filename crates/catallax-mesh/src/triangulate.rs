@@ -18,12 +18,13 @@ use spade::{
 
 use crate::{
     FaceLevel, FaceMesh, Mesh, MeshOptions, Triangle,
-    assembly::{Assembly, FaceDraft, FaceVariant, Positions},
+    assembly::{Assembly, FaceDraft, FaceResult, FaceVariant, Positions},
     chart::{
         self, Chart, CollarBridge, FixedTrim, NormalProof, SplineChart, Uv, align, chord_bound, key,
     },
     edges::{self, Boundaries},
     failure,
+    trims::{self, Wishes},
 };
 
 mod band_index;
@@ -49,6 +50,32 @@ impl HasPosition for Node {
     }
 }
 type Cdt = ConstrainedDelaunayTriangulation<Node, (), (), (), HierarchyHintGenerator<f64>>;
+
+/// The mesh index of a frame corner, which stands for no point of the surface.
+const FRAME: usize = usize::MAX;
+
+/// Four corners well outside a face's points.
+///
+/// Border samples on one chart line would otherwise be the triangulation's own
+/// outer hull, where spade can leave edges that overlap each other. It then
+/// loses the way along the hull and reports a chord as blocked though nothing
+/// is in its way. Inside a frame every sample is an interior point, and exact
+/// predicates alone decide each insertion.
+fn frame(nodes: &[Node], stretch: f64) -> [Node; 4] {
+    let span = |value: fn(&Node) -> f64| {
+        let low = nodes.iter().map(value).fold(f64::INFINITY, f64::min);
+        let high = nodes.iter().map(value).fold(f64::NEG_INFINITY, f64::max);
+        let reach = if high > low { high - low } else { 1.0 };
+        [low - reach, high + reach]
+    };
+    let [x, y] = [span(|node| node.at.x), span(|node| node.at.y)];
+    [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[i, j]| Node {
+        uv: Point2::new(x[i], y[j] / stretch),
+        at: Point2::new(x[i], y[j]),
+        mesh: FRAME,
+        error: 0,
+    })
+}
 
 type Segment = (Uv, Uv, usize, usize);
 
@@ -187,6 +214,7 @@ struct FaceBuilder<'a, 'p> {
     unproved: bool,
     positions: &'a mut Positions<'p>,
     rails: &'a edges::Rails,
+    wishes: &'a Wishes<'a>,
     cdt: Cdt,
     canonical: BTreeMap<[u64; 2], (usize, usize)>,
     errors: Vec<Rational>,
@@ -418,42 +446,58 @@ impl FaceBuilder<'_, '_> {
         Ok(index)
     }
 
-    fn bulk_load(&mut self, nodes: Vec<Node>) -> Result<(), Refusal> {
-        let position_key = |point: Point2<f64>| key([point.x, point.y]);
-        let constraints: Vec<_> = self
-            .interior_left
-            .iter()
-            .map(|&(a, b)| ([a, b], false))
-            .chain(self.collar_edges.iter().map(|&pair| (pair, true)))
-            .map(|(pair, collar)| (pair.map(|index| position_key(nodes[index].at)), collar))
-            .collect();
-        // Spade's constrained bulk loader replays skipped vertices and edges
-        // in hash-set order, which can pick different Delaunay diagonals.
-        let mut cdt = Cdt::bulk_load(nodes)
-            .map_err(|error| failure(format!("chart bulk insertion: {error}")))?;
+    fn load(&mut self, nodes: Vec<Node>) -> Result<(), Refusal> {
+        if self.interior_left.is_empty() && self.collar_edges.is_empty() {
+            // Without a border the face is the whole lattice, hull included.
+            self.cdt = Cdt::bulk_load(nodes)
+                .map_err(|error| failure(format!("chart bulk insertion: {error}")))?;
+            return Ok(());
+        }
+        let mut cdt = Cdt::new();
+        for corner in frame(&nodes, self.stretch) {
+            cdt.insert(corner)
+                .map_err(|error| failure(format!("chart frame insertion: {error}")))?;
+        }
+        let handles = nodes
+            .into_iter()
+            .map(|node| cdt.insert(node))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| failure(format!("chart vertex insertion: {error}")))?;
+        let constraints = (self.interior_left.iter().map(|&(a, b)| ([a, b], false)))
+            .chain(self.collar_edges.iter().map(|&pair| (pair, true)));
         let mut interior_left = BTreeSet::new();
         let mut collar_edges = BTreeSet::new();
-        if !constraints.is_empty() {
-            // Bulk loading reorders handles. Index positions once to avoid
-            // walking the triangulation for each endpoint on long rails.
-            let handles: BTreeMap<_, _> = cdt
-                .vertices()
-                .map(|vertex| (position_key(vertex.position()), vertex.fix()))
-                .collect();
-            for ([a, b], collar) in constraints {
-                let (Some(&a), Some(&b)) = (handles.get(&a), handles.get(&b)) else {
-                    return Err(failure("boundary vertex missing from display chart"));
-                };
-                if cdt.try_add_constraint(a, b).is_empty() {
-                    return Err(failure("boundary polylines cross at this display accuracy"));
+        let mut crossed = false;
+        for (pair, collar) in constraints {
+            let [a, b] = pair.map(|index| handles[index]);
+            let made = cdt.try_add_constraint(a, b);
+            if made.is_empty() || !collar && made.len() > 1 {
+                // Another chord is in the way, or a sample of another edge lies
+                // on this one.
+                crossed = true;
+                let on_chord = made.iter().skip(1).flat_map(|&piece| {
+                    let sample = cdt.directed_edge(piece).from();
+                    sample.out_edges().filter(|edge| edge.is_constraint_edge())
+                });
+                let blocking = cdt
+                    .get_conflicting_edges_between_vertices(a, b)
+                    .chain(on_chord)
+                    .map(|edge| edge.vertices().map(|vertex| vertex.data().mesh));
+                let own = [a, b].map(|vertex| cdt.vertex(vertex).data().mesh);
+                for [first, last] in blocking.chain(std::iter::once(own)) {
+                    self.wishes.split(first, last);
                 }
-                let (a, b) = (a.index(), b.index());
-                if collar {
-                    collar_edges.insert([a.min(b), a.max(b)]);
-                } else {
-                    interior_left.insert((a, b));
-                }
+                continue;
             }
+            let (a, b) = (a.index(), b.index());
+            if collar {
+                collar_edges.insert([a.min(b), a.max(b)]);
+            } else {
+                interior_left.insert((a, b));
+            }
+        }
+        if crossed {
+            return Err(failure("boundary polylines cross at this display accuracy"));
         }
         if let Some(rows) = self
             .protected_band
@@ -461,7 +505,7 @@ impl FaceBuilder<'_, '_> {
             .and_then(|band| band.rows.as_mut())
         {
             rows.clear();
-            for vertex in cdt.vertices() {
+            for vertex in cdt.vertices().filter(|vertex| vertex.data().mesh != FRAME) {
                 insert_row(rows, vertex.data().uv, vertex.fix(), self.dec)?;
             }
         }
@@ -469,6 +513,21 @@ impl FaceBuilder<'_, '_> {
         self.interior_left = interior_left;
         self.collar_edges = collar_edges;
         Ok(())
+    }
+
+    /// The points the triangulation holds, for a new one on them.
+    fn unload(&mut self) -> Vec<Node> {
+        let corners = (self.cdt.vertices())
+            .take_while(|vertex| vertex.data().mesh == FRAME)
+            .count();
+        let back = |(a, b): (usize, usize)| (a - corners, b - corners);
+        self.interior_left = self.interior_left.iter().copied().map(back).collect();
+        self.collar_edges = (self.collar_edges.iter())
+            .map(|edge| edge.map(|index| index - corners))
+            .collect();
+        (self.cdt.vertices().skip(corners))
+            .map(|vertex| *vertex.data())
+            .collect()
     }
 
     fn tiled(&self) -> [bool; 2] {
@@ -584,7 +643,7 @@ impl FaceBuilder<'_, '_> {
         if let Some(trim) = &self.chart.fixed {
             self.fixed_cells(trim, &mut nodes, &mut indices)?;
         }
-        self.bulk_load(nodes)
+        self.load(nodes)
     }
 
     fn fixed_cells(
@@ -939,7 +998,12 @@ impl FaceBuilder<'_, '_> {
             {
                 return Ok(false);
             }
-            PositionInTriangulation::OutsideOfConvexHull(_) if self.collapsed_station.is_some() => {
+            // Rounding can put a point of a collapsed cell outside the trim.
+            PositionInTriangulation::OnFace(face)
+                if self.collapsed_station.is_some()
+                    && (self.cdt.face(face).vertices().iter())
+                        .any(|vertex| vertex.data().mesh == FRAME) =>
+            {
                 return Ok(false);
             }
             _ => {}
@@ -1266,6 +1330,7 @@ impl FaceBuilder<'_, '_> {
         let mut rail_u: Vec<_> = if rail_grid {
             self.cdt
                 .vertices()
+                .filter(|vertex| vertex.data().mesh != FRAME)
                 .map(|vertex| vertex.data().uv.x)
                 .collect()
         } else {
@@ -1391,16 +1456,11 @@ impl FaceBuilder<'_, '_> {
         let stretch = du / (widths[1] / counts[1] as f64);
         if stretch.is_finite() && stretch > 0.0 && stretch.to_bits() != self.stretch.to_bits() {
             self.stretch = stretch;
-            let nodes = self
-                .cdt
-                .vertices()
-                .map(|vertex| {
-                    let mut node = *vertex.data();
-                    node.at = self.place([node.uv.x, node.uv.y]);
-                    node
-                })
-                .collect();
-            self.bulk_load(nodes)?;
+            let mut nodes = self.unload();
+            for node in &mut nodes {
+                node.at = self.place([node.uv.x, node.uv.y]);
+            }
+            self.load(nodes)?;
         }
         // A tiled face needs copies of its lattice only where a kept facet's
         // empty circle can reach. Seed a margin of each neighbouring tile;
@@ -1495,7 +1555,7 @@ impl FaceBuilder<'_, '_> {
                     _ => {}
                 }
                 let (nodes, indices) = queued.get_or_insert_with(|| {
-                    let nodes: Vec<_> = self.cdt.vertices().map(|vertex| *vertex.data()).collect();
+                    let nodes = self.unload();
                     let indices = nodes
                         .iter()
                         .enumerate()
@@ -1508,7 +1568,7 @@ impl FaceBuilder<'_, '_> {
         }
         if let Some((nodes, indices)) = queued {
             drop(indices);
-            self.bulk_load(nodes)
+            self.load(nodes)
         } else {
             Ok(())
         }
@@ -1617,6 +1677,7 @@ impl FaceBuilder<'_, '_> {
                             return Err(failure("a boundary constraint was split or overlapped"));
                         }
                         if seed.is_some_and(|s| s != left) {
+                            self.wishes.tangle();
                             return Err(failure(
                                 "inconsistent oriented boundary regions at this accuracy",
                             ));
@@ -1665,6 +1726,42 @@ impl FaceBuilder<'_, '_> {
     /// Whether the mesh keeps this copy of a facet. See `period_shift`.
     fn central(&self, uvs: [Uv; 3]) -> bool {
         self.period_shift(uvs) == [0.0, 0.0]
+    }
+
+    /// Whether a shared chord keeps a facet beside it from facing the surface.
+    ///
+    /// The chord leaves the surface by its sagitta, so a facet of height h on
+    /// it turns by about the sagitta over h, whatever lies inside the face. The
+    /// next point goes to the facet's centroid, at a third of its height. Once
+    /// the chord would take half of the allowance there, only a shorter chord
+    /// can help. A point nearer to it than that would turn the facet further.
+    fn held_off(
+        &self,
+        side: [Node; 2],
+        facet: [[f64; 3]; 3],
+        limit: &Rational,
+    ) -> Result<bool, Refusal> {
+        let limit = limit.to_f64_nearest();
+        if limit >= std::f64::consts::FRAC_PI_2 {
+            return Ok(false);
+        }
+        let between = |p: [f64; 3], q: [f64; 3]| std::array::from_fn::<_, 3, _>(|i| q[i] - p[i]);
+        let length = |v: [f64; 3]| libm::hypot(libm::hypot(v[0], v[1]), v[2]);
+        let [first, last] = side.map(|node| self.positions[node.mesh]);
+        let middle = std::array::from_fn(|i| first[i].midpoint(last[i]));
+        let uv = Self::midpoint(None, side[0], side[1]);
+        let on_surface = self
+            .chart
+            .preview_position(self.chart.canonical(uv), self.dec)?;
+        let sagitta = length(between(middle, on_surface));
+        let [u, v] = [between(facet[0], facet[1]), between(facet[0], facet[2])];
+        let area = length([
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]);
+        let height = area / length(between(first, last));
+        Ok(sagitta > 0.5 * libm::tan(limit) * height / 3.0)
     }
 
     fn ear_point(&self, uvs: &[Uv; 3], center: Uv) -> Result<Uv, Refusal> {
@@ -1876,6 +1973,7 @@ impl FaceBuilder<'_, '_> {
                 .seeds
                 .map(|seeds| seeds.region(self.bounds, self.stretch));
             let mut unfaithful = false;
+            let mut coarse_border = false;
             let mut pending = BTreeMap::new();
             let mut angular_rows = BTreeSet::new();
             let mut triangles = Vec::new();
@@ -2249,6 +2347,21 @@ impl FaceBuilder<'_, '_> {
                         proof == NormalProof::Proven
                     };
                 }
+                if !angular_reached && let Some(limit) = angular_limit {
+                    let sides: Vec<_> = (f.adjacent_edges().into_iter())
+                        .filter(|edge| edge.is_constraint_edge())
+                        .map(|edge| [*edge.from().data(), *edge.to().data()])
+                        .collect();
+                    let mut asked = false;
+                    for side in sides {
+                        asked |= self.held_off(side, positions, limit)?
+                            && self.wishes.split(side[0].mesh, side[1].mesh);
+                    }
+                    if asked {
+                        coarse_border = true;
+                        continue;
+                    }
+                }
                 if !angular_reached {
                     let center = round(refine_at(protect_band && angle_violation, self.dec)?);
                     if protect_band
@@ -2281,6 +2394,11 @@ impl FaceBuilder<'_, '_> {
                 let min = (0..3).min_by_key(|&i| vertices[i]).unwrap();
                 vertices.rotate_left(min);
                 triangles.push(Triangle { vertices, face });
+            }
+            if coarse_border {
+                return Err(failure(
+                    "a shared edge is too coarse for the facets beside it to face the surface",
+                ));
             }
             if unfaithful && self.seeds.is_some() {
                 // Widen the copies, then classify and certify the facets again.
@@ -2482,7 +2600,7 @@ fn face_mesh(
             parameters.insert(index, uv);
             Ok(uv)
         } else {
-            Ok(chart.project(position))
+            Ok(chart.place(index, position))
         }
     };
     for &l in &face.loops {
@@ -2666,6 +2784,7 @@ fn face_mesh(
         unproved: level == FaceLevel::Preview && chart.spline().is_some() && !protect_band,
         positions: &mut draft.mesh.positions,
         rails: draft.rails,
+        wishes: &draft.wishes,
         cdt: Cdt::new(),
         canonical: BTreeMap::new(),
         errors: Vec::new(),
@@ -3349,83 +3468,128 @@ fn prepare_junction(
     let faces = model.faces_of_body(body);
     let junction = junction.unwrap_or_default();
     let FaceInputs {
-        boundaries,
+        mut boundaries,
         mut charts,
         junction,
     } = prepare_face_inputs(model, body, &faces, options, junction, plan.spans, dec)?;
-    let mut assembly = Assembly::new(&boundaries);
-    let mut enclosures = BTreeMap::new();
-    let mut removed = 0;
-    for &face in &faces {
-        let start = output.profile.as_ref().map(|_| {
-            (
-                std::time::Instant::now(),
-                catallax_numbers::current_operation_work().used,
-            )
-        });
-        let mut local_options = charts
-            .get(&face)
-            .and_then(|chart| chart.chord_goal.as_ref())
-            .map(|chord| MeshOptions {
-                chord_tolerance: chord.clone(),
-                ..options.clone()
-            });
-        if removed != 0 {
-            local_options
-                .get_or_insert_with(|| options.clone())
-                .max_vertices -= removed;
-        }
-        let options = local_options.as_ref().unwrap_or(options);
-        let reused = output
-            .previous
-            .map(|previous| previous.plan_face(model, face, &boundaries, &assembly, options, dec))
-            .transpose()?
-            .flatten();
-        if let Some(reuse) = reused {
-            let result = reuse.emit(dec)?;
-            // Reuse copies compact positions. Keep the same resource allowance
-            // for subsequent faces as when their predecessors were built.
-            removed += result.uncompacted - result.positions.len();
-            if let Some(capture) = &mut output.cached {
-                capture.face(&result, options, true);
+    // A face that asks for finer edges is built again, with every other face
+    // at those edges. The rest keep their triangles.
+    let mut kept = BTreeMap::<FaceId, FaceResult>::new();
+    let mut reused = BTreeMap::new();
+    let assembly = loop {
+        let mut assembly = Assembly::new(&boundaries);
+        let mut enclosures = BTreeMap::new();
+        let mut removed = 0;
+        let mut coarse = None;
+        for &face in &faces {
+            if let Some(mut result) = kept.remove(&face) {
+                assembly.renumber(&mut result);
+                let unused = result.uncompacted - result.positions.len();
+                if assembly.push(result)? {
+                    removed += unused;
+                    continue;
+                }
             }
+            let start = output.profile.as_ref().map(|_| {
+                (
+                    std::time::Instant::now(),
+                    catallax_numbers::current_operation_work().used,
+                )
+            });
+            let mut local_options = charts
+                .get(&face)
+                .and_then(|chart| chart.chord_goal.as_ref())
+                .map(|chord| MeshOptions {
+                    chord_tolerance: chord.clone(),
+                    ..options.clone()
+                });
+            if removed != 0 {
+                local_options
+                    .get_or_insert_with(|| options.clone())
+                    .max_vertices -= removed;
+            }
+            let options = local_options.as_ref().unwrap_or(options);
+            let earlier = output
+                .previous
+                .map(|previous| {
+                    previous.plan_face(model, face, &boundaries, &assembly, options, dec)
+                })
+                .transpose()?
+                .flatten();
+            if output.cached.is_some() {
+                reused.insert(face, (options.clone(), earlier.is_some()));
+            }
+            if let Some(reuse) = earlier {
+                let result = reuse.emit(dec)?;
+                // Reuse copies compact positions. Keep the same resource allowance
+                // for subsequent faces as when their predecessors were built.
+                removed += result.uncompacted - result.positions.len();
+                if !assembly.push(result)? {
+                    return Err(failure("a cached face conflicts with the faces before it"));
+                }
+                continue;
+            }
+            let shared = Shared {
+                model,
+                boundaries: &boundaries,
+                junction: Some(&junction),
+                prior: assembly.prior(),
+            };
+            let edge_samples = boundaries.face_edge_samples(model, face);
+            let mut draft = FaceDraft::new(&boundaries, assembly.base(), &mut enclosures);
+            let plan = Plan { options, ..plan };
+            if let Err(refusal) = build_face(shared, face, &mut charts, &mut draft, plan, dec) {
+                let chords = draft.wishes.take(model, face, &boundaries);
+                if chords.is_empty() {
+                    return Err(refusal);
+                }
+                coarse = Some(chords);
+                break;
+            }
+            let result = draft.finish(face, edge_samples, assembly.prior())?;
             if !assembly.push(result)? {
-                return Err(failure("a cached face conflicts with the faces before it"));
+                return Err(failure(
+                    "a face built in order conflicts with the faces before it",
+                ));
             }
-            continue;
+            if let (Some((start, work)), Some(profile)) = (start, &mut output.profile) {
+                profile.retain(|entry| entry.face != face);
+                profile.push(crate::FacePreflight {
+                    face,
+                    kind: model.geom().surface(model.face(face).surface).kind(),
+                    elapsed: start.elapsed(),
+                    work: catallax_numbers::current_operation_work().used - work,
+                });
+            }
         }
-        let shared = Shared {
-            model,
-            boundaries: &boundaries,
-            junction: Some(&junction),
-            prior: assembly.prior(),
+        let Some(chords) = coarse else {
+            break assembly;
         };
-        let edge_samples = boundaries.face_edge_samples(model, face);
-        let mut draft = FaceDraft::new(&boundaries, assembly.base(), &mut enclosures);
-        build_face(
-            shared,
-            face,
-            &mut charts,
-            &mut draft,
-            Plan { options, ..plan },
-            dec,
-        )?;
-        let result = draft.finish(face, edge_samples, assembly.prior())?;
-        if let Some(capture) = &mut output.cached {
-            capture.face(&result, options, false);
-        }
-        if !assembly.push(result)? {
-            return Err(failure(
-                "a face built in order conflicts with the faces before it",
-            ));
-        }
-        if let (Some((start, work)), Some(profile)) = (start, &mut output.profile) {
-            profile.push(crate::FacePreflight {
-                face,
-                kind: model.geom().surface(model.face(face).surface).kind(),
-                elapsed: start.elapsed(),
-                work: catallax_numbers::current_operation_work().used - work,
+        let split = boundaries.split(model, body, &charts, &chords, options, dec)?;
+        kept.extend(
+            assembly
+                .into_faces()
+                .into_iter()
+                .map(|face| (face.face, face)),
+        );
+        for &face in &faces {
+            let touched = model.face(face).loops.iter().any(|&boundary| {
+                matches!(model.loop_(boundary), Loop::Coedges(uses)
+                    if uses.iter().any(|&id| split.contains(&model.coedge(id).edge)))
             });
+            if touched {
+                kept.remove(&face);
+                if let Some(chart) = charts.get_mut(&face) {
+                    chart.release();
+                    trims::settle(model, face, chart, &boundaries);
+                }
+            }
+        }
+    };
+    if let Some(capture) = &mut output.cached {
+        for result in assembly.faces() {
+            let (options, reused) = &reused[&result.face];
+            capture.face(result, options, *reused);
         }
     }
     Ok(MeshSchedule {
@@ -3532,6 +3696,9 @@ fn prepare_face_inputs(
         }
     }
     let boundaries = edges::sample(model, body, &charts, Some(&junction), options, dec)?;
+    for (&face, chart) in &mut charts {
+        trims::settle(model, face, chart, &boundaries);
+    }
     Ok(FaceInputs {
         boundaries,
         charts,
@@ -3811,6 +3978,7 @@ pub(crate) fn build_preview(
         let hessian = chart.hessian(bounds[1][0].abs().max(bounds[1][1].abs()), dec)?;
         let prior_chords = BTreeSet::new();
         let rails = edges::Rails::default();
+        let wishes = Wishes::default();
         let is_ruled = ruled(model, face, chart, &options);
         let mut positions = Positions::detached(std::mem::take(&mut boundaries.mesh.positions));
         let mut builder = FaceBuilder {
@@ -3823,6 +3991,7 @@ pub(crate) fn build_preview(
             unproved: true,
             positions: &mut positions,
             rails: &rails,
+            wishes: &wishes,
             cdt: Cdt::new(),
             canonical: BTreeMap::new(),
             errors: Vec::new(),

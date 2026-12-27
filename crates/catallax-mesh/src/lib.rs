@@ -52,6 +52,7 @@ mod reuse;
 pub use reuse::FaceCache;
 mod ruled;
 mod triangulate;
+mod trims;
 
 /// Evidence used when building a face display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

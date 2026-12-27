@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -92,9 +91,131 @@ pub(crate) struct Boundaries {
     pub(crate) exact_positions: BTreeMap<usize, Position>,
     pub(crate) rails: Rails,
     pub(crate) marks: MarkLog,
+    /// What it takes to sample a curved edge more finely at one of its chords.
+    leaves: BTreeMap<EdgeId, BTreeMap<[usize; 2], Leaf>>,
+    /// The chords a face may ask to have split.
+    pub(crate) owners: Owners,
 }
 
+/// Chords of shared edges that can be split, by their ends, smaller index
+/// first: the edge, and how far at most it runs from its polyline.
+pub(crate) type Owners = BTreeMap<[usize; 2], (EdgeId, f64)>;
+
 impl Boundaries {
+    /// Samples with no edge that can be split.
+    #[cfg(test)]
+    pub(crate) fn fixed(
+        mesh: Mesh,
+        edges: BTreeMap<EdgeId, usize>,
+        vertices: BTreeMap<VertexId, usize>,
+    ) -> Self {
+        Self {
+            mesh,
+            edges,
+            vertices,
+            exact_positions: BTreeMap::new(),
+            rails: Rails::default(),
+            marks: MarkLog::new(),
+            leaves: BTreeMap::new(),
+            owners: Owners::new(),
+        }
+    }
+
+    /// Samples the edges once more at each of these chords, which must have
+    /// owners. Both faces at an edge see the new points. A curve twice
+    /// differentiable runs from a chord by at most a constant times the
+    /// chord's squared length, so each call leaves a quarter of the distance.
+    pub(crate) fn split(
+        &mut self,
+        model: &Model,
+        body: BodyId,
+        charts: &BTreeMap<FaceId, Chart>,
+        chords: &BTreeSet<[usize; 2]>,
+        options: &MeshOptions,
+        dec: &mut Decider,
+    ) -> Result<BTreeSet<EdgeId>, Refusal> {
+        let edges: BTreeSet<_> = chords.iter().map(|pair| self.owners[pair].0).collect();
+        let bounded = |face: FaceId| {
+            model.face(face).loops.iter().any(|&boundary| {
+                matches!(model.loop_(boundary), Loop::Coedges(uses)
+                    if uses.iter().any(|&id| edges.contains(&model.coedge(id).edge)))
+            })
+        };
+        let adjacent = incident_charts(model, body, charts, bounded, dec)?;
+        let cosine = band_cosine(charts, options, dec)?;
+        for pair in chords {
+            let edge = self.owners[pair].0;
+            let leaves = self
+                .leaves
+                .get_mut(&edge)
+                .expect("an owned chord has a leaf");
+            let leaf = leaves.remove(pair).expect("an owned chord has a leaf");
+            let incident = adjacent.get(&edge).map_or(&[][..], Vec::as_slice);
+            let local_options = edge_options(incident, options);
+            let options = local_options.as_ref().unwrap_or(options);
+            let spline_cosine = edge_cosine(incident, options, cosine, dec)?;
+            let planar = incident
+                .iter()
+                .any(|incident| matches!(incident.chart.surface, Surface::Plane(_)));
+            let polyline = &mut self.mesh.edges[self.edges[&edge]];
+            let mut indices = Vec::new();
+            Sampler {
+                piece: EdgePiece::Trace(&leaf.trace),
+                cap: cap(&leaf.trace, dec)?,
+                spline: leaf.spline,
+                charts: incident,
+                spline_cosine,
+                options,
+                dec,
+                positions: &mut self.mesh.positions,
+                indices: &mut indices,
+                error: &mut polyline.max_chord_error,
+                exact_positions: planar.then_some(&mut self.exact_positions),
+                rail: None,
+                leaves: Some(leaves),
+                split_leaf: true,
+            }
+            .segment(
+                leaf.range[0].clone(),
+                leaf.range[1].clone(),
+                leaf.indices,
+                leaf.depth,
+                None,
+                leaf.endpoints.each_ref(),
+            )?;
+            indices.pop();
+            let at = polyline
+                .vertices
+                .windows(2)
+                .position(|ends| [ends[0].min(ends[1]), ends[0].max(ends[1])] == *pair)
+                .ok_or_else(|| failure("a chord to split is missing from its shared edge"))?;
+            if polyline.vertices[at] != leaf.indices[0] {
+                indices.reverse();
+            }
+            polyline.vertices.splice(at + 1..at + 1, indices);
+        }
+        self.own_chords();
+        Ok(edges)
+    }
+
+    /// Lists the rails and the chords that can be split as they are now.
+    fn own_chords(&mut self) {
+        self.rails = Rails::new(&self.mesh.edges);
+        self.owners.clear();
+        for edge in &self.mesh.edges {
+            let Some(leaves) = self.leaves.get(&edge.edge) else {
+                continue;
+            };
+            let reach = edge.max_chord_error.to_f64_nearest().next_up();
+            for ends in edge.vertices.windows(2) {
+                let pair = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+                if leaves.contains_key(&pair) {
+                    self.owners.insert(pair, (edge.edge, reach));
+                }
+            }
+        }
+    }
+
     /// Distinct shared edge samples of a face, in body-wide index order.
     pub(crate) fn face_edge_samples(&self, model: &Model, face: FaceId) -> BTreeSet<usize> {
         let mut samples = BTreeSet::new();
@@ -248,27 +369,27 @@ impl EdgePiece<'_> {
 
 struct RailLeaf<'a> {
     piece: EdgePiece<'a>,
-    spline: Option<Rc<RationalSpan>>,
+    spline: Option<Arc<RationalSpan>>,
     range: [Rational; 2],
     indices: [usize; 2],
-    endpoints: [Rc<EdgePoint>; 2],
+    endpoints: [Arc<EdgePoint>; 2],
     depth: u32,
     bound: Rational,
 }
 
-struct PlanarLeaf {
+struct Leaf {
     trace: Arc<TracePiece>,
-    spline: Option<Rc<RationalSpan>>,
+    spline: Option<Arc<RationalSpan>>,
     range: [Rational; 2],
     indices: [usize; 2],
-    endpoints: [Rc<EdgePoint>; 2],
+    endpoints: [Arc<EdgePoint>; 2],
     depth: u32,
 }
 
 struct Sampler<'a, 'span> {
     piece: EdgePiece<'span>,
     cap: Option<Cap<'a>>,
-    spline: Option<Rc<RationalSpan>>,
+    spline: Option<Arc<RationalSpan>>,
     charts: &'a [IncidentChart<'a>],
     spline_cosine: Option<Interval>,
     options: &'a MeshOptions,
@@ -278,7 +399,7 @@ struct Sampler<'a, 'span> {
     error: &'a mut Rational,
     exact_positions: Option<&'a mut BTreeMap<usize, Position>>,
     rail: Option<&'a mut Vec<RailLeaf<'span>>>,
-    planar: Option<&'a mut BTreeMap<[usize; 2], PlanarLeaf>>,
+    leaves: Option<&'a mut BTreeMap<[usize; 2], Leaf>>,
     split_leaf: bool,
 }
 
@@ -414,7 +535,7 @@ impl Sampler<'_, '_> {
         indices: [usize; 2],
         depth: u32,
         inherited_acceleration: Option<&Rational>,
-        endpoints: [&Rc<EdgePoint>; 2],
+        endpoints: [&Arc<EdgePoint>; 2],
     ) -> Result<(), Refusal> {
         self.dec.check_deadline()?;
         let split_leaf = std::mem::take(&mut self.split_leaf);
@@ -441,7 +562,7 @@ impl Sampler<'_, '_> {
         };
         let bound = acceleration.as_ref().map(distance);
         let mid = (&lo + &hi).mul_pow2(-1);
-        let middle_point = Rc::new(self.enclose_point(&mid)?);
+        let middle_point = Arc::new(self.enclose_point(&mid)?);
         let middle = middle_point.position()?;
         self.piece
             .admit_sample(&middle_point, middle, self.options, self.dec)?;
@@ -521,11 +642,11 @@ impl Sampler<'_, '_> {
             )?;
         }
         if let Some(bound) = bound.filter(|_| small && !split_leaf) {
-            if let Some(planar) = &mut self.planar {
-                planar.insert(
+            if let (Some(leaves), Some(trace)) = (&mut self.leaves, self.piece.trace()) {
+                leaves.insert(
                     [first.min(last), first.max(last)],
-                    PlanarLeaf {
-                        trace: self.piece.trace().expect("a planar trim trace").clone(),
+                    Leaf {
+                        trace: trace.clone(),
                         spline: self.spline.clone(),
                         range: [lo.clone(), hi.clone()],
                         indices,
@@ -658,7 +779,7 @@ fn plan_collar_rail(
             error: &mut error,
             exact_positions: None,
             rail: Some(&mut children),
-            planar: None,
+            leaves: None,
             split_leaf: true,
         }
         .segment(
@@ -860,7 +981,7 @@ fn sample_edges(
     charts: &BTreeMap<catallax_topology::FaceId, Chart>,
     junction: Option<&crate::junction::Junction>,
     options: &MeshOptions,
-    check_crossings: bool,
+    splittable: bool,
     dec: &mut Decider,
 ) -> Result<Boundaries, Refusal> {
     let mut result = Boundaries {
@@ -870,81 +991,19 @@ fn sample_edges(
         exact_positions: BTreeMap::new(),
         rails: Rails::default(),
         marks: model.body(body).marks.clone(),
+        leaves: BTreeMap::new(),
+        owners: Owners::new(),
     };
-    let mut adjacent = BTreeMap::<EdgeId, Vec<IncidentChart>>::new();
-    for (&face, chart) in charts {
-        let band_rails = match &chart.surface {
-            Surface::BSpline(SplineSupport::RollingPipe(_)) => {
-                let rows = match catallax_topology::pipe_rows(model, face, dec)? {
-                    Some(rows) => Some(rows),
-                    None => catallax_topology::partial_pipe_rows(model, face, dec)?,
-                };
-                rows.map(|rows| rows.map(|(edge, _)| edge))
-            }
-            Surface::BSpline(SplineSupport::EllipticOffset(_)) => {
-                Some(catallax_topology::SplinePrism::check(model, body, dec)?.rings())
-            }
-            Surface::BSpline(SplineSupport::RollingSaddle(_) | SplineSupport::RollingSphere(_)) => {
-                Some(
-                    catallax_topology::saddle_rows(model, face)
-                        .ok_or_else(|| failure("periodic rolling band has no checked rails"))?
-                        .map(|(edge, _)| edge),
-                )
-            }
-            Surface::BSpline(SplineSupport::ObliqueDraft(_)) => {
-                let cell = catallax_topology::DraftedCylinder::check(model, body, dec)?;
-                if face == cell.faces()[2] {
-                    Some(cell.rings())
-                } else {
-                    cell.hole().map(|(_, _, rings)| rings)
-                }
-            }
-            _ => None,
-        };
-        for &l in &model.face(face).loops {
-            match model.loop_(l) {
-                Loop::Coedges(cs) => {
-                    for &c in cs {
-                        let edge = model.coedge(c).edge;
-                        let fixed_v = band_rails.and_then(|rows| {
-                            rows.iter()
-                                .position(|&rail| rail == edge)
-                                .map(|row| row as f64)
-                        });
-                        let trim = chart.trim(edge).map(|mut trim| {
-                            if model.edge(edge).sense == Sense::Reversed {
-                                trim.ends.reverse();
-                            }
-                            trim
-                        });
-                        adjacent.entry(edge).or_default().push(IncidentChart {
-                            chart,
-                            fixed_v,
-                            trim,
-                        });
-                    }
-                }
-                Loop::Vertex(v) => {
-                    result.vertex(model, *v, options, dec)?;
-                }
+    for (&face, _) in charts {
+        for &boundary in &model.face(face).loops {
+            if let Loop::Vertex(vertex) = model.loop_(boundary) {
+                result.vertex(model, *vertex, options, dec)?;
             }
         }
     }
-    let spline_cosine = if charts.values().any(|chart| chart.spline().is_some()) {
-        // Keep the pairwise spread within the angular tolerance by testing
-        // a cone of half that angle around the middle sample's direction.
-        options
-            .angular_deviation
-            .as_ref()
-            .map(|angle| {
-                crate::controls::cosine_limit(&angle.mul_pow2(-1), dec)
-                    .map(|cosine| Interval::from_rational(&cosine))
-            })
-            .transpose()?
-    } else {
-        None
-    };
-    let mut planar_leaves = BTreeMap::<EdgeId, BTreeMap<[usize; 2], PlanarLeaf>>::new();
+    let adjacent = incident_charts(model, body, charts, |_| true, dec)?;
+    let spline_cosine = band_cosine(charts, options, dec)?;
+    let mut leaves_of = BTreeMap::<EdgeId, BTreeMap<[usize; 2], Leaf>>::new();
     for edge_id in selected {
         // Scoped junctions supply certified edge seeds without face charts.
         let incident = adjacent.get(&edge_id).map_or(&[][..], Vec::as_slice);
@@ -1036,10 +1095,12 @@ fn sample_edges(
         let needs_spline = incident
             .iter()
             .any(|incident| incident.chart.spline().is_some());
-        let mut leaves = (check_crossings
-            && planar
+        // A straight edge is its own chord. The rails of a rolling band are
+        // planned as a pair with their collar, so no single chord is split.
+        let mut leaves = (splittable
+            && !plan_collar
             && !matches!(model.geom().curve(edge.curve), Curve::Line(_)))
-        .then(|| planar_leaves.entry(edge_id).or_default());
+        .then(|| leaves_of.entry(edge_id).or_default());
         for (i, &piece) in pieces.iter().enumerate() {
             let chart_trace = piece.trace();
             let cap = chart_trace
@@ -1068,8 +1129,8 @@ fn sample_edges(
                 }
             };
             first_point.cap_hint = hint(0, dec)?;
-            let first_point = Rc::new(first_point);
-            let last_point = Rc::new(EdgePoint {
+            let first_point = Arc::new(first_point);
+            let last_point = Arc::new(EdgePoint {
                 enclosure: piece.enclose_end(&one, dec)?,
                 cap_hint: hint(1, dec)?,
                 edge_end: (i + 1 == pieces.len()).then_some(1),
@@ -1096,7 +1157,7 @@ fn sample_edges(
             piece.admit_sample(&first_point, result.mesh.positions[start], options, dec)?;
             piece.admit_sample(&last_point, result.mesh.positions[last], options, dec)?;
             let spline = if let Some(piece) = chart_trace.filter(|_| needs_spline) {
-                piece.display_spline_span(dec)?.map(Rc::new)
+                piece.display_spline_span(dec)?.map(Arc::new)
             } else {
                 None
             };
@@ -1113,7 +1174,7 @@ fn sample_edges(
                 error: &mut error,
                 exact_positions: planar.then_some(&mut result.exact_positions),
                 rail: plan_collar.then_some(&mut rail),
-                planar: leaves.as_deref_mut(),
+                leaves: leaves.as_deref_mut(),
                 split_leaf: false,
             }
             .segment(
@@ -1177,76 +1238,98 @@ fn sample_edges(
             max_chord_error: error,
         });
     }
-    loop {
-        let mut crossings = BTreeSet::new();
-        if check_crossings {
-            for (&face, chart) in charts {
-                if let Surface::Plane(plane) = &chart.surface {
-                    crossings.extend(crate::planar::crossing_edges(
-                        model, face, plane, &result, dec,
-                    )?);
+    result.leaves = leaves_of;
+    result.own_chords();
+    Ok(result)
+}
+
+/// The charts of the chosen faces, by the edges that bound them.
+fn incident_charts<'a>(
+    model: &Model,
+    body: BodyId,
+    charts: &'a BTreeMap<FaceId, Chart>,
+    faces: impl Fn(FaceId) -> bool,
+    dec: &mut Decider,
+) -> Result<BTreeMap<EdgeId, Vec<IncidentChart<'a>>>, Refusal> {
+    let mut adjacent = BTreeMap::<EdgeId, Vec<IncidentChart>>::new();
+    for (&face, chart) in charts.iter().filter(|(face, _)| faces(**face)) {
+        let band_rails = match &chart.surface {
+            Surface::BSpline(SplineSupport::RollingPipe(_)) => {
+                let rows = match catallax_topology::pipe_rows(model, face, dec)? {
+                    Some(rows) => Some(rows),
+                    None => catallax_topology::partial_pipe_rows(model, face, dec)?,
+                };
+                rows.map(|rows| rows.map(|(edge, _)| edge))
+            }
+            Surface::BSpline(SplineSupport::EllipticOffset(_)) => {
+                Some(catallax_topology::SplinePrism::check(model, body, dec)?.rings())
+            }
+            Surface::BSpline(SplineSupport::RollingSaddle(_) | SplineSupport::RollingSphere(_)) => {
+                Some(
+                    catallax_topology::saddle_rows(model, face)
+                        .ok_or_else(|| failure("periodic rolling band has no checked rails"))?
+                        .map(|(edge, _)| edge),
+                )
+            }
+            Surface::BSpline(SplineSupport::ObliqueDraft(_)) => {
+                let cell = catallax_topology::DraftedCylinder::check(model, body, dec)?;
+                if face == cell.faces()[2] {
+                    Some(cell.rings())
+                } else {
+                    cell.hole().map(|(_, _, rings)| rings)
                 }
             }
-        }
-        if crossings.is_empty() {
-            break;
-        }
-        let mut split = false;
-        for (edge, pair) in crossings {
-            let Some(leaves) = planar_leaves.get_mut(&edge) else {
-                continue;
-            };
-            let Some(leaf) = leaves.remove(&pair) else {
-                continue;
-            };
-            let boundary = &mut result.mesh.edges[result.edges[&edge]];
-            let at = boundary
-                .vertices
-                .windows(2)
-                .position(|ends| [ends[0].min(ends[1]), ends[0].max(ends[1])] == pair)
-                .ok_or_else(|| failure("crossing planar chord is missing from its shared edge"))?;
-            let incident = &adjacent[&edge];
-            let local_options = edge_options(incident, options);
-            let options = local_options.as_ref().unwrap_or(options);
-            let spline_cosine = edge_cosine(incident, options, spline_cosine, dec)?;
-            let mut indices = Vec::new();
-            Sampler {
-                piece: EdgePiece::Trace(&leaf.trace),
-                cap: cap(&leaf.trace, dec)?,
-                spline: leaf.spline,
-                charts: incident,
-                spline_cosine,
-                options,
-                dec,
-                positions: &mut result.mesh.positions,
-                indices: &mut indices,
-                error: &mut boundary.max_chord_error,
-                exact_positions: Some(&mut result.exact_positions),
-                rail: None,
-                planar: Some(leaves),
-                split_leaf: true,
+            _ => None,
+        };
+        for &l in &model.face(face).loops {
+            match model.loop_(l) {
+                Loop::Coedges(cs) => {
+                    for &c in cs {
+                        let edge = model.coedge(c).edge;
+                        let fixed_v = band_rails.and_then(|rows| {
+                            rows.iter()
+                                .position(|&rail| rail == edge)
+                                .map(|row| row as f64)
+                        });
+                        let trim = chart.trim(edge).map(|mut trim| {
+                            if model.edge(edge).sense == Sense::Reversed {
+                                trim.ends.reverse();
+                            }
+                            trim
+                        });
+                        adjacent.entry(edge).or_default().push(IncidentChart {
+                            chart,
+                            fixed_v,
+                            trim,
+                        });
+                    }
+                }
+                Loop::Vertex(_) => {}
             }
-            .segment(
-                leaf.range[0].clone(),
-                leaf.range[1].clone(),
-                leaf.indices,
-                leaf.depth,
-                None,
-                leaf.endpoints.each_ref(),
-            )?;
-            indices.pop();
-            if boundary.vertices[at] != leaf.indices[0] {
-                indices.reverse();
-            }
-            boundary.vertices.splice(at + 1..at + 1, indices);
-            split = true;
-        }
-        if !split {
-            return Err(failure("crossing planar trim chords cannot be refined"));
         }
     }
-    result.rails = Rails::new(&result.mesh.edges);
-    Ok(result)
+    Ok(adjacent)
+}
+
+fn band_cosine(
+    charts: &BTreeMap<FaceId, Chart>,
+    options: &MeshOptions,
+    dec: &mut Decider,
+) -> Result<Option<Interval>, Refusal> {
+    if charts.values().any(|chart| chart.spline().is_some()) {
+        // Keep the pairwise spread within the angular tolerance by testing
+        // a cone of half that angle around the middle sample's direction.
+        options
+            .angular_deviation
+            .as_ref()
+            .map(|angle| {
+                crate::controls::cosine_limit(&angle.mul_pow2(-1), dec)
+                    .map(|cosine| Interval::from_rational(&cosine))
+            })
+            .transpose()
+    } else {
+        Ok(None)
+    }
 }
 
 fn cap<'a>(piece: &'a TracePiece, dec: &mut Decider) -> Result<Option<Cap<'a>>, Refusal> {

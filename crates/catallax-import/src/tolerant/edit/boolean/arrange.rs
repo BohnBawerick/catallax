@@ -100,7 +100,8 @@ fn aside_at(solid: &Solid, faces: [usize; 2], curve: &Curve, p: V) -> f64 {
 }
 
 /// Cuts faces along each other and joins the parts that `keep` keeps into a
-/// closed solid. `apart` tells pairs that are known not to cross. `keep` is
+/// closed solid. `apart` tells pairs that are known not to cross, and `laid`
+/// the edges that lie in a face beside those of its own. `keep` is
 /// given a face and points inside one part of it, those with the most room
 /// first. With the solid comes the face each of its faces is a part of.
 /// `None` where no part is kept.
@@ -108,6 +109,7 @@ fn aside_at(solid: &Solid, faces: [usize; 2], curve: &Curve, p: V) -> f64 {
 pub(in crate::tolerant::edit) fn arrange(
     sheets: &Solid,
     apart: &dyn Fn(usize, usize) -> bool,
+    laid: &[(usize, usize)],
     keep: &mut dyn FnMut(usize, &[V], &mut Decider) -> Result<bool, Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<(Solid, Vec<usize>)>, Refusal> {
@@ -122,6 +124,36 @@ pub(in crate::tolerant::edit) fn arrange(
             .collect(),
         lies: vec![Vec::new(); sheets.edges.len()],
     };
+    // Edges that lie in one face cross each other there.
+    for (i, &(a, face)) in laid.iter().enumerate() {
+        for &(b, _) in laid[i + 1..].iter().filter(|(b, f)| *f == face && *b != a) {
+            dec.charge_work(4)?;
+            let edges = [a, b].map(|e| &sheets.edges[e]);
+            let chords = [a, b].map(|e| net.read.chords[e].clone());
+            let reach = JOIN + edges[0].tol + edges[1].tol;
+            let slack = reach + 2.0 * (chords[0].sag + chords[1].sag);
+            for i in 0..chords[0].p.len() - 1 {
+                for j in 0..chords[1].p.len() - 1 {
+                    let pair = [(&chords[0], i), (&chords[1], j)];
+                    let [p, q] = pair.map(|(c, k)| [c.p[k], c.p[k + 1]]);
+                    let (gap, s, t) = chord_gap(p, q);
+                    if gap > slack {
+                        continue;
+                    }
+                    let [(c, i), (d, j)] = pair;
+                    let start = [
+                        c.t[i] + s * (c.t[i + 1] - c.t[i]),
+                        d.t[j] + t * (d.t[j + 1] - d.t[j]),
+                    ];
+                    if let Some([s, t]) = meet(edges[0], edges[1], start, reach) {
+                        let v = net.vertex_at(edges[0].curve.point(s), reach);
+                        net.pave(a, s, v);
+                        net.pave(b, t, v);
+                    }
+                }
+            }
+        }
+    }
     // Where an edge goes through another face, or lies in it: how steeply, the
     // edge, the face and the place on the edge.
     let mut found: Vec<(f64, usize, usize, f64)> = Vec::new();
@@ -299,6 +331,9 @@ pub(in crate::tolerant::edit) fn arrange(
     }
     let of_edges = pieces.len();
     let mut inner: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    for &(edge, face) in laid {
+        inner[face].extend(&parts[edge]);
+    }
     for (edge, lies) in net.lies.iter().enumerate() {
         for &(face, [from, to]) in lies {
             for &piece in &parts[edge] {

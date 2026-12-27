@@ -837,6 +837,12 @@ impl Patch {
     pub fn rolled(&self, i: usize, cut: f64) -> Self {
         let p = self.degree[i];
         let [from, to] = self.domain()[i];
+        // The border is there already. Cut a last digit beside it, the row of
+        // knots would end in one more than any reader takes.
+        let near = 1e-12 * (to - from);
+        if cut <= from + near || cut >= to - near {
+            return self.clone();
+        }
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];
         let [rows, length] = if i == 0 { [n, m] } else { [m, n] };

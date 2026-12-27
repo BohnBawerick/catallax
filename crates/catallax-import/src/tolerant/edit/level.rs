@@ -29,7 +29,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::{FRAC_PI_4, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
@@ -452,6 +452,12 @@ struct Build<'a> {
     kept: &'a [bool],
     /// Where pipes end.
     arcs: Vec<End>,
+    /// The rings about the tips of cones that the moved cone parts at.
+    tips: Vec<(usize, Vec<usize>)>,
+    /// The edges of other sheets that lie on a ball.
+    laid: Vec<(usize, usize)>,
+    /// The vertices of the body that each sheet is about.
+    about: Vec<BTreeSet<usize>>,
     /// The far corners of the pipes that end walls: the body's vertex and the
     /// sheets' own.
     outer: Vec<(usize, usize)>,
@@ -769,7 +775,7 @@ impl Level<'_> {
             let pair = (a.min(b), a.max(b));
             pair.0 >= moved || build.apart.contains(&pair)
         };
-        let xa = arrange(&sheets, &apart, &mut keep, dec); // XPROBE
+        let xa = arrange(&sheets, &apart, &build.laid, &mut keep, dec); // XPROBE
         if let Err(e) = &xa {
             eprintln!("XPROBE arrange {:?} {e:?}", xp.elapsed());
         } // XPROBE
@@ -940,8 +946,12 @@ impl Level<'_> {
                     let turn = libm::atan2(norm(cross(n, m)), dot(n, m));
                     turn.copysign(away * dot(back, m))
                 } else {
+                    // From a wall that stands square to the opening: below zero
+                    // where it leans in, and half a turn where the opening is at
+                    // the foot of the wall.
                     let other = into(m, fb);
-                    libm::atan2(dot(other, back), away * dot(other, n))
+                    let turn = libm::atan2(dot(other, back), away * dot(other, n));
+                    if turn < -FRAC_PI_2 { turn + TAU } else { turn }
                 };
                 span = [span[0].min(angle), span[1].max(angle)];
             }
@@ -1050,6 +1060,9 @@ impl Level<'_> {
             corners: BTreeMap::new(),
             kept: &self.kept,
             arcs: Vec::new(),
+            tips: Vec::new(),
+            laid: Vec::new(),
+            about: Vec::new(),
             outer: Vec::new(),
             apart: BTreeSet::new(),
             step: self.step,
@@ -1072,11 +1085,10 @@ impl Level<'_> {
                 }
             }
         }
-        let mut sheet_of: Vec<Option<usize>> = vec![None; count];
-        build.skins(&fates, &mut sheet_of, dec)?;
+        build.skins(&fates, dec)?;
         for (i, fate) in fates.iter().enumerate() {
             if let Fate::Exact(surface, gone) = fate {
-                sheet_of[i] = Some(build.exact(i, surface, gone, &lives)?);
+                build.exact(i, surface, gone, &lives)?;
             }
         }
         build.settle();
@@ -1153,6 +1165,7 @@ impl Build<'_> {
         points: Vec<usize>,
         origins: Vec<Origin>,
     ) -> usize {
+        self.about.push(BTreeSet::new());
         self.out.faces.push(Face {
             surface,
             same,
@@ -1185,12 +1198,7 @@ impl Build<'_> {
     }
 
     /// Moves the spline faces, each skin of them that stay together at once.
-    fn skins(
-        &mut self,
-        fates: &[Fate],
-        sheet_of: &mut [Option<usize>],
-        dec: &mut Decider,
-    ) -> Result<(), Refusal> {
+    fn skins(&mut self, fates: &[Fate], dec: &mut Decider) -> Result<(), Refusal> {
         let spline = |f: usize| matches!(fates[f], Fate::Skin);
         let lives = |f: usize| !matches!(fates[f], Fate::None);
         let mut of: Vec<usize> = (0..fates.len()).collect();
@@ -1232,7 +1240,7 @@ impl Build<'_> {
             }
         }
         for faces in groups {
-            self.skin(&faces, sheet_of, &lives, dec)?;
+            self.skin(&faces, &lives, dec)?;
         }
         Ok(())
     }
@@ -1240,7 +1248,6 @@ impl Build<'_> {
     fn skin(
         &mut self,
         faces: &[usize],
-        sheet_of: &mut [Option<usize>],
         lives: &dyn Fn(usize) -> bool,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
@@ -1348,13 +1355,14 @@ impl Build<'_> {
             let rows = solid.faces[f].loops.iter();
             let loops = rows.map(|row| self.row(row, f, lives)).collect();
             let names = self.names_of(f);
-            sheet_of[f] = Some(self.push_face(
+            let own = self.push_face(
                 Arc::new(surface),
                 solid.faces[f].same,
                 loops,
                 Vec::new(),
                 names,
-            ));
+            );
+            self.about[own] = self.around(f);
         }
         for a in first..self.out.faces.len() {
             for b in a + 1..self.out.faces.len() {
@@ -1362,6 +1370,16 @@ impl Build<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The vertices of a face of the body.
+    fn around(&self, face: usize) -> BTreeSet<usize> {
+        let solid = self.read.solid;
+        let f = &solid.faces[face];
+        let uses = f.loops.iter().flatten();
+        uses.flat_map(|u| solid.edges[u.edge].ends)
+            .chain(f.points.iter().copied())
+            .collect()
     }
 
     fn row(&self, row: &[Use], face: usize, lives: &dyn Fn(usize) -> bool) -> Vec<Use> {
@@ -1379,7 +1397,7 @@ impl Build<'_> {
         surface: &Arc<Surface>,
         gone: &[usize],
         lives: &dyn Fn(usize) -> bool,
-    ) -> Result<usize, Refusal> {
+    ) -> Result<(), Refusal> {
         let solid = self.read.solid;
         let face = &solid.faces[i];
         let stays = |k: &usize| !gone.contains(k);
@@ -1401,7 +1419,7 @@ impl Build<'_> {
         let mut points = Vec::new();
         // Whether the moved face ends in the moved cone's own tip.
         let mut pointed = !gone.is_empty();
-        let mut caps = Vec::new();
+        let mut rings = Vec::new();
         for v in &face.points {
             let Surface::Cone { f, .. } = &**surface else {
                 return Err(refuse(
@@ -1440,13 +1458,7 @@ impl Build<'_> {
             // The face is on the left of its boundary.
             let forward = dot(cross(n, ring.y), line) > 0.0;
             loops.push(vec![Use { edge, forward }]);
-            caps.push((
-                tip,
-                Use {
-                    edge,
-                    forward: !forward,
-                },
-            ));
+            rings.push((*v, vec![edge]));
         }
         if let (true, Surface::Cone { f, r, slope }) = (pointed, &**surface) {
             self.out.vertices.push(Vertex {
@@ -1457,11 +1469,9 @@ impl Build<'_> {
         }
         let names = self.names_of(i);
         let own = self.push_face(Arc::clone(surface), face.same, loops, points, names);
-        for (tip, u) in caps {
-            let name = VertexName::new(face.origins.iter().take(1).cloned().collect());
-            self.ball(tip, vec![u], name.ok())?;
-        }
-        Ok(own)
+        self.tips.extend(rings);
+        self.about[own] = self.around(i);
+        Ok(())
     }
 
     /// An edge of the body moved with one of its faces.
@@ -1471,34 +1481,85 @@ impl Build<'_> {
         shifted(e, &[f], &|t| mul(outward(f, e.curve.point(t)), self.by))
     }
 
-    /// A ball about a point, inside a boundary.
-    fn ball(&mut self, centre: V, row: Vec<Use>, name: Option<VertexName>) -> Result<(), Refusal> {
-        let points: Vec<V> = row
+    /// A ball about a vertex, with the edges that lie on it. Which part of it
+    /// stays is told with the rest. None is put where no direction from the
+    /// vertex has it for the nearest kept point.
+    fn ball(
+        &mut self,
+        v: usize,
+        laid: &[usize],
+        kept: &Kept<'_>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        const WAYS: i32 = 96;
+        let centre = self.read.solid.vertices[v].p;
+        let step = 1e-3 * self.wall();
+        let points: Vec<V> = laid
             .iter()
-            .flat_map(|u| {
-                let e = &self.out.edges[u.edge];
-                [0.0, 0.5].map(|s| e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
+            .flat_map(|edge| {
+                let e = &self.out.edges[*edge];
+                [0.0, 0.5, 1.0].map(|s| e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
             })
             .collect();
-        let frame = Frame::new(centre, [0.0, 0.0, 1.0], None).expect("a unit axis");
-        let surface = Surface::Sphere {
-            f: frame,
-            r: self.wall(),
-        };
+        // The middle of what lies on it first, then all round.
+        let sum = points
+            .iter()
+            .fold([0.0; 3], |sum, p| add(sum, sub(*p, centre)));
+        let round = (0..WAYS).map(|k| {
+            let z = 1.0 - (2.0 * f64::from(k) + 1.0) / f64::from(WAYS);
+            let (s, c) = libm::sincos(2.399_963_229_728_653 * f64::from(k));
+            let r = (1.0 - z * z).sqrt();
+            [r * c, r * s, z]
+        });
+        let mut nearest = false;
+        for way in unit(sum).into_iter().chain(round) {
+            let far = along(centre, way, self.wall() + step);
+            if kept.nearest(far, dec)? >= self.wall() + 0.5 * step {
+                nearest = true;
+                break;
+            }
+        }
+        if !nearest {
+            return Ok(());
+        }
+        let mut names: Vec<Origin> = Vec::new();
+        for face in &self.read.solid.faces {
+            let mut on = face.loops.iter().flatten();
+            if face.points.contains(&v)
+                || on.any(|u| self.read.solid.edges[u.edge].ends.contains(&v))
+            {
+                names.extend(face.origins.first().cloned());
+            }
+        }
+        names.sort();
+        names.dedup();
+        let name = VertexName::new(names).ok();
         let role = name.map(|vertex| Role::RoundCorner { vertex });
         let origins = role.into_iter().map(|role| Origin {
             step: self.step.clone(),
             role,
         });
         let origins = origins.collect();
-        let same = self.way() > 0.0;
-        self.push_face(
+        let surface = Surface::Sphere {
+            f: Frame::new(centre, [0.0, 0.0, 1.0], None).expect("a unit axis"),
+            r: self.wall(),
+        };
+        let own = self.push_face(
             Arc::new(surface.away_from(&points)),
-            same,
-            vec![row],
+            self.way() > 0.0,
+            Vec::new(),
             Vec::new(),
             origins,
         );
+        self.laid.extend(laid.iter().map(|edge| (*edge, own)));
+        // No sheet over a face or an edge at the vertex comes nearer to it than
+        // the ball is wide.
+        for (sheet, round) in self.about.iter().enumerate().take(own) {
+            if round.contains(&v) {
+                self.apart.insert((sheet, own));
+            }
+        }
+        self.about[own].insert(v);
         Ok(())
     }
 
@@ -1510,7 +1571,7 @@ impl Build<'_> {
             _ => None,
         });
         // Every wall's end goes round equally far, a little past the opening.
-        let far = (lean.fold(0.0, f64::max) + 0.3).min(PI - 0.05);
+        let far = (lean.fold(0.0, f64::max) + 0.3).min(TAU - 0.3);
         for edge in 0..self.joins.len() {
             let round = match self.joins[edge] {
                 Join::Part(_) => None,
@@ -1616,7 +1677,7 @@ impl Build<'_> {
                 let own = [0.0, 0.5, 1.0].map(|share| angle(low, share));
                 let still = some.iter().all(|t| {
                     [0.0, 0.5, 1.0].iter().zip(own).all(|(share, own)| {
-                        matches!((angle(*t, *share), own), (Some(x), Some(y)) if (x - y).abs() <= 1e-9)
+                        matches!((angle(*t, *share), own), (Some(x), Some(y)) if libm::remainder(x - y, TAU).abs() <= 1e-9)
                     })
                 });
                 still.then_some((*f, big, own))
@@ -1837,7 +1898,8 @@ impl Build<'_> {
             let back = self.arc(edge, 1 - last, &section, [near.edge, other.edge], true)?;
             vec![vec![near, on, other, back]]
         };
-        self.push_face(Arc::new(surface), same, loops, points, names);
+        let own = self.push_face(Arc::new(surface), same, loops, points, names);
+        self.about[own] = e.ends.into_iter().collect();
         Ok(())
     }
 
@@ -1896,95 +1958,15 @@ impl Build<'_> {
         })
     }
 
-    /// Puts a ball where the ends of pipes about one vertex close a boundary.
+    /// Puts a ball about every vertex that pipes end at with no other to go on.
     fn balls(&mut self, kept: &Kept<'_>, dec: &mut Decider) -> Result<(), Refusal> {
-        let vertices: BTreeSet<usize> = self.arcs.iter().map(|arc| arc.vertex).collect();
-        for v in vertices {
-            // The ball takes each arc the other way than its pipe.
-            let mut left: Vec<(usize, [usize; 2])> = self
-                .arcs
-                .iter()
-                .filter(|arc| arc.vertex == v && arc.uses == 1)
-                .map(|arc| (arc.edge, [arc.way[1], arc.way[0]]))
-                .collect();
-            let outer: Vec<usize> = self
-                .outer
-                .iter()
-                .filter(|(w, _)| *w == v)
-                .map(|(_, own)| *own)
-                .collect();
-            let centre = self.read.solid.vertices[v].p;
-            while let Some((edge, [start, mut end])) = left.pop() {
-                let mut row = vec![(edge, start)];
-                let mut first = start;
-                while end != first {
-                    if let Some(k) = left.iter().position(|(_, way)| way[0] == end) {
-                        let (edge, way) = left.remove(k);
-                        row.push((edge, way[0]));
-                        end = way[1];
-                    } else if let Some(k) = left.iter().position(|(_, way)| way[1] == first) {
-                        let (edge, way) = left.remove(k);
-                        row.insert(0, (edge, way[0]));
-                        first = way[0];
-                    } else {
-                        break;
-                    }
-                }
-                if end != first {
-                    // Between the far ends of two walls' ends the ball goes on
-                    // over the opening, where nothing is kept of it.
-                    if row.len() < 2 || !outer.contains(&first) || !outer.contains(&end) {
-                        continue;
-                    }
-                    let spokes = [end, first].map(|w| unit(sub(self.out.vertices[w].p, centre)));
-                    let [Some(x), Some(to)] = spokes else {
-                        continue;
-                    };
-                    let Some(y) = unit(along(to, x, -dot(to, x))) else {
-                        continue;
-                    };
-                    let round = libm::atan2(dot(to, y), dot(to, x));
-                    let frame = Frame {
-                        o: centre,
-                        x,
-                        y,
-                        z: cross(x, y),
-                    };
-                    let edge = self.push_edge(
-                        Curve::circle(frame, self.wall()),
-                        [0.0, round],
-                        [end, first],
-                    );
-                    row.push((edge, end));
-                }
-                // Pipes that run into each other over the corner cover it, and
-                // then an edge is nearer to the ball than its middle is.
-                let sum = row.iter().fold([0.0; 3], |sum, (edge, _)| {
-                    let e = &self.out.edges[*edge];
-                    add(sum, sub(e.curve.point(e.middle()), centre))
-                });
-                let Some(middle) = unit(sum) else { continue };
-                let step = 1e-3 * self.wall();
-                let far = along(centre, middle, self.wall() + step);
-                if kept.nearest(far, dec)? < self.wall() + 0.5 * step {
-                    continue;
-                }
-                let uses = row.iter().map(|(edge, from)| Use {
-                    edge: *edge,
-                    forward: self.out.edges[*edge].ends[0] == *from,
-                });
-                let uses = uses.collect();
-                let mut names: Vec<Origin> = Vec::new();
-                for face in &self.read.solid.faces {
-                    let mut on = face.loops.iter().flatten();
-                    if on.any(|u| self.read.solid.edges[u.edge].ends.contains(&v)) {
-                        names.extend(face.origins.first().cloned());
-                    }
-                }
-                names.sort();
-                names.dedup();
-                self.ball(centre, uses, VertexName::new(names).ok())?;
-            }
+        let mut at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for arc in self.arcs.iter().filter(|arc| arc.uses == 1) {
+            at.entry(arc.vertex).or_default().push(arc.edge);
+        }
+        at.extend(std::mem::take(&mut self.tips));
+        for (v, laid) in at {
+            self.ball(v, &laid, kept, dec)?;
         }
         Ok(())
     }
@@ -2232,6 +2214,9 @@ impl Build<'_> {
             for u in face.loops.iter().flatten() {
                 users[u.edge].insert(i);
             }
+        }
+        for (edge, ball) in &self.laid {
+            users[*edge].insert(*ball);
         }
         let mut round: Vec<(BTreeSet<usize>, bool)> =
             vec![(BTreeSet::new(), true); self.out.vertices.len()];

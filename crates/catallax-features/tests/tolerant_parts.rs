@@ -2759,7 +2759,8 @@ fn a_point_at_a_cut_of_an_edge_picks_the_edge() {
     let mut wrong = Vec::new();
     for loose in [true, false] {
         let part = part(in_pieces(false, loose));
-        let edges = json!([{"between": ["#136", "#160"].map(key), "near": ["10", "-3.2", "6"]}]);
+        let between = ["#136", "#160"].map(key);
+        let edges = json!([{"between": between, "near": ["10", "-3.2", "6"]}]);
         let bevel = json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "1",
             "edges": edges});
         let result = match part.build(&[bevel]).0 {

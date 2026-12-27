@@ -510,15 +510,7 @@ fn publish_tolerant(built: &TolerantEvaluation, bytes: &[u8], out: &Path) -> io:
                 .unwrap_or_else(|| io::Error::other("answer.step is not what was written")));
         }
     }
-    let mut counts = [0; 5];
-    for (import, body) in built.bodies() {
-        let body = import.bodies()[body].counts();
-        let own = [1, body.shells, body.faces, body.edges, body.vertices];
-        for (sum, own) in counts.iter_mut().zip(own) {
-            *sum += own;
-        }
-    }
-    let [lumps, shells, faces, edges, vertices] = counts;
+    let [lumps, shells, faces, edges, vertices] = built.counts();
     let tolerance = built.tolerance_mm().to_string();
     let measured = json!([{"kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
         "largest_mm":tolerance}]);

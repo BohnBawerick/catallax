@@ -5,7 +5,6 @@
 
 use super::*;
 use catallax_import::tolerant::{
-    admission::TolerantImport,
     edit::{self, DrillBand, EditSolid},
     opened::{BodyView, OpenedStep},
 };
@@ -53,19 +52,66 @@ impl TolerantEvaluation {
     pub fn touches(&self) -> &[[f64; 3]] {
         &self.touches
     }
-    /// The file and the place in it of each body that is not exact. After a
-    /// step has changed the part these are all its lumps.
-    pub fn bodies(&self) -> impl Iterator<Item = (&TolerantImport, usize)> + '_ {
-        (0..self.opened.bodies().len()).filter_map(|i| match self.opened.body(i) {
-            Some(BodyView::Tolerant { import, body }) => Some((import, body)),
-            _ => None,
-        })
+    /// Each body as the opened file holds it. After a step has changed the
+    /// part these are all its lumps, each with stored tolerances. An import
+    /// that no step changed gives the bodies of its file as they opened,
+    /// which may be numerical or exact beside the ones that are not.
+    pub fn bodies(&self) -> impl Iterator<Item = BodyView<'_>> + '_ {
+        (0..self.opened.bodies().len()).filter_map(|i| self.opened.body(i))
     }
-    /// The names of the body's edges in the opened file.
+    /// How many lumps, shells, faces, edges and vertices the bodies have in
+    /// all, in that order.
+    pub fn counts(&self) -> [usize; 5] {
+        let mut counts = [0; 5];
+        for view in self.bodies() {
+            let own = match view {
+                BodyView::Tolerant { import, body } => {
+                    let body = import.bodies()[body].counts();
+                    [1, body.shells, body.faces, body.edges, body.vertices]
+                }
+                BodyView::Numerical(body) => {
+                    let body = body.counts();
+                    [
+                        body.lumps,
+                        body.shells,
+                        body.faces,
+                        body.edges,
+                        body.vertices,
+                    ]
+                }
+                BodyView::Certified { model, body } => {
+                    let body = model.counts(body);
+                    [
+                        body.lumps,
+                        body.shells,
+                        body.faces,
+                        body.edges,
+                        body.vertices,
+                    ]
+                }
+                BodyView::Surfaces { .. } => continue,
+            };
+            for (sum, own) in counts.iter_mut().zip(own) {
+                *sum += own;
+            }
+        }
+        counts
+    }
+    /// The names of the edges of every body that is not exact.
     pub fn edge_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.bodies()
-            .flat_map(|(import, body)| import.bodies()[body].definition().edges())
-            .map(|edge| edge.name.clone())
+        self.bodies().flat_map(|view| -> Vec<String> {
+            match view {
+                BodyView::Tolerant { import, body } => {
+                    let edges = import.bodies()[body].definition().edges();
+                    edges.iter().map(|edge| edge.name.clone()).collect()
+                }
+                BodyView::Numerical(body) => {
+                    let edges = &body.definition().edges;
+                    edges.iter().map(|edge| edge.key.clone()).collect()
+                }
+                BodyView::Certified { .. } | BodyView::Surfaces { .. } => Vec::new(),
+            }
+        })
     }
     /// The STEP file the result was written to and opened from. `None` for an
     /// import that no later step has changed.
@@ -82,7 +128,7 @@ pub(super) struct Edited {
     source: Option<Arc<OpenedStep>>,
 }
 
-fn from_edit(mut refusal: Refusal, step: &Step) -> Refusal {
+pub(super) fn from_edit(mut refusal: Refusal, step: &Step) -> Refusal {
     if refusal.undecided().is_none() && refusal.code.starts_with("tolerant.") {
         refusal.detail = format!("{}: {}", step.op.name(), refusal.detail);
     }
@@ -431,16 +477,15 @@ impl numerical_fillet::Context {
         };
         let recipe = Arc::new(recipe.clone());
         if let Some(opened) = edited.source {
+            // Each face of the file by its own name. A face the opening joined
+            // from several of the file's, as a ball written in parts, has the
+            // names of all of them, and each is a face of the file.
             let origins = edited
                 .solid
                 .origins()
-                .filter_map(|origins| match origins {
-                    [
-                        Origin {
-                            role: Role::Imported { key },
-                            ..
-                        },
-                    ] => Some((key.clone(), origins.to_vec())),
+                .flatten()
+                .filter_map(|origin| match &origin.role {
+                    Role::Imported { key } => Some((key.clone(), vec![origin.clone()])),
                     _ => None,
                 })
                 .collect();

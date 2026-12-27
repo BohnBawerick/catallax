@@ -14,11 +14,12 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeSelection, OriginPattern, StepId};
 
 use super::apart::{Border, meeting};
-use super::boolean::{Glued, Kind, Stand, boolean, glue};
+use super::boolean::{Glued, Kind, Stand, boolean, glue, touching};
 use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
 use super::solid::{Edge, Face, Read, Solid, Use, Vertex, refuse};
 use super::strip::{Side, Supports, Wedge, stretches};
+use super::wedge::Sharp;
 
 /// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
 /// a strip on over the same.
@@ -173,8 +174,18 @@ fn select(
                             "an edge matches its two-distance reference both ways",
                         ));
                     }
-                    if !chosen.iter().any(|(e, _)| *e == edge) {
-                        chosen.push((edge, first));
+                    match chosen.iter().find(|(e, _)| *e == edge) {
+                        // One edge has one bevel. Two references that give it
+                        // the two distances the other way round ask for two,
+                        // whichever is read first.
+                        Some((_, other)) if ordered && *other != first => {
+                            return Err(refuse(
+                                "chamfer.conflicting-distances",
+                                "overlapping references assign different setbacks to an input face",
+                            ));
+                        }
+                        Some(_) => {}
+                        None => chosen.push((edge, first)),
                     }
                 }
             }
@@ -257,6 +268,13 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
 
 /// A chosen edge as it is found again in a body that has changed: its curve, the
 /// stretch of it, and the surface of the face that takes the first setback.
+///
+/// An edge of the changed body is the chosen one where it lies on an equal
+/// curve over part of the same stretch. The body's edges are rewritten between
+/// the choice and the search: a strip cuts an edge short, and the pieces of a
+/// cut edge are joined to one that keeps the first piece's curve and spans
+/// both stretches ([`Solid::join_edges`]). Neither the curve's address nor the
+/// place of the edge's middle survives that; the points of the curve do.
 #[derive(Clone)]
 struct Want {
     curve: Arc<Curve>,
@@ -273,13 +291,28 @@ impl Want {
             first: Arc::clone(&solid.faces[first].surface),
         }
     }
+    /// Whether an edge lies on part of the stretch.
+    fn shares(&self, e: &Edge) -> bool {
+        if !Arc::ptr_eq(&e.curve, &self.curve) && *e.curve != *self.curve {
+            return false;
+        }
+        let [low, high] = self.range;
+        let least = 1e-9 * (1.0 + (high - low));
+        let over = |by: f64| high.min(e.range[1] + by) - low.max(e.range[0] + by) > least;
+        match self.curve.period() {
+            // The same stretch of a closed curve may be named a turn on.
+            Some(turn) => {
+                let by = ((0.5 * (low + high) - e.middle()) / turn).round() * turn;
+                [by - turn, by, by + turn].into_iter().any(over)
+            }
+            None => over(0.0),
+        }
+    }
     /// The edges that are left of it.
     fn edges(&self, solid: &Solid, users: &[Vec<(usize, bool)>]) -> Vec<Chosen> {
         let mut out = Vec::new();
         for (i, e) in solid.edges.iter().enumerate() {
-            if !Arc::ptr_eq(&e.curve, &self.curve)
-                || !(self.range[0]..=self.range[1]).contains(&e.middle())
-            {
+            if !self.shares(e) {
                 continue;
             }
             let [(a, _), (b, _)] = users[i][..] else {
@@ -449,11 +482,17 @@ pub(crate) fn blend(
             "the size must be positive",
         ));
     }
+    let joined = whole_edges(source);
+    let source = &joined;
     let shells = source.shells();
     let lumps = super::write::lumps(source, &shells, dec)?;
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen);
     let wants: Vec<Want> = chosen.iter().map(|c| Want::of(source, *c)).collect();
+    let mut found = vec![false; wants.len()];
+    // Where the result may touch itself: where the body did, and where a
+    // strip comes to lie against a face it does not end on.
+    let mut near: Vec<Vec<V>> = source.touches.iter().map(|p| vec![*p]).collect();
     let mut whole = Solid::default();
     for (outer, voids) in lumps {
         let faces = std::iter::once(outer)
@@ -470,16 +509,43 @@ pub(crate) fn blend(
         lump.compact();
         lump.join_edges();
         lump.compact();
-        whole.append(&replace(lump, &wants, kind, step, dec)?);
+        whole.append(&replace(
+            lump, &wants, &mut found, &mut near, kind, step, dec,
+        )?);
     }
-    whole.touches.extend(&source.touches);
+    // A chosen edge that no lump has was replaced by nothing.
+    if let Some(k) = found.iter().position(|found| !found) {
+        let p = wants[k]
+            .curve
+            .point(0.5 * (wants[k].range[0] + wants[k].range[1]));
+        return Err(refuse(
+            kind.code("fillet.lost-edge", "chamfer.lost-edge"),
+            format!(
+                "the chosen edge near ({:.4}, {:.4}, {:.4}) was not found in the body again",
+                p[0], p[1], p[2]
+            ),
+        ));
+    }
+    touching(&mut whole, near, dec)?;
     Ok(whole)
+}
+
+/// The body with the pieces of each cut edge joined to one edge. Edges are
+/// chosen on this body, and it is the one the strips are put into: an edge
+/// chosen as a piece and then joined would not be the chosen one any more.
+fn whole_edges(source: &Solid) -> Solid {
+    let mut joined = source.clone();
+    joined.join_edges();
+    joined.compact();
+    joined
 }
 
 /// Replaces the chosen edges of one lump.
 fn replace(
     mut lump: Solid,
     wants: &[Want],
+    found: &mut [bool],
+    near: &mut Vec<Vec<V>>,
     kind: Blend,
     step: &StepId,
     dec: &mut Decider,
@@ -494,13 +560,18 @@ fn replace(
     // What stands where a strip took a face away. Its walls are carried on
     // once every strip is in, to whatever strip is under it then.
     let mut feet: Vec<Stand> = Vec::new();
-    for _ in 0..8 {
+    // Places on every edge a strip is to replace, in whatever pass.
+    let mut sharp: Vec<Sharp> = Vec::new();
+    for pass in 0..8 {
         let users = users(&lump);
         let mut chosen: Vec<Chosen> = Vec::new();
-        for want in &wants {
-            for found in want.edges(&lump, &users) {
-                if chosen.iter().all(|(e, _)| *e != found.0) {
-                    chosen.push(found);
+        for (k, want) in wants.iter().enumerate() {
+            for edge in want.edges(&lump, &users) {
+                if pass == 0 {
+                    found[k] = true;
+                }
+                if chosen.iter().all(|(e, _)| *e != edge.0) {
+                    chosen.push(edge);
                 }
             }
         }
@@ -509,7 +580,7 @@ fn replace(
                 lump = carry(lump, &feet, kind, dec)?;
                 join_walls(&mut lump, &carried);
                 check(&lump, step, &kind, dec)?;
-                super::wedge::judge(&source, &lump, &wedges, dec)?;
+                super::wedge::judge(&source, &lump, &wedges, &sharp, dec)?;
             }
             return Ok(lump);
         }
@@ -520,6 +591,7 @@ fn replace(
         strips = true;
         let before = lump.clone();
         let read = Read::new(&before, dec)?;
+        sharp.extend(chosen.iter().flat_map(|(edge, _)| Sharp::of(&read, *edge)));
         let supports = Supports::new(&read, &kind);
         let wait = waiting(&read, &supports, &chosen, kind);
         if chosen.iter().any(|(e, _)| !wait.contains(e)) {
@@ -532,9 +604,10 @@ fn replace(
             dec.charge_work(200 * run.links.len() as u64)?;
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;
             let made = match glue(&lump, &sheet, dec)? {
-                Glued::Done(solid, made, stands) => {
+                Glued::Done(solid, made, stands, touch) => {
                     lump = solid;
                     feet.extend(stands);
+                    near.extend(touch);
                     made
                 }
                 Glued::Short(p) => {
@@ -575,11 +648,12 @@ fn replace(
             let made = ball
                 .sheet(&lump, kind)
                 .map(|sheet| glue(&lump, &sheet, dec));
-            let Some(Glued::Done(solid, _, stands)) = made.transpose()? else {
+            let Some(Glued::Done(solid, _, stands, touch)) = made.transpose()? else {
                 return Err(kind.end("the strips at a corner do not close round their ball"));
             };
             lump = solid;
             feet.extend(stands);
+            near.extend(touch);
         }
         carried.extend(supports.carried());
         // Strips of one run may miss each other by a joint, and a loose part
@@ -969,12 +1043,18 @@ pub(crate) fn within(
     result: &Solid,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let joined = whole_edges(source);
+    let source = &joined;
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen);
     let read = Read::new(source, dec)?;
     let supports = Supports::new(&read, &kind);
     let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
-    super::wedge::judge(source, result, &wedges, dec)
+    let sharp: Vec<Sharp> = chosen
+        .iter()
+        .flat_map(|(edge, _)| Sharp::of(&read, *edge))
+        .collect();
+    super::wedge::judge(source, result, &wedges, &sharp, dec)
 }
 
 /// The corners of exactly three chosen edges, where one ball ends all three

@@ -7,6 +7,7 @@ pub use catallax_topology::numerical::edge_proof::{
 use catallax_topology::numerical::edge_proof::{prove_exact_edges, prove_numerical_edges};
 
 use crate::EvaluatedApplicationOutcome;
+use catallax_import::tolerant::opened::BodyView;
 
 /// Requests one whole-edge gap certificate per edge of a retained part.
 ///
@@ -30,16 +31,42 @@ pub fn prove_edge_gaps(
         EvaluatedApplicationOutcome::Numerical(body) => {
             prove_numerical_edges(body.body(), limit, work_cap, cancel)
         }
-        // These edges are measured at samples, so none has a whole-edge bound.
-        EvaluatedApplicationOutcome::Tolerant(body) => EdgeProofReport {
-            edges: body
-                .edge_names()
-                .map(|name| EdgeProof {
-                    edge: EdgeProofKey::Numerical(name),
-                    outcome: EdgeProofOutcome::CouldNotProve(EdgeProofFailure::Unsupported),
-                })
-                .collect(),
-            work: 0,
-        },
+        // Each body as it is held. A body with stored tolerances has its
+        // edges measured at samples, so none of them has a whole-edge bound.
+        // An import that no step changed may hold bodies that opened exact
+        // or numerical, and those are proved as they are anywhere else.
+        EvaluatedApplicationOutcome::Tolerant(part) => {
+            let mut report = EdgeProofReport {
+                edges: Vec::new(),
+                work: 0,
+            };
+            for view in part.bodies() {
+                let left = work_cap.saturating_sub(report.work);
+                let own = match view {
+                    BodyView::Certified { model, body } => {
+                        prove_exact_edges(model, body, left, cancel)
+                    }
+                    BodyView::Numerical(body) => prove_numerical_edges(body, limit, left, cancel),
+                    BodyView::Tolerant { import, body } => EdgeProofReport {
+                        edges: import.bodies()[body]
+                            .definition()
+                            .edges()
+                            .iter()
+                            .map(|edge| EdgeProof {
+                                edge: EdgeProofKey::Numerical(edge.name.clone()),
+                                outcome: EdgeProofOutcome::CouldNotProve(
+                                    EdgeProofFailure::Unsupported,
+                                ),
+                            })
+                            .collect(),
+                        work: 0,
+                    },
+                    BodyView::Surfaces { .. } => continue,
+                };
+                report.edges.extend(own.edges);
+                report.work += own.work;
+            }
+            report
+        }
     }
 }

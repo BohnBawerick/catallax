@@ -98,6 +98,60 @@ fn two(half: f64, part: f64, depth: f64, least: f64) -> bool {
     half > APART * APART && part > TOUCH && depth > least
 }
 
+/// The point of an axis beside a place. Two axes, or an axis and a plane,
+/// that pass for parallel over a place are compared there and not at their
+/// own origins: the angle that passes times the distance to a far origin is
+/// more than a touch.
+fn beside(f: &Frame, place: V) -> V {
+    along(f.o, f.z, dot(sub(place, f.o), f.z))
+}
+
+/// A plane through a cone's apex, read where the place is farthest from the
+/// apex, which is where the two are farthest apart.
+struct Lean {
+    /// The direction square to the cone's axis that the plane's normal
+    /// leans to.
+    n: V,
+    /// The cosine of the angle from `n`, round the axis, at which the plane
+    /// holds a generator of the cone. Past one it holds none.
+    cos: f64,
+    /// The radius of the cone at that end of the place.
+    far: f64,
+    /// How deep the plane goes into the cone there, square to the cone.
+    /// Negative where it stays clear of it.
+    depth: f64,
+}
+
+impl Lean {
+    fn of(p: &Frame, f: &Frame, apex: V, slope: f64, bounds: &Bounds) -> Option<Self> {
+        let c = dot(p.z, f.z);
+        let n = unit(along(p.z, f.z, -c))?;
+        let flat = (1.0 - c * c).max(0.0).sqrt();
+        // A generator at angle w from n: slope cos(w) flat + c = 0.
+        let cos = -c / (slope * flat);
+        let high = bounds
+            .corners()
+            .iter()
+            .map(|q| dot(sub(*q, apex), f.z).abs())
+            .fold(0.0, f64::max);
+        let far = slope.abs() * high;
+        Some(Self {
+            n,
+            cos,
+            far,
+            depth: far * (1.0 - cos.abs()) / slope.hypot(1.0),
+        })
+    }
+
+    /// Whether the plane goes through the cone along two generators, by the
+    /// rule every pair that can touch is held to ([`two`]). The two are
+    /// farthest apart, and the plane deepest in the cone, at the far end.
+    fn two(&self, least: f64) -> bool {
+        let half = self.far * self.far * (1.0 - self.cos * self.cos);
+        two(half, self.far * (1.0 + self.cos.abs()), self.depth, least)
+    }
+}
+
 /// The half plane section of a surface of revolution.
 enum Profile {
     /// All radii at one height.
@@ -114,15 +168,23 @@ enum Profile {
     },
 }
 
+/// A surface as a profile about an axis. `o` is the point of the axis where
+/// the place is, and everything is read there: axes that pass for one over
+/// the place are not quite parallel, so a distance taken at a surface's own
+/// origin is off by the angle times how far away that origin is.
 fn profile(s: &Surface, o: V, z: V, size: f64) -> Option<Profile> {
     let one = |f: &Frame| {
         let s = norm(cross(f.z, z));
-        let off = sub(f.o, o);
-        s * size < SAME && norm(cross(off, z)) < SAME
+        // The other axis where it passes `o`.
+        let beside = along(f.o, f.z, dot(sub(o, f.o), f.z));
+        s * size < SAME && norm(cross(sub(beside, o), z)) < SAME
     };
     let height = |f: &Frame| dot(sub(f.o, o), z);
     Some(match s {
-        Surface::Plane(f) if norm(cross(f.z, z)) * size < SAME => Profile::Level(height(f)),
+        // The height at which the axis goes through the plane.
+        Surface::Plane(f) if norm(cross(f.z, z)) * size < SAME => {
+            Profile::Level(dot(sub(f.o, o), f.z) / dot(z, f.z))
+        }
         Surface::Cylinder { f, r } if one(f) => Profile::Slant { r: *r, slope: 0.0 },
         Surface::Cone { f, r, slope } if one(f) => {
             let slope = if dot(f.z, z) > 0.0 { *slope } else { -slope };
@@ -236,6 +298,7 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
         | (Surface::Plane(g), Surface::Sphere { f, .. }) => Some((f.o, g.z)),
         _ => None,
     });
+    let axis = axis.map(|(o, z)| (along(o, z, dot(sub(center, o), z)), z));
     if let Some((o, z)) = axis
         && let (Some(p), Some(q)) = (profile(a, o, z, size), profile(b, o, z, size))
     {
@@ -254,12 +317,14 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
             let c = dot(p.z, f.z);
             if c.abs() * size < SAME {
                 let n = unit(along(p.z, f.z, -c))?;
-                let d = dot(sub(p.o, f.o), n);
+                // How far the plane is from the axis where the place is.
+                let o = beside(f, center);
+                let d = dot(sub(p.o, o), p.z) / dot(n, p.z);
                 let half = r * r - d * d;
                 if !two(half, r + d.abs(), r - d.abs(), least) {
                     return Some(Vec::new());
                 }
-                let foot = along(f.o, n, d);
+                let foot = along(o, n, d);
                 let side = mul(cross(n, f.z), (r * r - d * d).sqrt());
                 return Some(
                     [add(foot, side), sub(foot, side)]
@@ -300,19 +365,17 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
         }
         (Surface::Plane(p), Surface::Cone { f, r, slope })
         | (Surface::Cone { f, r, slope }, Surface::Plane(p)) => {
-            // Through the apex: two generators.
+            // Through the apex: two generators, where the plane goes into
+            // the cone as two curves do.
             let apex = along(f.o, f.z, -r / slope);
             if dot(sub(p.o, apex), p.z).abs() >= SAME {
                 return None;
             }
-            let c = dot(p.z, f.z);
-            let n = unit(along(p.z, f.z, -c))?;
-            let flat = (1.0 - c * c).max(0.0).sqrt();
-            // A generator at angle w from n: slope cos(w) flat + c = 0.
-            let cos = -c / (slope * flat);
-            if cos.abs() >= 1.0 {
+            let lean = Lean::of(p, f, apex, *slope, bounds)?;
+            if !lean.two(least) {
                 return Some(Vec::new());
             }
+            let (n, cos) = (lean.n, lean.cos);
             let sin = (1.0 - cos * cos).sqrt();
             let m = cross(f.z, n);
             Some(
@@ -328,7 +391,9 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
         (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: s })
             if norm(cross(f.z, g.z)) * size < SAME =>
         {
-            let off = sub(g.o, f.o);
+            // The two axes where the place is.
+            let o = beside(f, center);
+            let off = sub(beside(g, center), o);
             let off = along(off, f.z, -dot(off, f.z));
             let d = norm(off);
             if d >= r + s || d <= (r - s).abs() || d < 1e-12 {
@@ -350,7 +415,7 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
             Some(
                 [y, -y]
                     .into_iter()
-                    .filter_map(|y| Section::line(add(along(f.o, u, x), mul(w, y)), f.z, bounds))
+                    .filter_map(|y| Section::line(add(along(o, u, x), mul(w, y)), f.z, bounds))
                     .collect(),
             )
         }
@@ -387,6 +452,7 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Vec<V> {
         | (Surface::Plane(g), Surface::Sphere { f, .. }) => Some((f.o, g.z)),
         _ => None,
     });
+    let axis = axis.map(|(o, z)| (along(o, z, dot(sub(center, o), z)), z));
     if let Some((o, z)) = axis
         && let (Some(p), Some(q)) = (profile(a, o, z, size), profile(b, o, z, size))
     {
@@ -465,21 +531,24 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Vec<V> {
         | (Surface::Cylinder { f, r }, Surface::Plane(p))
             if dot(p.z, f.z).abs() * size < SAME =>
         {
-            let d = dot(sub(p.o, f.o), p.z);
+            let o = beside(f, center);
+            let d = dot(sub(p.o, o), p.z);
             let half = r * r - d * d;
             if near(d.abs() - r) && !two(half, r + d.abs(), r - d.abs(), least) {
-                return along_line(along(f.o, p.z, d), f.z);
+                return along_line(along(o, p.z, d), f.z);
             }
         }
         (Surface::Plane(p), Surface::Cone { f, r, slope })
         | (Surface::Cone { f, r, slope }, Surface::Plane(p)) => {
             // Along a generator: the plane holds the apex, and leans from the
-            // axis as the cone does.
+            // axis as the cone does, so that it neither stays clear of the
+            // cone nor goes into it as two curves do.
             let apex = along(f.o, f.z, -r / slope);
             let c = dot(p.z, f.z);
-            let lean = slope.abs() / slope.hypot(1.0);
             if near(dot(sub(p.o, apex), p.z))
-                && ((c.abs() - lean) * size).abs() < TOUCH
+                && let Some(lean) = Lean::of(p, f, apex, *slope, bounds)
+                && near(lean.depth)
+                && !lean.two(least)
                 && let Some(d) = unit(along(f.z, p.z, -c))
             {
                 return along_line(along(center, p.z, dot(sub(apex, center), p.z)), d)
@@ -491,7 +560,8 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Vec<V> {
         (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: s })
             if norm(cross(f.z, g.z)) * size < SAME =>
         {
-            let off = sub(g.o, f.o);
+            let o = beside(f, center);
+            let off = sub(beside(g, center), o);
             let off = along(off, f.z, -dot(off, f.z));
             let d = norm(off);
             let x = (d * d + r * r - s * s) / (2.0 * d);
@@ -506,7 +576,7 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Vec<V> {
                 )
             {
                 let way = if near(d - r - s) || r > s { 1.0 } else { -1.0 };
-                return along_line(along(f.o, off, way * r / d), f.z);
+                return along_line(along(o, off, way * r / d), f.z);
             }
         }
         _ => {}
@@ -1837,6 +1907,88 @@ mod tests {
                         assert_eq!(shared.touch.len(), touches, "{name}");
                     }
                 }
+            }
+        }
+    }
+
+    /// A wall that passes for parallel to a rod's axis is not quite parallel
+    /// in its file. Far along the axis from where the two were drawn, the
+    /// lines they share are where the wall is there, and whether they share
+    /// any is decided there.
+    #[test]
+    fn a_wall_beside_a_rod_is_read_where_the_place_is() {
+        let dec = &mut Decider::default();
+        let rod = Surface::Cylinder {
+            f: axis([0.0; 3]),
+            r: 3.0,
+        };
+        for (at, lines) in [(2.5, 2), (3.0 + 4e-5, 2), (3.0 + 6e-5, 0)] {
+            let frame = Frame::new([at, 0.0, 0.0], [1.0, 0.0, 5e-8], None).unwrap();
+            let wall = Surface::Plane(frame);
+            // A thousand millimetres on, the wall is 0.00005 mm nearer the axis.
+            let bounds = Bounds {
+                low: [0.0, -4.0, 999.5],
+                high: [4.0, 4.0, 1000.5],
+            };
+            for (a, b) in [(&rod, &wall), (&wall, &rod)] {
+                let shared = sections(a, b, &bounds, &[], dec).unwrap();
+                assert_eq!(shared.curves.len(), lines, "wall at {at}");
+                for curve in &shared.curves {
+                    let p = curve.curve.point(0.5 * (curve.range[0] + curve.range[1]));
+                    let off = dot(sub(p, frame.o), frame.z);
+                    assert!(off.abs() < 2e-7, "wall at {at}: {off:e}");
+                    assert!((p[0].hypot(p[1]) - 3.0).abs() < 1e-9);
+                }
+            }
+        }
+        // Two rods a touch apart at their origins and through each other
+        // at the place.
+        let other = Surface::Cylinder {
+            f: Frame::new([5.0 + 4e-5, 0.0, 0.0], [-8e-8, 0.0, 1.0], None).unwrap(),
+            r: 2.0,
+        };
+        let bounds = Bounds {
+            low: [2.0, -2.0, 999.5],
+            high: [4.0, 2.0, 1000.5],
+        };
+        let shared = sections(&rod, &other, &bounds, &[], dec).unwrap();
+        assert_eq!(shared.curves.len(), 2);
+    }
+
+    /// A flat wall drawn tangent to a cone, through its tip, touches it along
+    /// one line, whichever way the last digits of its normal lean. A wall
+    /// that leans a thousandth into the cone goes through it along two lines,
+    /// and one that leans as far off it shares nothing.
+    #[test]
+    fn a_wall_tangent_to_a_cone_touches_it() {
+        let dec = &mut Decider::default();
+        let cone = Surface::Cone {
+            f: axis([0.0; 3]),
+            r: 5.0,
+            slope: 0.5,
+        };
+        let apex = [0.0, 0.0, -10.0];
+        let long = 0.5f64.hypot(1.0);
+        let (out, up) = (
+            [1.0 / long, 0.0, -0.5 / long],
+            [0.5 / long, 0.0, 1.0 / long],
+        );
+        let bounds = Bounds {
+            low: [4.0, -1.0, 0.0],
+            high: [11.0, 1.0, 10.0],
+        };
+        for (lean, lines, touch) in [
+            (1e-10, 0, true),
+            (-1e-10, 0, true),
+            (1e-3, 2, false),
+            (-1e-3, 0, false),
+        ] {
+            // Leaning the normal up the generator turns the wall into the cone.
+            let wall = Surface::Plane(Frame::new(apex, along(out, up, lean), None).unwrap());
+            for (a, b) in [(&cone, &wall), (&wall, &cone)] {
+                let shared = sections(a, b, &bounds, &[], dec).unwrap();
+                assert_eq!(shared.curves.len(), lines, "lean {lean:e}");
+                assert_eq!(!shared.touch.is_empty(), touch, "lean {lean:e}");
             }
         }
     }

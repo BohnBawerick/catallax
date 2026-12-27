@@ -24,9 +24,14 @@ product that also holds geometry gets that geometry as a part inside it.
 AP203, AP214 and AP242 write product structure with the same entities.
 
 - `PRODUCT`, `PRODUCT_DEFINITION` and `NEXT_ASSEMBLY_USAGE_OCCURRENCE`.
-- Placement by `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` with an
+- Placement by a relationship of two representations, named by a
+  `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` or found between the two products,
+  in either order, with an
   `ITEM_DEFINED_TRANSFORMATION` or `CARTESIAN_TRANSFORMATION_OPERATOR_3D`,
-  or by `MAPPED_ITEM`, with or without a usage record.
+  or by `MAPPED_ITEM`, with or without a usage record. Records that state one
+  place for one usage are one occurrence. More mapped items or relationships
+  than usages place further copies. A product that nothing uses and whose shape
+  another product places is left out.
 - Each placement frame in the length unit of its own representation context.
   Each part keeps its own context, so an inch part in a millimetre assembly
   keeps its size.
@@ -47,9 +52,12 @@ with its error. The other parts open.
 
 ## What is left out
 
-Placements are rigid. A mirrored or scaled copy is never built as distorted
-geometry: it is left out and named. So is an occurrence whose position cannot
-be read, a part without geometry, every copy of a definition with nothing left
+Placements are rigid. A mirrored or scaled copy places a definition of its own,
+named after the part with "(mirrored)" or "(scale 2)", whose part file has the
+mirror or the scale in its geometry. A sub-assembly placed so gets such a
+definition for each part in it. An occurrence without a stated position is at
+its parent's origin. An occurrence whose position cannot be read is left out and
+named. So is a part without geometry, every copy of a definition with nothing left
 in it, and an occurrence that would make an assembly contain itself. An
 assembly whose parts are in other files is refused. PMI that belongs to an
 assembly, tessellated STEP and per-occurrence colours are not read.
@@ -70,7 +78,9 @@ part file with an entity number too large to renumber is refused.
 callers that hold kernel models: they build and recognise exact parts with
 semantic PMI, and the reader refuses a file it cannot read whole. The reader
 now shares the structure walk above, so it also reads mapped-item placements
-and takes each frame's unit from its own context.
+and takes each frame's unit from its own context. Opening a whole file as bodies
+uses the same walk and the same reading of frames, described in
+[piece 8](08-step-import-repair.md#bodies-in-their-assemblys-place).
 
 ## Evidence
 

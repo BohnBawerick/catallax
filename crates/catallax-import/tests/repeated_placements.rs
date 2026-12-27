@@ -1,13 +1,14 @@
-//! Preserve shared prototype identity and distinct placements through STEP export.
+//! A part placed more than once, opened and exported.
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use catallax_import::{
-    geometry_source::{Geometry, ParsedStep, PlacementLink},
-    sha256_hex,
-    tolerant::opened,
+    direct::DirectSolid, geometry_source::ParsedStep, sha256_hex, tolerant::opened,
 };
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use common::{BoxFixture, r};
 
@@ -113,177 +114,80 @@ fn repeated_fixture(unit: common::Unit, with_orphan: bool) -> RepeatedFixture {
     }
 }
 
-fn assert_inventory(parsed: &ParsedStep, fixture: &RepeatedFixture, geometry_root: u64) {
-    let mut dec = Decider::default();
-    let id = |offset| fixture.base + offset;
-    let prototypes = parsed.model_declarations(&mut dec).unwrap();
-    assert_eq!(
-        prototypes
-            .iter()
-            .map(|model| model.entity)
-            .collect::<Vec<_>>(),
-        [geometry_root]
-    );
-    if geometry_root != fixture.prototype {
-        let PlacementLink::MappedItem(map, transform) =
-            parsed.placement_link(fixture.prototype, &mut dec).unwrap()
-        else {
-            panic!("selected prototype mapping missing")
-        };
-        let PlacementLink::RepresentationMap(_, representation) =
-            parsed.placement_link(map, &mut dec).unwrap()
-        else {
-            panic!("selected prototype representation missing")
-        };
-        assert!(
-            parsed
-                .representation(representation)
-                .unwrap()
-                .items
-                .contains(&geometry_root)
-        );
-        let Geometry::Transformation(mapping) = parsed.geometry(transform, &mut dec).unwrap()
-        else {
-            panic!("selected prototype unit mapping missing")
-        };
-        assert_eq!(mapping.scales[0], Some(r("1")));
-        assert_eq!(
-            parsed.geometry(mapping.origin, &mut dec).unwrap(),
-            Geometry::Point(vec![r("0"); 3])
-        );
-    }
-    assert_eq!(
-        parsed.representation(id(5)).unwrap().items,
-        [fixture.prototype, id(4)]
-    );
-    assert_eq!(
-        parsed.representation(id(16)).unwrap().items,
-        [id(13), id(14), id(15)]
-    );
-    assert_eq!(
-        parsed.placement_link(id(6), &mut dec).unwrap(),
-        PlacementLink::RepresentationMap(id(4), id(5))
-    );
-    assert_eq!(
-        parsed.geometry(id(4), &mut dec).unwrap(),
-        Geometry::Axis2Placement3d(id(0), Some(id(3)), Some(id(1)))
-    );
-    for (offset, values) in [
-        (0, ["0", "0", "0"]),
-        (7, ["10", "0", "0"]),
-        (8, ["0", "20", "0"]),
-    ] {
-        assert_eq!(
-            parsed.geometry(id(offset), &mut dec).unwrap(),
-            Geometry::Point(values.map(r).to_vec())
-        );
-    }
-    for (offset, values) in [
-        (1, ["1", "0", "0"]),
-        (2, ["0", "1", "0"]),
-        (3, ["0", "0", "1"]),
-        (9, ["-1", "0", "0"]),
-    ] {
-        assert_eq!(
-            parsed.geometry(id(offset), &mut dec).unwrap(),
-            Geometry::Direction(values.map(r).to_vec())
-        );
-    }
-    for index in 0..3 {
-        assert_eq!(
-            parsed.placement_link(id(13 + index), &mut dec).unwrap(),
-            PlacementLink::MappedItem(id(6), id(10 + index))
-        );
-        let Geometry::Transformation(transform) =
-            parsed.geometry(id(10 + index), &mut dec).unwrap()
-        else {
-            panic!("placement transform missing")
-        };
-        assert_eq!(transform.dimension, Some(3));
-        assert_eq!(transform.origin, id([0, 7, 8][index as usize]));
-        let axes = if index == 2 {
-            [id(2), id(9), id(3)]
-        } else {
-            [id(1), id(2), id(3)]
-        };
-        assert_eq!(transform.axes, axes.map(Some));
-        assert_eq!(transform.scales[0], Some(r("1")));
-        assert!(
-            transform
-                .scales
-                .iter()
-                .all(|scale| scale.as_ref().is_none_or(|value| value == &r("1")))
-        );
-    }
+/// The corners of each body, in millimetres.
+fn corners(opened: &Arc<opened::OpenedStep>) -> Vec<BTreeSet<[Rational; 3]>> {
+    let body = |index| {
+        let solid = DirectSolid::from_opened(opened.clone(), index, &mut Decider::default());
+        let solid = solid.unwrap();
+        let edges = solid.faces().iter().flat_map(|face| &face.loops);
+        let ends = edges
+            .flat_map(|l| &l.edges)
+            .flat_map(|e| [&e.start, &e.end]);
+        ends.map(|end| end.point.clone()).collect()
+    };
+    (0..opened.bodies().len()).map(body).collect()
 }
 
-#[test]
-fn whole_document_roundtrip_preserves_shared_prototype_and_distinct_instances() {
-    for unit in [common::Unit::Millimetre, common::Unit::Metre] {
-        let fixture = repeated_fixture(unit, false);
-        let bytes = fixture.source.as_bytes();
-        let hash = sha256_hex(bytes);
-        let (result, work) = with_operation_budget(20_000_000, || {
-            opened::open_step(
-                bytes,
-                &hash,
-                &StepId::new("repeated-placement").unwrap(),
-                Default::default(),
-                &mut Decider::default(),
-            )
-        });
-        assert!(!work.exhausted);
-        let opened = result.unwrap();
-        assert_eq!(opened.source().bodies().len(), 1);
+fn open(source: &[u8]) -> Arc<opened::OpenedStep> {
+    let (result, work) = with_operation_budget(20_000_000, || {
+        opened::open_step(
+            source,
+            &sha256_hex(source),
+            &StepId::new("repeated-placement").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    let opened = result.unwrap();
+    for index in 0..opened.bodies().len() {
         assert!(!matches!(
-            opened.body(0),
+            opened.body(index),
             Some(opened::BodyView::Surfaces { .. }) | None
         ));
-        assert_eq!(
-            opened.source().bodies()[0].name(),
-            format!("#{}", fixture.prototype)
-        );
-        assert_inventory(opened.parsed_source().unwrap(), &fixture, fixture.prototype);
+    }
+    opened.into()
+}
+
+/// A part placed three times is three bodies. The first keeps the names of the
+/// file, and the export has all three in place.
+#[test]
+fn every_instance_of_a_part_opens_and_is_exported_in_its_place() {
+    for unit in [common::Unit::Millimetre, common::Unit::Metre] {
+        let fixture = repeated_fixture(unit, false);
+        let opened = open(fixture.source.as_bytes());
+        let names: Vec<_> = opened.source().bodies().iter().map(|b| b.name()).collect();
+        assert_eq!(names.len(), 3);
+        assert_eq!(names[0], format!("#{}", fixture.prototype));
+
+        let mm = match unit {
+            common::Unit::Metre => r("1000"),
+            _ => r("1"),
+        };
+        let at = |place: &dyn Fn([Rational; 3]) -> [Rational; 3]| -> BTreeSet<_> {
+            let ends = ["2", "3", "4"];
+            (0..8)
+                .map(|i| [0, 1, 2].map(|k| r(if (i >> k) & 1 == 1 { ends[k] } else { "0" })))
+                .map(|p| place(p).map(|c| c * mm.clone()))
+                .collect()
+        };
+        let expected = [
+            at(&|p| p),
+            at(&|[x, y, z]| [x + r("10"), y, z]),
+            at(&|[x, y, z]| [-&y, x + r("20"), z]),
+        ];
+        assert_eq!(corners(&opened), expected);
+
         let (result, work) = with_operation_budget(20_000_000, || {
             opened.export_step_document(&mut Decider::default())
         });
         assert!(!work.exhausted);
         let exported = result.unwrap();
-        assert_eq!(exported.bodies().len(), 1);
-        let binding = &exported.bodies()[0];
-        assert_eq!(binding.source_entity, fixture.prototype);
-        assert_eq!(binding.source_index, 0);
-        assert_eq!(binding.roots.len(), 1);
-        let parsed = ParsedStep::read(exported.bytes(), &mut Decider::default()).unwrap();
-        assert_inventory(&parsed, &fixture, binding.roots[0]);
-        let (result, work) = with_operation_budget(20_000_000, || {
-            opened::open_step(
-                exported.bytes(),
-                &sha256_hex(exported.bytes()),
-                &StepId::new("reopened-placement").unwrap(),
-                Default::default(),
-                &mut Decider::default(),
-            )
-        });
-        assert!(!work.exhausted);
-        let reopened = result.unwrap();
-        assert_eq!(reopened.bodies().len(), 1);
-        assert!(!matches!(
-            reopened.body(0),
-            Some(opened::BodyView::Surfaces { .. }) | None
-        ));
-        assert_inventory(
-            reopened.parsed_source().unwrap(),
-            &fixture,
-            binding.roots[0],
-        );
-        let (result, work) = with_operation_budget(20_000_000, || {
-            reopened.export_step_document(&mut Decider::default())
-        });
-        assert!(!work.exhausted);
-        let roundtrip = result.unwrap();
-        assert_eq!(roundtrip.bodies().len(), 1);
-        assert_eq!(roundtrip.bodies()[0].counts, [6, 12, 8]);
+        assert_eq!(exported.bodies().len(), 3);
+        for body in exported.bodies() {
+            assert_eq!(body.counts, [6, 12, 8]);
+        }
+        assert_eq!(corners(&open(exported.bytes())), expected);
     }
 }
 
@@ -332,8 +236,8 @@ fn an_orphan_representation_does_not_establish_source_document_coverage() {
     });
     assert!(!work.exhausted);
     let opened = result.unwrap();
-    assert_eq!(opened.bodies().len(), 2);
-    for index in 0..2 {
+    assert_eq!(opened.bodies().len(), 4);
+    for index in 0..4 {
         assert!(!matches!(
             opened.body(index),
             Some(opened::BodyView::Surfaces { .. }) | None

@@ -657,6 +657,8 @@ fn named_curve(model: &Model, curve: CurveId, surface: SurfaceId, mut refusal: R
         catallax_shapes::Curve::Ellipse(_) => "ellipse",
         catallax_shapes::Curve::Intersection(_) => "traced section curve",
         catallax_shapes::Curve::BSpline(_) => "spline curve",
+        catallax_shapes::Curve::PatchSection(_) => "section of a spline wall",
+        catallax_shapes::Curve::PatchPair(_) => "meeting of two spline walls",
         _ => "curve",
     };
     refusal.detail = format!(
@@ -2838,10 +2840,12 @@ fn face_pair(
                 }
             }
         };
-        assert!(
-            answer.marks.is_empty(),
-            "surface configuration is rational and exact"
-        );
+        if !answer.marks.is_empty() {
+            return Err(refusal(
+                "boolean.inexact-section",
+                "the section of two surfaces is not exact",
+            ));
+        }
         pass.pairs.insert((sa, sb), answer.value.clone());
         #[cfg(feature = "work-span")]
         catallax_numbers::work_span::write_at(

@@ -29,7 +29,7 @@ struct Hit {
 pub enum SectionHits {
     /// The branch lies on the surface.
     Contained,
-    /// Transverse crossings, in traversal order.
+    /// Crossings and tangent contacts, in traversal order.
     Points(Vec<Point3>),
 }
 
@@ -46,8 +46,8 @@ impl PatchSectionBranch {
     /// root is counted twice and no equality of isolated roots is ever needed. A nonsingular root is a
     /// transverse crossing. Where the two cut equations are proportional the
     /// branch lies on `other`: over every cell that is `Contained`, over only
-    /// some it refuses. Tangent meetings never certify and refuse with
-    /// `intersect.patch-section-hit`.
+    /// some it refuses. A tangent meeting never certifies. A cell that holds
+    /// one is read from the exact roots of its eliminants instead.
     /// Algebraic cut coefficients use complete exact eliminants instead of
     /// rational root boxes, and check a nonzero Jacobian at every meeting.
     pub fn surface_hits(
@@ -55,6 +55,23 @@ impl PatchSectionBranch {
         other: &SectionSurface,
         dec: &mut Decider,
     ) -> Result<SectionHits, Refusal> {
+        Ok(match self.surface_contacts(other, dec)? {
+            None => SectionHits::Contained,
+            Some(contacts) => {
+                SectionHits::Points(contacts.into_iter().map(|(point, _)| point).collect())
+            }
+        })
+    }
+
+    /// [`Self::surface_hits`] with each point's contact: whether the branch
+    /// touches `other` there and stays on one side. `None` when the branch lies
+    /// on `other`.
+    #[allow(clippy::type_complexity)]
+    pub fn surface_contacts(
+        &self,
+        other: &SectionSurface,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<(Point3, bool)>>, Refusal> {
         let before_separation = dec.stats().coincident_separation;
         let mut algebraic = false;
         other.validate(dec)?;
@@ -114,7 +131,7 @@ impl PatchSectionBranch {
                 retained = Some(inside);
             }
             if retained == Some(false) {
-                return Ok(SectionHits::Points(Vec::new()));
+                return Ok(Some(Vec::new()));
             }
         }
         let mut contained = 0;
@@ -125,7 +142,7 @@ impl PatchSectionBranch {
             }
         }
         if contained == self.cells.len() {
-            return Ok(SectionHits::Contained);
+            return Ok(None);
         }
         if contained > 0 {
             return Err(unresolved(
@@ -133,6 +150,8 @@ impl PatchSectionBranch {
             ));
         }
         let mut hits: Vec<Hit> = Vec::new();
+        // Whether a cell held a meeting that no box certified as a crossing.
+        let mut uncertified = false;
         // Exact meetings at cell ends. Consecutive cells share their ends, so
         // each cell contributes its first end and the last cell its second.
         for (index, cell) in self.cells.iter().enumerate() {
@@ -320,13 +339,32 @@ impl PatchSectionBranch {
                     _ => (),
                 }
                 if depth >= MAX_HIT_DEPTH {
-                    let point = span.point(&midpoint(&domain).map(Real::from_rational));
-                    return Err(unresolved(&format!(
-                        "an uncertified tangent or contained meeting near ({:.6}, {:.6}, {:.6})",
-                        point.x.to_f64(),
-                        point.y.to_f64(),
-                        point.z.to_f64()
-                    )));
+                    // No box certifies a tangent meeting. The cell's meetings
+                    // are then read from the eliminants, which are complete
+                    // whatever the order of contact.
+                    if eliminants.is_none() {
+                        eliminants = Some(axis_roots(&system, dec)?);
+                    }
+                    uncertified = true;
+                    let roots = eliminants.as_ref().expect("computed above");
+                    hits.retain(|hit| hit.cell != index || is_cell_end(&hit.fraction));
+                    for at in cell_meetings(roots, &equations, cell, dec)? {
+                        let free = 1 - cell.solved;
+                        let fraction = (&at[free] - &cell.ends[0][free])
+                            / (&cell.ends[1][free] - &cell.ends[0][free]);
+                        let mut near = cell.domain.clone();
+                        for (axis, value) in at.iter().enumerate() {
+                            let ball = dec.enclose_budgeted_at(value, END_BOX_BITS)?;
+                            near[axis] = [ball.lo(), ball.hi()];
+                        }
+                        hits.push(Hit {
+                            cell: index,
+                            fraction,
+                            at,
+                            near,
+                        });
+                    }
+                    break;
                 }
                 let [low, high] = halves(domain);
                 pending.push((high, depth + 1));
@@ -353,12 +391,67 @@ impl PatchSectionBranch {
                 "algebraic meetings need exact root identities and cell ownership",
             ));
         }
-        Ok(SectionHits::Points(
-            ordered
-                .into_iter()
-                .map(|hit| self.span(&self.cells[hit.cell]).point(&hit.at))
-                .collect(),
-        ))
+        let points: Vec<Point3> = ordered
+            .iter()
+            .map(|hit| self.span(&self.cells[hit.cell]).point(&hit.at))
+            .collect();
+        let mut contacts = Vec::with_capacity(points.len());
+        for (index, hit) in ordered.iter().enumerate() {
+            let touches = uncertified && {
+                let span = self.span(&self.cells[hit.cell]);
+                let [own, cut] = [self.surface.equation(span), other.equation(span)];
+                let jacobian =
+                    &own.partial(0) * &cut.partial(1) - &own.partial(1) * &cut.partial(0);
+                exact_sign(&jacobian.eval_real(&hit.at), dec)? == Sign::Zero
+                    && self.stays_on_one_side(&points, index, other, dec)?
+            };
+            contacts.push((points[index].clone(), touches));
+        }
+        Ok(Some(contacts))
+    }
+
+    /// Whether `other`'s equation has one sign on both sides of a meeting,
+    /// read from a point of the branch between it and each neighbouring one.
+    /// `points` are all the meetings in traversal order.
+    fn stays_on_one_side(
+        &self,
+        points: &[Point3],
+        index: usize,
+        other: &SectionSurface,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let count = points.len();
+        if self.closed && count == 1 {
+            return Ok(true);
+        }
+        let [start, end] = self.endpoints();
+        let before = if index > 0 {
+            &points[index - 1]
+        } else if self.closed {
+            &points[count - 1]
+        } else {
+            &start
+        };
+        let after = if index + 1 < count {
+            &points[index + 1]
+        } else if self.closed {
+            &points[0]
+        } else {
+            &end
+        };
+        let here = &points[index];
+        let mut sides = Vec::with_capacity(2);
+        for (from, to) in [(before, here), (here, after)] {
+            // An open branch that ends here has no other side to cross to.
+            if !self.closed && exact_sign(&from.minus(to).norm_squared(), dec)? == Sign::Zero {
+                return Ok(true);
+            }
+            let point = self.between(from, to, dec)?.ok_or_else(|| {
+                unresolved("no point of the branch was found beside a tangent meeting")
+            })?;
+            sides.push(exact_sign(&other.value_at(&point), dec)?);
+        }
+        Ok(sides[0] == sides[1])
     }
 }
 
@@ -391,6 +484,44 @@ fn axis_roots(system: &PolySystem, dec: &mut Decider) -> Result<[Vec<Real>; 2], 
         *slot = eliminant.real_roots(dec)?;
     }
     Ok(roots)
+}
+
+/// Whether a fraction is one of a cell's ends, which are exact 0 and 1.
+fn is_cell_end(fraction: &Real) -> bool {
+    fraction
+        .rational_ref()
+        .is_some_and(|f| f.is_zero() || *f == Rational::one())
+}
+
+/// Every common root of the two equations in a cell, its ends left out. Each
+/// has its coordinates among the roots of the axes' eliminants, so testing
+/// those pairs exactly is complete for roots of any multiplicity.
+fn cell_meetings(
+    roots: &[Vec<Real>; 2],
+    equations: &[RealPoly; 2],
+    cell: &ArcCell,
+    dec: &mut Decider,
+) -> Result<Vec<[Real; 2]>, Refusal> {
+    let mut found = Vec::new();
+    for u in &roots[0] {
+        for v in &roots[1] {
+            let at = [u.clone(), v.clone()];
+            if !contains(&cell.domain, &at, dec)?
+                || same_uv(&at, &cell.ends[0], dec)?
+                || same_uv(&at, &cell.ends[1], dec)?
+            {
+                continue;
+            }
+            let mut root = true;
+            for equation in equations {
+                root = root && exact_sign(&equation.eval_real(&at), dec)? == Sign::Zero;
+            }
+            if root {
+                found.push(at);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The exact meeting in a certified box: the one eliminant root on each axis

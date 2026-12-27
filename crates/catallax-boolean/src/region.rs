@@ -976,6 +976,15 @@ impl RegionCache {
         if let Some(location) = whole_chart(model, face, point, dec)? {
             return Ok(location);
         }
+        if misses_ruled_face(model, face, point) {
+            return Ok(Location::Outside);
+        }
+        if let Some(location) = on_tube(model, face, point) {
+            return Ok(location);
+        }
+        if let Some(location) = crate::patch_chart::locate(model, face, point, dec)? {
+            return Ok(location);
+        }
         // A planar face with spline edges places the point from control hulls
         // of its boundary, with no decision. Native line and circle loops
         // keep their closed forms below.
@@ -1268,8 +1277,7 @@ fn chart_location(
             if crate::spline_fillet::borders_fillet(model, face) {
                 return Ok(None);
             }
-            let Some(checked) = catallax_topology::RationalPatchFace::of_face(model, face, dec)?
-            else {
+            let Some(checked) = crate::points::whole_patch(model, face, dec)? else {
                 return Ok(None);
             };
             return Ok(Some(match checked.locate(&position, dec)? {
@@ -1348,7 +1356,106 @@ fn defined_on_atlas(model: &Model, surface: catallax_shapes::SurfaceId, point: P
 
 // Whether the point lies on an edge or vertex loop of the face. An edge whose
 // control hull misses the point is skipped without exact work.
-fn on_face_edge(
+/// Whether a point of the support is clear of a bounded face on a cylinder that
+/// a patch's section bounds. Each of the cylinder's straight lines meets the
+/// face in segments between boundary points, so the box round the boundary
+/// holds the whole face. `false` is no answer.
+fn misses_ruled_face(model: &Model, face: FaceId, point: PointId) -> bool {
+    let face = model.face(face);
+    if !matches!(
+        model.geom().surface(face.surface),
+        Surface::Cylinder(_) | Surface::EllipticCylinder(_)
+    ) {
+        return false;
+    }
+    let mut bounds: Option<crate::carrier_bounds::Box3> = None;
+    let mut section = false;
+    for lp in &face.loops {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            return false;
+        };
+        for coedge in coedges {
+            let edge = model.coedge(*coedge).edge;
+            section |= matches!(
+                model.geom().curve(model.edge(edge).curve),
+                catallax_shapes::Curve::PatchSection(_)
+            );
+            let Some(next) = crate::carrier_bounds::edge_enclosure(model, edge) else {
+                return false;
+            };
+            bounds = Some(match bounds {
+                Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
+                None => next,
+            });
+        }
+    }
+    section
+        && bounds.is_some_and(|bounds| {
+            crate::carrier_bounds::excludes_point(&bounds, &model.geom().position(point))
+        })
+}
+
+/// Where a point of the support is in a tube: a face on a cylinder between two
+/// closed rings, each a patch's section that goes once round the axis or a
+/// plane's cut across it. A tube with two plane ends keeps the exact paths. The
+/// cylinder's straight line through the point leaves the tube through each
+/// ring, so the point is inside where one ring is ahead of it and the other
+/// behind. Read in hardware intervals; `None` where they do not settle it.
+fn on_tube(model: &Model, face: FaceId, point: PointId) -> Option<Location> {
+    let face = model.face(face);
+    let (origin, axis) = match model.geom().surface(face.surface) {
+        Surface::Cylinder(round) => (&round.origin, &round.axis),
+        Surface::EllipticCylinder(round) => (&round.origin, &round.axis),
+        _ => return None,
+    };
+    let [first, second] = face.loops.as_slice() else {
+        return None;
+    };
+    let position = model.geom().position(point);
+    let mut ahead = [false; 2];
+    let mut section = false;
+    for (lp, ahead) in [first, second].into_iter().zip(&mut ahead) {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            return None;
+        };
+        let [coedge] = coedges.as_slice() else {
+            return None;
+        };
+        let edge = model.edge(model.coedge(*coedge).edge);
+        if edge.start.is_some() || edge.end.is_some() {
+            return None;
+        }
+        *ahead = match model.geom().curve(edge.curve) {
+            catallax_shapes::Curve::PatchSection(ring) => {
+                if !ring.goes_round(origin, axis) {
+                    return None;
+                }
+                section = true;
+                ring.side_along(&position, axis)?
+            }
+            // A plane across the axis cuts the cylinder in one ring round it.
+            catallax_shapes::Curve::Circle(catallax_shapes::Circle { center, normal, .. })
+            | catallax_shapes::Curve::Ellipse(catallax_shapes::Ellipse {
+                center, normal, ..
+            }) => {
+                let reach = center.minus(&position).dot(normal).approx().sign()?;
+                let along = axis.dot(normal).approx().sign()?;
+                reach == along
+            }
+            _ => return None,
+        };
+    }
+    if !section {
+        return None;
+    }
+    Some(if ahead[0] == ahead[1] {
+        Location::Outside
+    } else {
+        Location::Inside
+    })
+}
+
+pub(crate) fn on_face_edge(
     model: &Model,
     face: FaceId,
     point: PointId,

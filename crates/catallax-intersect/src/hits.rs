@@ -209,7 +209,7 @@ fn keep_branch(
     };
     match dec.sign(&witness) {
         Outcome::Proven(s) => Ok(s == ps),
-        Outcome::ProvenCoincident(_) => panic!("regular witness on divider"),
+        Outcome::ProvenCoincident(_) => Err(query::witness_on_divider()),
         Outcome::Refused(e) => Err(e),
         Outcome::NotExact(n) => Err(Refusal::from(Failure::Uncertain(n))),
     }
@@ -261,7 +261,12 @@ fn local_sign(
             });
         }
     }
-    panic!("a non-contained quartic on a conic has contact order at most eight")
+    // A quartic that does not contain a conic meets it at most eight times.
+    Err(Refusal::new(
+        "intersect.contact-order",
+        "the curve and the surface agree to every order that a separate contact can have",
+    )
+    .into())
 }
 fn contact(
     charts: &[Chart],
@@ -295,13 +300,14 @@ fn contact(
             }
         }
     }
-    Ok(
-        if incoming.expect("arriving chart") == leaving.expect("leaving chart") {
-            Contact::Tangent
-        } else {
-            Contact::Crossing
-        },
-    )
+    let (Some(incoming), Some(leaving)) = (incoming, leaving) else {
+        return Err(chart::off_the_curve().into());
+    };
+    Ok(if incoming == leaving {
+        Contact::Tangent
+    } else {
+        Contact::Crossing
+    })
 }
 fn compare_locations(
     a: &(usize, Real),
@@ -1561,7 +1567,21 @@ fn intersect_with(
             let (positions, coplanar_touch) = patch.ray_hits_with_contact(ray, dec)?;
             return finite_hits(geom, c, s, positions, Some(coplanar_touch), &plan, dec);
         }
-        if let Some(positions) = support.line_hits(origin, dir, dec)? {
+        let hits = match support.line_hits(origin, dir, dec) {
+            // A line along a swept wall lies in the wall or passes it by.
+            Err(refusal)
+                if refusal.code == "shapes.rational-patch-unproven"
+                    && let catallax_shapes::SplineSupport::RationalPatch(patch) = support =>
+            {
+                match patch.holds_swept_line(origin, dir, dec)? {
+                    Some(true) => return Ok(Answer::exact(CurveSurface::Contained)),
+                    Some(false) => return Ok(Answer::exact(CurveSurface::Disjoint)),
+                    None => return Err(refusal),
+                }
+            }
+            answer => answer?,
+        };
+        if let Some(positions) = hits {
             return finite_hits(geom, c, s, positions, None, &plan, dec);
         }
     }
@@ -1574,12 +1594,20 @@ fn intersect_with(
         {
             return Ok(Answer::exact(CurveSurface::Contained));
         }
-        return match branch.surface_hits(&surface, dec)? {
-            catallax_shapes::SectionHits::Contained => Ok(Answer::exact(CurveSurface::Contained)),
-            catallax_shapes::SectionHits::Points(positions) => {
-                finite_hits(geom, c, s, positions, None, &plan, dec)
-            }
+        let Some(contacts) = branch.surface_contacts(&surface, dec)? else {
+            return Ok(Answer::exact(CurveSurface::Contained));
         };
+        let mut hits = Vec::with_capacity(contacts.len());
+        for (position, touches) in contacts {
+            if keep_branch(geom, c, s, &position, &plan, dec)? {
+                hits.push(publish_finite_hit(geom, c, s, position, touches));
+            }
+        }
+        return Ok(Answer::exact(if hits.is_empty() {
+            CurveSurface::Disjoint
+        } else {
+            CurveSurface::Meets(hits)
+        }));
     }
     // No exact solver meets a spline curve with an atlas; a proved separation
     // of the curve's spans from the atlas's charts settles a disjoint pair.

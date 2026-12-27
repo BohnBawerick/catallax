@@ -5,6 +5,8 @@ use super::*;
 mod hits;
 pub use hits::SectionHits;
 mod germ;
+mod row;
+pub use row::RowCrossing;
 mod tube;
 pub use tube::{SectionBranchApproximation, SectionCandidate};
 mod trace;
@@ -57,7 +59,20 @@ pub(crate) type CellNet = ([usize; 2], Vec<[Real; 4]>);
 
 impl PatchSectionBranch {
     pub(crate) fn same_definition(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cells, &other.cells)
+        Arc::ptr_eq(&self.cells, &other.cells) && Arc::ptr_eq(&self.charts, &other.charts)
+    }
+    /// The image under a rigid motion. The branch is a zero set in the chart
+    /// parameters, and the motion moves the chart and the cutting surface
+    /// together, so the certified cells and their ends hold unchanged.
+    pub(crate) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
+        Self {
+            charts: self.charts.iter().map(|chart| mover.patch(chart)).collect(),
+            surface: self.surface.mapped(mover.map()),
+            cells: self.cells.clone(),
+            closed: self.closed,
+            // Places are found from points in space, which moved.
+            placed: Arc::default(),
+        }
     }
     /// Each cell's homogeneous Bezier net, its chart restricted to the cell,
     /// with the net's degrees. The branch lies in the union of these patches.
@@ -120,6 +135,13 @@ impl PatchSectionBranch {
     }
     fn span(&self, cell: &ArcCell) -> &Span {
         &self.charts[cell.chart].data.spans[cell.span]
+    }
+    /// The cut's equation in the parameters of a chart of one span.
+    pub(crate) fn chart_equation(&self, chart: usize) -> Option<RealPoly> {
+        match self.charts[chart].data.spans.as_slice() {
+            [span] => Some(self.surface.equation(span)),
+            _ => None,
+        }
     }
     /// Exact cutting surface.
     pub fn surface(&self) -> &SectionSurface {
@@ -196,13 +218,23 @@ impl PatchSectionBranch {
         }
         Ok(place)
     }
+    /// Whether `point` is `end`. Two points that enclosures tell apart need no
+    /// decision.
+    fn is_end(end: &Point3, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+        let gap = end.minus(point);
+        if [&gap.x, &gap.y, &gap.z]
+            .into_iter()
+            .any(|value| value.approx().sign().is_some())
+        {
+            return Ok(false);
+        }
+        Ok(exact_sign(&gap.norm_squared(), dec)? == Sign::Zero)
+    }
     fn locate_anew(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Place>, Refusal> {
         for (i, cell) in self.cells.iter().enumerate() {
             let span = self.span(cell);
             for (end, parameters) in cell.ends.iter().enumerate() {
-                if exact_sign(&span.point(parameters).minus(point).norm_squared(), dec)?
-                    == Sign::Zero
-                {
+                if Self::is_end(&span.point(parameters), point, dec)? {
                     return Ok(Some((i, Real::from_i64(end as i64), None)));
                 }
             }
@@ -426,11 +458,8 @@ impl PatchSectionBranch {
         for cell in self.cells.iter() {
             let span = self.span(cell);
             for end in 0..2 {
-                if exact_sign(
-                    &span.point(&cell.ends[end]).minus(point).norm_squared(),
-                    dec,
-                )? == Sign::Zero
-                {
+                let at = &cell.ends[end];
+                if Self::is_end(&span.point(at), point, dec)? {
                     let tangent = self.cell_tangent(cell, &cell.ends[end]);
                     if end == 0 {
                         leaving = Some(tangent);

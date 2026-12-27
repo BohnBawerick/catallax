@@ -216,6 +216,7 @@ fn query_with_allowance<T>(
     allowance: u64,
     run: impl FnOnce() -> Answered<T>,
 ) -> Result<Answer<T>, QueryRefusal> {
+    let run = || catallax_numbers::guard(run).and_then(|answer| answer);
     let result = if operation_budget_active() {
         run()
     } else {

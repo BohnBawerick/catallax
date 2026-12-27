@@ -979,15 +979,18 @@ fn evaluate_impl(
             value,
             changes,
             effects,
-        } = step::run(
-            recipe,
-            files,
-            &mut modes,
-            step,
-            &inputs,
-            &mut values.model,
-            dec,
-        )
+        } = catallax_numbers::guard(|| {
+            step::run(
+                recipe,
+                files,
+                &mut modes,
+                step,
+                &inputs,
+                &mut values.model,
+                dec,
+            )
+        })
+        .and_then(|outcome| outcome)
         .map_err(|refusal| BuildError::Geometry {
             step: step.id.clone(),
             refusal,

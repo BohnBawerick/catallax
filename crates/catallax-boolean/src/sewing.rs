@@ -581,7 +581,12 @@ fn maximal_edges(
                     }
                 }
             }
-            assert_eq!(replacements, 2, "degree-two edge merge lost a face walk");
+            if replacements != 2 {
+                return Err(refusal(
+                    "boolean.edge-merge",
+                    "two edges that meet at a vertex are not used in a row by two face boundaries",
+                ));
+            }
             edges[first].active = false;
             edges[second].active = false;
             changed = true;

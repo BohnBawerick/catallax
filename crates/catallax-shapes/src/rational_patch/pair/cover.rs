@@ -19,6 +19,14 @@ pub(super) enum RetainedSource {
 }
 
 impl RetainedSource {
+    pub(super) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
+        match self {
+            Self::Patch(patch) => Self::Patch(mover.patch(patch)),
+            Self::Atlas(atlas) => Self::Atlas(mover.atlas(atlas)),
+            Self::Original(source) => Self::Original(Arc::new(source.moved(mover))),
+        }
+    }
+
     fn source(&self) -> Source<'_> {
         match self {
             Self::Patch(patch) => Source::Patch(patch),

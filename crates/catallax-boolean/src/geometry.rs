@@ -510,7 +510,12 @@ pub(crate) fn on_arc(
         return Ok(false);
     }
     let (Some(a), Some(b)) = (from, to) else {
-        assert!(from.is_none() && to.is_none());
+        if from.is_some() || to.is_some() {
+            return Err(refusal(
+                "boolean.arc-ends",
+                "an edge needs both of its ends, or neither for a whole curve",
+            ));
+        }
         return Ok(true);
     };
     if coincident(model.geom().same_point(a, point, dec), code)?

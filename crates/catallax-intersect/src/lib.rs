@@ -239,7 +239,8 @@ impl TracePiece {
         }
     }
 
-    fn section(piece: catallax_shapes::SectionTracePiece) -> Self {
+    /// Use a finite patch section's own graph piece.
+    pub fn section(piece: catallax_shapes::SectionTracePiece) -> Self {
         Self {
             coords: TraceCoordinates::Section(Arc::new(piece)),
         }

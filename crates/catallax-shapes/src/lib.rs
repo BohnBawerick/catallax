@@ -17,6 +17,7 @@ mod intent;
 mod isometry;
 mod linear_fillet;
 mod math;
+mod mover;
 mod oblique_draft;
 mod offset;
 mod offset_chart;
@@ -57,6 +58,7 @@ pub use bspline::{
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use isometry::Isometry;
 pub use linear_fillet::LinearFillet;
+pub use mover::Mover;
 pub use oblique_draft::ObliqueDraft;
 pub use offset::{EllipticOffsetDefinition, OffsetSide};
 pub use offset_chart::EllipticOffsetChart;
@@ -71,7 +73,7 @@ pub use rational_atlas::{
 pub use rational_patch::{
     AtlasPairMeeting, OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece,
     PatchPairBranch, PatchPairCurve, PatchPairIntersection, PatchPairSearch, PatchSectionBranch,
-    RationalGridEmbedding, RationalPatch, RationalPatchGrid, RationalPatchSection,
+    RationalGridEmbedding, RationalPatch, RationalPatchGrid, RationalPatchSection, RowCrossing,
     SectionBranchApproximation, SectionCandidate, SectionHits, SectionModel, SectionSearch,
     SectionSurface, SectionTracePiece, SpanEquation,
 };

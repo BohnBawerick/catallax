@@ -49,6 +49,46 @@ impl PatchPairCurve {
         Arc::ptr_eq(&self.pieces, &other.pieces)
     }
 
+    /// The image under a rigid motion, in the same traversal order.
+    ///
+    /// Where both sources move together, the equations of their meeting in
+    /// the four source parameters only turn into independent combinations of
+    /// each other, with the same roots. The certified arcs, the graph
+    /// coordinate and the parameter tubes therefore hold unchanged, and only
+    /// what lies in space is remade. A reflection reverses the first normal
+    /// cross the second, so the pieces then run against it.
+    pub(crate) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
+        let mut known: Vec<(Arc<Definition>, Arc<Definition>)> = Vec::new();
+        let pieces = self
+            .pieces
+            .iter()
+            .map(|piece| {
+                let found = known
+                    .iter()
+                    .find(|(source, _)| Arc::ptr_eq(source, &piece.definition));
+                let definition = if let Some((_, moved)) = found {
+                    moved.clone()
+                } else {
+                    let source = &piece.definition;
+                    let moved = Arc::new(Definition {
+                        first: source.first.moved(mover),
+                        second: source.second.moved(mover),
+                        branch: source.branch.clone(),
+                        reconstruct: source.reconstruct,
+                    });
+                    known.push((source.clone(), moved.clone()));
+                    moved
+                };
+                PairTracePiece {
+                    definition,
+                    side_boxes: Arc::default(),
+                    ..piece.clone()
+                }
+            })
+            .collect();
+        Self { pieces }
+    }
+
     /// The natural normal of the source whose atlas is `atlas` at a point of
     /// this refined curve, from the source span at the point's own
     /// parameters, which the curve placed when it made the point. `None` for
@@ -105,7 +145,8 @@ impl PatchPairCurve {
         })
     }
 
-    /// Exact graph pieces in first-normal cross second-normal traversal order.
+    /// Exact graph pieces in traversal order: the first normal cross the
+    /// second, or against it on the image of a reflection.
     pub fn pieces(&self) -> &[PairTracePiece] {
         &self.pieces
     }

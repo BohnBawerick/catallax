@@ -116,6 +116,9 @@ pub(crate) struct Exporter<'a> {
     row_atlases: std::collections::BTreeSet<SurfaceId>,
     fillet_edges: BTreeMap<EdgeId, spline_fillet::Plan>,
     trimmed_faces: std::collections::BTreeSet<FaceId>,
+    /// The complete patch's refusal of the first cut face, which the general
+    /// writer takes.
+    cut_refusal: Rc<std::cell::OnceCell<Refusal>>,
     /// The extruded spline walls each edge bounds, and what is written of them.
     wall_edges: BTreeMap<EdgeId, Vec<SurfaceId>>,
     walls: BTreeMap<SurfaceId, Rc<spline_wall::Wall>>,
@@ -160,6 +163,7 @@ impl<'a> Exporter<'a> {
             row_atlases: std::collections::BTreeSet::new(),
             fillet_edges: BTreeMap::new(),
             trimmed_faces: std::collections::BTreeSet::new(),
+            cut_refusal: Rc::default(),
             wall_edges: BTreeMap::new(),
             walls: BTreeMap::new(),
             wall_points: BTreeMap::new(),
@@ -1892,7 +1896,16 @@ impl<'a> Exporter<'a> {
         self.build_parts(bodies, Some(envelope))
     }
 
-    fn build_parts(
+    fn build_parts(self, bodies: &[BodyId], envelope: Option<BodyId>) -> Answered<PartDocument> {
+        let cut = Rc::clone(&self.cut_refusal);
+        self.build_written(bodies, envelope)
+            .map_err(|refusal| match cut.get() {
+                Some(first) if !refusal.code.starts_with("numbers.") => first.clone(),
+                _ => refusal,
+            })
+    }
+
+    fn build_written(
         mut self,
         bodies: &[BodyId],
         envelope: Option<BodyId>,

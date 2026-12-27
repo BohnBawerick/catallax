@@ -192,14 +192,19 @@ impl RationalAtlas {
     }
 
     pub(crate) fn mapped(&self, map: &Isometry) -> Self {
+        self.moved(&mut crate::Mover::new(map))
+    }
+
+    /// The image under a rigid motion, with charts shared as they were.
+    pub(crate) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
         Self {
             data: Arc::new(Data {
-                source: self.source().mapped(map),
+                source: self.source().mapped(mover.map()),
                 charts: self
                     .charts()
                     .iter()
                     .map(|chart| AtlasChart {
-                        patch: chart.patch.mapped(map),
+                        patch: mover.patch(&chart.patch),
                         neighbors: chart.neighbors,
                     })
                     .collect(),
@@ -213,6 +218,9 @@ impl RationalAtlas {
     /// Positive identity for policy-independent definition cache reuse.
     pub fn shares_definition_nodes(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
+    }
+    pub(crate) fn definition_address(&self) -> usize {
+        crate::mover::address(&self.data)
     }
 
     /// Whether two atlases are the same point set by definition: the same

@@ -76,6 +76,9 @@ pub(super) fn validate(
                             "intersect.patch-sphere-selector"
                         }
                         catallax_shapes::SectionSurface::Cone(_) => "intersect.patch-cone-selector",
+                        catallax_shapes::SectionSurface::EllipticCylinder(_) => {
+                            "intersect.patch-elliptic-cylinder-selector"
+                        }
                         catallax_shapes::SectionSurface::Torus(_) => {
                             "intersect.patch-torus-selector"
                         }
@@ -274,6 +277,15 @@ pub(super) fn interval_component_contains(
         .map_err(Refusal::from)
 }
 
+/// A branch's witness selects its side of the divider, so one on the divider
+/// selects nothing.
+pub(super) fn witness_on_divider() -> Refusal {
+    Refusal::new(
+        "intersect.branch-witness",
+        "the branch witness lies where two branches meet, so it selects neither",
+    )
+}
+
 pub(super) fn on(geom: &GeomStore, c: CurveId, p: PointId, dec: &mut Decider) -> Outcome<Apart> {
     match crate::fillet_cut::of_curve(geom, c, dec) {
         Ok(Some(_)) => return crate::fillet_cut::on(geom, c, p, dec),
@@ -343,7 +355,7 @@ pub(super) fn on(geom: &GeomStore, c: CurveId, p: PointId, dec: &mut Decider) ->
     match dec.sign(&divider.value(&geom.position(i.witness))) {
         Outcome::Proven(s) if s == point_sign => Outcome::ProvenCoincident(proof),
         Outcome::Proven(_) => Outcome::Proven(Apart),
-        Outcome::ProvenCoincident(_) => panic!("regular witness is not on divider"),
+        Outcome::ProvenCoincident(_) => Outcome::Refused(witness_on_divider()),
         Outcome::Refused(e) => Outcome::Refused(e),
         Outcome::NotExact(mut n) => match dec.enclose(&value, &r(1)) {
             Ok(b) => {
@@ -696,9 +708,28 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
             Ok(false) => (),
             Err(error) => return Outcome::Refused(error),
         }
+        // A finite spline with two separate ends is no whole conic or line.
+        for (x, y) in [(a, b), (b, a)] {
+            if matches!(geom.curve(x), Curve::BSpline(_))
+                && matches!(
+                    geom.curve(y),
+                    Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)
+                )
+            {
+                match crate::curve_is_closed(geom, x, dec) {
+                    Ok(false) => return Outcome::Proven(Apart),
+                    Ok(true) => (),
+                    Err(error) => return Outcome::Refused(error),
+                }
+            }
+        }
         return Outcome::Refused(Refusal::new(
             "intersect.parametric-coincidence",
-            "different spline definitions require a finite curve-equivalence proof",
+            format!(
+                "different spline definitions require a finite curve-equivalence proof ({:?}, {:?})",
+                geom.curve(a).kind(),
+                geom.curve(b).kind()
+            ),
         ));
     }
     let fa = match carrier(geom, a, dec) {
@@ -1027,7 +1058,12 @@ pub(super) fn order(
                 normal, axis_dir, ..
             },
         ) => normal.cross(&axis_dir),
-        Ok(_) => panic!("order requires an open curve"),
+        Ok(_) => {
+            return Outcome::Refused(Refusal::new(
+                "intersect.linear-order",
+                "two points have a linear order on an open conic or line only",
+            ));
+        }
         Err(e) => return Outcome::Refused(e),
     };
     let sense = match orientation(geom, c, dec) {
@@ -1092,7 +1128,10 @@ pub(super) fn cyclic(
                 })
         }
         CurveForm::Line { .. } | CurveForm::Parabola { .. } | CurveForm::Hyperbola { .. } => {
-            panic!("cyclic order requires closed curve")
+            Outcome::Refused(Refusal::new(
+                "intersect.cyclic-order",
+                "three points have a cyclic order on a closed curve only",
+            ))
         }
         CurveForm::BSpline(curve) => {
             let result = (|| -> Result<Real, Refusal> {

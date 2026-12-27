@@ -6,15 +6,15 @@ use crate::*;
 use catallax_numbers::{Fact, FactKind, FactOrigin};
 use catallax_recipe::{EdgeName, Origin};
 use catallax_shapes::{
-    Curve, CurveId, GeomKey, Isometry, Meet, MeetOf, PointDef, PointId, Position, SplineSupport,
-    Surface, SurfaceId,
+    Curve, CurveId, GeomKey, Isometry, Meet, MeetOf, Mover, PointDef, PointId, Position,
+    SplineSupport, Surface, SurfaceId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Copy<'a, F> {
     model: &'a mut Model,
     // `None` keeps every defining object not already listed in the maps below.
-    map: Option<&'a Isometry>,
+    mover: Option<Mover<'a>>,
     origin: F,
     surfaces: BTreeMap<SurfaceId, SurfaceId>,
     curves: BTreeMap<CurveId, CurveId>,
@@ -35,7 +35,7 @@ fn reverse(sense: Sense) -> Sense {
 
 impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
     fn reversing(&self) -> bool {
-        self.map.is_some_and(Isometry::reversing)
+        self.mover.as_ref().is_some_and(|m| m.map().reversing())
     }
     fn incidence(&mut self, a: GeomKey, b: GeomKey, mapped_a: GeomKey, mapped_b: GeomKey) {
         if (mapped_a, mapped_b) != (a, b)
@@ -54,10 +54,10 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         if let Some(mapped) = self.surfaces.get(&id) {
             return *mapped;
         }
-        let Some(map) = self.map else {
+        let Some(mover) = &mut self.mover else {
             return id;
         };
-        let surface = map.surface(self.model.geom().surface(id));
+        let surface = mover.surface(self.model.geom().surface(id));
         let mapped = self.model.geom_mut().add_surface(surface);
         self.surfaces.insert(id, mapped);
         mapped
@@ -66,11 +66,11 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         if let Some(mapped) = self.points.get(&id) {
             return *mapped;
         }
-        let Some(map) = self.map else {
+        let Some(mover) = &self.mover else {
             return id;
         };
         let definition = self.model.geom().point(id).clone();
-        let point = map.apply_point(&self.model.geom().position(id));
+        let point = mover.map().apply_point(&self.model.geom().position(id));
         let definition = match definition {
             PointDef::Explicit(_) => PointDef::Explicit(point),
             PointDef::Meet(meet) => {
@@ -97,19 +97,19 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         if let Some(mapped) = self.curves.get(&id) {
             return *mapped;
         }
-        let Some(map) = self.map else {
+        let Some(mover) = &mut self.mover else {
             return id;
         };
-        let curve = self.model.geom().curve(id).clone();
-        let curve = if let Curve::Intersection(mut c) = curve {
-            c.surfaces = c.surfaces.map(|s| self.surface(s));
-            if map.reversing() {
-                c.surfaces.swap(0, 1);
+        let curve = match mover.curve(self.model.geom().curve(id)) {
+            Ok(curve) => curve,
+            Err(mut c) => {
+                c.surfaces = c.surfaces.map(|s| self.surface(s));
+                if self.reversing() {
+                    c.surfaces.swap(0, 1);
+                }
+                c.witness = self.point(c.witness);
+                Curve::Intersection(c)
             }
-            c.witness = self.point(c.witness);
-            Curve::Intersection(c)
-        } else {
-            map.curve(&curve).expect("analytic curve")
         };
         let mapped = self.model.geom_mut().add_curve(curve);
         if self.model.geom().is_shared_sphere_ellipse(id) {
@@ -380,7 +380,7 @@ fn copied(
     model.body(body);
     let mut copy = Copy {
         model,
-        map: Some(map),
+        mover: Some(Mover::new(map)),
         origin,
         surfaces: BTreeMap::new(),
         curves: BTreeMap::new(),
@@ -408,7 +408,7 @@ pub fn substituted_body(
     model.body(body);
     let mut copy = Copy {
         model,
-        map: None,
+        mover: None,
         origin: Origin::clone,
         surfaces,
         curves,
@@ -446,7 +446,7 @@ pub fn rejoined_body(
     );
     let mut copy = Copy {
         model,
-        map: None,
+        mover: None,
         origin: Origin::clone,
         surfaces: BTreeMap::new(),
         curves,

@@ -11,8 +11,8 @@ pub(crate) use rows::boundary_rows;
 mod surface;
 pub(crate) use branch::{Cover, search_cover};
 pub use branch::{
-    PatchSectionBranch, SectionBranchApproximation, SectionCandidate, SectionHits, SectionModel,
-    SectionSearch, SectionTracePiece,
+    PatchSectionBranch, RowCrossing, SectionBranchApproximation, SectionCandidate, SectionHits,
+    SectionModel, SectionSearch, SectionTracePiece,
 };
 pub use surface::SectionSurface;
 

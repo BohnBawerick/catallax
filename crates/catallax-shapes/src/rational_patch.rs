@@ -31,8 +31,8 @@ pub(crate) use section::{
     Cover, axis_section, boundary_rows, interior_product_rows, search_cover, vanishing_side_row,
 };
 pub use section::{
-    PatchSectionBranch, RationalPatchSection, SectionBranchApproximation, SectionCandidate,
-    SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
+    PatchSectionBranch, RationalPatchSection, RowCrossing, SectionBranchApproximation,
+    SectionCandidate, SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
 };
 mod ball_bounds;
 mod boundary;
@@ -65,6 +65,23 @@ impl Span {
             first,
             normal: OnceLock::new(),
         }
+    }
+
+    /// The image under an isometry, over the same parameters.
+    fn mapped(&self, map: &Isometry) -> Self {
+        let matrix = map.matrix();
+        let translation = [&map.translation.x, &map.translation.y, &map.translation.z];
+        let coordinates = std::array::from_fn(|axis| {
+            if axis == 3 {
+                return self.coordinates[3].clone();
+            }
+            let mut value = self.coordinates[3].scale(translation[axis]);
+            for (coefficient, coordinate) in matrix[axis].iter().zip(&self.coordinates[..3]) {
+                value = value + coordinate.scale(coefficient);
+            }
+            value
+        });
+        Self::new(self.indices, self.domain.clone(), coordinates)
     }
 
     fn point(&self, at: &[Real; 2]) -> Point3 {
@@ -1100,6 +1117,14 @@ impl RationalPatch {
         Self::new(carrier, dec)
     }
 
+    /// The point at parameters of a patch of one span.
+    pub(crate) fn single_span_point(&self, at: &[Real; 2]) -> Option<Point3> {
+        match self.data.spans.as_slice() {
+            [span] => Some(span.point(at)),
+            _ => None,
+        }
+    }
+
     /// Closed complete parameter rectangle in original knot coordinates.
     pub fn domain(&self) -> &[[Rational; 2]; 2] {
         &self.data.domain
@@ -1252,26 +1277,11 @@ impl RationalPatch {
 
     pub(crate) fn mapped(&self, map: &Isometry) -> Self {
         let carrier = self.carrier().mapped(map);
-        let matrix = map.matrix();
-        let translation = [&map.translation.x, &map.translation.y, &map.translation.z];
         let spans = self
             .data
             .spans
             .iter()
-            .map(|span| {
-                let coordinates = std::array::from_fn(|axis| {
-                    if axis == 3 {
-                        return span.coordinates[3].clone();
-                    }
-                    let mut value = span.coordinates[3].scale(translation[axis]);
-                    for (coefficient, coordinate) in matrix[axis].iter().zip(&span.coordinates[..3])
-                    {
-                        value = value + coordinate.scale(coefficient);
-                    }
-                    value
-                });
-                Span::new(span.indices, span.domain.clone(), coordinates)
-            })
+            .map(|span| span.mapped(map))
             .collect();
         Self {
             data: Arc::new(Data {
@@ -1293,6 +1303,9 @@ impl RationalPatch {
     /// Positive identity of the complete retained definition and checked cover.
     pub fn shares_definition_nodes(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
+    }
+    pub(crate) fn definition_address(&self) -> usize {
+        crate::mover::address(&self.data)
     }
 }
 

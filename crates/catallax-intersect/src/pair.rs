@@ -972,6 +972,10 @@ fn uncached_plan(
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(second)),
         ) => rational_patch::atlas_pair(first, second, dec),
         (
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(first)),
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(second)),
+        ) => rational_patch::patch_pair(first, second, dec),
+        (
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(first)),
             Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(second)),
         ) => rational_patch::atlas_extrusion(first, second, false, dec),

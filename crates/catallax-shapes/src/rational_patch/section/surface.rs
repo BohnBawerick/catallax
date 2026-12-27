@@ -1,7 +1,7 @@
 //! Analytic cutting surfaces and their exact homogeneous patch substitutions.
 
 use super::*;
-use crate::{Cone, Cylinder, Sphere, Surface, Torus};
+use crate::{Cone, Cylinder, EllipticCylinder, Sphere, Surface, Torus};
 
 mod torus;
 use torus::torus_net;
@@ -21,6 +21,9 @@ pub enum SectionSurface {
     Cone(Cone),
     /// Ring torus, with a quartic cut equation.
     Torus(Torus),
+    /// Elliptic cylinder, with the cut equation quadratic: the wall of a
+    /// circle swept at an angle, or of an ellipse.
+    EllipticCylinder(EllipticCylinder),
 }
 
 /// Stable refusal codes for one cutting-surface family.
@@ -40,6 +43,7 @@ impl SectionSurface {
             Surface::Sphere(s) => Self::Sphere(s.clone()),
             Surface::Cone(s) => Self::Cone(s.clone()),
             Surface::Torus(s) => Self::Torus(s.clone()),
+            Surface::EllipticCylinder(s) => Self::EllipticCylinder(s.clone()),
             _ => return None,
         })
     }
@@ -51,6 +55,19 @@ impl SectionSurface {
             Self::Sphere(s) => Surface::Sphere(s.clone()),
             Self::Cone(s) => Surface::Cone(s.clone()),
             Self::Torus(s) => Surface::Torus(s.clone()),
+            Self::EllipticCylinder(s) => Surface::EllipticCylinder(s.clone()),
+        }
+    }
+    /// The image under an isometry. The cut equation keeps its value at every
+    /// patch parameter, so the section keeps its cells.
+    pub(super) fn mapped(&self, map: &crate::Isometry) -> Self {
+        match self {
+            Self::Plane(s) => Self::Plane(map.plane(s)),
+            Self::Cylinder(s) => Self::Cylinder(map.cylinder(s)),
+            Self::Sphere(s) => Self::Sphere(map.sphere(s)),
+            Self::Cone(s) => Self::Cone(map.cone(s)),
+            Self::Torus(s) => Self::Torus(map.torus(s)),
+            Self::EllipticCylinder(s) => Self::EllipticCylinder(map.elliptic_cylinder(s)),
         }
     }
     pub(super) fn codes(&self) -> Codes {
@@ -84,6 +101,12 @@ impl SectionSurface {
                 candidate_domain: "intersect.patch-torus-candidate-domain",
                 candidate_endpoint: "intersect.patch-torus-candidate-endpoint",
                 candidate_cap: "intersect.patch-torus-candidate-cap",
+            },
+            Self::EllipticCylinder(_) => Codes {
+                tangent: "intersect.patch-elliptic-cylinder-tangent",
+                candidate_domain: "intersect.patch-elliptic-cylinder-candidate-domain",
+                candidate_endpoint: "intersect.patch-elliptic-cylinder-candidate-endpoint",
+                candidate_cap: "intersect.patch-elliptic-cylinder-candidate-cap",
             },
         }
     }
@@ -183,6 +206,34 @@ impl SectionSurface {
                     "a cutting torus must be a ring torus",
                     dec,
                 )
+            }
+            Self::EllipticCylinder(cylinder) => {
+                math::validate_point(&cylinder.origin, dec)?;
+                math::validate_vector(&cylinder.axis, dec)?;
+                math::validate_vector(&cylinder.major_dir, dec)?;
+                positive(
+                    &cylinder.axis.norm_squared(),
+                    "a cutting elliptic cylinder needs a nonzero axis",
+                    dec,
+                )?;
+                positive(
+                    &cylinder.major_dir.norm_squared(),
+                    "a cutting elliptic cylinder needs a nonzero major direction",
+                    dec,
+                )?;
+                for (value, detail) in [
+                    (
+                        &cylinder.minor_sq,
+                        "a cutting elliptic cylinder needs a positive minor axis",
+                    ),
+                    (
+                        &cylinder.major_sq,
+                        "a cutting elliptic cylinder needs a positive major axis",
+                    ),
+                ] {
+                    positive(value, detail, dec)?;
+                }
+                Ok(())
             }
         }
     }
@@ -295,7 +346,7 @@ impl SectionSurface {
                     sum + (&coordinates[i] - &coordinates[3].scale(point[i])).scale(normal[i])
                 })
             }
-            Self::Cylinder(_) | Self::Sphere(_) | Self::Cone(_) => {
+            Self::Cylinder(_) | Self::Sphere(_) | Self::Cone(_) | Self::EllipticCylinder(_) => {
                 quadratic
                     .iter()
                     .fold(RealPoly::zero(variables), |sum, (indices, coefficient)| {
@@ -346,7 +397,7 @@ impl SectionSurface {
                     .collect();
                 Ok((values, degrees.map(|d| d + 1)))
             }
-            Self::Cylinder(_) | Self::Sphere(_) | Self::Cone(_) => {
+            Self::Cylinder(_) | Self::Sphere(_) | Self::Cone(_) | Self::EllipticCylinder(_) => {
                 quadric_net(&self.quadratic_form(), controls, degrees, dec)
             }
             Self::Torus(torus) => torus_net(torus, controls, degrees, dec),

@@ -1599,26 +1599,28 @@ pub(super) fn judge_read(
         }
         None => None,
     };
-    if let (Some((back, own, _, names, probes)), Some(kept)) = (&back, &kept) {
+    let (back, own, whose, names, probes) = match back {
+        Some((back, own, whose, names, probes)) => (Some(back), own, whose, names, probes),
+        None => (None, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    };
+    // One reading of the body read back serves every rule: its edges'
+    // chords and its faces' boxes and boundaries are made once.
+    let read = match &back {
+        Some(back) => Some(Read::new(back, dec)?),
+        None => None,
+    };
+    if let (Some(read), Some(kept)) = (&read, &kept) {
         // What the file says its edges and corners are off by at the most.
         let stated = crate::recorded::recorded_tolerance(&kept.bytes)
             .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
-        shape(back, own, stated, &mut judged, dec)?;
-        agree(&Read::new(back, dec)?, names, probes, stated, dec)?;
+        shape(read, &own, stated, &mut judged, dec)?;
+        agree(read, &names, &probes, stated, dec)?;
     }
-    let (back, whose) = match back {
-        Some((back, _, whose, ..)) => (Some(back), whose),
-        None => (None, Vec::new()),
-    };
     let mut reads = Vec::with_capacity(inputs.len());
     for input in inputs {
         reads.push(Read::new(input, dec)?);
     }
     let reads: Vec<&Read<'_>> = reads.iter().collect();
-    let read = match &back {
-        Some(back) => Some(Read::new(back, dec)?),
-        None => None,
-    };
     let mut of: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); inputs.len()];
     for (face, whose) in whose.iter().enumerate() {
         if let Some((input, own)) = whose {
@@ -1661,14 +1663,14 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
     }
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
         .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+    let read = Read::new(&back, dec)?;
     shape(
-        &back,
+        &read,
         &vec![false; back.faces.len()],
         stated,
         &mut judged,
         dec,
     )?;
-    let read = Read::new(&back, dec)?;
     agree(&read, &names, &probes, stated, dec)?;
     let own = Read::new(solid, dec)?;
     let all: Vec<usize> = (0..back.faces.len()).collect();
@@ -1860,18 +1862,18 @@ const FACES_READ: usize = 64;
 /// The shape rules of a body as it was read. The faces marked in `own` are
 /// an input's, and are not read one by one.
 pub(super) fn shape(
-    solid: &Solid,
+    read: &Read<'_>,
     own: &[bool],
     stated: f64,
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let solid = read.solid;
     solid
         .check_closed()
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
-    let read = Read::new(solid, dec)?;
     for face in (0..solid.faces.len()).filter(|face| !own[*face]) {
-        simple(solid, &read, face)?;
+        simple(solid, read, face)?;
         super::outline::outlined(solid, face).map_err(|why| {
             let f = &solid.faces[face];
             let p = match f.loops.iter().flatten().next() {
@@ -1883,7 +1885,7 @@ pub(super) fn shape(
             };
             failed(format!("{why} near {}", place(p)))
         })?;
-        apart(solid, &read, face, stated, judged, dec)?;
+        apart(solid, read, face, stated, judged, dec)?;
         leave_apart(solid, face, dec)?;
     }
     Ok(())

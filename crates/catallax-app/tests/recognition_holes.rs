@@ -414,6 +414,19 @@ fn walls_written_as_splines_are_read_on_an_opened_part() {
     );
 }
 
+/// A pulled ball with a slender tapered hole that runs on into a drilled one,
+/// written as splines. Its edges lie farther off the taper than the taper may
+/// be off a cone.
+#[test]
+fn a_small_wall_is_read_from_its_surface_not_its_edges() {
+    let (found, _) = opened(include_bytes!("fixtures/slender-taper-as-splines.step"));
+    let depths: Vec<_> = found
+        .iter()
+        .map(|(_, through, depth)| (*through, *depth))
+        .collect();
+    assert_eq!(depths, [(false, Some(5.0)), (true, None)], "{found:?}");
+}
+
 /// A plate written as splines: a blind hole, a bore with a ring groove, and a
 /// round groove about a square post, whose sides touch no round wall.
 #[test]

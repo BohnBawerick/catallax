@@ -715,9 +715,6 @@ impl Operand {
     /// or close to that where the opposite ruling meets a
     /// vertex. The Boolean uses this split so that each output chart uses an
     /// edge at most once.
-    ///
-    /// The tolerant hole does the same with its four quarter cylinders
-    /// (`hole::through_tolerant`).
     pub(super) fn unseamed(mut self, floor: f64, dec: &mut Decider) -> Result<Self, Refusal> {
         let mut face = 0;
         while face < self.faces.len() {

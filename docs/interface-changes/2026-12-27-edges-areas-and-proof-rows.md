@@ -1,0 +1,6 @@
+## 2026-12-27: proof rows name their body, and two refusals move
+
+Pieces: 5, 7, SolidDraft
+Change: `EdgeProof` has a new field `body`, the index of the edge's body in the part: 0 for a part of one body, and the body's place in the opened file for an import that no step changed. A chamfer with two distances refuses with `chamfer.conflicting-distances` also where two references give two edges of one run of edges the distances the other way round. A fillet or chamfer on a part that opens exact is built where its reference's `near` point lies at a place where the file cuts the edge in two, and no longer refuses there with `recipe.ambiguous-reference`.
+Why: a second check found that two exact bodies of one file could give the same key in a proof report, that the order of references changed the shape of a bevel, and that a point at a cut of an edge was refused on an exact part and taken on a loose one ([the evidence](../evidence/tolerant-parts.md#what-the-second-check-found)).
+Migration: read `body` with `edge` to tell a row's edge, and set `body` where an `EdgeProof` is built by hand. A caller that built a bevel from references which disagree along one run gets a refusal and names the distances one way round.

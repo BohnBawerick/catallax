@@ -13,6 +13,10 @@
 //!   surface runs between.
 //! - Two straight edges that cross touch across the plane both lie in.
 //!
+//! Two places need none of these where they cannot meet: one lies strictly to
+//! one side of a surface that carries or divides the other, or both only end at
+//! a plane between them, and their ends are places of their own.
+//!
 //! All comparisons are closed: a face on the surface is on both sides of it.
 //! Each of these proves that near the meeting point the boundary of one solid,
 //! say A, holds no point strictly inside the other, B. Follow a shell of

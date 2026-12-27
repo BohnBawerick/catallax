@@ -931,7 +931,7 @@ impl<'a> Side<'a> {
                     if own.len() != other.len() {
                         return None;
                     }
-                    let all = own.iter().zip(other).map(|(a, b)| a.off(b));
+                    let mut all = own.iter().zip(other).map(|(a, b)| a.off(b));
                     all.try_fold(0.0_f64, |m, x| Some(m.max(x?)))
                 };
                 match (apart(row), apart(&back)) {
@@ -1649,13 +1649,12 @@ impl Search<'_, '_> {
         let relative = accuracy.relative.to_f64_nearest().max(1e-14);
         self.push(0.0, Task::Branches([a, b]));
         let mut cells = 0;
-        let mut lo = None;
         let mut shut: Vec<Node> = Vec::new();
         // A face that cannot be told from the rest of its surface only ever holds
         // the lower end down. Its pairs wait until the others have found the
         // upper end, or have had half of the pieces.
         let mut later: Option<Vec<Node>> = Some(Vec::new());
-        loop {
+        let lo = loop {
             let node = self.open.pop();
             // Without an upper end every pair is worth a look.
             let enough = if self.upper.is_finite() {
@@ -1673,8 +1672,7 @@ impl Search<'_, '_> {
                         self.open.extend(later);
                         continue;
                     }
-                    lo = bound.filter(|bound| *bound < self.upper);
-                    break;
+                    break bound.filter(|bound| *bound < self.upper);
                 }
             };
             if let (Task::Things(who), Some(later)) = (&node.task, &mut later)
@@ -1702,7 +1700,7 @@ impl Search<'_, '_> {
                 // Other pairs may still bring the upper end down.
                 Task::Shut(_) => shut.push(node),
             }
-        }
+        };
         dec.check_deadline()?;
         let hi = self.upper;
         let least = shut.iter().map(|node| node.lower);

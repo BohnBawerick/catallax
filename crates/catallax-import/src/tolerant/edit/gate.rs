@@ -3320,8 +3320,7 @@ mod tests {
     /// and wherever the plane's origin is: a strip of 100 by 0.01 whose first
     /// edge ends a hundredth short of its corner, on a plane with its origin
     /// twenty metres away. Without the straight way from the edge's end to
-    /// the corner the strip would hold a hundred times its area, the other
-    /// way round.
+    /// the corner the strip would hold a hundred times its area.
     #[test]
     fn a_boundary_with_a_loose_corner_holds_its_area_far_from_the_origin() {
         use crate::tolerant::edit::geom::Frame;

@@ -93,7 +93,9 @@ pub(in crate::tolerant::edit) fn arrange(
             .collect(),
         lies: vec![Vec::new(); sheets.edges.len()],
     };
-    // Where an edge goes through another face, or lies in it.
+    // Where an edge goes through another face, or lies in it: how steeply, the
+    // edge, the face and the place on the edge.
+    let mut found: Vec<(f64, usize, usize, f64)> = Vec::new();
     for edge in 0..sheets.edges.len() {
         let e = &sheets.edges[edge];
         let reach = JOIN + e.tol;
@@ -109,30 +111,41 @@ pub(in crate::tolerant::edit) fn arrange(
                 continue;
             }
             dec.charge_work(1)?;
-            let surface = Arc::clone(&sheets.faces[face].surface);
-            for hit in roots::crossings(&e.curve, e.range, &surface, reach, dec)? {
-                if hit.covers(e.range) || lying(&e.curve, hit.over, &surface, reach) {
+            let surface = &sheets.faces[face].surface;
+            for hit in roots::crossings(&e.curve, e.range, surface, reach, dec)? {
+                if hit.covers(e.range) || lying(&e.curve, hit.over, surface, reach) {
                     net.lies[edge].push((face, hit.over));
-                    for t in hit.over {
-                        let p = e.curve.point(t);
-                        if net.within(face, p, reach) {
-                            let v = net.vertex_at(p, e.tol);
-                            net.pave(edge, t, v);
-                        }
-                    }
+                    found.extend(hit.over.map(|t| (f64::INFINITY, edge, face, t)));
                     continue;
                 }
-                let p = e.curve.point(hit.t);
-                if !net.within(face, p, reach) {
-                    continue;
-                }
-                let v = net.vertex_at(p, e.tol);
-                net.pave(edge, hit.t, v);
-                if let Place::On(crossed) = net.read.beside(face, p, reach) {
-                    let near = net.read.nearest_on(crossed, p);
-                    net.pave(crossed, near.t, v);
-                }
+                let normal = surface.foot(e.curve.point(hit.t), None).normal;
+                let steep = e.curve.tangent(hit.t);
+                let steep = steep.map_or(0.0, |way| dot(way, normal).abs());
+                found.push((steep, edge, face, hit.t));
             }
+        }
+    }
+    // The clearest first. An edge that grazes a face keeps near it over a
+    // stretch, and a corner in the stretch is the whole contact.
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (steep, edge, face, t) in found {
+        let e = &sheets.edges[edge];
+        let reach = JOIN + e.tol;
+        let p = e.curve.point(t);
+        if !net.within(face, p, reach) {
+            continue;
+        }
+        let surface = &sheets.faces[face].surface;
+        if steep.is_finite()
+            && grazes(&e.curve, t, &net.paves[edge], surface, reach.max(CONTACT), dec)?
+        {
+            continue;
+        }
+        let v = net.vertex_at(p, e.tol);
+        net.pave(edge, t, v);
+        if let Place::On(crossed) = net.read.beside(face, p, reach) {
+            let near = net.read.nearest_on(crossed, p);
+            net.pave(crossed, near.t, v);
         }
     }
     // The curves that pairs of faces share.
@@ -212,6 +225,12 @@ pub(in crate::tolerant::edit) fn arrange(
                     vec![hit.t]
                 };
                 for t in ends {
+                    let known = on_curve(&net, shares);
+                    if hit.t.total_cmp(&t).is_eq()
+                        && grazes(&e.curve, t, &known, &surface, CONTACT, dec)?
+                    {
+                        continue;
+                    }
                     let p = e.curve.point(t);
                     let off = aside_at(sheets, [a, b], &e.curve, p)
                         .max(aside_at(sheets, [a, face], &e.curve, p))
@@ -406,6 +425,63 @@ fn open_edge(solid: &Solid) -> Option<usize> {
     uses.iter().position(|n| *n != 0)
 }
 
+/// Whether a corner already on a curve is the contact of the curve with a
+/// surface at a place on it: from the one to the other the curve keeps within a
+/// touch of the surface.
+fn grazes(
+    curve: &Curve,
+    t: f64,
+    known: &[(f64, usize)],
+    surface: &Surface,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for (own, _) in known {
+        let range = [own.min(t), own.max(t)];
+        // A stretch that bends off the surface by a touch is no longer than
+        // this on anything of the size of a part.
+        if curve.length(range) <= 1.0 && along_surface(curve, range, surface, within, dec)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The corners on a shared curve, by its parameter.
+fn on_curve(net: &Net<'_>, shares: &Shares) -> Vec<(f64, usize)> {
+    let e = &shares.edge;
+    let [low, high] = e.range;
+    let speed = |t: f64| norm(e.curve.at(t).1).max(1e-300);
+    let mut at: Vec<(f64, usize)> = Vec::new();
+    for (i, v) in net.vertices.iter().enumerate() {
+        let loose = 10.0 * JOIN + 2.0 * v.tol;
+        if !shares
+            .chords
+            .bounds
+            .grown(loose + 4.0 * FIT / 1e-3)
+            .holds(v.p)
+        {
+            continue;
+        }
+        let reach = loose + aside_at(net.read.solid, shares.faces, &e.curve, v.p);
+        let (_, start) = shares.chords.nearest(v.p);
+        let t = e.curve.refine(v.p, start, Some(e.range));
+        let mut own = Vec::new();
+        if dist(e.curve.point(t), v.p) <= reach {
+            own.push(t);
+        }
+        // A curve may come back to the corner it left.
+        for end in [low, high] {
+            if dist(e.curve.point(end), v.p) <= reach {
+                own.retain(|t| (t - end).abs() * speed(end) > 4.0 * reach);
+                own.push(end);
+            }
+        }
+        at.extend(own.into_iter().map(|t| (t, i)));
+    }
+    at
+}
+
 /// A closed curve started again at a corner on it, so that no end of it is a
 /// little beside the corner. Where there is none it starts half way round: a
 /// search that found it began at the border of a surface, and an edge that ends
@@ -463,33 +539,7 @@ fn cut_curve(
     let e = &shares.edge;
     let [low, high] = e.range;
     let speed = |t: f64| norm(e.curve.at(t).1).max(1e-300);
-    let mut at: Vec<(f64, usize)> = Vec::new();
-    for (i, v) in net.vertices.iter().enumerate() {
-        let loose = 10.0 * JOIN + 2.0 * v.tol;
-        if !shares
-            .chords
-            .bounds
-            .grown(loose + 4.0 * FIT / 1e-3)
-            .holds(v.p)
-        {
-            continue;
-        }
-        let reach = loose + aside_at(solid, shares.faces, &e.curve, v.p);
-        let (_, start) = shares.chords.nearest(v.p);
-        let t = e.curve.refine(v.p, start, Some(e.range));
-        let mut own = Vec::new();
-        if dist(e.curve.point(t), v.p) <= reach {
-            own.push(t);
-        }
-        // A curve may come back to the corner it left.
-        for end in [low, high] {
-            if dist(e.curve.point(end), v.p) <= reach {
-                own.retain(|t| (t - end).abs() * speed(end) > 4.0 * reach);
-                own.push(end);
-            }
-        }
-        at.extend(own.into_iter().map(|t| (t, i)));
-    }
+    let mut at = on_curve(net, shares);
     if shares.closed {
         // The curve begins somewhere, and that is a corner until the pieces
         // are joined again.

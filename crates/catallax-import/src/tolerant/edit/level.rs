@@ -128,6 +128,19 @@ impl Kept<'_> {
         let f = &read.solid.faces[face];
         let mut best = f64::INFINITY;
         let mut feet = vec![f.surface.foot(p, None).uv];
+        if let Surface::Cone { f, r, slope } = &*f.surface {
+            // The nearest of both halves is found. The face is on one, and a
+            // point past its tip may be nearer to the other.
+            let l = f.local(p);
+            let (q, long) = (l[0].hypot(l[1]), slope.hypot(1.0));
+            feet = [1.0, -1.0]
+                .map(|side| {
+                    let off = (side * q - (r + l[2] * slope)) / long;
+                    let turn = libm::atan2(side * l[1], side * l[0]);
+                    [turn, l[2] + off * slope / long]
+                })
+                .to_vec();
+        }
         if matches!(*f.surface, Surface::Patch(_)) {
             let mut near: Vec<(f64, [f64; 2])> = self
                 .seeds(k)

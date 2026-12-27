@@ -53,7 +53,7 @@ impl ParsedStep {
         &self,
         dec: &mut Decider,
     ) -> Result<(Rational, Vec<ModelDeclaration>, Vec<ContextUnits>), ImportRefusal> {
-        let mut declarations = self.model_declarations(dec)?;
+        let (mut declarations, representations) = self.models_and_representations(dec)?;
         declarations.sort_unstable_by_key(|model| {
             (model.kind != ModelDeclarationKind::Solid, model.entity)
         });
@@ -61,7 +61,9 @@ impl ParsedStep {
             return Err(invalid(0, "no source body declaration"));
         }
         let mut units = Vec::new();
-        let scale = if let Some(contexts) = self.model_unit_contexts(&declarations, dec)? {
+        let scale = if let Some(contexts) =
+            self.model_unit_contexts(&declarations, &representations, dec)?
+        {
             let mut selected = None;
             for context in contexts {
                 let context = self.context_units(context, dec)?;

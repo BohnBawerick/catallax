@@ -43,6 +43,11 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
                 message: "imprint and split require catallax-recipe/6".into(),
             });
         }
+        if recipe.format != FORMAT_V6 && matches!(&step.op, Operation::Form { .. }) {
+            return Err(RecipeError::Parse {
+                message: "form requires catallax-recipe/6".into(),
+            });
+        }
         if recipe.format != FORMAT_V6 && matches!(&step.op, Operation::OffsetPath { .. }) {
             return Err(RecipeError::Parse {
                 message: "offset_path requires catallax-recipe/6".into(),
@@ -977,6 +982,9 @@ impl Ctx<'_> {
             | (O::Thicken { .. } | O::ThickenGraded { .. }, Role::Offset { of }) => {
                 self.origin(of, i)
             }
+            // Editing the cage may take a face away. A later reference to it
+            // is then lost, which its own step reports.
+            (O::Form { .. }, Role::Form { .. }) => Ok(()),
             (O::Pattern { layout, .. }, Role::Copy { instance, of }) => {
                 if *instance == 0 || *instance >= layout.count() {
                     return Err(no_copy(*instance));

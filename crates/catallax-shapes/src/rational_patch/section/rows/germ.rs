@@ -26,7 +26,7 @@ pub(in crate::rational_patch::section) fn inward_sign(
                     [&ends[1][other], &ends[0][other]]
                 };
             let mut found = None;
-            for span in &patch.data.spans {
+            for span in patch.spans() {
                 if span.domain[axis][usize::from(upper)] != *bound
                     || exact_sign(&(&Real::from(span.domain[other][1].clone()) - low), dec)?
                         != Sign::Positive

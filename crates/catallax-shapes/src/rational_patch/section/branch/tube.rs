@@ -184,7 +184,7 @@ fn speed_bound(
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
     let patch = &branch.charts[branch.cells[0].chart];
-    let span = &patch.data.spans[branch.cells[0].span];
+    let span = &patch.spans()[branch.cells[0].span];
     let [du, dv] = patch.carrier().degrees();
     let count = [du + 1, dv + 1];
     let controls = patch.carrier().span_bezier_controls(span.indices, dec)?;
@@ -255,7 +255,7 @@ impl PatchSectionBranch {
         // transverse uniqueness over every candidate box.
         let endpoints = self.parameter_endpoints();
         let patch = &self.charts[first.chart];
-        let span = &patch.data.spans[first.span];
+        let span = &patch.spans()[first.span];
         let mut graph = None;
         for solved in [first.solved, 1 - first.solved] {
             let free = 1 - solved;

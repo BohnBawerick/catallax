@@ -39,6 +39,7 @@
 //! assert_eq!(Recipe::parse(&canonical).unwrap(), recipe);
 //! ```
 
+mod cage;
 mod check;
 mod ids;
 mod iges_repair;
@@ -49,6 +50,7 @@ mod recipe;
 mod stock;
 mod text;
 
+pub use cage::{Cage, CageAxis, CageMirror};
 pub use ids::{ElementId, IdError, StepId};
 pub use iges_repair::{IGES_REPAIR_POLICY_FORMAT, IgesRepairOperation, IgesRepairPolicy};
 pub use names::{

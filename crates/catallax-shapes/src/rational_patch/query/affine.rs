@@ -135,7 +135,7 @@ impl RationalPatch {
     ) -> Result<Option<[Vector3; 2]>, Refusal> {
         let mut reference: Option<([usize; 2], [[Real; 3]; 2], bool)> = None;
         for patch in patches {
-            for span in &patch.data.spans {
+            for span in patch.spans() {
                 let Some(frame) = frame(span, dec)? else {
                     return Ok(None);
                 };
@@ -188,7 +188,7 @@ pub(super) fn parameters(
     dec: &mut Decider,
 ) -> Result<Preimage, Refusal> {
     let mut frames = Vec::new();
-    for span in &patch.data.spans {
+    for span in patch.spans() {
         let Some(frame) = frame(span, dec)? else {
             return Ok(Preimage::Unsupported);
         };
@@ -196,7 +196,7 @@ pub(super) fn parameters(
     }
     math::validate_point(point, dec)?;
     let mut found: Option<[Real; 2]> = None;
-    for (span, frame) in patch.data.spans.iter().zip(frames) {
+    for (span, frame) in patch.spans().iter().zip(frames) {
         let at = candidate(&frame, point, dec)?;
         let mut inside = true;
         for (parameter, bounds) in at.iter().zip(&span.domain) {

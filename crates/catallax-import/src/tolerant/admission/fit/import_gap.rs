@@ -137,7 +137,7 @@ impl Context<'_> {
         if let Some(found) = self.curves64.get(&curve.source()) {
             return Ok(Arc::clone(found));
         }
-        let compiled = Arc::new(curve.binary64(dec)?);
+        let compiled = Arc::new(curve.binary64());
         self.curves64.insert(curve.source(), Arc::clone(&compiled));
         Ok(compiled)
     }
@@ -151,7 +151,7 @@ impl Context<'_> {
         if let Some(found) = self.surfaces64.get(&surface.source()) {
             return Ok(Arc::clone(found));
         }
-        let compiled = Arc::new(surface.binary64(dec)?);
+        let compiled = Arc::new(surface.binary64());
         self.surfaces64
             .insert(surface.source(), Arc::clone(&compiled));
         Ok(compiled)
@@ -215,13 +215,7 @@ fn file_copy(
                 [Rational::zero(), Rational::zero()],
             ];
             for (end, parameter) in ends.iter_mut().zip(range) {
-                let (uv, _) = match pcurve.sample(
-                    NativeLocation {
-                        chart: 0,
-                        parameters: [parameter, 0.0],
-                    },
-                    dec,
-                ) {
+                let (uv, _) = match pcurve.sample(parameter, dec) {
                     Ok(sampled) => sampled,
                     Err(error) if crate::tolerant::native::control(&error) => return Err(error),
                     Err(_) => return Ok(Err("its u/v line has no value at an end of the edge")),
@@ -500,13 +494,7 @@ pub(super) fn sampled_use(
                 range[0] + share * (range[1] - range[0]),
                 [inner_low, inner_high],
             );
-            let (native, uncertainty) = match pcurve.sample(
-                NativeLocation {
-                    chart: 0,
-                    parameters: [parameter, 0.0],
-                },
-                dec,
-            ) {
+            let (native, uncertainty) = match pcurve.sample(parameter, dec) {
                 Ok(sampled) => sampled,
                 Err(error) if crate::tolerant::native::control(&error) => return Err(error),
                 Err(_) => return Ok(Err("its u/v curve has no value inside the edge")),

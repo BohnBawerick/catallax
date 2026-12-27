@@ -143,14 +143,9 @@ impl Writer<'_> {
                 // A closed B-spline profile need not extend periodically.
                 // Use the two actual chart limits; fit_cut checks that the
                 // two generators agree before either rim is changed.
-                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-                for index in 0..surface.chart_count() {
-                    let [Some(a), Some(b)] = &surface.domain(index)[0] else {
-                        return Ok(());
-                    };
-                    lo = lo.min(a.to_f64_nearest());
-                    hi = hi.max(b.to_f64_nearest());
-                }
+                let Some([lo, hi]) = surface.limits()[0] else {
+                    return Ok(());
+                };
                 if !lo.is_finite() || !hi.is_finite() || hi <= lo {
                     return Ok(());
                 }

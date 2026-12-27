@@ -71,6 +71,15 @@ impl PlainCurve {
         joints.extend(over.into_iter().map(|(t, repeated)| (t + width, repeated)));
         joints
     }
+    /// The ends and the knots of the curve.
+    pub(in super::super) fn borders(&self) -> Vec<f64> {
+        let mut borders: Vec<f64> = self.limits().into_iter().flatten().collect();
+        let inner = self.joints_within(f64::NEG_INFINITY, f64::INFINITY);
+        borders.extend(inner.into_iter().map(|(knot, _)| knot));
+        borders.sort_by(f64::total_cmp);
+        borders.dedup();
+        borders
+    }
     fn joints_within(&self, low: f64, high: f64) -> Vec<(f64, usize)> {
         match &self.form {
             CurveForm::Spline(strand) => knots_inside(strand.net().axis(0).knots(), low, high),
@@ -151,6 +160,23 @@ impl PlainCurve {
 }
 
 impl PlainSurface {
+    /// The ends of a parameter and the knots along it.
+    pub(in super::super) fn borders(&self, axis: usize) -> Vec<f64> {
+        let mut borders: Vec<f64> = self.limits()[axis].into_iter().flatten().collect();
+        borders.extend(match &self.form {
+            SurfaceForm::Extrusion(curve, _) if axis == 0 => curve.borders(),
+            SurfaceForm::Revolution(curve, _) if axis == 1 => curve.borders(),
+            SurfaceForm::Spline(net) => net.breaks(axis),
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => {
+                surface.borders(axis)
+            }
+            SurfaceForm::Patches(patches) => patches.iter().map(|p| p.end()[axis]).collect(),
+            _ => Vec::new(),
+        });
+        borders.sort_by(f64::total_cmp);
+        borders.dedup();
+        borders
+    }
     fn degree(&self) -> usize {
         match &self.form {
             SurfaceForm::Round(_, Round::Plane) => 1,

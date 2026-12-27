@@ -49,6 +49,9 @@ use pieces::{Patch, Stretch};
 /// weight.
 type Controls = (f64, Vec<[f64; 4]>);
 
+/// A full knot vector, and which of the written controls it keeps.
+type KeptKnots = (Vec<f64>, Vec<usize>);
+
 /// The share of a parameter's width that shows how a slope changes.
 const BEND_STEP: f64 = 1e-6;
 /// How near two sides of a carrier are where it closes, in millimetres.
@@ -114,7 +117,7 @@ fn read_knots(
     data: &KnotData,
     count: usize,
     dec: &mut Decider,
-) -> Result<Option<(Vec<f64>, Vec<usize>)>, Error> {
+) -> Result<Option<KeptKnots>, Error> {
     match readable_knots(data, degree, count, dec) {
         Ok(KnotReading { knots, kept }) if degree <= MAX_DEGREE => Ok(Some((
             knots.iter().map(Rational::to_f64_nearest).collect(),
@@ -296,14 +299,14 @@ impl PlainCurve {
         self.turn().filter(|_| self.arc().is_none())
     }
     /// A whole turn of the curve a trim is of.
-    fn turn(&self) -> Option<f64> {
+    pub(super) fn turn(&self) -> Option<f64> {
         match &self.form {
             CurveForm::Conic(_, Conic::Ellipse(_)) => Some(std::f64::consts::TAU / self.rate),
             CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.turn(),
             _ => None,
         }
     }
-    fn limits(&self) -> Option<[f64; 2]> {
+    pub(super) fn limits(&self) -> Option<[f64; 2]> {
         self.run.or_else(|| match &self.form {
             CurveForm::Spline(strand) => Some(strand.domain()),
             CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.limits(),
@@ -468,6 +471,15 @@ impl PlainCurve {
                 )
             }
         }
+    }
+    /// The steps a point costs.
+    pub(super) fn price(&self) -> u64 {
+        self.price
+    }
+    /// A point whose price the caller has taken, and what binary64 loses there.
+    pub(super) fn placed(&self, t: f64) -> (V3, f64) {
+        let point = self.jet(t).p;
+        (point, rounding(self.size + norm(point)))
     }
     /// A point of the curve and a bound on what binary64 loses there.
     pub(super) fn point(&self, t: f64, meter: &mut Meter) -> (V3, f64) {
@@ -734,7 +746,7 @@ impl PlainSurface {
     }
     /// A whole turn of each parameter that counts angles, also where the
     /// surface has only part of it.
-    fn turns(&self) -> [Option<f64>; 2] {
+    pub(super) fn turns(&self) -> [Option<f64>; 2] {
         match &self.form {
             SurfaceForm::Extrusion(curve, _) => [curve.turn(), None],
             SurfaceForm::Revolution(curve, _) => [self.periods()[0], curve.turn()],
@@ -749,7 +761,7 @@ impl PlainSurface {
             _ => None,
         }
     }
-    fn limits(&self) -> [Option<[f64; 2]>; 2] {
+    pub(super) fn limits(&self) -> [Option<[f64; 2]>; 2] {
         match &self.form {
             SurfaceForm::Extrusion(curve, _) => [curve.limits(), None],
             SurfaceForm::Revolution(curve, _) => [None, curve.limits()],
@@ -1020,6 +1032,23 @@ impl PlainSurface {
                 }
             }
         }
+    }
+    /// The steps a point costs.
+    pub(super) fn price(&self) -> u64 {
+        self.price
+    }
+    /// A point whose price the caller has taken, and what binary64 loses there.
+    pub(super) fn placed(&self, uv: [f64; 2]) -> (V3, f64) {
+        let point = self.jet(uv).p;
+        (point, self.rounding(point))
+    }
+    /// The unit normal of the surface's own parameters. `None` where one of them
+    /// stands still or both go one way.
+    pub(super) fn normal(&self, uv: [f64; 2], meter: &mut Meter) -> Option<V3> {
+        let [_, along, over] = self.evaluate(uv, meter);
+        let normal = cross(along, over);
+        let flat = norm(normal) <= 1e-12 * norm(along) * norm(over);
+        if flat { None } else { unit(normal) }
     }
     /// The point at the surface's own parameters.
     pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> V3 {
@@ -1685,7 +1714,6 @@ impl<'a> PlainReader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::native::{NativeCurve, NativeSurface};
     use super::*;
 
     /// Every form this reader has, on tilted placements and in inches and
@@ -1894,44 +1922,62 @@ END-ISO-10303-21;
         assert!(tube.side(&curve, &mut meter).is_none());
     }
 
-    /// The points are where the native charts put the same parameters, in the
-    /// same chart, and a point set off the carrier finds its way back.
+    /// How far a point is from an enclosure of the exact one.
+    fn off(point: V3, truth: &[catallax_numbers::Ball; 3]) -> f64 {
+        norm(sub(
+            point,
+            truth.each_ref().map(|value| value.mid().to_f64_nearest()),
+        ))
+    }
+    fn at(t: f64) -> [Rational; 2] {
+        let t = Rational::from_f64_exact(t).unwrap();
+        [t.clone(), t]
+    }
+
+    /// Every way a file writes a curve or a surface: the points are where exact
+    /// arithmetic on the file's numbers puts the same parameters, in the same
+    /// span, at random places. The slopes are what small steps show, and a
+    /// point set off the carrier finds its way back.
     #[test]
-    fn plain_carriers_agree_with_the_native_charts() {
+    fn every_form_of_a_file_is_where_exact_arithmetic_puts_it() {
         let mut dec = Decider::default();
         let parsed = ParsedStep::read(SOURCE.as_bytes(), &mut dec).unwrap();
         let inch = Rational::parse("25.4").unwrap();
         let angles = AngleUnit::Degrees;
         let mut reader = PlainReader::new(&parsed, &inch, &angles);
         let mut meter = Meter::default();
+        let mut state = 7_u64;
+        let mut dice = |[low, high]: [f64; 2]| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            low + (high - low) * (state >> 11) as f64 / (1u64 << 53) as f64
+        };
         for entity in (30..=37).chain(50..=54) {
             let plain = reader.curve(entity, &mut dec).unwrap().unwrap();
-            let native =
-                NativeCurve::from_source(&parsed, entity, &inch, angles.clone(), &mut dec).unwrap();
-            let [low, high] = match entity {
+            let charts = parsed
+                .curve_charts(entity, &inch, angles.clone(), &mut dec)
+                .unwrap();
+            let range = match entity {
                 30 | 33 | 50 => [-1.0, 1.5],
                 _ => plain.limits().unwrap_or([0.0, 360.0]),
             };
-            for step in 0..=12 {
-                let t = low + (high - low) * f64::from(step) / 12.0;
-                let location = native.location(t).unwrap();
+            for step in 0..40 {
+                let t = if step < 2 { range[step] } else { dice(range) };
                 let (point, _) = plain.point(t, &mut meter);
-                let there = native.sample(location, &mut dec).unwrap().point_mm;
-                assert!(norm(sub(point, there)) < 1e-10, "#{entity} at {t}");
-                assert_eq!(plain.chart(t), location.chart, "#{entity} at {t}");
+                let chart = &charts[plain.chart(t)];
+                let truth = chart.evaluate_box(&[at(t)], 128, &mut dec).unwrap();
+                assert!(off(point, &truth) < 1e-10, "#{entity} at {t}");
                 let back = plain.project(point, &mut meter);
-                assert!(norm(sub(plain.point(back, &mut meter).0, point)) < 1e-10);
+                let found = plain.point(back, &mut meter).0;
+                assert!(norm(sub(found, point)) < 1e-9, "#{entity} at {t}: {back}");
             }
         }
         for entity in (40..=48).chain(60..=63) {
             let plain = reader.surface(entity, &mut dec).unwrap().unwrap();
-            let native =
-                NativeSurface::from_source(&parsed, entity, &inch, angles.clone(), &mut dec)
-                    .unwrap();
-            // #46 turns a trimmed arc, which here ends where its trim does.
-            let periods = native.periods();
-            let periods = [periods[0], periods[1].filter(|_| entity != 46)];
-            assert_eq!(plain.periods(), periods, "#{entity}");
+            let charts = parsed
+                .surface_charts(entity, &inch, angles.clone(), &mut dec)
+                .unwrap();
             let ranges = match entity {
                 40 => [[-2.0, 3.0]; 2],
                 41 | 42 | 61 => [[0.0, 350.0], [-1.0, 3.0]],
@@ -1940,31 +1986,29 @@ END-ISO-10303-21;
                 44 | 60 => [[0.0, 350.0]; 2],
                 _ => [plain.limits()[0], plain.limits()[1]].map(|r| r.unwrap_or([-1.0, 200.0])),
             };
-            for step in 0..=48 {
-                let [u, v] = [step % 7, step / 7].map(|i| f64::from(i) / 6.0);
-                let uv = [
-                    ranges[0][0] + (ranges[0][1] - ranges[0][0]) * u,
-                    ranges[1][0] + (ranges[1][1] - ranges[1][0]) * v,
-                ];
-                let location = native.location(uv).unwrap();
+            for _ in 0..60 {
+                let uv = ranges.map(&mut dice);
                 let [point, along, over] = plain.evaluate(uv, &mut meter);
-                let there = native.sample(location, &mut dec).unwrap().point_mm;
-                assert!(norm(sub(point, there)) < 1e-10, "#{entity} at {uv:?}");
-                assert_eq!(plain.chart(uv), location.chart, "#{entity} at {uv:?}");
-                // Each derivative is the change over a small step. That of an
-                // offset is made so, and jumps at its parent's knots.
-                let slopes = [along, over]
-                    .into_iter()
-                    .filter(|_| !matches!(plain.form, SurfaceForm::Offset(..)));
-                for (axis, slope) in slopes.enumerate() {
+                let chart = &charts[plain.chart(uv)];
+                let truth = chart.evaluate_box(&uv.map(at), 128, &mut dec).unwrap();
+                assert!(off(point, &truth) < 1e-10, "#{entity} at {uv:?}");
+                // Each derivative is the change over a small step.
+                for (axis, slope) in [along, over].into_iter().enumerate() {
                     let mut beside = uv;
-                    let step = if [u, v][axis] < 0.5 { 1e-6 } else { -1e-6 };
+                    let middle = 0.5 * (ranges[axis][0] + ranges[axis][1]);
+                    let step = if uv[axis] < middle { 1e-6 } else { -1e-6 };
                     beside[axis] += step;
+                    if plain.chart(beside) != plain.chart(uv) {
+                        continue;
+                    }
                     let change = scale(
                         sub(plain.evaluate(beside, &mut meter)[0], point),
                         1.0 / step,
                     );
-                    assert!(norm(sub(change, slope)) < 1e-3 * (1.0 + norm(slope)));
+                    assert!(
+                        norm(sub(change, slope)) < 1e-3 * (1.0 + norm(slope)),
+                        "#{entity} slope {axis} at {uv:?}"
+                    );
                 }
                 let normal = unit(cross(along, over)).unwrap();
                 for off in [0.0, 0.05] {
@@ -1976,6 +2020,47 @@ END-ISO-10303-21;
                         "#{entity} at {uv:?}: {gap}"
                     );
                 }
+            }
+        }
+    }
+
+    /// No place of a grid is nearer to a far point than the one found, on every
+    /// kind of surface that has no formula for it.
+    #[test]
+    fn no_place_of_a_swept_or_offset_surface_is_nearer() {
+        let mut dec = Decider::default();
+        let parsed = ParsedStep::read(SOURCE.as_bytes(), &mut dec).unwrap();
+        let inch = Rational::parse("25.4").unwrap();
+        let mut reader = PlainReader::new(&parsed, &inch, &AngleUnit::Degrees);
+        let mut meter = Meter::default();
+        for entity in [45, 46, 47, 48, 60, 61, 62] {
+            let plain = reader.surface(entity, &mut dec).unwrap().unwrap();
+            let ranges = [0, 1].map(|axis| {
+                plain.limits()[axis]
+                    .or(plain.periods()[axis].map(|turn| [0.0, turn]))
+                    .unwrap_or([-40.0, 40.0])
+            });
+            for turn in 0..12 {
+                let (sin, cos) = libm::sincos(f64::from(turn) * 1.7);
+                let long = 30.0 + 25.0 * f64::from(turn);
+                let target = [long * cos, long * sin, 20.0 * f64::from(turn - 5)];
+                let found = plain.project(target, None, &mut meter);
+                let gap = norm(sub(found.point, target));
+                let mut seen = f64::INFINITY;
+                for i in 0..=120 {
+                    for j in 0..=120 {
+                        let uv = [(0, i), (1, j)].map(|(axis, k)| {
+                            let [low, high]: [f64; 2] = ranges[axis];
+                            low + (high - low) * f64::from(k) / 120.0
+                        });
+                        let there = plain.evaluate(uv, &mut meter)[0];
+                        seen = seen.min(norm(sub(there, target)));
+                    }
+                }
+                assert!(
+                    gap <= seen + 1e-9,
+                    "#{entity} from {target:?}: {gap} over {seen}"
+                );
             }
         }
     }

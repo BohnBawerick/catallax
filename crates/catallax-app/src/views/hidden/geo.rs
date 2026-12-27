@@ -209,8 +209,10 @@ impl Geo {
             }
             Geo::Spline { spans } => {
                 let lo = spans[0].lo;
-                // A closed curve has its joint at both ends: it is the first.
-                let joint = (distance(self.point(lo), p) < 1e-9).then_some(lo);
+                // A closed curve has its joint at both ends. The search starts at
+                // the first, and the other is no nearer.
+                let hi = spans[spans.len() - 1].hi;
+                let joint = (distance(self.point(lo), self.point(hi)) < 1e-9).then_some(lo);
                 Self::strand(spans)
                     .and_then(|strand| strand.nearest(p, joint, false, || true))
                     .map_or(lo, |found| found.at.uv[0])

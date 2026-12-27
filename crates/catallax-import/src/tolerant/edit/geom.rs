@@ -564,8 +564,10 @@ impl Curve {
             }
             Self::Spline(s) => {
                 let range = s.domain();
-                // A closed curve has its joint at both ends: it is the first.
-                let joint = (dist(self.point(range[0]), p) < 1e-9).then_some(range[0]);
+                // A closed curve has its joint at both ends. The search starts at
+                // the first, and the other is no nearer.
+                let joint =
+                    (dist(self.point(range[0]), self.point(range[1])) < 1e-9).then_some(range[0]);
                 self.strand(range)
                     .and_then(|strand| strand.nearest(p, joint, false, || true))
                     .map_or(range[0], |found| found.at.uv[0])

@@ -583,7 +583,7 @@ fn narrow_spans_keep_their_width_and_end_spans_go_on() {
 }
 
 /// A conic between any two parameters is a spline with those ends and the same
-/// points. One in five hundred ranges ends a last digit off its own quotient.
+/// points. The quotient that places its last knot can round past the end.
 #[test]
 fn every_part_of_a_conic_is_a_spline_with_its_ends() {
     let mut dice = Dice(9);

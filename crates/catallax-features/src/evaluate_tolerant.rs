@@ -179,13 +179,29 @@ impl numerical_fillet::Context {
         // by the one Boolean that knows contact and every surface kind.
         let cut_here = match &step.op {
             Operation::Hole { target, .. } => self.has(target),
-            Operation::Shell { body, .. } | Operation::Offset { body, .. } => self.has(body),
             Operation::Boolean { kind, target, .. } => {
                 *kind != BooleanKind::Intersect && self.has_fitted_corner(target)
             }
             _ => false,
         };
         if !reads_edited && !cut_here {
+            return Ok(false);
+        }
+        self.edited_step(step, bodies, model, angles, dec)
+            .map_err(|refusal| from_edit(refusal, step))
+    }
+
+    /// Builds a step on a body with a proved bound for which the step has no
+    /// construction of its own. The result states a measured tolerance.
+    pub(super) fn handed_on(
+        &mut self,
+        step: &Step,
+        bodies: &OrdMap<StepId, BodyValue>,
+        model: &Model,
+        angles: &crate::AnglePlan,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        if !step.op.inputs().iter().any(|(id, _)| self.has(id)) {
             return Ok(false);
         }
         self.edited_step(step, bodies, model, angles, dec)

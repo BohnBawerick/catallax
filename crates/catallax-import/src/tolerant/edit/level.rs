@@ -573,7 +573,9 @@ impl Level<'_> {
             faces: (0..solid.faces.len()).filter(|f| self.kept[*f]).collect(),
             seeds: vec![OnceCell::new(); solid.faces.len()],
         };
+        let xp = std::time::Instant::now(); // XPROBE
         let mut build = self.sheets(dec)?;
+        eprintln!("XPROBE sheets {:?} {}", xp.elapsed(), build.out.faces.len()); // XPROBE
         let moved = build.out.faces.len();
         // The openings, as they are.
         let shift = [build.out.vertices.len(), build.out.edges.len()];
@@ -647,10 +649,14 @@ impl Level<'_> {
             let pair = (a.min(b), a.max(b));
             pair.0 >= moved || build.apart.contains(&pair)
         };
-        let Some((level, sources)) = arrange(&sheets, &apart, &mut keep, dec)? else {
+        let xa = arrange(&sheets, &apart, &mut keep, dec); // XPROBE
+        if let Err(e) = &xa { eprintln!("XPROBE arrange {:?} {e:?}", xp.elapsed()); } // XPROBE
+        let Some((level, sources)) = xa? else {
             return Err(self.none_left(&kept, dec)?);
         };
+        eprintln!("XPROBE arranged {:?}", xp.elapsed()); // XPROBE
         self.agrees(&kept, &level, &sources, moved, dec)?;
+        eprintln!("XPROBE agreed {:?}", xp.elapsed()); // XPROBE
         Ok(level)
     }
 

@@ -502,6 +502,11 @@ fn build(
             context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
+        // Whatever has no construction of its own on a body that states a
+        // bound is built on the body as a solid with tolerances.
+        if context.handed_on(step, bodies, model, angles, dec)? {
+            return Ok(Value::Numerical);
+        }
         context.exact_inputs(step)?;
     }
     if let Some((body, radius)) = crate::stock::build(model, &step.op, &step.id, dec)? {

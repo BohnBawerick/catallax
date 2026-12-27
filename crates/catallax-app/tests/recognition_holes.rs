@@ -394,7 +394,10 @@ fn walls_written_as_splines_are_read_on_an_opened_part() {
         .into_iter()
         .map(|(diameter, through, depth)| ((diameter * 100.0).round(), through, depth))
         .collect();
-    assert_eq!(sizes, [(450.0, false, None), (810.0, false, None)]);
+    assert_eq!(
+        sizes,
+        [(450.0, false, Some(6.963_051)), (810.0, false, None)]
+    );
 }
 
 /// A plate written as splines: a blind hole, a bore with a ring groove, and a

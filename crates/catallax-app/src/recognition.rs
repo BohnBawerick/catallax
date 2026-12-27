@@ -345,13 +345,16 @@ struct Reader<'a, F> {
     /// The box round each face's border.
     boxes: Vec<[Xyz; 2]>,
     /// How faces lie about axes already asked for, each with one wall on it.
-    axes: RefCell<HashMap<AxisKey, (Wall, HashMap<usize, Lie>)>>,
+    axes: RefCell<HashMap<AxisKey, About>>,
     /// Faces whose normals were not looked for and are needed.
     needed: RefCell<BTreeSet<usize>>,
 }
 
 /// An axis to a millionth, so that walls on one axis find it again.
 type AxisKey = [i64; 6];
+
+/// One wall on an axis, and how the faces asked for so far lie about it.
+type About = (Wall, HashMap<usize, Lie>);
 
 /// How a face lies about an axis.
 #[derive(Clone, Copy)]
@@ -1163,8 +1166,9 @@ fn hole(round: &Round, origin: Xyz) -> Hole<usize> {
 /// Equal holes with parallel axes that come out on the same faces and end the
 /// same way.
 fn patterns(holes: &[Hole<usize>], mouths: Vec<BTreeSet<usize>>) -> Vec<Vec<usize>> {
-    let mut beside: BTreeMap<(BTreeSet<usize>, Option<bool>, bool), Vec<Vec<usize>>> =
-        BTreeMap::new();
+    // By the faces they come out on, whether they go through and taper.
+    type Ways = (BTreeSet<usize>, Option<bool>, bool);
+    let mut beside: BTreeMap<Ways, Vec<Vec<usize>>> = BTreeMap::new();
     for (index, (hole, mouths)) in holes.iter().zip(mouths).enumerate() {
         let groups = beside
             .entry((mouths, hole.through, hole.tapered))
@@ -1459,7 +1463,7 @@ mod tests {
                     .map(|p| scale(unit([p[0], p[1], 0.0]), way))
                     .collect()
             };
-            let mut add_face = |skin: &mut Skin, wall, uses| {
+            let add_face = |skin: &mut Skin, wall, uses| {
                 skin.faces.push(SkinFace {
                     face,
                     wall,

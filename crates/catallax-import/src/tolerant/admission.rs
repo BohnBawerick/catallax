@@ -1262,10 +1262,13 @@ fn admit_rounds(
         let mut candidate = || {
             let repaired = healing::repair_native_topology(
                 original,
-                &parsed,
-                &source.mm_per_unit,
-                &angles,
+                healing::NativeSource {
+                    parsed: &parsed,
+                    scale: &source.mm_per_unit,
+                    angles: &angles,
+                },
                 &mut fits.curves,
+                &mut reader,
                 &mut fits.stage,
                 dec,
             )?;

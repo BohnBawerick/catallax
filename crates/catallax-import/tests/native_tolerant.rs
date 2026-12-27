@@ -800,6 +800,128 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
     }
 }
 
+/// The faces, edges, vertices and shells of a file's one body, which opens as a
+/// tolerant solid, and the bytes it is saved as.
+fn counts_and_saved(source: &str) -> ([usize; 4], String) {
+    let opened = open(source);
+    assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid, "{source}");
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant solid");
+    };
+    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let counts = import.bodies()[body].counts();
+    (
+        [counts.faces, counts.edges, counts.vertices, counts.shells],
+        String::from_utf8(saved.into_bytes()).unwrap(),
+    )
+}
+
+const HALF_BALL: &str = include_str!("fixtures/half-sphere-missing-poles.step");
+
+/// The half ball with an edge of `curve` at its lower pole, from the vertex
+/// there to `end`, where the edge after it starts.
+fn half_ball_with_an_edge_at_the_pole(curve: &str, end: &str) -> String {
+    HALF_BALL
+        .replace("EDGE_LOOP('',(#20,#56))", "EDGE_LOOP('',(#20,#200,#56))")
+        .replace(
+            "#57 = EDGE_CURVE('',#22,",
+            &format!("#57 = EDGE_CURVE('',{end},"),
+        )
+        .replace(
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#200=ORIENTED_EDGE('',*,*,#201,.T.);\n\
+                 #201=EDGE_CURVE('',#22,{end},#202,.T.);\n\
+                 #202={curve};\n\
+                 #203=VERTEX_POINT('',#204);\n\
+                 #204=CARTESIAN_POINT('',(0.,0.,-1.));\n\
+                 #205=CARTESIAN_POINT('',(1.E-05,0.,-1.));\n\
+                 #206=AXIS2_PLACEMENT_3D('',#204,#30,#31);\n\
+                 #207=CARTESIAN_POINT('',(1.E-09,0.,-1.));\n\
+                 #208=VERTEX_POINT('',#207);\n\
+                 #209=CARTESIAN_POINT('',(5.,0.,-1.));\n\
+                 #210=DIRECTION('',(0.,-1.,0.));\n\
+                 #211=DIRECTION('',(0.,0.,-1.));\n\
+                 #212=CARTESIAN_POINT('',(0.,0.,9.));\n\
+                 #213=AXIS2_PLACEMENT_3D('',#212,#210,#211);\n\
+                 #214=CIRCLE('',#213,10.);\n\
+                 ENDSEC;\nEND-ISO"
+            ),
+        )
+}
+
+const POINT_TWICE: &str =
+    "B_SPLINE_CURVE_WITH_KNOTS('',1,(#23,#204),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.)";
+
+#[test]
+fn an_edge_of_no_length_bounds_nothing() {
+    let (plain, _) = counts_and_saved(HALF_BALL);
+    for (curve, end) in [
+        (POINT_TWICE, "#22"),
+        (POINT_TWICE, "#203"),
+        ("POLYLINE('',(#23,#204))", "#22"),
+        ("CIRCLE('',#206,1.E-09)", "#22"),
+        ("LINE('',#23,#91)", "#22"),
+        ("LINE('',#23,#91)", "#203"),
+        ("TRIMMED_CURVE('',#89,(#23),(#23),.T.,.CARTESIAN.)", "#22"),
+        // A little of a long curve.
+        ("CIRCLE('',#213,10.)", "#208"),
+        (
+            "TRIMMED_CURVE('',#214,(#23),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.)",
+            "#208",
+        ),
+        ("POLYLINE('',(#23,#209))", "#208"),
+    ] {
+        let source = half_ball_with_an_edge_at_the_pole(curve, end);
+        assert_eq!(counts_and_saved(&source).0, plain, "{curve} to {end}");
+    }
+    // One that goes somewhere is an edge, and with one face beside it the body
+    // is open there.
+    for (curve, end) in [
+        ("POLYLINE('',(#23,#205,#23))", "#22"),
+        ("CIRCLE('',#213,10.)", "#22"),
+    ] {
+        let source = half_ball_with_an_edge_at_the_pole(curve, end);
+        assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
+    }
+    // The long way round between the same two ends.
+    let source = half_ball_with_an_edge_at_the_pole("CIRCLE('',#213,10.)", "#208")
+        .replace("#208,#202,.T.)", "#208,#202,.F.)");
+    assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
+}
+
+#[test]
+fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
+    let (first, saved) = counts_and_saved(HALF_BALL);
+    let (again, saved_again) = counts_and_saved(&saved);
+    assert_eq!(first, again);
+    // The same from a file taken as written, at the tolerance it records.
+    let (before, header) = saved.split_once("FILE_DESCRIPTION").unwrap();
+    let (_, after) = header.split_once("FILE_NAME").unwrap();
+    let recorded = format!(
+        "{before}FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;\
+         rounding_error_mm=0.0000001;recorded_tolerance_mm=0.00001'),'2;1');\nFILE_NAME{after}"
+    );
+    let opened = open(&recorded);
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant solid");
+    };
+    assert!(import.bodies()[body].recorded_tolerance_mm().is_some());
+    assert_eq!(counts_and_saved(&recorded).0, first);
+    // A pole is the surface's own, and no edge of a file.
+    for file in [saved, saved_again] {
+        let dec = &mut Decider::default();
+        let parsed = ParsedStep::read(file.as_bytes(), dec).unwrap();
+        for entity in parsed.entities() {
+            if parsed.entity_types(entity).unwrap().contains(&"EDGE_CURVE")
+                && let Topology::Edge { vertices, .. } = parsed.topology(entity, dec).unwrap()
+            {
+                assert_ne!(vertices[0], vertices[1], "#{entity}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
     use catallax_import::geometry_source::{Curve, Geometry};

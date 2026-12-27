@@ -1,5 +1,9 @@
 //! Ordered-wire connection and reorder, following ShapeFix_Wire's separation
 //! between topology order and measured endpoint connection.
+use std::sync::Arc;
+
+use super::super::TolerantEdge;
+use super::super::plain::{Meter, PlainCurve, PlainReader};
 use super::*;
 
 struct VertexJoin {
@@ -174,6 +178,7 @@ pub(super) fn fix(
     source: &TolerantBody,
     body: &mut TolerantBody,
     plan: &mut Plan,
+    reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     for s in 0..body.shells.len() {
@@ -247,15 +252,104 @@ pub(super) fn fix(
             }
         }
     }
-    remove_small_lines(body_index, source, body, plan, dec)?;
+    remove_edges_of_no_length(body_index, source, body, plan, reader, dec)?;
     Ok(())
 }
 
-fn remove_small_lines(
+/// What a source declaration says, or `None` where it cannot be read. Only the
+/// end of the request's allowance stops the caller.
+fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if super::super::native::control(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The square of how far an edge gets from where it starts on its curve, where
+/// that is no more than `limit`. The edge runs over the part of the curve between
+/// its vertices that the passes after this one check. `closed` is whether its ends
+/// are one vertex, which on a closed curve is a whole turn.
+fn curve_length(
+    edge: &TolerantEdge,
+    ends: [&Vec3; 2],
+    closed: bool,
+    limit: &Rational,
+    reader: Option<&mut PlainReader<'_>>,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Error> {
+    let curve = match (&edge.curve, reader) {
+        (Curve::Retained(source), Some(reader)) => readable(reader.curve(source.entity(), dec))?,
+        (Curve::Retained(source), None) => {
+            let Some(angles) = readable(source.angles().map_err(Error::from))? else {
+                return Ok(None);
+            };
+            let mut reader = PlainReader::new(source.source(), source.length_mm(), &angles);
+            readable(reader.curve(source.entity(), dec))?
+        }
+        (curve, _) => Some(PlainCurve::recognized(curve).map(Arc::new)),
+    };
+    // What is wrong with a curve is for the pass that needs it to say.
+    let Some(curve) = curve.flatten() else {
+        return Ok(None);
+    };
+    let mut meter = Meter::default();
+    let range = match &edge.source_range {
+        Some(range) => range.each_ref().map(Rational::to_f64_nearest),
+        None => {
+            let ends = ends
+                .map(|end| curve.project(end.each_ref().map(Rational::to_f64_nearest), &mut meter));
+            curve.finite_range(ends, edge.curve_same_sense, closed, &mut meter)
+        }
+    };
+    let extent = curve.extent(range, limit.to_f64_nearest(), &mut meter);
+    meter.charge(dec)?;
+    let Some(extent) = extent.and_then(Rational::from_f64_exact) else {
+        return Ok(None);
+    };
+    let extent = extent.min(limit.clone());
+    Ok(Some(arithmetic(&extent, &extent, '*', dec)?))
+}
+
+/// The square of a finite line's length, where neither it nor the distance of
+/// its two vertices is more than `limit_squared`.
+fn line_length(
+    [a, b]: [&Vec3; 2],
+    origin: &Vec3,
+    direction: &Vec3,
+    limit_squared: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Error> {
+    let source_chord = distance_squared(a, b, dec)?;
+    if compare(&source_chord, limit_squared, dec)?.is_gt() {
+        return Ok(None);
+    }
+    // Smallness uses the immutable finite source interval, not a chord
+    // accidentally collapsed by an earlier wire or sewing repair.
+    let p = checks::project_line(a, origin, direction, dec)?;
+    let q = checks::project_line(b, origin, direction, dec)?;
+    let length = distance_squared(&p, &q, dec)?;
+    Ok(compare(&length, limit_squared, dec)?
+        .is_le()
+        .then_some(length))
+}
+
+/// Takes the edges out of their loops that are no longer than the initial
+/// uncertainty, and makes one vertex of the two such an edge may have.
+///
+/// The extent of an edge is above zero (ISO 10303-42, `edge` and
+/// `edge_curve`). One without bounds nothing: the edges beside it meet in its
+/// vertex. A system that keeps its faces in u and v has such edges where a
+/// surface closes in a point, and may write them, used once. A shell that
+/// counts two uses of every edge would then call the body open. The passes that
+/// follow find a surface's poles themselves, whether the file had an edge there
+/// or not. A loop of nothing else is that one point.
+fn remove_edges_of_no_length(
     body_index: usize,
     source: &TolerantBody,
     body: &mut TolerantBody,
     plan: &mut Plan,
+    mut reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     let uses = usage(body, dec)?;
@@ -267,23 +361,40 @@ fn remove_small_lines(
         }
         let name = body.edges[index].name.clone();
         let original = &source.edges[source.edge_indices[&name]];
-        let Curve::Line(origin, direction) = &original.curve else {
+        let ends = original
+            .vertices
+            .map(|vertex| &source.vertices[vertex].source.point);
+        let length = match &original.curve {
+            Curve::Line(origin, direction) => {
+                line_length(ends, origin, direction, &minimum_squared, dec)?
+            }
+            _ => {
+                // Most edges are longer by far, which needs no curve.
+                dec.charge_work(1)?;
+                let far = 2.0 * minimum.to_f64_nearest();
+                let apart = |(a, b): (&Rational, &Rational)| {
+                    (a.to_f64_nearest() - b.to_f64_nearest()).abs() > far
+                };
+                if original.vertices[0] != original.vertices[1]
+                    && std::iter::zip(ends[0], ends[1]).any(apart)
+                {
+                    continue;
+                }
+                // Two ends that were joined by now can be those of a rim, written
+                // apart, which is a whole turn. A rim has a face on either side.
+                let one = |edge: &TolerantEdge| edge.vertices[0] == edge.vertices[1];
+                let closed = one(original) || one(&body.edges[index]) && incidence.len() > 1;
+                let squared = distance_squared(ends[0], ends[1], dec)?;
+                if compare(&squared, &minimum_squared, dec)?.is_gt() {
+                    continue;
+                }
+                let reader = reader.as_deref_mut();
+                curve_length(original, ends, closed, &minimum, reader, dec)?
+            }
+        };
+        let Some(length) = length else {
             continue;
         };
-        let a = &source.vertices[original.vertices[0]].source.point;
-        let b = &source.vertices[original.vertices[1]].source.point;
-        let source_chord = distance_squared(a, b, dec)?;
-        if compare(&source_chord, &minimum_squared, dec)?.is_gt() {
-            continue;
-        }
-        // Smallness uses the immutable finite source interval, not a chord
-        // accidentally collapsed by an earlier wire or sewing repair.
-        let p = checks::project_line(a, origin, direction, dec)?;
-        let q = checks::project_line(b, origin, direction, dec)?;
-        let length = distance_squared(&p, &q, dec)?;
-        if compare(&length, &minimum_squared, dec)?.is_gt() {
-            continue;
-        }
         let mut safe = true;
         for shell in &body.shells {
             for face in &shell.faces {
@@ -292,8 +403,8 @@ fn remove_small_lines(
                     if !boundary.edges.iter().any(|u| u.edge == index) {
                         continue;
                     }
-                    safe &= matches!(face.surface, Surface::Plane(_))
-                        && boundary.edges.iter().any(|u| u.edge != index);
+                    // Two faces that meet in nothing else would come apart.
+                    safe &= incidence.len() == 1 || boundary.edges.iter().any(|u| u.edge != index);
                 }
             }
         }
@@ -329,7 +440,11 @@ fn remove_small_lines(
             for face in &mut shell.faces {
                 for boundary in &mut face.loops {
                     dec.charge_work(1 + boundary.edges.len() as u64)?;
+                    let before = boundary.edges.len();
                     boundary.edges.retain(|u| u.edge != index);
+                    if boundary.edges.is_empty() && before > 0 {
+                        boundary.vertex = Some(retained);
+                    }
                 }
             }
         }
@@ -337,7 +452,10 @@ fn remove_small_lines(
         plan.measured(
             body,
             &name,
-            "complete-original-finite-line-length-before-removal",
+            match original.curve {
+                Curve::Line(..) => "complete-original-finite-line-length-before-removal",
+                _ => "complete-original-curve-extent-before-removal",
+            },
             &upper,
         );
         plan.changes.push(HealingChange::SmallLineRemoved {

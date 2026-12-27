@@ -4,6 +4,7 @@
 use super::{CODE, zero};
 use crate::geometry::sign;
 use crate::trim_bounds::Box3;
+use catallax_intersect::CurveForm;
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Cone, Cylinder, Plane, Point3, Sphere, SplineSupport, Surface, Vector3};
 
@@ -114,6 +115,69 @@ pub(super) fn farthest(
         center.plus(&step),
         center.plus(&step.scaled(&Real::from_i64(-1))),
     ])
+}
+
+/// The plane a spline surface with flat controls is, facing as the surface does.
+pub(super) fn flat(surface: &Surface, dec: &mut Decider) -> Result<Option<Plane>, Refusal> {
+    let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
+        return Ok(None);
+    };
+    let carrier = patch.carrier();
+    let (controls, [_, across]) = (carrier.controls(), carrier.control_count());
+    let origin = &controls[0];
+    // The two directions in which the surface leaves its first corner.
+    let along = controls[across].minus(origin);
+    let normal = along.cross(&controls[1].minus(origin));
+    if zero(&normal.norm_squared(), dec)? {
+        return Ok(None);
+    }
+    for control in controls {
+        if !zero(&normal.dot(&control.minus(origin)), dec)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Plane {
+        origin: origin.clone(),
+        normal,
+        ref_dir: along,
+    }))
+}
+
+/// The distance of a point from a whole line or circle.
+pub(super) fn curve_distance(form: &CurveForm, p: &Point3) -> Option<Real> {
+    match form {
+        CurveForm::Line { origin, dir } => {
+            Some(across(&p.minus(origin), dir).norm_squared().sqrt())
+        }
+        CurveForm::Circle {
+            center,
+            normal,
+            radius_sq,
+            ..
+        } => {
+            let w = p.minus(center);
+            let out = across(&w, normal).norm_squared();
+            let height = &w.norm_squared() - &out;
+            Some((&(&out.sqrt() - &radius_sq.sqrt()).square() + &height).sqrt())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a point is on a segment.
+pub(super) fn on_segment(
+    p: &Point3,
+    from: &Point3,
+    to: &Point3,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let (w, long) = (p.minus(from), to.minus(from));
+    if !zero(&w.cross(&long).norm_squared(), dec)? {
+        return Ok(false);
+    }
+    let along = w.dot(&long);
+    Ok(sign(&along, dec, CODE)? != Sign::Negative
+        && sign(&(&along - &long.norm_squared()), dec, CODE)? != Sign::Positive)
 }
 
 impl Side<'_> {

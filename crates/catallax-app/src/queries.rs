@@ -19,7 +19,9 @@ use catallax_numbers::{
     operation_budget_active, with_operation_budget,
 };
 use catallax_recipe::StepId;
-use catallax_shapes::{Circle, CurveId, PointId, RPoint3, RVector3, Surface, Vector3};
+use catallax_shapes::{
+    Circle, CurveId, PointId, RPoint3, RVector3, SplineSupport, Surface, Vector3,
+};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 
 use crate::{
@@ -767,13 +769,33 @@ impl Slack {
                     ));
                 }
                 slack.total = &slack.total + &mark.bound;
-                if !faces
+                // A mark belongs to faces only by where it comes from. A bound
+                // of any other origin may concern every face of the body.
+                let made = fitted_by(mark);
+                let theirs = faces
                     .iter()
-                    .any(|&face| carrier_bound(model, face).is_some_and(|b| *b >= mark.bound))
-                {
+                    .filter(|&&face| made.is_some_and(|by| by(model, face)));
+                let covered = theirs
+                    .filter_map(|&face| carrier_bound(model, face))
+                    .any(|bound| *bound >= mark.bound);
+                if !covered {
                     loose = &loose + &mark.bound;
                 }
                 say(what, &mut slack);
+            }
+            // No mark tells of a fit between two spline faces.
+            let spline = faces
+                .iter()
+                .filter(|&&face| spline_fitted(model, face))
+                .filter_map(|&face| carrier_bound(model, face))
+                .max();
+            if let Some(bound) = spline.filter(|bound| !bound.is_zero()) {
+                slack.total = &slack.total + bound;
+                let bound = bound.to_decimal_bounds(10).1;
+                say(
+                    format!("a round between spline faces has a bound of {bound} mm"),
+                    &mut slack,
+                );
             }
             let stored = faces
                 .iter()
@@ -812,12 +834,34 @@ fn defines(mark: &catallax_numbers::Mark) -> bool {
     mark.code == catallax_boolean::SUB_TOLERANCE_MERGE
 }
 
+/// Which faces a mark speaks of, for the marks that a fit of faces leaves.
+fn fitted_by(mark: &catallax_numbers::Mark) -> Option<fn(&Model, FaceId) -> bool> {
+    match mark.code {
+        catallax_topology::FIT_MARK => {
+            Some(|model, face| catallax_topology::fitted_bound(model, face).is_some())
+        }
+        "features.certified-offset" => Some(|model, face| {
+            matches!(
+                model.geom().surface(model.face(face).surface),
+                Surface::BSpline(SplineSupport::EllipticOffset(_))
+            )
+        }),
+        _ => None,
+    }
+}
+
+fn spline_fitted(model: &Model, face: FaceId) -> bool {
+    matches!(
+        model.geom().surface(model.face(face).surface),
+        Surface::BSpline(SplineSupport::SplineFillet(_))
+    )
+}
+
 /// The measured distance of a fitted carrier from its definition.
 fn carrier_bound(model: &Model, face: FaceId) -> Option<&Rational> {
     match model.geom().surface(model.face(face).surface) {
-        Surface::BSpline(catallax_shapes::SplineSupport::EllipticOffset(fit)) => {
-            Some(&fit.bound().upper)
-        }
+        Surface::BSpline(SplineSupport::EllipticOffset(fit)) => Some(&fit.bound().upper),
+        Surface::BSpline(SplineSupport::SplineFillet(fit)) => Some(&fit.bound().upper),
         _ => catallax_topology::fitted_bound(model, face),
     }
 }

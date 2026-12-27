@@ -421,7 +421,8 @@ impl Curve {
     }
     pub fn radius(&self) -> Option<f64> {
         match self {
-            Self::Ellipse { a, b, .. } if a.total_cmp(b).is_eq() => Some(*a),
+            // The two may differ by the rounding of whoever wrote them.
+            Self::Ellipse { a, b, .. } if (a - b).abs() <= 4.0 * f64::EPSILON * a => Some(*a),
             _ => None,
         }
     }

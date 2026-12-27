@@ -126,7 +126,7 @@ pub(crate) fn source_body(
     };
     let mut fitted: BTreeSet<usize> = BTreeSet::new();
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
-        super::work::charge(dec, 4)?;
+        dec.charge_work(4)?;
         let id = entity(&face.name)
             .ok_or_else(|| unread(format!("face {} has no source", face.name)))?;
         let source::Topology::Face {
@@ -305,7 +305,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
             for u in face.loops.iter().flatten() {
                 let e = &edges[u.edge];
                 let at = e.curve.samples(e.range);
-                super::work::charge(dec, 8 * at.len() as u64)?;
+                dec.charge_work(8 * at.len() as u64)?;
                 let mut path: Vec<f64> = Vec::with_capacity(at.len());
                 for t in at {
                     let p = e.curve.point(t);
@@ -365,7 +365,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
                         if border > x.max(y) {
                             continue;
                         }
-                        super::work::charge(dec, 64)?;
+                        dec.charge_work(64)?;
                         let mut value = |t: f64| {
                             let z = face.surface.foot(e.curve.point(t), None).uv[i];
                             Some(z + ((x - z) / turn).round() * turn - border)
@@ -644,10 +644,7 @@ pub(crate) fn definition(
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     use n::tolerance::EntityKind;
-    super::work::charge(
-        dec,
-        (body.vertices.len() + body.edges.len() + body.faces.len()) as u64,
-    )?;
+    dec.charge_work((body.vertices.len() + body.edges.len() + body.faces.len()) as u64)?;
     let vertices: Vec<Vertex> = body
         .vertices
         .iter()
@@ -718,7 +715,7 @@ pub(crate) fn model(
     let mut solid = Solid::default();
     let mut vertices: BTreeMap<VertexId, usize> = BTreeMap::new();
     for id in model.vertices_of_body(body) {
-        super::work::charge(dec, 1)?;
+        dec.charge_work(1)?;
         vertices.insert(id, solid.vertices.len());
         solid.vertices.push(Vertex {
             p: point3(&geometry.position(model.vertex(id).point), dec)?,
@@ -727,7 +724,7 @@ pub(crate) fn model(
     }
     let mut edges: BTreeMap<EdgeId, (usize, bool)> = BTreeMap::new();
     for id in model.edges_of_body(body) {
-        super::work::charge(dec, 4)?;
+        dec.charge_work(4)?;
         let e = model.edge(id);
         let with = e.sense == Sense::Same;
         let known: Vec<usize> = [e.start, e.end]
@@ -790,7 +787,7 @@ pub(crate) fn model(
         solid.edges.push(edge);
     }
     for id in model.faces_of_body(body) {
-        super::work::charge(dec, 4)?;
+        dec.charge_work(4)?;
         let face = model.face(id);
         let mut loops = Vec::new();
         let mut points = Vec::new();

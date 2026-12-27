@@ -688,7 +688,7 @@ impl Builder<'_> {
         let Some((curve, range)) = shared_edge(own, strip, t, [a, b], dec)? else {
             return Ok(None);
         };
-        super::work::charge(dec, 256)?;
+        dec.charge_work(256)?;
         let across = self.edge(Arc::new(curve), range, joints, 4.0 * FIT);
         for n in 0..2 {
             let [first, second] = std::mem::take(&mut ways[n]);
@@ -1307,7 +1307,7 @@ impl<'a> Builder<'a> {
             // The faces may end, or bend, close past the edge.
             let mut made = Strip::of(&piece.side, range, dec);
             for share in [0.5, 0.25, 0.0] {
-                if !matches!(made, Err(Lost::Folds)) {
+                if !matches!(made, Err(Lost::Folds | Lost::Loose)) {
                     break;
                 }
                 let part =
@@ -1317,6 +1317,12 @@ impl<'a> Builder<'a> {
             match made {
                 Ok(strip) => strips.push(strip),
                 Err(Lost::Folds) => folded.push(piece.link),
+                Err(Lost::Loose) => {
+                    return Err(super::solid::refuse(
+                        blend.code("fillet.tolerant-support", "chamfer.tolerant-support"),
+                        "the strip could not be followed closely enough",
+                    ));
+                }
                 Err(Lost::Refused(refusal)) => return Err(refusal),
             }
         }
@@ -1562,7 +1568,7 @@ impl Builder<'_> {
             return Ok(());
         }
         let found = self.crossings(piece, strip, side, range, own);
-        super::work::charge(dec, 4 * (1 + found.len()) as u64)?;
+        dec.charge_work(4 * (1 + found.len()) as u64)?;
         let span = range[1] - range[0];
         let near_end = |t: f64, k: usize| (t - range[k]).abs() <= 1e-6 * span;
         let inner: Vec<Crossing> = found

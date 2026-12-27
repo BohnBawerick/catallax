@@ -906,7 +906,7 @@ struct Reading {
 /// Guesses the feet of a part on a piece, from the foot of its middle, and
 /// reads the piece there.
 fn read_piece(sheet: &Sheet, net: &Net, start: Uv) -> Option<Reading> {
-    super::work::note(24);
+    catallax_numbers::count_uncharged_work(24);
     let mut feet = start.map(Series::constant);
     for order in FEET.map(|order| order.min(sheet.order)) {
         let guess = feet.map(|x| x.settled().cut(order));

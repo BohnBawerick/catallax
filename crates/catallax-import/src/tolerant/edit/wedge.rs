@@ -86,7 +86,7 @@ pub(super) fn judge(
                 continue;
             }
             let all = points(from, f);
-            super::work::charge(dec, 4 * (1 + all.len() as u64))?;
+            dec.charge_work(4 * (1 + all.len() as u64))?;
             for x in all {
                 let out = from.normal(f, x);
                 let on = |g: usize| {

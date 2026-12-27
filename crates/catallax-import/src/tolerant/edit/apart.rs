@@ -210,7 +210,7 @@ fn left_over(
     while let Some((part, lines)) = stack.pop() {
         count += 1;
         if count % 8 == 0 {
-            super::work::charge(dec, 1)?;
+            dec.charge_work(1)?;
         }
         let (middle, reach, _) = surface.hold(part);
         if !near.grown(reach + 1e-6).holds(middle) {
@@ -567,7 +567,7 @@ fn kept(
     while let Some(pair) = stack.pop() {
         count += 1;
         if count % 16 == 0 {
-            super::work::charge(dec, 1)?;
+            dec.charge_work(1)?;
         }
         let [a, b] = pair.map(|i| &cells[i]);
         if dist(a.middle, b.middle) > a.reach + b.reach {

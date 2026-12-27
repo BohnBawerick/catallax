@@ -49,7 +49,6 @@ mod sheet;
 mod solid;
 mod strip;
 mod wedge;
-mod work;
 mod write;
 
 pub use blend::Blend;
@@ -110,7 +109,6 @@ impl EditSolid {
         only: Option<&str>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        work::begin();
         let origin = |key: &str| {
             vec![Origin {
                 step: step.clone(),
@@ -147,7 +145,6 @@ impl EditSolid {
         origins: &dyn Fn(&str) -> Vec<Origin>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        work::begin();
         Ok(Self {
             solid: numerical(body, origins, dec)?,
             kept: None,
@@ -157,7 +154,6 @@ impl EditSolid {
 
     /// Reads an exact body of a model, with its faces' origins.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
-        work::begin();
         Ok(Self {
             solid: read::model(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
             kept: None,
@@ -261,7 +257,6 @@ impl EditSolid {
     /// at the end is what is shown, and judging each union on the way would
     /// read the growing body back once for every body of the row.
     pub fn joined_all(&self, others: &[Self], dec: &mut Decider) -> Result<Self, Refusal> {
-        work::begin();
         let mut all = self.clone();
         all.kept = None;
         // Bodies set beside each other are the bodies they were.
@@ -334,7 +329,6 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        work::begin();
         Ok(Self {
             solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
             kept: None,
@@ -353,7 +347,6 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<[usize; 3], Refusal> {
-        work::begin();
         let (judged, _) = gate::judge(&[&target.solid, &tool.solid], kind, Some(&self.solid), dec)?;
         Ok([judged.pairs, judged.spots, judged.lines])
     }
@@ -369,7 +362,6 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        work::begin();
         let (solid, wedges) = blend::blend(&self.solid, selection, blend, ordered, step, dec)?;
         let mut built = Self {
             solid,
@@ -401,7 +393,6 @@ impl EditSolid {
         result: &Self,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        work::begin();
         let wedges = blend::wedges(&self.solid, selection, blend, ordered, dec)?;
         wedge::judge(&self.solid, &result.solid, &wedges, dec)
     }
@@ -422,7 +413,6 @@ impl EditSolid {
         lines: &[[[f64; 3]; 2]],
         dec: &mut Decider,
     ) -> Result<Vec<Option<Vec<[f64; 2]>>>, Refusal> {
-        work::begin();
         let read = solid::Read::new(&self.solid, dec)?;
         lines
             .iter()
@@ -444,7 +434,6 @@ impl EditSolid {
     /// result was opened from its bytes when it was judged, and where the
     /// body still writes to those bytes that opening is given out.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        work::begin();
         let written = write::step(&self.solid, dec)?;
         // Every file given out was judged. Where no judged operation made
         // the body as it stands, it is judged here as it is written: this is

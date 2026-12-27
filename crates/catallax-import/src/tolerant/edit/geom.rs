@@ -6,6 +6,8 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, Mutex};
 
+use catallax_numbers::count_uncharged_work;
+
 pub(crate) type V = [f64; 3];
 pub(crate) type Uv = [f64; 2];
 
@@ -1298,7 +1300,7 @@ impl Patch {
     /// point so far. A piece it leaves out has nothing nearer.
     fn nearest(&self, p: V) -> Spot {
         let cells = self.cells();
-        super::work::note(cells.len() as u64 / 16);
+        count_uncharged_work(cells.len() as u64 / 16);
         let away = |cell: &Cell| {
             let b = &cell.bounds;
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
@@ -1360,7 +1362,7 @@ impl Patch {
         // On the surface the bends change nothing, to the last digits.
         const ON: f64 = 1e-7;
         let read = |uv: Uv, off: bool| -> ((V, V, V), [V; 3]) {
-            super::work::note(1);
+            count_uncharged_work(1);
             if off {
                 self.bends(uv)
             } else {
@@ -1969,6 +1971,29 @@ impl Surface {
             }
         }
     }
+    /// The values of each parameter where a spline surface may bend otherwise
+    /// before than after: its inner knots at which its second derivatives need
+    /// not agree.
+    pub fn joints(&self) -> [Vec<f64>; 2] {
+        let inner = |degree: usize, knots: &[f64], [low, high]: [f64; 2]| -> Vec<f64> {
+            let most = degree.saturating_sub(1).max(1);
+            let runs = knots.chunk_by(|a, b| a.total_cmp(b).is_eq());
+            runs.filter(|run| run.len() >= most && run[0] > low && run[0] < high)
+                .map(|run| run[0])
+                .collect()
+        };
+        match self {
+            Self::Patch(p) => {
+                let domain = p.domain();
+                [0, 1].map(|i| inner(p.degree[i], &p.knots[i], domain[i]))
+            }
+            Self::Revolution { curve, range, .. } => match &**curve {
+                Curve::Spline(s) => [Vec::new(), inner(s.degree, &s.knots, *range)],
+                _ => Default::default(),
+            },
+            _ => Default::default(),
+        }
+    }
     /// Whether a place is on a border of a spline surface.
     pub fn at_border(&self, uv: Uv) -> bool {
         matches!(self, Self::Patch(patch) if patch.at_border(uv))
@@ -2346,7 +2371,7 @@ impl Patch {
         let mut read = 0;
         while let Some(part) = stack.pop() {
             read += 1;
-            super::work::note(1);
+            count_uncharged_work(1);
             if read > 4096 {
                 return Near::default();
             }
@@ -3353,6 +3378,30 @@ mod tests {
                 (o[0] - s * d[0]).hypot(o[1] - s * d[1])
             })
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The foot of a point as far off a round wall as the wall is round, or
+    /// nearly at its middle, is where a formula says, though steps that take the
+    /// wall for flat go as far past it as they came.
+    #[test]
+    fn a_foot_far_off_a_bent_spline_is_exact() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let row = |x: f64, y: f64| vec![[x, y, 0.0], [x, y, 5.0]];
+        let wall = Surface::Patch(Patch {
+            degree: [2, 1],
+            knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            controls: vec![row(2.0, 0.0), row(2.0, 2.0), row(0.0, 2.0)],
+            weights: Some(vec![vec![1.0; 2], vec![w; 2], vec![1.0; 2]]),
+            samples: Samples::default(),
+        });
+        for far in [0.05, 1.0, 1.999, 2.001, 3.0, 4.0, 9.0] {
+            for angle in [0.1, 0.7, 1.3f64] {
+                let (s, c) = angle.sin_cos();
+                let foot = wall.foot([far * c, far * s, 3.0], None);
+                let off = dist(wall.point(foot.uv), [2.0 * c, 2.0 * s, 3.0]);
+                assert!(off < 1e-9, "{far} {angle}: {off:e}");
+            }
+        }
     }
 
     /// A circle turned about an axis beside it is a ring, whose distance has a

@@ -150,7 +150,7 @@ pub(super) fn agrees(
     // body it may meet. A cut that the search for shared curves missed is
     // where two such faces are nearest.
     for p in spots([a, b]) {
-        super::work::charge(dec, 4)?;
+        dec.charge_work(4)?;
         for dir in rays() {
             if told(p, dir, dec)?.is_some() {
                 break;
@@ -163,7 +163,7 @@ pub(super) fn agrees(
         if whole.is_some_and(|face| met.contains(&face)) {
             continue;
         }
-        super::work::charge(dec, 4)?;
+        dec.charge_work(4)?;
         let points = points();
         if points.is_empty() {
             return Err(refuse(
@@ -224,7 +224,7 @@ pub(super) fn sound(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     'faces: for face in faces {
-        super::work::charge(dec, 4)?;
+        dec.charge_work(4)?;
         let points = read.points_in(face);
         for (p, dir) in points
             .iter()

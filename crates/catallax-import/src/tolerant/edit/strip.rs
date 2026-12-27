@@ -275,8 +275,18 @@ impl Bed<'_> {
 
     pub fn section(&self, t: f64) -> Option<Section> {
         let near = |a: &&Start, b: &&Start| (a.0 - t).abs().total_cmp(&(b.0 - t).abs());
-        let start = self.known.iter().min_by(near).map(|(_, start)| *start);
-        self.found(t, start, &mut self.on.clone(), &|_, _, _| None)
+        let known = || self.known.iter().min_by(near).map(|(_, start)| *start);
+        let from = |start| self.found(t, start, &mut self.on.clone(), &|_, _, _| None);
+        // On the edge's own faces the search starts at the edge itself. A
+        // section farther along may stand in quite another direction.
+        let own = (0..2).all(|i| self.on[i].face == self.own[i].face);
+        if own {
+            from(None).or_else(|| from(Some(known()?)))
+        } else {
+            known()
+                .and_then(|start| from(Some(start)))
+                .or_else(|| from(None))
+        }
     }
 
     /// The section at a place on the edge, with each contact on the face that
@@ -653,7 +663,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     at.retain(|t| *t > from && *t < to);
     at.sort_by(f64::total_cmp);
     at.dedup();
-    super::work::charge(dec, 16 * at.len() as u64)?;
+    dec.charge_work(16 * at.len() as u64)?;
     let mut out: Vec<Kept> = Vec::new();
     let mut known: Vec<Start> = Vec::new();
     // The last reading, and where the stretch it is in starts.
@@ -668,7 +678,7 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
             // The first change after the last reading.
             let (mut low, mut high) = (own, next);
             while high.1.0 - low.1.0 > 1e-10 * (to - from) {
-                super::work::charge(dec, 16)?;
+                dec.charge_work(16)?;
                 let middle = 0.5 * (low.1.0 + high.1.0);
                 let Some(there) = side.rests(middle, Some(low)) else {
                     return Ok(None);
@@ -726,6 +736,8 @@ pub(super) enum Lost {
     /// The ball is too large: its strip folds over itself, or a contact has no
     /// place.
     Folds,
+    /// Its sections could not be followed closely enough.
+    Loose,
     Refused(Refusal),
 }
 impl From<Refusal> for Lost {
@@ -917,7 +929,7 @@ fn fitted(
         stops.pop();
     }
     stops.push(end);
-    let node = |t: f64| -> Option<Node<10>> {
+    let node = |t: f64, stops: &[f64]| -> Option<Node<10>> {
         let m = row(t)?;
         let slope = |h: f64| -> Option<[f64; 10]> {
             let (p, q) = (row(t + h)?, row(t + 2.0 * h)?);
@@ -944,12 +956,46 @@ fn fitted(
         let d = [before.or(after)?, after.or(before)?];
         Some(Node { t, p: m, d })
     };
-    super::work::charge(dec, 5 * SECTION * stops.len() as u64)?;
+    dec.charge_work(5 * SECTION * stops.len() as u64)?;
     let mut nodes = stops
         .iter()
-        .map(|t| node(*t))
+        .map(|t| node(*t, &stops))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(lost)?;
+    // The smooth pieces of the two faces that the contacts are on at a place.
+    // From one piece to the next a face may bend otherwise, as where it is
+    // carried on past its border, and a contact turns a corner there.
+    let joints = side.on.each_ref().map(|on| on.surface.joints());
+    let pieces = |t: f64| -> Option<[[usize; 2]; 2]> {
+        let q = side.section(t)?.q;
+        Some(std::array::from_fn(|i| {
+            let uv = side.on[i].foot(q[i]).uv;
+            std::array::from_fn(|k| joints[i][k].partition_point(|joint| *joint < uv[k]))
+        }))
+    };
+    let turned = joints.iter().flatten().any(|joints| !joints.is_empty());
+    // Where the first contact goes over to another piece between two places.
+    let corner = |[mut low, mut high]: [f64; 2]| -> Option<f64> {
+        let (ends, inset) = ([low, high], 1e-3 * (high - low).min(h));
+        (low, high) = (low + inset, high - inset);
+        let own = pieces(low)?;
+        if own == pieces(high)? {
+            return None;
+        }
+        while high - low > 1e-12 * span {
+            let middle = 0.5 * (low + high);
+            if middle <= low || middle >= high {
+                break;
+            }
+            if pieces(middle)? == own {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let least = 1e-7 * span;
+        (high - ends[0] > least && ends[1] - high > least).then_some(high)
+    };
     // A span depends on its own two nodes alone, so one that fits stays.
     let mut fits = vec![false; nodes.len()];
     for _ in 0..16 {
@@ -963,7 +1009,7 @@ fn fitted(
             if *fitted {
                 continue;
             }
-            super::work::charge(dec, 8 * SECTION)?;
+            dec.charge_work(8 * SECTION)?;
             let mut off = 0.0f64;
             for s in [0.3, 0.5, 0.7] {
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);
@@ -973,8 +1019,16 @@ fn fitted(
                 }
             }
             if off > FIT {
-                let half = 0.5 * (pair[1].t - pair[0].t);
-                more.push(node(pair[0].t + half).ok_or_else(lost)?);
+                // No number of halves comes to a corner, so it is found.
+                let ends = [pair[0].t, pair[1].t];
+                let at = if turned { corner(ends) } else { None };
+                if let Some(at) = at {
+                    dec.charge_work(8 * SECTION)?;
+                    let k = stops.partition_point(|stop| *stop < at);
+                    stops.insert(k, at);
+                }
+                let at = at.unwrap_or(0.5 * (ends[0] + ends[1]));
+                more.push(node(at, &stops).ok_or_else(lost)?);
                 kept.pop();
                 kept.extend([false, false]);
                 grown = true;
@@ -1029,9 +1083,5 @@ fn fitted(
             break;
         }
     }
-    Err(Lost::Refused(refuse(
-        side.blend
-            .code("fillet.tolerant-support", "chamfer.tolerant-support"),
-        "the strip could not be followed closely enough",
-    )))
+    Err(Lost::Loose)
 }

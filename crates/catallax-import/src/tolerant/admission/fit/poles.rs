@@ -32,7 +32,14 @@ pub(super) fn collapsed(
         return Ok(None);
     }
     let mut maximum: f64 = 0.0;
-    for station in 0..=STATIONS {
+    // The middle is read first. Where the stretch is not one point it is
+    // farthest from both ends there, so one reading says so. The start is the
+    // end of the trace before and is at the target whatever the surface does:
+    // read first, it made every use of a round face cost two readings to
+    // learn that no pole is there.
+    let middle = STATIONS / 2;
+    let rest = (0..=STATIONS).filter(|station| *station != middle);
+    for station in std::iter::once(middle).chain(rest) {
         dec.charge_work(1)?;
         let fraction = station as f64 / STATIONS as f64;
         let uv =

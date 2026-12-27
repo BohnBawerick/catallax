@@ -143,7 +143,7 @@ fn check(part: &str, stages: Vec<(&str, Vec<Value>, f64)>) {
 #[test]
 fn the_palm_stone_is_cut_in_half() {
     let cut = cut("base", "form", 0.0, true).to_vec();
-    check("palm-stone", vec![("cut", cut, 112_528.5836)]);
+    check("palm-stone", vec![("cut", cut, 112_528.58)]);
 }
 
 #[test]
@@ -155,9 +155,9 @@ fn the_grip_takes_a_cut_a_hole_and_rounds() {
     check(
         "grip",
         vec![
-            ("cut", cut("base", "form", 6.0, true).to_vec(), 98_195.1445),
-            ("hole", vec![bore], 89_147.3577),
-            ("round", vec![round("both", "bore", "2", edges)], 89_077.246),
+            ("cut", cut("base", "form", 6.0, true).to_vec(), 98_195.14),
+            ("hole", vec![bore], 89_147.36),
+            ("round", vec![round("both", "bore", "2", edges)], 89_077.25),
         ],
     );
 }
@@ -169,11 +169,11 @@ fn the_pod_joins_a_plate() {
     check(
         "pod",
         vec![
-            ("cut", half, 101_578.7369),
+            ("cut", half, 101_578.74),
             (
                 "join",
                 vec![plate.clone(), boolean("joined", "union", "plate", "base")],
-                245_578.7369,
+                245_578.74,
             ),
         ],
     );
@@ -182,7 +182,7 @@ fn the_pod_joins_a_plate() {
     let [tool, trimmed] = cut("base", "joined", -8.0, true);
     check(
         "pod",
-        vec![("sunk", [sunk, vec![tool, trimmed]].concat(), 245_578.7369)],
+        vec![("sunk", [sunk, vec![tool, trimmed]].concat(), 245_578.74)],
     );
 }
 
@@ -193,9 +193,9 @@ fn the_joint_takes_a_cut_a_hole_and_a_round() {
     check(
         "joint",
         vec![
-            ("cut", cut("base", "form", 8.0, true).to_vec(), 147_520.4742),
-            ("hole", vec![bore], 139_792.2997),
-            ("round", vec![round], 139_757.5291),
+            ("cut", cut("base", "form", 8.0, true).to_vec(), 147_520.47),
+            ("hole", vec![bore], 139_792.30),
+            ("round", vec![round], 139_757.53),
         ],
     );
 }
@@ -203,13 +203,13 @@ fn the_joint_takes_a_cut_a_hole_and_a_round() {
 #[test]
 fn the_mouse_and_the_bottle_are_cut_flat() {
     let base = cut("base", "form", 0.0, true).to_vec();
-    check("mouse", vec![("cut", base, 143_154.2468)]);
+    check("mouse", vec![("cut", base, 143_154.25)]);
     let ends = [
         cut("base", "form", 5.0, true),
         cut("ends", "base", 200.0, false),
     ]
     .concat();
-    check("bottle", vec![("cut", ends, 714_355.356)]);
+    check("bottle", vec![("cut", ends, 714_355.36)]);
 }
 
 /// The way on is for any body within a tolerance, not for forms. A twist keeps

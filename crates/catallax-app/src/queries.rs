@@ -928,7 +928,7 @@ fn boxes_apart(model: &Model, a: BodyId, b: BodyId, dec: &mut Decider) -> bool {
     let [Some(x), Some(y)] = [a, b].map(|body| {
         catallax_measure::bounding_box(model, body, &accuracy, dec)
             .ok()
-            .filter(|bounds| bounds.marks.is_empty())
+            .filter(|bounds| bounds.marks.iter().all(defines))
             .and_then(|bounds| bounds.value)
     }) else {
         return false;

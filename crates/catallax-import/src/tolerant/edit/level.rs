@@ -715,6 +715,17 @@ impl Level<'_> {
         let step = (1e-3 * wall).clamp(1e-4, 1e-3);
         let sheets = build.out.clone();
         let far = |face: usize, p: V| along(p, outward(&sheets.faces[face], p), away * step);
+        // What a sheet may be off by. Past the line where two of them cross at a
+        // small angle one is nearer to the body than the distance by next to
+        // nothing, and that has to show.
+        let off: Vec<f64> = sheets
+            .faces
+            .iter()
+            .map(|f| match &*f.surface {
+                Surface::Patch(_) => 2e-5,
+                _ => 1e-9,
+            })
+            .collect();
         let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<bool, Refusal> {
             let mut last = None;
             for p in inside.iter().take(12) {
@@ -724,6 +735,9 @@ impl Level<'_> {
                         return Ok(gap > 0.0);
                     }
                     continue;
+                }
+                if kept.nearest(*p, dec)? - wall < -off[face] {
+                    return Ok(false);
                 }
                 let q = far(face, *p);
                 let gap = kept.nearest(q, dec)? - wall;

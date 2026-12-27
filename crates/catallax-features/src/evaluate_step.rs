@@ -502,6 +502,10 @@ fn build(
             context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
+        // Any other body within a tolerance goes on as a solid with one.
+        if context.general_step(step, bodies, model, angles, recipe, dec)? {
+            return Ok(Value::Numerical);
+        }
         context.exact_inputs(step)?;
     }
     if let Some((body, radius)) = crate::stock::build(model, &step.op, &step.id, dec)? {

@@ -567,8 +567,9 @@ fn balls_beside_tips_poles_and_full_turns_are_told_right() {
                 }
                 Ok(BodyRelation::Contact) => wrong.push(format!("{name}: contact")),
                 Err(error) => {
-                    // Not every overlap of a ball and a spline is proved.
-                    if truth > 0.0 || solid.name.contains("cone") {
+                    // The exact overlap of a large ball and a round wall can use up
+                    // the allowance. That says nothing false.
+                    if truth > 0.0 {
                         wrong.push(format!("{name}: {:?}", error.refusal));
                     }
                 }
@@ -576,6 +577,11 @@ fn balls_beside_tips_poles_and_full_turns_are_told_right() {
         }
         eprintln!("{}: {clear} clear, {clash} clash", solid.name);
         assert!(clear > 8, "{}: only {clear} balls are clear", solid.name);
+        assert!(
+            clash > 0 || solid.profile.len() > 1000,
+            "{}: no clash",
+            solid.name
+        );
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }

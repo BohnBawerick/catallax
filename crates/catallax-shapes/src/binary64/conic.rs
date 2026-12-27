@@ -1,0 +1,127 @@
+//! Conics in their own plane.
+//!
+//! The nearest point of a conic lies in the quadrant of the point it is asked
+//! for, since a mirror image across an axis is no nearer. There the condition
+//! that the way to it is square to the curve has one root, so a bracket finds
+//! it and nothing can be missed.
+
+/// A conic about its axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Conic {
+    /// `(a cos t, b sin t)`.
+    Ellipse([f64; 2]),
+    /// `(a cosh t, b sinh t)`.
+    Hyperbola([f64; 2]),
+    /// `(f t^2, 2 f t)`.
+    Parabola(f64),
+}
+
+/// Halvings that take any bracket down to neighbours.
+const HALVINGS: usize = 1100;
+/// Newton steps on a convex function from the side it comes down on.
+const STEPS: usize = 80;
+
+/// The root of a convex function that is not positive at zero, from above it.
+fn down_to_root(from: f64, value: impl Fn(f64) -> [f64; 2]) -> f64 {
+    let mut t = from;
+    for _ in 0..STEPS {
+        let [h, slope] = value(t);
+        if !(h > 0.0 && slope > 0.0) {
+            break;
+        }
+        let next = (t - h / slope).max(0.0);
+        if next >= t {
+            break;
+        }
+        t = next;
+    }
+    t
+}
+
+impl Conic {
+    /// The point, and its first and second derivative.
+    pub fn jet(&self, t: f64) -> [[f64; 2]; 3] {
+        match *self {
+            Self::Ellipse([a, b]) => {
+                let (s, c) = libm::sincos(t);
+                [[a * c, b * s], [-a * s, b * c], [-a * c, -b * s]]
+            }
+            Self::Hyperbola([a, b]) => {
+                let (s, c) = (libm::sinh(t), libm::cosh(t));
+                [[a * c, b * s], [a * s, b * c], [a * c, b * s]]
+            }
+            Self::Parabola(f) => [
+                [f * t * t, 2.0 * f * t],
+                [2.0 * f * t, 2.0 * f],
+                [2.0 * f, 0.0],
+            ],
+        }
+    }
+    /// The parameter of the nearest point of the whole conic.
+    pub fn foot(&self, [x, y]: [f64; 2]) -> f64 {
+        match *self {
+            Self::Ellipse([a, b]) => {
+                let flip = [x * a, y * b].map(|side| if side < 0.0 { -1.0 } else { 1.0 });
+                let [c, s] = quadrant([a.abs(), b.abs()], [x.abs(), y.abs()]);
+                libm::atan2(flip[1] * s, flip[0] * c)
+            }
+            Self::Hyperbola([a, b]) => {
+                let side = if y * b < 0.0 { -1.0 } else { 1.0 };
+                let (x, y) = (x * a, (y * b).abs());
+                let size = a * a + b * b;
+                let from = libm::asinh((x.abs() + y) / size);
+                side * down_to_root(from, |t| {
+                    let c = libm::cosh(t);
+                    [
+                        size * libm::sinh(t) - x * libm::tanh(t) - y,
+                        size * c - x / (c * c),
+                    ]
+                })
+            }
+            Self::Parabola(f) => {
+                let side = if y * f < 0.0 { -1.0 } else { 1.0 };
+                let (x, y) = (x / f - 2.0, (y / f).abs());
+                let from = x.max(0.0).sqrt() + libm::cbrt(y);
+                side * down_to_root(from, |t| [t * (t * t - x) - y, 3.0 * t * t - x])
+            }
+        }
+    }
+}
+
+/// The nearest point of an ellipse in the first quadrant to one there, as the
+/// cosine and sine of its parameter. Source: Eberly, "Distance from a point to
+/// an ellipse, an ellipsoid, or a hyperellipsoid", 2013, section 2.
+fn quadrant([a, b]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
+    if a < b {
+        let [s, c] = quadrant([b, a], [y, x]);
+        return [c, s];
+    }
+    if y <= 0.0 {
+        let (over, spread) = (a * x, (a - b) * (a + b));
+        return if over < spread {
+            let c = over / spread;
+            [c, ((1.0 - c) * (1.0 + c)).sqrt()]
+        } else {
+            [1.0, 0.0]
+        };
+    }
+    if x <= 0.0 {
+        return [0.0, 1.0];
+    }
+    let (ratio, [p, q]) = ((a / b) * (a / b), [x / a, y / b]);
+    let sides = |s: f64| [ratio * p / (s + ratio), q / (s + 1.0)];
+    let (mut low, mut high) = (q - 1.0, (ratio * p).hypot(q) - 1.0);
+    for _ in 0..HALVINGS {
+        let middle = low + 0.5 * (high - low);
+        if middle <= low || middle >= high {
+            break;
+        }
+        let [c, s] = sides(middle);
+        if c.hypot(s) > 1.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    sides(high)
+}

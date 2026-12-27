@@ -1,0 +1,156 @@
+//! The basis functions of a spline.
+
+/// The highest degree there is storage for: OpenCASCADE's
+/// `Geom_BSplineCurve::MaxDegree`, so what it writes is read.
+pub const MAX_DEGREE: usize = 25;
+
+/// One number for each basis function of a span.
+pub(super) type Row = [f64; MAX_DEGREE + 1];
+
+/// Which span a knot belongs to. The points agree. The slopes may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Knot {
+    /// The one that ends there.
+    Ends,
+    /// The one that starts there.
+    Starts,
+}
+
+/// One direction of a spline: its degree and its full knot vector.
+#[derive(Clone, Copy, Debug)]
+pub struct Axis<'a> {
+    pub(super) degree: usize,
+    pub(super) knots: &'a [f64],
+    /// Each exact knot less its binary64 value, or nothing where all are zero.
+    pub(super) low: &'a [f64],
+    pub(super) count: usize,
+}
+
+impl<'a> Axis<'a> {
+    /// The knots of `count` controls. `None` where they are no knot vector: a
+    /// wrong number, one that falls or is no number, a degree over
+    /// [`MAX_DEGREE`], or no width at all.
+    pub fn new(degree: usize, knots: &'a [f64], count: usize) -> Option<Self> {
+        (degree <= MAX_DEGREE
+            && count > degree
+            && knots.len() == count + degree + 1
+            && knots.iter().all(|knot| knot.is_finite())
+            && knots.windows(2).all(|pair| pair[0] <= pair[1])
+            && knots[degree] < knots[count])
+            .then_some(Self {
+                degree,
+                knots,
+                low: &[],
+                count,
+            })
+    }
+    /// The same with what each knot's rounding left out, so that a narrow span
+    /// far from zero keeps its width.
+    pub fn with_low(self, low: &'a [f64]) -> Self {
+        debug_assert!(low.is_empty() || low.len() == self.knots.len());
+        Self { low, ..self }
+    }
+    /// The parameters the spline has.
+    pub fn domain(&self) -> [f64; 2] {
+        [self.knots[self.degree], self.knots[self.count]]
+    }
+    fn low(&self, index: usize) -> f64 {
+        self.low.get(index).copied().unwrap_or(0.0)
+    }
+    /// How far `t` is past a knot. The first step is exact for a knot within a
+    /// factor of two of `t` (Sterbenz' lemma; Higham, "Accuracy and Stability
+    /// of Numerical Algorithms", theorem 2.5).
+    pub(super) fn past(&self, index: usize, t: f64) -> f64 {
+        (t - self.knots[index]) - self.low(index)
+    }
+    pub(super) fn width(&self, from: usize, to: usize) -> f64 {
+        self.past(from, self.knots[to]) + self.low(to)
+    }
+    /// The span with a width that holds `t`. Past an end it is the last one
+    /// there, whose polynomial goes on.
+    pub fn span(&self, t: f64, knot: Knot) -> usize {
+        let inner = &self.knots[self.degree + 1..self.count];
+        let mut span = self.degree
+            + match knot {
+                Knot::Ends => inner.partition_point(|k| *k < t),
+                Knot::Starts => inner.partition_point(|k| *k <= t),
+            };
+        while span > self.degree && self.knots[span] >= self.knots[self.count] {
+            span -= 1;
+        }
+        while self.knots[span] >= self.knots[span + 1] {
+            span += 1;
+        }
+        span
+    }
+    /// The first knot of every span with a width.
+    pub fn spans(&self) -> impl Iterator<Item = usize> + use<'a> {
+        let knots = self.knots;
+        (self.degree..self.count).filter(move |i| knots[*i] < knots[i + 1])
+    }
+    /// The functions that are not zero on a span, and as many of their
+    /// derivatives as there are more rows.
+    pub(super) fn rows<const O: usize>(&self, span: usize, t: f64) -> [Row; O] {
+        let degree = self.degree;
+        let mut rows = [[0.0; MAX_DEGREE + 1]; O];
+        let mut values = [0.0; MAX_DEGREE + 1];
+        values[0] = 1.0;
+        for round in 0..=degree {
+            if round > 0 {
+                let mut saved = 0.0;
+                for r in 0..round {
+                    let right = -self.past(span + r + 1, t);
+                    let left = self.past(span + 1 + r - round, t);
+                    let share = values[r] / self.width(span + 1 + r - round, span + r + 1);
+                    values[r] = saved + right * share;
+                    saved = left * share;
+                }
+                values[round] = saved;
+            }
+            // A derivative of order k starts from the functions k degrees down.
+            if degree - round < O {
+                rows[degree - round] = values;
+            }
+        }
+        for (order, row) in rows.iter_mut().enumerate().skip(1) {
+            if order > degree {
+                break;
+            }
+            for up in degree - order + 1..=degree {
+                *row = self.slopes(span, up, row);
+            }
+        }
+        rows
+    }
+    /// The derivatives of the functions of one degree from those one below.
+    fn slopes(&self, span: usize, degree: usize, lower: &Row) -> Row {
+        let mut out = [0.0; MAX_DEGREE + 1];
+        for (r, slope) in out.iter_mut().enumerate().take(degree + 1) {
+            let share = |value: f64, end: usize| value / self.width(end - degree, end);
+            let before = if r > 0 {
+                share(lower[r - 1], span + r)
+            } else {
+                0.0
+            };
+            let after = if r < degree {
+                share(lower[r], span + r + 1)
+            } else {
+                0.0
+            };
+            *slope = degree as f64 * (before - after);
+        }
+        out
+    }
+}
+
+/// How many roundings a sum over the basis functions of a degree can gather, in
+/// units of the roundoff times the sum of the magnitudes.
+///
+/// Each level rounds a difference, a quotient and a sum of products. The sum
+/// over the controls adds a product and an addition for each, and a control
+/// and the division by the weight round once more. Sums of terms that are not
+/// negative keep to that (Higham, lemma 3.1; Mainar and Pena, "Error analysis
+/// of corner cutting algorithms", 1999).
+pub fn roundings(degree: usize) -> f64 {
+    (3 * degree + 2 * (degree + 1) + 3) as f64
+}

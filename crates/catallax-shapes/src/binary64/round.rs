@@ -1,0 +1,189 @@
+//! Planes, round surfaces and elliptic cylinders by their charts.
+
+use super::{Conic, Jet, UNIT_ROUNDOFF, Uv, vector::*};
+use std::f64::consts::PI;
+
+/// A right-handed frame of unit vectors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// The origin.
+    pub o: V,
+    /// Where the first angle starts.
+    pub x: V,
+    /// A quarter turn on.
+    pub y: V,
+    /// The axis.
+    pub z: V,
+}
+
+impl Frame {
+    /// A point's coordinates in the frame.
+    pub fn local(&self, p: V) -> V {
+        let d = sub(p, self.o);
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
+    /// The vector with these coordinates.
+    pub fn vector(&self, l: V) -> V {
+        std::array::from_fn(|i| l[0] * self.x[i] + l[1] * self.y[i] + l[2] * self.z[i])
+    }
+    /// The point with these coordinates.
+    pub fn point(&self, l: V) -> V {
+        add(self.o, self.vector(l))
+    }
+}
+
+/// Which part of a ring that crosses its own axis a surface has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tube {
+    /// All of it.
+    Whole,
+    /// The outside.
+    Outer,
+    /// The part inside, between the two places where it meets the axis.
+    Inner,
+}
+
+/// A surface with a chart about a frame. The first parameter is the angle about
+/// `z`, or `x` on a plane. The second is the height, or the angle over the
+/// equator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Round {
+    /// `z = 0`.
+    Plane,
+    /// A radius.
+    Cylinder(f64),
+    /// The half axes along `x` and `y`.
+    EllipticCylinder([f64; 2]),
+    /// The radius at the origin and the tangent of the half angle.
+    Cone {
+        /// The radius where the height is zero.
+        r: f64,
+        /// How much the radius grows with the height.
+        slope: f64,
+    },
+    /// A radius.
+    Sphere(f64),
+    /// The circle the tube goes round, and the tube.
+    Torus {
+        /// The radius of the circle.
+        major: f64,
+        /// The radius of the tube.
+        minor: f64,
+        /// The part there is.
+        tube: Tube,
+    },
+}
+
+/// Roundings of a chart: two products and two sums for each of three terms, and
+/// four units in a sine or cosine and in the products with it.
+const ROUNDINGS: f64 = 20.0;
+
+impl Round {
+    /// The point and its derivatives at a place.
+    pub fn jet(&self, f: &Frame, [u, v]: Uv) -> Jet {
+        let zero = [0.0; 3];
+        // The point, its derivatives by u and v, and the second ones.
+        let turned = |a: f64, b: f64, h: f64, da: f64, db: f64, dh: f64, bent: [f64; 3]| {
+            let (s, c) = libm::sincos(u);
+            [
+                [a * c, b * s, h],
+                [-a * s, b * c, 0.0],
+                [da * c, db * s, dh],
+                [-a * c, -b * s, 0.0],
+                [-da * s, db * c, 0.0],
+                [bent[0] * c, bent[1] * s, bent[2]],
+            ]
+        };
+        let own = match *self {
+            Self::Plane => [
+                [u, v, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                zero,
+                zero,
+                zero,
+            ],
+            Self::Cylinder(r) => turned(r, r, v, 0.0, 0.0, 1.0, zero),
+            Self::EllipticCylinder([a, b]) => turned(a, b, v, 0.0, 0.0, 1.0, zero),
+            Self::Cone { r, slope } => {
+                let q = r + v * slope;
+                turned(q, q, v, slope, slope, 1.0, zero)
+            }
+            Self::Sphere(r) => {
+                let (s, c) = libm::sincos(v);
+                turned(
+                    r * c,
+                    r * c,
+                    r * s,
+                    -r * s,
+                    -r * s,
+                    r * c,
+                    [-r * c, -r * c, -r * s],
+                )
+            }
+            Self::Torus { major, minor, .. } => {
+                let (s, c) = libm::sincos(v);
+                let (q, up) = (major + minor * c, minor * s);
+                turned(q, q, up, -up, -up, minor * c, [-minor * c, -minor * c, -up])
+            }
+        };
+        let [p, du, dv, uu, uv, vv] = own;
+        let reach =
+            f.o.iter()
+                .fold(p[0].abs() + p[1].abs() + p[2].abs(), |most, x| {
+                    most.max(x.abs())
+                });
+        Jet {
+            p: f.point(p),
+            d: [f.vector(du), f.vector(dv)],
+            dd: [f.vector(uu), f.vector(uv), f.vector(vv)],
+            lost: UNIT_ROUNDOFF * ROUNDINGS * reach,
+        }
+    }
+    /// The place of the nearest point to one with these coordinates in the
+    /// frame. No other place is nearer. Within `axis` of the axis every angle
+    /// is as near, and the answer takes `near`.
+    pub fn foot(&self, [x, y, z]: V, axis: f64, near: f64) -> Uv {
+        let out = x.hypot(y);
+        let angle = if out <= axis { near } else { libm::atan2(y, x) };
+        // A radius with a sign puts the point across the axis.
+        let across = |r: f64| if r < 0.0 { angle + PI } else { angle };
+        match *self {
+            Self::Plane => [x, y],
+            Self::Cylinder(r) => [across(r), z],
+            Self::EllipticCylinder([a, b]) => {
+                if out <= axis && (a - b).abs() <= axis {
+                    return [near, z];
+                }
+                [Conic::Ellipse([a, b]).foot([x, y]), z]
+            }
+            Self::Cone { r, slope } => {
+                // Along the generator on this side, and the one across.
+                let foot = |out: f64| {
+                    let v = (z + (out - r) * slope) / (1.0 + slope * slope);
+                    ((r + slope * v - out).hypot(v - z), v)
+                };
+                let (here, there) = (foot(out), foot(-out));
+                if here.0 <= there.0 {
+                    [angle, here.1]
+                } else {
+                    [angle + PI, there.1]
+                }
+            }
+            Self::Sphere(r) => [across(r), libm::atan2(z * r.signum(), out)],
+            Self::Torus { major, minor, tube } => {
+                let gap = |out: f64| ((out - major).hypot(z) - minor).abs();
+                let inner = match tube {
+                    Tube::Whole => gap(-out) < gap(out),
+                    Tube::Outer => false,
+                    Tube::Inner => true,
+                };
+                if minor > major && inner {
+                    [angle + PI, libm::atan2(z, -out - major)]
+                } else {
+                    [angle, libm::atan2(z, out - major)]
+                }
+            }
+        }
+    }
+}

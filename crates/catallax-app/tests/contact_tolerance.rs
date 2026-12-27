@@ -1,0 +1,420 @@
+//! Parts that are made to fit are placed in binary64, so no contact is exact to
+//! the last digit. With a tolerance they touch all the same, in every place at
+//! once, and nothing thicker than the tolerance ever reads as a touch.
+use catallax_app::queries::{
+    BodyRelation, CONTACT_WITHIN, body_relation, body_relation_within, contact_tolerance,
+};
+use catallax_boolean::{BoolOp, boolean};
+use catallax_features::evaluate;
+use catallax_measure::Accuracy;
+use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_recipe::StepId;
+use catallax_shapes::{Isometry, Pose, RVector3, Rotation};
+use catallax_topology::{BodyId, Model, block, cone, cylinder, sphere, torus, transformed_body};
+
+mod spline_parts;
+
+type V = [f64; 3];
+type Turn = [f64; 4];
+
+fn exact(x: f64) -> Rational {
+    Rational::from_f64_exact(x).unwrap()
+}
+
+fn q(s: &str) -> Rational {
+    Rational::parse(s).unwrap()
+}
+
+/// A binary64 quaternion for a turn about an axis, as an application stores it.
+fn about(axis: V, angle: f64) -> Turn {
+    let long = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let (sin, cos) = (angle / 2.0).sin_cos();
+    [
+        cos,
+        axis[0] / long * sin,
+        axis[1] / long * sin,
+        axis[2] / long * sin,
+    ]
+}
+
+/// One turn after another, in binary64.
+fn after(a: Turn, b: Turn) -> Turn {
+    let ([w, x, y, z], [p, q, r, s]) = (a, b);
+    [
+        w * p - x * q - y * r - z * s,
+        w * q + x * p + y * s - z * r,
+        w * r - x * s + y * p + z * q,
+        w * s + x * r - y * q + z * p,
+    ]
+}
+
+/// A vector turned, in binary64.
+fn carried(turn: Turn, v: V) -> V {
+    let [w, x, y, z] = turn;
+    let full = after(after(turn, [0.0, v[0], v[1], v[2]]), [w, -x, -y, -z]);
+    [full[1], full[2], full[3]]
+}
+
+fn pose(turn: Turn, to: V) -> Pose {
+    let [w, x, y, z] = turn.map(exact);
+    let [a, b, c] = to.map(exact);
+    Pose::from_rational(
+        Rotation::from_quaternion(w, x, y, z).unwrap(),
+        RVector3::new(a, b, c),
+    )
+}
+
+const STILL: Turn = [1.0, 0.0, 0.0, 0.0];
+
+fn cut(model: &mut Model, a: BodyId, b: BodyId) -> BodyId {
+    boolean(model, a, b, BoolOp::Subtract, &mut Decider::default())
+        .unwrap()
+        .body
+}
+
+fn join(model: &mut Model, a: BodyId, b: BodyId) -> BodyId {
+    boolean(model, a, b, BoolOp::Unite, &mut Decider::default())
+        .unwrap()
+        .body
+}
+
+fn bar(model: &mut Model, radius: f64, long: f64, to: V) -> BodyId {
+    cylinder(model, exact(radius), exact(long), &pose(STILL, to)).unwrap()
+}
+
+fn slab(model: &mut Model, size: V, to: V) -> BodyId {
+    block(model, size.map(exact), &pose(STILL, to)).unwrap()
+}
+
+/// Two prisms of a recipe, the first with a hole of the second's outline.
+fn socket_and_plug(outline: &[[f64; 2]]) -> (Model, BodyId, BodyId) {
+    use spline_parts::{line, part, prism};
+    let loop_of = |points: &[[f64; 2]]| {
+        (0..points.len())
+            .map(|i| line(points[i], points[(i + 1) % points.len()]))
+            .collect::<Vec<_>>()
+    };
+    let around = [[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]];
+    let mut steps = prism("a", 10.0, &loop_of(&around), &[loop_of(outline)]).to_vec();
+    steps.extend(prism("b", 14.0, &loop_of(outline), &[]));
+    let recipe = catallax_app::soliddraft::convert(&part(steps, "b")).unwrap();
+    let built = evaluate(&recipe.recipe, &mut Decider::default()).unwrap();
+    let [a, b] = ["a", "b"].map(|name| built.bodies[&StepId::new(name).unwrap()]);
+    (built.model, a, b)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Got {
+    Exact,
+    Within,
+    Apart,
+    Overlap,
+}
+
+fn ask(model: &Model, a: BodyId, b: BodyId, tolerance: &Rational) -> (Result<Got, String>, String) {
+    let clock = std::time::Instant::now();
+    let (answer, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+        let accuracy = Accuracy::default();
+        body_relation_within(model, a, b, tolerance, &accuracy, &mut Decider::default())
+    });
+    let mut bound = String::new();
+    let got = answer
+        .map_err(|e| e.refusal.to_string())
+        .map(|answer| match answer.value {
+            BodyRelation::Contact => {
+                match answer.marks.iter().find(|mark| mark.code == CONTACT_WITHIN) {
+                    Some(mark) => {
+                        // The tolerance and the rounding of coordinates, no more.
+                        assert!(mark.bound <= tolerance + &q("1e-7"));
+                        bound = mark.bound.to_decimal_bounds(3).1;
+                        Got::Within
+                    }
+                    None => Got::Exact,
+                }
+            }
+            BodyRelation::Clear { .. } => Got::Apart,
+            BodyRelation::Clash { .. } => Got::Overlap,
+        });
+    let spent = format!(
+        "{bound} work {} {:.2} s",
+        work.used,
+        clock.elapsed().as_secs_f64()
+    );
+    (got, spent)
+}
+
+/// Parts that fit, each with places of the second one, straight and leaning. The
+/// placements are worked out in binary64, and radii and widths may differ in
+/// the last digit.
+#[test]
+fn parts_that_fit_touch_wherever_they_are_placed() {
+    use std::f64::consts::TAU;
+    let mut cases: Vec<(String, Model, BodyId, BodyId, Turn, V)> = Vec::new();
+
+    let round = |k: usize| {
+        let angle = TAU * k as f64 / 3.0;
+        [12.0 * angle.cos(), 12.0 * angle.sin()]
+    };
+    for pitch in 0..3 {
+        let mut m = Model::new();
+        let mut plate = slab(&mut m, [40.0, 40.0, 12.3], [-20.0, -20.0, 0.0]);
+        let mut lid = bar(&mut m, 18.0, 4.0, [0.0, 0.0, 0.0]);
+        for k in 0..3 {
+            let [x, y] = round(k);
+            let hole = bar(&mut m, 2.0, 12.3, [x, y, 0.0]);
+            plate = cut(&mut m, plate, hole);
+            let pin = bar(&mut m, 2.0, 5.0, [x, y, -5.0]);
+            lid = join(&mut m, lid, pin);
+        }
+        let turn = about([0.0, 0.0, 1.0], TAU * f64::from(pitch) / 3.0);
+        cases.push((
+            format!("three pins, {pitch} on"),
+            m,
+            plate,
+            lid,
+            turn,
+            [0.0, 0.0, 12.3],
+        ));
+    }
+    for sides in [1, 3] {
+        let corners: Vec<[f64; 2]> = (0..6)
+            .map(|k| {
+                let angle = TAU * f64::from(k) / 6.0;
+                [5.0 * angle.cos(), 5.0 * angle.sin()]
+            })
+            .collect();
+        let (m, socket, plug) = socket_and_plug(&corners);
+        let turn = about([0.0, 0.0, 1.0], TAU * f64::from(sides) / 6.0);
+        cases.push((
+            format!("hexagon, {sides} on"),
+            m,
+            socket,
+            plug,
+            turn,
+            [0.0; 3],
+        ));
+    }
+    for angle in [0.0, 0.3, 1.0, 2.2_f64] {
+        let mut m = Model::new();
+        let one = bar(&mut m, 5.0, 20.0, [0.0; 3]);
+        let to = [10.0 * angle.cos(), 10.0 * angle.sin(), 0.0];
+        cases.push((format!("two bars at {angle}"), m, one, one, STILL, to));
+    }
+    for angle in [0.4, 1.4_f64] {
+        let mut m = Model::new();
+        let plate = slab(&mut m, [80.0, 60.0, 12.3], [-40.0, -30.0, 0.0]);
+        let rod = bar(&mut m, 5.0, 20.0, [0.0, 0.0, -10.0]);
+        let lying = after(
+            about([0.0, 0.0, 1.0], angle),
+            about([1.0, 0.0, 0.0], TAU / 4.0),
+        );
+        cases.push((
+            format!("a bar on a plate at {angle}"),
+            m,
+            plate,
+            rod,
+            lying,
+            [0.0, 0.0, 17.3],
+        ));
+    }
+    {
+        let mut m = Model::new();
+        let plate = slab(&mut m, [40.0, 40.0, 12.0], [-20.0, -20.0, -12.0]);
+        let slot = slab(&mut m, [6.1, 40.0, 3.5], [-3.05, -20.0, -3.5]);
+        let plate = cut(&mut m, plate, slot);
+        let key = slab(&mut m, [6.1_f64.next_up(), 20.0, 6.0], [-3.05, -10.0, 0.0]);
+        cases.push((
+            "a key in its slot".into(),
+            m,
+            plate,
+            key,
+            STILL,
+            [0.0, 0.0, -3.5],
+        ));
+    }
+    {
+        let mut m = Model::new();
+        let plate = slab(&mut m, [40.0, 40.0, 12.0], [-20.0, -20.0, 0.0]);
+        let hole = bar(&mut m, 10.1, 12.0, [0.0; 3]);
+        let plate = cut(&mut m, plate, hole);
+        let shaft = bar(&mut m, 10.1_f64.next_up(), 30.0, [0.0, 0.0, -9.0]);
+        cases.push((
+            "a shaft in its bore".into(),
+            m,
+            plate,
+            shaft,
+            STILL,
+            [0.0; 3],
+        ));
+    }
+
+    let lean = about([1.0, 2.0, 3.0], 0.7);
+    let from = [0.1, 0.2, 0.3];
+    let mut wrong = Vec::new();
+    for (name, model, a, b, turn, to) in &mut cases {
+        for (way, whole) in [("straight", STILL), ("leaning", lean)] {
+            let shift = carried(whole, *to);
+            let at = [0, 1, 2].map(|i| from[i] + shift[i]);
+            let place = |model: &mut Model, body: BodyId, pose: Pose| {
+                transformed_body(model, body, &Isometry::from(&pose), Clone::clone)
+            };
+            let first = place(model, *a, pose(whole, from));
+            let second = place(model, *b, pose(after(whole, *turn), at));
+            let (got, spent) = ask(model, first, second, &contact_tolerance());
+            println!("{name}, {way}: {got:?} {spent}");
+            if !matches!(got, Ok(Got::Exact | Got::Within)) {
+                wrong.push(format!("{name}, {way}: {got:?} {spent}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Round parts that are off sideways as well: a ring on a pin and a plug in a
+/// countersink. Their faces come nearest along a circle that neither has a
+/// corner or an edge on.
+#[test]
+fn shifted_round_parts_touch_up_to_the_tolerance() {
+    let mut m = Model::new();
+    let still = pose(STILL, [0.0; 3]);
+    let ring = torus(&mut m, q("10"), q("2"), &still).unwrap();
+    let low = pose(STILL, [0.0, 0.0, -12.0]);
+    let mut pin = |more: &str| cylinder(&mut m, &q("8") + &q(more), q("25"), &low).unwrap();
+    let [fits, over, under, thick] = ["0", "3e-6", "-3e-6", "8e-7"].map(&mut pin);
+    let plate = slab(&mut m, [40.0, 40.0, 5.0], [-20.0, -20.0, 0.0]);
+    let plug = cone(&mut m, q("4"), q("9"), q("5"), &still).unwrap();
+    let sunk = cut(&mut m, plate, plug);
+    let mut wrong = Vec::new();
+    for (name, a, b, by, want) in [
+        (
+            "a ring on its pin",
+            fits,
+            ring,
+            [3e-7, -2e-7, 1.0],
+            Got::Within,
+        ),
+        (
+            "a ring on a thick pin",
+            over,
+            ring,
+            [3e-7, -2e-7, 1.0],
+            Got::Overlap,
+        ),
+        // Neither is more than the tolerance, and both together are.
+        (
+            "a ring aside on a pin a little thick",
+            thick,
+            ring,
+            [6e-7, 6e-7, 1.0],
+            Got::Overlap,
+        ),
+        (
+            "a ring on a thin pin",
+            under,
+            ring,
+            [3e-7, -2e-7, 1.0],
+            Got::Apart,
+        ),
+        (
+            "a plug that fits",
+            sunk,
+            plug,
+            [3e-7, -2e-7, 1e-7],
+            Got::Within,
+        ),
+        (
+            "a plug too deep",
+            sunk,
+            plug,
+            [3e-7, -2e-7, -5e-6],
+            Got::Overlap,
+        ),
+        (
+            "a plug too high",
+            sunk,
+            plug,
+            [3e-7, -2e-7, 5e-6],
+            Got::Apart,
+        ),
+    ] {
+        for (way, whole) in [
+            ("straight", STILL),
+            ("leaning", about([1.0, 2.0, 3.0], 0.7)),
+        ] {
+            let whole = Isometry::from(&pose(whole, [30.0, -7.0, 11.0]));
+            let off = Isometry::from(&pose(STILL, by)).then(&whole);
+            let [a, b] = [(a, &whole), (b, &off)]
+                .map(|(body, map)| transformed_body(&mut m, body, map, Clone::clone));
+            let (got, spent) = ask(&m, a, b, &contact_tolerance());
+            println!("{name}, {way}: {got:?} {spent}");
+            // Parts that miss by so little may stay undecided, but never touch.
+            let open = want != Got::Within && got.is_err();
+            if got != Ok(want) && !open {
+                wrong.push(format!("{name}, {way}: {got:?} {spent}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Just under the tolerance is a touch, and just over it is none, near the
+/// origin, leaning, and for parts drawn 10 km out.
+#[test]
+fn the_tolerance_is_where_a_touch_ends() {
+    let mut wrong = Vec::new();
+    for far in [0.0, 1e7] {
+        let mut m = Model::new();
+        let flat = slab(&mut m, [40.0, 40.0, 10.0], [far - 20.0, -20.0, -10.0]);
+        let cube = slab(&mut m, [10.0, 10.0, 10.0], [far, 0.0, 0.0]);
+        let ball = sphere(&mut m, q("5"), &pose(STILL, [far, 1.0, 5.0])).unwrap();
+        let lying = about([1.0, 0.0, 0.0], std::f64::consts::TAU / 4.0);
+        let rod = cylinder(&mut m, q("5"), q("12"), &pose(lying, [far, 3.0, 5.0])).unwrap();
+        let hole = bar(&mut m, 5.0, 10.0, [far, 0.0, -10.0]);
+        let bored = cut(&mut m, flat, hole);
+        for (way, whole) in [
+            ("straight", STILL),
+            ("leaning", about([3.0, -1.0, 2.0], 1.1)),
+        ] {
+            let whole = Isometry::from(&pose(whole, [0.0; 3]));
+            for (name, body) in [("cube", cube), ("ball", ball), ("rod", rod)] {
+                for (off, want) in [
+                    ("0.9e-6", Got::Within),
+                    ("-0.9e-6", Got::Within),
+                    ("1.1e-6", Got::Apart),
+                    ("-1.1e-6", Got::Overlap),
+                ] {
+                    let by = RVector3::new(q("0"), q("0"), q(off));
+                    let raised = Isometry::translation(by).then(&whole);
+                    let a = transformed_body(&mut m, flat, &whole, Clone::clone);
+                    let b = transformed_body(&mut m, body, &raised, Clone::clone);
+                    let (got, spent) = ask(&m, a, b, &contact_tolerance());
+                    println!("{name} at {far}, {way}, {off}: {got:?} {spent}");
+                    // A round part a little too deep may stay undecided. It is
+                    // no touch either way.
+                    let sliver = want == Got::Overlap && name != "cube" && got.is_err();
+                    if got != Ok(want) && !sliver {
+                        wrong.push(format!("{name} at {far}, {way}, {off}: {got:?} {spent}"));
+                    }
+                    let plain =
+                        body_relation(&m, a, b, &Accuracy::default(), &mut Decider::default());
+                    if plain.is_ok_and(|x| matches!(x.value, BodyRelation::Contact)) {
+                        wrong.push(format!("{name} at {far}, {way}, {off}: exact contact"));
+                    }
+                }
+            }
+            // Two radii the tolerance apart, and one more than that.
+            for (more, touches) in [("0.9e-6", true), ("1.1e-6", false)] {
+                let pose = pose(STILL, [far, 0.0, -20.0]);
+                let shaft = cylinder(&mut m, &q("5") + &q(more), q("30"), &pose).unwrap();
+                let a = transformed_body(&mut m, bored, &whole, Clone::clone);
+                let b = transformed_body(&mut m, shaft, &whole, Clone::clone);
+                let (got, spent) = ask(&m, a, b, &contact_tolerance());
+                println!("shaft at {far}, {way}, {more}: {got:?} {spent}");
+                if (got == Ok(Got::Within)) != touches || got == Ok(Got::Apart) {
+                    wrong.push(format!("shaft at {far}, {way}, {more}: {got:?} {spent}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

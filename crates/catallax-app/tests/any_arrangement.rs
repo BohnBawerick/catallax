@@ -8,10 +8,10 @@ use catallax_app::queries::{BodyRelation, body_relation};
 use catallax_features::evaluate;
 use catallax_measure::Accuracy;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
-use catallax_recipe::StepId;
+use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation, Vector3};
-use catallax_topology::transformed_body;
-use serde_json::Value;
+use catallax_topology::{BodyId, Model, sphere, transformed_body};
+use serde_json::{Value, json};
 use spline_parts::*;
 
 type V = [f64; 3];
@@ -277,5 +277,326 @@ fn a_step_below_rounding_still_tells_clash_from_clear() {
             BodyRelation::Clash { overlap } => assert!(!clear, "{overlap:?}"),
             BodyRelation::Contact => panic!("{shift}: contact"),
         }
+    }
+}
+
+/// A solid of revolution: how to make it, which axis it turns about, and its
+/// profile as a closed row of (radius, height).
+struct Turned {
+    name: &'static str,
+    build: Box<dyn Fn() -> (Model, BodyId)>,
+    axis: usize,
+    profile: Vec<[f64; 2]>,
+}
+
+impl Turned {
+    /// How far a place is from the solid's skin, and whether it is inside.
+    fn judge(&self, p: V) -> (f64, bool) {
+        let up = p[self.axis];
+        let out = p[(self.axis + 1) % 3].hypot(p[(self.axis + 2) % 3]);
+        let (mut least, mut inside) = (f64::INFINITY, false);
+        for (i, a) in self.profile.iter().enumerate() {
+            let b = &self.profile[(i + 1) % self.profile.len()];
+            let way = [b[0] - a[0], b[1] - a[1]];
+            let from = [out - a[0], up - a[1]];
+            if (a[1] > up) != (b[1] > up) && out < a[0] + way[0] * (up - a[1]) / way[1] {
+                inside = !inside;
+            }
+            // The part of the profile on the axis is no skin.
+            if a[0].max(b[0]) < 1e-12 {
+                continue;
+            }
+            let along = way[0] * from[0] + way[1] * from[1];
+            let t = (along / (way[0].powi(2) + way[1].powi(2))).clamp(0.0, 1.0);
+            least = least.min((from[0] - t * way[0]).hypot(from[1] - t * way[1]));
+        }
+        (least, inside)
+    }
+}
+
+/// The first loop of a recipe's sketch as a row of places.
+fn profile(recipe: &Value) -> Vec<[f64; 2]> {
+    let at = |p: &Value| -> [f64; 2] {
+        [0, 1].map(|k| {
+            let (top, below) = {
+                let text = p[k].as_str().unwrap();
+                text.split_once('/').unwrap_or((text, "1"))
+            };
+            top.parse::<f64>().unwrap() / below.parse::<f64>().unwrap()
+        })
+    };
+    let segments = recipe["steps"][0]["loops"][0].as_array().unwrap();
+    let mut from = at(&segments.last().unwrap()["to"]);
+    let mut out = Vec::new();
+    for segment in segments {
+        let to = at(&segment["to"]);
+        let mut row = vec![from];
+        if let Some(controls) = segment["controls"].as_array() {
+            row.extend(controls.iter().map(&at));
+            row.push(to);
+            const N: usize = 20_000;
+            for i in 0..N {
+                let t = i as f64 / N as f64;
+                let mut row = row.clone();
+                while row.len() > 1 {
+                    row = row
+                        .windows(2)
+                        .map(|w| [0, 1].map(|k| w[0][k] * (1.0 - t) + w[1][k] * t))
+                        .collect();
+                }
+                out.push(row[0]);
+            }
+        } else {
+            out.push(from);
+        }
+        from = to;
+    }
+    out
+}
+
+fn evaluated(recipe: &Value) -> (Model, BodyId) {
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let built = evaluate(&recipe, &mut Decider::default()).unwrap_or_else(|e| panic!("{e}"));
+    (built.model, built.result)
+}
+
+/// A profile turned about the upright axis of its sketch.
+fn revolved(name: &'static str, segments: Value) -> Turned {
+    let recipe = json!({
+        "format": "catallax-recipe/3",
+        "name": "turned",
+        "steps": [
+            {
+                "id": "profile",
+                "op": "sketch",
+                "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+                "loops": [segments]
+            },
+            {
+                "id": "turned",
+                "op": "revolve",
+                "profile": "profile",
+                "axis": {"point": ["0", "0", "0"], "direction": ["0", "1", "0"]},
+                "angle": "360"
+            }
+        ],
+        "result": "turned"
+    });
+    Turned {
+        name,
+        profile: profile(&recipe),
+        build: Box::new(move || evaluated(&recipe)),
+        axis: 1,
+    }
+}
+
+/// Parts with places that have no edge, and some that have no normal: the tips
+/// of cones, outside and in a cavity, the poles of domes, smooth and pointed,
+/// and full turns of splines without a seam. A ball anywhere near them is clear
+/// by the gap that a plain calculation in the profile's plane gives, and never
+/// clear where it shares material.
+#[test]
+fn balls_beside_tips_poles_and_full_turns_are_told_right() {
+    use catallax_topology::cone;
+    let line = |id: &str, to: [&str; 2]| json!({"kind": "line", "id": id, "to": to});
+    let vase = include_str!("../../catallax-features/tests/fixtures/bezier-revolution/vase.json");
+    let vase: Value = serde_json::from_str(vase).unwrap();
+    let open = include_str!(
+        "../../catallax-features/tests/fixtures/revolved-shell/pointed-open-cone.json"
+    );
+    let open: Value = serde_json::from_str(open).unwrap();
+    // The inner wall is 1/2 from the outer one, square to it.
+    let long = 1.16_f64.sqrt();
+    let upright = |base: &'static str, top: &'static str| {
+        move || {
+            let mut model = Model::new();
+            let body = cone(&mut model, q(base), q(top), q("10"), &Pose::identity()).unwrap();
+            (model, body)
+        }
+    };
+    let solids = [
+        Turned {
+            name: "cone",
+            build: Box::new(upright("4", "0")),
+            axis: 2,
+            profile: vec![[0.0, 0.0], [4.0, 0.0], [0.0, 10.0]],
+        },
+        revolved(
+            "revolved cone",
+            json!([
+                line("base", ["4", "0"]),
+                line("wall", ["0", "10"]),
+                line("axis", ["0", "0"])
+            ]),
+        ),
+        revolved(
+            "cone on its tip under a rod",
+            json!([
+                line("wall", ["4", "6"]),
+                line("step", ["2", "6"]),
+                line("rod", ["2", "9"]),
+                line("top", ["0", "9"]),
+                line("axis", ["0", "0"])
+            ]),
+        ),
+        revolved(
+            "block with a drilled point",
+            json!([
+                line("base", ["8", "0"]),
+                line("side", ["8", "12"]),
+                line("top", ["3", "12"]),
+                line("bore", ["3", "6"]),
+                line("point", ["0", "4"]),
+                line("axis", ["0", "0"])
+            ]),
+        ),
+        Turned {
+            name: "hollow cone",
+            build: Box::new(move || evaluated(&open)),
+            axis: 1,
+            profile: vec![
+                [4.0 - 0.5 * long, 0.0],
+                [4.0, 0.0],
+                [0.0, 10.0],
+                [0.0, 10.0 - 0.5 * long / 0.4],
+            ],
+        },
+        revolved(
+            "pointed dome",
+            json!([
+                line("base", ["8", "0"]),
+                {"kind": "bezier", "id": "wall", "controls": [["7", "3"], ["3", "4"]], "to": ["0", "6"]},
+                line("axis", ["0", "0"])
+            ]),
+        ),
+        revolved(
+            "smooth dome",
+            json!([
+                line("base", ["8", "0"]),
+                {"kind": "bezier", "id": "wall", "controls": [["7", "3"], ["3", "6"]], "to": ["0", "6"]},
+                line("axis", ["0", "0"])
+            ]),
+        ),
+        Turned {
+            name: "vase",
+            profile: profile(&vase),
+            build: Box::new(move || evaluated(&vase)),
+            axis: 1,
+        },
+    ];
+    let mut state = 20_261_228_u64;
+    let mut next = |count: i64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as i64 % count
+    };
+    let mut wrong = Vec::new();
+    for solid in &solids {
+        let (model, body) = (solid.build)();
+        let reach = solid
+            .profile
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, x| m.max(*x));
+        let wide = (reach * 100.0) as i64;
+        // Beside and beyond the tip, on the axis, and anywhere.
+        let mut balls: Vec<([i64; 3], i64)> = Vec::new();
+        for up in [-150, reach as i64 * 100 + 150, 520, 690] {
+            balls.push(([0, 0, up], 50));
+            balls.push(([13, -7, up], 50));
+        }
+        if solid.name.contains("cone") {
+            balls.extend([
+                ([800, 0, 500], 100),
+                ([300, 0, 600], 50),
+                ([800, 0, 500], 600),
+                ([200, 0, 500], 50),
+            ]);
+        }
+        if solid.name == "vase" {
+            balls.extend([([2500, 0, 2000], 100), ([2200, 0, 3400], 100)]);
+        }
+        for _ in 0..24 {
+            let p = [
+                next(3 * wide) - 3 * wide / 2,
+                next(3 * wide) - 3 * wide / 2,
+                next(2 * wide) - wide / 2,
+            ];
+            balls.push((p, 20 + next(wide / 2)));
+        }
+        let (mut clear, mut clash) = (0, 0);
+        for ([x, y, up], radius) in balls {
+            // The solid's axis is the third direction of these numbers.
+            let mut at = [0; 3];
+            at[solid.axis] = up;
+            at[(solid.axis + 1) % 3] = x;
+            at[(solid.axis + 2) % 3] = y;
+            let (far, inside) = solid.judge(at.map(|x| x as f64 / 100.0));
+            let truth = if inside { -far } else { far } - radius as f64 / 100.0;
+            if truth.abs() < 0.02 {
+                continue;
+            }
+            let [x, y, z] = at.map(|x| Rational::from_ratio(x, 100).unwrap());
+            let to = Pose::from_rational(Rotation::identity(), RVector3::new(x, y, z));
+            let mut model = model.clone();
+            let ball = sphere(&mut model, Rational::from_ratio(radius, 100).unwrap(), &to).unwrap();
+            let (answer, _) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+                body_relation(
+                    &model,
+                    body,
+                    ball,
+                    &Accuracy::default(),
+                    &mut Decider::default(),
+                )
+            });
+            let name = format!("{}: ball {radius} at {at:?}, truth {truth}", solid.name);
+            match answer.map(|answer| answer.value) {
+                Ok(BodyRelation::Clear { gap }) => {
+                    clear += 1;
+                    let [lo, hi] = [&gap.lo, &gap.hi].map(Rational::to_f64_nearest);
+                    if truth < 0.0 || (lo - truth).abs() > 1e-6 || (hi - truth).abs() > 1e-6 {
+                        wrong.push(format!("{name}: clear by {lo} to {hi}"));
+                    }
+                }
+                Ok(BodyRelation::Clash { .. }) => {
+                    clash += 1;
+                    if truth > 0.0 {
+                        wrong.push(format!("{name}: clash"));
+                    }
+                }
+                Ok(BodyRelation::Contact) => wrong.push(format!("{name}: contact")),
+                Err(error) => {
+                    // Not every overlap of a ball and a spline is proved.
+                    if truth > 0.0 || solid.name.contains("cone") {
+                        wrong.push(format!("{name}: {:?}", error.refusal));
+                    }
+                }
+            }
+        }
+        eprintln!("{}: {clear} clear, {clash} clash", solid.name);
+        assert!(clear > 8, "{}: only {clear} balls are clear", solid.name);
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// Two full turns of a spline side by side are apart by the way between their
+/// axes less twice the greatest radius.
+#[test]
+fn two_vases_side_by_side_have_a_gap() {
+    let vase = include_str!("../../catallax-features/tests/fixtures/bezier-revolution/vase.json");
+    let vase: Value = serde_json::from_str(vase).unwrap();
+    let wide = profile(&vase).iter().fold(0.0_f64, |m, p| m.max(p[0]));
+    let (mut model, body) = evaluated(&vase);
+    let zero = Rational::zero;
+    let there = Isometry::translation(RVector3::new(q("50"), zero(), zero()));
+    let copy = transformed_body(&mut model, body, &there, Clone::clone);
+    let accuracy = Accuracy::default();
+    let dec = &mut Decider::default();
+    let gap = catallax_measure::solid_gap(&model, body, copy, &accuracy, dec);
+    let gap = gap.unwrap().value;
+    for end in [&gap.lo, &gap.hi] {
+        let end = end.to_f64_nearest();
+        assert!((end - (50.0 - 2.0 * wide)).abs() < 1e-6, "{end} for {wide}");
     }
 }

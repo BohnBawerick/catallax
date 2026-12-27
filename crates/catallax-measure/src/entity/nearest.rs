@@ -205,6 +205,47 @@ impl Round {
     }
 }
 
+impl Round {
+    /// How far any place of a curve is from the conic at most. In units of the
+    /// axes the conic is where x^2 + y^2 = 1, and times the squared weight the
+    /// difference is a polynomial whose coefficients bound it.
+    fn off(&self, net: &Net) -> Option<f64> {
+        let (places, weights) = (net.hull(), net.weights());
+        let n = places.len() - 1;
+        let choose = |n: usize, k: usize| {
+            (0..k)
+                .fold(1.0_f64, |c, i| c * (n - i) as f64 / (i + 1) as f64)
+                .round()
+        };
+        let local: Vec<P3> = places
+            .iter()
+            .map(|p| {
+                let [x, y, z] = self.frame.local(p);
+                [x / self.axes[0], y / self.axes[1], z]
+            })
+            .collect();
+        let mut wide = 0.0_f64;
+        for k in 0..=2 * n {
+            let mut sum = point(0.0);
+            for i in k.saturating_sub(n)..=k.min(n) {
+                let (a, b) = (&local[i], &local[k - i]);
+                let share = point(choose(n, i) * choose(n, k - i)) / point(choose(2 * n, k));
+                let gap = a[0] * b[0] + a[1] * b[1] - point(1.0);
+                sum = sum + gap * weights[i] * weights[k - i] * share;
+            }
+            wide = wide.max(cell::size(sum).hi());
+        }
+        let least = weights.iter().fold(f64::INFINITY, |m, w| m.min(w.lo()));
+        let long = self.axes[0].hi().max(self.axes[1].hi());
+        let round = (point(wide) / point(least).square() * point(long)).hi();
+        let up = local
+            .iter()
+            .fold(0.0_f64, |m, p| m.max(cell::size(p[2]).hi()));
+        let off = (point(round) + point(up)).hi();
+        off.is_finite().then_some(off)
+    }
+}
+
 /// The surface made by turning a meridian, given as rows of (radius, height,
 /// weight), about the third axis of a frame.
 fn turned(frame: &Frame, rows: &[Vec<[Interval; 3]>]) -> Option<Vec<Net>> {
@@ -432,8 +473,58 @@ fn edge_cells(model: &Model, edge: &Edge, dec: &mut Decider) -> Option<Vec<Cell>
     }
 }
 
-/// The Bezier patches of a spline surface.
-fn patches(support: &SplineSupport, dec: &mut Decider) -> Option<Vec<Cell>> {
+/// The spans of a spline surface's four sides, first and last along each
+/// parameter.
+fn sides(support: &SplineSupport, dec: &mut Decider) -> Option<[[Vec<Net>; 2]; 2]> {
+    let surface = support.carrier();
+    let [n, m] = surface.control_count();
+    let mut side = |axis: usize, last: bool| -> Option<Vec<Net>> {
+        let row: Vec<Weighted> = (0..[m, n][axis])
+            .map(|i| {
+                let k = match (axis, last) {
+                    (0, false) => i,
+                    (0, true) => (n - 1) * m + i,
+                    (_, false) => i * m,
+                    (_, true) => i * m + m - 1,
+                };
+                homogeneous(&surface.controls()[k], &surface.weights()[k], dec)
+            })
+            .collect();
+        spans(surface.degrees()[1 - axis], surface.knots()[1 - axis], &row)
+            .into_iter()
+            .map(|span| {
+                let count = span.len();
+                Net::new(span, [count, 1])
+            })
+            .collect()
+    };
+    Some([
+        [side(0, false)?, side(0, true)?],
+        [side(1, false)?, side(1, true)?],
+    ])
+}
+
+/// Whether each span of a knot row begins and ends where the row may turn a
+/// corner: at a knot as often as the degree. The row's own ends are not told.
+fn corners_of(degree: usize, knots: &[Rational]) -> Vec<[bool; 2]> {
+    let turns = |k: &Rational| knots.iter().filter(|x| *x == k).count() >= degree;
+    let n = knots.len() - degree - 1;
+    let mut out: Vec<[bool; 2]> = (degree..n)
+        .filter(|&k| knots[k] != knots[k + 1])
+        .map(|k| [turns(&knots[k]), turns(&knots[k + 1])])
+        .collect();
+    if let Some(first) = out.first_mut() {
+        first[0] = false;
+    }
+    if let Some(last) = out.last_mut() {
+        last[1] = false;
+    }
+    out
+}
+
+/// The Bezier patches of a spline surface, of which the face has an edge at the
+/// sides named.
+fn patches(support: &SplineSupport, edges: [[bool; 2]; 2], dec: &mut Decider) -> Option<Vec<Cell>> {
     let surface = support.carrier();
     let [n, m] = surface.control_count();
     let [p, q] = surface.degrees();
@@ -448,6 +539,7 @@ fn patches(support: &SplineSupport, dec: &mut Decider) -> Option<Vec<Cell>> {
     };
     // First every row of controls along the second parameter, then the columns.
     let rows: Vec<Vec<Vec<Weighted>>> = (0..n).map(|i| spans(q, vs, &row(i, dec))).collect();
+    let turns = [corners_of(p, us), corners_of(q, vs)];
     let mut cells = Vec::new();
     for across in 0..rows.first()?.len() {
         let columns: Vec<Vec<Vec<Weighted>>> = (0..=q)
@@ -460,7 +552,16 @@ fn patches(support: &SplineSupport, dec: &mut Decider) -> Option<Vec<Cell>> {
             let controls = (0..=p)
                 .flat_map(|i| columns.iter().map(move |c| c[along][i]))
                 .collect();
-            cells.push(Cell::Net(Net::new(controls, [p + 1, q + 1])?));
+            let mut sharp = [turns[0][along], turns[1][across]];
+            for (axis, (at, count)) in [(along, turns[0].len()), (across, turns[1].len())]
+                .into_iter()
+                .enumerate()
+            {
+                sharp[axis][0] |= at == 0 && !edges[axis][0];
+                sharp[axis][1] |= at + 1 == count && !edges[axis][1];
+            }
+            let net = Net::new(controls, [p + 1, q + 1])?;
+            cells.push(Cell::Net(net.with_sharp(sharp)));
         }
     }
     Some(cells)
@@ -648,7 +749,7 @@ impl<'a> Side<'a> {
             .trim
             .get_or_init(|| match self.things[at].what {
                 What::Face(face) => self.trim_of(face, dec),
-                _ => Trim::Whole,
+                _ => Trim::Whole(0.0),
             })
     }
 
@@ -657,11 +758,9 @@ impl<'a> Side<'a> {
         if let Surface::BSpline(support) = surface
             && !matches!(support, SplineSupport::BezierExtrusion(_))
         {
-            return if self.fills(face, support, dec) {
-                Trim::Whole
-            } else {
-                Trim::Unknown
-            };
+            return self
+                .filled(face, support, dec)
+                .map_or(Trim::Unknown, |(_, rim)| Trim::Whole(rim));
         }
         let mut edges = Vec::new();
         for (at, _) in self.around(face) {
@@ -675,7 +774,7 @@ impl<'a> Side<'a> {
         };
         if edges.is_empty() {
             return match chart.shape {
-                Shape::Sphere(_) | Shape::Torus(..) => Trim::Whole,
+                Shape::Sphere(_) | Shape::Torus(..) => Trim::Whole(0.0),
                 _ => Trim::Unknown,
             };
         }
@@ -710,29 +809,139 @@ impl<'a> Side<'a> {
         Some(place(&found.value, dec))
     }
 
-    /// Whether a spline face is the whole of its patch: every edge is a side of
-    /// the patch, so the face has no edge inside it.
-    fn fills(&self, face: FaceId, support: &SplineSupport, dec: &mut Decider) -> bool {
+    /// Whether a spline face is the whole of its patch: every edge follows a side
+    /// of the patch, so the face has no edge inside it. The answer is the sides
+    /// that have an edge, first and last along each parameter, and how far an
+    /// edge may be from its side. An edge may be stored as any curve: a full
+    /// turn has plain circles at its ends, and no edge where it closes.
+    fn filled(
+        &self,
+        face: FaceId,
+        support: &SplineSupport,
+        dec: &mut Decider,
+    ) -> Option<([[bool; 2]; 2], f64)> {
         if matches!(support, SplineSupport::RationalPatch(_)) {
-            return matches!(
-                RationalPatchFace::of_face(self.model, face, dec),
-                Ok(Some(_))
-            );
+            let whole = RationalPatchFace::of_face(self.model, face, dec);
+            return matches!(whole, Ok(Some(_))).then_some(([[true; 2]; 2], 0.0));
         }
-        let sides = [
-            SplineBoundary::UMin,
-            SplineBoundary::UMax,
-            SplineBoundary::VMin,
-            SplineBoundary::VMax,
+        let names = [
+            [SplineBoundary::UMin, SplineBoundary::UMax],
+            [SplineBoundary::VMin, SplineBoundary::VMax],
         ];
-        self.around(face).all(|(_, edge)| {
-            let Curve::BSpline(curve) = self.model.geom().curve(self.model.edge(edge).curve) else {
-                return false;
+        let mut rows: Option<[[Vec<Net>; 2]; 2]> = None;
+        let mut used = [[false; 2]; 2];
+        let mut rim = 0.0_f64;
+        for (at, edge) in self.around(face) {
+            let curve = self.model.geom().curve(self.model.edge(edge).curve);
+            let mut found = None;
+            for (axis, end) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                if let Curve::BSpline(curve) = curve
+                    && curve.is_boundary_of(support.carrier(), names[axis][end])
+                {
+                    found = Some((axis, end, 0.0));
+                }
+            }
+            if found.is_none() {
+                if rows.is_none() {
+                    rows = Some(sides(support, dec)?);
+                }
+                let rows = rows.as_ref().expect("just read");
+                for (axis, end) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    if let Some(off) = self.follows(at, edge, &rows[axis][end], dec) {
+                        found = Some((axis, end, off));
+                        break;
+                    }
+                }
+            }
+            let (axis, end, off) = found?;
+            used[axis][end] = true;
+            rim = rim.max(off);
+        }
+        Some((used, rim))
+    }
+
+    /// How far a row of spans and an edge may be from each other at most, where
+    /// they are one curve but for rounding. The row's controls bound how far any
+    /// place of it is from the edge's line or conic, and the two have the same
+    /// ends and middle.
+    fn follows(&self, at: usize, edge: EdgeId, row: &[Net], dec: &mut Decider) -> Option<f64> {
+        let cells = self.cells(at, None, dec)?;
+        let size = row
+            .iter()
+            .flat_map(Net::hull)
+            .flatten()
+            .fold(1.0_f64, |m, x| m.max(cell::size(*x).hi()));
+        let limit = 1e-12 * size;
+        let far = |p: &P3, q: &P3| length(&minus(p, q)).hi();
+        let (first, last) = (row.first()?.hull()[0], *row.last()?.hull().last()?);
+        let own = self.model.edge(edge);
+        let mut off = 0.0_f64;
+        if let (Some([a, b]), true) = (natural(self.model, own, dec), own.start != own.end) {
+            let same = far(&a, &first).max(far(&b, &last));
+            let back = far(&a, &last).max(far(&b, &first));
+            off = off.max(same.min(back));
+        } else {
+            off = off.max(far(&first, &last));
+        }
+        // Two arcs of one circle can have the same ends.
+        let middle = row[row.len() / 2].on([if row.len() % 2 == 0 { 0.0 } else { 0.5 }; 2]);
+        let near = boxes_apart(&held(&cells), &bounds(&[middle]));
+        if near.max(off) > limit {
+            return None;
+        }
+        let conic = |centre: &Point3,
+                     normal: &Vector3,
+                     way: &Vector3,
+                     squares: [&Real; 2],
+                     dec: &mut Decider| {
+            let round = Round {
+                frame: Frame::new(centre, normal, way, dec)?,
+                axes: squares.map(|x| root(read(x, dec))),
             };
-            sides
-                .iter()
-                .any(|side| curve.is_boundary_of(support.carrier(), *side))
-        })
+            row.iter()
+                .map(|net| round.off(net))
+                .try_fold(0.0_f64, |m, x| Some(m.max(x?)))
+        };
+        let from = match curve_form(self.model.geom(), own.curve, dec).ok()? {
+            CurveForm::Line { origin, dir } => {
+                let (origin, way) = (place(&origin, dec), unit(&vector(&dir, dec))?);
+                row.iter()
+                    .flat_map(Net::hull)
+                    .map(|p| length(&cross(&minus(p, &origin), &way)).hi())
+                    .fold(0.0_f64, f64::max)
+            }
+            CurveForm::Circle {
+                center,
+                normal,
+                radius_sq,
+                ref_dir,
+            } => conic(&center, &normal, &ref_dir, [&radius_sq; 2], dec)?,
+            CurveForm::Ellipse {
+                center,
+                normal,
+                major_dir,
+                major_sq,
+                minor_sq,
+            } => conic(&center, &normal, &major_dir, [&major_sq, &minor_sq], dec)?,
+            CurveForm::BSpline(_) => {
+                // The same spans, forwards or backwards.
+                let own: Vec<&Net> = cells.iter().map(Cell::net).collect::<Option<_>>()?;
+                let back: Vec<Net> = row.iter().rev().map(Net::reversed).collect();
+                let apart = |other: &[Net]| -> Option<f64> {
+                    if own.len() != other.len() {
+                        return None;
+                    }
+                    let all = own.iter().zip(other).map(|(a, b)| a.off(b));
+                    all.try_fold(0.0_f64, |m, x| Some(m.max(x?)))
+                };
+                match (apart(row), apart(&back)) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (a, b) => a.or(b)?,
+                }
+            }
+            _ => return None,
+        };
+        (from <= limit).then_some(off.max(from))
     }
 
     /// The pieces of an edge or a face. A round face about its own centre takes
@@ -775,11 +984,29 @@ impl<'a> Side<'a> {
             .flatten()
     }
 
-    /// The range of the second chart coordinate of a face.
+    /// The range of the second chart coordinate of a face. Its edges bound it,
+    /// but for a cone that reaches its tip, which is a corner without an edge.
+    /// The boundary says whether it does: a corner standing alone, or no edge
+    /// between the tip and the face.
     fn rise(&self, at: usize, chart: &Carrier, dec: &mut Decider) -> Option<Interval> {
         if let Trim::Edges(edges) = self.trim(at, dec)
             && let Some([lo, hi]) = edges.rise()
         {
+            if let (Shape::Cone(..), What::Face(face)) = (chart.shape, self.things[at].what)
+                && lo > 0.0
+            {
+                let loops = &self.model.face(face).loops;
+                let corner = loops
+                    .iter()
+                    .any(|lp| matches!(self.model.loop_(*lp), Loop::Vertex(_)));
+                if corner {
+                    return Some(span(0.0, hi));
+                }
+                // A tip that is no corner of the face would be missed on its own.
+                if edges.holds_tip(dec) != Some(false) {
+                    return None;
+                }
+            }
             return Some(span(lo, hi));
         }
         let held = self.things[at].bounds;
@@ -816,7 +1043,10 @@ impl<'a> Side<'a> {
                 let ends = [point(rise.lo()), point(rise.hi())];
                 return Some(vec![Cell::Net(curve.swept(&up, ends[0], ends[1])?)]);
             }
-            return patches(support, dec);
+            let edges = self
+                .filled(face, support, dec)
+                .map_or([[false; 2]; 2], |(edges, _)| edges);
+            return patches(support, edges, dec);
         }
         if let Surface::EllipticCylinder(s) = surface {
             let chart = Carrier::chart(surface, dec)?;
@@ -898,9 +1128,18 @@ struct Pair {
     level: u32,
 }
 
+/// Runs of the pieces of two things, or of one and a whole surface.
+struct Runs {
+    who: [usize; 2],
+    lists: [Option<Rc<Vec<Cell>>>; 2],
+    /// The first piece of each run and the one after its last.
+    runs: [[usize; 2]; 2],
+}
+
 enum Task {
     Branches([usize; 2]),
     Things([usize; 2]),
+    Runs(Box<Runs>),
     Pair(Box<Pair>),
     /// Nothing narrows this pair of things further.
     Shut([usize; 2]),
@@ -1018,16 +1257,62 @@ impl Search<'_, '_> {
                 _ => Some(carrier.frame.axes[2]),
             }
         });
-        let mut lists = [vec![None], vec![None]];
+        let mut lists = [None, None];
         for side in 0..2 {
             if whole != Some(side) {
                 let Some(cells) = sides[side].cells(who[side], axis.as_ref(), dec) else {
                     self.push(lower, Task::Shut(who));
                     return;
                 };
-                lists[side] = cells.iter().cloned().map(Some).collect();
+                lists[side] = Some(cells);
             }
         }
+        let runs = lists
+            .each_ref()
+            .map(|list| [0, list.as_ref().map_or(1, |list| list.len())]);
+        self.runs(Runs { who, lists, runs }, lower, dec);
+    }
+
+    /// Takes up two runs of pieces: every pair of a few, and otherwise the halves
+    /// of the longer run, each with the bound of its box. Surfaces of many spans
+    /// would have millions of pairs, nearly all of them far apart.
+    fn runs(&mut self, pair: Runs, lower: f64, dec: &mut Decider) {
+        const FEW: usize = 64;
+        let Runs { who, lists, runs } = pair;
+        let count = runs.map(|[from, to]| to - from);
+        if count[0] * count[1] > FEW {
+            let side = usize::from(count[1] > count[0]);
+            let [from, to] = runs[side];
+            let middle = from + (to - from) / 2;
+            let held_by = |side: usize, [from, to]: [usize; 2]| {
+                lists[side].as_ref().map(|list| held(&list[from..to]))
+            };
+            let other = held_by(1 - side, runs[1 - side]);
+            for run in [[from, middle], [middle, to]] {
+                let apart = match (held_by(side, run), &other) {
+                    (Some(own), Some(other)) => boxes_apart(&own, other),
+                    _ => 0.0,
+                };
+                let mut runs = runs;
+                runs[side] = run;
+                let next = Runs {
+                    who,
+                    lists: lists.clone(),
+                    runs,
+                };
+                self.push(lower.max(apart), Task::Runs(Box::new(next)));
+            }
+            return;
+        }
+        let pieces = [0, 1].map(|side| -> Vec<Option<Cell>> {
+            match &lists[side] {
+                Some(list) => {
+                    let [from, to] = runs[side];
+                    list[from..to].iter().cloned().map(Some).collect()
+                }
+                None => vec![None],
+            }
+        });
         let inside = [0, 1].map(|side| {
             if self.is_face(side, who[side]) {
                 Where::Across
@@ -1035,8 +1320,8 @@ impl Search<'_, '_> {
                 Where::In
             }
         });
-        for a in &lists[0] {
-            for b in &lists[1] {
+        for a in &pieces[0] {
+            for b in &pieces[1] {
                 self.visit(
                     Pair {
                         who,
@@ -1096,11 +1381,14 @@ impl Search<'_, '_> {
     }
 
     /// Whether no shortest way between the two is square to a face of the pair.
+    /// Where a face has no normal the shortest way may come from any side, so a
+    /// piece with such a place never leans.
     fn leans(&self, pair: &Pair, dec: &mut Decider) -> bool {
         let square = |way: &P3, cell: &Cell| {
             cell.slopes()
                 .iter()
                 .all(|slope| dot(way, slope).contains_zero())
+                || cell.is_sharp()
         };
         match &pair.cells {
             [Some(a), Some(b)] => {
@@ -1128,6 +1416,9 @@ impl Search<'_, '_> {
         let mut off = 0.0;
         for side in 0..2 {
             if pair.inside[side] == Where::In {
+                if let Trim::Whole(rim) = self.sides[side].trim(pair.who[side], dec) {
+                    off += rim;
+                }
                 continue;
             }
             let p = places[side].or(places[1 - side]).expect("one place");
@@ -1255,6 +1546,14 @@ impl Search<'_, '_> {
         self.offer(pair, &places, dec);
     }
 
+    /// Whether one of the two is a face whose edges cannot be placed.
+    fn is_lost(&self, who: [usize; 2], dec: &mut Decider) -> bool {
+        (0..2).any(|side| {
+            let side_of = &self.sides[side];
+            !side_of.things[who[side]].flat && matches!(side_of.trim(who[side], dec), Trim::Unknown)
+        })
+    }
+
     /// Halves the piece whose halves say most.
     fn narrow(&mut self, mut pair: Pair, lower: f64, dec: &mut Decider) {
         if pair.level.is_multiple_of(5) {
@@ -1352,22 +1651,48 @@ impl Search<'_, '_> {
         let mut cells = 0;
         let mut lo = None;
         let mut shut: Vec<Node> = Vec::new();
-        while let Some(node) = self.open.pop() {
-            if node.lower >= self.upper {
-                break;
-            }
-            let near = (relative * self.upper).max(rounding);
-            let done = node.lower >= self.upper - near;
-            if done || cells >= CELLS {
-                lo = Some(node.lower);
-                self.open.push(node);
-                break;
+        // A face that cannot be told from the rest of its surface only ever holds
+        // the lower end down. Its pairs wait until the others have found the
+        // upper end, or have had half of the pieces.
+        let mut later: Option<Vec<Node>> = Some(Vec::new());
+        loop {
+            let node = self.open.pop();
+            // Without an upper end every pair is worth a look.
+            let enough = if self.upper.is_finite() {
+                self.upper - (relative * self.upper).max(rounding)
+            } else {
+                f64::INFINITY
+            };
+            let limit = if later.is_some() { CELLS / 2 } else { CELLS };
+            let node = match node {
+                Some(node) if node.lower < enough && cells < limit => node,
+                last => {
+                    let bound = last.as_ref().map(|node| node.lower);
+                    self.open.extend(last);
+                    if let Some(later) = later.take().filter(|later| !later.is_empty()) {
+                        self.open.extend(later);
+                        continue;
+                    }
+                    lo = bound.filter(|bound| *bound < self.upper);
+                    break;
+                }
+            };
+            if let (Task::Things(who), Some(later)) = (&node.task, &mut later)
+                && self.is_lost(*who, dec)
+            {
+                later.push(node);
+                continue;
             }
             match node.task {
                 Task::Branches(pair) => self.branches(pair, node.lower),
                 Task::Things(who) => {
                     dec.check_deadline()?;
                     self.things(who, node.lower, dec);
+                }
+                Task::Runs(pair) => {
+                    dec.check_deadline()?;
+                    cells += 1;
+                    self.runs(*pair, node.lower, dec);
                 }
                 Task::Pair(pair) => {
                     dec.check_deadline()?;
@@ -1419,6 +1744,7 @@ impl Search<'_, '_> {
                 }
                 Task::Things(who) | Task::Shut(who) => who,
                 Task::Pair(pair) => pair.who,
+                Task::Runs(pair) => pair.who,
             };
             let what = self.what(who);
             let flat = [0, 1].map(|side| self.sides[side].things[who[side]].flat);
@@ -1746,6 +2072,7 @@ mod tests {
             1 => cylinder(model, q(2, 1), q(4, 1), &at(-2)).unwrap(),
             2 => cone(model, q(2, 1), q(1, 1), q(4, 1), &at(-2)).unwrap(),
             3 => sphere(model, q(3, 2), &at(0)).unwrap(),
+            4 => cone(model, q(2, 1), q(0, 1), q(4, 1), &at(-2)).unwrap(),
             _ => torus(model, q(3, 2), q(1, 2), &at(0)).unwrap(),
         };
         let mut state = 20_261_227_u64;
@@ -1758,7 +2085,7 @@ mod tests {
         let dec = &mut Decider::default();
         let mut square = 0;
         for case in 0..60 {
-            let kinds = [next(5), next(5)];
+            let kinds = [next(6), next(6)];
             // Every third pair stands on one axis.
             let (mut turn, mut to) = ([1, 0, 0, 0], [0, 0, next(900) as i64 - 450]);
             if case % 3 != 0 {

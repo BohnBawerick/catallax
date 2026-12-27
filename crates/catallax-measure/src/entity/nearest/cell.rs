@@ -120,6 +120,9 @@ pub(super) struct Net {
     pub(super) round: Option<Rc<Axis>>,
     /// The centre and radius of the ball whose skin the piece is part of.
     pub(super) ball: Option<Rc<(P3, Interval)>>,
+    /// The sides, first and last along each parameter, where the surface may
+    /// turn a corner or end without an edge of the face there.
+    sharp: [[bool; 2]; 2],
     hull: Vec<P3>,
     mid: Vec<F3>,
     /// Whether every weight is one.
@@ -178,10 +181,47 @@ impl Net {
             count,
             round: None,
             ball: None,
+            sharp: [[false; 2]; 2],
             hull,
             mid,
             plain,
         })
+    }
+
+    pub(super) fn hull(&self) -> &[P3] {
+        &self.hull
+    }
+    pub(super) fn weights(&self) -> Vec<Interval> {
+        self.controls.iter().map(|c| c[3]).collect()
+    }
+
+    /// The same curve from its other end.
+    pub(super) fn reversed(&self) -> Self {
+        let mut out = self.clone();
+        out.controls.reverse();
+        out.hull.reverse();
+        out.mid.reverse();
+        out
+    }
+
+    /// How far two curves of one degree are from each other at most, at equal
+    /// parameters. A common factor of the weights says nothing, and a relative
+    /// difference of the others moves a place by twice that share of the hull.
+    pub(super) fn off(&self, other: &Self) -> Option<f64> {
+        if self.count != other.count {
+            return None;
+        }
+        let (mut far, mut share) = (0.0_f64, 0.0_f64);
+        for (i, (p, q)) in self.hull.iter().zip(&other.hull).enumerate() {
+            far = far.max(length(&minus(p, q)).hi());
+            let ratio = |net: &Self| net.controls[i][3] / net.controls[0][3];
+            share = share.max(size(ratio(self) / ratio(other) - point(1.0)).hi());
+        }
+        let wide = bounds(&self.hull)
+            .iter()
+            .fold(0.0_f64, |m, [lo, hi]| m.max(hi - lo));
+        let off = far + 8.0 * share * wide;
+        (off.is_finite() && share < 0.1).then_some(off)
     }
 
     pub(super) fn single(p: P3) -> Self {
@@ -207,7 +247,34 @@ impl Net {
         let mut net = Self::new(controls, self.count)?;
         net.round.clone_from(&self.round);
         net.ball.clone_from(&self.ball);
+        net.sharp = self.sharp;
         Some(net)
+    }
+
+    pub(super) fn with_sharp(mut self, sides: [[bool; 2]; 2]) -> Self {
+        self.sharp = sides;
+        self
+    }
+
+    /// Whether the piece may hold a place where the surface has no normal: a
+    /// side drawn to one point, such as the tip of a cone, or a side where it may
+    /// turn a corner. A ball's poles are smooth.
+    fn is_sharp(&self) -> bool {
+        let [n, m] = self.count;
+        if n < 2 || m < 2 {
+            return false;
+        }
+        let drawn = |axis: usize, at: usize| {
+            let row = self.row(1 - axis, at);
+            let first = row[0].map(|x| x / row[0][3]);
+            row.iter().all(|c| {
+                let step = c.map(|x| x / c[3]);
+                (0..3).all(|k| (step[k] - first[k]).contains_zero())
+            })
+        };
+        self.sharp.iter().flatten().any(|sharp| *sharp)
+            || self.ball.is_none()
+                && (drawn(0, 0) || drawn(0, n - 1) || drawn(1, 0) || drawn(1, m - 1))
     }
 
     /// The curve swept by a vector, from one part of it to another.
@@ -253,7 +320,11 @@ impl Net {
             }
             out
         };
-        Some([self.with(part(0))?, self.with(part(1))?])
+        let [mut low, mut high] = [self.with(part(0))?, self.with(part(1))?];
+        // The cut between them is no side of the surface.
+        low.sharp[axis][1] = false;
+        high.sharp[axis][0] = false;
+        Some([low, high])
     }
 
     /// The part of a curve between two parameters.
@@ -311,7 +382,7 @@ impl Net {
     }
 
     /// The place at a parameter in the unit square.
-    fn on(&self, t: [f64; 2]) -> P3 {
+    pub(super) fn on(&self, t: [f64; 2]) -> P3 {
         let c = self.at(|c| *c, |a, b, axis| blend(a, b, point(t[axis])));
         [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
     }
@@ -568,6 +639,11 @@ impl Cell {
                 ])
             }
         }
+    }
+
+    /// Whether the piece may hold a place without a normal.
+    pub(super) fn is_sharp(&self) -> bool {
+        self.net().is_some_and(Net::is_sharp)
     }
 
     /// Boxes of the derivatives, each times a positive number.

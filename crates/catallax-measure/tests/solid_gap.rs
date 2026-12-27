@@ -345,6 +345,7 @@ fn random_pairs_in_random_positions_agree_with_sampling() {
         1 => cylinder(model, q("2"), q("4"), &at("0", "0", "-2")).unwrap(),
         2 => cone(model, q("2"), q("1"), q("4"), &at("0", "0", "-2")).unwrap(),
         3 => catallax_topology::sphere(model, q("3/2"), &at("0", "0", "0")).unwrap(),
+        5 => cone(model, q("2"), q("0"), q("4"), &at("0", "0", "-2")).unwrap(),
         _ => torus(model, q("3/2"), q("1/2"), &at("0", "0", "0")).unwrap(),
     };
     let faces = |kind: i64| match kind {
@@ -352,12 +353,27 @@ fn random_pairs_in_random_positions_agree_with_sampling() {
         1 => round(2.0, 2.0, -2.0, 2.0),
         2 => round(2.0, 1.0, -2.0, 2.0),
         3 => skin(1.5),
+        5 => round(2.0, 0.0, -2.0, 2.0),
         _ => ring(1.5, 0.5),
+    };
+    // How deep a place is in the solid, at least; negative outside.
+    let deep = |kind: i64, [x, y, z]: [f64; 3]| {
+        let out = x.hypot(y);
+        let ends = 2.0 - z.abs();
+        match kind {
+            0 => 1.5 - x.abs().max(y.abs()).max(z.abs()),
+            1 => (2.0 - out).min(ends),
+            2 => ((1.5 - z / 4.0 - out) * 0.97).min(ends),
+            3 => 1.5 - out.hypot(z),
+            5 => ((1.0 - z / 2.0 - out) * 0.89).min(ends),
+            _ => 0.5 - (out - 1.5).hypot(z),
+        }
     };
     let mut draw = Draw(20_261_227);
     let mut wide = 0;
-    for case in 0..60 {
-        let kinds = [draw.next(5), draw.next(5)];
+    let mut clashes = 0;
+    for case in 0..150 {
+        let kinds = [draw.next(6), draw.next(6)];
         let turn: [i64; 4] = std::array::from_fn(|_| draw.next(11) - 5);
         if turn == [0; 4] {
             continue;
@@ -385,10 +401,45 @@ fn random_pairs_in_random_positions_agree_with_sampling() {
                 })
             })
             .collect();
+        // A place of one inside the other proves that they share material.
+        let back = |p: [f64; 3]| -> [f64; 3] {
+            let from = [0, 1, 2].map(|k| p[k] - shift[k]);
+            std::array::from_fn(|i| (0..3).map(|k| matrix[k][i] * from[k]).sum())
+        };
+        let steps = || (0..=24).map(|i| f64::from(i) / 24.0);
+        let mut depth = f64::NEG_INFINITY;
+        for (u, v) in steps().flat_map(|u| steps().map(move |v| (u, v))) {
+            for face in &there {
+                depth = depth.max(deep(kinds[0], face(u, v)));
+            }
+            for face in &faces(kinds[0]) {
+                depth = depth.max(deep(kinds[1], back(face(u, v))));
+            }
+        }
+        let clear = catallax_measure::clear_gap(
+            &model,
+            a,
+            b,
+            &Accuracy::default(),
+            &mut Decider::default(),
+        )
+        .unwrap()
+        .value;
+        if depth > 0.02 {
+            clashes += 1;
+            assert!(
+                clear.is_none(),
+                "{case}: {kinds:?} turned {turn:?} to {to:?} share material {depth} deep and read as clear by {clear:?}"
+            );
+        }
         let reference = sampled_minimum(&faces(kinds[0]), &there);
         if reference < 0.02 {
             continue;
         }
+        assert!(
+            clear.is_some() || depth > 0.0,
+            "{case}: {kinds:?} not clear"
+        );
         let start = std::time::Instant::now();
         let answer = gap(&model, a, b);
         let e = &answer.value;
@@ -405,4 +456,5 @@ fn random_pairs_in_random_positions_agree_with_sampling() {
         wide += usize::from(reference > 0.1 && !within_accuracy(e));
     }
     assert!(wide == 0, "{wide} gaps are wider than asked");
+    assert!(clashes > 20, "only {clashes} pairs share material");
 }

@@ -38,8 +38,8 @@ pub(super) enum Known {
 }
 
 pub(super) enum Trim {
-    /// The face is the whole surface.
-    Whole,
+    /// The face is the whole surface, but for a rim of at most this width.
+    Whole(f64),
     /// Nothing here can place a point on the surface.
     Unknown,
     Edges(Box<Edges>),
@@ -198,6 +198,19 @@ impl Edges {
             .map(|piece| piece.part.held[1])
             .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
             .filter(|r| r[0].is_finite() && r[1].is_finite())
+    }
+
+    /// Whether the face goes on from its least edge down to the tip of the cone
+    /// it lies on. A tip has no edge, so the edges' own range says nothing of it.
+    /// Nothing where no way to an edge is clear enough to tell.
+    pub(super) fn holds_tip(&self, dec: &Decider) -> Option<bool> {
+        let lowest = self.rise()?[0];
+        if lowest <= 0.0 {
+            return Some(true);
+        }
+        [0.123, 1.234, 2.345, 3.456, 4.567, 5.678]
+            .iter()
+            .find_map(|&turn| self.holds([turn, lowest / 2.0], dec))
     }
 
     fn split(&self, piece: &Piece, dec: &Decider) -> Option<[Piece; 2]> {
@@ -401,7 +414,7 @@ impl Trim {
     /// to a piece off it.
     pub(super) fn locate(&self, cell: &Cell, dec: &Decider) -> Where {
         match self {
-            Self::Whole => Where::In,
+            Self::Whole(_) => Where::In,
             Self::Unknown => Where::Across,
             Self::Edges(edges) => {
                 let part = Part::of(&edges.chart, cell);

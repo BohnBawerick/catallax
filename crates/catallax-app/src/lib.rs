@@ -53,6 +53,8 @@ pub mod pattern;
 pub mod preview;
 /// Exact sections, silhouettes, overlap volume and shared boundary patches.
 pub mod queries;
+/// Holes, bosses and slots read off the faces of any body.
+pub mod recognition;
 /// Drawing views from the kernel: contour generators of curved faces and
 /// hidden-line views.
 pub mod views;

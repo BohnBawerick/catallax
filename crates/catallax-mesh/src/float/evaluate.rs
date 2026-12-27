@@ -25,19 +25,19 @@ fn vector(p: &Vector3) -> Xyz {
     [&p.x, &p.y, &p.z].map(scalar)
 }
 
-pub(super) fn sub(a: Xyz, b: Xyz) -> Xyz {
+pub(crate) fn sub(a: Xyz, b: Xyz) -> Xyz {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
-pub(super) fn add(a: Xyz, b: Xyz) -> Xyz {
+pub(crate) fn add(a: Xyz, b: Xyz) -> Xyz {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-pub(super) fn scale(a: Xyz, s: f64) -> Xyz {
+pub(crate) fn scale(a: Xyz, s: f64) -> Xyz {
     a.map(|x| x * s)
 }
 
-pub(super) fn dot(a: Xyz, b: Xyz) -> f64 {
+pub(crate) fn dot(a: Xyz, b: Xyz) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -45,11 +45,11 @@ pub(crate) fn cross(a: Xyz, b: Xyz) -> Xyz {
     std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
 }
 
-pub(super) fn norm(v: Xyz) -> f64 {
+pub(crate) fn norm(v: Xyz) -> f64 {
     libm::sqrt(dot(v, v))
 }
 
-pub(super) fn unit(v: Xyz) -> Option<Xyz> {
+pub(crate) fn unit(v: Xyz) -> Option<Xyz> {
     let largest = positive(v[0].abs().max(v[1].abs()).max(v[2].abs()))?;
     let v = v.map(|x| x / largest);
     Some(scale(v, 1.0 / positive(norm(v))?))
@@ -59,7 +59,7 @@ pub(super) fn angle(y: f64, x: f64) -> f64 {
     libm::atan2(y, x) / TAU
 }
 
-pub(super) fn align(x: f64, near: f64, period: f64) -> f64 {
+pub(crate) fn align(x: f64, near: f64, period: f64) -> f64 {
     x + libm::round((near - x) / period) * period
 }
 
@@ -202,7 +202,7 @@ impl<'a> Projector<'a> {
         uv
     }
 
-    pub(super) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
+    pub(crate) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
         use DisplaySurface as D;
         let previous = previous.map(|uv| self.canonical(uv));
         if let Some(patch) = &mut self.spline {

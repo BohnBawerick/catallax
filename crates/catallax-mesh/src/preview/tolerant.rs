@@ -379,6 +379,7 @@ pub(crate) fn tolerant_skin(
                     }
                     uses.push(SkinUse {
                         edge: usage.edge,
+                        forward: usage.forward == boundary.orientation,
                         normals,
                     });
                 }

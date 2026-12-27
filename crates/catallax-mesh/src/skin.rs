@@ -48,6 +48,9 @@ pub struct SkinFace<F = FaceId> {
 pub struct SkinUse {
     /// Index into [`Skin::edges`].
     pub edge: usize,
+    /// Whether the boundary runs along the edge. With the normal up, the face
+    /// is to its left.
+    pub forward: bool,
     /// The unit normal out of the material at each of the edge's points, in
     /// the order of those points. Zero where the surface has none.
     pub normals: Vec<Xyz>,
@@ -220,6 +223,7 @@ fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
             }
             uses.push(SkinUse {
                 edge: usage.edge,
+                forward: usage.samples.first().is_none_or(|sample| sample.point == 0),
                 normals,
             });
         }

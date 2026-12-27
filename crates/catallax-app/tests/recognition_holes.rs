@@ -141,8 +141,11 @@ fn holes_are_found_wherever_they_start_and_end() {
         (
             "through a ball beside its middle",
             placed(r#""op":"sphere","radius":"10""#, ["0", "0", "0"], UP),
-            vec![drill("2", "30", ["3", "0", "-15"], UP)],
-            vec![(4.0, true)],
+            vec![
+                drill("2", "30", ["3", "0", "-15"], UP),
+                drill("3", "15", ["3", "0", "5"], UP),
+            ],
+            vec![(4.0, true), (6.0, false)],
         ),
         (
             "at a slant through a plate",

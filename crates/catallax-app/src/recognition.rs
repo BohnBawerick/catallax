@@ -544,8 +544,25 @@ impl<'a, F> Reader<'a, F> {
         Some(count > 0.0 && off > SAME * radius * count)
     }
 
+    /// Whether a face leads away from a wall's axis at the middle of an edge.
+    fn turns_out(&self, wall: &Wall, edge: usize, face: usize) -> bool {
+        let points = &self.skin.edges[edge];
+        let chord = (points.len() - 1) / 2;
+        let forward = self.uses[edge]
+            .iter()
+            .find(|(of, _)| *of == face)
+            .is_some_and(|(_, usage)| self.skin.faces[face].uses[*usage].forward);
+        let run = unit(sub(points[chord + 1], points[chord]));
+        let Some(normal) = self.normal((edge, chord), face) else {
+            return false;
+        };
+        let ahead = scale(cross(normal, run), if forward { 1.0 } else { -1.0 });
+        dot(ahead, unit(wall.split(points[chord]).1)) > STRAIGHT_ON
+    }
+
     /// Whether something stands in a hole for more than half of its length:
-    /// faces inside its radius that turn their backs to its axis.
+    /// faces inside its radius that turn their backs to its axis. A face that
+    /// leads out where it is met has its rims there and the rest outside.
     fn is_filled(&self, round: &Round) -> bool {
         let wall = &round.wall;
         let widest = round.ends.iter().map(|end| wall.radius_at(end.along).abs());
@@ -560,6 +577,7 @@ impl<'a, F> Reader<'a, F> {
                         || self
                             .border(*next)
                             .any(|(point, _)| norm(wall.split(point).1) > limit)
+                        || self.turns_out(wall, edge, *next)
                     {
                         continue;
                     }
@@ -692,7 +710,7 @@ impl<'a, F> Reader<'a, F> {
         let key = |round: &Round| {
             let wall = &round.wall;
             let foot = sub(wall.point, scale(wall.axis, dot(wall.point, wall.axis)));
-            dot(foot, [0.612_372, 0.353_553, 0.707_107]) + 0.267_949 * wall.radius
+            dot(foot, [0.64, 0.32, 0.7]) + 0.267_949 * wall.radius
         };
         let mut order: Vec<(f64, usize)> = parts
             .iter()

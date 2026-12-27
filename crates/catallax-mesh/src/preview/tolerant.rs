@@ -192,7 +192,10 @@ impl EdgeCarrier {
     fn sample(&self, fraction: f64, dec: &mut Decider) -> Result<P, Refusal> {
         match self {
             Self::Native(curve, range) => {
+                // Rounding must not carry the end past the curve.
+                let [low, high] = [range[0].min(range[1]), range[0].max(range[1])];
                 let parameter = range[0] + fraction * (range[1] - range[0]);
+                let parameter = parameter.clamp(low, high);
                 curve
                     .sample(curve.location(parameter).map_err(source_error)?, dec)
                     .map(|sample| sample.point_mm)

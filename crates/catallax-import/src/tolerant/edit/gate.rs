@@ -297,6 +297,23 @@ pub(super) fn read_back(
     Ok((solid, names, probes, kept))
 }
 
+/// The stretch of a curve between two corners, named inside the curve's own
+/// turn. A curve that closes names its start by any whole turn, and one that
+/// starts where the curve does may be read a turn on. A reader takes the
+/// values inside the curve's own turn, and a line in the parameters of a
+/// surface is read at those values: a turn of the curve on is no turn of the
+/// surface where, as on a surface turned from an arc, the surface has only a
+/// part of it.
+fn own_turn(between: [f64; 2], period: Option<f64>) -> [f64; 2] {
+    match period {
+        Some(turn) if turn > 0.0 => {
+            let by = ((between[0] + 1e-9 * turn) / turn).floor() * turn;
+            [between[0] - by, between[1] - by]
+        }
+        _ => between,
+    }
+}
+
 /// A boundary in a surface's parameters, as the file writes it: a line, or a
 /// spline with its knots written out. These are the two forms the writer
 /// gives one.
@@ -539,7 +556,10 @@ fn copies(
                 space.project(p, &mut meter)
             });
             let closed = e.vertices[0] == e.vertices[1];
-            let between = space.finite_range(ends, e.curve_same_sense, closed, &mut meter);
+            let between = own_turn(
+                space.finite_range(ends, e.curve_same_sense, closed, &mut meter),
+                space.period(),
+            );
             meter.charge(dec).map_err(super::from_import)?;
             for copy in found {
                 let Some(flat) = Flat::read(parsed, copy, dec) else {
@@ -948,7 +968,10 @@ fn outlines(
                     space.project(p, &mut meter)
                 });
                 let closed = e.vertices[0] == e.vertices[1];
-                let between = space.finite_range(ends, e.curve_same_sense, closed, &mut meter);
+                let between = own_turn(
+                    space.finite_range(ends, e.curve_same_sense, closed, &mut meter),
+                    space.period(),
+                );
                 meter.charge(dec).map_err(super::from_import)?;
                 let [low, high] = flat.range().unwrap_or(between);
                 let along = usage.forward == e.curve_same_sense;
@@ -1344,8 +1367,20 @@ fn outlines(
             // side of the curve it is on.
             let side = [-(b[1] - a[1]) / flat_long, (b[0] - a[0]) / flat_long];
             let foot = at(middle, &mut meter);
+            // In a parameter that goes round, no farther than a
+            // thirty-second of a turn: beside a long edge of a thin round a
+            // quarter of the span is turns away, where the outline is not
+            // asked and the point is anywhere on the round.
+            let held = |step: f64| {
+                (0..2).fold(step, |step, axis| match periods[axis] {
+                    Some(turn) if side[axis].abs() > 0.0 => {
+                        step.min(turn / (32.0 * side[axis].abs()))
+                    }
+                    _ => step,
+                })
+            };
             for hand in [1.0, -1.0] {
-                let mut step = 0.25 * flat_long;
+                let mut step = held(0.25 * flat_long);
                 for _ in 0..2 {
                     let uv = [
                         middle[0] + hand * step * side[0],
@@ -1353,7 +1388,7 @@ fn outlines(
                     ];
                     let reach = dist(at(uv, &mut meter), foot);
                     if reach.is_finite() && reach > 0.0 {
-                        step *= 0.25 * long / reach;
+                        step = held(step * 0.25 * long / reach);
                     }
                 }
                 if step < 4.0 * bend {
@@ -2911,6 +2946,21 @@ mod tests {
                 [uv[0], uv[1], 0.0]
             });
         (followed, found.is_some())
+    }
+
+    #[test]
+    fn a_stretch_of_a_closed_curve_is_named_in_its_own_turn() {
+        let turn = std::f64::consts::TAU;
+        // A start that was read a whole turn on is the curve's own start.
+        let [low, high] = super::own_turn([turn, turn + 0.5], Some(turn));
+        assert!(low.abs() < 1e-12 && (high - 0.5).abs() < 1e-12);
+        let [low, high] = super::own_turn([turn - 1e-12, turn + 0.5], Some(turn));
+        assert!(low.abs() < 1e-9 && (high - 0.5).abs() < 1e-9);
+        // One inside the turn stays, and a curve that does not close has none.
+        let [low, high] = super::own_turn([6.0, 6.5], Some(turn));
+        assert!((low - 6.0).abs() < 1e-12 && (high - 6.5).abs() < 1e-12);
+        let [low, high] = super::own_turn([7.0, 7.5], None);
+        assert!((low - 7.0).abs() < 1e-12 && (high - 7.5).abs() < 1e-12);
     }
 
     #[test]

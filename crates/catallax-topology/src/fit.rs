@@ -5,7 +5,7 @@
 //! therefore the worst bound over the fitted faces the body has, not a bound
 //! copied from the operands of a later feature.
 
-use crate::{BodyId, Model};
+use crate::{BodyId, FaceId, Model};
 use catallax_numbers::{BoundKind, Mark, MarkLog, Rational};
 use catallax_shapes::{SplineSupport, Surface};
 
@@ -14,26 +14,24 @@ use catallax_shapes::{SplineSupport, Surface};
 /// distance to its rolling-ball definition, in model units.
 pub const FIT_MARK: &str = "features.rolling-envelope-fit";
 
+/// The measured fit bound of a fitted rolling-ball face, or `None` for a face
+/// that is none.
+pub fn fitted_bound(model: &Model, face: FaceId) -> Option<&Rational> {
+    match model.geom().surface(model.face(face).surface) {
+        Surface::BSpline(SplineSupport::RollingEnvelope(fit)) => Some(&fit.bound().upper),
+        Surface::BSpline(SplineSupport::RollingSaddle(fit)) => Some(&fit.bound().upper),
+        Surface::BSpline(SplineSupport::RollingSphere(fit)) => Some(&fit.bound().upper),
+        _ => None,
+    }
+}
+
 /// The worst measured fit bound over the body's fitted rolling-ball faces, or
 /// `None` when it has none.
 pub fn fitted_face_bound(model: &Model, body: BodyId) -> Option<Rational> {
     model
         .faces_of_body(body)
         .into_iter()
-        .filter_map(
-            |face| match model.geom().surface(model.face(face).surface) {
-                Surface::BSpline(SplineSupport::RollingEnvelope(fit)) => {
-                    Some(fit.bound().upper.clone())
-                }
-                Surface::BSpline(SplineSupport::RollingSaddle(fit)) => {
-                    Some(fit.bound().upper.clone())
-                }
-                Surface::BSpline(SplineSupport::RollingSphere(fit)) => {
-                    Some(fit.bound().upper.clone())
-                }
-                _ => None,
-            },
-        )
+        .filter_map(|face| fitted_bound(model, face).cloned())
         .max()
 }
 

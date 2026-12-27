@@ -1043,13 +1043,16 @@ impl<'a> Reach<'a> {
 
     /// The same for two cells of two faces with a common edge.
     ///
-    /// Seen along the first cell's normal, the straight way from a point of
-    /// the one to a point of the other crosses the edge, if the edge runs past
-    /// both. So there is a place on it that parts the way in two, `a` and `b`
-    /// long. By the bounds of the two faces the point is off the first one's
-    /// tangent plane by no more than `a^2 / 2 D + b^2 / 2 D` and what the
-    /// normal turns on the way to the edge, `a b / D`: together
-    /// `(a + b)^2 / 2 D`, as on one face.
+    /// The way goes from a point of the one, straight in its parameters, to a
+    /// place on the edge and from there to a point of the other. Seen along the
+    /// first cell's normal there is a place where it does not turn, if the edge
+    /// runs well past both: at the one end it turns to the one side, and at the
+    /// other to the other. With `a` and `b` the lengths of the two parts, the
+    /// second point is off the first one's tangent plane by no more than
+    /// `a^2 / 2 D + b^2 / 2 D` and what the normal turns on the way to the edge,
+    /// `a b / D`: together `(a + b)^2 / 2 D`, as on one face. The two points are
+    /// `a + b` apart but for the turn within the first part, which counts by its
+    /// square.
     fn over_edge(&self, i: usize, j: usize, d: f64) -> bool {
         let (own, other) = (&self.cells[i], &self.cells[j]);
         let Some(shape) = own.shape.as_ref().filter(|s| s.lean < 0.5) else {
@@ -1098,10 +1101,15 @@ impl<'a> Reach<'a> {
             }
             let along = |p: [f64; 2]| (p[0] * way[0] + p[1] * way[1]) / long;
             let beside = |p: [f64; 2]| (p[1] * way[0] - p[0] * way[1]) / long;
-            let ends = boxes.iter().flat_map(|(corners, _)| corners.iter());
-            let (first, last) = ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-                (a.min(along(*p)), b.max(along(*p)))
-            });
+            let range = |f: &dyn Fn([f64; 2]) -> f64| {
+                let ends = boxes.iter().flat_map(|(corners, _)| corners.iter());
+                ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                    (a.min(f(*p)), b.max(f(*p)))
+                })
+            };
+            let ((first, last), (low, high)) = (range(&along), range(&beside));
+            let past = 0.32 * (high - low);
+            let (first, last) = (first - past, last + past);
             let (mut from, mut to) = (near, near);
             while along(places[from].2) > first && from > 0 {
                 if along(places[from - 1].2) >= along(places[from].2) {
@@ -1155,11 +1163,14 @@ impl<'a> Reach<'a> {
             let (Some(one), Some(two)) = (over(own, a), over(other, b)) else {
                 return false;
             };
-            let Some(lean) = two.lean() else { return false };
+            let (Some(lean), Some(next)) = (one.lean(), two.lean()) else {
+                return false;
+            };
             let (strays, bent) = (one.strays(), one.most_bent());
-            one.clear(shape.lean, 1.1 * d)
-                && two.clear(lean, 1.1 * d)
-                && d * bent * (3.0 * strays + 2.0 * shape.lean.powi(2)) <= 0.08
+            strays <= 0.15
+                && strays.powi(2) + d * bent * lean.powi(2) <= 0.08
+                && one.clear(shape.lean, 1.1 * d)
+                && two.clear(next, 1.1 * d)
         })
     }
 

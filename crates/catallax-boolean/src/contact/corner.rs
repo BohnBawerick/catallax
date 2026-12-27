@@ -103,3 +103,34 @@ pub(super) fn cones(normals: &[V]) -> Cones {
     }
     found
 }
+
+/// The distance between two segments.
+pub(super) fn between(one: [V; 2], two: [V; 2]) -> f64 {
+    let to_segment = |p: V, [a, b]: [V; 2]| {
+        let (along, away) = (plus(b, a, -1.0), plus(p, a, -1.0));
+        let square = dot(along, along);
+        let share = if square > 0.0 {
+            (dot(away, along) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = plus(away, along, -share);
+        dot(off, off).sqrt()
+    };
+    // The nearest points are an end of one, or inside both on the common normal.
+    let ends = one
+        .iter()
+        .map(|&p| to_segment(p, two))
+        .chain(two.iter().map(|&p| to_segment(p, one)))
+        .fold(f64::INFINITY, f64::min);
+    let (u, v) = (plus(one[1], one[0], -1.0), plus(two[1], two[0], -1.0));
+    let (w, common) = (plus(two[0], one[0], -1.0), cross(u, v));
+    let turned = dot(common, common);
+    if turned > 0.0 {
+        let inside = |share: f64| (-DOUBT..=1.0 + DOUBT).contains(&share);
+        if inside(dot(cross(w, v), common) / turned) && inside(dot(cross(w, u), common) / turned) {
+            return ends.min(dot(w, common).abs() / turned.sqrt());
+        }
+    }
+    ends
+}

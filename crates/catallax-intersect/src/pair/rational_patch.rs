@@ -205,37 +205,10 @@ pub(super) fn extrusion_atlas(
     })
 }
 
-/// A plane that runs along a wall cuts the wall's patch in the lines in which
-/// it cuts the wall. As lines they meet every other curve in closed form, which
-/// a spline of degree one does not. `None` for any other pair, and where the
-/// plane holds an end of the wall, which the patch knows as its own row.
-pub(super) fn along_wall(
-    surface: &SectionSurface,
-    patch: &RationalPatch,
-    swap: bool,
-    dec: &mut Decider,
-) -> Result<Option<Plan>, Refusal> {
-    let SectionSurface::Plane(plane) = surface else {
-        return Ok(None);
-    };
-    let Some(wall) = BezierExtrusion::of_patch(patch, dec)? else {
-        return Ok(None);
-    };
-    if sign(&plane.normal.dot(wall.direction()), dec)? != Sign::Zero {
-        return Ok(None);
-    }
-    let ends = [wall.controls().first(), wall.controls().last()];
-    for end in ends.into_iter().flatten() {
-        if sign(&end.minus(&plane.origin).dot(&plane.normal), dec)? == Sign::Zero {
-            return Ok(None);
-        }
-    }
-    super::bezier::plane(plane, &wall, swap, dec).map(Some)
-}
-
 /// Two single patches. Control nets that stay apart settle most pairs of one
 /// body's copies. Two walls along one direction meet in straight lines, by
-/// their profiles. Any other pair takes the complete cell search.
+/// their profiles, as far as both patches reach. Any other pair takes the
+/// complete cell search.
 pub(super) fn patch_pair(
     first: &RationalPatch,
     second: &RationalPatch,
@@ -250,7 +223,7 @@ pub(super) fn patch_pair(
     ) {
         match super::bezier::walls(&a, &b, dec) {
             Err(refusal) if refusal.code == super::refused_pair().code => {}
-            answer => return answer,
+            answer => return super::bezier::within_both(answer?, &a, &b, dec),
         }
     }
     meeting_plan(&first.patch_meeting(second, dec)?, false, dec)

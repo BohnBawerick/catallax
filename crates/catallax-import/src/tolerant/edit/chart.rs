@@ -14,6 +14,12 @@ use super::solid::Face;
 /// A piece of boundary travelled one way, with the face on its left.
 pub(crate) type Side = (usize, bool);
 
+/// How many chords of faces' boundaries were read. The questions asked of a
+/// face have no budget at hand, and a face with many holes is read over all
+/// its chords for each of them. So the count is kept here, and the step that
+/// asked pays it where it has a budget ([`super::solid::Read::charge`]).
+pub(crate) type Visits = Arc<std::sync::atomic::AtomicU64>;
+
 /// A face's boundary in the parameters of its surface, as chords.
 #[derive(Clone, Debug)]
 pub(crate) struct Chart {
@@ -27,6 +33,9 @@ pub(crate) struct Chart {
     sides: BTreeSet<Side>,
     /// What the rows were read from.
     pieces: BTreeMap<usize, Arc<Curve>>,
+    /// How many chords the rows have in all, and where reading them counts.
+    chords: u64,
+    visits: Visits,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +158,7 @@ impl Chart {
         pieces: impl Iterator<Item = (usize, Arc<Curve>, [f64; 2])>,
         sides: BTreeSet<Side>,
         corners: &dyn Fn(usize) -> [(usize, f64); 2],
+        visits: &Visits,
     ) -> Self {
         let pieces: Vec<(usize, Arc<Curve>, [f64; 2])> = pieces.collect();
         let points: Vec<V> = pieces
@@ -171,6 +181,8 @@ impl Chart {
             rows: BTreeMap::new(),
             sides,
             pieces: BTreeMap::new(),
+            chords: 0,
+            visits: Arc::clone(visits),
         };
         for (id, curve, range) in &pieces {
             let (id, range) = (*id, *range);
@@ -215,8 +227,15 @@ impl Chart {
             .into_iter()
             .map(|(id, curve, _)| (id, curve))
             .collect();
+        out.chords = out.rows.values().map(|row| row.at.len() as u64).sum();
         out.close(corners);
         out
+    }
+
+    /// Counts one reading of every chord.
+    fn visit(&self) {
+        self.visits
+            .fetch_add(self.chords, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Brings the ends of pieces that share a corner together. They may miss
@@ -316,6 +335,7 @@ impl Chart {
     fn crossings(&self, from: Uv, to: Uv, exact: bool) -> Path {
         // What is left of a curve's distance from itself, in millimetres.
         const LAST: f64 = 1e-9;
+        self.visit();
         let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
         let (a, b) = (flat(from), flat(to));
         let way = less(b, a);
@@ -753,6 +773,7 @@ impl Chart {
 
     /// How far a point is from the chords of the boundary, in millimetres.
     fn room(&self, uv: Uv) -> f64 {
+        self.visit();
         let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
         let q = flat(uv);
         let mut least = f64::INFINITY;

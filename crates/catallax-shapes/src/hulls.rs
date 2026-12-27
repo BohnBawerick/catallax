@@ -39,18 +39,47 @@ fn nearest(points: &[V]) -> (V, Vec<usize>) {
 }
 
 /// Whether a plane has the points of `a` on one side and those of `b` on the
-/// other, more than `room` apart, or else the last way that was tried. This walks to the difference of the two
-/// hulls that is nearest the origin (E. Gilbert, D. Johnson and S. Keerthi,
-/// "A fast procedure for computing the distance between complex objects in
-/// three-dimensional space", 1988), from the direction `guess`.
+/// other, more than `room` apart, or else the last way that was tried. The
+/// walk starts from the direction `guess`.
 pub(crate) fn hulls_apart(a: &[V], b: &[V], guess: V, room: f64) -> Result<(), V> {
-    const STEPS: usize = 24;
     let furthest = |points: &[V], way: V| {
         *points
             .iter()
             .max_by(|p, q| dot(**p, way).total_cmp(&dot(**q, way)))
             .expect("a part has points")
     };
+    let nearest = |way: V| sub(furthest(a, scaled(way, -1.0)), furthest(b, way));
+    clear_of_origin(nearest, guess, |_, reach| reach > room).map(|_| ())
+}
+
+/// Whether a plane shows that every point of the hull of `a` is more than
+/// `distance` from every point of the hull of `b`. `false` says nothing.
+pub fn clear_by(a: &[[f64; 3]], b: &[[f64; 3]], distance: f64) -> bool {
+    let (Some(p), Some(q)) = (a.first(), b.first()) else {
+        return false;
+    };
+    // What the products of a direction with these points may lose.
+    let size = a
+        .iter()
+        .chain(b)
+        .flatten()
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    hulls_apart(a, b, sub(*p, *q), distance + 1e-14 * size).is_ok()
+}
+
+/// A direction in which every point of a hull is ahead, or else the last way
+/// that was tried. `least` gives the point of the hull with the least product
+/// with a direction, and `holds` says whether that product settles it.
+///
+/// This walks to the point of the hull that is nearest the origin (E. Gilbert,
+/// D. Johnson and S. Keerthi, "A fast procedure for computing the distance
+/// between complex objects in three-dimensional space", 1988).
+pub(crate) fn clear_of_origin(
+    least: impl Fn(V) -> V,
+    guess: V,
+    holds: impl Fn(V, f64) -> bool,
+) -> Result<V, V> {
+    const STEPS: usize = 32;
     let mut at = guess;
     let mut way = [0.0, 0.0, 1.0];
     let mut corners: Vec<V> = Vec::with_capacity(4);
@@ -59,10 +88,10 @@ pub(crate) fn hulls_apart(a: &[V], b: &[V], guess: V, room: f64) -> Result<(), V
             return Err(way);
         };
         way = next_way;
-        let next = sub(furthest(a, scaled(way, -1.0)), furthest(b, way));
-        // Every difference is at least this far along the way.
-        if dot(next, way) > room {
-            return Ok(());
+        let next = least(way);
+        // Every point of the hull is at least this far along the way.
+        if holds(way, dot(next, way)) {
+            return Ok(way);
         }
         if corners.contains(&next) {
             return Err(way);

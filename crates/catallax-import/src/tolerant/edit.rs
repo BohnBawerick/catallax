@@ -362,7 +362,8 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let (solid, wedges) = blend::blend(&self.solid, selection, blend, ordered, step, dec)?;
+        let source = blend::whole_edges(&self.solid);
+        let (solid, asked) = blend::blend(&source, selection, blend, ordered, step, dec)?;
         let mut built = Self {
             solid,
             kept: None,
@@ -375,7 +376,7 @@ impl EditSolid {
         let (_, kept, back) =
             gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
         let made = back.as_ref().unwrap_or(&built.solid);
-        wedge::judge(&self.solid, made, &wedges, dec)?;
+        wedge::judge(&source, made, &asked, dec)?;
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
     }
@@ -392,8 +393,9 @@ impl EditSolid {
         result: &Self,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let wedges = blend::wedges(&self.solid, selection, blend, ordered, dec)?;
-        wedge::judge(&self.solid, &result.solid, &wedges, dec)
+        let source = blend::whole_edges(&self.solid);
+        let asked = blend::asked(&source, selection, blend, ordered, dec)?;
+        wedge::judge(&source, &result.solid, &asked, dec)
     }
 
     /// Where the body touches itself, or two of its lumps touch, without a

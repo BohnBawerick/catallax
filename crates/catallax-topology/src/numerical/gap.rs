@@ -162,6 +162,16 @@ impl FramedSurface {
         self.surface.hull(rect)
     }
 
+    /// Points whose hull holds the surface over the u/v rectangle `rect`, where
+    /// it is a spline: the controls that its box is read from.
+    pub(in crate::numerical) fn holding(&self, rect: [[f64; 2]; 2]) -> Option<Vec<[f64; 3]>> {
+        let Surface64::Spline(net) = &self.surface else {
+            return None;
+        };
+        let controls = net.controls_over(rect).into_iter();
+        Some(controls.map(|[x, y, z, w]| [x / w, y / w, z / w]).collect())
+    }
+
     /// A box that holds the surface over the u/v rectangle `rect`, or `None`
     /// for a plane, whose faces lie inside the box of their edges. A surface
     /// of revolution is held by the box of its local frame's extent: its
@@ -410,6 +420,19 @@ impl FramedCurve {
                 .into_iter()
                 .map(|t| self.curve.point(t, &mut self.scratch).error)
                 .fold(0.0, f64::max)
+    }
+
+    /// Points whose hull holds the curve over its range: the two ends of a line
+    /// or the controls of a spline. `None` for a conic.
+    pub(in crate::numerical) fn holding(&mut self) -> Option<Vec<[f64; 3]>> {
+        match &self.curve {
+            Curve64::Line { .. } => Some(self.range.map(|t| self.point(t)).to_vec()),
+            Curve64::Spline(spline) => {
+                let controls = spline.controls.iter();
+                Some(controls.map(|[x, y, z, w]| [x / w, y / w, z / w]).collect())
+            }
+            Curve64::Conic { .. } | Curve64::Sampled(_) => None,
+        }
     }
 
     /// A box that holds the curve over its range: the two ends of a line,

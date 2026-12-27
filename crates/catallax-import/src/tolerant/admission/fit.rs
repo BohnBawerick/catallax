@@ -2291,6 +2291,33 @@ pub(super) fn check_recorded_body(
     Ok(counts)
 }
 
+/// Whether the values of a parameter that goes round, as a face's uses were
+/// written, lie on one sheet: each use has its boundary and its values in
+/// order. No use jumps half a turn from one value to the next, each use goes
+/// on from the one before it in the same boundary, and all fit in one turn.
+///
+/// How far a boundary's end is from its start is not asked. It is nothing or
+/// one turn by the boundary's own shape: a boundary that goes on without a
+/// jump and comes back to its first point from the other side has gone round
+/// the surface.
+fn on_one_sheet(period: f64, uses: &[(usize, Vec<f64>)]) -> bool {
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut last: Option<(usize, f64)> = None;
+    for (boundary, values) in uses {
+        for (k, value) in values.iter().enumerate() {
+            range = [range[0].min(*value), range[1].max(*value)];
+            if let Some((of, before)) = last
+                && (k > 0 || of == *boundary)
+                && (value - before).abs() > 0.5 * period
+            {
+                return false;
+            }
+            last = Some((*boundary, *value));
+        }
+    }
+    range[1] - range[0] <= period * (1.0 + 1e-6)
+}
+
 /// Takes a face's u/v curves on the sheet its file wrote them on, where
 /// lining each one up with the one before it has moved them apart.
 ///
@@ -2308,37 +2335,32 @@ fn keep_written_sheet(
     if periods.iter().all(Option::is_none) || trims.is_empty() {
         return Ok(());
     }
+    if trims
+        .iter()
+        .zip(written)
+        .any(|(trim, uvs)| uvs.len() != trim.samples.len())
+    {
+        return Ok(());
+    }
     let mut apart = false;
     for axis in 0..2 {
         let Some(period) = periods[axis] else {
             continue;
         };
-        let turns = |uv: &[f64; 2], sample: &UvSample| {
-            ((uv[axis] - sample.surface.parameters[axis]) / period).round()
-        };
+        let uses: Vec<(usize, Vec<f64>)> = trims
+            .iter()
+            .zip(written)
+            .map(|(trim, uvs)| (trim.boundary, uvs.iter().map(|uv| uv[axis]).collect()))
+            .collect();
+        if !on_one_sheet(period, &uses) {
+            return Ok(());
+        }
         let mut first = None;
-        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-        let mut last: Option<(usize, f64)> = None;
         for (trim, uvs) in trims.iter().zip(written) {
-            if uvs.len() != trim.samples.len() {
-                return Ok(());
-            }
-            for (k, (uv, sample)) in uvs.iter().zip(&trim.samples).enumerate() {
-                let value = uv[axis];
-                range = [range[0].min(value), range[1].max(value)];
-                if k > 0
-                    && let Some((_, before)) = last
-                    && (value - before).abs() > 0.5 * period
-                {
-                    return Ok(());
-                }
-                last = Some((trim.boundary, value));
-                let turn = turns(uv, sample);
+            for (uv, sample) in uvs.iter().zip(&trim.samples) {
+                let turn = ((uv[axis] - sample.surface.parameters[axis]) / period).round();
                 apart |= (*first.get_or_insert(turn) - turn).abs() > 0.5;
             }
-        }
-        if range[1] - range[0] > period * (1.0 + 1e-6) {
-            return Ok(());
         }
     }
     if apart {

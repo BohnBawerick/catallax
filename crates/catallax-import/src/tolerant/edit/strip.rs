@@ -545,11 +545,9 @@ impl<'a> Side<'a> {
                 let n = unit(cross(sub(s.q[0], s.c), sub(s.q[1], s.c)))?;
                 let d = spine(self.curve(), t).1;
                 let off = dot(n, sub(p, s.c));
-                let slope = match last {
-                    Some((at, was)) if at != t && was != off => (off - was) / (t - at),
-                    _ => -dot(n, d),
-                };
-                let step = -off / slope;
+                let secant = last.map(|(at, was)| (off - was) / (t - at));
+                let slope = secant.filter(|slope| slope.is_normal());
+                let step = -off / slope.unwrap_or(-dot(n, d));
                 if !step.is_finite() || step.abs() * norm(d) < 1e-10 {
                     break;
                 }

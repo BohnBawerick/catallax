@@ -9,19 +9,86 @@
 //! point of a new face that the old body lacks, must lie in the wedge of a
 //! chosen edge ([`Wedge::holds`]). Two valid bodies whose boundaries agree
 //! outside a region agree outside it.
+//!
+//! That rule sees what a step changes too much, and not what it leaves: a body
+//! handed back as it was differs nowhere. So the body is also asked for each
+//! chosen edge, which must be gone ([`Sharp`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::geom::{Curve, Surface, V, dot};
+use super::geom::{Curve, Surface, V, dist, dot};
 use super::sheet::JOINT;
 use super::solid::{Place, Read, Solid, refuse};
 use super::strip::Wedge;
 
 /// How near a point of one body is to a face of the other to be on it, in mm.
 const ON: f64 = 1e-5;
+
+/// A place on an edge that a strip is to replace: the point, the way each of
+/// the edge's two faces looks there, and how far the edge may be off them.
+#[derive(Clone, Copy)]
+pub(super) struct Sharp {
+    at: V,
+    looks: [V; 2],
+    tol: f64,
+}
+
+impl Sharp {
+    /// Three places along an edge, clear of its ends.
+    pub fn of(read: &Read<'_>, edge: usize) -> Vec<Self> {
+        let [(a, _), (b, _)] = read.users[edge][..] else {
+            return Vec::new();
+        };
+        let e = &read.solid.edges[edge];
+        [0.25, 0.5, 0.75]
+            .into_iter()
+            .map(|share| {
+                let at = e
+                    .curve
+                    .point(e.range[0] + share * (e.range[1] - e.range[0]));
+                Self {
+                    at,
+                    looks: [read.normal(a, at), read.normal(b, at)],
+                    tol: e.tol,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether a body still has the edge here: an edge through the place
+    /// between two faces that look the two ways the chosen edge's faces did.
+    ///
+    /// A strip moves the boundary off the edge, so its own borders are no
+    /// nearer than the strip is wide. Where a strip is narrower than the edge
+    /// is loose, a border does come this near; but one of its two faces is the
+    /// strip, which looks neither way: a round looks between the two at its
+    /// middle, and a bevel everywhere. A quarter of the angle between the two
+    /// faces tells them apart whatever the size of the strip.
+    fn stays(&self, read: &Read<'_>) -> bool {
+        let solid = read.solid;
+        let near = self.tol + 1e-7;
+        let apart = dist(self.looks[0], self.looks[1]);
+        let like =
+            |face: usize, k: usize| dist(read.normal(face, self.at), self.looks[k]) < 0.25 * apart;
+        (0..solid.faces.len())
+            .filter(|face| read.boxes[*face].grown(near).holds(self.at))
+            .flat_map(|face| solid.faces[face].loops.iter().flatten())
+            .any(|u| {
+                let [(a, _), (b, _)] = read.users[u.edge][..] else {
+                    return false;
+                };
+                read.chords[u.edge]
+                    .bounds
+                    .grown(near + solid.edges[u.edge].tol)
+                    .holds(self.at)
+                    && read.nearest_on(u.edge, self.at).gap <= near + solid.edges[u.edge].tol
+                    && ((like(a, 0) && like(b, 1)) || (like(a, 1) && like(b, 0)))
+            })
+    }
+}
 
 /// The points a face is read at: some inside it, and the middle of each edge.
 /// An edge may be as far off its face as its tolerance, so the middle is taken
@@ -31,7 +98,7 @@ fn points(read: &Read<'_>, face: usize) -> Vec<V> {
     let surface = &solid.faces[face].surface;
     let mut out = read.points_in(face);
     out.truncate(4);
-    let uses = solid.faces[face].loops.iter().flatten().take(32);
+    let uses = solid.faces[face].loops.iter().flatten();
     out.extend(uses.map(|u| {
         let e = &solid.edges[u.edge];
         surface.point(surface.foot(e.curve.point(e.middle()), None).uv)
@@ -58,8 +125,17 @@ fn mark(solid: &Solid, face: usize) -> Mark {
     (Arc::as_ptr(&f.surface), f.same, uses)
 }
 
+/// What is asked of a body whose chosen edges were replaced.
+#[derive(Default)]
+pub(crate) struct Asked {
+    /// Where the body may differ from the one before.
+    pub wedges: Vec<Wedge>,
+    /// Places on the edges that are to be gone.
+    pub sharp: Vec<Sharp>,
+}
+
 /// Refuses a body that differs from the one before outside the wedges of the
-/// chosen edges.
+/// chosen edges, or that still has one of those edges.
 ///
 /// A face that both bodies have, on the same surface with the same edges, is
 /// not read: most faces of a part are far from the edge. Every other face is
@@ -67,10 +143,23 @@ fn mark(solid: &Solid, face: usize) -> Mark {
 pub(super) fn judge(
     before: &Solid,
     after: &Solid,
-    wedges: &[Wedge],
+    Asked { wedges, sharp }: &Asked,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
+    for place in sharp {
+        dec.charge_work(2 + after.faces.len() as u64 / 64)?;
+        if place.stays(&reads[1]) {
+            let p = place.at;
+            return Err(refuse(
+                "tolerant.check",
+                format!(
+                    "the round or bevel leaves its chosen edge as it was near ({:.4}, {:.4}, {:.4})",
+                    p[0], p[1], p[2]
+                ),
+            ));
+        }
+    }
     let marks = [before, after].map(|solid| -> BTreeSet<Mark> {
         (0..solid.faces.len()).map(|f| mark(solid, f)).collect()
     });
@@ -116,6 +205,8 @@ pub(super) fn judge(
                     ),
                 ));
             }
+            to.charge(dec)?;
+            from.charge(dec)?;
         }
     }
     Ok(())

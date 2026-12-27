@@ -347,9 +347,14 @@ impl FormCage {
             for (from, to) in [(pair[0], pair[1]), (pair[1], pair[0])] {
                 if from >= image.len() || to >= image.len() {
                     let known = pair.iter().copied().filter(|p| *p < image.len());
-                    let place = pair.iter().max().expect("two points");
+                    let none = pair.iter().all(|p| *p >= image.len());
+                    let [low, high] = [pair[0].min(pair[1]), pair[0].max(pair[1])];
                     return Err(self.fault("form.mirror", known, [], |points, _| {
-                        format!("the mirror pairs {points} of the cage with place {place} of its list, where there is no point")
+                        if none {
+                            format!("the mirror pairs places {low} and {high} of the cage's list, where there are no points")
+                        } else {
+                            format!("the mirror pairs {points} of the cage with place {high} of its list, where there is no point")
+                        }
                     }));
                 }
                 if image[from].is_some_and(|known| known != to) {

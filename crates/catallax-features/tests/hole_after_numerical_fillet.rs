@@ -107,19 +107,16 @@ fn a_hole_after_a_numerical_fillet_builds() {
     assert!(result.tolerance_mm() > &catallax_numbers::Rational::zero());
     assert!(result.step_bytes().is_some());
     // One wall is new, named as the hole's, and every other face keeps the
-    // origins it had after the fillet.
-    assert!(!parts(&result).is_empty());
-    assert!(parts(&result).iter().all(|part| *part == HolePart::Wall));
+    // origins it had after the fillet: as many faces under each name as
+    // before, and none besides.
+    assert_eq!(parts(&result), [HolePart::Wall]);
     let before = counted(rounded.face_origins().values());
     let after = counted(result.face_origins().values().filter(|origins| {
         origins
             .iter()
             .all(|origin| origin.step.as_str() != "drilled")
     }));
-    assert_eq!(
-        after.keys().collect::<Vec<_>>(),
-        before.keys().collect::<Vec<_>>()
-    );
+    assert_eq!(after, before);
     // Every part of a drill, across the fitted rounds as well.
     let mut head = lengthwise(json!({"blind": "10"}));
     head["head"] = json!({"counterbore": {"diameter": "9", "depth": "3"}});
@@ -149,6 +146,52 @@ fn a_bore_rim_is_rounded_after_the_hole() {
         .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == "rim"))
         .count();
     assert!(rims > 0, "the rim nearest the point is rounded");
+    // The whole of that rim and no other: a ring of the round's section,
+    // about the bore's axis, is what the body has less than before. The
+    // section is a square of side r less a quarter disc, and its middle is
+    // 0.2234 r out from the bore's wall.
+    let (bore, r) = (3.0, 0.5);
+    let quarter = 1.0 - std::f64::consts::FRAC_PI_4;
+    let out = (5.0 / 6.0 - std::f64::consts::FRAC_PI_4) / quarter;
+    let ring = std::f64::consts::TAU * (bore + out * r) * quarter * r * r;
+    let before = volume(&drilled(vec![lengthwise(json!("through"))]));
+    let gone = before - volume(&result);
+    assert!((gone - ring).abs() < 0.05 * ring, "{gone} for {ring}");
+}
+
+/// The volume inside the display mesh of a result, to a thousandth of a
+/// millimetre of chord.
+fn volume(result: &TolerantEvaluation) -> f64 {
+    use catallax_import::tolerant::opened::BodyView;
+    let opened = result.opened();
+    let options = catallax_mesh::preview::PreviewOptions {
+        chord_tolerance: catallax_numbers::Rational::parse("0.001").unwrap(),
+        ..Default::default()
+    };
+    (0..opened.bodies().len())
+        .map(|i| {
+            let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+                panic!("a result is always a body with stored tolerances");
+            };
+            let mesh = catallax_mesh::preview::preview_tolerant_body(
+                import,
+                body,
+                &options,
+                &mut Decider::default(),
+            )
+            .unwrap();
+            mesh.triangles
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);
+                    (a[0] * (b[1] * c[2] - b[2] * c[1])
+                        + a[1] * (b[2] * c[0] - b[0] * c[2])
+                        + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                        / 6.0
+                })
+                .sum::<f64>()
+        })
+        .sum()
 }
 
 #[test]

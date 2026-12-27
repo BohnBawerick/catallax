@@ -381,6 +381,18 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "EquationCells",
         Kind::Uncharged,
     ),
+    // The surface of one edge's gap search, which lives and dies in that
+    // search. Its owner charges what it has read.
+    (
+        "catallax-topology/src/numerical/gap/lift.rs",
+        "controls",
+        Kind::PerThread,
+    ),
+    (
+        "catallax-topology/src/numerical/gap/lift.rs",
+        "read",
+        Kind::PerThread,
+    ),
     // Local to one moment computation, never shared.
     (
         "catallax-shapes/src/rolling_envelope/moments.rs",

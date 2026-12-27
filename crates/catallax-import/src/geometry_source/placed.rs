@@ -11,7 +11,8 @@
 //!   space, which a turn moves. They are written out first.
 //! - **A frame of its own.** A `PCURVE` lies in its surface's parameters, the
 //!   parent of a replica lies where the operator finds it, a camera's view volume
-//!   lies in the camera's frame, and a representation
+//!   lies in the camera's frame, the points of a repositioned tessellated item in
+//!   that item's, and a representation
 //!   in a context that is not three-dimensional has a plane of its own. All of
 //!   these stay. What is also used in space is copied, and the copy stays.
 //! - **Numbers left out.** How an entity is reached says whether it is in space,
@@ -39,6 +40,8 @@ pub(super) const AXES: &str = "AXIS2_PLACEMENT_3D";
 pub(super) const OPERATOR: &str = "CARTESIAN_TRANSFORMATION_OPERATOR_3D";
 /// `CAMERA_MODEL_D3` and its subtypes.
 pub(super) const CAMERA: &str = "CAMERA_MODEL_D3";
+/// `REPOSITIONED_TESSELLATED_ITEM` and its subtypes.
+pub(super) const REPOSITIONED: &str = "REPOSITIONED_TESSELLATED";
 
 /// A motion of numbers a file has, in its own lengths.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,7 +135,7 @@ fn is_flat(entity: &Entity) -> bool {
 }
 
 /// The lists of a tessellated item: its points, or its normals.
-fn table(entity: &mut Entity) -> Option<(bool, &mut Vec<Param>)> {
+pub(super) fn table(entity: &mut Entity) -> Option<(bool, &mut Vec<Param>)> {
     entity.parts.iter_mut().find_map(|(kind, args)| {
         let points = kind == "COORDINATES_LIST";
         let value = if points {
@@ -155,6 +158,12 @@ pub(super) fn is_placed(entity: &Entity) -> bool {
     [POINT, DIRECTION, AXIS, AXES, OPERATOR]
         .iter()
         .any(|kind| entity.part(kind).is_some())
+}
+
+/// Whether the entity is tessellated geometry with a frame of its own.
+pub(super) fn is_repositioned(entity: &Entity) -> bool {
+    let kind = |(kind, _): &(String, Vec<Param>)| kind.starts_with(REPOSITIONED);
+    entity.parts.iter().any(kind)
 }
 
 /// Calls `visit` for each reference in the values.
@@ -182,10 +191,19 @@ pub(super) fn all_references(entity: &Entity) -> Vec<EntityId> {
 }
 
 /// What the entity holds in a frame of its own: a curve's form in a surface's
-/// parameters, the parent of a replica, what a camera sees, or the items of a
-/// representation that is `flat`.
+/// parameters, the parent of a replica, what a camera sees, what a repositioned
+/// item lists, or the items of a representation that is `flat`.
 fn own_frame(entity: &mut Entity, flat: bool) -> Vec<&mut EntityId> {
     let mut found = Vec::new();
+    if is_repositioned(entity) {
+        let lists = entity.parts.iter_mut().flat_map(|(_, args)| args);
+        for list in lists {
+            if let Param::List(items) = list {
+                found.extend(items.iter_mut().filter_map(reference_in));
+            }
+        }
+        return found;
+    }
     for (kind, args) in &mut entity.parts {
         if flat && kind.ends_with("REPRESENTATION") {
             if let Some(Param::List(items)) = args.get_mut(1) {
@@ -220,6 +238,7 @@ pub(super) struct Held {
 pub(super) fn held(entity: &Entity, flat: bool) -> Held {
     let mut in_space = all_references(entity);
     let apart = flat
+        || is_repositioned(entity)
         || entity.parts.iter().any(|(kind, _)| {
             kind.ends_with("PCURVE") || kind.ends_with("_REPLICA") || kind.starts_with(CAMERA)
         });

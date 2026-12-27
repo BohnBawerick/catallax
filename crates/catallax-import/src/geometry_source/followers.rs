@@ -7,6 +7,8 @@
 //! [`ParsedStep::followers`] finds the part of each. A part placed several times
 //! has them at its first place, whose faces keep the names they refer to.
 //!
+//! A surface that only such a representation holds is a body, and goes too.
+//!
 //! One that the file relates to an assembly's shape is in the assembly's
 //! coordinates, and one it relates to parts in different places, or to none,
 //! stays as it is written.
@@ -46,6 +48,18 @@ fn contents(entity: &Entity) -> Option<(Vec<EntityId>, EntityId)> {
 
 const DRAWING: &str = "DRAUGHTING_MODEL";
 
+/// What follows parts.
+#[derive(Default)]
+pub(super) struct Followers {
+    pub items: Vec<Follower>,
+    /// Where each representation goes that is no product's shape.
+    pub places: BTreeMap<EntityId, Place>,
+}
+
+/// A table of a saved view's check, which stays in the view's own frame, by the
+/// name the CAx-IF recommended practices give it.
+const IN_VIEW: &str = "saved view camera coordinates";
+
 /// How an item is written.
 enum Kind {
     /// Points and directions in space that belong to nothing with a shape.
@@ -58,18 +72,18 @@ enum Kind {
 
 impl ParsedStep {
     /// `homes` is where each definition and each representation of a shape is
-    /// first placed, `shapes` all items of shapes.
+    /// first placed, `shapes` all items of shapes and all bodies.
     pub(super) fn followers(
         &self,
         tree: &Tree,
         homes: &BTreeMap<EntityId, Place>,
         shapes: &BTreeSet<EntityId>,
         dec: &mut Decider,
-    ) -> Result<Vec<Follower>, ImportRefusal> {
+    ) -> Result<Followers, ImportRefusal> {
         let graph = &self.graph;
         let still = Place::identity();
         if homes.values().all(|place| *place == still) {
-            return Ok(Vec::new());
+            return Ok(Followers::default());
         }
         let mut owners = BTreeMap::<EntityId, Vec<EntityId>>::new();
         for (&id, definition) in &tree.definitions {
@@ -77,11 +91,13 @@ impl ParsedStep {
                 owners.entry(shaped).or_default().push(id);
             }
         }
+        let grouped: BTreeSet<EntityId> = tree.groups.values().flatten().copied().collect();
         let mut found = BTreeMap::new();
         let mut near = BTreeMap::<EntityId, Vec<EntityId>>::new();
         for (&id, entity) in graph.iter() {
             dec.charge_work(1).map_err(source_error)?;
-            if let Some((items, context)) = contents(entity).filter(|_| !is_shape(entity))
+            let shown = is_shape(entity) && (owners.contains_key(&id) || grouped.contains(&id));
+            if let Some((items, context)) = contents(entity).filter(|_| !shown)
                 && self
                     .representation_context(context)
                     .is_ok_and(|c| c.dimension == Some(3))
@@ -115,8 +131,11 @@ impl ParsedStep {
                 _ => continue,
             };
             if found.contains_key(id) {
-                let definitions = self.definitions_of(*what, dec)?;
+                let [definitions, drawings] = self.subjects(*what, dec)?;
                 list.entry(*id).or_default().extend(definitions);
+                if property.is_some() {
+                    near.entry(*id).or_default().extend(drawings);
+                }
             }
         }
         for (&id, (items, _)) in &found {
@@ -158,7 +177,8 @@ impl ParsedStep {
             }
             None
         };
-        let mut followers = Vec::new();
+        let mut followers = Followers::default();
+        let mut bodies = None;
         for (&id, (items, context)) in &found {
             let place = place(id, &about).or_else(|| place(id, &items_about));
             let place = place.flatten().unwrap_or_else(|| still.clone());
@@ -170,7 +190,7 @@ impl ParsedStep {
                 if drawing && frame {
                     continue;
                 }
-                match self.kind(item, shapes, dec)? {
+                match self.kind(item, shapes, &mut bodies, dec)? {
                     Kind::Free => free.push(item),
                     Kind::Bound => {}
                     Kind::Flat => {
@@ -179,24 +199,27 @@ impl ParsedStep {
                     }
                 }
             }
-            followers.extend(free.into_iter().map(|item| Follower {
-                item,
-                representation: id,
-                context: *context,
-                place: place.clone(),
-            }));
+            followers
+                .items
+                .extend(free.into_iter().map(|item| Follower {
+                    item,
+                    representation: id,
+                    context: *context,
+                    place: place.clone(),
+                }));
+            followers.places.insert(id, place);
         }
         Ok(followers)
     }
 
-    /// The definitions a property, a feature or a note is about.
-    fn definitions_of(
+    /// The definitions and the drawings a property, a feature or a note is about.
+    fn subjects(
         &self,
         id: EntityId,
         dec: &mut Decider,
-    ) -> Result<BTreeSet<EntityId>, ImportRefusal> {
-        let (mut found, mut seen) = (BTreeSet::new(), BTreeSet::new());
-        let mut pending = vec![id];
+    ) -> Result<[BTreeSet<EntityId>; 2], ImportRefusal> {
+        let (mut definitions, mut drawings) = (BTreeSet::new(), BTreeSet::new());
+        let (mut seen, mut pending) = (BTreeSet::new(), vec![id]);
         while let Some(id) = pending.pop() {
             let Some(entity) = self.graph.get(&id).filter(|_| seen.insert(id)) else {
                 continue;
@@ -205,28 +228,40 @@ impl ParsedStep {
             if entity.type_name().starts_with("PRODUCT_DEFINITION")
                 && entity.type_name() != "PRODUCT_DEFINITION_SHAPE"
             {
-                found.insert(id);
-            } else if contents(entity).is_none() && entity.part(OCCURRENCE).is_none() {
+                definitions.insert(id);
+            } else if contents(entity).is_some() {
+                drawings.insert(id);
+            } else if entity.part(OCCURRENCE).is_none() {
                 pending.extend(held(entity, false).in_space);
             }
         }
-        Ok(found)
+        Ok([definitions, drawings])
     }
 
+    /// `bodies` is filled when first needed, with all that `shapes` are made of.
     fn kind(
         &self,
         item: EntityId,
         shapes: &BTreeSet<EntityId>,
+        bodies: &mut Option<BTreeSet<EntityId>>,
         dec: &mut Decider,
     ) -> Result<Kind, ImportRefusal> {
         let topology = |(kind, _): &(String, Vec<Param>)| {
-            ["_FACE", "_SHELL", "_BREP", "_POINT", "_LOOP", "_EDGE"]
+            ["_FACE", "_SHELL", "_BREP", "_LOOP", "_EDGE"]
                 .iter()
-                .any(|end| kind.ends_with(end) && kind != "CARTESIAN_POINT")
-                || matches!(kind.as_str(), "FACE_SURFACE" | "EDGE_CURVE" | "MAPPED_ITEM")
+                .any(|end| kind.ends_with(end))
+                || matches!(
+                    kind.as_str(),
+                    "FACE_SURFACE" | "EDGE_CURVE" | "VERTEX_POINT"
+                )
         };
-        let (mut seen, mut pending) = (BTreeSet::new(), vec![item]);
         let mut kind = Kind::Bound;
+        // A colour goes with what it is on.
+        let coloured = |entity: &Entity| entity.type_name().ends_with("STYLED_ITEM");
+        if self.graph.get(&item).is_some_and(coloured) {
+            return Ok(kind);
+        }
+        let (mut seen, mut pending) = (BTreeSet::new(), vec![item]);
         while let Some(id) = pending.pop() {
             let Some(entity) = self.graph.get(&id).filter(|_| seen.insert(id)) else {
                 continue;
@@ -234,9 +269,17 @@ impl ParsedStep {
             dec.charge_work(1).map_err(source_error)?;
             if shapes.contains(&id)
                 || contents(entity).is_some()
-                || entity.parts.iter().any(topology)
+                || entity.part("MAPPED_ITEM").is_some()
             {
                 return Ok(Kind::Bound);
+            }
+            if entity.parts.iter().any(topology) {
+                if bodies.is_none() {
+                    *bodies = Some(self.all_under(shapes, dec)?);
+                }
+                if bodies.as_ref().is_some_and(|bodies| bodies.contains(&id)) {
+                    return Ok(Kind::Bound);
+                }
             }
             if is_short(entity)
                 || entity
@@ -246,12 +289,36 @@ impl ParsedStep {
             {
                 return Ok(Kind::Flat);
             }
-            if is_placed(entity) || entity.part("COORDINATES_LIST").is_some() {
+            if let Some(table) = entity.part("COORDINATES_LIST") {
+                if matches!(table.first(), Some(Param::Str(name)) if name == IN_VIEW) {
+                    return Ok(Kind::Bound);
+                }
+                kind = Kind::Free;
+            }
+            if is_placed(entity) {
                 kind = Kind::Free;
             }
             pending.extend(held(entity, false).in_space);
         }
         Ok(kind)
+    }
+
+    fn all_under(
+        &self,
+        items: &BTreeSet<EntityId>,
+        dec: &mut Decider,
+    ) -> Result<BTreeSet<EntityId>, ImportRefusal> {
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<EntityId> = items.iter().copied().collect();
+        while let Some(id) = pending.pop() {
+            if let Some(entity) = self.graph.get(&id)
+                && seen.insert(id)
+            {
+                dec.charge_work(1).map_err(source_error)?;
+                pending.extend(held(entity, false).in_space);
+            }
+        }
+        Ok(seen)
     }
 }
 

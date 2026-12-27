@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use catallax_import::direct::DirectSolid;
-use catallax_import::geometry_source::ParsedStep;
+use catallax_import::geometry_source::{Geometry, ParsedStep};
 use catallax_import::tolerant::opened::{self, OpenedStep, Tier};
 use catallax_import::{read_step_pmi, sha256_hex};
 use catallax_numbers::{Decider, Rational};
@@ -480,8 +480,8 @@ REPRESENTATION_CONTEXT('',''));
     }
 }
 
-/// Notes, a saved view and the centre a writer states are in the part's own
-/// coordinates and in representations no usage places.
+/// Notes, a saved view, a datum target and the centre a writer states are in the
+/// part's own coordinates and in representations no usage places.
 #[test]
 fn what_a_file_says_of_a_part_goes_where_the_part_goes() {
     let said = "#1701=DRAUGHTING_MODEL('view',(#1710,#1720,#1740),CONTEXT);
@@ -509,6 +509,11 @@ fn what_a_file_says_of_a_part_goes_where_the_part_goes() {
 #1744=CARTESIAN_POINT('',(-10.,-5.,50.));
 #1745=AXIS2_PLACEMENT_3D('',#1746,#1002,#1003);
 #1746=CARTESIAN_POINT('',(0.,0.,0.));
+#1750=SHAPE_ASPECT('','',#1103,.T.);
+#1751=PRODUCT_DEFINITION_SHAPE('','',#1750);
+#1752=SHAPE_DEFINITION_REPRESENTATION(#1751,#1753);
+#1753=SHAPE_REPRESENTATION('datum target',(#1754),CONTEXT);
+#1754=AXIS2_PLACEMENT_3D('',#1733,#1002,#1003);
 ";
     let point = |p: [&str; 3]| p.map(r);
     let operator = |axes: &str, scale: &str| {
@@ -564,12 +569,16 @@ fn what_a_file_says_of_a_part_goes_where_the_part_goes() {
         let dec = &mut Decider::default();
         let read = ParsedStep::read(source.as_bytes(), dec).unwrap();
         let mut centre = |id| {
-            let item = read.representation(id).unwrap().items[0];
+            let mut item = read.representation(id).unwrap().items[0];
+            if let Ok(Geometry::Axis2Placement3d(origin, ..)) = read.geometry(item, dec) {
+                item = origin;
+            }
             let units = [r("1"), r("1"), r("1")];
             read.cartesian_point(item, &units, dec).unwrap()
         };
         let written = point(["2", "1.5", "2"]);
         assert_eq!(centre(1732), to(written.clone()));
+        assert_eq!(centre(1753), to(written.clone()));
         // The assembly's own is not the part's, though they share a point.
         assert_eq!(centre(1736), written);
     }

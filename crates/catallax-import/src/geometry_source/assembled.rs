@@ -25,8 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::Rational;
 
 use super::placed::{
-    AXES, CAMERA, DIRECTION, Frames, Motion, OPERATOR, Placing, all_references, field, held, real,
-    references, slot, unit, written,
+    AXES, CAMERA, DIRECTION, Frames, Motion, OPERATOR, Placing, REPOSITIONED, all_references,
+    field, held, is_repositioned, real, references, slot, table, unit, written,
 };
 use super::*;
 use crate::assembly::tree::is_shape;
@@ -160,6 +160,8 @@ struct Placed {
     item: EntityId,
     representation: Option<EntityId>,
     place: Place,
+    /// By the assembly, and not for want of anything that does.
+    stated: bool,
 }
 
 struct Walk<'a> {
@@ -275,6 +277,7 @@ impl Walk<'_> {
                     item,
                     representation: Some(id),
                     place: place.clone(),
+                    stated: true,
                 });
             }
         }
@@ -358,6 +361,7 @@ impl Walk<'_> {
                 item: body.entity,
                 representation: holder,
                 place: still.clone(),
+                stated: false,
             });
         }
         Ok(())
@@ -498,12 +502,12 @@ impl ParsedStep {
             walk.usages.entry(usage.parent).or_default().push(index);
         }
         walk.all(&declarations, dec)?;
-        let (placed, mapped, mut homes) = (walk.placed, walk.mapped, walk.homes);
+        let (mut placed, mapped, mut homes) = (walk.placed, walk.mapped, walk.homes);
         // A definition is where its first item is, which another may place.
         let mut firsts = BTreeMap::new();
         for one in &placed {
             firsts.entry(one.item).or_insert(&one.place);
-            if let Some(id) = one.representation {
+            if let Some(id) = one.representation.filter(|_| one.stated) {
                 homes.entry(id).or_insert_with(|| one.place.clone());
             }
         }
@@ -512,7 +516,14 @@ impl ParsedStep {
                 homes.insert(id, (*place).clone());
             }
         }
-        let followers = self.followers(&tree, &homes, &firsts.into_keys().collect(), dec)?;
+        let shapes = firsts.into_keys().collect();
+        let followers = self.followers(&tree, &homes, &shapes, dec)?;
+        for one in placed.iter_mut().filter(|one| !one.stated) {
+            let followed = one.representation.and_then(|id| followers.places.get(&id));
+            if let Some(place) = followed {
+                one.place = place.clone();
+            }
+        }
 
         // What moves the same way moves together. An item met again is another
         // body, also where it goes the same way.
@@ -540,7 +551,7 @@ impl ParsedStep {
             groups[index].items.push((one.item, one.representation));
         }
         // These keep the units of their own contexts.
-        for one in followers {
+        for one in followers.items {
             let place = match shape {
                 Some(shape) => one.place.then(shape),
                 None => one.place,
@@ -612,7 +623,7 @@ impl ParsedStep {
                 }
             }
         }
-        placing.settle(&times, units.target);
+        placing.settle(&times, &tree, units.target);
         placing.unlink(&tree, &mapped);
         dec.check_deadline_if_set().map_err(source_error)?;
         let written_tolerance = self.source.written_tolerance.clone();
@@ -767,6 +778,9 @@ impl Placing<'_> {
             .any(|(kind, _)| kind.starts_with(CAMERA))
         {
             self.reshape_camera([from, to], motion, dec)?;
+        }
+        if is_repositioned(&self.graph[&to]) {
+            self.reshape_repositioned([from, to], motion, dec)?;
         }
         match self.source.geometry(from, dec) {
             Ok(Geometry::Curve(Curve::Trimmed(basis, ..))) if motion.angle != Rational::one() => {
@@ -1056,7 +1070,7 @@ impl Placing<'_> {
         if motion.scale != Rational::one()
             && let Some((kind, at, volume)) = field(&self.graph[&to], 1)
         {
-            let volume = self.resized(volume, &motion.scale, 0)?;
+            let volume = self.resized(volume, &motion.scale, false, 0)?;
             if let Some(value) = self.graph.get_mut(&to).and_then(|e| slot(e, &kind, at)) {
                 *value = Param::Ref(volume);
             }
@@ -1064,19 +1078,74 @@ impl Placing<'_> {
         Ok(())
     }
 
-    /// A copy of a view volume with its lengths and points multiplied.
+    /// Gives tessellated geometry with a frame of its own the image of the frame,
+    /// with x turned round in a mirror, and its points the new size and side in it.
+    fn reshape_repositioned(
+        &mut self,
+        [from, to]: [EntityId; 2],
+        motion: &Motion,
+        dec: &mut Decider,
+    ) -> Result<(), ImportRefusal> {
+        let mirrored = motion.mirrored();
+        let frame = self.source.graph[&from]
+            .parts
+            .iter()
+            .find_map(|(kind, args)| {
+                let at = args.iter().rposition(|v| tree::as_ref(v).is_some())?;
+                let frame = tree::as_ref(&args[at])?;
+                kind.starts_with(REPOSITIONED)
+                    .then(|| (kind.clone(), at, frame))
+            });
+        if mirrored && let Some((kind, at, frame)) = frame {
+            self.turn_frame([frame, to], (&kind, at), [1, -1], motion, dec)?;
+        }
+        if !mirrored && motion.scale == Rational::one() {
+            return Ok(());
+        }
+        let mut entity = self.graph[&to].clone();
+        for value in entity.parts.iter_mut().flat_map(|(_, args)| args) {
+            if let Param::List(items) = value {
+                for item in items {
+                    if let Param::Ref(id) = item {
+                        *id = self.resized(*id, &motion.scale, mirrored, 0)?;
+                    }
+                }
+            }
+        }
+        self.graph.insert(to, entity);
+        Ok(())
+    }
+
+    /// A copy of something in a frame of its own with its lengths multiplied, and
+    /// with x turned round in a `mirror`.
     fn resized(
         &mut self,
         id: EntityId,
         by: &Rational,
+        mirror: bool,
         depth: usize,
     ) -> Result<EntityId, ImportRefusal> {
         let Some(mut entity) = self.graph.get(&id).filter(|_| depth < 8).cloned() else {
-            return Err(malformed(id, "this view volume cannot be read"));
+            return Err(malformed(id, "this frame's contents cannot be read"));
         };
+        let turned = |numbers: &mut [Param], by: &Rational| {
+            for (axis, number) in numbers.iter_mut().enumerate() {
+                let value = &decode::number(number, id)? * by;
+                *number = real(&if mirror && axis == 0 { -&value } else { value });
+            }
+            Ok::<_, ImportRefusal>(())
+        };
+        let one = Rational::one();
+        if let Some((points, rows)) = table(&mut entity) {
+            for row in rows {
+                if let Param::List(numbers) = row {
+                    turned(numbers, if points { by } else { &one })?;
+                }
+            }
+        }
         let mut inner = BTreeMap::new();
         for used in all_references(&entity) {
-            inner.insert(used, self.resized(used, by, depth + 1)?);
+            inner.insert(used, self.resized(used, by, mirror, depth + 1)?);
         }
         for (kind, values) in &mut entity.parts {
             references(values, &mut |id| *id = inner[id]);
@@ -1085,9 +1154,7 @@ impl Placing<'_> {
                 "PLANAR_EXTENT" | "PLANAR_BOX" => &[0, 1, 2],
                 "CARTESIAN_POINT" => {
                     if let Some(Param::List(numbers)) = values.last_mut() {
-                        for number in numbers {
-                            *number = real(&(&decode::number(number, id)? * by));
-                        }
+                        turned(numbers, by)?;
                     }
                     &[]
                 }
@@ -1183,10 +1250,17 @@ impl Placing<'_> {
     /// placed it or were placed. One kept beside a body that moved would say the
     /// body is somewhere else, and OpenCASCADE takes it so. Contexts nothing uses
     /// any more are dropped.
-    fn settle(&mut self, items: &BTreeMap<EntityId, usize>, target: Option<EntityId>) {
+    fn settle(&mut self, items: &BTreeMap<EntityId, usize>, tree: &Tree, target: Option<EntityId>) {
         let source = self.source;
         let graph = &source.graph;
         let is = |item: &EntityId, kind| graph.get(item).is_some_and(|e| e.part(kind).is_some());
+        // The frames of a datum target or another feature are no placement.
+        let definitions = tree.definitions.values().map(|d| &d.representations);
+        let assembled: BTreeSet<EntityId> = definitions
+            .chain(tree.groups.values())
+            .flatten()
+            .copied()
+            .collect();
         let mut left = BTreeSet::new();
         let mut empty = Vec::new();
         for (&id, entity) in graph.iter() {
@@ -1195,7 +1269,8 @@ impl Placing<'_> {
             };
             let places = |item| is(item, AXES) || is(item, MAPPED);
             if !is_shape(entity)
-                || !(held.iter().any(|item| items.contains_key(item)) || held.iter().all(places))
+                || !(held.iter().any(|item| items.contains_key(item))
+                    || assembled.contains(&id) && held.iter().all(places))
             {
                 continue;
             }

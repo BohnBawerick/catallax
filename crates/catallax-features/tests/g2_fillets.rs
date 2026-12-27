@@ -1355,6 +1355,71 @@ fn bored_case(doc: &Value, name: &str) -> Arc<TolerantEvaluation> {
     result
 }
 
+/// Holds a bored body to the body before it less its bore, along lines in any
+/// direction through the bore and the body round it. The bore is 4 mm across
+/// about the upright line through (20, 8), from 1 mm under the body to 11 mm
+/// up. A bore of another depth, place or side differs along some line.
+fn bored_as(plain: &TolerantEvaluation, bored: &TolerantEvaluation, name: &str) {
+    use catallax_import::tolerant::edit::EditSolid;
+    let dec = &mut Decider::default();
+    let id = catallax_recipe::StepId::new("part").unwrap();
+    let [plain, bored] =
+        [plain, bored].map(|body| EditSolid::of_opened(body.opened(), &id, None, dec).unwrap());
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |low: f64, high: f64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        low + (high - low) * (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let lines: Vec<[[f64; 3]; 2]> = (0..300)
+        .map(|_| {
+            let at = [
+                20.0 + next(-5.0, 5.0),
+                8.0 + next(-5.0, 5.0),
+                next(-2.0, 12.0),
+            ];
+            let way = [next(-1.0, 1.0), next(-1.0, 1.0), next(-1.0, 1.0)];
+            let long = way.iter().map(|x| x * x).sum::<f64>().sqrt();
+            [at, way.map(|x| x / long)]
+        })
+        .collect();
+    let [before, after] = [&plain, &bored].map(|body| body.spans_inside(&lines, dec).unwrap());
+    let mut read = 0;
+    for (k, [p, d]) in lines.iter().enumerate() {
+        let (Some(before), Some(after)) = (&before[k], &after[k]) else {
+            continue;
+        };
+        read += 1;
+        // Clear of every boundary by a hundredth, where a side is certain.
+        let ends = || before.iter().chain(after).flatten();
+        for i in -150..=150 {
+            let t = 0.1 * f64::from(i);
+            let q: [f64; 3] = std::array::from_fn(|k| p[k] + t * d[k]);
+            let in_bore = (2.0 - (q[0] - 20.0).hypot(q[1] - 8.0))
+                .min(q[2] + 1.0)
+                .min(11.0 - q[2]);
+            if in_bore.abs() < 1e-2 || ends().any(|end| (end - t).abs() < 1e-2) {
+                continue;
+            }
+            let inside = |spans: &[[f64; 2]]| spans.iter().any(|s| s[0] < t && t < s[1]);
+            assert_eq!(
+                inside(after),
+                inside(before) && in_bore < 0.0,
+                "{name}: at {q:?}"
+            );
+        }
+    }
+    assert!(10 * read >= 9 * lines.len(), "{name}: {read} lines read");
+}
+
+/// The rolling bar with its bore beside it, where the bore takes nothing off.
+fn bar_beside_its_bore(name: &str) -> Arc<TolerantEvaluation> {
+    let mut doc = bar_corner(true, false, true);
+    doc["steps"][5]["pose"]["translation"][0] = json!("200");
+    bored_case(&doc, name)
+}
+
 /// The origins of the faces a step made.
 fn named(result: &TolerantEvaluation, step: &str) -> Vec<Vec<catallax_recipe::Origin>> {
     result
@@ -1920,9 +1985,7 @@ fn rolling_bar_at_a_tangent_wall() {
     exported_case(bar_corner(true, false, false), "rolling-bar", 1);
 
     // A tool beside the body takes nothing off it.
-    let mut doc = bar_corner(true, false, true);
-    doc["steps"][5]["pose"]["translation"][0] = json!("200");
-    let beside = bored_case(&doc, "rolling-bar-miss");
+    let beside = bar_beside_its_bore("rolling-bar-miss");
     assert!(named(&beside, "bore").is_empty());
 }
 
@@ -1930,6 +1993,9 @@ fn rolling_bar_at_a_tangent_wall() {
 fn rolling_bar_cut_outside_the_setback() {
     let bored = bored_case(&bar_corner(true, false, true), "rolling-bar-cut");
     assert_eq!(named(&bored, "bore").len(), 1);
+    // What the bore took off, and nothing else, against the body it missed.
+    let beside = bar_beside_its_bore("rolling-bar-beside");
+    bored_as(&beside, &bored, "rolling-bar-cut");
 }
 
 /// SolidDraft cuts a sketched circle as an extrusion. It takes off the same
@@ -1937,7 +2003,11 @@ fn rolling_bar_cut_outside_the_setback() {
 /// carries the extrusion's segment.
 #[test]
 fn an_extruded_circle_bores_the_rolling_bar_as_its_cylinder_does() {
-    for (z, distance) in [("-1", "12"), ("11", "-12")] {
+    let beside = bar_beside_its_bore("rolling-bar-unbored");
+    for (z, distance, name) in [
+        ("-1", "12", "rolling-bar-extruded-up"),
+        ("11", "-12", "rolling-bar-extruded-down"),
+    ] {
         let mut doc = bar_corner(true, false, true);
         let steps = doc["steps"].as_array_mut().unwrap();
         let drilled = steps.pop().unwrap();
@@ -1949,7 +2019,9 @@ fn an_extruded_circle_bores_the_rolling_bar_as_its_cylinder_does() {
             json!({"id":"bore","op":"extrude","profile":"circle","distance":distance}),
             drilled,
         ]);
-        let walls = named(&bored_case(&doc, "rolling-bar-extruded"), "bore");
+        let bored = bored_case(&doc, name);
+        bored_as(&beside, &bored, name);
+        let walls = named(&bored, "bore");
         assert_eq!(
             walls,
             [[catallax_recipe::Origin {

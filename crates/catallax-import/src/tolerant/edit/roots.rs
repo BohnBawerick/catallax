@@ -59,8 +59,10 @@ struct Reading {
 /// A signed distance changes no faster than the length of the path, so a
 /// stretch is clear when its ends are farther from the surface than its
 /// length reaches (Hart, "Sphere tracing", 1996, uses the same bound for a
-/// ray). The length is taken from above ([`longest`]): a speed read at a
-/// few points says nothing of a curve of high degree between them.
+/// ray). The length is taken from above, by a bound on the curve's speed
+/// ([`fastest`]) or on the length of its controls ([`longest`]): a speed
+/// read at a few points says nothing of a curve of high degree between
+/// them.
 /// What is left is halved until the distance is smooth over it, which the
 /// surface says ([`Surface::smooth_way`]), and the cubic through its ends, with
 /// their slopes, also gives its middle; the cubic then says where the distance
@@ -138,16 +140,24 @@ pub(crate) fn crossings_known_to(
             .collect(),
     };
     let ends: Vec<Reading> = starts.into_iter().map(&mut read).collect();
-    let mut stack: Vec<[Reading; 2]> = ends.windows(2).map(|w| [w[0], w[1]]).collect();
+    // Each stretch with the most its curve's speed is over it, where that
+    // is known once for all its parts.
+    let mut stack: Vec<([Reading; 2], Option<f64>)> = ends
+        .windows(2)
+        .map(|w| ([w[0], w[1]], fastest(curve, [w[0].t, w[1].t])))
+        .collect();
     stack.reverse();
     let mut flat: Vec<[f64; 2]> = Vec::new();
     let whole = range[1] - range[0];
-    while let Some([a, b]) = stack.pop() {
+    while let Some(([a, b], fast)) = stack.pop() {
         dec.charge_work(1)?;
         let m = read(0.5 * (a.t + b.t));
         let step = b.t - a.t;
         // The length of each half, from above, and of the longer.
-        let halves = [longest(curve, [a.t, m.t]), longest(curve, [m.t, b.t])];
+        let halves = match fast {
+            Some(fast) => [0.5 * step * fast; 2],
+            None => [longest(curve, [a.t, m.t]), longest(curve, [m.t, b.t])],
+        };
         let half = halves[0].max(halves[1]);
         // The sign says nothing here: past the border of a surface, and in its
         // tangent plane there, it is no more than rounding.
@@ -265,8 +275,8 @@ pub(crate) fn crossings_known_to(
             hits.extend(changed);
             continue;
         }
-        stack.push([m, b]);
-        stack.push([a, m]);
+        stack.push(([m, b], fast));
+        stack.push(([a, m], fast));
     }
     for [from, to] in flat {
         // A stretch that keeps near the surface may still go through it, as
@@ -304,6 +314,42 @@ pub(crate) fn crossings_known_to(
         same
     });
     Ok(hits)
+}
+
+/// The most the speed of a curve is over a part of it, from above, which
+/// bounds the length of every piece of the part by its span of the parameter.
+///
+/// A line's speed is one value. A circle or an ellipse is never faster than
+/// its longer half axis, and a hyperbola or a parabola is fastest at the end
+/// farther from its vertex. A spline without weights, between two of its
+/// knots, has a derivative that is a Bezier curve too, and stays in the hull
+/// of that curve's controls: the differences of its own, times its degree
+/// over the span. Past its ends a spline runs on straight at its end speed.
+/// "None" for a spline with weights, whose pieces are bounded one by one
+/// ([`longest`]).
+fn fastest(curve: &Curve, [low, high]: [f64; 2]) -> Option<f64> {
+    let ends = || norm(curve.at(low).1).max(norm(curve.at(high).1));
+    Some(match curve {
+        Curve::Line { d, .. } => norm(*d),
+        Curve::Ellipse { a, b, .. } => a.abs().max(b.abs()),
+        Curve::Hyperbola { .. } | Curve::Parabola { .. } => ends(),
+        Curve::Spline(s) => {
+            if s.weights.is_some() {
+                return None;
+            }
+            let [from, to] = s.domain();
+            let inside = [low.clamp(from, to), high.clamp(from, to)];
+            if inside[0] >= inside[1] {
+                return Some(ends());
+            }
+            let controls = s.piece(inside);
+            let steps = controls
+                .windows(2)
+                .map(|w| dist([w[0][0], w[0][1], w[0][2]], [w[1][0], w[1][1], w[1][2]]));
+            let hull = steps.fold(0.0, f64::max) * s.degree as f64 / (inside[1] - inside[0]);
+            hull.max(ends())
+        }
+    })
 }
 
 /// The length of a part of a curve, from above.
@@ -585,6 +631,7 @@ mod tests {
             })
             .sum();
         assert!(longest(&edge, [0.0, 1.0]) >= chords);
+        assert!(fastest(&edge, [0.0, 1.0]).unwrap() >= chords);
         assert!(longest(&edge, [0.25, 0.5]) + longest(&edge, [0.5, 1.0]) >= 0.75 * chords);
     }
 

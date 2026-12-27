@@ -208,13 +208,18 @@ impl<'a> Read<'a> {
     }
 
     /// Charges what was read of the faces' boundaries since the last time:
-    /// one unit for every 64 chords that a point or a path was held against.
+    /// one unit for every 256 chords that a point or a path was held against.
     /// Where a point is on a face is asked without a budget, and a face with
     /// many edges is read all round for every point, so this cost grows with
     /// the square of a part. Every search along a line pays it, and so does
     /// each step that asks without one.
+    ///
+    /// The rate is what a unit of work is worth elsewhere, by time: over the
+    /// steps of the public files a unit takes between a quarter of a
+    /// microsecond and three, and a chord a few nanoseconds. At 64 chords a
+    /// unit, a round on a long rim cost twice the work for the same time.
     pub fn charge(&self, dec: &mut Decider) -> Result<(), Refusal> {
-        const CHORDS: u64 = 64;
+        const CHORDS: u64 = 256;
         let order = std::sync::atomic::Ordering::Relaxed;
         let read = self.visits.swap(0, order);
         self.visits.fetch_add(read % CHORDS, order);

@@ -1306,6 +1306,8 @@ pub(super) fn check_body(
             let mut repeated = BTreeMap::<usize, usize>::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous = None;
+                // The last two places of the use before.
+                let mut arriving: Option<[[f64; 2]; 2]> = None;
                 if let Some(vertex) = boundary.vertex {
                     let target = vertices[vertex];
                     let projection = if let Some(plane) = &plane {
@@ -1411,6 +1413,8 @@ pub(super) fn check_body(
                     }
                     let pcurve = pcurve.or(file.map(FaceCopy::File));
                     let mut preserve_pcurve = pcurve.is_some() && gap_rule.is_some();
+                    // Whether the copy says where the use starts.
+                    let mut placed_by_copy = false;
                     // Stations whose search found no nearest point on the face.
                     let mut unproved = Unproved::default();
                     context.restarts.next_place();
@@ -1433,7 +1437,10 @@ pub(super) fn check_body(
                                 Some(curve) => {
                                     let sampled = curve.sample(curve_location.parameters[0], dec);
                                     let uv = match sampled {
-                                        Ok(uv) => placed(uv, sides, 0),
+                                        Ok(uv) => {
+                                            placed_by_copy = true;
+                                            placed(uv, sides, 0)
+                                        }
                                         Err(error) if super::super::native::control(&error) => {
                                             return Err(error);
                                         }
@@ -1483,27 +1490,27 @@ pub(super) fn check_body(
                         let mut pole_seed = false;
                         let seed = match (&surface, seed) {
                             (Some(surface), Some(seed)) => {
-                                pole_seed = station == 0
-                                    && previous.is_some()
-                                    && poles::collapsed(
-                                        surface,
-                                        [
-                                            previous.expect("previous trace").parameters,
+                                let over_a_pole = match arriving {
+                                    Some(arriving) if station == 0 && placed_by_copy => {
+                                        poles::turned_over(
+                                            surface,
+                                            arriving,
                                             seed.parameters,
-                                        ],
-                                        target,
-                                        body.options.initial_mm.to_f64_nearest(),
-                                        dec,
-                                    )?
-                                    .is_some();
-                                let parameters = if pole_seed {
-                                    seed.parameters
-                                } else {
+                                            leftwards,
+                                            target,
+                                            body.options.initial_mm.to_f64_nearest(),
+                                            dec,
+                                        )?
+                                    }
+                                    _ => None,
+                                };
+                                pole_seed = over_a_pole.is_some();
+                                let parameters = over_a_pole.unwrap_or_else(|| {
                                     surface.align_parameters(
                                         seed.parameters,
                                         previous.map(|value| value.parameters),
                                     )
-                                };
+                                });
                                 Some(match surface.location(parameters) {
                                     Ok(location) => location,
                                     Err(error) if super::super::native::control(&error) => {
@@ -1701,7 +1708,25 @@ pub(super) fn check_body(
                             fit_residual = fit_residual.max(curve_residual).max(vertex_residual);
                             sample_count += 1;
                         }
+                        // Without a copy that holds, only the trace itself says
+                        // by which angle the use leaves a pole.
+                        if !preserve_pcurve && let Some(arriving) = arriving {
+                            poles::turn_trace(
+                                surface,
+                                arriving,
+                                &mut samples,
+                                leftwards,
+                                vertices[endpoints[0]],
+                                body.options.initial_mm.to_f64_nearest(),
+                                dec,
+                            )?;
+                        }
                     }
+                    let [.., beside, end] = samples.as_slice() else {
+                        unreachable!("a use has its stations");
+                    };
+                    arriving = Some([beside.surface.parameters, end.surface.parameters]);
+                    previous = Some(end.surface);
                     // The stations do not see what the edge does between them.
                     let between = plain::between_stations(
                         reader,
@@ -1922,7 +1947,7 @@ pub(super) fn check_recorded_body(
     dec: &mut Decider,
 ) -> Result<TolerantCounts, Error> {
     context.stage = super::NativeStage::ManifoldIncidence;
-    let counts = manifold(body, dec)?;
+    let mut counts = manifold(body, dec)?;
     context.stage = super::NativeStage::CurveFit;
     let vertices = body
         .vertices
@@ -1991,6 +2016,8 @@ pub(super) fn check_recorded_body(
             let mut repeated = BTreeMap::<usize, usize>::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous: Option<NativeLocation> = None;
+                // The last two places of the use before.
+                let mut arriving: Option<[[f64; 2]; 2]> = None;
                 let leftwards = surface.as_ref().is_some_and(|surface| {
                     boundary.orientation == (face.same_sense != surface.faces_back())
                 });
@@ -2055,10 +2082,24 @@ pub(super) fn check_recorded_body(
                                         ));
                                     }
                                 }
-                                let aligned = surface.align_parameters(
-                                    written,
-                                    previous.map(|location| location.parameters),
-                                );
+                                let over_a_pole = match arriving {
+                                    Some(arriving) if station == 0 => poles::turned_over(
+                                        surface,
+                                        arriving,
+                                        written,
+                                        leftwards,
+                                        target,
+                                        body.options.initial_mm.to_f64_nearest(),
+                                        dec,
+                                    )?,
+                                    _ => None,
+                                };
+                                let aligned = over_a_pole.unwrap_or_else(|| {
+                                    surface.align_parameters(
+                                        written,
+                                        previous.map(|location| location.parameters),
+                                    )
+                                });
                                 match surface.location(aligned) {
                                     Ok(location) => location,
                                     Err(error) if super::super::native::control(&error) => {
@@ -2087,6 +2128,10 @@ pub(super) fn check_recorded_body(
                         });
                     }
                     sample_count += samples.len();
+                    let [.., beside, end] = samples.as_slice() else {
+                        unreachable!("a use has its stations");
+                    };
+                    arriving = Some([beside.surface.parameters, end.surface.parameters]);
                     evidence.native_trims.push(NativeTrim {
                         body: body.name.clone(),
                         face: face.name.clone(),
@@ -2167,6 +2212,7 @@ pub(super) fn check_recorded_body(
         ),
     });
     context.stage = super::NativeStage::PoleBoundary;
+    counts.edges += poles::insert(context, body, evidence, None, dec)?;
     body.maximum_attained_mm = tolerance_mm.clone();
     body.options.maximum_mm = body.options.maximum_mm.clone().max(tolerance_mm);
     Ok(counts)

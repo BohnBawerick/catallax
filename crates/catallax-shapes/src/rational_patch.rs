@@ -740,6 +740,15 @@ impl RationalPatch {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         dec.check_deadline()?;
+        // One test most often finds the projection of a patch of several spans.
+        if max_depth > 0
+            && !regular
+            && polynomial.is_none()
+            && carrier.span_indices().nth(1).is_some()
+            && let Some((projection, embedding)) = directions::whole(&carrier, dec)?
+        {
+            return Self::whole(carrier, projection, embedding, dec);
+        }
         let domain = carrier.domain().map(|bounds| bounds.map(Clone::clone));
         let widths = domain.each_ref().map(|[lo, hi]| hi - lo);
         let knots = carrier.knots();
@@ -860,7 +869,37 @@ impl RationalPatch {
         let mut workspace =
             (polynomial.is_none() && projected.is_none()).then(|| carrier.span_workspace());
         let mut visited = 0usize;
+        let mut sampled = false;
+        // A polynomial patch of several spans that one test did not prove is
+        // covered from its control differences. Boxes round its derivatives
+        // are wider and cost a hundred times as much.
+        let mut settled: Option<(Vec<ProjectionCell>, Rational)> = None;
+        if max_depth > 0 && polynomial.is_none() && projected.is_none() && spans.len() > 1 {
+            let refused =
+                || unproven("the centre-tangent projection folds the patch or turns it over");
+            sampled = true;
+            if directions::fails_at_a_point(&carrier, &projection, false, dec)? {
+                return Err(refused());
+            }
+            match directions::covered(&carrier, &projection, dec)? {
+                directions::Covered::By(cells) => {
+                    let lower = cells.iter().map(|(_, lower)| lower.clone()).min();
+                    let cells = cells
+                        .into_iter()
+                        .map(|(domain, lower)| ProjectionCell { domain, lower })
+                        .collect();
+                    settled = Some((cells, lower.expect("a patch has a cell")));
+                }
+                directions::Covered::Not => return Err(refused()),
+                directions::Covered::Unread => {}
+            }
+        }
         let mut lower: Option<Rational> = None;
+        if let Some((cells, least)) = settled {
+            pending.clear();
+            cover = cells;
+            lower = Some(least);
+        }
         while let Some((indices, cell, depth)) = pending.pop() {
             dec.check_deadline()?;
             visited += 1;
@@ -912,6 +951,19 @@ impl RationalPatch {
                     pending.clear();
                     break;
                 }
+                if max_depth > 0
+                    && !std::mem::replace(&mut sampled, true)
+                    && directions::fails_at_a_point(
+                        &carrier,
+                        &projection,
+                        projected.is_some(),
+                        dec,
+                    )?
+                {
+                    return Err(unproven(
+                        "the centre-tangent projection folds the patch or turns it over",
+                    ));
+                }
                 if depth == max_depth {
                     return Err(unproven(
                         "no positive whole-domain projected Jacobian bound was proved",
@@ -939,6 +991,45 @@ impl RationalPatch {
                 hull: OnceLock::new(),
             }),
         })
+    }
+
+    /// A patch that one test proves over its whole domain.
+    fn whole(
+        carrier: BSplineSurface,
+        projection: [Vector3; 2],
+        embedding: Embedding,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let domain = carrier.domain().map(|bounds| bounds.map(Clone::clone));
+        let creased = (0..2).any(|axis| {
+            let (degree, knots) = (carrier.degrees()[axis], carrier.knots()[axis]);
+            knots[degree + 1..carrier.control_count()[axis]]
+                .windows(degree)
+                .any(|run| run[0] == run[degree - 1])
+        });
+        let patch = Self {
+            data: Arc::new(Data {
+                origin: None,
+                carrier: carrier.into(),
+                domain: domain.clone(),
+                widths: domain.each_ref().map(|[lo, hi]| hi - lo),
+                spans: Late::new(),
+                projection,
+                cover: Arc::from([ProjectionCell {
+                    domain,
+                    lower: embedding.lower().clone(),
+                }]),
+                embedding,
+                beziers: OnceLock::new(),
+                ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
+                hull: OnceLock::new(),
+            }),
+        };
+        if creased {
+            join::check(patch.carrier(), patch.spans(), dec)?;
+        }
+        Ok(patch)
     }
 
     pub(crate) fn restricted(&self, bounds: Domain, dec: &Decider) -> Result<Self, Refusal> {
@@ -1082,16 +1173,30 @@ impl RationalPatch {
 
     /// The polynomials of each knot span.
     fn spans(&self) -> &[Span] {
-        self.data.spans.get_or_write(|| match self.origin() {
-            Origin::Cell { source, span } => vec![Span::new(
+        const WRITTEN: &str = "a chart is a part of a span of its source";
+        self.data.spans.get_or_write(|| match &self.data.origin {
+            Some(Origin::Cell { source, span }) => vec![Span::new(
                 *span,
                 self.data.domain.clone(),
                 source
                     .span_polynomials(*span, &Decider::default())
-                    .expect("a chart is a part of a span of its source"),
+                    .expect(WRITTEN),
             )],
-            Origin::Moved { from, map } => {
+            Some(Origin::Moved { from, map }) => {
                 from.spans().iter().map(|span| span.mapped(map)).collect()
+            }
+            None => {
+                let (carrier, knots) = (self.carrier(), self.carrier().knots());
+                carrier
+                    .span_indices()
+                    .map(|span| {
+                        let domain = std::array::from_fn(|axis| {
+                            [0, 1].map(|i| knots[axis][span[axis] + i].clone())
+                        });
+                        let polynomials = carrier.span_polynomials(span, &Decider::default());
+                        Span::new(span, domain, polynomials.expect(WRITTEN))
+                    })
+                    .collect()
             }
         })
     }

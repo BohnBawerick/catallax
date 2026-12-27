@@ -15,6 +15,7 @@ pub mod curve_offset;
 pub mod distance;
 mod float_vector;
 pub mod form;
+mod hulls;
 mod independent;
 mod intent;
 mod isometry;

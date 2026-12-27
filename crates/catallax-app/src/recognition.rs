@@ -25,8 +25,8 @@
 //!   slot's end and the ring round a boss each fail one of these. A hollow
 //!   sealed inside the material has no way in, and nothing in it is a hole.
 //! - Walls of one size on one axis are **one hole** where a groove or another
-//!   hole cuts it: their facing ends are open, nothing closes the way between,
-//!   and the cut is less than half as long as the wall on its two sides. The
+//!   hole cuts it: their facing ends open into one cut, nothing closes the way
+//!   between, and the cut is less than half as long as the wall on its two sides. The
 //!   two walls of a tube stay two holes.
 //!
 //! This is a reading in binary64, not a proof. Two walls are one, and two axes
@@ -342,6 +342,9 @@ struct Reader<'a, F> {
     uses: Vec<Vec<(usize, usize)>>,
     /// The normal of each flat face.
     flat: Vec<Option<Xyz>>,
+    /// For each face, the lining it belongs to: faces joined at edges that are
+    /// no outside corner. All sides of one cut are in one.
+    linings: Vec<usize>,
     /// The box round each face's border.
     boxes: Vec<[Xyz; 2]>,
     /// How faces lie about axes already asked for, each with one wall on it.
@@ -377,6 +380,7 @@ impl<'a, F> Reader<'a, F> {
             skin,
             uses,
             flat: Vec::new(),
+            linings: Vec::new(),
             boxes: Vec::new(),
             axes: RefCell::default(),
             needed: RefCell::default(),
@@ -390,6 +394,7 @@ impl<'a, F> Reader<'a, F> {
                     .then_some(normal)
             })
             .collect();
+        reader.linings = reader.lined();
         reader.boxes = (0..skin.faces.len())
             .map(|face| {
                 let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
@@ -429,6 +434,50 @@ impl<'a, F> Reader<'a, F> {
                 .copied()
                 .zip(usage.normals.iter().copied())
         })
+    }
+
+    /// Numbers the linings of the body.
+    fn lined(&self) -> Vec<usize> {
+        let mut linings = vec![usize::MAX; self.skin.faces.len()];
+        for first in 0..linings.len() {
+            if linings[first] != usize::MAX {
+                continue;
+            }
+            linings[first] = first;
+            let mut stack = vec![first];
+            while let Some(face) = stack.pop() {
+                for edge in self.edges(face) {
+                    for &(next, _) in &self.uses[edge] {
+                        if linings[next] == usize::MAX && !self.is_corner(edge, face, next) {
+                            linings[next] = first;
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        linings
+    }
+
+    /// Whether two faces meet in an outside corner at the middle of an edge.
+    fn is_corner(&self, edge: usize, face: usize, next: usize) -> bool {
+        let chord = (self.skin.edges[edge].len() - 1) / 2;
+        let normal = self.normal((edge, chord), face);
+        let ahead = self.ahead(edge, next);
+        normal
+            .zip(ahead)
+            .is_some_and(|(normal, ahead)| dot(normal, ahead) < -STRAIGHT_ON)
+    }
+
+    /// The way a face goes from the middle of one of its edges.
+    fn ahead(&self, edge: usize, face: usize) -> Option<Xyz> {
+        let points = &self.skin.edges[edge];
+        let chord = (points.len() - 1) / 2;
+        let (_, usage) = self.uses[edge].iter().find(|(of, _)| *of == face)?;
+        let forward = self.skin.faces[face].uses[*usage].forward;
+        let run = unit(sub(points[chord + 1], points[chord]));
+        let normal = self.normal((edge, chord), face)?;
+        Some(scale(cross(normal, run), if forward { 1.0 } else { -1.0 }))
     }
 
     /// How a face lies about a wall's axis, as the wall counts along it.
@@ -703,17 +752,9 @@ impl<'a, F> Reader<'a, F> {
     /// one straight out, minus one straight in.
     fn lead(&self, wall: &Wall, edge: usize, face: usize) -> f64 {
         let points = &self.skin.edges[edge];
-        let chord = (points.len() - 1) / 2;
-        let forward = self.uses[edge]
-            .iter()
-            .find(|(of, _)| *of == face)
-            .is_some_and(|(_, usage)| self.skin.faces[face].uses[*usage].forward);
-        let run = unit(sub(points[chord + 1], points[chord]));
-        let Some(normal) = self.normal((edge, chord), face) else {
-            return 0.0;
-        };
-        let ahead = scale(cross(normal, run), if forward { 1.0 } else { -1.0 });
-        dot(ahead, unit(wall.split(points[chord]).1))
+        let middle = points[(points.len() - 1) / 2];
+        let ahead = self.ahead(edge, face);
+        ahead.map_or(0.0, |ahead| dot(ahead, unit(wall.split(middle).1)))
     }
 
     /// Whether every gap in a wall widens it, as a keyway does. Where one leads
@@ -815,14 +856,19 @@ impl<'a, F> Reader<'a, F> {
         !flank && (round.ends(Past::Closed).next().is_none() || steep < 1.0 - PARALLEL)
     }
 
-    /// Whether a face crosses a wall's axis between two places along it.
+    /// Whether a flat or round face crosses a wall's axis between two places
+    /// along it.
     ///
     /// A line crosses a face as often, counting its sides apart, as the face's
-    /// border goes round the line. So the border says it for any surface.
+    /// border goes round the line. Where it does follows from the surface.
     fn is_barred(&self, wall: &Wall, [from, to]: [f64; 2]) -> bool {
         let (x, y) = across_of(wall.axis);
         let ends = [from, to].map(|along| add(wall.point, scale(wall.axis, along)));
         (0..self.skin.faces.len()).any(|face| {
+            let places = self.crossings(wall, face);
+            if !places.into_iter().flatten().any(|at| from < at && at < to) {
+                return false;
+            }
             let [low, high] = self.boxes[face];
             // A face can bulge past its border.
             let slack = 0.5 * norm(sub(high, low));
@@ -833,31 +879,44 @@ impl<'a, F> Reader<'a, F> {
                 return false;
             }
             let mut turns = 0.0;
-            let mut reach = [f64::INFINITY, f64::NEG_INFINITY];
             for usage in &self.skin.faces[face].uses {
                 let way = if usage.forward { 1.0 } else { -1.0 };
-                let places = self.skin.edges[usage.edge].iter().map(|point| {
-                    let (along, off) = wall.split(*point);
-                    (along, libm::atan2(dot(off, y), dot(off, x)))
-                });
-                let places: Vec<(f64, f64)> = places.collect();
-                for pair in places.windows(2) {
-                    let sweep = pair[1].1 - pair[0].1;
-                    turns += way * (sweep - libm::round(sweep / TAU) * TAU);
-                }
-                for (along, _) in places {
-                    reach = [reach[0].min(along), reach[1].max(along)];
+                for pair in self.skin.edges[usage.edge].windows(2) {
+                    let [a, b] = [pair[0], pair[1]].map(|point| {
+                        let off = wall.split(point).1;
+                        libm::atan2(dot(off, y), dot(off, x))
+                    });
+                    turns += way * (b - a - libm::round((b - a) / TAU) * TAU);
                 }
             }
-            if turns.abs() < 0.5 * TAU {
-                return false;
-            }
-            if let Some((point, normal)) = self.plane(face) {
-                let along = dot(normal, sub(point, wall.point)) / dot(normal, wall.axis);
-                reach = [along, along];
-            }
-            reach[0] < to && reach[1] > from
+            turns.abs() > 0.5 * TAU
         })
+    }
+
+    /// Where a wall's axis meets the plane, cylinder or cone a face lies on, as
+    /// far as that is known.
+    fn crossings(&self, wall: &Wall, face: usize) -> [Option<f64>; 2] {
+        if let Some((point, normal)) = self.plane(face) {
+            let square = dot(normal, wall.axis);
+            let along = dot(normal, sub(point, wall.point)) / square;
+            return [(square.abs() > PARALLEL).then_some(along), None];
+        }
+        let Some(other) = &self.skin.faces[face].wall else {
+            return [None; 2];
+        };
+        // With t along the axis, off + t across is as long as r + t g.
+        let (along, off) = other.split(wall.point);
+        let gain = dot(wall.axis, other.axis);
+        let across = sub(wall.axis, scale(other.axis, gain));
+        let (r, g) = (other.radius_at(along), other.slope * gain);
+        let a = dot(across, across) - g * g;
+        let b = dot(off, across) - r * g;
+        let c = dot(off, off) - r * r;
+        let square = b * b - a * c;
+        if square < 0.0 || a.abs() < PARALLEL * PARALLEL {
+            return [None; 2];
+        }
+        [-1.0, 1.0].map(|way| Some((-b + way * libm::sqrt(square)) / a))
     }
 
     /// The faces a hole comes out on past its countersinks, rounded rims and
@@ -1019,6 +1078,10 @@ impl<'a, F> Reader<'a, F> {
                 near.past == Past::Open
                     && far.past == Past::Open
                     && shell(holes[a.1]) == shell(holes[b.1])
+                    && near.out.iter().any(|a| {
+                        let lining = |face: &usize| self.linings[*face];
+                        far.out.iter().any(|b| lining(a) == lining(b))
+                    })
                     && 2.0 * (to - from) < (from - start) + (end - to)
                     && !self.is_barred(lead, [from, to])
             };

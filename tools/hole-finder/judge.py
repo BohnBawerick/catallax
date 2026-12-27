@@ -49,6 +49,7 @@ from OCP.gp import gp_Cone, gp_Cylinder, gp_Pnt
 
 # Builds of the bindings name the static casts differently.
 AS_EDGE = getattr(TopoDS, 'Edge_s', None) or TopoDS.Edge
+AS_SOLID = getattr(TopoDS, 'Solid_s', None) or TopoDS.Solid
 AS_FACE = getattr(TopoDS, 'Face_s', None) or TopoDS.Face
 OUTER = getattr(BRepClass3d, 'OuterShell_s', None) or BRepClass3d.OuterShell
 IS_POINT = getattr(BRep_Tool, 'Degenerated_s', None) or BRep_Tool.Degenerated
@@ -148,7 +149,7 @@ def reach(face, point, axis):
 def places(solid):
     """Where to look: each axis and radius with the stretches of its faces."""
     walls = []
-    for face in explore(OUTER(solid), TopAbs_FACE):
+    for face in explore(OUTER(AS_SOLID(solid)), TopAbs_FACE):
         found = round_face(AS_FACE(face))
         if not found:
             continue

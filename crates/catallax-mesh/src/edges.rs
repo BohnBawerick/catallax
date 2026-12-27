@@ -997,7 +997,7 @@ fn sample_edges(
         leaves: BTreeMap::new(),
         owners: Owners::new(),
     };
-    for (&face, _) in charts {
+    for &face in charts.keys() {
         for &boundary in &model.face(face).loops {
             if let Loop::Vertex(vertex) = model.loop_(boundary) {
                 result.vertex(model, *vertex, options, dec)?;

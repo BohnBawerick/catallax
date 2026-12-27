@@ -193,7 +193,7 @@ fn from_box(b: &Bounds, p: V) -> f64 {
 /// A cubic through the points of a function, halved until it follows it.
 fn fitted(of: &dyn Fn(f64) -> V, stops: &[f64], tol: f64) -> Result<Curve, Refusal> {
     let lift = |t: f64| Some(of(t));
-    fit::<3>(&lift, stops, tol, 8)
+    fit::<3>(&lift, stops, tol, 16)
         .map(Curve::Spline)
         .ok_or_else(|| refuse("tolerant.geometry", "a moved edge could not be followed"))
 }
@@ -270,18 +270,72 @@ fn fit<const D: usize>(
     None
 }
 
-fn stops(curve: &Curve, range: [f64; 2]) -> Vec<f64> {
-    match curve {
-        Curve::Spline(s) => s.breaks(range),
+/// Where what is made from an edge and its faces may bend at a point: the
+/// knots of the edge, and where it crosses a knot line at which a face's normal
+/// turns with no even speed.
+fn stops(e: &Edge, faces: &[&Face]) -> Vec<f64> {
+    let [low, high] = e.range;
+    let mut out = match &*e.curve {
+        Curve::Spline(s) => s.breaks(e.range),
         _ => (0..=4)
-            .map(|k| range[0] + (range[1] - range[0]) * f64::from(k) / 4.0)
+            .map(|k| low + (high - low) * f64::from(k) / 4.0)
             .collect(),
+    };
+    for face in faces {
+        let Surface::Patch(p) = &*face.surface else {
+            continue;
+        };
+        let domain = p.domain();
+        let lines: Vec<(usize, f64)> = (0..2)
+            .flat_map(|i| {
+                let knots = &p.knots[i];
+                let inner = knots.iter().enumerate().filter(move |(k, t)| {
+                    **t > domain[i][0] && **t < domain[i][1] && (*k == 0 || knots[k - 1] < **t)
+                });
+                inner.filter_map(move |(k, t)| {
+                    let times = knots[k..].iter().take_while(|s| *s <= t).count();
+                    (times + 1 >= p.degree[i]).then_some((i, *t))
+                })
+            })
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let foot = |t: f64, seed| face.surface.foot_on(e.curve.point(t), seed, e.tol).uv;
+        let mut before: Option<(f64, [f64; 2])> = None;
+        for t in e.curve.samples(e.range) {
+            let uv = foot(t, before.map(|b| b.1));
+            if let Some((from, was)) = before {
+                for &(i, line) in &lines {
+                    if (was[i] - line) * (uv[i] - line) >= 0.0 {
+                        continue;
+                    }
+                    let (mut a, mut b) = (from, t);
+                    for _ in 0..50 {
+                        let m = 0.5 * (a + b);
+                        if (foot(m, Some(was))[i] - line) * (was[i] - line) > 0.0 {
+                            a = m;
+                        } else {
+                            b = m;
+                        }
+                    }
+                    out.push(0.5 * (a + b));
+                }
+            }
+            before = Some((t, uv));
+        }
     }
+    out.sort_by(f64::total_cmp);
+    let near = 1e-6 * (high - low);
+    out.dedup_by(|b, a| *b - *a <= near);
+    // The end itself, where a crossing beside it stood for it.
+    *out.last_mut().expect("the ends of a range") = high;
+    out
 }
 
 /// The curve of an edge with each point moved, at the edge's own parameters:
 /// the same kind of curve where it is one.
-fn shifted(e: &Edge, by: &dyn Fn(f64) -> V) -> Result<Curve, Refusal> {
+fn shifted(e: &Edge, faces: &[&Face], by: &dyn Fn(f64) -> V) -> Result<Curve, Refusal> {
     let [low, high] = e.range;
     let some: Vec<f64> = (0..=8)
         .map(|k| low + (high - low) * f64::from(k) / 8.0)
@@ -315,7 +369,7 @@ fn shifted(e: &Edge, by: &dyn Fn(f64) -> V) -> Result<Curve, Refusal> {
         }
     }
     let of = |t: f64| add(e.curve.point(t), by(t));
-    fitted(&of, &stops(&e.curve, e.range), FIT)
+    fitted(&of, &stops(e, faces), FIT)
 }
 
 /// What two faces do at an edge between them when they are moved.
@@ -653,7 +707,9 @@ impl Level<'_> {
             pair.0 >= moved || build.apart.contains(&pair)
         };
         let xa = arrange(&sheets, &apart, &mut keep, dec); // XPROBE
-        if let Err(e) = &xa { eprintln!("XPROBE arrange {:?} {e:?}", xp.elapsed()); } // XPROBE
+        if let Err(e) = &xa {
+            eprintln!("XPROBE arrange {:?} {e:?}", xp.elapsed());
+        } // XPROBE
         let Some((level, sources)) = xa? else {
             return Err(self.none_left(&kept, dec)?);
         };
@@ -1331,7 +1387,7 @@ impl Build<'_> {
     fn moved_edge(&self, edge: usize, face: usize) -> Result<Curve, Refusal> {
         let e = &self.read.solid.edges[edge];
         let f = &self.read.solid.faces[face];
-        shifted(e, &|t| mul(outward(f, e.curve.point(t)), self.by))
+        shifted(e, &[f], &|t| mul(outward(f, e.curve.point(t)), self.by))
     }
 
     /// A ball about a point, inside a boundary.
@@ -1601,13 +1657,18 @@ impl Build<'_> {
                         out[15] = w;
                         Some(out)
                     };
-                    let rows =
-                        fit::<16>(&row, &stops(&e.curve, e.range), FIT, 8).ok_or_else(|| {
-                            refuse(
-                                "tolerant.geometry",
-                                "a pipe about an edge could not be followed",
-                            )
-                        })?;
+                    let rows = fit::<16>(
+                        &row,
+                        &stops(e, &[&solid.faces[a], &solid.faces[b]]),
+                        FIT,
+                        16,
+                    )
+                    .ok_or_else(|| {
+                        refuse(
+                            "tolerant.geometry",
+                            "a pipe about an edge could not be followed",
+                        )
+                    })?;
                     let of = |c: &[f64; 16]| -> Vec<V> {
                         (0..5)
                             .map(|k| {
@@ -1664,7 +1725,9 @@ impl Build<'_> {
             (Some((true, _)), _) => None,
             (_, None) => Some(self.rail(edge, b, lives)?),
             (_, Some(_)) => {
-                let curve = shifted(e, &|t| mul(spoke(t, 1.0).unwrap_or([0.0; 3]), r))?;
+                let curve = shifted(e, &[&solid.faces[a]], &|t| {
+                    mul(spoke(t, 1.0).unwrap_or([0.0; 3]), r)
+                })?;
                 let ends = [0, 1].map(|k| {
                     let p = curve.point(e.range[k]);
                     self.outer_corner(e.ends[k], p)
@@ -1894,7 +1957,7 @@ impl Build<'_> {
                         let p = e.curve.point(t);
                         sub(onto(along(p, out(p), margin)), p)
                     };
-                    let curve = shifted(&e, &by)?;
+                    let curve = shifted(&e, &[], &by)?;
                     let ways = e.range.map(|t| out(e.curve.point(t)));
                     let mut ends = [0; 2];
                     for k in 0..2 {

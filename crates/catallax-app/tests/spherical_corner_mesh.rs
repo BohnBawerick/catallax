@@ -971,18 +971,19 @@ fn sphere_split_along_a_long_arc(model: &mut Model) -> BodyId {
 
 /// Captured from main 96ef134 before the convex corner admission.
 const NEIGHBOUR_BASELINE: &[(&str, &str)] = &[
-    // Ordered chart insertion recomputes the complement aspect-ratio bound.
+    // Captured again when every face with an angle limit, not only a convex
+    // corner, began to keep grid points away from its border chords.
     (
         "complement certified",
-        "mesh 623fd7f364c29cd9 obj 4c0192c904056c49",
+        "mesh a14be670b1358e97 obj fd65ae0a5218200c",
     ),
     (
         "concave certified",
-        "mesh 23363c3ee6b53ccc obj 75b53058bc18948a",
+        "mesh 80c447949f9871c7 obj 8cac620f1586cd87",
     ),
     (
         "long arc certified",
-        "mesh 6a4f2ca239db69d4 obj a44477bcfff123e9",
+        "mesh 9043c27b9d92438c obj 08f93a1983dcd364",
     ),
 ];
 

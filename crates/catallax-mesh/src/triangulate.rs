@@ -458,11 +458,24 @@ impl FaceBuilder<'_, '_> {
             cdt.insert(corner)
                 .map_err(|error| failure(format!("chart frame insertion: {error}")))?;
         }
-        let handles = nodes
-            .into_iter()
-            .map(|node| cdt.insert(node))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| failure(format!("chart vertex insertion: {error}")))?;
+        // Points come in rows. One after the next, each would be joined to the
+        // whole row before it, so every other point of those left goes first,
+        // from far apart to neighbours.
+        let mut handles = vec![FixedVertexHandle::from_index(0); nodes.len()];
+        let mut stride = nodes.len().next_power_of_two();
+        while stride > 0 {
+            let first = if stride == nodes.len().next_power_of_two() {
+                0
+            } else {
+                stride
+            };
+            for index in (first..nodes.len()).step_by((2 * stride).max(1)) {
+                handles[index] = cdt
+                    .insert(nodes[index])
+                    .map_err(|error| failure(format!("chart vertex insertion: {error}")))?;
+            }
+            stride /= 2;
+        }
         let constraints = (self.interior_left.iter().map(|&(a, b)| ([a, b], false)))
             .chain(self.collar_edges.iter().map(|&pair| (pair, true)));
         let mut interior_left = BTreeSet::new();
@@ -1012,8 +1025,15 @@ impl FaceBuilder<'_, '_> {
         Ok(true)
     }
 
-    /// The same rule for a lattice of columns and rows, sorted, which the
-    /// triangulation sees through `stretch`.
+    /// Points of a lattice too near a border chord: strictly inside its diametral
+    /// disk, or nearer to one of its ends than a quarter of its length. Columns
+    /// and rows are sorted, and the triangulation sees them through `stretch`.
+    ///
+    /// A seed there leaves a thin facet on a shared chord. However finely the
+    /// chord were split, the facet would keep the height the lattice happened
+    /// to give it. This is Ruppert's rule for points that encroach a segment.
+    /// The floating test selects seeds and proves nothing: `finish` still
+    /// certifies every facet.
     fn encroached_lattice(
         &self,
         columns: &[f64],
@@ -1026,63 +1046,23 @@ impl FaceBuilder<'_, '_> {
                 continue;
             }
             let [a, b] = edge.positions();
-            let radius = ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt() * 0.5;
+            let radius = libm::hypot(a.x - b.x, a.y - b.y) * 0.5;
             let [x, y] = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
-            let first = columns.partition_point(|u| *u < x - radius);
-            for &u in columns[first..].iter().take_while(|u| **u <= x + radius) {
-                let low = rows.partition_point(|v| *v * self.stretch < y - radius);
+            let (reach, clear) = (radius * 1.5, radius * radius * 0.25);
+            let first = columns.partition_point(|u| *u < x - reach);
+            for &u in columns[first..].iter().take_while(|u| **u <= x + reach) {
+                let low = rows.partition_point(|v| *v * self.stretch < y - reach);
                 for &v in rows[low..]
                     .iter()
-                    .take_while(|v| **v * self.stretch <= y + radius)
+                    .take_while(|v| **v * self.stretch <= y + reach)
                 {
                     let at = v * self.stretch;
-                    if (u - a.x) * (u - b.x) + (at - a.y) * (at - b.y) < 0.0 {
-                        protected.insert(key([u, v]));
-                    }
-                }
-            }
-        }
-        Ok(protected)
-    }
-
-    /// Grid points strictly inside a boundary segment's diametral disk. A seed
-    /// there leaves a thin facet on a fixed chord, and centroid refinement only
-    /// flattens that facet further from the surface normal. The floating test
-    /// selects seeds and proves nothing: `finish` still certifies every facet.
-    fn encroaching_seeds(
-        &self,
-        ranges: [(i64, i64); 2],
-        counts: [usize; 2],
-        parameter: impl Fn(usize, i64) -> f64,
-    ) -> Result<BTreeSet<[u64; 2]>, Refusal> {
-        let mut protected = BTreeSet::new();
-        for edge in self.cdt.undirected_edges() {
-            self.dec.check_deadline()?;
-            if !edge.is_constraint_edge() {
-                continue;
-            }
-            let [a, b] = edge.positions();
-            let radius = ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt() * 0.5;
-            let centers = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
-            // One index of padding absorbs the rounding of this mapping.
-            let spans: [(i64, i64); 2] = std::array::from_fn(|i| {
-                let [start, end] = self.bounds[i];
-                let scale = counts[i] as f64 / (end - start);
-                let stretch = if i == 0 { 1.0 } else { self.stretch };
-                let first = libm::floor(((centers[i] - radius) / stretch - start) * scale) as i64;
-                let last = libm::ceil(((centers[i] + radius) / stretch - start) * scale) as i64;
-                (
-                    first.saturating_sub(1).max(ranges[i].0),
-                    last.saturating_add(1).min(ranges[i].1),
-                )
-            });
-            for i in spans[0].0..=spans[0].1 {
-                let u = parameter(0, i);
-                for j in spans[1].0..=spans[1].1 {
-                    self.dec.check_deadline()?;
-                    let v = parameter(1, j);
-                    let at = v * self.stretch;
-                    if (u - a.x) * (u - b.x) + (at - a.y) * (at - b.y) < 0.0 {
+                    let [from, to] = [a, b].map(|end| [u - end.x, at - end.y]);
+                    let square = |d: [f64; 2]| d[0] * d[0] + d[1] * d[1];
+                    if from[0] * to[0] + from[1] * to[1] < 0.0
+                        || square(from) < clear
+                        || square(to) < clear
+                    {
                         protected.insert(key([u, v]));
                     }
                 }
@@ -1472,8 +1452,7 @@ impl FaceBuilder<'_, '_> {
             && !align_rails
             && !ruled
             && self.band.is_none()
-            && self.collapsed_station.is_none()
-            && !self.chart.great_circle_sector;
+            && self.collapsed_station.is_none();
         let margin: [i64; 2] = std::array::from_fn(|i| {
             let full = counts[i] as i64;
             if partial {
@@ -1508,24 +1487,28 @@ impl FaceBuilder<'_, '_> {
         }
         let bounds = self.bounds;
         let parameter = move |dimension: usize, index: i64| {
+            if index == counts[dimension] as i64 {
+                return bounds[dimension][1];
+            }
             bounds[dimension][0] + widths[dimension] * index as f64 / counts[dimension] as f64
         };
-        let protected = if self.chart.great_circle_sector {
-            self.encroaching_seeds(ranges, counts, parameter)?
-        } else if ruled && align_rails {
+        let columns: Vec<_> = if align_rails {
+            rail_u
+        } else {
+            (ranges[0].0..=ranges[0].1)
+                .map(|i| parameter(0, i))
+                .collect()
+        };
+        let protected = if angular_step.is_some() || ruled && align_rails {
             let rows: Vec<_> = (ranges[1].0..=ranges[1].1)
                 .map(|j| parameter(1, j))
                 .collect();
-            self.encroached_lattice(&rail_u, &rows)?
+            self.encroached_lattice(&columns, &rows)?
         } else {
             BTreeSet::new()
         };
-        let parameters_u = (ranges[0].0..=ranges[0].1)
-            .take(if align_rails { 0 } else { usize::MAX })
-            .map(|i| parameter(0, i))
-            .chain(rail_u);
         let mut queued = None;
-        for u in parameters_u {
+        for u in columns {
             for j in ranges[1].0..=ranges[1].1 {
                 // Align interior rows with shared rails. A staggered major-circle
                 // chord can dominate a thin tube's minor-direction tangent, and
@@ -1606,6 +1589,16 @@ impl FaceBuilder<'_, '_> {
                 + (bounds[dimension][1] - bounds[dimension][0]) * index as f64
                     / seeds.counts[dimension] as f64
         };
+        let lines = [0, 1].map(|axis| -> Vec<_> {
+            (new[axis].0..=new[axis].1)
+                .map(|index| parameter(axis, index))
+                .collect()
+        });
+        let protected = if self.options.angular_deviation.is_some() {
+            self.encroached_lattice(&lines[0], &lines[1])?
+        } else {
+            BTreeSet::new()
+        };
         for i in new[0].0..=new[0].1 {
             for j in new[1].0..=new[1].1 {
                 if (old[0].0..=old[0].1).contains(&i) && (old[1].0..=old[1].1).contains(&j) {
@@ -1613,7 +1606,7 @@ impl FaceBuilder<'_, '_> {
                 }
                 self.dec.check_deadline()?;
                 let uv = [parameter(0, i), parameter(1, j)];
-                if self.chart.outside_corner(uv, self.dec)? {
+                if protected.contains(&key(uv)) || self.chart.outside_corner(uv, self.dec)? {
                     continue;
                 }
                 self.free_point(uv)?;

@@ -1017,7 +1017,6 @@ impl PlainSurface {
     /// controls is that side, point for point, and needs no search. A curve
     /// that is two of the sides says nothing of which one an edge means.
     #[allow(clippy::float_cmp)] // The same numbers, or no claim.
-    #[allow(clippy::float_cmp)] // The same numbers of one file, not places near each other.
     pub(super) fn side(&self, curve: &PlainCurve, meter: &mut Meter) -> Option<Side> {
         let (SurfaceForm::Spline(knots, controls), CurveForm::Spline(own, row)) =
             (&self.form, &curve.form)

@@ -114,7 +114,7 @@ Base and result were timed one after the other on 15 of the files, with the stat
 ## What is left
 
 - **The strip runs into the part (38).** Most are walls and bosses that cover the contact on both sides at once, or lie across a freeform end.
-- **Strips miss each other by more than 0.005 mm (12)** on freeform parts where the faces beside the run kink.
+- **Strips miss each other by more than 0.005 mm (12)** on freeform parts where the faces beside the run kink. Many more of these close since: see [rounds over many faces](rounds-over-many-faces.md).
 - **A strip that never meets the wall at its end (10),** because the wall curves away.
 - **Five that could not be fitted, and five pairs of faces too close to tell apart.** The other 29 have causes of their own.
 - **Display.** Where two strips meet at a slant they may leave an edge of a few hundredths beside a long curve, and the display leaves such faces out: 2 results on the public files and 4 of the 3,600.

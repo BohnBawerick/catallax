@@ -837,6 +837,14 @@ fn half_ball_with_an_edge_at_the_pole(curve: &str, end: &str) -> String {
                  #204=CARTESIAN_POINT('',(0.,0.,-1.));\n\
                  #205=CARTESIAN_POINT('',(1.E-05,0.,-1.));\n\
                  #206=AXIS2_PLACEMENT_3D('',#204,#30,#31);\n\
+                 #207=CARTESIAN_POINT('',(1.E-09,0.,-1.));\n\
+                 #208=VERTEX_POINT('',#207);\n\
+                 #209=CARTESIAN_POINT('',(5.,0.,-1.));\n\
+                 #210=DIRECTION('',(0.,-1.,0.));\n\
+                 #211=DIRECTION('',(0.,0.,-1.));\n\
+                 #212=CARTESIAN_POINT('',(0.,0.,9.));\n\
+                 #213=AXIS2_PLACEMENT_3D('',#212,#210,#211);\n\
+                 #214=CIRCLE('',#213,10.);\n\
                  ENDSEC;\nEND-ISO"
             ),
         )
@@ -856,13 +864,29 @@ fn an_edge_of_no_length_bounds_nothing() {
         ("LINE('',#23,#91)", "#22"),
         ("LINE('',#23,#91)", "#203"),
         ("TRIMMED_CURVE('',#89,(#23),(#23),.T.,.CARTESIAN.)", "#22"),
+        // A little of a long curve.
+        ("CIRCLE('',#213,10.)", "#208"),
+        (
+            "TRIMMED_CURVE('',#214,(#23),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.)",
+            "#208",
+        ),
+        ("POLYLINE('',(#23,#209))", "#208"),
     ] {
         let source = half_ball_with_an_edge_at_the_pole(curve, end);
         assert_eq!(counts_and_saved(&source).0, plain, "{curve} to {end}");
     }
     // One that goes somewhere is an edge, and with one face beside it the body
     // is open there.
-    let source = half_ball_with_an_edge_at_the_pole("POLYLINE('',(#23,#205,#23))", "#22");
+    for (curve, end) in [
+        ("POLYLINE('',(#23,#205,#23))", "#22"),
+        ("CIRCLE('',#213,10.)", "#22"),
+    ] {
+        let source = half_ball_with_an_edge_at_the_pole(curve, end);
+        assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
+    }
+    // The long way round between the same two ends.
+    let source = half_ball_with_an_edge_at_the_pole("CIRCLE('',#213,10.)", "#208")
+        .replace("#208,#202,.T.)", "#208,#202,.F.)");
     assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
 }
 

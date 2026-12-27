@@ -863,7 +863,7 @@ impl Level<'_> {
                     // An opening is the hollow's as far as it is clear of the
                     // wall, and the wall's rim beside it.
                     if gap.abs() > step {
-                        return Ok(if gap > 0.0 { Stay::Kept } else { Stay::Rim });
+                        return Ok(if gap > 0.0 { Stay::Mouth } else { Stay::Rim });
                     }
                     continue;
                 }
@@ -918,12 +918,6 @@ impl Level<'_> {
     /// The refusal of a wall that leaves nothing inside it: the widest place
     /// inside the body and how far its nearest kept face is.
     fn none_left(&self, kept: &Kept<'_>, dec: &mut Decider) -> Result<Refusal, Refusal> {
-        if kept.faces.is_empty() {
-            return Ok(refuse(
-                "tolerant.empty",
-                "every face is open, so no wall is left",
-            ));
-        }
         let mut best: Option<(f64, V)> = None;
         for face in &kept.faces {
             for p in self.read.points_in(*face).into_iter().take(4) {
@@ -2414,7 +2408,8 @@ impl Build<'_> {
     }
 }
 
-/// Makes one corner of those that fall together, and takes away an edge of no
+/// Makes one corner of those that are no farther apart than what they state and
+/// a touch, as a Boolean does with those of two bodies, and takes away an edge of no
 /// length between two of them. A file may have either, and what goes round a
 /// corner has to find all that is there.
 pub(super) fn joined(solid: &mut Solid) {
@@ -2422,14 +2417,17 @@ pub(super) fn joined(solid: &mut Solid) {
     let all = &solid.vertices;
     let mut stands: Vec<usize> = (0..all.len()).collect();
     for i in 0..all.len() {
-        let found = (0..i).find(|k| stands[*k] == *k && dist(all[*k].p, all[i].p) <= NEAR);
+        let v = all[i];
+        let one = |k: &usize| dist(all[*k].p, v.p) <= NEAR + all[*k].tol + v.tol;
+        let found = (0..i).find(|k| stands[*k] == *k && one(k));
         stands[i] = found.unwrap_or(i);
     }
     let mut none = vec![false; solid.edges.len()];
     for (e, none) in solid.edges.iter_mut().zip(&mut none) {
-        let closed = e.ends[0] == e.ends[1];
-        e.ends = e.ends.map(|v| stands[v]);
-        *none = !closed && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * NEAR;
+        let [a, b] = e.ends;
+        e.ends = [stands[a], stands[b]];
+        let loose = NEAR + all[a].tol + all[b].tol;
+        *none = a != b && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * loose;
     }
     for face in &mut solid.faces {
         for row in &mut face.loops {

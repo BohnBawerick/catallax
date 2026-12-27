@@ -105,6 +105,8 @@ pub(in crate::tolerant::edit) enum Stay {
     Gone,
     /// It is a face of the solid.
     Kept,
+    /// It is one too, and nothing is left on its other side.
+    Mouth,
     /// It is a face of what is left round the solid.
     Rim,
 }
@@ -114,7 +116,8 @@ pub(in crate::tolerant::edit) struct Arranged {
     pub solid: Solid,
     /// The face each face of the solid is a part of.
     pub sources: Vec<usize>,
-    /// The outer faces, the rims and the solid's faces from their other side.
+    /// The outer faces, the rims and the solid's faces from their other side,
+    /// but for its mouths.
     pub round: Solid,
 }
 
@@ -396,6 +399,7 @@ pub(in crate::tolerant::edit) fn arrange(
             .collect(),
         ..Solid::default()
     };
+    // The faces of the solid, and what is left round it beside the outer faces.
     let (mut sources, mut rims) = (Vec::new(), Vec::new());
     for (face, cuts) in inner.iter().enumerate() {
         let f = &sheets.faces[face];
@@ -448,12 +452,17 @@ pub(in crate::tolerant::edit) fn arrange(
                 points: region.points.clone(),
                 ..f.clone()
             };
-            if stays == Stay::Kept {
-                sources.push(face);
-                out.faces.push(part);
-            } else {
+            if stays == Stay::Rim {
                 rims.push(part);
+                continue;
             }
+            sources.push(face);
+            if stays == Stay::Kept {
+                let mut other = part.clone();
+                other.turn_over();
+                rims.push(other);
+            }
+            out.faces.push(part);
         }
     }
     if out.faces.is_empty() {
@@ -485,11 +494,6 @@ pub(in crate::tolerant::edit) fn arrange(
             }
         }));
         round.faces.extend(rims);
-        round.faces.extend(out.faces.iter().map(|face| {
-            let mut face = face.clone();
-            face.turn_over();
-            face
-        }));
         if let Some(piece) = open_edge(&round) {
             return Err(open_at(pieces[piece].middle()));
         }

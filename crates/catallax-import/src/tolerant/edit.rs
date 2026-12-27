@@ -402,6 +402,12 @@ impl EditSolid {
         let own = level::unseamed(&given);
         let read = solid::Read::new(&own, dec)?;
         let open = level::chosen(&read, open)?;
+        if open.len() == own.faces.len() {
+            return Err(refuse(
+                "tolerant.empty",
+                "every face is open, so no wall is left",
+            ));
+        }
         let kept = (0..own.faces.len()).map(|f| !open.contains(&f));
         let [hollow, mut round] = level::Level {
             kept: kept.collect(),

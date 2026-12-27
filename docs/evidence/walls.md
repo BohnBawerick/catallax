@@ -39,13 +39,13 @@ The recipe builds the form, hollows it and is judged as above. The expected volu
 
 | Part | Wall | Expected | Result | Work | Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 9.2 M | 37 s |
-| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 16.3 M | 62 s |
-| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 18.3 M | 74 s |
-| Mouse, closed | 2 mm | | 33,219.12 mm³ | 8.6 M | 49 s |
-| Palm stone, closed | 2 mm | | 35,971.81 mm³ | 5.9 M | 25 s |
-| Joint, closed | 1.5 mm | | 23,565.83 mm³ | 16.4 M | 84 s |
-| Grip, grown | 2 mm | | 130,051.85 mm³ | 11.4 M | 38 s |
+| Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 9.8 M | 47 s |
+| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 16.6 M | 81 s |
+| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 18.9 M | 97 s |
+| Mouse, closed | 2 mm | | 33,219.12 mm³ | 8.8 M | 57 s |
+| Palm stone, closed | 2 mm | | 35,971.81 mm³ | 5.9 M | 29 s |
+| Joint, closed | 1.5 mm | | 23,565.83 mm³ | 16.4 M | 117 s |
+| Grip, grown | 2 mm | | 130,051.85 mm³ | 11.4 M | 55 s |
 
 The times are of the whole recipe with the form, on a shared machine with more jobs than cores. No point of these is off by more than 0.0000037 mm.
 
@@ -55,10 +55,10 @@ The times are of the whole recipe with the form, on a shared machine with more j
 | Pod, closed, 2 mm | (69.43, -5.91, 5.44) | 1.08 mm |
 | Mouse, open below, 12 mm | (-52.07, -15.47, 11.76) | 4.46 mm |
 
-A wall on one of the public parts took 0.13 s at the middle, less than 0.7 s for nine in ten, and 158 s at most. The sprocket among the nine files took 510 s.
+A wall on one of the random public parts took 0.22 s at the middle, less than 0.9 s for nine in ten, and 222 s at most. The sprocket among the nine files took 654 s.
 
 ## What is left
 
-- An edge along which a rounding runs out into a flat face, or that turns from hollow to round, is refused.
+- An edge along which a rounding runs out into a flat face, or that turns from hollow to round, is refused. The end of a round can leave such an edge: a block with a pocket whose rim is rounded grows by 0.5 mm as it should, and its wall of 2 mm is refused.
 - The largest wall is 5 to 15 % under the true limit on a skin of spline faces, so a wall just under the limit is refused.
-- Pairs of sheets 2 mm apart are still searched, and every pair of shells is compared. A sprocket of 109 sheets, right in the table above, took 510 s, most of it there.
+- Pairs of sheets 2 mm apart are still searched, and every pair of shells is compared. A sprocket of 109 sheets, right in the table above, took 654 s, most of it there.

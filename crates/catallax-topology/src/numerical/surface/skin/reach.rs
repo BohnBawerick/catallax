@@ -1167,10 +1167,15 @@ impl<'a> Reach<'a> {
                 return false;
             };
             let (strays, bent) = (one.strays(), one.most_bent());
+            // What the way turns and the normals lean is made up by a reserve in
+            // the bounds of both faces: a small one where that is small.
+            let need = strays.powi(2) + d * bent * lean.powi(2);
             strays <= 0.15
-                && strays.powi(2) + d * bent * lean.powi(2) <= 0.08
-                && one.clear(shape.lean, 1.1 * d)
-                && two.clear(next, 1.1 * d)
+                && [1.1, 1.04].into_iter().any(|more| {
+                    need <= 0.9 * (1.0 - 1.0 / more)
+                        && one.clear(shape.lean, more * d)
+                        && two.clear(next, more * d)
+                })
         })
     }
 

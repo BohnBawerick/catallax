@@ -6,11 +6,15 @@ use catallax_app::queries::{BodyRelation, CONTACT_WITHIN, body_relation, contact
 use catallax_boolean::{BoolOp, SUB_TOLERANCE_MERGE, boolean};
 use catallax_features::{Built, evaluate};
 use catallax_measure::Accuracy;
-use catallax_numbers::{Decider, MarkLog, Rational, with_operation_budget};
+use catallax_numbers::{BoundKind, Decider, Mark, MarkLog, Rational, Real, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
-use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
+use catallax_shapes::{
+    BSplineSurface, Isometry, Plane, Pose, RPoint3, RVector3, RationalPatch, Rotation,
+    SplineSupport, Surface,
+};
 use catallax_topology::{
-    BodyId, Lump, Model, Shell, Tolerance, block, cone, cylinder, sphere, torus, transformed_body,
+    BodyId, Loop, Lump, Model, Sense, Shell, Tolerance, block, cone, cylinder, sphere,
+    substituted_body, torus, transformed_body,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +83,18 @@ fn headed(model: &mut Model, radius: &str, length: &str) -> BodyId {
     let from = format!("-{length}");
     let pin = cylinder(model, q(radius), q(length), &at(["0", "0", &from])).unwrap();
     join(model, head, pin)
+}
+
+fn plate_with_pocket(m: &mut Model) -> BodyId {
+    let body = plate(m);
+    let tool = block(m, ["40", "30", "10"].map(q), &at(["-20", "-15", "-10"])).unwrap();
+    cut(m, body, tool)
+}
+
+fn lid_with_spigot(m: &mut Model) -> BodyId {
+    let lid = block(m, ["60", "60", "4"].map(q), &at(["-30", "-30", "0"])).unwrap();
+    let spigot = block(m, ["40", "30", "3"].map(q), &at(["-20", "-15", "-3"])).unwrap();
+    join(m, lid, spigot)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -292,13 +308,7 @@ fn arrangements() -> Vec<Arrangement> {
     ));
     all.push((
         "a lid with a spigot in its box",
-        Box::new(|m| {
-            let body = plate(m);
-            let tool = block(m, ["40", "30", "10"].map(q), &at(["-20", "-15", "-10"])).unwrap();
-            let lid = block(m, ["60", "60", "4"].map(q), &at(["-30", "-30", "0"])).unwrap();
-            let spigot = block(m, ["40", "30", "3"].map(q), &at(["-20", "-15", "-3"])).unwrap();
-            [cut(m, body, tool), join(m, lid, spigot)]
-        }),
+        Box::new(|m| [plate_with_pocket(m), lid_with_spigot(m)]),
         vec![(rest, Touch), (["1/1000", "0", "0"], Overlap)],
     ));
     all
@@ -788,4 +798,171 @@ fn random_prisms_on_a_lattice_agree_with_counting() {
     println!("{seen:?}");
     assert!(seen.len() == 3, "{seen:?}");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same body with some flat walls given as spline surfaces, as some STEP
+/// writers give them. `walls` picks them by a point of the plane.
+fn as_splines(model: &mut Model, body: BodyId, walls: &dyn Fn(&Plane) -> bool) -> BodyId {
+    let mut dec = Decider::default();
+    let mut surfaces = BTreeMap::new();
+    for face in model.faces_of_body(body) {
+        let stored = model.face(face).clone();
+        let Surface::Plane(plane) = model.geom().surface(stored.surface).clone() else {
+            continue;
+        };
+        if !walls(&plane) {
+            continue;
+        }
+        let Loop::Coedges(coedges) = model.loop_(stored.loops[0]) else {
+            continue;
+        };
+        let corners: Vec<_> = coedges
+            .iter()
+            .map(|&coedge| {
+                let used = model.coedge(coedge);
+                let edge = model.edge(used.edge);
+                let from = if used.sense == Sense::Same {
+                    edge.start
+                } else {
+                    edge.end
+                };
+                model.geom().position(model.vertex(from.unwrap()).point)
+            })
+            .collect();
+        let [a, b, c, d] = corners.as_slice() else {
+            panic!("a wall has four corners");
+        };
+        // A loop runs round the face's outward side, so this one faces out
+        // where the plane did, and in where the face turns it.
+        let net = if stored.sense == Sense::Same {
+            [a, d, b, c]
+        } else {
+            [a, b, d, c]
+        };
+        let knots = || vec![q("0"), q("0"), q("1"), q("1")];
+        let net = BSplineSurface::new(
+            [1, 1],
+            [knots(), knots()],
+            [2, 2],
+            net.map(Clone::clone).to_vec(),
+            vec![Real::one(); 4],
+            &mut dec,
+        );
+        let patch = RationalPatch::new(net.unwrap(), &mut dec).unwrap();
+        let id = model
+            .geom_mut()
+            .add_surface(Surface::BSpline(SplineSupport::RationalPatch(patch)));
+        surfaces.insert(stored.surface, id);
+    }
+    assert!(!surfaces.is_empty());
+    let copy = substituted_body(model, body, surfaces, BTreeMap::new(), BTreeMap::new());
+    assert!(model.check(copy).is_empty(), "{:?}", model.check(copy));
+    copy
+}
+
+/// A body whose import moved something by up to `mm`.
+fn imported(model: &mut Model, body: BodyId, mm: &str) -> BodyId {
+    let mut marked = model.body(body).clone();
+    marked.marks.push(Mark::new(
+        "import.incidence-repair",
+        BoundKind::Distance,
+        q(mm),
+        "a repaired edge",
+    ));
+    model.add_body(marked)
+}
+
+/// Square pegs that fill their holes: right through, flush, and short of the
+/// other side. The hole's walls are planes or flat splines, and either part may
+/// carry a bound from its import. At the hole's corners neither part is on one
+/// side of anything.
+#[test]
+fn a_square_peg_that_fills_its_hole_touches_it() {
+    let mut m = Model::new();
+    let size = ["40", "40", "10"].map(q);
+    let plate = block(&mut m, size, &at(["-20", "-20", "0"])).unwrap();
+    let hole = block(&mut m, ["10", "10", "10"].map(q), &at(["-5", "-5", "0"])).unwrap();
+    let plate = cut(&mut m, plate, hole);
+    let inner = |plane: &Plane| {
+        let [x, y] = [plane.origin.x.to_f64(), plane.origin.y.to_f64()];
+        x.abs() < 6.0 && y.abs() < 6.0 && plane.normal.z.to_f64() == 0.0
+    };
+    let splined = as_splines(&mut m, plate, &inner);
+    let mut pegs = Vec::new();
+    for (name, long, low) in [
+        ("through", "20", "-5"),
+        ("flush", "10", "0"),
+        ("short", "6", "2"),
+    ] {
+        let to = ["-5", "-5", low];
+        let peg = block(&mut m, ["10", "10", long].map(q), &at(to)).unwrap();
+        pegs.push((name, peg));
+    }
+    // A lid with a square spigot in a pocket that has a floor.
+    let body = plate_with_pocket(&mut m);
+    let lid = lid_with_spigot(&mut m);
+    let mut pairs = vec![("a lid", body, lid)];
+    for &(name, peg) in &pegs {
+        pairs.push((name, plate, peg));
+        pairs.push((name, splined, peg));
+    }
+    let mut wrong = Vec::new();
+    for (name, host, insert) in pairs {
+        for bound in [None, Some("1e-6")] {
+            let insert = bound.map_or(insert, |mm| imported(&mut m, insert, mm));
+            let deep = slide(["1/1000", "0", "0"]);
+            let deep = transformed_body(&mut m, insert, &deep, Clone::clone);
+            for (insert, want) in [(insert, Touch), (deep, Overlap)] {
+                let (got, work, seconds) = relation(&m, host, insert);
+                // With a bound a thin overlap may stay undecided.
+                if got != Ok(want) && !(want == Overlap && got.is_err()) {
+                    wrong.push(format!(
+                        "{name}, {bound:?}: {want:?} but {got:?} {work} {seconds:.2}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The bound of an import counts beside a larger one of a fitted round: it may
+/// concern any face.
+#[test]
+fn an_import_bound_is_not_hidden_by_a_fitted_round() {
+    let mut built = part(include_str!("../../../parts/P5-flanged-housing.json"));
+    let (housing, model) = (built.result, &mut built.model);
+    let base = block(model, ["60", "8", "60"].map(q), &at(["-30", "-8", "-30"])).unwrap();
+    for mm in ["1e-6", "0.01"] {
+        let repaired = imported(model, housing, mm);
+        let mut dec = Decider::default();
+        let answer = body_relation(model, repaired, base, &Accuracy::default(), &mut dec).unwrap();
+        assert!(matches!(answer.value, BodyRelation::Contact));
+        let mark = answer.marks.iter().find(|m| m.code == CONTACT_WITHIN);
+        assert_eq!(mark.map(|mark| mark.bound.clone()), Some(q(mm)));
+    }
+}
+
+/// Two boxes with flat spline faces, touching and a little too deep. Nobody can
+/// compare every pair of their surfaces, and that must not count as a proof.
+#[test]
+fn boxes_with_flat_spline_faces_touch_and_overlap() {
+    let mut m = Model::new();
+    let cube = block(&mut m, ["1", "1", "1"].map(q), &at(["0", "0", "0"])).unwrap();
+    let cube = as_splines(&mut m, cube, &|_| true);
+    for (x, want) in [
+        ("1", Touch),
+        ("3/2", Apart),
+        ("1/2", Overlap),
+        ("1/4", Overlap),
+        ("999/1000", Overlap),
+    ] {
+        let next = transformed_body(&mut m, cube, &slide([x, "0", "0"]), Clone::clone);
+        let got = relation(&m, cube, next).0;
+        // How far apart they are is for the gap search, which may not know.
+        assert!(
+            got == Ok(want) || (want == Apart && got.is_err()),
+            "{x}: {got:?}"
+        );
+    }
 }

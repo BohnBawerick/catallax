@@ -3,7 +3,9 @@
 //! numerical body, or one with a stated tolerance after a hole or a tool, never
 //! an exact checkpoint.
 use super::*;
-use catallax_features::{EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation};
+use catallax_features::{
+    BodyView, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
+};
 use catallax_recipe::Origin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -130,13 +132,18 @@ fn stated(evaluation: &TolerantEvaluation, out: &Path, limit: u64) -> io::Result
     let (meshes, mut preview) = observe(limit, || {
         evaluation
             .bodies()
-            .map(|(import, body)| {
-                catallax_mesh::preview_tolerant_body(
-                    import,
-                    body,
-                    &Default::default(),
-                    &mut Decider::default(),
-                )
+            .filter_map(|body| {
+                let options = Default::default();
+                let dec = &mut Decider::default();
+                match body {
+                    BodyView::Tolerant { import, body } => Some(
+                        catallax_mesh::preview_tolerant_body(import, body, &options, dec),
+                    ),
+                    BodyView::Numerical(body) => {
+                        Some(catallax_mesh::preview_numerical_body(body, &options, dec))
+                    }
+                    BodyView::Certified { .. } | BodyView::Surfaces { .. } => None,
+                }
             })
             .collect::<Result<Vec<_>, _>>()
     });

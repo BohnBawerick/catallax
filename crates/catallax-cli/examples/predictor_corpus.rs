@@ -13,7 +13,7 @@ use catallax_app::{
     DEFAULT_BUILD_WORK, EvaluatedApplicationOutcome, TARGET_BUILD_WORK,
     build_incremental_with_files_without_display,
 };
-use catallax_features::{ImportFiles, predictor};
+use catallax_features::{BodyView, ImportFiles, predictor};
 use catallax_mesh::float::DisplayOptions;
 use catallax_numbers::{Decider, OperationWork, with_operation_budget, with_operation_log};
 use catallax_recipe::Recipe;
@@ -218,14 +218,18 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
             let preview = record_mesh(|| {
                 result
                     .bodies()
-                    .map(|(import, body)| {
-                        catallax_mesh::preview_tolerant_body(
-                            import,
-                            body,
-                            &options,
-                            &mut Decider::default(),
-                        )
-                        .map_err(|error| error.to_string())
+                    .filter_map(|body| {
+                        let dec = &mut Decider::default();
+                        let mesh = match body {
+                            BodyView::Tolerant { import, body } => {
+                                catallax_mesh::preview_tolerant_body(import, body, &options, dec)
+                            }
+                            BodyView::Numerical(body) => {
+                                catallax_mesh::preview_numerical_body(body, &options, dec)
+                            }
+                            BodyView::Certified { .. } | BodyView::Surfaces { .. } => return None,
+                        };
+                        Some(mesh.map_err(|error| error.to_string()))
                     })
                     .collect::<Result<Vec<_>, _>>()
             });

@@ -19,7 +19,7 @@
 //!   carries straight on, such as a rounded rim, is followed to its other
 //!   border.
 //! - A **hole** is a hollow wall that leaves no gap of half a turn, has an open
-//!   end and has nothing standing in it for most of its length. It goes through
+//!   end and has nothing standing in it for half of its length or more. It goes through
 //!   when no end is closed. A groove, a cavity, a fillet, a slot's end and the
 //!   ring round a boss each fail one of these.
 //!
@@ -560,7 +560,7 @@ impl<'a, F> Reader<'a, F> {
         dot(ahead, unit(wall.split(points[chord]).1)) > STRAIGHT_ON
     }
 
-    /// Whether something stands in a hole for more than half of its length:
+    /// Whether something stands in a hole for half of its length or more:
     /// faces inside its radius that turn their backs to its axis. A face that
     /// leads out where it is met has its rims there and the rest outside.
     fn is_filled(&self, round: &Round) -> bool {
@@ -606,7 +606,7 @@ impl<'a, F> Reader<'a, F> {
             filled += (high - low.max(upto)).max(0.0);
             upto = upto.max(high);
         }
-        filled > 0.5 * round.length()
+        filled >= (0.5 - SAME) * round.length()
     }
 
     /// Whether a hollow wall is a hole's.

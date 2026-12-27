@@ -425,7 +425,7 @@ The method is the rule-based one of the literature (the attributed adjacency gra
 |---|---|
 | Wall | The faces of one circular cylinder or cone that meet along edges, with material on the same side. A spline surface counts as the cylinder or cone it stands for |
 | End of a wall | Its border at the far side along the axis, looked at in 360 places round it. The next face, at that border, leads away from the axis (open) or towards it (closed); the greater part of the turn decides. A face that carries straight on is followed to its other border |
-| Hole | A wall with material outside that leaves no gap of half a turn, has an open end, and has nothing standing in it for more than half of its length. Through when no end is closed. Depth is the distance between two ends that lie square to the axis |
+| Hole | A wall with material outside that leaves no gap of half a turn, has an open end, and has nothing standing in it for half of its length or more. Through when no end is closed. Depth is the distance between two ends that lie square to the axis |
 | Tapered hole | A conical hole wall that is not the countersink, step or point of a steeper one beside it. A blind one is steeper than 45 degrees |
 | Hole pattern | Holes of one diameter and depth with parallel axes that come out on the same faces, past their countersinks, rounded rims and counterbores. A hole is in at most one pattern |
 | Boss | A closed wall with material inside, one open end (the face it stands on) and one closed end (its top) |

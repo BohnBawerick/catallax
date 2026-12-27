@@ -79,7 +79,7 @@ pub struct StepProblem {
     pub reason: String,
 }
 
-const AXES: &str = "AXIS2_PLACEMENT_3D";
+pub(super) const AXES: &str = "AXIS2_PLACEMENT_3D";
 const USAGE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
 /// How far a frame's numbers may be from an identity's and still be one.
 const RIGID: f64 = 1e-9;
@@ -160,15 +160,17 @@ fn is_solid_or_surface(entity: &Entity) -> bool {
 }
 
 /// The geometry items of a definition: what its representations hold besides
-/// placement frames and placed children.
-fn geometry(graph: &Graph, tree: &Tree, definition: &tree::Definition) -> BTreeSet<u64> {
-    definition
-        .representations
-        .iter()
-        .filter_map(|&id| representation(graph, id))
+/// placement frames, placed children and what another definition places.
+fn geometry(graph: &Graph, tree: &Tree, definition: u64) -> BTreeSet<u64> {
+    let idle = tree.idle.get(&definition);
+    tree.within(graph, definition)
+        .into_iter()
+        .filter_map(|id| representation(graph, id))
         .flat_map(|(items, _)| items)
         .filter(|item| {
-            !tree.mapped.contains(item) && graph.get(item).is_some_and(|e| e.part(AXES).is_none())
+            !tree.mapped.contains(item)
+                && !idle.is_some_and(|idle| idle.contains(item))
+                && graph.get(item).is_some_and(|e| e.part(AXES).is_none())
         })
         .collect()
 }
@@ -245,7 +247,7 @@ pub(crate) fn lists_items(entity: &Entity) -> bool {
 
 /// The geometry items and everything they are made of, short of the entities
 /// that parts share.
-fn under_geometry(graph: &Graph, tree: &Tree, definition: &tree::Definition) -> BTreeSet<u64> {
+fn under_geometry(graph: &Graph, tree: &Tree, definition: u64) -> BTreeSet<u64> {
     let mut found = geometry(graph, tree, definition);
     let mut pending: Vec<u64> = found.iter().copied().collect();
     while let Some(id) = pending.pop() {
@@ -293,7 +295,7 @@ impl<'a> Splitter<'a> {
         for (&id, definition) in &tree.definitions {
             let formation = arg(graph, id, "PRODUCT_DEFINITION", 2);
             let product = formation.and_then(|f| graph.get(&f)?.parts[0].1.get(2).and_then(as_ref));
-            let inside = under_geometry(graph, tree, definition);
+            let inside = under_geometry(graph, tree, id);
             dec.charge_work(inside.len() as u64 + 1)
                 .map_err(crate::recognize::source_error)?;
             let entities = [id]
@@ -301,7 +303,7 @@ impl<'a> Splitter<'a> {
                 .chain(formation)
                 .chain(product)
                 .chain(definition.shapes.iter().map(|shape| shape.1))
-                .chain(definition.representations.iter().copied())
+                .chain(tree.within(graph, id))
                 .chain(inside);
             for entity in entities {
                 owned.entry(entity).or_default().insert(id);
@@ -349,11 +351,10 @@ impl<'a> Splitter<'a> {
             }
             new.insert(id);
             // A representation names the children it shows; the part does not.
-            pending.extend(
-                entity_refs(entity)
-                    .into_iter()
-                    .filter(|used| !self.tree.mapped.contains(used)),
-            );
+            let idle = self.tree.idle.get(&definition);
+            pending.extend(entity_refs(entity).into_iter().filter(|used| {
+                !self.tree.mapped.contains(used) && !idle.is_some_and(|idle| idle.contains(used))
+            }));
         }
         Some(new)
     }
@@ -367,11 +368,12 @@ impl<'a> Splitter<'a> {
             .iter()
             .flat_map(|&(link, shape, _)| [link, shape])
             .collect();
-        seeds.extend(geometry(self.graph, self.tree, definition));
+        seeds.extend(geometry(self.graph, self.tree, id));
         seeds.extend(&self.protocols);
         // Relationships that join this definition's own representations.
-        for &shaped in &definition.representations {
-            for &user in self.users.get(&shaped).into_iter().flatten() {
+        let shapes = self.tree.within(self.graph, id);
+        for shaped in &shapes {
+            for &user in self.users.get(shaped).into_iter().flatten() {
                 if self.graph[&user]
                     .part("SHAPE_REPRESENTATION_RELATIONSHIP")
                     .is_some()
@@ -435,7 +437,7 @@ impl<'a> Splitter<'a> {
         for &number in &kept {
             let mut entity = self.graph[&number].clone();
             let cut = trimmed.contains(&number);
-            if cut || definition.representations.contains(&number) {
+            if cut || shapes.contains(&number) {
                 for (_, params) in &mut entity.parts {
                     for param in params {
                         if let Param::List(items) = param {
@@ -444,7 +446,7 @@ impl<'a> Splitter<'a> {
                                     if cut {
                                         kept.contains(&i)
                                     } else {
-                                        !self.tree.mapped.contains(&i)
+                                        kept.contains(&i) && !self.tree.mapped.contains(&i)
                                     }
                                 })
                             });
@@ -572,19 +574,20 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
     let graph = source.source_graph();
     dec.charge_work(graph.len() as u64)
         .map_err(crate::recognize::source_error)?;
-    let tree = Tree::read(graph);
+    let tree = Tree::read(&source, dec);
     let file_name = file_name(bytes);
     let shaped: Vec<u64> = tree
         .definitions
-        .iter()
-        .filter(|(_, d)| !geometry(graph, &tree, d).is_empty())
-        .map(|(&id, _)| id)
+        .keys()
+        .copied()
+        .filter(|&id| !geometry(graph, &tree, id).is_empty())
         .collect();
     if tree.usages.is_empty() && shaped.len() <= 1 {
-        let definition = shaped.first().map(|id| &tree.definitions[id]);
+        let only = shaped.first();
+        let definition = only.map(|id| &tree.definitions[id]);
         let number = text_or(&definition.and_then(|d| d.number.clone()), &file_name);
         let name = text_or(&definition.and_then(|d| d.name.clone()), &number);
-        let items = definition.map_or_else(
+        let items = only.map_or_else(
             || {
                 graph
                     .iter()
@@ -592,7 +595,7 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
                     .map(|(&id, _)| id)
                     .collect()
             },
-            |d| geometry(graph, &tree, d),
+            |&id| geometry(graph, &tree, id),
         );
         return Ok(StepAssembly {
             root: 0,
@@ -625,11 +628,9 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
         done: BTreeMap::new(),
         open: BTreeSet::new(),
     };
-    let used: BTreeSet<u64> = tree.usages.iter().map(|usage| usage.child).collect();
     let mut tops = Vec::new();
-    for &id in tree.definitions.keys() {
-        if !used.contains(&id)
-            && (build.children.contains_key(&id) || shaped.contains(&id))
+    for id in tree.tops() {
+        if (build.children.contains_key(&id) || shaped.contains(&id))
             && let Some(index) = build.definition(id, &Place::identity(), dec)?
         {
             tops.push(index);
@@ -798,7 +799,7 @@ impl Build<'_> {
             });
         }
         self.open.remove(&id);
-        let items = geometry(graph, tree, definition);
+        let items = geometry(graph, tree, id);
         let solid = items
             .iter()
             .any(|item| graph.get(item).is_some_and(is_solid_or_surface));
@@ -1076,8 +1077,8 @@ fn add_part(
 ) -> Result<Handle, Refusal> {
     let name = &definition.name;
     let unreadable = |_| invalid(format!("part \"{name}\" is not a readable STEP file"));
-    let mut source = parse_document(step).map_err(unreadable)?.graph;
-    let tree = Tree::read(&source);
+    let source = ParsedStep::from_graph(parse_document(step).map_err(unreadable)?.graph);
+    let tree = Tree::read(&source, &mut Decider::default());
     if !tree.usages.is_empty() {
         return Err(invalid(format!("part \"{name}\" is itself an assembly")));
     }
@@ -1095,7 +1096,7 @@ fn add_part(
             "part \"{name}\" has an entity number too large to write"
         ))
     };
-    for (id, mut entity) in std::mem::take(&mut source) {
+    for (id, mut entity) in source.into_graph() {
         for (_, params) in &mut entity.parts {
             renumber(params, offset).ok_or_else(too_large)?;
         }

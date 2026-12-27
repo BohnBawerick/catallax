@@ -10,6 +10,7 @@ mod definitions;
 mod enclosure;
 mod expression;
 mod fitting;
+mod followers;
 mod mapping;
 mod parametric;
 mod placed;

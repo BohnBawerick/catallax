@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use catallax_import::direct::DirectSolid;
-use catallax_import::sha256_hex;
+use catallax_import::geometry_source::ParsedStep;
 use catallax_import::tolerant::opened::{self, OpenedStep, Tier};
+use catallax_import::{read_step_pmi, sha256_hex};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::StepId;
 use common::{BoxFixture, boxes_step, r};
@@ -164,6 +165,12 @@ REPRESENTATION_CONTEXT('',''));
     let assembly = line("#1009=").replace(context, "#1501);");
     let part_in_cm = line("#1008=").replace(context, "#1501);");
 
+    let placed = used(&related("#1008", "#1009", "#1010"));
+    let reversed = "#1304=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1009,#1008);\n";
+    let usage = "#1300=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#1200,#1100,$);\n";
+    let restated =
+        |second: &str| placed.clone() + &format!("#1304={};\n", related("#1008", "#1009", second));
+
     let cases: Vec<(&str, String, Vec<Move>)> = vec![
         (
             "a usage",
@@ -284,6 +291,132 @@ REPRESENTATION_CONTEXT('',''));
                 [r("10") + x, r("20") + y, r("30") + z]
             }],
         ),
+        (
+            "a plain relation of the two shapes and no context",
+            part(&without(&used(plain), "#1302=")),
+            vec![still as Move],
+        ),
+        (
+            "a usage and a plain relation of the two shapes",
+            part(&(placed.clone() + reversed)),
+            vec![there as Move],
+        ),
+        (
+            "that without products",
+            part(&format!(
+                "#1303={};\n{reversed}",
+                related("#1008", "#1009", "#1010")
+            )),
+            vec![there as Move],
+        ),
+        (
+            "a usage and plain relations through a third shape",
+            part(
+                &(placed.clone()
+                    + "#1304=SHAPE_REPRESENTATION('',(#1004),CONTEXT);
+#1305=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1009,#1304);
+#1306=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1304,#1008);
+"),
+            ),
+            vec![there as Move],
+        ),
+        (
+            "a second product with the part's shape, which nothing uses",
+            part(&(placed.clone() + &product(1150, "#1008"))),
+            vec![there as Move],
+        ),
+        (
+            "that ahead of the part, and no context",
+            part(&(without(&placed, "#1302=") + &product(1050, "#1008"))),
+            vec![there as Move],
+        ),
+        (
+            "a second product whose own shape lists the part's solid",
+            part(
+                &(placed.clone()
+                    + "#1304=SHAPE_REPRESENTATION('',(SOLID,#1004),CONTEXT);\n"
+                    + &product(1050, "#1304")),
+            ),
+            vec![there as Move],
+        ),
+        (
+            "two products with one shape and a drawing",
+            part(
+                &(product(1100, "#1008")
+                    + &product(1150, "#1008")
+                    + &mapped("#1007").replace("SHAPE_REPRESENTATION(", "DRAUGHTING_MODEL(")),
+            ),
+            vec![still as Move],
+        ),
+        (
+            "two used products with one shape",
+            part(
+                &(placed.clone()
+                    + &product(1150, "#1008")
+                    + "#1310=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#1200,#1150,$);\n"),
+            ),
+            vec![there as Move, still],
+        ),
+        (
+            "a second product joined to the assembly's shape, and no context",
+            part(
+                &(without(&placed, "#1302=")
+                    + &product(1150, "#1008")
+                    + "#1304=SHAPE_REPRESENTATION('',(#1004),CONTEXT);
+#1305=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1009,#1304);
+#1306=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1304,#1008);
+"),
+            ),
+            vec![there as Move],
+        ),
+        (
+            "two usages without a context, two relations and a mapped item",
+            part(
+                &(without(&restated("#1306"), "#1302=")
+                    + "#1306=ITEM_DEFINED_TRANSFORMATION('','',#1004,#1004);
+#1307=MAPPED_ITEM('',#1011,#1007);
+#1310=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#1200,#1100,$);
+"),
+            )
+            .replace("'assembly',(#1004,", "'assembly',(#1307,#1004,"),
+            vec![there as Move, still],
+        ),
+        (
+            "two contexts that name one relation",
+            part(
+                &(placed.clone() + "#1304=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#1303,#1301);\n"),
+            ),
+            vec![there as Move],
+        ),
+        (
+            "two contexts whose relations state one place",
+            part(
+                &(restated("#1010")
+                    + "#1305=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#1304,#1301);\n"),
+            ),
+            vec![there as Move],
+        ),
+        (
+            "one usage and two mapped items",
+            part(
+                &(mapped("#1007").replace("(#1401)", "(#1401,#1403)")
+                    + "#1403=MAPPED_ITEM('',#1011,#1004);\n"
+                    + &product(1100, "#1008")
+                    + &product(1200, "#1402")
+                    + usage),
+            ),
+            vec![there as Move, still],
+        ),
+        (
+            "one usage and a relation that states another place",
+            part(&(restated("#1305") + "#1305=ITEM_DEFINED_TRANSFORMATION('','',#1004,#1004);\n")),
+            vec![there as Move, still],
+        ),
+        (
+            "a usage, a relation and a mapped item that state one place",
+            part(&(restated("#1010").replace("#1009", "#1402") + &mapped("#1007"))),
+            vec![there as Move],
+        ),
     ];
     for (name, source, moves) in cases {
         // Nothing places the second box, so it stays.
@@ -312,15 +445,99 @@ REPRESENTATION_CONTEXT('',''));
     assert_eq!(found[0], moved(|p| p));
     assert!(found[1].contains(&[r("1000"), r("1000"), r("1000")]));
 
-    let broken = part(&used(&related("#1008", "#1009", "#1010")))
-        .replace("#1005,#1002,#1006", "#1005,#1001,#1006");
-    let hash = sha256_hex(broken.as_bytes());
-    let step = StepId::new("source").unwrap();
-    let dec = &mut Decider::default();
-    let refused = opened::open_step(broken.as_bytes(), &hash, &step, Default::default(), dec);
-    let said = format!("{:?}", refused.unwrap_err());
-    assert!(
-        said.contains("position this assembly gives a part cannot be read"),
-        "{said}"
+    let placed = used(&related("#1008", "#1009", "#1010"));
+    let broken = part(&placed).replace("#1005,#1002,#1006", "#1005,#1001,#1006");
+    let two_places = placed.clone()
+        + &format!("#1304={};\n", related("#1008", "#1009", "#1306"))
+        + "#1305=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#1304,#1301);
+#1306=ITEM_DEFINED_TRANSFORMATION('','',#1004,#1004);
+";
+    // Each used in the other, by usages and by mapped items.
+    let circle = placed + "#1310=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#1100,#1200,$);\n";
+    let mapped_circle = part(
+        "#1401=MAPPED_ITEM('',#1011,#1007);
+#1402=REPRESENTATION_MAP(#1004,#1009);
+#1403=MAPPED_ITEM('',#1402,#1007);
+",
+    )
+    .replace(",#1004),#", ",#1004,#1403),#")
+    .replace("(#1004,#1007),#", "(#1004,#1007,#1401),#");
+    for (source, reason) in [
+        (broken, "position this assembly gives a part cannot be read"),
+        (
+            part(&two_places),
+            "position this assembly gives a part cannot be read",
+        ),
+        (part(&circle), "contains itself"),
+        (mapped_circle, "contains itself"),
+    ] {
+        let hash = sha256_hex(source.as_bytes());
+        let step = StepId::new("source").unwrap();
+        let dec = &mut Decider::default();
+        let refused = opened::open_step(source.as_bytes(), &hash, &step, Default::default(), dec);
+        let said = format!("{:?}", refused.map(|_| ()).unwrap_err());
+        assert!(said.contains(reason), "{said}");
+    }
+}
+
+/// Notes, a saved view and the centre a writer states are in the part's own
+/// coordinates and in representations no usage places.
+#[test]
+fn what_a_file_says_of_a_part_goes_where_the_part_goes() {
+    let said = "#1701=DRAUGHTING_MODEL('view',(#1710,#1720,#1740),CONTEXT);
+#1702=MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',#1701,#1008);
+#1710=DRAUGHTING_CALLOUT('note',(#1711));
+#1711=ANNOTATION_CURVE_OCCURRENCE('',(#1712),#1713);
+#1712=PRESENTATION_STYLE_ASSIGNMENT((NULL_STYLE(.NULL.)));
+#1713=GEOMETRIC_CURVE_SET('flatness',(#1714));
+#1714=POLYLINE('',(#1715,#1716));
+#1715=CARTESIAN_POINT('',(5.,0.,0.));
+#1716=CARTESIAN_POINT('',(6.,1.,0.));
+#1720=ANNOTATION_PLANE('',(#1712),#1721,(#1710));
+#1721=PLANE('',#1004);
+#1730=PROPERTY_DEFINITION('geometric validation property','',#1100);
+#1731=PROPERTY_DEFINITION_REPRESENTATION(#1730,#1732);
+#1732=REPRESENTATION('',(#1733),CONTEXT);
+#1733=CARTESIAN_POINT('centre point',(2.,1.5,2.));
+#1734=PROPERTY_DEFINITION('geometric validation property','',#1200);
+#1735=PROPERTY_DEFINITION_REPRESENTATION(#1734,#1736);
+#1736=REPRESENTATION('',(#1733),CONTEXT);
+#1740=CAMERA_MODEL_D3('view',#1004,#1741);
+#1741=VIEW_VOLUME(.PARALLEL.,#1001,50.,0.,.F.,0.,.F.,.F.,#1742);
+#1742=PLANAR_BOX('',20.,10.,#1743);
+#1743=AXIS2_PLACEMENT_3D('',#1744,#1002,#1003);
+#1744=CARTESIAN_POINT('',(-10.,-5.,50.));
+";
+    let point = |p: [&str; 3]| p.map(r);
+    let source = part(&(used(&related("#1008", "#1009", "#1010")) + said));
+    let read = read_step_pmi(source.as_bytes()).unwrap();
+    let [note] = read.graphics.as_slice() else {
+        panic!("{read:?}");
+    };
+    let strokes = [["5", "0", "0"], ["6", "1", "0"]].map(|p| there(point(p)));
+    assert_eq!(note.polylines_mm, [strokes]);
+    assert_eq!(note.planes[0].origin_mm, there(point(["0", "0", "0"])));
+    assert_eq!(note.planes[0].reference, point(["0", "1", "0"]));
+    let [view] = read.pmi.views.as_slice() else {
+        panic!("{read:?}");
+    };
+    let camera = &view.camera;
+    assert_eq!(camera.eye, there(point(["0", "0", "0"])));
+    assert_eq!(camera.up, point(["-1", "0", "0"]));
+    assert_eq!(
+        (&camera.distance, &camera.window),
+        (&r("50"), &[r("20"), r("10")])
     );
+
+    let dec = &mut Decider::default();
+    let read = ParsedStep::read(source.as_bytes(), dec).unwrap();
+    let mut centre = |id| {
+        let item = read.representation(id).unwrap().items[0];
+        let units = [r("1"), r("1"), r("1")];
+        read.cartesian_point(item, &units, dec).unwrap()
+    };
+    let written = point(["2", "1.5", "2"]);
+    assert_eq!(centre(1732), there(written.clone()));
+    // The assembly's own is not the part's, though they share a point.
+    assert_eq!(centre(1736), written);
 }

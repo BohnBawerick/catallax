@@ -10,7 +10,8 @@
 //! - **Axes left out.** ISO 10303-42 gives a placement without them those of
 //!   space, which a turn moves. They are written out first.
 //! - **A frame of its own.** A `PCURVE` lies in its surface's parameters, the
-//!   parent of a replica lies where the operator finds it, and a representation
+//!   parent of a replica lies where the operator finds it, a camera's view volume
+//!   lies in the camera's frame, and a representation
 //!   in a context that is not three-dimensional has a plane of its own. All of
 //!   these stay. What is also used in space is copied, and the copy stays.
 //! - **Numbers left out.** How an entity is reached says whether it is in space,
@@ -36,6 +37,8 @@ pub(super) const DIRECTION: &str = "DIRECTION";
 const AXIS: &str = "AXIS1_PLACEMENT";
 pub(super) const AXES: &str = "AXIS2_PLACEMENT_3D";
 pub(super) const OPERATOR: &str = "CARTESIAN_TRANSFORMATION_OPERATOR_3D";
+/// `CAMERA_MODEL_D3` and its subtypes.
+pub(super) const CAMERA: &str = "CAMERA_MODEL_D3";
 
 /// A motion of numbers a file has, in its own lengths.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,7 +101,7 @@ pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
 
 /// The numbers of a point or a direction, with zeros for those left out, as the
 /// readers fill them.
-fn triple(entity: &Entity, kind: &str, id: EntityId) -> Option<Vec3> {
+pub(super) fn triple(entity: &Entity, kind: &str, id: EntityId) -> Option<Vec3> {
     let Some(Param::List(numbers)) = entity.part(kind)?.last() else {
         return None;
     };
@@ -113,7 +116,7 @@ fn triple(entity: &Entity, kind: &str, id: EntityId) -> Option<Vec3> {
 }
 
 /// Whether the entity is written with fewer than three dimensions.
-fn is_short(entity: &Entity) -> bool {
+pub(super) fn is_short(entity: &Entity) -> bool {
     let few = |kind| match entity.part(kind).and_then(<[Param]>::last) {
         Some(Param::List(numbers)) => numbers.len() < 3,
         _ => false,
@@ -148,7 +151,7 @@ fn table(entity: &mut Entity) -> Option<(bool, &mut Vec<Param>)> {
 }
 
 /// Whether the entity says where or which way something is in space.
-fn is_placed(entity: &Entity) -> bool {
+pub(super) fn is_placed(entity: &Entity) -> bool {
     [POINT, DIRECTION, AXIS, AXES, OPERATOR]
         .iter()
         .any(|kind| entity.part(kind).is_some())
@@ -179,8 +182,8 @@ pub(super) fn all_references(entity: &Entity) -> Vec<EntityId> {
 }
 
 /// What the entity holds in a frame of its own: a curve's form in a surface's
-/// parameters, the parent of a replica, or the items of a representation that
-/// is `flat`.
+/// parameters, the parent of a replica, what a camera sees, or the items of a
+/// representation that is `flat`.
 fn own_frame(entity: &mut Entity, flat: bool) -> Vec<&mut EntityId> {
     let mut found = Vec::new();
     for (kind, args) in &mut entity.parts {
@@ -193,6 +196,7 @@ fn own_frame(entity: &mut Entity, flat: bool) -> Vec<&mut EntityId> {
         let mut held = args.iter_mut().filter_map(reference_in);
         found.extend(match kind.as_str() {
             "PCURVE" | "DEGENERATE_PCURVE" => held.next_back(),
+            _ if kind.starts_with(CAMERA) => held.next_back(),
             "CURVE_REPLICA" | "SURFACE_REPLICA" => held.next(),
             _ => None,
         });
@@ -216,10 +220,9 @@ pub(super) struct Held {
 pub(super) fn held(entity: &Entity, flat: bool) -> Held {
     let mut in_space = all_references(entity);
     let apart = flat
-        || entity
-            .parts
-            .iter()
-            .any(|(kind, _)| kind.ends_with("PCURVE") || kind.ends_with("_REPLICA"));
+        || entity.parts.iter().any(|(kind, _)| {
+            kind.ends_with("PCURVE") || kind.ends_with("_REPLICA") || kind.starts_with(CAMERA)
+        });
     let own_frame: Vec<EntityId> = if apart {
         let mut entity = entity.clone();
         own_frame(&mut entity, flat)

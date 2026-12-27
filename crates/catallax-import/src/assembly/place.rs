@@ -182,6 +182,17 @@ impl Place {
         *self == Self::identity()
     }
 
+    /// Whether two places put a part in one position, but for the digits their
+    /// records leave out.
+    pub fn is_near(&self, other: &Self) -> bool {
+        let near = |a: &[f64], b: &[f64], by| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by);
+        let ((turn, shift), (other_turn, other_shift)) = (self.to_doubles(), other.to_doubles());
+        let scale = (&self.scale - &other.scale).to_f64_nearest();
+        near(turn.as_flattened(), other_turn.as_flattened(), 1e-6)
+            && near(&shift, &other_shift, 1e-4)
+            && scale.abs() <= 1e-6
+    }
+
     pub fn mirrored(&self) -> bool {
         let [x, y, z] = &self.rows;
         dot(&cross(x, y), z) < Rational::zero()

@@ -28,7 +28,10 @@ AP203, AP214 and AP242 write product structure with the same entities.
   `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` or found between the two products,
   in either order, with an
   `ITEM_DEFINED_TRANSFORMATION` or `CARTESIAN_TRANSFORMATION_OPERATOR_3D`,
-  or by `MAPPED_ITEM`, with or without a usage record.
+  or by `MAPPED_ITEM`, with or without a usage record. Records that state one
+  place for one usage are one occurrence. More mapped items or relationships
+  than usages place further copies. A product that nothing uses and whose shape
+  another product places is left out.
 - Each placement frame in the length unit of its own representation context.
   Each part keeps its own context, so an inch part in a millimetre assembly
   keeps its size.

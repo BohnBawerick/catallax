@@ -224,7 +224,9 @@ def is_hole(wall, state):
     ends = []
     for along, away in ((low, -1), (high, 1)):
         radius = size(along)
-        ring = [at(along + away * STEP * radius, radius * (1 - STEP), turn) for turn in range(AROUND)]
+        # A floor can be as thin as a can's.
+        past = along + away * min(STEP * radius, 0.01)
+        ring = [at(past, radius * (1 - STEP), turn) for turn in range(AROUND)]
         ends.append(sum(state(place) == TopAbs_OUT for place in ring) * 2 > AROUND)
     return ends if any(ends) else False
 

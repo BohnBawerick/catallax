@@ -25,8 +25,8 @@
 //!   slot's end and the ring round a boss each fail one of these. A hollow
 //!   sealed inside the material has no way in, and nothing in it is a hole.
 //! - Walls of one size on one axis are **one hole** where a groove or another
-//!   hole cuts it: their facing ends open into one cut, nothing closes the way
-//!   between, and the cut is less than half as long as the wall on its two sides. The
+//!   hole cuts it: their facing ends are open, nothing closes the way between,
+//!   and the cut is less than half as long as the wall on its two sides. The
 //!   two walls of a tube stay two holes.
 //!
 //! This is a reading in binary64, not a proof. Two walls are one, and two axes
@@ -870,17 +870,21 @@ impl<'a, F> Reader<'a, F> {
         !flank && (round.ends(Past::Closed).next().is_none() || steep < 1.0 - PARALLEL)
     }
 
-    /// Whether a flat or round face crosses a wall's axis between two places
-    /// along it.
+    /// Whether a face crosses a wall's axis between two places along it.
+    /// `None` where one does that may do so there: neither flat nor round, it
+    /// does not say where.
     ///
     /// A line crosses a face as often, counting its sides apart, as the face's
     /// border goes round the line. Where it does follows from the surface.
-    fn is_barred(&self, wall: &Wall, [from, to]: [f64; 2]) -> bool {
+    fn is_barred(&self, wall: &Wall, [from, to]: [f64; 2]) -> Option<bool> {
         let (x, y) = across_of(wall.axis);
         let ends = [from, to].map(|along| add(wall.point, scale(wall.axis, along)));
-        (0..self.skin.faces.len()).any(|face| {
+        let crosses = |face: usize| {
             let places = self.crossings(wall, face);
-            if !places.into_iter().flatten().any(|at| from < at && at < to) {
+            if places.is_some_and(|places| {
+                let mut places = places.into_iter().flatten();
+                !places.any(|at| from < at && at < to)
+            }) {
                 return false;
             }
             let [low, high] = self.boxes[face];
@@ -904,20 +908,26 @@ impl<'a, F> Reader<'a, F> {
                 }
             }
             turns.abs() > 0.5 * TAU
-        })
+        };
+        let mut unknown = false;
+        for face in (0..self.skin.faces.len()).filter(|face| crosses(*face)) {
+            if self.crossings(wall, face).is_some() {
+                return Some(true);
+            }
+            unknown = true;
+        }
+        (!unknown).then_some(false)
     }
 
-    /// Where a wall's axis meets the plane, cylinder or cone a face lies on, as
-    /// far as that is known.
-    fn crossings(&self, wall: &Wall, face: usize) -> [Option<f64>; 2] {
+    /// Where a wall's axis meets the plane, cylinder or cone a face lies on.
+    /// `None` for a face on none of these.
+    fn crossings(&self, wall: &Wall, face: usize) -> Option<[Option<f64>; 2]> {
         if let Some((point, normal)) = self.plane(face) {
             let square = dot(normal, wall.axis);
             let along = dot(normal, sub(point, wall.point)) / square;
-            return [(square.abs() > PARALLEL).then_some(along), None];
+            return Some([(square.abs() > PARALLEL).then_some(along), None]);
         }
-        let Some(other) = &self.skin.faces[face].wall else {
-            return [None; 2];
-        };
+        let other = self.skin.faces[face].wall.as_ref()?;
         // With t along the axis, off + t across is as long as r + t g.
         let (along, off) = other.split(wall.point);
         let gain = dot(wall.axis, other.axis);
@@ -928,9 +938,9 @@ impl<'a, F> Reader<'a, F> {
         let c = dot(off, off) - r * r;
         let square = b * b - a * c;
         if square < 0.0 || a.abs() < PARALLEL * PARALLEL {
-            return [None; 2];
+            return Some([None; 2]);
         }
-        [-1.0, 1.0].map(|way| Some((-b + way * libm::sqrt(square)) / a))
+        Some([-1.0, 1.0].map(|way| Some((-b + way * libm::sqrt(square)) / a)))
     }
 
     /// The faces each hole comes out on past its countersinks, rounded rims and
@@ -1097,6 +1107,15 @@ impl<'a, F> Reader<'a, F> {
         found
     }
 
+    /// Whether two ends open into one cut: a face at one belongs to the lining a
+    /// face at the other does.
+    fn is_one_cut(&self, near: &End, far: &End) -> bool {
+        let linings = |end: &End| -> BTreeSet<usize> {
+            end.out.iter().map(|face| self.linings[*face]).collect()
+        };
+        !linings(near).is_disjoint(&linings(far))
+    }
+
     /// Joins holes that are one, cut across by a groove or another hole. Gives
     /// each with the holes it stands for.
     fn mended(&self, holes: &[&Round]) -> Vec<(Round, Vec<usize>)> {
@@ -1120,12 +1139,10 @@ impl<'a, F> Reader<'a, F> {
                 near.past == Past::Open
                     && far.past == Past::Open
                     && shell(holes[a.1]) == shell(holes[b.1])
-                    && near.out.iter().any(|a| {
-                        let lining = |face: &usize| self.linings[*face];
-                        far.out.iter().any(|b| lining(a) == lining(b))
-                    })
                     && 2.0 * (to - from) < (from - start) + (end - to)
-                    && !self.is_barred(lead, [from, to])
+                    && !self
+                        .is_barred(lead, [from, to])
+                        .unwrap_or_else(|| !self.is_one_cut(near, far))
             };
             for run in spans.chunk_by(one).filter(|run| run.len() > 1) {
                 let parts: Vec<usize> = run.iter().map(|(_, index)| *index).collect();

@@ -240,6 +240,20 @@ fn holes_are_found_wherever_they_start_and_end() {
             vec![(4.0, true, Some(30.0))],
         ),
         (
+            "across the slit of a clamp, which opens into its bore",
+            block(["30", "10", "30"], ["0", "0", "0"]),
+            vec![
+                placed(
+                    r#""op":"cylinder","radius":"6","height":"12""#,
+                    ["15", "11", "12"],
+                    ["1", "1", "0", "0"],
+                ),
+                block(["2", "12", "20"], ["14", "-1", "12"]),
+                drill("2", "32", ["-1", "5", "25"], ALONG_X),
+            ],
+            vec![(4.0, true, Some(30.0)), (12.0, true, Some(10.0))],
+        ),
+        (
             "through the two ears of a fork",
             block(["30", "10", "10"], ["0", "0", "0"]),
             vec![

@@ -614,14 +614,18 @@ impl<'a> TolerantSkin<'a> {
                 }
             }
             // Coarse: it only tells inside from outside.
-            let chord = norm(sub(bounds[1], bounds[0])) / 200.0;
+            let chord = norm(sub(bounds[1], bounds[0])) / 50.0;
             let options = PreviewOptions {
                 chord_tolerance: Rational::parse(&format!("{:.9}", chord.max(1e-6)))
                     .map_err(|_| failure("the body has no size"))?,
                 angular_deviation: None,
                 ..PreviewOptions::default()
             };
-            optional(preview_tolerant_body(import, index, &options, dec))
+            // A body too dear to draw keeps its shells as the file has them,
+            // and the work spent on trying is given back.
+            let drawn = refund_on_refusal(|| preview_tolerant_body(import, index, &options, dec));
+            dec.check_deadline()?;
+            Ok(drawn.ok())
         };
         let edges = read.skin.edges.clone();
         let turned = read.skin.place_shells(|| mesh(&edges, dec))?;

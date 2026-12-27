@@ -146,6 +146,11 @@ pub enum Role {
     /// Every face of an imported mesh. No face is made with this role: older
     /// recipes refer to the whole surface by it.
     Mesh,
+    /// The spline face of a form over one face of its cage.
+    Form {
+        /// The lasting number of the cage's face.
+        face: u64,
+    },
     /// The face a split leaves on its plane.
     Cut,
     /// A patch of a fill: the patch at the start of a boundary segment, or,
@@ -180,6 +185,7 @@ impl Role {
             Role::Smooth => "smooth",
             Role::Imported { .. } => "imported",
             Role::Mesh => "mesh",
+            Role::Form { .. } => "form",
             Role::Cut => "cut",
             Role::Fill { .. } => "fill",
         }

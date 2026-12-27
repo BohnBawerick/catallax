@@ -232,6 +232,7 @@ Each operation's section lists the roles it makes. All of them:
 | `mesh` | none; in a reference, every face of a mesh import | none |
 | `cut` | split | none |
 | `fill` | fill | `segment`, absent for a face filled again in a body |
+| `form` | form | `face`, the lasting number of a cage face |
 
 Sketches, paths, booleans, imprints and drafts make no origins.
 
@@ -1782,6 +1783,72 @@ The recipe checker refuses a zero direction, a zero distance, and a tolerance th
 
 The field kernel refuses `offset_path` with `field.unsupported-operation`. The sheet of a fitted offset has one ruled patch per cubic span, and a split by it meets the limit of section 4.24 where a span crosses a plane face at a root of a cubic. The kernel call `catallax_features::offset_recipe_path` offsets a path given as a start and segments, and returns the offset path with its counts of pieces, rounded and trimmed corners and largest sampled error. `catallax_shapes::curve_offset` holds the span fit and its proofs.
 
+### 4.28 Form
+
+Version 6 adds `form`: a smooth closed body from a cage of flat four-sided faces.
+
+| Parameter | Value |
+|---|---|
+| `cage` | the cage, an object in the format below, in the part's own axes |
+
+A cage:
+
+```json
+{
+  "form": 1,
+  "points": [["-20", "-20", "-20"], ["20", "-20", "-20"]],
+  "point_ids": [1, 2],
+  "faces": [[0, 1, 2, 3]],
+  "face_ids": [9],
+  "next_id": 15,
+  "mirror": [{ "axis": "x", "points": [[0, 1]] }]
+}
+```
+
+The example is shortened; a cage lists every point and face.
+
+| Key | Value |
+|---|---|
+| `form` | the version of the format and of the rule that makes the surface: 1 |
+| `points` | the points, in millimetres |
+| `point_ids`, `face_ids` | the lasting number of each point and face, each once in its list |
+| `faces` | four positions in `points`, counted from 0 and counter-clockwise seen from outside; the first two set the face's u direction |
+| `next_id` | greater than every number in use; an editor gives numbers out from here, so a number is never used again |
+| `mirror` | optional: planes through the origin about which the cage is symmetric. `axis` is the axis square to the plane, and `points` pairs every point with its image once; a point on the plane is its own |
+
+A cage is **legal** when it is one closed body of 1 to 2,000 faces: each face has four different points, every edge belongs to exactly two faces that run along it in opposite directions, three to eight faces meet at every point, the faces are counter-clockwise seen from outside, and every mirror pairs points and faces that match. A point where other than four faces meet is a **hard point**.
+
+**Definition.** Each cage face becomes one bicubic spline face over the unit square, and the body is what they enclose.
+
+1. A face with no hard point is the bicubic Bezier patch of its uniform B-spline, whose 16 control points are the face's own four and the twelve round it. That is the limit of Catmull and Clark's refinement there.
+2. A face with a hard point is refined three times by Catmull and Clark's rules, together with the faces round it. Its 11 by 11 refined points, one row outside the face on each side, are the control points of a uniform bicubic spline of 8 by 8 cells. Knots are inserted until the ends have four and the first and last inner knots two: 13 by 13 control points.
+3. At a hard point where `n` faces meet, the control points within three of the corner move by Peters' construction. The corner is Catmull and Clark's limit point. The first points along the `n` edges are projected onto one affine image of a regular polygon round it. The second follows from the first and fourth. The inner point of each face is the one nearest the refined spline's for which the two faces at each edge share a tangent plane along it. With an even `n` the fourth points first lose the part that alternates from edge to edge, since no inner points exist otherwise.
+
+The cosines of a fifth, a seventh and an eighth of a turn are cut to twenty decimals. Every control point is then a rational combination of the cage's points, so neighbours share each edge curve exactly. Two faces of an edge share their tangent planes along it, exactly where three, four or six faces meet at each end and to about 1e-19 of a radian elsewhere. Curvature is continuous between faces with no hard point. Inside and round a face with one, only the tangent plane is sure to be.
+
+This is version 1 of the rule. A change that moves the surface is a new version, and a cage keeps the version it was written with.
+
+**Names.** `form` with `face`, the lasting number of the cage face. Moving points keeps every name. A reference to a face that an edit of the cage took away is lost (section 3.6).
+
+**Impossible.** Each refusal names the points or faces by their numbers.
+
+- `form.not-closed`: an edge without two faces in opposite directions, two parts of the cage that touch only at a point, or more than one body.
+- `form.face-sides`: a face with more or fewer than four points or with one point twice, or a cage that is inside out or holds no space.
+- `form.point-faces`: fewer than three or more than eight faces at a point, or a point no face uses.
+- `form.mirror`: points or faces that do not match across a mirror.
+- `form.crosses-itself`: two faces of the form run through each other or touch, or one folds over itself. It names both faces and a place. Walls thinner than about a millionth of the form's size count as touching.
+- `form.cage`: the lists and numbers do not fit each other. Two items have one number, a number is not below `next_id`, a face uses a point that is not in the list, or a list has more or fewer numbers than items. It is also the refusal for an unknown version and for more than 2,000 faces, which name no item.
+
+**Construction.** The step needs the numerical evaluator; the exact one refuses `form.requires-numerical-evaluation`. Faces, edges and vertices are stored with rational control points and no gap. The body is admitted as one with tolerances because its later intersections are fitted. Whether the skin crosses itself is decided on the control points before the solid is built. Every pair of faces is cut into parts until each pair of parts passes a test that holds for the whole parts: a plane or a bent sheet between two parts, a plane through the corner they share, or, for one part or two that share an edge, one direction with a positive product with the cross product of every control difference along and every one across. Then no two points of the parts are one. This follows the use of normal bounds by Grinspun and Schroder ("Normal bounds for subdivision-surface interference detection", 2001). Parts still not settled after 28 halvings each way count as meeting. The same condition on the control differences gives each face its regular charts, most often with one test for the whole face. Lengths do not enter it, so a thin wall takes about as many charts as a thick one. The search and the proofs are charged to the request, and its allowance and deadline stop them. A cage of 2,000 faces with a hard point on every face takes about 16 million units of the default 20 million ([measurements](evidence/cage-forms.md)).
+
+The kernel call `catallax_features::form::form_surface` gives the same faces in binary64 for drawing and picking. `catallax_shapes::form::FormLayout` keeps what depends on the faces alone, so that a drag only moves points. `form_solid` gives the checked solid without a recipe. The field kernel refuses `form` with `field.unsupported-operation`.
+
+- **The spline is the shape, not the limit of the refinement.** Beside a hard point the two differ slightly. An editor that drew the limit and fitted splines on finishing would show one body and make another. With one surface nothing moves, and no fitting tolerance is needed.
+- **Three refinements beside a hard point.** Two leave a visible dent where six faces meet. More would make every face heavier for later steps.
+- **No sharp edges inside a cage.** A later cut makes them. The names `creases`, `match` and `open` are kept for later versions, and a reader refuses them now.
+
+The construction follows E. Catmull and J. Clark, "Recursively generated B-spline surfaces on arbitrary topological meshes" (Computer-Aided Design 10, 1978), and J. Peters, "Patching Catmull-Clark meshes" (SIGGRAPH 2000), with its published modifications.
+
 ## 5. On-disk form
 
 A recipe is a JSON text, RFC 8259, in UTF-8:
@@ -1899,7 +1966,7 @@ Do not relabel every version 3 recipe mechanically. Unchanged operations can mig
 
 See the opening version summary and the operation sections for version 5 additions. Migrate a version 4 recipe by changing `format` to `catallax-recipe/5`, checking it and saving canonical text. Keep every existing `face`, `touching` and `near` unchanged. Do not replace named references with `{}` during migration. Version 3 recipes first need the version 4 semantic review above. Parsing never upgrades a saved recipe automatically. Rust callers wrap existing origin patterns in `Some`; use `FaceRef::all()` for an unfiltered reference.
 
-Version 6 retains the version 5 schema and adds `extrude_from` and the `screw` value of `sweep.orientation`. It also enables the new evaluated-face paths for `extrude_to` and `extrude_next` in the B-rep evaluator. Use `Recipe::upgrade_to(FORMAT_V6)` or explicitly change `format` to `catallax-recipe/6` to opt in. Keep the authored steps and references when upgrading. Review any previously refused extrusion that now builds. See [the version 6 interface change](archive/interface-changes/2026-11-24-face-bounded-extrusion.md).
+Version 6 retains the version 5 schema and adds `extrude_from`, `imprint`, `split`, `fill`, `wrap`, `offset_path`, `form` and the `screw` value of `sweep.orientation`. It also enables the new evaluated-face paths for `extrude_to` and `extrude_next` in the B-rep evaluator. Use `Recipe::upgrade_to(FORMAT_V6)` or explicitly change `format` to `catallax-recipe/6` to opt in. Keep the authored steps and references when upgrading. Review any previously refused extrusion that now builds. See [the version 6 interface change](archive/interface-changes/2026-11-24-face-bounded-extrusion.md).
 
 `Recipe::upgrade_to(format)` checks the source and target without mutating the source. It upgrades unchanged operation graphs, preserving references. A version 3 loft, thicken, sweep, fillet, chamfer or draft conservatively returns `recipe.migration-review`; callers must retain version 3 or explicitly review and author the new definition. Downgrades also require review. The API does not claim that a reviewed geometry change preserves the old solid. See the [rational path and loft schema inventory](archive/interface-changes/2026-11-10-rational-path-schema.md).
 

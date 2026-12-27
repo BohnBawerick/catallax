@@ -509,6 +509,16 @@ fn build(
     }
     Ok(Value::Body(match &step.op {
         Operation::Sketch { .. } => return Ok(Value::Nothing),
+        Operation::Form { cage } => {
+            let context = numerical.as_deref_mut().ok_or_else(|| {
+                Refusal::new(
+                    "form.requires-numerical-evaluation",
+                    "a form builds within a tolerance; build through the numerical outcome",
+                )
+            })?;
+            context.form(cage, &step.id, recipe, dec)?;
+            return Ok(Value::Numerical);
+        }
         Operation::ImportStep {
             source_solid,
             file,

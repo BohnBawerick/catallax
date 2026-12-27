@@ -166,7 +166,7 @@ pub(crate) fn axis_section(
     boundary_rows: bool,
     dec: &mut Decider,
 ) -> Result<Option<RationalPatchSection>, Refusal> {
-    for span in &patch.data.spans {
+    for span in patch.spans() {
         let degree = degrees(&surface.equation(span), dec)?;
         if degree[0] != 0 && degree[1] != 0 {
             return if boundary_rows {
@@ -490,7 +490,7 @@ pub(crate) fn vanishing_side_row(
     surface: &SectionSurface,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    for span in &patch.data.spans {
+    for span in patch.spans() {
         let equation = surface.equation(span);
         for side in 0..4 {
             let bound = Real::from_rational(span.domain[side / 2][side % 2].clone());
@@ -605,7 +605,7 @@ pub(crate) fn interior_product_rows(
     surface: &SectionSurface,
     dec: &mut Decider,
 ) -> Result<Option<Vec<ProductRow>>, Refusal> {
-    let [span] = patch.data.spans.as_slice() else {
+    let [span] = patch.spans() else {
         return Ok(None);
     };
     let mut equation = surface.equation(span);
@@ -761,7 +761,7 @@ impl RationalPatch {
             branches: Vec::new(),
             search: None,
         };
-        for span in &self.data.spans {
+        for span in self.spans() {
             if matches!(surface, SectionSurface::Cone(_)) {
                 let h = self.carrier().span_bezier_controls(span.indices, dec)?;
                 if !surface.retains_span(&h, dec)? {

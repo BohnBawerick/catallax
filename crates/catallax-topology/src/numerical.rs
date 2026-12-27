@@ -2677,11 +2677,19 @@ fn check_loop(
         // other components. Its trims must stay on its own charts.
         if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface {
             for p in [a, b] {
-                dec.charge_work(atlas.charts().len() as u64)?;
-                if !atlas.charts().iter().any(|chart| {
-                    let domain = chart.patch().domain();
-                    (0..2).all(|axis| p[axis] >= domain[axis][0] && p[axis] <= domain[axis][1])
-                }) {
+                let inside = |domain: [[&Rational; 2]; 2]| {
+                    (0..2).all(|axis| p[axis] >= *domain[axis][0] && p[axis] <= *domain[axis][1])
+                };
+                let held = if atlas.covers_source() {
+                    dec.charge_work(1)?;
+                    inside(atlas.source().domain())
+                } else {
+                    dec.charge_work(atlas.charts().len() as u64)?;
+                    atlas.charts().iter().any(|chart| {
+                        inside(chart.patch().domain().each_ref().map(|x| x.each_ref()))
+                    })
+                };
+                if !held {
                     return Err(bad(
                         "trim",
                         "parameter trim leaves the charts of its atlas face",

@@ -285,7 +285,7 @@ fn fit(
     if matches!(copies.face_copy, FaceCopyRef::Projected) {
         return Ok((None, 0));
     }
-    let lifted = lift::lift(copies, dec)?;
+    let lifted = lift::lift_whole(copies, dec)?;
     let mut scratch = lift::Scratch::default();
     let mut drawn = Drawn::new(nodes_from, counted);
     let [lo, hi] = lifted.range();

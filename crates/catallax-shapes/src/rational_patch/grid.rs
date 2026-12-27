@@ -31,26 +31,39 @@ pub struct RationalPatchGrid {
     pub embedding: RationalGridEmbedding,
 }
 
-/// A strong-monotonicity certificate for the piecewise-affine grid map.
+/// A certificate that the piecewise-affine grid map is embedded.
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct RationalGridEmbedding {
-    lower: Rational,
+    /// Holds for the grid's own steps, which are means of the patch's
+    /// derivatives.
+    embedding: Embedding,
     projection_norms: [Rational; 2],
     step_lower: [Rational; 2],
 }
 
 impl RationalGridEmbedding {
     /// Whether perturbing every source vertex by at most this L1 error keeps
-    /// the complete piecewise-affine projection strongly monotone and embedded.
+    /// the complete piecewise-affine projection embedded.
     pub fn accepts_rounding(&self, error: &Rational) -> bool {
         if error < &Rational::zero() {
             return false;
         }
         let twice = error * &Rational::from_i64(2);
+        let lower = match &self.embedding {
+            Embedding::Monotone(lower) => lower,
+            Embedding::Sided { least, most } => {
+                // A moved step differs by this much from the one it stands for.
+                let moved = self.step_lower.each_ref().map(|step| &twice / step);
+                let lost =
+                    &(&(&most[0] * &moved[1]) + &(&most[1] * &moved[0])) + &(&moved[0] * &moved[1]);
+                let normal = &self.projection_norms[0] * &self.projection_norms[1];
+                return least > &(&lost * &normal);
+            }
+        };
         let p = self.projection_norms.each_ref().map(|norm| &twice * norm);
         let diagonal = (&p[0] / &self.step_lower[0]).max(&p[1] / &self.step_lower[1]);
         let off = (&p[0] / &self.step_lower[1] + &p[1] / &self.step_lower[0]).mul_pow2(-1);
-        self.lower > diagonal + off
+        lower > &(diagonal + off)
     }
 }
 
@@ -236,9 +249,9 @@ impl RationalPatch {
         // six spline jets again at every display cell. Normal cones still use
         // local first-derivative bounds when angular controls are requested.
         let shared_jet =
-            if self.data.cover.len() == 1 && self.data.spans.len() == 1 && angular.is_none() {
+            if self.data.cover.len() == 1 && self.spans().len() == 1 && angular.is_none() {
                 Some(self.carrier().jet_on_span(
-                    self.data.spans[0].indices,
+                    self.spans()[0].indices,
                     &self.data.domain,
                     bits,
                     dec,
@@ -324,10 +337,14 @@ impl RationalPatch {
                     } else {
                         usize::from(error_v > error_u)
                     };
-                    let margin = if shared_jet.is_some() {
-                        self.data.lower.clone()
-                    } else {
-                        projection_margin(&jet.first, &frame, &scales, bits)
+                    let margin = match &self.data.embedding {
+                        // This proof is of all means at once, so of every step
+                        // of any grid.
+                        Embedding::Sided { least, .. } => least.clone(),
+                        Embedding::Monotone(lower) if shared_jet.is_some() => lower.clone(),
+                        Embedding::Monotone(_) => {
+                            projection_margin(&jet.first, &frame, &scales, bits)
+                        }
                     };
                     if chord > half_tolerance || margin <= Rational::zero() {
                         refine_axis = Some(if margin <= Rational::zero() {
@@ -425,7 +442,12 @@ impl RationalPatch {
                     ));
                 }
                 let embedding = RationalGridEmbedding {
-                    lower: lower.expect("a finite tensor grid has cells"),
+                    embedding: match &self.data.embedding {
+                        Embedding::Sided { .. } => self.data.embedding.clone(),
+                        Embedding::Monotone(_) => {
+                            Embedding::Monotone(lower.expect("a finite tensor grid has cells"))
+                        }
+                    },
                     projection_norms: frame.each_ref().map(l1),
                     step_lower: [
                         &minimum_step(&axes[0], bits, dec)? / &self.data.widths[0],

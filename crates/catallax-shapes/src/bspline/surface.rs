@@ -553,7 +553,18 @@ impl BSplineSurface {
         bounds: [[&Rational; 2]; 2],
         dec: &Decider,
     ) -> Result<Self, Refusal> {
-        let homogeneous = self.span_bezier_controls_on(span, bounds, dec)?;
+        let mut homogeneous = self.span_bezier_controls_on(span, bounds, dec)?;
+        // A chart is kept as long as its face. A rational control point keeps
+        // its number, not the sums that gave it: those hold every step of the
+        // subdivision, and each later polynomial of the chart would repeat
+        // them.
+        for value in homogeneous.iter_mut().flatten() {
+            if value.rational_leaf_ref().is_none()
+                && let Some(number) = value.as_rational()
+            {
+                *value = Real::from_rational(number);
+            }
+        }
         let count = self.data.degrees.map(|degree| degree + 1);
         let knots = std::array::from_fn(|axis| {
             std::iter::repeat_n(bounds[axis][0].clone(), count[axis])

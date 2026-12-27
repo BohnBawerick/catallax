@@ -564,6 +564,10 @@ fn build(
             context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
+        // Any other body within a tolerance goes on as a solid with one.
+        if context.general_step(step, bodies, model, angles, recipe, dec)? {
+            return Ok(Value::Numerical);
+        }
         context.exact_inputs(step)?;
     }
     if let Some((body, radius)) = crate::stock::build(model, &step.op, &step.id, dec)? {
@@ -571,6 +575,16 @@ fn build(
     }
     Ok(Value::Body(match &step.op {
         Operation::Sketch { .. } => return Ok(Value::Nothing),
+        Operation::Form { cage } => {
+            let context = numerical.as_deref_mut().ok_or_else(|| {
+                Refusal::new(
+                    "form.requires-numerical-evaluation",
+                    "a form builds within a tolerance; build through the numerical outcome",
+                )
+            })?;
+            context.form(cage, &step.id, recipe, dec)?;
+            return Ok(Value::Numerical);
+        }
         Operation::ImportStep {
             source_solid,
             file,

@@ -69,10 +69,7 @@ fn resolve(
         return Ok(uses.keys().map(|e| (*e, distances.clone())).collect());
     };
     for reference in refs {
-        if reference.near.is_some() {
-            return Err(bad("nearest-edge references need an exact distance query"));
-        }
-        let mut found = false;
+        let mut found = Vec::new();
         for (edge, incident) in uses {
             let [(a, _), (b, _)] = incident.as_slice() else {
                 continue;
@@ -97,6 +94,22 @@ fn resolve(
             }) {
                 continue;
             }
+            found.push((*edge, forward, backward));
+        }
+        if let Some(near) = &reference.near
+            && found.len() > 1
+        {
+            let edges: Vec<EdgeId> = found.iter().map(|(edge, ..)| *edge).collect();
+            let only = crate::fillet_build::nearest(model, &edges, near, dec)?;
+            found.retain(|(edge, ..)| *edge == only);
+        }
+        if found.is_empty() {
+            return Err(Refusal::new(
+                "chamfer.lost-edge",
+                "an edge reference has no input boundary",
+            ));
+        }
+        for (edge, forward, backward) in found {
             if unequal && forward && backward {
                 return Err(Refusal::new(
                     "chamfer.ambiguous-order",
@@ -108,7 +121,7 @@ fn resolve(
             } else {
                 [distances[1].clone(), distances[0].clone()]
             };
-            if let Some(previous) = selected.get(edge) {
+            if let Some(previous) = selected.get(&edge) {
                 let previous: &[Real; 2] = previous;
                 for (a, b) in previous.iter().zip(&ordered) {
                     if sign(&(a - b), dec)? != Sign::Zero {
@@ -119,14 +132,7 @@ fn resolve(
                     }
                 }
             }
-            selected.insert(*edge, ordered);
-            found = true;
-        }
-        if !found {
-            return Err(Refusal::new(
-                "chamfer.lost-edge",
-                "an edge reference has no input boundary",
-            ));
+            selected.insert(edge, ordered);
         }
     }
     Ok(selected)

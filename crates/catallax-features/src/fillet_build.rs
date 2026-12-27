@@ -253,7 +253,7 @@ fn branch_distance_sq(
 /// stored as a line or circle or as a branch of a surface pair that is one.
 /// Other curved candidates keep the refusal. Equal smallest distances refuse
 /// `recipe.ambiguous-reference`.
-fn nearest(
+pub(crate) fn nearest(
     model: &Model,
     edges: &[EdgeId],
     near: &catallax_recipe::Point3,

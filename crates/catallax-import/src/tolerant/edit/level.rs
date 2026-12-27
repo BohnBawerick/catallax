@@ -1520,7 +1520,9 @@ impl Build<'_> {
                 continue;
             }
             let far = along(centre, way, self.wall() + step);
-            if kept.nearest(far, dec)? < self.wall() + 0.5 * step {
+            // An edge or a face that leaves the vertex a hair off square to the
+            // way is nearer by next to nothing, so all but the last digits count.
+            if kept.nearest(far, dec)? < (1.0 - 1e-6) * (self.wall() + step) {
                 continue;
             }
             // Past an opening there is no body for the ball to end.

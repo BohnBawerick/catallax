@@ -389,7 +389,7 @@ impl Layout {
                 let index = axis.span(condition.toward, Knot::Starts);
                 let [values, first] = axis.rows::<2>(index, site);
                 let weights = if condition.order == 0 { values } else { first };
-                for (k, weight) in weights.into_iter().take(4).enumerate() {
+                for (k, weight) in weights.iter().take(4).enumerate() {
                     matrix[row * n + index - 3 + k] = *weight;
                 }
             }

@@ -392,7 +392,17 @@ impl Piece {
             *own = map(c);
         }
         let wide = 2 * n + 1;
-        room!(sums, [0.0_f64; 2], 121, (2 * m + 1) * wide);
+        room!(sums, 0.0_f64, 121, (2 * m + 1) * wide);
+        // Where every weight is one number, so is the square of their sum.
+        let first = self.controls[0][3];
+        let even = self
+            .controls
+            .iter()
+            .all(|c| c[3].to_bits() == first.to_bits());
+        room!(weights, first * first, 121, sums.len());
+        if !even {
+            weights.fill(0.0);
+        }
         // A product counts once for either order of its rows.
         for i in 0..=m {
             for k in i..=m {
@@ -400,21 +410,29 @@ impl Piece {
                 for j in 0..=n {
                     let a = i * (n + 1) + j;
                     let p: [f64; 4] = std::array::from_fn(|x| form[x] * mapped[a][x]);
-                    let weight = self.controls[a][3];
-                    for l in 0..=n {
-                        let b = k * (n + 1) + l;
-                        let share = across * vs[j * (n + 1) + l];
-                        let q = &mapped[b];
+                    let own = (i + k) * wide + j;
+                    let row = k * (n + 1);
+                    let shares = &vs[j * (n + 1)..][..=n];
+                    let others = &mapped[row..][..=n];
+                    for ((sum, share), q) in sums[own..][..=n].iter_mut().zip(shares).zip(others) {
                         let square = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
-                        let sum = &mut sums[(i + k) * wide + j + l];
-                        sum[0] += share * square;
-                        sum[1] += share * weight * self.controls[b][3];
+                        *sum += across * share * square;
+                    }
+                    if !even {
+                        let weight = across * self.controls[a][3];
+                        let others = &self.controls[row..][..=n];
+                        for ((sum, share), c) in
+                            weights[own..][..=n].iter_mut().zip(shares).zip(others)
+                        {
+                            *sum += weight * share * c[3];
+                        }
                     }
                 }
             }
         }
         sums.iter()
-            .map(|[square, weight]| square / weight)
+            .zip(weights.iter())
+            .map(|(square, weight)| square / weight)
             .fold(f64::INFINITY, f64::min)
             .max(0.0)
             .sqrt()
@@ -776,8 +794,17 @@ pub(super) fn search(
             if enough(&best, floor) || settles(&best, piece) {
                 continue;
             }
-            let near = law.floor(piece, &tree.shares);
-            floor = floor.max(bound(near, law.gap(piece.ball.0) + piece.ball.1));
+            let far = law.gap(piece.ball.0) + piece.ball.1;
+            // The plane square to the way to the piece's middle costs a product
+            // for each control, where the bound of the square costs one for each
+            // pair of them.
+            if let Some((target, n)) = law.away(piece.ball.0) {
+                floor = floor.max(bound(piece.ahead(target, n).max(0.0), far));
+                if enough(&best, floor) {
+                    continue;
+                }
+            }
+            floor = floor.max(bound(law.floor(piece, &tree.shares), far));
             if enough(&best, floor) {
                 continue;
             }

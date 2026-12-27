@@ -134,7 +134,7 @@ fn interpolate_degree<const D: usize, const P: usize, const W: usize>(
         dec.charge_work(1)?;
         let index = axis.span(*t, Knot::Starts);
         let [basis] = axis.rows::<1>(index, *t);
-        for (k, value) in basis.into_iter().take(P + 1).enumerate() {
+        for (k, value) in basis.iter().take(P + 1).enumerate() {
             let column = index - P + k;
             let slot = column + P - i;
             band[i][slot] = *value;

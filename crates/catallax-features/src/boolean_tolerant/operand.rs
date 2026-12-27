@@ -37,7 +37,11 @@ pub(super) struct OperandEdge {
 #[derive(Clone)]
 pub(super) enum Trim {
     Straight([f64; 2], [f64; 2]),
-    Curved { curve: Strand, from: f64, to: f64 },
+    Curved {
+        curve: Box<Strand>,
+        from: f64,
+        to: f64,
+    },
 }
 
 impl Trim {
@@ -507,7 +511,11 @@ impl Operand {
                                         let at = curve.point(from + (to - from) * i as f64 / 16.0);
                                         widen([at[0], at[1]]);
                                     }
-                                    Trim::Curved { curve, from, to }
+                                    Trim::Curved {
+                                        curve: Box::new(curve),
+                                        from,
+                                        to,
+                                    }
                                 }
                                 None => Trim::Straight(ends[0], ends[1]),
                             });

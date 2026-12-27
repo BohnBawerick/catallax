@@ -422,10 +422,13 @@ fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
         };
         let mut uses = Vec::new();
         let mut reach = Reach::default();
+        let mut beside = Vec::new();
         for usage in face.loops.iter().flat_map(|boundary| &boundary.uses) {
             let mut normals = vec![[0.0; 3]; skin.edges[usage.edge].len()];
             for sample in &usage.samples {
-                normals[sample.point] = at(sample.uv).1;
+                let (place, normal) = at(sample.uv);
+                normals[sample.point] = normal;
+                beside.push((place, normal));
                 reach.take(sample.uv);
             }
             uses.push(SkinUse {
@@ -448,8 +451,8 @@ fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
                 slope: *slope,
             }),
             DisplaySurface::BSpline(_) | DisplaySurface::EllipticCylinder { .. } => {
-                let inner: Vec<_> = reach.inner().map(&mut at).collect();
-                fitted(&skin.edges, &uses, inner)
+                beside.extend(reach.inner().map(&mut at));
+                fitted(beside)
             }
             _ => None,
         };
@@ -501,19 +504,12 @@ impl Reach {
     }
 }
 
-/// The wall through a face's boundary and a few points between.
-pub(crate) fn fitted(edges: &[Vec<Xyz>], uses: &[SkinUse], inner: Vec<(Xyz, Xyz)>) -> Option<Wall> {
-    let mut samples = inner;
-    for usage in uses {
-        samples.extend(
-            edges[usage.edge]
-                .iter()
-                .copied()
-                .zip(usage.normals.iter().copied()),
-        );
-    }
-    samples.retain(|(_, normal)| dot(*normal, *normal) > 0.5);
-    Wall::through(&samples)
+/// The wall through places of a face, beside its edges and a few between, with
+/// the normals there. They are the surface's own: an edge can lie off it by the
+/// body's tolerance, which on a small hole is more than a wall may be.
+pub(crate) fn fitted(mut places: Vec<(Xyz, Xyz)>) -> Option<Wall> {
+    places.retain(|(_, normal)| dot(*normal, *normal) > 0.5);
+    Wall::through(&places)
 }
 
 #[cfg(test)]

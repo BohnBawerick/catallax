@@ -464,7 +464,8 @@ impl Reader<'_> {
     }
 }
 
-/// The normals of a face out of the material at the points of its edges.
+/// The normals of a face out of the material at the points of its edges, how
+/// much of its chart those span, and the surface's own places beside them.
 fn uses(
     body: &TolerantBody,
     face: &TolerantFace,
@@ -472,10 +473,11 @@ fn uses(
     (rows, trims): (&[Vec<(f64, P)>], &FaceTrims<'_>),
     (asked, slack): (bool, f64),
     dec: &mut Decider,
-) -> Result<(Vec<SkinUse>, Reach), Refusal> {
+) -> Result<(Vec<SkinUse>, Reach, Vec<(P, P)>), Refusal> {
     let mut chart = side.chart();
     let periods = chart.as_ref().map_or([None; 2], |chart| chart.whole().1);
     let mut reach = Reach::default();
+    let mut beside = Vec::new();
     let mut uses = Vec::new();
     for (boundary_index, boundary) in face.loops.iter().enumerate() {
         let trims = trims.get(&(face.name.as_str(), boundary_index));
@@ -508,7 +510,9 @@ fn uses(
                         let uv = chart.seek(place, (last, guess), slack, dec)?;
                         last = Some(uv);
                         reach.take(uv);
-                        chart.at(uv, dec)?.map(|(_, normal)| normal)
+                        let found = chart.at(uv, dec)?;
+                        beside.extend(found.map(|(on, normal)| (on, side.outward(Some(normal)))));
+                        found.map(|(_, normal)| normal)
                     }
                 };
                 normals.push(side.outward(normal));
@@ -520,7 +524,7 @@ fn uses(
             });
         }
     }
-    Ok((uses, reach))
+    Ok((uses, reach, beside))
 }
 
 /// The boundary of a tolerant body, with what it takes to look for the normals
@@ -646,10 +650,13 @@ impl<'a> TolerantSkin<'a> {
         dec: &mut Decider,
     ) -> Result<SkinFace<String>, Refusal> {
         let given = (self.rows.as_slice(), &self.trims);
-        let (uses, reach) = uses(self.body, face, side, given, (sought, slack), dec)?;
+        let (uses, reach, mut places) = uses(self.body, face, side, given, (sought, slack), dec)?;
         let wall = match &side.form {
             Form::Plain(plain) => plain.wall(),
-            _ if side.round => fitted(&self.skin.edges, &uses, side.inner(reach, dec)?),
+            _ if side.round => {
+                places.extend(side.inner(reach, dec)?);
+                fitted(places)
+            }
             _ => None,
         };
         Ok(SkinFace {

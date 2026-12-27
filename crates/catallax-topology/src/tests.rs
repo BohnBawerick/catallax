@@ -1,9 +1,15 @@
 use super::*;
 use crate::{BodyKind, Tolerance, block, cone, cylinder, empty, sphere, torus};
 use catallax_numbers::{Fact, FactKind, FactOrigin, MarkLog, Rational};
+use catallax_recipe::{Origin, Role, StepId};
 use catallax_shapes::{
     Circle, Curve, GeomKey, Line, Plane, PointDef, Pose, RPoint3, RVector3, Rotation, Surface,
 };
+
+thread_local! {
+    /// Loops this thread has read through [`Model::loop_`].
+    pub(super) static LOOPS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn r(n: i64) -> Rational {
     Rational::from_i64(n)
@@ -1225,4 +1231,47 @@ fn a_handed_over_model_keeps_every_tolerance() {
     let read: Model = catallax_numbers::transfer::decode(&written, &mut dec).unwrap();
     assert_eq!(tolerances(&read, body), tolerances(&m, body));
     assert_eq!(read.check(body), Vec::new());
+}
+
+/// Naming goes through a body's faces once for all its edges and vertices,
+/// however many faces it has. A search of every face for each entity grows
+/// with the square of the body.
+#[test]
+fn naming_every_entity_reads_each_loop_once() {
+    for blocks in [1, 40] {
+        let mut m = Model::new();
+        let mut faces = Vec::new();
+        for _ in 0..blocks {
+            let solid = block(&mut m, [r(2), r(3), r(5)], &Pose::identity()).unwrap();
+            for face in m.faces_of_body(solid) {
+                let origin = Origin {
+                    step: StepId::new("part").unwrap(),
+                    role: Role::Imported {
+                        key: format!("t{}", faces.len()),
+                    },
+                };
+                faces.push(m.add_named_face(m.face(face).clone(), vec![origin]));
+            }
+        }
+        let loops = faces.len();
+        let part = body(&mut m, faces);
+        let edges = m.edges_of_body(part);
+        let vertices = m.vertices_of_body(part);
+        assert_eq!((edges.len(), vertices.len()), (12 * blocks, 8 * blocks));
+
+        LOOPS_READ.set(0);
+        let names: Vec<_> = edges
+            .iter()
+            .map(|edge| m.edge_name(part, *edge).unwrap())
+            .collect();
+        for vertex in &vertices {
+            assert_eq!(m.vertex_name(part, *vertex).unwrap().faces().len(), 3);
+        }
+        assert_eq!(LOOPS_READ.get(), loops);
+
+        // One saved name, resolved: the body's edge list and no search after it.
+        LOOPS_READ.set(0);
+        assert_eq!(m.edges_with_name(part, &names[0]), [edges[0]]);
+        assert_eq!(LOOPS_READ.get(), loops);
+    }
 }

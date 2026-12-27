@@ -356,27 +356,17 @@ impl PathInput {
                 }
             }
             Self::Edge { between } => {
-                let faces = built.model.faces_of_body(built.result);
+                let incidence = built.model.incidence(built.result);
                 let mut matches = Vec::new();
                 for edge in built.model.edges_of_body(built.result) {
                     let mut found = [false; 2];
-                    for face in &faces {
-                        let incident = built.model.face(*face).loops.iter().any(|lp| {
-                            match built.model.loop_(*lp) {
-                                catallax_topology::Loop::Coedges(cs) => {
-                                    cs.iter().any(|c| built.model.coedge(*c).edge == edge)
-                                }
-                                _ => false,
-                            }
-                        });
-                        if incident {
-                            for i in 0..2 {
-                                found[i] |= built
-                                    .model
-                                    .face_origins(*face)
-                                    .iter()
-                                    .any(|o| between[i].matches(o));
-                            }
+                    for &face in incidence.faces_at_edge(edge).unwrap_or_default() {
+                        for i in 0..2 {
+                            found[i] |= built
+                                .model
+                                .face_origins(face)
+                                .iter()
+                                .any(|o| between[i].matches(o));
                         }
                     }
                     if found == [true, true] {

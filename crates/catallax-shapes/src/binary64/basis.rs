@@ -245,9 +245,9 @@ pub fn roundings(degree: usize) -> f64 {
     (3 * degree + 2 * (degree + 1) + 3) as f64
 }
 
-/// A Bezier piece from zero to one: the sum over its controls and as many of its
-/// derivatives as there are more rows.
-pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> [[f64; D]; O] {
+/// The functions of a Bezier piece from zero to one with so many controls, and as
+/// many of their derivatives as there are more rows.
+pub(super) fn bernstein<const O: usize>(count: usize, s: f64) -> [Row; O] {
     const ENDS: [f64; 2 * FEW] = {
         let mut ends = [0.0; 2 * FEW];
         let mut i = FEW;
@@ -257,7 +257,6 @@ pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> 
         }
         ends
     };
-    let count = controls.len();
     let many: Vec<f64>;
     let knots = if count > FEW {
         many = [vec![0.0; count], vec![1.0; count]].concat();
@@ -265,9 +264,13 @@ pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> 
     } else {
         &ENDS[FEW - count..FEW + count]
     };
-    Axis::taken(count - 1, knots, &[], count)
-        .rows::<O>(count - 1, s)
-        .map(|row| summed(controls, &row))
+    Axis::taken(count - 1, knots, &[], count).rows::<O>(count - 1, s)
+}
+
+/// A Bezier piece from zero to one: the sum over its controls and as many of its
+/// derivatives as there are more rows.
+pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> [[f64; D]; O] {
+    bernstein::<O>(controls.len(), s).map(|row| summed(controls, &row))
 }
 
 /// The point of a spline without weights whose controls have `D` numbers, held

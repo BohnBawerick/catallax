@@ -19,8 +19,23 @@
 //! bound of that kind closes it before it is tiny. It is closed whole where the
 //! squared distance only grows away from that point ([`Piece::grows_from`]).
 
-use super::{Frame, Jet, Net, Uv, bezier, vector::*};
+use super::{Frame, Jet, Net, Uv, basis::bernstein, vector::*};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::OnceLock};
+
+/// Room for some numbers on the stack, or on the heap where there are many.
+macro_rules! room {
+    ($name:ident, $zero:expr, $few:expr, $count:expr) => {
+        let (mut few, mut many);
+        let count = $count;
+        let $name = if count <= $few {
+            few = [$zero; $few];
+            &mut few[..count]
+        } else {
+            many = vec![$zero; count];
+            &mut many[..]
+        };
+    };
+}
 
 /// Newton steps of one climb.
 const STEPS: usize = 40;
@@ -372,9 +387,12 @@ impl Piece {
         [us, vs]: &[Vec<f64>; 2],
     ) -> f64 {
         let [m, n] = self.degree;
-        let mapped: Vec<[f64; 4]> = self.controls.iter().map(map).collect();
+        room!(mapped, [0.0; 4], 36, self.controls.len());
+        for (own, c) in mapped.iter_mut().zip(&self.controls) {
+            *own = map(c);
+        }
         let wide = 2 * n + 1;
-        let mut sums = vec![[0.0_f64; 2]; (2 * m + 1) * wide];
+        room!(sums, [0.0_f64; 2], 121, (2 * m + 1) * wide);
         // A product counts once for either order of its rows.
         for i in 0..=m {
             for k in i..=m {
@@ -431,42 +449,36 @@ impl Piece {
         }
         let inside = inside.map(|s| s.clamp(0.0, 1.0));
         let r = sub(target, at.p);
-        let moved: Vec<V> = self
-            .controls
-            .iter()
-            .map(|c| sub([c[0], c[1], c[2]], scaled(at.p, c[3])))
-            .collect();
-        let height: Vec<f64> = moved.iter().map(|d| dot(*d, r)).collect();
+        room!(moved, [0.0; 3], 36, self.controls.len());
+        room!(height, 0.0, 36, self.controls.len());
+        for ((d, h), c) in moved.iter_mut().zip(height.iter_mut()).zip(&self.controls) {
+            *d = sub([c[0], c[1], c[2]], scaled(at.p, c[3]));
+            *h = dot(*d, r);
+        }
         let (light, heavy) = self
             .controls
             .iter()
             .fold((f64::INFINITY, 0.0_f64), |(a, b), c| {
                 (a.min(c[3]), b.max(c[3]))
             });
-        let index = |i: usize, j: usize| i * (n + 1) + j;
-        // The slopes of the height at the point, by each direction.
-        let rows: Vec<[f64; 2]> = height
-            .chunks(n + 1)
-            .map(|row| {
-                let row: Vec<[f64; 1]> = row.iter().map(|x| [*x]).collect();
-                let [[value], [slope]] = bezier::<1, 2>(&row, inside[1]);
-                [value, slope]
-            })
-            .collect();
-        let [[_, by_v], [by_u, _]] = bezier::<2, 2>(&rows, inside[0]);
-        // The place has to be the point's own.
-        let rows: Vec<V> = moved
-            .chunks(n + 1)
-            .map(|row| {
-                let [point] = bezier::<3, 1>(row, inside[1]);
-                point
-            })
-            .collect();
-        let [beside] = bezier::<3, 1>(&rows, inside[0]);
+        // The piece at the place, which has to be the point's own, and the slopes
+        // of the height there.
+        let [along, turned] = bernstein::<2>(m + 1, inside[0]);
+        let [across, tilted] = bernstein::<2>(n + 1, inside[1]);
+        let (mut beside, mut climbs) = ([0.0; 3], [0.0; 2]);
+        for i in 0..=m {
+            for j in 0..=n {
+                let k = i * (n + 1) + j;
+                let share = along[i] * across[j];
+                beside = add(beside, scaled(moved[k], share));
+                climbs[0] += turned[i] * across[j] * height[k];
+                climbs[1] += along[i] * tilted[j] * height[k];
+            }
+        }
         if length(beside) > 0.25 * slack * light {
             return false;
         }
-        let gain: f64 = [by_u, by_v]
+        let gain: f64 = climbs
             .into_iter()
             .zip(inside)
             .map(|(slope, s)| (slope * (1.0 - s)).max(-slope * s))
@@ -474,53 +486,41 @@ impl Piece {
         if heavy * gain > 0.5 * slack * at.gap * light * light {
             return false;
         }
-        // The mean of the slopes along a direction, and how far any is from it.
-        let slopes = |pairs: &mut dyn Iterator<Item = (usize, usize)>, degree: usize| {
-            let steps: Vec<V> = pairs
-                .map(|(a, b)| scaled(sub(moved[b], moved[a]), degree as f64))
-                .collect();
-            let mean = scaled(
-                steps.iter().fold([0.0; 3], |sum, d| add(sum, *d)),
-                1.0 / steps.len().max(1) as f64,
-            );
-            let far = steps
-                .iter()
-                .map(|d| length(sub(*d, mean)))
-                .fold(0.0, f64::max);
-            (mean, far)
-        };
-        let grid = |rows: usize, columns: usize| {
-            (0..rows).flat_map(move |i| (0..columns).map(move |j| (i, j)))
-        };
-        let (a, far_a) = slopes(
-            &mut grid(m, n + 1).map(|(i, j)| (index(i, j), index(i + 1, j))),
-            m,
-        );
-        let (b, far_b) = slopes(
-            &mut grid(m + 1, n).map(|(i, j)| (index(i, j), index(i, j + 1))),
-            n,
-        );
-        // The second derivatives of the height at most.
-        let bend = |steps: f64, values: &mut dyn Iterator<Item = f64>| {
-            heavy * steps * values.fold(0.0, f64::max)
-        };
-        let twice = |degree: usize| (degree * degree.saturating_sub(1)) as f64;
-        let h = |i: usize, j: usize| height[index(i, j)];
-        let uu = bend(
-            twice(m),
-            &mut grid(m.saturating_sub(1), n + 1)
-                .map(|(i, j)| h(i + 2, j) - 2.0 * h(i + 1, j) + h(i, j)),
-        );
-        let vv = bend(
-            twice(n),
-            &mut grid(m + 1, n.saturating_sub(1))
-                .map(|(i, j)| h(i, j + 2) - 2.0 * h(i, j + 1) + h(i, j)),
-        );
-        let uv = bend(
-            (m * n) as f64,
-            &mut grid(m, n)
-                .map(|(i, j)| (h(i + 1, j + 1) - h(i + 1, j) - h(i, j + 1) + h(i, j)).abs()),
-        );
+        // For each direction, by the step to the next control and to the next row
+        // of them: the mean of the slopes, how far any is from it, and the most
+        // that the height's second derivative is.
+        let ways = [[m, n + 1, n], [n, 1, m]].map(|[degree, step, rows]| {
+            let other = if step == 1 { n + 1 } else { 1 };
+            let at = |s: usize, r: usize| s * step + r * other;
+            let times = degree as f64;
+            let mut mean = [0.0; 3];
+            for r in 0..=rows {
+                mean = add(mean, sub(moved[at(degree, r)], moved[at(0, r)]));
+            }
+            let mean = scaled(mean, 1.0 / (rows + 1) as f64);
+            let (mut far, mut bend) = (0.0_f64, 0.0_f64);
+            for r in 0..=rows {
+                for s in 0..degree {
+                    let slope = scaled(sub(moved[at(s + 1, r)], moved[at(s, r)]), times);
+                    far = far.max(length(sub(slope, mean)));
+                    if s + 1 < degree {
+                        let h = |s: usize| height[at(s, r)];
+                        bend = bend.max(h(s + 2) - 2.0 * h(s + 1) + h(s));
+                    }
+                }
+            }
+            (mean, far, heavy * times * (times - 1.0) * bend)
+        });
+        let mut twist = 0.0_f64;
+        for i in 0..m {
+            for j in 0..n {
+                let k = i * (n + 1) + j;
+                let [a, b] = [k, k + n + 1].map(|k| height[k + 1] - height[k]);
+                twist = twist.max((b - a).abs());
+            }
+        }
+        let uv = heavy * (m * n) as f64 * twist;
+        let [(a, far_a, uu), (b, far_b, vv)] = ways;
         let (long_a, long_b) = (length(a), length(b));
         let square = |long: f64, far: f64, bend: f64| {
             let least = long - far;
@@ -768,6 +768,11 @@ pub(super) fn search(
         for part in parts.into_iter().flatten() {
             let piece = part.piece().expect("a piece");
             let mut floor = floor.max(round(piece.ball));
+            // The first place is looked for before any bound of its piece is.
+            if best.is_none() {
+                best = reach(piece.middle(), None)?;
+                answers += 1;
+            }
             if enough(&best, floor) || settles(&best, piece) {
                 continue;
             }

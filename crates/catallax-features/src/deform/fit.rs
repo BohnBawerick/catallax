@@ -390,7 +390,7 @@ impl Layout {
                 let [values, first] = axis.rows::<2>(index, site);
                 let weights = if condition.order == 0 { values } else { first };
                 for (k, weight) in weights.into_iter().take(4).enumerate() {
-                    matrix[row * n + index - 3 + k] = weight;
+                    matrix[row * n + index - 3 + k] = *weight;
                 }
             }
             self.solver = Some(Solver::new(matrix, n, dec)?);

@@ -137,7 +137,7 @@ fn interpolate_degree<const D: usize, const P: usize, const W: usize>(
         for (k, value) in basis.into_iter().take(P + 1).enumerate() {
             let column = index - P + k;
             let slot = column + P - i;
-            band[i][slot] = value;
+            band[i][slot] = *value;
         }
     }
     for k in 0..n {

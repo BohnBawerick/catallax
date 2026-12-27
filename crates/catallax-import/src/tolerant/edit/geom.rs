@@ -1243,9 +1243,10 @@ impl Patch {
         }
         out
     }
-    /// The parameters of the nearest point there is.
-    fn nearest(&self, p: V) -> Uv {
-        let found = self.net().nearest(p, None, self.closed(), || true);
+    /// The parameters of the nearest point there is. `near` is where the search
+    /// looks first, and does not change what it finds.
+    fn nearest(&self, p: V, near: Option<Uv>) -> Uv {
+        let found = self.net().nearest(p, near, self.closed(), || true);
         found.map_or(self.domain().map(|[a, b]| 0.5 * (a + b)), |found| {
             found.at.uv
         })
@@ -1645,6 +1646,14 @@ impl Surface {
     /// The foot of a point. `seed` starts the search on a spline and picks
     /// the turn of a periodic parameter.
     pub fn foot(&self, p: V, seed: Option<Uv>) -> Foot {
+        self.foot_near(p, seed, None)
+    }
+    /// The nearest of the whole surface. `near` is where the search looks first:
+    /// a foot close by makes it shorter, and does not change what it finds.
+    pub fn foot_from(&self, p: V, near: Option<Uv>) -> Foot {
+        self.foot_near(p, None, near)
+    }
+    fn foot_near(&self, p: V, seed: Option<Uv>, near: Option<Uv>) -> Foot {
         if let Some((f, round)) = self.round() {
             let l = f.local(p);
             let own = round.foot(l, 0.0, 0.0);
@@ -1679,7 +1688,7 @@ impl Surface {
                 let closed = patch.closed();
                 let uv = match seed {
                     Some(start) => patch.descend(p, start),
-                    None => patch.nearest(p),
+                    None => patch.nearest(p, near),
                 };
                 let border =
                     (0..2).any(|i| !closed[i] && (uv[i] <= domain[i][0] || uv[i] >= domain[i][1]));
@@ -1732,7 +1741,17 @@ impl Surface {
         let l = f.local(p);
         let angle = libm::atan2(l[1], l[0]);
         let turn = |t: f64| seed.map_or(t, |s| t + ((s[0] - t) / TAU).round() * TAU);
-        let m = f.local(curve.point(v));
+        let (at, slope) = curve.at(v);
+        let mut m = f.local(at);
+        if m[0].hypot(m[1]) < 1e-7 {
+            // On the axis the curve stands where it goes on to.
+            let onward = if v > 0.5 * (range[0] + range[1]) {
+                -1.0
+            } else {
+                1.0
+            };
+            m = mul(f.vector_local(slope), onward);
+        }
         let u = turn(angle - libm::atan2(m[1], m[0]));
         let rim = 1e-7 * (range[1] - range[0]);
         // Where the curve ends on the axis the surface has a point and no rim.

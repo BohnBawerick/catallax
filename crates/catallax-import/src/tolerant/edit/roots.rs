@@ -115,9 +115,11 @@ pub(crate) fn crossings_known_to(
     }
     // The nearest point of the whole surface each time: a search that goes on
     // from the last foot stays on one turn of a thread.
+    let mut last = None;
     let mut read = |t: f64| -> Reading {
         let (p, d) = curve.at(t);
-        let foot = surface.foot(p, None);
+        let foot = surface.foot_from(p, last);
+        last = Some(foot.uv);
         // Beside a border the distance grows straight away from it.
         let normal = if foot.border {
             unit(sub(p, surface.point(foot.uv))).map(|n| mul(n, foot.signed.signum()))

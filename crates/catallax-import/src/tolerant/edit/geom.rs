@@ -1731,13 +1731,13 @@ impl Surface {
             }
             _ => range,
         };
-        let v = curve
-            .strand(own)
-            .and_then(|strand| {
-                let found = strand.nearest_turned(own, p, &f.own(), false, || true)?;
-                Some(curve.of_strand(&strand, found.at.uv[0]))
-            })
-            .unwrap_or(range[0]);
+        // A range of no length is one point.
+        let v = curve.strand(own).map_or(range[0], |strand| {
+            let found = strand
+                .nearest_turned(own, p, &f.own(), false, || true)
+                .expect("a search that is paid for finds a place");
+            curve.of_strand(&strand, found.at.uv[0])
+        });
         let l = f.local(p);
         let angle = libm::atan2(l[1], l[0]);
         let turn = |t: f64| seed.map_or(t, |s| t + ((s[0] - t) / TAU).round() * TAU);
@@ -2860,6 +2860,46 @@ mod tests {
             let p = [r * libm::cos(a), r * libm::sin(a), z];
             let far = [&ring, &turned].map(|s| s.foot(p, None).signed.abs());
             assert!((far[0] - far[1]).abs() < 1e-9, "{k}: {far:?}");
+        }
+    }
+
+    /// A ring wider than its circle meets its own axis. Its outside is an arc
+    /// turned from the axis to the axis.
+    #[test]
+    fn an_arc_from_axis_to_axis_has_its_nearest_point_all_along() {
+        for (centre, x, axis, range) in [
+            (
+                [-80.292_893_218_813_43, 28.292_893_218_813_457, 4.0],
+                [0.707_106_781_186_551, -0.707_106_781_186_544, 0.0],
+                [-80.999_999_999_999_99, 29.0, 4.0],
+                [4.544_940_901_165_001, 8.021_429_713_194_173],
+            ),
+            (
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0; 3],
+                [4.544_940_901_165_005, 8.021_429_713_194_166],
+            ),
+        ] {
+            let down = [0.0, 0.0, -1.0];
+            let circle = Frame::new(centre, cross(x, down), Some(x)).expect("a frame");
+            for start in [x, [0.0, 1.0, 0.0]] {
+                let f = Frame::new(axis, down, Some(start)).expect("a frame");
+                let turned = Surface::Revolution {
+                    curve: Box::new(Curve::circle(circle, 6.0)),
+                    f,
+                    range,
+                };
+                for i in 0..=60 {
+                    for j in 0..40 {
+                        let v = range[0] + (range[1] - range[0]) * f64::from(i) / 60.0;
+                        let u = 0.157 * f64::from(j);
+                        let q = turned.point([u, v]);
+                        let foot = turned.foot(q, None);
+                        assert!(dist(turned.point(foot.uv), q) < 1e-9, "{u} {v}: {foot:?}");
+                    }
+                }
+            }
         }
     }
 

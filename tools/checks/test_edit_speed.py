@@ -409,7 +409,7 @@ class ApplicationCachePathTests(unittest.TestCase):
         self.assertIn("from workflow.tools.checks.edit_speed import", workflow)
         self.assertIn("workflow/tools/checks/edit_speed.py", workflow)
         self.assertIn("cp workflow/crates/catallax-cli/examples/rounded_step.rs candidate/crates/catallax-cli/examples/rounded_step.rs", workflow)
-        self.assertIn("cp workflow/crates/catallax-cli/examples/edit_answer.rs candidate/crates/catallax-cli/examples/edit_answer.rs", workflow)
+        self.assertIn('cp workflow/crates/catallax-cli/examples/edit_answer.rs "$SIDE/crates/catallax-cli/examples/edit_answer.rs"', workflow)
 
 
 

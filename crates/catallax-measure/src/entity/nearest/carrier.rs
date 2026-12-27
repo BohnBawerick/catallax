@@ -406,15 +406,27 @@ impl Carrier {
 
     /// The distance from a place to the surface, and to its nearest place there.
     pub(super) fn distance(&self, p: &P3) -> Interval {
+        size(self.side(p))
+    }
+
+    /// Whether a piece has places surely on both sides of the surface. A piece is
+    /// all of one, so it goes through.
+    pub(super) fn is_crossed(&self, cell: &Cell) -> bool {
+        let sides: Vec<Interval> = cell.corners().iter().map(|p| self.side(p)).collect();
+        sides.iter().any(|x| x.lo() > 0.0) && sides.iter().any(|x| x.hi() < 0.0)
+    }
+
+    /// The distance with a sign for the side.
+    fn side(&self, p: &P3) -> Interval {
         let [x, y, z] = self.frame.local(p);
         let out = root(x.square() + y.square());
-        size(match self.shape {
+        match self.shape {
             Shape::Plane => z,
             Shape::Cylinder(radius) => out - radius,
             Shape::Cone(slope, step) => (out - slope * z) / step,
             Shape::Sphere(radius) => root(out.square() + z.square()) - radius,
             Shape::Torus(major, minor) => root((out - major).square() + z.square()) - minor,
-        })
+        }
     }
 
     /// The same distance in plain numbers.

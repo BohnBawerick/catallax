@@ -1181,6 +1181,8 @@ struct Search<'s, 'a> {
     open: BinaryHeap<Node>,
     sequence: usize,
     upper: f64,
+    /// Whether one side is known to go through the other.
+    crossed: bool,
     /// What rounding leaves open at the size of the parts.
     rounding: f64,
     at: Option<([What; 2], Option<usize>)>,
@@ -1374,6 +1376,21 @@ impl Search<'_, '_> {
             match sides[side].trim(pair.who[side], dec).locate(cell, dec) {
                 Where::Out => return,
                 found => pair.inside[side] = found,
+            }
+        }
+        // A piece in its own face that goes through the other face where that face
+        // is settles it: there is no gap to look for.
+        if lower <= 0.0
+            && pair.inside == [Where::In; 2]
+            && let [Some(cell), None] | [None, Some(cell)] = &pair.cells
+        {
+            let side = usize::from(pair.cells[0].is_some());
+            let carrier = sides[side].surface(pair.who[side], dec);
+            if carrier.is_some_and(|carrier| carrier.is_crossed(cell)) {
+                self.crossed = true;
+                self.upper = 0.0;
+                self.at = None;
+                return;
             }
         }
         // Parts that may cross have no shortest way to compare.
@@ -1659,6 +1676,9 @@ impl Search<'_, '_> {
         // upper end, or have had half of the pieces.
         let mut later: Option<Vec<Node>> = Some(Vec::new());
         let lo = loop {
+            if self.crossed {
+                break Some(0.0);
+            }
             let node = self.open.pop();
             // Without an upper end every pair is worth a look.
             let enough = if self.upper.is_finite() {
@@ -1931,6 +1951,7 @@ pub(super) fn between(
         open: BinaryHeap::new(),
         sequence: 0,
         upper: f64::INFINITY,
+        crossed: false,
         rounding: 0.0,
         at: None,
     }
@@ -2115,7 +2136,8 @@ mod tests {
                 open: BinaryHeap::new(),
                 sequence: 0,
                 upper: f64::INFINITY,
-                rounding: 0.0,
+                crossed: false,
+            rounding: 0.0,
                 at: None,
             };
             for _ in 0..12 {

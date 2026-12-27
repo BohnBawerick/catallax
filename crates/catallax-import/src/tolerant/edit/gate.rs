@@ -763,13 +763,15 @@ fn outlines(
         let Some(surface) = carriers.surface(carrier, dec).map_err(super::from_import)? else {
             continue;
         };
-        // A surface that goes round: a cylinder, a cone, a ball, a ring, a
-        // turned or a drawn one. These are the faces a reader may take for
-        // another part of their surface. A face on a spline surface, also
-        // one that closes, is not read here yet: where its curves in the
-        // parameters start on the closed curve of a border is not told as
-        // such a reader tells it.
-        if surface.periods().iter().all(Option::is_none) {
+        // Every surface but a plane, on which a reader makes the curves
+        // from the edges, and a spline surface that closes: where its curves
+        // in the parameters start on the closed curve of a border is not
+        // told here as such a reader tells it. A surface that goes round, a
+        // cylinder, a cone, a ball, a ring, a turned or a drawn one, is
+        // where a reader may take a face for another part of its surface.
+        let round = surface.periods().iter().any(Option::is_some);
+        if !round && (surface.is_flat() || surface.closes(&mut meter).iter().any(|closed| *closed))
+        {
             continue;
         }
         // The curves of each boundary in the order it is travelled, each

@@ -843,6 +843,14 @@ impl PlainSurface {
         let arm = self.arm(point).filter(|arm| *arm > AXIS_MM)?;
         Some(4.0 * self.rounding(point) / (arm * self.angle))
     }
+    /// Whether it is a plane, also one that was moved or set off.
+    pub(super) fn is_flat(&self) -> bool {
+        match &self.form {
+            SurfaceForm::Plane(_) => true,
+            SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) => surface.is_flat(),
+            _ => false,
+        }
+    }
     /// Whether it is a ball.
     pub(super) fn is_ball(&self) -> bool {
         matches!(self.form, SurfaceForm::Sphere(..))

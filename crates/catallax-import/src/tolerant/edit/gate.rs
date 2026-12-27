@@ -379,14 +379,12 @@ impl Flat {
                     && weights
                         .as_ref()
                         .is_none_or(|all| all.len() == controls.len()))
-                .then(|| {
-                    Self::Spline(Spline {
-                        degree: spline.degree,
-                        knots,
-                        controls,
-                        weights,
-                    })
-                })
+                .then_some(Self::Spline(Spline {
+                    degree: spline.degree,
+                    knots,
+                    controls,
+                    weights,
+                }))
             }
             _ => None,
         }

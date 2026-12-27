@@ -200,8 +200,12 @@ fn sampled_minimum(a: &[Face], b: &[Face]) -> f64 {
             }
             let (mut x, mut h) = (start.0, 1.0 / N as f64);
             let mut d = apart(fa, fb, x);
-            for _ in 0..48 {
-                let centre = x;
+            // A long flat valley needs many steps of one size.
+            for _ in 0..400 {
+                if h < 1e-12 {
+                    break;
+                }
+                let (centre, before) = (x, d);
                 for k in 0..7usize.pow(4) {
                     let mut y = centre;
                     for (axis, value) in y.iter_mut().enumerate() {
@@ -213,7 +217,9 @@ fn sampled_minimum(a: &[Face], b: &[Face]) -> f64 {
                         (d, x) = (e, y);
                     }
                 }
-                h /= 2.0;
+                if d >= before {
+                    h /= 2.0;
+                }
             }
             best = best.min(d);
         }
@@ -292,4 +298,163 @@ fn proven_stationary_pairs_answer_the_same_at_every_thread_count() {
         .into();
     set_threads(None);
     assert!(records.windows(2).all(|w| w[0] == w[1]), "{records:?}");
+}
+
+/// Random pairs of every basic solid in random positions. The gap is proven to
+/// about the last digit and agrees with the sampled distance.
+#[test]
+fn random_pairs_in_random_positions_agree_with_sampling() {
+    struct Draw(u64);
+    impl Draw {
+        fn next(&mut self, count: u64) -> i64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % count) as i64
+        }
+    }
+    let cube = |side: f64| -> Vec<Face> {
+        let mut faces: Vec<Face> = Vec::new();
+        for axis in 0..3 {
+            for end in [-side, side] {
+                faces.push(Box::new(move |u, v| {
+                    let mut p = [0.0; 3];
+                    p[axis] = end;
+                    p[(axis + 1) % 3] = side * (2.0 * u - 1.0);
+                    p[(axis + 2) % 3] = side * (2.0 * v - 1.0);
+                    p
+                }));
+            }
+        }
+        faces
+    };
+    let skin = |radius: f64| -> Vec<Face> {
+        let (tau, pi) = (std::f64::consts::TAU, std::f64::consts::PI);
+        vec![Box::new(move |u, v| {
+            let (a, b) = (tau * u, pi * (v - 0.5));
+            [
+                radius * b.cos() * a.cos(),
+                radius * b.cos() * a.sin(),
+                radius * b.sin(),
+            ]
+        })]
+    };
+    let make = |model: &mut Model, kind: i64| match kind {
+        0 => block(model, [q("3"), q("3"), q("3")], &at("-3/2", "-3/2", "-3/2")).unwrap(),
+        1 => cylinder(model, q("2"), q("4"), &at("0", "0", "-2")).unwrap(),
+        2 => cone(model, q("2"), q("1"), q("4"), &at("0", "0", "-2")).unwrap(),
+        3 => catallax_topology::sphere(model, q("3/2"), &at("0", "0", "0")).unwrap(),
+        5 => cone(model, q("2"), q("0"), q("4"), &at("0", "0", "-2")).unwrap(),
+        _ => torus(model, q("3/2"), q("1/2"), &at("0", "0", "0")).unwrap(),
+    };
+    let faces = |kind: i64| match kind {
+        0 => cube(1.5),
+        1 => round(2.0, 2.0, -2.0, 2.0),
+        2 => round(2.0, 1.0, -2.0, 2.0),
+        3 => skin(1.5),
+        5 => round(2.0, 0.0, -2.0, 2.0),
+        _ => ring(1.5, 0.5),
+    };
+    // How deep a place is in the solid, at least; negative outside.
+    let deep = |kind: i64, [x, y, z]: [f64; 3]| {
+        let out = x.hypot(y);
+        let ends = 2.0 - z.abs();
+        match kind {
+            0 => 1.5 - x.abs().max(y.abs()).max(z.abs()),
+            1 => (2.0 - out).min(ends),
+            2 => ((1.5 - z / 4.0 - out) * 0.97).min(ends),
+            3 => 1.5 - out.hypot(z),
+            5 => ((1.0 - z / 2.0 - out) * 0.89).min(ends),
+            _ => 0.5 - (out - 1.5).hypot(z),
+        }
+    };
+    let mut draw = Draw(20_261_227);
+    let mut wide = 0;
+    let mut clashes = 0;
+    for case in 0..150 {
+        let kinds = [draw.next(6), draw.next(6)];
+        let turn: [i64; 4] = std::array::from_fn(|_| draw.next(11) - 5);
+        if turn == [0; 4] {
+            continue;
+        }
+        let to: [i64; 3] = std::array::from_fn(|_| draw.next(900) - 450);
+        let mut model = Model::new();
+        let a = make(&mut model, kinds[0]);
+        let b = make(&mut model, kinds[1]);
+        let [w, x, y, z] = turn.map(Rational::from_i64);
+        let rotation = Rotation::from_quaternion(w, x, y, z).unwrap();
+        let matrix = rotation.matrix().clone().map(|row| row.map(|x| x.to_f64()));
+        let shift = to.map(|x| Rational::from_ratio(x, 100).unwrap());
+        let [dx, dy, dz] = shift.clone();
+        let map = Isometry::from(&Pose::from_rational(rotation, RVector3::new(dx, dy, dz)));
+        let b = transformed_body(&mut model, b, &map, Clone::clone);
+        let shift = shift.map(|x| x.to_f64_nearest());
+        let there: Vec<Face> = faces(kinds[1])
+            .into_iter()
+            .map(|f| -> Face {
+                Box::new(move |u, v| {
+                    let p = f(u, v);
+                    std::array::from_fn(|i| {
+                        (0..3).map(|k| matrix[i][k] * p[k]).sum::<f64>() + shift[i]
+                    })
+                })
+            })
+            .collect();
+        // A place of one inside the other proves that they share material.
+        let back = |p: [f64; 3]| -> [f64; 3] {
+            let from = [0, 1, 2].map(|k| p[k] - shift[k]);
+            std::array::from_fn(|i| (0..3).map(|k| matrix[k][i] * from[k]).sum())
+        };
+        let steps = || (0..=24).map(|i| f64::from(i) / 24.0);
+        let mut depth = f64::NEG_INFINITY;
+        for (u, v) in steps().flat_map(|u| steps().map(move |v| (u, v))) {
+            for face in &there {
+                depth = depth.max(deep(kinds[0], face(u, v)));
+            }
+            for face in &faces(kinds[0]) {
+                depth = depth.max(deep(kinds[1], back(face(u, v))));
+            }
+        }
+        let clear = catallax_measure::clear_gap(
+            &model,
+            a,
+            b,
+            &Accuracy::default(),
+            &mut Decider::default(),
+        )
+        .unwrap()
+        .value;
+        if depth > 0.02 {
+            clashes += 1;
+            assert!(
+                clear.is_none(),
+                "{case}: {kinds:?} turned {turn:?} to {to:?} share material {depth} deep and read as clear by {clear:?}"
+            );
+        }
+        let reference = sampled_minimum(&faces(kinds[0]), &there);
+        if reference < 0.02 {
+            continue;
+        }
+        assert!(
+            clear.is_some() || depth > 0.0,
+            "{case}: {kinds:?} not clear"
+        );
+        let start = std::time::Instant::now();
+        let answer = gap(&model, a, b);
+        let e = &answer.value;
+        let (lo, hi) = (e.lo.to_f64_nearest(), e.hi.to_f64_nearest());
+        eprintln!(
+            "{case}: {kinds:?} {lo} to {hi} against {reference} in {:?}",
+            start.elapsed()
+        );
+        assert!(
+            lo <= reference + 1e-12 && (hi - reference).abs() <= 1e-8 && hi - lo <= 1e-11,
+            "{case}: {kinds:?} turned {turn:?} to {to:?}: [{lo}, {hi}] against {reference}"
+        );
+        // A gap far smaller than the parts is known to fewer digits.
+        wide += usize::from(reference > 0.1 && !within_accuracy(e));
+    }
+    assert!(wide == 0, "{wide} gaps are wider than asked");
+    assert!(clashes > 20, "only {clashes} pairs share material");
 }

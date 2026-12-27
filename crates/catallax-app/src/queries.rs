@@ -454,6 +454,22 @@ pub(crate) fn perpendicular(normal: &Vector3, dec: &mut Decider) -> Result<Vecto
     ))
 }
 
+/// Two turned bodies where the first was made, in a copy of the model. What
+/// stands between two bodies does not change with a turn that both share, and
+/// their numbers are plainer without it. Nothing for bodies without one.
+fn in_common_frame(
+    model: &Model,
+    bodies: [BodyId; 2],
+    dec: &mut Decider,
+) -> Result<Option<(Model, [BodyId; 2])>, Refusal> {
+    if bodies.iter().any(|&body| model.placement(body).is_none()) {
+        return Ok(None);
+    }
+    let mut scratch = model.clone();
+    let frame = catallax_topology::common_frame(&mut scratch, bodies, dec)?;
+    Ok(frame.map(|frame| (scratch, frame.bodies)))
+}
+
 /// Proved overlap volume by regularised exact intersection and the existing
 /// volume integrator. Empty intersection is a successful zero, never an error.
 /// Volume is an enclosure at the requested accuracy, with all marks retained.
@@ -466,7 +482,9 @@ pub fn overlap_volume(
 ) -> Result<Answer<Enclosure>, QueryRefusal> {
     query(model, &[first, second], || {
         dec.check_deadline()?;
-        let mut scratch = model.clone();
+        let framed = in_common_frame(model, [first, second], dec)?;
+        let (mut scratch, [first, second]) =
+            framed.unwrap_or_else(|| (model.clone(), [first, second]));
         let result =
             boolean(&mut scratch, first, second, BoolOp::Intersect, dec).map_err(|e| e.refusal)?;
         let mut volume = catallax_measure::volume(&scratch, result.body, accuracy, dec)?;
@@ -499,7 +517,13 @@ pub fn overlap_volume(
 /// the bounded kind. A pair still undecided keeps the Boolean's refusal.
 ///
 /// Solids whose proven boxes are apart, in the model axes or in a frame of a
-/// planar face normal, are clear without a Boolean.
+/// planar face normal, are clear without a Boolean. So are solids whose
+/// boundaries the search for their nearest place proves apart
+/// ([`catallax_measure::clear_gap`]) with every shell outside the other
+/// solid. This holds for any faces in any position.
+///
+/// Two solids that were turned are compared where the first was made, because
+/// a turn that both share says nothing about the pair.
 ///
 /// Only where the path above spends the request, in the Boolean or in the
 /// samples, does its work go back to the allowance and a staged search run
@@ -587,13 +611,28 @@ fn touch(mut marks: MarkLog, within: Rational) -> Answer<BodyRelation> {
     Answer::with_marks(BodyRelation::Contact, marks)
 }
 
+/// Four units in the last place of the largest coordinate that both bodies
+/// reach, the allowance [`share_no_interior`] adds for numbers of that size.
+fn rounding((model, bodies): (&Model, [BodyId; 2]), dec: &mut Decider) -> Rational {
+    let accuracy = box_accuracy();
+    let far = bodies.map(|body| {
+        let bounds = catallax_measure::bounding_box(model, body, &accuracy, dec).ok()?;
+        let ends = bounds.value?;
+        let ends = ends.min.iter().chain(&ends.max).map(Rational::abs);
+        Some(ends.fold(Rational::zero(), Rational::max))
+    });
+    match far {
+        [Some(a), Some(b)] => a.min(b).mul_pow2(-50),
+        _ => Rational::zero(),
+    }
+}
+
 /// Contact within a tolerance. The smaller of two is tried first, since most
 /// parts that are made to fit are off by rounding alone.
 fn touch_within(
     model: &Model,
-    first: BodyId,
-    second: BodyId,
-    tolerance: &Rational,
+    [first, second]: [BodyId; 2],
+    [tolerance, rounding]: [&Rational; 2],
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Option<Rational> {
@@ -603,8 +642,9 @@ fn touch_within(
     let exact = |_: FaceId| Rational::zero();
     let least = tolerance / &Rational::from_i64(1000);
     [&least, tolerance].into_iter().find_map(|thick| {
+        let thick = thick + rounding;
         catallax_numbers::refund_on_refusal(|| {
-            let found = share_no_interior(model, first, second, &exact, thick, dec);
+            let found = share_no_interior(model, first, second, &exact, &thick, dec);
             let Ok(Interiors::Disjoint(contact)) = found else {
                 return Err(());
             };
@@ -631,6 +671,18 @@ fn related(
             "accuracy must be nonnegative",
         ));
     }
+    let given = (model, [first, second]);
+    let framed = in_common_frame(model, [first, second], dec)?;
+    let (model, [first, second]) = framed
+        .as_ref()
+        .map_or((model, [first, second]), |(model, bodies)| (model, *bodies));
+    // The numbers of the common frame are smaller than those the parts were
+    // placed with, and it is those that were rounded.
+    let rounding = if framed.is_none() || tolerance.is_zero() {
+        Rational::zero()
+    } else {
+        rounding(given, dec)
+    };
     let first_faces = model.faces_of_body(first);
     let second_faces = model.faces_of_body(second);
     if first_faces.is_empty() || second_faces.is_empty() {
@@ -640,7 +692,23 @@ fn related(
         ));
     }
     if let Some(slack) = Slack::new(model, [first, second])? {
-        return bounds::tolerant_relation(model, first, second, &slack, tolerance, accuracy, dec);
+        let tolerance = tolerance + &rounding;
+        return bounds::tolerant_relation(model, first, second, &slack, &tolerance, accuracy, dec);
+    }
+    // The search for the nearest place charges next to nothing and proves most
+    // clear pairs by itself, whatever their faces. A pair that it does not
+    // prove clear gives its work back.
+    let found = catallax_numbers::refund_on_refusal(|| {
+        let gap = catallax_measure::clear_gap(model, first, second, accuracy, dec);
+        gap.ok()
+            .and_then(|gap| Some(Answer::with_marks(gap.value?, gap.marks)))
+            .ok_or(())
+    });
+    dec.check_deadline()?;
+    if let Ok(gap) = found {
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        return clear_relation(gap, marks, accuracy);
     }
     // Solids whose proven boxes are strictly apart share no point, so their
     // overlap is zero without a Boolean. Where the boxes in the model axes
@@ -676,7 +744,8 @@ fn related(
         if found.as_ref().is_ok_and(|contact| contact.touching) {
             return Ok(touch(marks, Rational::zero()));
         }
-        if let Some(within) = touch_within(model, first, second, tolerance, accuracy, dec) {
+        let allowed = [tolerance, &rounding];
+        if let Some(within) = touch_within(model, [first, second], allowed, accuracy, dec) {
             return Ok(touch(marks, within));
         }
         if found.is_ok() {
@@ -747,6 +816,24 @@ fn related(
         accuracy,
         dec,
     )
+}
+
+/// Clear by a gap whose lower end is proven positive. An enclosure wider than
+/// requested is the bounded kind and carries the accuracy mark.
+fn clear_relation(
+    gap: Answer<Enclosure>,
+    mut marks: MarkLog,
+    accuracy: &Accuracy,
+) -> Answered<BodyRelation> {
+    marks.extend(&gap.marks);
+    let gap = gap.value;
+    mark_width(
+        &mut marks,
+        &gap,
+        accuracy,
+        "minimum gap width exceeds the requested accuracy",
+    );
+    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
 }
 
 /// Clear or contact for two exact solids proven to share no interior. No

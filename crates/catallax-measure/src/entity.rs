@@ -12,7 +12,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 mod axis;
 mod critical;
 mod gap;
-mod prisms;
+mod nearest;
 
 /// One end of an entity-pair readout.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -56,19 +56,18 @@ pub(crate) fn measure(
     }
 }
 
+/// The gap of two solids, or nothing with `clear` where the search does not
+/// prove that they share nothing.
 pub(crate) fn solids(
     model: &Model,
-    a: BodyId,
-    b: BodyId,
+    bodies: [BodyId; 2],
+    clear: bool,
     accuracy: &Accuracy,
     dec: &mut Decider,
-) -> Answered<Enclosure> {
+) -> Answered<Option<Enclosure>> {
     accuracy.validate();
     dec.check_deadline()?;
-    if let Some(answer) = prisms::gap(model, [a, b], accuracy, dec)? {
-        return Ok(answer);
-    }
-    gap::solids(model, a, b, accuracy, dec)
+    gap::solids(model, bodies, clear, accuracy, dec)
 }
 
 /// Exact sign, refusing when it cannot be decided.

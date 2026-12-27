@@ -1411,10 +1411,12 @@ impl Patch {
                     }
                 }
             };
-            // Where the bends leave no least, as past the middle of a hollow, or
-            // lead no nearer, the first derivatives alone lead on. They also do
-            // where they lead nearer: far from the foot the bends say little of
-            // the way to it.
+            // Where the bends leave no least, as past the middle of a hollow,
+            // the first derivatives alone lead on. Far from the foot the bends
+            // may say little of the way to it. That shows where the distance
+            // falls by less than a quarter of what they tell, the usual measure
+            // of a trust region (Nocedal and Wright, Numerical Optimization,
+            // 4.1). Then the step that leads nearer is taken.
             let [x, y, z] = bends.map(|bend| dot(off, bend));
             let [x, y, z] = [a - x, b - y, c - z];
             let least = x > 0.0 && z > 0.0 && x * z - y * y > 1e-6 * a * c;
@@ -1427,23 +1429,22 @@ impl Patch {
                     (far <= gap + last).then_some((next, there, far))
                 })
             };
-            let plain = step([a, b, c]);
-            let full = least.then(|| step([x, y, z]));
-            let long = |s: Uv| norm(along(mul(du, s[0]), dv, s[1]));
+            let told = |next: Uv, far: f64| {
+                let [s, t] = [next[0] - uv[0], next[1] - uv[1]];
+                let fall = e * s + g * t - 0.5 * (x * s * s + 2.0 * y * s * t + z * t * t);
+                0.5 * (gap - far) * (gap + far) + gap * last >= 0.25 * fall
+            };
+            let full = if least {
+                tried(step([x, y, z]), 3)
+            } else {
+                None
+            };
             let found = match full {
-                None => tried(plain, 8),
-                Some(full) => {
-                    let near = tried(full, 3);
-                    let apart = long([full[0] - plain[0], full[1] - plain[1]]);
-                    if near.is_some() && apart <= 0.2 * long(full) {
-                        near
-                    } else {
-                        [near, tried(plain, 8)]
-                            .into_iter()
-                            .flatten()
-                            .min_by(|a, b| a.2.total_cmp(&b.2))
-                    }
-                }
+                Some((next, _, far)) if told(next, far) => full,
+                _ => [full, tried(step([a, b, c]), 8)]
+                    .into_iter()
+                    .flatten()
+                    .min_by(|a, b| a.2.total_cmp(&b.2)),
             };
             let Some((next, there, _)) = found else {
                 break;

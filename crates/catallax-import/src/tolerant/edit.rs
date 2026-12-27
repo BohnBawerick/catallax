@@ -374,9 +374,8 @@ impl EditSolid {
         // may change: nothing outside the wedges of the chosen edges.
         let (_, kept, back) =
             gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
-        if let Some(back) = &back {
-            wedge::judge(&self.solid, back, &wedges, dec)?;
-        }
+        let made = back.as_ref().unwrap_or(&built.solid);
+        wedge::judge(&self.solid, made, &wedges, dec)?;
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
     }

@@ -489,9 +489,6 @@ fn replace(
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let loose = lump.tolerance();
-    let source = lump.clone();
-    // The wedges of every edge that a strip replaces, in whatever pass.
-    let mut wedges: Vec<Wedge> = Vec::new();
     let mut wants = wants.to_vec();
     let mut strips = false;
     let mut carried = Vec::new();
@@ -513,7 +510,6 @@ fn replace(
                 lump = carry(lump, &feet, kind, dec)?;
                 join_walls(&mut lump, &carried);
                 check(&lump, step, &kind, dec)?;
-                super::wedge::judge(&source, &lump, &wedges, dec)?;
             }
             return Ok(lump);
         }
@@ -521,15 +517,12 @@ fn replace(
             run_on(&lump, &mut chosen);
         }
         wants = chosen.iter().map(|c| Want::of(&lump, *c)).collect();
-        strips = true;
+        let again = std::mem::replace(&mut strips, true);
         let before = lump.clone();
         let read = Read::new(&before, dec)?;
         let supports = Supports::new(&read, &kind);
-        if wedges.is_empty() {
-            wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
-            first.extend(wedges.iter().cloned());
-        } else {
-            wedges.extend(wedges_of(&read, &supports, &chosen, kind, dec)?);
+        if !again {
+            first.extend(wedges_of(&read, &supports, &chosen, kind, dec)?);
         }
         let wait = waiting(&read, &supports, &chosen, kind);
         if chosen.iter().any(|(e, _)| !wait.contains(e)) {

@@ -53,6 +53,9 @@ fn fills_box(domains: &[&Domain], dec: &mut Decider) -> Result<bool, Refusal> {
 
 /// Refuses an atlas face whose charts leave a gap inside their box.
 pub(super) fn check_filled(atlas: &RationalAtlas, dec: &mut Decider) -> Result<(), Refusal> {
+    if atlas.covers_source() {
+        return dec.charge_work(1);
+    }
     dec.charge_work(atlas.charts().len() as u64)?;
     let domains: Vec<&Domain> = atlas
         .charts()
@@ -110,6 +113,9 @@ fn sampled_fills_box<'a>(
 }
 
 pub(super) fn check_sampled(atlas: &RationalAtlas, dec: &mut Decider) -> Result<(), Refusal> {
+    if atlas.covers_source() {
+        return dec.charge_work(1);
+    }
     if sampled_fills_box(
         atlas.charts().iter().map(|chart| chart.patch().domain()),
         dec,

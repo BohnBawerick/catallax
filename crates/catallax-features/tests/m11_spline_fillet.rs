@@ -733,10 +733,11 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     );
 }
 
-/// The same cut with less allowance than it needs refuses by name.
+/// The same cut with less allowance than it needs, about 69 million, refuses by
+/// name.
 #[test]
 fn a_slot_past_its_allowance_refuses_by_name() {
-    let (result, work) = with_operation_budget(70_000_000, || {
+    let (result, work) = with_operation_budget(60_000_000, || {
         evaluate_incremental_outcome(
             &slot_recipe(),
             None,

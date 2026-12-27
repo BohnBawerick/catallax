@@ -205,6 +205,7 @@ impl RationalAtlas {
                     .collect(),
                 periodic: [self.periodic_u(), self.periodic_v()],
                 bounds: self.data.bounds,
+                whole: self.data.whole,
                 revolution: std::sync::OnceLock::new(),
             }),
         }

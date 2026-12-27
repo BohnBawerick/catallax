@@ -21,20 +21,22 @@
 //! part of such a set is closed and, unless it is the whole set, ends on a
 //! lower stratum, where the same value is stationary again.
 //!
-//! Between two whole solids the face pairs are visited in order of their
-//! boxes' separation, and one best distance prunes every later pair (see
-//! [`solids`]).
+//! Between two whole solids the search in space ([`super::nearest`]) bounds the
+//! distance and names the strata that may attain it. The closed forms then
+//! only turn that range into an exact number (see [`solids`]).
 
 use super::critical::Core;
 use super::critical::{CorePair, Critical, Dirs, Family, critical};
+use super::nearest::{self, Nearest, What};
 use super::{EdgeCurve, PairEntity, edge_curve, enclose, face_surface, root, sign, unit, zero};
 use crate::{Accuracy, Enclosure, distance::PreparedFace};
-use catallax_numbers::{Answer, Answered, Ball, Decider, MarkLog, Rational, Real, Refusal, Sign};
+use catallax_boolean::Containment;
+use catallax_numbers::{
+    Answer, Answered, Ball, Decider, MarkLog, Outcome, Rational, Real, Refusal, Sign,
+};
 use catallax_shapes::{Point3, Surface, Vector3, distance::Finite};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
-use std::collections::BTreeMap;
-
-mod stationary;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// Dyadic probe levels along a slid family: at most 31 positions.
 const SLIDE_LEVELS: u32 = 4;
@@ -82,10 +84,6 @@ struct Scratch<'a> {
 }
 
 impl Scratch<'_> {
-    fn model(&mut self) -> &mut Model {
-        self.copy.get_or_insert_with(|| self.model.clone())
-    }
-
     fn contains(&mut self, face: FaceId, p: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
         let model = self.copy.get_or_insert_with(|| self.model.clone());
         catallax_boolean::face_contains(model, face, p, dec)
@@ -933,432 +931,241 @@ fn parallel_faces(x: &Stratum, y: &Stratum, dec: &mut Decider) -> Result<bool, R
     }
 }
 
-/// One face's strata, or the refusal of an unsupported carrier, and its box.
-struct Prepared {
-    face: FaceId,
-    strata: Result<Vec<Stratum>, Refusal>,
-    extent: Option<[Ball; 3]>,
+/// A face or an edge without a core, in the proven box of a face that holds it.
+fn boxed(model: &Model, kind: Kind, within: FaceId, dec: &mut Decider) -> Stratum {
+    let accuracy = Accuracy {
+        relative: Rational::zero(),
+        absolute: Rational::from_ratio(1, 1_000_000).expect("nonzero"),
+    };
+    let bounds = crate::face_bounding_box(model, within, &accuracy, dec);
+    let extent = bounds.ok().filter(|b| b.marks.is_empty()).map(|b| {
+        std::array::from_fn(|i| {
+            Ball::from_rational(&b.value.min[i], BOX_BITS)
+                .hull(&Ball::from_rational(&b.value.max[i], BOX_BITS))
+        })
+    });
+    Stratum {
+        kind,
+        core: None,
+        offset: None,
+        member: Member::Whole,
+        extent,
+    }
 }
 
-fn prepare(model: &Model, face: FaceId, dec: &mut Decider) -> Result<Prepared, Refusal> {
-    match strata(model, PairEntity::Face(face), dec) {
-        Ok(strata) => Ok(Prepared {
-            face,
-            extent: strata[0].extent.clone(),
-            strata: Ok(strata),
-        }),
-        Err(refusal) if refusal.code == "measure.unsupported-surface" => {
-            // A carrier without closed forms still has a proven box, which is
-            // enough to set the face aside when it is far from the minimum.
-            let bounds = crate::face_bounding_box(
-                model,
-                face,
-                &Accuracy {
-                    relative: Rational::zero(),
-                    absolute: Rational::from_ratio(1, 1_000_000).unwrap(),
-                },
-                dec,
-            );
-            dec.check_deadline()?;
-            let extent = bounds.ok().filter(|b| b.marks.is_empty()).map(|b| {
-                std::array::from_fn(|i| {
-                    Ball::from_rational(&b.value.min[i], BOX_BITS)
-                        .hull(&Ball::from_rational(&b.value.max[i], BOX_BITS))
-                })
-            });
-            Ok(Prepared {
-                face,
-                strata: Err(refusal),
-                extent,
-            })
+/// The strata of one thing the search in space names: an edge has its ends. A
+/// carrier or a curve without a closed form keeps a box alone.
+fn strata_at(model: &Model, what: What, dec: &mut Decider) -> Result<Vec<Stratum>, Refusal> {
+    match what {
+        What::Face(face) => match face_stratum(model, face, dec) {
+            Err(refusal) if refusal.code == "measure.unsupported-surface" => {
+                Ok(vec![boxed(model, Kind::Face(face), face, dec)])
+            }
+            stratum => Ok(vec![stratum?]),
+        },
+        What::Vertex(vertex) => Ok(vec![vertex_stratum(model, vertex, dec)?]),
+        What::Edge(edge) => {
+            let mut own = edge_stratum(model, edge, None, dec)?;
+            if own.core.is_none()
+                && let Some(&coedge) = model.coedges_of_edge(edge).first()
+                && let Some((_, face)) = model.owner_of_coedge(coedge)
+            {
+                own = boxed(model, own.kind, face, dec);
+            }
+            let mut out = vec![own];
+            let ends = [model.edge(edge).start, model.edge(edge).end];
+            for vertex in ends.into_iter().flatten() {
+                if !out.iter().any(|s| s.kind == Kind::Vertex(vertex)) {
+                    out.push(vertex_stratum(model, vertex, dec)?);
+                }
+            }
+            Ok(out)
         }
-        Err(refusal) => Err(refusal),
     }
 }
 
-fn lower(x: &Option<[Ball; 3]>, y: &Option<[Ball; 3]>) -> Rational {
-    match (x, y) {
-        (Some(x), Some(y)) => separation(x, y),
-        _ => Rational::zero(),
+/// The exact least distance where the closed forms cover every pair of strata
+/// that may attain it, and otherwise the least exact distance they find.
+fn closed_forms(
+    model: &Model,
+    found: &Nearest,
+    tight: bool,
+    dec: &mut Decider,
+) -> Result<Option<(Real, bool)>, Refusal> {
+    let Some(open) = &found.open else {
+        return Ok(None);
+    };
+    // Two faces give the value that their edges often share with them.
+    let face = |what: &What| usize::from(!matches!(what, What::Face(_)));
+    let first = found.at.iter().map(|(what, _)| *what);
+    let mut pairs: Vec<[What; 2]> = first.chain(open.iter().copied()).collect();
+    pairs.sort_by_key(|[a, b]| face(a) + face(b));
+    let mut plain = false;
+    let mut scratch = Scratch { model, copy: None };
+    let mut search = Search {
+        scratch: &mut scratch,
+        best: None,
+        // A little more than the upper end, which an exact value may equal.
+        cutoff: Rational::from_f64_exact(found.hi.next_up()),
+    };
+    let mut known: BTreeMap<What, Vec<Stratum>> = BTreeMap::new();
+    let mut covered = true;
+    let mut left: Vec<([What; 2], [usize; 2])> = Vec::new();
+    for [a, b] in pairs {
+        dec.check_deadline()?;
+        for what in [a, b] {
+            if let Entry::Vacant(slot) = known.entry(what) {
+                // A carrier without a closed form has no strata here.
+                slot.insert(strata_at(model, what, dec).unwrap_or_default());
+                dec.check_deadline()?;
+            }
+        }
+        covered &= !known[&a].is_empty() && !known[&b].is_empty();
+        for (i, x) in known[&a].iter().enumerate() {
+            for (j, y) in known[&b].iter().enumerate() {
+                if skip(&search, x, y) {
+                    continue;
+                }
+                let found = match (&x.core, &y.core) {
+                    (Some(cx), Some(cy)) => critical(cx, cy, dec)?,
+                    _ => None,
+                };
+                let settled = match found {
+                    Some(found) => search.strata_pair(x, y, &found, dec)?,
+                    None => parallel_faces(x, y, dec)?,
+                };
+                if !settled {
+                    left.push(([a, b], [i, j]));
+                }
+            }
+        }
+        let Some(best) = &search.best else { continue };
+        if zero(&best.value, dec)? {
+            return Ok(Some((Real::zero(), true)));
+        }
+        // Telling two equal numbers with roots in them from each other can take
+        // minutes. It gains nothing where the range is already as asked.
+        if tight && !plain {
+            if best.value.rational_ref().is_none() && dec.rational_value(&best.value)?.is_none() {
+                return Ok(None);
+            }
+            plain = true;
+        }
     }
+    // A pair without a closed form is no nearer than its boxes.
+    covered &= left
+        .iter()
+        .all(|([a, b], [i, j])| skip(&search, &known[a][*i], &known[b][*j]));
+    Ok(search.best.map(|best| (best.value, covered)))
 }
 
-/// An open pair: strata without a closed form, or a face without a supported
-/// carrier, whose boxes' separation is `lower`.
-struct Open {
-    lower: Rational,
-    faces: (usize, usize),
-    /// Indices into the two faces' strata, when both carriers are supported.
-    strata: Option<(usize, usize)>,
-    what: String,
+/// Whether every shell of two solids whose boundaries are apart is outside the
+/// other solid. One place of a shell tells, since the shell crosses nothing. A
+/// place beyond the other solid's box needs no exact question. Any other is
+/// asked where that solid was made, in its plainest numbers.
+fn separate(model: &Model, bodies: [BodyId; 2], found: &Nearest, dec: &mut Decider) -> bool {
+    let mut scratch: Option<Model> = None;
+    for (own, other, bounds) in [
+        (bodies[0], bodies[1], &found.boxes[1]),
+        (bodies[1], bodies[0], &found.boxes[0]),
+    ] {
+        let beyond = |p: &Point3| {
+            [&p.x, &p.y, &p.z].iter().zip(bounds).any(|(x, [lo, hi])| {
+                let x = x.approx();
+                x.hi() < *lo || *hi < x.lo()
+            })
+        };
+        let lumps = &model.body(own).lumps;
+        for &shell in lumps.iter().flat_map(|&lump| &model.lump(lump).shells) {
+            let faces = &model.shell(shell).faces;
+            let corners: Vec<Point3> = faces
+                .iter()
+                .flat_map(|&face| &model.face(face).loops)
+                .flat_map(|&lp| match model.loop_(lp) {
+                    Loop::Vertex(vertex) => vec![*vertex],
+                    Loop::Coedges(coedges) => {
+                        let start = |c: &_| model.edge(model.coedge(*c).edge).start;
+                        coedges.iter().filter_map(start).collect()
+                    }
+                })
+                .map(|vertex| model.geom().position(model.vertex(vertex).point))
+                .collect();
+            if corners.iter().any(beyond) {
+                continue;
+            }
+            let scratch = scratch.get_or_insert_with(|| model.clone());
+            let place = corners.into_iter().next().or_else(|| {
+                let face = *faces.first()?;
+                Some(catallax_boolean::face_point(scratch, face, dec).ok()?.value)
+            });
+            let Some(place) = place else {
+                return false;
+            };
+            if beyond(&place) {
+                continue;
+            }
+            let (source, map) = catallax_topology::made_from(model, other);
+            let place = map.inverse().apply_point(&place);
+            let found = catallax_boolean::classify_point(scratch, source, &place, dec);
+            if !matches!(found, Outcome::Proven(Containment::Outside)) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
-/// Minimum distance between the closed boundaries of two bodies whose faces do
-/// not cross, as `BRepExtrema_DistShapeShape` in OpenCASCADE prunes it: face
-/// pairs are visited in order of their boxes' separation, and a pair whose
-/// boxes are at least as far apart as the best distance found is skipped. The
-/// strata search of each visited pair also skips anything that cannot come
-/// below that distance. Strata pairs without a closed form whose boxes are
-/// nearer than the final minimum are then settled face pair by face pair with
-/// the certified interval search, which proves the two closed faces no nearer
-/// than that minimum ([`PreparedFace::face_to_face_below`]). Any pair left
-/// unsettled refuses, stating the enclosure reached.
+/// Minimum distance between the closed boundaries of two bodies.
+///
+/// The search in space gives both ends for any two solids. Where the pairs it
+/// leaves open have closed forms, their least value is the exact answer. The
+/// closed forms run as an attempt: a refusal returns their work, and the range
+/// of the search stands.
+///
+/// The closed forms measure a crossing by less than rounding as a distance too.
+/// So only the search proves boundaries apart. With `clear` nothing is known yet,
+/// and there is an answer only where the search proves that, and every shell of
+/// either solid is outside the other one.
 pub(super) fn solids(
     model: &Model,
-    a: BodyId,
-    b: BodyId,
+    bodies: [BodyId; 2],
+    clear: bool,
     accuracy: &Accuracy,
     dec: &mut Decider,
-) -> Answered<Enclosure> {
-    let start = catallax_numbers::current_operation_work().used;
-    let mut sides = [Vec::new(), Vec::new()];
-    for (side, body) in sides.iter_mut().zip([a, b]) {
-        for face in model.faces_of_body(body) {
-            side.push(prepare(model, face, dec)?);
-        }
-    }
-    let [pa, pb] = sides;
-    let mut order = Vec::with_capacity(pa.len() * pb.len());
-    for (i, x) in pa.iter().enumerate() {
-        for (j, y) in pb.iter().enumerate() {
-            order.push((lower(&x.extent, &y.extent), i, j));
-        }
-    }
-    order.sort();
-    let mut scratch = Scratch { model, copy: None };
-    let mut found: Option<Enclosure> = None;
-    let mut marks = MarkLog::new();
-    let mut open: Vec<Open> = Vec::new();
-    for (separated, i, j) in order {
+) -> Answered<Option<Enclosure>> {
+    let found = nearest::bodies(model, bodies, accuracy, dec)?;
+    if clear && (found.lo <= 0.0 || !separate(model, bodies, &found, dec)) {
         dec.check_deadline()?;
-        let cutoff = found.as_ref().map(|f| f.hi.clone());
-        if cutoff.as_ref().is_some_and(|c| separated >= *c) {
-            break;
-        }
-        let (x, y) = (&pa[i], &pb[j]);
-        let (Ok(sx), Ok(sy)) = (&x.strata, &y.strata) else {
-            open.push(Open {
-                lower: separated,
-                faces: (i, j),
-                strata: None,
-                what: format!("{:?} and {:?}, unsupported carriers", x.face, y.face),
-            });
-            continue;
-        };
-        let answer = if sx.iter().any(|s| sy.iter().any(|t| s.kind == t.kind)) {
-            Some(Answer::exact(Enclosure::exact(Rational::zero())))
-        } else if let Some(answer) = parallel_planes(model, x.face, y.face, false, accuracy, dec)? {
-            Some(answer?)
-        } else {
-            let mut search = Search {
-                scratch: &mut scratch,
-                best: None,
-                cutoff,
-            };
-            for (si, ti) in search.visit(sx, sy, dec)? {
-                let (s, t) = (&sx[si], &sy[ti]);
-                open.push(Open {
-                    lower: lower(&s.extent, &t.extent),
-                    faces: (i, j),
-                    strata: Some((si, ti)),
-                    what: format!(
-                        "{:?} and {:?} on {:?} and {:?}",
-                        s.kind, t.kind, x.face, y.face
-                    ),
-                });
-            }
-            match search.best {
-                Some(best) => Some(enclose(&best.value, accuracy, "minimum distance", dec)?),
-                None => None,
-            }
-        };
-        if let Some(answer) = answer {
-            marks.extend(&answer.marks);
-            found = Some(match found {
-                None => answer.value,
-                Some(f) => Enclosure {
-                    lo: f.lo.min(answer.value.lo),
-                    hi: f.hi.min(answer.value.hi),
-                },
-            });
-        }
+        return Ok(Answer::exact(None));
     }
-    // Every open pair lies in the closures of its two faces, so a proof that
-    // those faces are no nearer than the minimum settles all of its pairs.
-    // Without any witness yet, a box diagonal of both solids bounds every
-    // distance between them from above and serves as the ceiling instead.
-    let ceiling = match &found {
-        Some(f) => f.hi.clone(),
-        None => (0..3).fold(Rational::zero(), |sum, k| {
-            let hull = pa
-                .iter()
-                .chain(&pb)
-                .filter_map(|p| p.extent.as_ref())
-                .map(|e| (e[k].lo(), e[k].hi()))
-                .reduce(|(l, h), (a, b)| (l.min(a), h.max(b)));
-            sum + hull.map_or_else(Rational::zero, |(l, h)| h - l)
-        }),
-    };
-    let mut pairs: Vec<(Rational, usize, usize)> = Vec::new();
-    for o in open.iter().filter(|o| o.lower < ceiling) {
-        match pairs.iter_mut().find(|p| (p.1, p.2) == o.faces) {
-            Some(p) => p.0 = p.0.clone().min(o.lower.clone()),
-            None => pairs.push((o.lower.clone(), o.faces.0, o.faces.1)),
-        }
-    }
-    pairs.sort();
-    // With a witness found, settling only tightens a bound the closed forms
-    // already proved, so it may spend at most as much work again as the search
-    // that found them: a pair whose faces make every certified cell costly,
-    // such as planes bounded by spline edges, then keeps its box separation
-    // instead of exhausting the request. Without a witness, settling is the
-    // only route to an answer and runs within the request's own allowance, as
-    // it does outside one. One cell budget, the certified search's own default
-    // for one face pair, serves every open face pair in order.
-    let spent = catallax_numbers::current_operation_work().used - start;
-    let mut settle = || {
-        let mut cells = catallax_shapes::distance::Options::default().max_cells;
-        let mut prepared: BTreeMap<FaceId, Option<PreparedFace>> = BTreeMap::new();
-        let mut unsettled: Vec<(Rational, usize, usize, String)> = Vec::new();
-        let mut witness: Option<Rational> = None;
-        let mut stopped = false;
-        for (least, i, j) in &pairs {
-            let (fa, fb) = (pa[*i].face, pb[*j].face);
-            let what = open
-                .iter()
-                .find(|o| o.faces == (*i, *j))
-                .map(|o| o.what.clone())
-                .unwrap_or_default();
-            if stopped || cells == 0 {
-                unsettled.push((least.clone(), *i, *j, what));
-                continue;
-            }
-            for face in [fa, fb] {
-                if let std::collections::btree_map::Entry::Vacant(slot) = prepared.entry(face) {
-                    slot.insert(PreparedFace::new(model, face, dec).ok());
-                }
-            }
-            let (Some(Some(x)), Some(Some(y))) = (prepared.get(&fa), prepared.get(&fb)) else {
-                stopped = dec.check_deadline().is_err();
-                unsettled.push((least.clone(), *i, *j, what));
-                continue;
-            };
-            match x.face_to_face_below(y, scratch.model(), &ceiling, cells, dec) {
-                Ok(bounds) => {
-                    cells = cells.saturating_sub(bounds.cells);
-                    if bounds.witnesses.is_some()
-                        && let Some(upper) = bounds.upper
-                    {
-                        witness = Some(witness.map_or(upper.clone(), |w| w.min(upper)));
-                    }
-                    if bounds.lower < ceiling {
-                        unsettled.push((bounds.lower.max(least.clone()), *i, *j, what));
-                    }
-                }
-                Err(_) => {
-                    stopped = dec.check_deadline().is_err();
-                    unsettled.push((least.clone(), *i, *j, what));
-                }
-            }
-        }
-        (unsettled, witness)
-    };
-    let (unsettled, witness) = if pairs.is_empty() {
-        (Vec::new(), None)
-    } else if found.is_none() || !catallax_numbers::operation_budget_active() {
-        settle()
-    } else if let Ok(allowance) = catallax_numbers::OperationAllowance::reserve(spent) {
-        allowance.run(settle).0
-    } else {
-        let unsettled = pairs
-            .iter()
-            .map(|(least, i, j)| {
-                let what = open
-                    .iter()
-                    .find(|o| o.faces == (*i, *j))
-                    .map(|o| o.what.clone())
-                    .unwrap_or_default();
-                (least.clone(), *i, *j, what)
-            })
-            .collect();
-        (unsettled, None)
-    };
-    dec.check_deadline()?;
-    if !unsettled.is_empty() {
-        return unsettled_answer(
-            Unsettled {
-                pa: &pa,
-                pb: &pb,
-                open: &open,
-                unsettled: &unsettled,
-                found,
-                witness,
-                ceiling,
-                marks,
-            },
-            &mut scratch,
-            (a, b),
-            accuracy,
-            dec,
-        );
-    }
-    let Some(found) = found else {
+    let ends = [found.lo, found.hi].map(Rational::from_f64_exact);
+    let [Some(lo), Some(hi)] = ends else {
         return Err(uncovered(format!(
-            "no stationary pair of {a:?} and {b:?} lies on both boundaries"
+            "no place of both {:?} and {:?} bounds their distance",
+            bodies[0], bodies[1]
         )));
     };
-    Ok(Answer::with_marks(found, marks))
-}
-
-/// What the closed forms and the face-level settling left for
-/// [`unsettled_answer`].
-struct Unsettled<'u> {
-    pa: &'u [Prepared],
-    pb: &'u [Prepared],
-    open: &'u [Open],
-    /// Face pairs the certified interval search did not settle, with the lower
-    /// bound it proved for each and the first open strata pair's description.
-    unsettled: &'u [(Rational, usize, usize, String)],
-    found: Option<Enclosure>,
-    witness: Option<Rational>,
-    ceiling: Rational,
-    marks: MarkLog,
-}
-
-/// Settles the open strata pairs of unsettled face pairs by their certified
-/// stationary pairs ([`stationary`]), then states the enclosure. A face pair
-/// whose every open strata pair is settled no longer widens the answer with
-/// the bounded mark; what stays open keeps the lower bound proved for it. The
-/// pass runs as an attempt whose refusal returns its work: the answer is then
-/// the one the face-level search gave.
-fn unsettled_answer(
-    u: Unsettled,
-    scratch: &mut Scratch,
-    (a, b): (BodyId, BodyId),
-    accuracy: &Accuracy,
-    dec: &mut Decider,
-) -> Answered<Enclosure> {
-    let Unsettled {
-        pa,
-        pb,
-        open,
-        unsettled,
-        found,
-        witness,
-        ceiling,
-        mut marks,
-    } = u;
-    let before = found
-        .as_ref()
-        .map(|f| f.hi.clone())
-        .into_iter()
-        .chain(witness.clone())
-        .min()
-        .unwrap_or(ceiling);
-    // The open strata pairs of every unsettled face pair, nearest first.
-    let mut todo: Vec<usize> = (0..open.len())
-        .filter(|&k| unsettled.iter().any(|u| (u.1, u.2) == open[k].faces))
-        .collect();
-    todo.sort_by(|&p, &q| open[p].lower.cmp(&open[q].lower).then(p.cmp(&q)));
-    let certified = catallax_numbers::refund_on_refusal(|| {
-        // One budget, the certified search's own default for one face pair,
-        // serves every open strata pair in order.
-        let cells = catallax_shapes::distance::Options::default().max_cells;
-        let mut pass = stationary::Pass::new(scratch, Some(before), cells);
-        let mut settled = BTreeMap::new();
-        for &k in &todo {
-            let o = &open[k];
-            let (Some((s, t)), Ok(sx), Ok(sy)) =
-                (o.strata, &pa[o.faces.0].strata, &pb[o.faces.1].strata)
-            else {
-                continue;
+    let mut enclosure = Enclosure { lo, hi };
+    let property = "minimum distance";
+    if enclosure.lo < enclosure.hi {
+        let exact = catallax_numbers::refund_on_refusal(|| {
+            let tight = accuracy.reached(&enclosure);
+            let Some((value, covered)) = closed_forms(model, &found, tight, dec)? else {
+                return Ok::<_, Refusal>(None);
             };
-            if let Some(result) = pass.settle(&sx[s], &sy[t], accuracy, dec)? {
-                settled.insert(k, result);
+            Ok(Some((enclose(&value, accuracy, property, dec)?, covered)))
+        });
+        dec.check_deadline()?;
+        if let Ok(Some((exact, covered))) = exact {
+            if covered {
+                return Ok(Answer::with_marks(Some(exact.value), exact.marks));
+            }
+            if exact.value.hi < enclosure.hi && exact.value.hi >= enclosure.lo {
+                enclosure.hi = exact.value.hi;
             }
         }
-        Ok::<_, Refusal>((settled, pass.witness, pass.slack))
-    });
-    let (settled, extra, slack) =
-        certified.unwrap_or_else(|_| (BTreeMap::new(), None, Rational::zero()));
-    // Each face pair's lower bound over its open strata pairs, and whether
-    // every one of them is settled.
-    let mut parts: Vec<(Option<Rational>, bool, &str)> = Vec::new();
-    for (proved, i, j, what) in unsettled {
-        let mut least: Option<Rational> = None;
-        let mut settled_all = true;
-        for (k, o) in open.iter().enumerate().filter(|(_, o)| o.faces == (*i, *j)) {
-            let value = match settled.get(&k) {
-                Some(r) => {
-                    settled_all &= !r.exhausted;
-                    r.low.as_ref().map(|l| l.clone().max(o.lower.clone()))
-                }
-                None => {
-                    settled_all = false;
-                    Some(o.lower.clone())
-                }
-            };
-            if let Some(v) = value {
-                least = Some(least.map_or(v.clone(), |l| l.min(v)));
-            }
-        }
-        parts.push((
-            least.map(|l| l.max(proved.clone())),
-            settled_all,
-            what.as_str(),
-        ));
     }
-    let hi = found
-        .as_ref()
-        .map(|f| f.hi.clone())
-        .into_iter()
-        .chain(witness)
-        .chain(extra)
-        .min();
-    let lo = found
-        .as_ref()
-        .map(|f| f.lo.clone())
-        .into_iter()
-        .chain(parts.iter().filter_map(|p| p.0.clone()))
-        .min();
-    // The first open face pair with the least lower bound names the mark.
-    let open_part = parts
-        .iter()
-        .filter(|p| !p.1)
-        .min_by(|p, q| match (&p.0, &q.0) {
-            (Some(x), Some(y)) => x.cmp(y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        });
-    let Some(hi) = hi else {
-        return Err(match open_part {
-            Some(p) => uncovered(format!(
-                "no closed form between {} and no witness pair; minimum gap is at least {} mm",
-                p.2,
-                lo.unwrap_or_else(Rational::zero).to_decimal_bounds(6).0
-            )),
-            None => uncovered(format!(
-                "no stationary pair of {a:?} and {b:?} lies on both boundaries"
-            )),
-        });
-    };
-    // Without any value below the bound in force, nothing lies below the
-    // least upper bound attained. Dropped solutions widen the lower end by
-    // their summed diagonals (see [`stationary`]).
-    let lo = lo
-        .map_or_else(|| hi.clone(), |l| (&l - &slack).max(Rational::zero()))
-        .min(hi.clone());
-    let enclosure = Enclosure { lo, hi };
-    match open_part {
-        // A proven enclosure, wider than closed forms would give: the bounded
-        // answer kind, marked when it misses the requested accuracy.
-        Some(p) => accuracy.mark(
-            &mut marks,
-            &[&enclosure],
-            &format!("minimum distance, with no closed form between {},", p.2),
-        ),
-        None => accuracy.mark(&mut marks, &[&enclosure], "minimum distance"),
-    }
-    Ok(Answer::with_marks(enclosure, marks))
+    let mut marks = MarkLog::new();
+    accuracy.mark(&mut marks, &[&enclosure], property);
+    Ok(Answer::with_marks(Some(enclosure), marks))
 }
